@@ -53,12 +53,15 @@ fn message_registry_is_exact_and_closed() {
         (MessageType::ProfilePhotoRequest, 0x0025),
         (MessageType::ProfilePhotoResponse, 0x0026),
         (MessageType::DmTyping, 0x0027),
+        (MessageType::BackupBuddyRequest, 0x0028),
+        (MessageType::BackupBuddyResponse, 0x0029),
+        (MessageType::BackupFileChunk, 0x002a),
     ];
     for (message_type, code) in registered {
         assert_eq!(message_type.code(), code);
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
-    for code in [0, 0x0028, u16::MAX] {
+    for code in [0, 0x002b, u16::MAX] {
         assert_eq!(MessageType::from_code(code), None);
     }
 }

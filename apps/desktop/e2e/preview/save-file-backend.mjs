@@ -98,6 +98,32 @@ function dialog(context, value) {
   return new Promise((resolve) => context.later(() => resolve(value), DIALOG_MS));
 }
 
+let backupImportPending = false;
+let backupFriendsEnabled = true;
+let ownBackupAtMs = null;
+const backupBuddies = [];
+
+function backupImport(accountId) {
+  return {
+    owner: accountId, versionCounter: "3", versionRelation: "newer", ciphertextHash: "ab".repeat(32),
+    contacts: 12, blocks: 2, spaces: 3, recordsMerged: 40, recordsLeft: 0, lanesMerged: 12, lanesLeft: 0,
+    preferences: null, settingsSkipped: [],
+  };
+}
+
+function backupStatus() {
+  return {
+    importPending: backupImportPending,
+    ownBackup: ownBackupAtMs === null ? null : { versionCounter: "4", createdAtMs: ownBackupAtMs, bytes: 48_213 },
+    buddies: structuredClone(backupBuddies),
+    enabled: backupFriendsEnabled,
+    waitingForUnlock: false,
+    heldForOthers: backupBuddies.filter((buddy) => buddy.holdingBytes !== null).length,
+    heldBytes: backupBuddies.reduce((total, buddy) => total + (buddy.holdingBytes ?? 0), 0),
+    unverified: false,
+  };
+}
+
 export function saveFileHandlers(context) {
   let cancelNext = false;
   let healthAttention = [];
@@ -147,6 +173,46 @@ export function saveFileHandlers(context) {
       if (!exportModes.includes(args.mode)) throw { code: "account_export_preferences_invalid" };
       accountExportMode = args.mode;
       return null;
+    },
+    // Account backup import and backup buddies: counts only, no file picker, root unlock,
+    // decryption or friend transfer. Preferences come back as null, so nothing is stored.
+    async import_account_backup(args) {
+      await dialog(context, null);
+      return backupImport(args.accountId);
+    },
+    resume_account_backup_import(args) {
+      backupImportPending = false;
+      return backupImport(args.accountId);
+    },
+    finish_account_backup_import() {
+      return null;
+    },
+    async stage_restore_account_backup() {
+      await dialog(context, null);
+      backupImportPending = true;
+      return "3";
+    },
+    account_backup_status() {
+      return backupStatus();
+    },
+    set_backup_buddies(args) {
+      for (const peer of args.peerAccountIds ?? []) {
+        const existing = backupBuddies.find((buddy) => buddy.accountId === peer);
+        if (existing !== undefined) existing.trusted = args.trusted === true;
+        else backupBuddies.push({ accountId: peer, trusted: args.trusted === true, trustsBack: false, verifiedAtMs: null, holdingBytes: null });
+      }
+      return backupStatus();
+    },
+    set_backup_friends_enabled(args) {
+      backupFriendsEnabled = args.enabled === true;
+      return backupStatus();
+    },
+    persist_backup_preferences() {
+      return null;
+    },
+    back_up_to_buddies() {
+      ownBackupAtMs = Date.now();
+      return backupStatus();
     },
     async export_account_backup(args) {
       if (!args.input || typeof args.input.accountId !== "string" || !Array.isArray(args.input.documents)) {

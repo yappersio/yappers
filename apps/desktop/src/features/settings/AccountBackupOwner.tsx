@@ -1,0 +1,79 @@
+// Account backup (P-ACCOUNT-BACKUP) chores while an account is open; renders nothing.
+// It keeps the settings documents the backend backs up without the webview: once at start,
+// then after each change of their owners (debounced), and hourly for the stored ones no store
+// announces. And when an import waits to be finished -- a file added during a restore, or an
+// import a restart cut short -- it says so once, with the way to Settings, Privacy.
+
+import { useEffect } from "react";
+
+import { productRouter } from "../../app/router/router";
+import { buildSettingsRoute, productLocationState } from "../../app/router/routeDescriptors";
+import { notificationLevelsStore } from "../../app/notifications/notificationLevels";
+import { notificationPreferencesStore } from "../../app/notifications/notificationPreferences";
+import { uiSoundPreferencesStore } from "../../app/sounds/uiSoundPreferences";
+import { useI18n } from "../../i18n/I18nProvider";
+import { toast } from "../../shared/ui/overlay/toast";
+import { appearanceStore } from "../../state/appearance/appearanceStore";
+import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { lockPreferencesStore } from "../lock/lockPreferences";
+import { linkPolicyStore } from "../messageBody/linkPolicyStore";
+import { loadAccountBackupStatus, persistBackupPreferences } from "./accountStateExport";
+
+const PERSIST_DEBOUNCE_MS = 5_000;
+const PERSIST_INTERVAL_MS = 60 * 60 * 1000;
+
+export function AccountBackupOwner() {
+  const { messages, preference } = useI18n();
+  const text = messages.settings;
+  const accountId = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.accountId
+      : null,
+  );
+
+  useEffect(() => {
+    if (accountId === null) return;
+    let timer: number | undefined;
+    const persist = () => {
+      // A capture that cannot be read now (a store that failed to save) waits for the next one.
+      persistBackupPreferences(accountId, preference).catch(() => {});
+    };
+    const schedule = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(persist, PERSIST_DEBOUNCE_MS);
+    };
+    const stores = [appearanceStore, notificationPreferencesStore, notificationLevelsStore,
+      uiSoundPreferencesStore, lockPreferencesStore, linkPolicyStore];
+    const unsubscribe = stores.map((store) => store.subscribe(schedule));
+    const hourly = window.setInterval(persist, PERSIST_INTERVAL_MS);
+    schedule();
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(hourly);
+      for (const stop of unsubscribe) stop();
+    };
+  }, [accountId, preference]);
+
+  useEffect(() => {
+    if (accountId === null) return;
+    let current = true;
+    loadAccountBackupStatus().then((status) => {
+      if (!current || !status.importPending) return;
+      toast.show({
+        tone: "info",
+        title: text.accountBackupFinishPrompt,
+        duration: "persistent",
+        dedupeKey: "account-backup-finish-import",
+        action: {
+          label: text.accountBackupFinishImport,
+          onAction() {
+            void productRouter.navigate(buildSettingsRoute("privacy"), { state: productLocationState(accountId) });
+          },
+        },
+      });
+    }, () => {});
+    return () => { current = false; };
+  }, [accountId, text]);
+
+  return null;
+}

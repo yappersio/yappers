@@ -1,0 +1,400 @@
+use super::*;
+use crate::InitialVaultProtector;
+use hub_core::{
+    account_state_export::ExportPreferences,
+    bounded::{BoundedString, BoundedVec},
+    ids::IrohEndpointId,
+};
+use hub_crypto::{OsEntropy, VaultPassword, VaultRecordKind};
+use hub_store::{BackupBuddyStoreError, VaultKey};
+use std::{sync::Arc, time::Duration};
+
+const PASSWORD: &str = "backup-buddy-test";
+
+fn preferences() -> ExportPreferences {
+    ExportPreferences {
+        language: BoundedString::new("en".to_owned()).unwrap(),
+        theme: BoundedString::new("dark".to_owned()).unwrap(),
+        requests_with_code: None,
+        requests_from_spaces: None,
+        protect_trusted_friends: None,
+        nicknames: BoundedVec::new(Vec::new()).unwrap(),
+        spaces: BoundedVec::new(Vec::new()).unwrap(),
+        desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
+        ext: OpaqueExtensions::default(),
+    }
+}
+
+fn account() -> (Arc<HubApp>, tempfile::TempDir) {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    app.create_account(InitialVaultProtector::Password(&VaultPassword::new(
+        PASSWORD,
+    )))
+    .unwrap();
+    (app, directory)
+}
+
+fn root(app: &HubApp) -> RootVaultSession {
+    let account = app.store().local_identity().unwrap().unwrap().account_id();
+    app.store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(account, VaultRecordKind::Root),
+            &VaultPassword::new(PASSWORD),
+            1000,
+        )
+        .unwrap()
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        .try_into()
+        .unwrap()
+}
+
+async fn bounded<F: std::future::Future>(future: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(60), future)
+        .await
+        .expect("backup buddy fixture deadline")
+}
+
+#[test]
+fn trust_needs_the_unlocked_root_and_an_accepted_friend_but_revoking_never_does() {
+    let (app, _directory) = account();
+    let stranger = AccountId::from_bytes([7; 32]);
+    assert!(matches!(
+        app.set_backup_buddy(None, stranger, true),
+        Err(BackupBuddyError::WaitingForUnlock)
+    ));
+    let root = root(&app);
+    assert!(matches!(
+        app.set_backup_buddy(Some(&root), stranger, true),
+        Err(BackupBuddyError::NotAFriend)
+    ));
+    let local = app.store().local_identity().unwrap().unwrap().account_id();
+    assert!(matches!(
+        app.set_backup_buddy(Some(&root), local, true),
+        Err(BackupBuddyError::NotAFriend)
+    ));
+    app.set_backup_buddy(Some(&root), stranger, false).unwrap();
+    let status = app.backup_buddies_status().unwrap();
+    assert_eq!(status.buddies.len(), 1);
+    assert!(!status.buddies[0].trusted && !status.buddies[0].trusts_back);
+    let standing = app.store().backup_buddies().trust(local, stranger).unwrap();
+    assert_eq!(standing.own.unwrap().unsigned.sequence, 1);
+}
+
+#[test]
+fn the_backup_handed_out_only_moves_forward() {
+    let (app, _directory) = account();
+    let root = root(&app);
+    let first = app
+        .export_account_state(Some(&root), preferences(), &mut OsEntropy)
+        .unwrap();
+    let second = app
+        .export_account_state(Some(&root), preferences(), &mut OsEntropy)
+        .unwrap();
+    assert_eq!(
+        app.keep_own_backup_for_buddies(second.bytes(), 10).unwrap(),
+        HoldOutcome::Installed
+    );
+    assert!(matches!(
+        app.keep_own_backup_for_buddies(first.bytes(), 11),
+        Err(BackupBuddyError::Buddies(BackupBuddyStoreError::Rollback))
+    ));
+    let own = app.backup_buddies_status().unwrap().own_backup.unwrap();
+    assert_eq!(own.file_len as usize, second.bytes().len());
+    assert_eq!(own.received_at_ms, 10);
+}
+
+struct BuddyServer {
+    node: crate::LocalDeviceNode,
+    router: hub_net::HubRouter,
+}
+
+impl BuddyServer {
+    async fn start(app: Arc<HubApp>, route: &crate::DefaultMailboxRoute) -> Self {
+        let node = app
+            .unlock_local_device_password(&VaultPassword::new(PASSWORD), now_ms())
+            .unwrap()
+            .bind(hub_net::EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        node.prepare_local_hub_card(&app, route, now_ms()).unwrap();
+        let identity = node.identity();
+        let device = node.shared_signing_device();
+        let authority = app
+            .current_manifest_authority(identity.account_id())
+            .unwrap();
+        let catalog = crate::DeviceCatalogIngress::new_with_manifest(
+            Arc::clone(&app),
+            Arc::clone(&device),
+            authority.manifest().clone(),
+        )
+        .unwrap();
+        let governance = crate::PeerGovernanceIngress::new_with_manifest(
+            Arc::clone(&app),
+            Arc::clone(&device),
+            authority.manifest().clone(),
+        )
+        .unwrap();
+        let request = crate::FriendRequestIngress::new_with_authority(
+            Arc::clone(&app),
+            Arc::clone(&device),
+            authority.clone(),
+        )
+        .unwrap();
+        let packet =
+            crate::FriendPacketIngress::new_with_authority(Arc::clone(&app), device, authority)
+                .unwrap();
+        let router = hub_net::HubRouterBuilder::new(node.endpoint().clone())
+            .accept_handler(
+                hub_net::HubProtocol::AccountBackup,
+                BackupBuddyHandler::new(
+                    Arc::clone(&app),
+                    identity.account_id(),
+                    identity.iroh_endpoint_id(),
+                ),
+            )
+            .unwrap()
+            .accept_handler(
+                hub_net::HubProtocol::FriendRequest,
+                hub_net::FriendRequestHandler::new(request),
+            )
+            .unwrap()
+            .accept_handler(
+                hub_net::HubProtocol::FriendPacket,
+                hub_net::FriendPacketHandler::new(packet),
+            )
+            .unwrap()
+            .accept_handler(
+                hub_net::HubProtocol::DeviceCatalog,
+                hub_net::DeviceCatalogHandler::new(catalog),
+            )
+            .unwrap()
+            .accept_handler(
+                hub_net::HubProtocol::PeerGovernance,
+                hub_net::PeerGovernanceHandler::new(governance),
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        Self { node, router }
+    }
+
+    fn account(&self) -> AccountId {
+        self.node.identity().account_id()
+    }
+
+    async fn shutdown(self) {
+        self.router.shutdown().await.unwrap();
+        self.node.shutdown().await;
+    }
+}
+
+async fn befriend(
+    owner: &HubApp,
+    owner_server: &BuddyServer,
+    friend: &HubApp,
+    friend_server: &BuddyServer,
+) {
+    let card = friend
+        .prepared_local_hub_card(now_ms())
+        .unwrap()
+        .unwrap()
+        .card()
+        .clone();
+    let request = bounded(
+        crate::friend_request_outbound::send_friend_request_on_endpoint(
+            owner,
+            owner_server.node.endpoint(),
+            &owner_server.node.shared_signing_device(),
+            &card,
+            hub_core::friend::FriendDisplayName::new("Backup owner".to_owned()).unwrap(),
+            now_ms(),
+        ),
+    )
+    .await
+    .unwrap();
+    bounded(
+        crate::friend_request_outbound::send_friend_accept_on_endpoint(
+            friend,
+            friend_server.node.identity(),
+            friend_server.node.endpoint(),
+            &friend_server.node.shared_signing_device(),
+            request.request_id,
+            now_ms(),
+        ),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mutual_buddies_hold_challenge_and_return_a_backup_and_revocation_drops_it() {
+    let (owner, _owner_directory) = account();
+    let (friend, _friend_directory) = account();
+    let mailbox = bounded(
+        hub_net::EndpointConfig::new(
+            iroh::SecretKey::from_bytes(&[0x5b; 32]),
+            hub_net::EndpointMode::LocalOnly,
+        )
+        .bind(),
+    )
+    .await
+    .unwrap();
+    let route = crate::DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+    let owner_server = bounded(BuddyServer::start(Arc::clone(&owner), &route)).await;
+    let friend_server = bounded(BuddyServer::start(Arc::clone(&friend), &route)).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let (owner_account, friend_account) = (owner_server.account(), friend_server.account());
+    let owner_root = root(&owner);
+    let friend_root = root(&friend);
+    owner
+        .set_backup_buddy(Some(&owner_root), friend_account, true)
+        .unwrap();
+    let backup = owner
+        .export_account_state(Some(&owner_root), preferences(), &mut OsEntropy)
+        .unwrap();
+    owner
+        .keep_own_backup_for_buddies(backup.bytes(), now_ms())
+        .unwrap();
+    // The friend has not trusted back: statements are exchanged, nothing is held.
+    assert_eq!(
+        bounded(protocol::meet(
+            &owner,
+            owner_server.node.endpoint(),
+            friend_account,
+            now_ms()
+        ))
+        .await
+        .unwrap(),
+        protocol::MeetOutcome::Exchanged
+    );
+    assert!(
+        friend
+            .store()
+            .backup_buddies()
+            .trust(friend_account, owner_account)
+            .unwrap()
+            .peer
+            .is_some()
+    );
+    assert_eq!(
+        friend.store().backup_buddies().held(owner_account).unwrap(),
+        None
+    );
+    friend
+        .set_backup_buddy(Some(&friend_root), owner_account, true)
+        .unwrap();
+    // Mutual now: the copy is missing, so it is handed over and challenged once installed.
+    assert_eq!(
+        bounded(protocol::meet(
+            &owner,
+            owner_server.node.endpoint(),
+            friend_account,
+            now_ms()
+        ))
+        .await
+        .unwrap(),
+        protocol::MeetOutcome::Verified
+    );
+    let held = friend
+        .store()
+        .backup_buddies()
+        .held_file(owner_account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.1, backup.bytes());
+    let status = owner.backup_buddies_status().unwrap();
+    let buddy = status
+        .buddies
+        .iter()
+        .find(|buddy| buddy.account == friend_account)
+        .unwrap();
+    assert!(buddy.trusted && buddy.trusts_back);
+    assert_eq!(
+        buddy.verified.unwrap().backup_version,
+        status.own_backup.unwrap().backup_version
+    );
+    // An unchanged copy is only challenged again, never resent.
+    assert_eq!(
+        bounded(protocol::meet(
+            &owner,
+            owner_server.node.endpoint(),
+            friend_account,
+            now_ms()
+        ))
+        .await
+        .unwrap(),
+        protocol::MeetOutcome::Verified
+    );
+    // The owner's root fetches the held copy for its own endpoint, as a restored device does.
+    let owner_addr = owner_server.node.endpoint().addr();
+    let friend_addr = friend_server.node.endpoint().addr();
+    assert!(
+        bounded(retrieve_backup_for_restore(
+            &owner,
+            owner_server.node.endpoint(),
+            friend_addr.clone(),
+            owner_root.root(),
+            IrohEndpointId::from_bytes(*owner_addr.id.as_bytes()),
+        ))
+        .await
+    );
+    assert_eq!(
+        owner
+            .pending_account_backup_adoption()
+            .unwrap()
+            .unwrap()
+            .blob(),
+        backup.bytes()
+    );
+    // A request signed for another claimant endpoint is refused.
+    assert!(
+        !bounded(retrieve_backup_for_restore(
+            &owner,
+            owner_server.node.endpoint(),
+            friend_addr,
+            owner_root.root(),
+            IrohEndpointId::from_bytes([9; 32]),
+        ))
+        .await
+    );
+    // The friend revokes: its copy goes, and the owner's next meeting only exchanges.
+    friend
+        .set_backup_buddy(Some(&friend_root), owner_account, false)
+        .unwrap();
+    assert_eq!(
+        friend.store().backup_buddies().held(owner_account).unwrap(),
+        None
+    );
+    assert_eq!(
+        bounded(protocol::meet(
+            &owner,
+            owner_server.node.endpoint(),
+            friend_account,
+            now_ms()
+        ))
+        .await
+        .unwrap(),
+        protocol::MeetOutcome::Exchanged
+    );
+    assert!(
+        !owner
+            .store()
+            .backup_buddies()
+            .trust(owner_account, friend_account)
+            .unwrap()
+            .mutual()
+    );
+    owner_root.lock();
+    friend_root.lock();
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+    bounded(mailbox.close()).await;
+}

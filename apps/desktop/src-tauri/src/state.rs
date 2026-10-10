@@ -127,7 +127,11 @@ pub use dm_calls::{
     DmCallLogResponse, DmCallOwnerDto, DmCallSpeakersResponse, DmCallStartResponse,
     DmCallStateResponse,
 };
+pub(crate) mod account_backup_buddies;
 pub(crate) mod account_state_export;
+pub(crate) mod account_state_import;
+mod backup_production;
+pub(crate) use backup_production::PRODUCTION_INTERVAL as BACKUP_PRODUCTION_INTERVAL;
 mod device_unlock;
 mod dm_attachments;
 mod dm_fetch_cancellation;
@@ -289,6 +293,8 @@ pub struct DesktopState {
     #[cfg(test)]
     device_unlock_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
+    account_export_gates: AsyncMutex<NetworkOperationTestGates>,
+    #[cfg(test)]
     account_lifecycle_gates: AsyncMutex<NetworkOperationTestGates>,
     /// Parks `shutdown_network_with_content_deadline` immediately before
     /// `shutdown_content_storage`, after `self.operations` has already been
@@ -314,6 +320,8 @@ pub struct DesktopState {
     /// Status sharing and typing indicators (plan slices S44f and S45c; see
     /// `state/presence_settings.rs`).
     presence_settings: DesktopPresenceSettings,
+    /// Backups to trusted friends (P-ACCOUNT-BACKUP; see `state/backup_production.rs`).
+    backup_production: backup_production::BackupProduction,
     mirror_spaces: DesktopMirrorSpaces,
     /// What this machine knows of the account's devices beyond the account's own records (see
     /// `state/device_book.rs`).
@@ -1459,6 +1467,8 @@ impl DesktopState {
             #[cfg(test)]
             device_unlock_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
+            account_export_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
+            #[cfg(test)]
             account_lifecycle_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
             shutdown_teardown_gate: AsyncMutex::new(None),
@@ -1470,6 +1480,7 @@ impl DesktopState {
             relay_settings,
             relay_status: RelayStatusPublisher::default(),
             presence_settings,
+            backup_production: backup_production::BackupProduction::default(),
             mirror_spaces,
             device_book,
             app_lock,

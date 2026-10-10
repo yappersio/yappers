@@ -1,3 +1,4 @@
+mod account_backup_commands;
 #[cfg(target_os = "android")]
 mod android_audio;
 #[cfg(target_os = "android")]
@@ -280,6 +281,17 @@ pub fn run() {
             save_file_commands::save_recovery_words,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::export_account_backup,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            save_file_commands::import_account_backup,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            save_file_commands::stage_restore_account_backup,
+            account_backup_commands::resume_account_backup_import,
+            account_backup_commands::finish_account_backup_import,
+            account_backup_commands::account_backup_status,
+            account_backup_commands::set_backup_buddies,
+            account_backup_commands::back_up_to_buddies,
+            account_backup_commands::persist_backup_preferences,
+            account_backup_commands::set_backup_friends_enabled,
             scoped_commands::scoped_list_spaces,
             scoped_commands::scoped_spaces_dashboard,
             scoped_commands::scoped_create_space,
@@ -528,7 +540,53 @@ fn start_services(app: &AppHandle) {
     spawn_network_start(app.clone());
     spawn_content_storage_start(app.clone());
     spawn_content_gc(app.clone());
+    spawn_backup_production(app.clone());
     content_signals::spawn(app.clone());
+}
+
+/// P-ACCOUNT-BACKUP: produces the backup for trusted friends when the account's friends,
+/// blocks, Spaces or profile change, when the webview's settings change, and at least daily.
+/// A burst is coalesced into one production after a short quiet period, at most one runs at
+/// a time, and productions are spaced by a minimum gap.
+fn spawn_backup_production(app: AppHandle) {
+    use tokio::sync::broadcast::error::RecvError;
+    const QUIET: std::time::Duration = std::time::Duration::from_secs(30);
+    const MIN_GAP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+    let state = app.state::<state::DesktopState>();
+    let mut invalidations = state.subscribe_state_invalidations();
+    let wake = state.backup_production_wake();
+    tauri::async_runtime::spawn(async move {
+        let mut daily = tokio::time::interval(state::BACKUP_PRODUCTION_INTERVAL);
+        daily.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last: Option<tokio::time::Instant> = None;
+        loop {
+            tokio::select! {
+                _ = daily.tick() => {}
+                () = wake.notified() => {}
+                received = invalidations.recv() => match received {
+                    Ok(invalidation) if !invalidation.scopes.as_slice().iter().any(|scope| matches!(
+                        scope,
+                        hub_app::StateInvalidationScope::AccountProjection
+                            | hub_app::StateInvalidationScope::SpaceList
+                    )) => continue,
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return,
+                },
+            }
+            let quiet_until = tokio::time::Instant::now() + QUIET;
+            let not_before = last.map_or(quiet_until, |last| (last + MIN_GAP).max(quiet_until));
+            tokio::time::sleep_until(not_before).await;
+            // What arrived meanwhile is part of this production.
+            while invalidations.try_recv().is_ok() {}
+            if app
+                .state::<state::DesktopState>()
+                .produce_backup_for_buddies()
+                .await
+            {
+                last = Some(tokio::time::Instant::now());
+            }
+        }
+    });
 }
 
 fn spawn_network_start(app: AppHandle) {

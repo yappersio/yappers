@@ -1,4 +1,4 @@
-fn provider_address(
+pub(crate) fn provider_address(
     app: &HubApp,
     local: AccountId,
     owner: AccountId,

@@ -308,6 +308,14 @@ impl AccountProtocolServer {
                         identity.iroh_endpoint_id(),
                     ),
                 )?
+                .accept_handler(
+                    HubProtocol::AccountBackup,
+                    crate::account_backup_buddies::BackupBuddyHandler::new(
+                        Arc::clone(&app),
+                        identity.account_id(),
+                        identity.iroh_endpoint_id(),
+                    ),
+                )?
                 .accept_voice_link(voice_link_handler)
         })();
         let mut builder = match builder {

@@ -7,9 +7,10 @@ use std::{
 };
 
 use hub_core::{
-    ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
-    ALPN_DM_HISTORY, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX,
-    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_PROFILE_PHOTO, ALPN_VOICE_LINK,
+    ALPN_ACCOUNT_BACKUP, ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG,
+    ALPN_DEVICE_SYNC, ALPN_DM_HISTORY, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO,
+    ALPN_MAILBOX, ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_PROFILE_PHOTO,
+    ALPN_VOICE_LINK,
 };
 use iroh::{
     Endpoint,
@@ -249,6 +250,7 @@ pub enum HubProtocol {
     FriendRecovery,
     RestoreRendezvous,
     ProfilePhoto,
+    AccountBackup,
 }
 
 impl HubProtocol {
@@ -271,6 +273,7 @@ impl HubProtocol {
             Self::FriendRecovery => hub_core::ALPN_FRIEND_RECOVERY,
             Self::RestoreRendezvous => hub_core::ALPN_RESTORE_RENDEZVOUS,
             Self::ProfilePhoto => ALPN_PROFILE_PHOTO,
+            Self::AccountBackup => ALPN_ACCOUNT_BACKUP,
         }
     }
 
@@ -293,6 +296,7 @@ impl HubProtocol {
             Self::FriendRecovery => "friend-recovery",
             Self::RestoreRendezvous => "restore-rendezvous",
             Self::ProfilePhoto => "profile-photo",
+            Self::AccountBackup => "account-backup",
         }
     }
 }

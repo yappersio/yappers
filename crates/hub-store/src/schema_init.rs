@@ -69,7 +69,10 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// 110, which is dropped unread; a store holding owner rows builds it after the open.
 /// Schema 119 (R01): the replay bindings in store-wide admission order, so the oldest go past
 /// the global bound; the step orders a store's existing bindings once, in key order.
-pub const CURRENT_SCHEMA_VERSION: u64 = 119;
+/// Schema 120 (P-ACCOUNT-BACKUP): the backup-file adoption journal, backup trust statements,
+/// copies held for trusted friends with their metadata, and own holders' possession checks,
+/// all empty. The step reads no existing row and grants no trust.
+pub const CURRENT_SCHEMA_VERSION: u64 = 120;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -91,7 +94,7 @@ const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
 const PHYSICAL_OWNER_LOCATORS: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("physical_owner_locators");
 
-static MIGRATIONS: [Migration; 44] = [
+static MIGRATIONS: [Migration; 45] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -557,6 +560,25 @@ static MIGRATIONS: [Migration; 44] = [
         removed_tables: &[],
         apply: crate::inbox::replay_order::initialize_or_repair_in_write,
     },
+    Migration {
+        from: 119,
+        added_tables: &[
+            "account_backup_adoptions",
+            "backup_trust_records",
+            "backup_held_copies",
+            "backup_held_meta",
+            "backup_holder_checks",
+        ],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
+            write.open_table(schema::BACKUP_TRUST_RECORDS)?;
+            write.open_table(schema::BACKUP_HELD_COPIES)?;
+            write.open_table(schema::BACKUP_HELD_META)?;
+            write.open_table(schema::BACKUP_HOLDER_CHECKS)?;
+            Ok(())
+        },
+    },
 ];
 
 #[cfg(test)]
@@ -665,6 +687,11 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_HISTORY_WINDOW)?;
     write.open_table(schema::ROOM_SCOPED_BACKFILL_CURSORS)?;
     write.open_table(schema::REPLAY_ORDER)?;
+    write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
+    write.open_table(schema::BACKUP_TRUST_RECORDS)?;
+    write.open_table(schema::BACKUP_HELD_COPIES)?;
+    write.open_table(schema::BACKUP_HELD_META)?;
+    write.open_table(schema::BACKUP_HOLDER_CHECKS)?;
     Ok(())
 }
 
@@ -1159,7 +1186,7 @@ mod schema_114_cleanup_repair_tests {
         );
         initialize(&database).unwrap();
         let after = snapshot(&database);
-        assert_eq!(after.0.len(), 204);
+        assert_eq!(after.0.len(), 209);
         assert_eq!(
             after.1,
             vec![(
@@ -1196,7 +1223,7 @@ mod schema_114_cleanup_repair_tests {
         assert_eq!(snapshot(&database), before);
         initialize(&database).unwrap();
         let after = snapshot(&database);
-        assert_eq!(after.0.len(), 204);
+        assert_eq!(after.0.len(), 209);
         assert_eq!(
             after.1,
             vec![(

@@ -1,4 +1,5 @@
-//! Local account-state export only; no holder transport or restore adoption.
+//! Local account-state export: the sealed backup file. Adoption is `account_state_import`;
+//! the copies friends keep are `account_backup_buddies`.
 use crate::{DeviceAuthorityStatus, HubApp};
 use hub_core::{
     account_state_export::{
@@ -30,13 +31,13 @@ impl PendingAccountStateExport {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
-    /// Same-directory atomic replacement. Failed staging/promotion retains the prior file.
-    /// A successful return means file promotion succeeded; no backup-holder status is implied.
-    pub fn save(
+    /// Expensive Crypto verification, file write and sync. No native operations
+    /// guard is needed; output is a staged file, never Saved or adopted.
+    pub fn stage(
         &self,
         app: &HubApp,
         destination: &Path,
-    ) -> Result<AccountStateExportSaveOutcome, AccountStateExportError> {
+    ) -> Result<StagedAccountStateExport, AccountStateExportError> {
         let _operation = app
             .account_backup_operations
             .lock()
@@ -69,16 +70,51 @@ impl PendingAccountStateExport {
         staged.write_all(&self.bytes)?;
         staged.as_file().sync_all()?;
         let staged_path = staged.into_temp_path();
+        let prepared = app
+            .store()
+            .own_account_backup_versions()
+            .prepare_export_promotion(&self.binding, &verified)?;
+        Ok(StagedAccountStateExport {
+            prepared,
+            admitted,
+            staged_path,
+        })
+    }
+    /// Synchronous convenience API; native callers stage, then promote briefly.
+    pub fn save(
+        &self,
+        app: &HubApp,
+        destination: &Path,
+    ) -> Result<AccountStateExportSaveOutcome, AccountStateExportError> {
+        self.stage(app, destination)?.promote(app)
+    }
+}
+/// Opaque synchronized ciphertext staging. Dropping it never changes the previous
+/// export. No large hashing, encryption, source reduction or full-file write runs
+/// in promote; the Store's captured authority/identity/floor guard remains final.
+pub struct StagedAccountStateExport {
+    prepared: hub_store::OwnAccountBackupPreparedPromotion,
+    admitted: hub_store::AdmittedAccountExportDestination,
+    staged_path: tempfile::TempPath,
+}
+impl StagedAccountStateExport {
+    pub fn promote(
+        self,
+        app: &HubApp,
+    ) -> Result<AccountStateExportSaveOutcome, AccountStateExportError> {
+        // The Store's short identity/floor writer is sufficient. Taking App's
+        // backup-operation mutex here could queue a native guard behind another
+        // export's encryption/full-file staging and recreate the long lock.
         let durable = app
             .store()
             .own_account_backup_versions()
-            .promote_current_export(&self.binding, &verified, || {
-                admitted
+            .promote_prepared_export(&self.prepared, || {
+                self.admitted
                     .revalidate(app.store().data_dir())
                     .map_err(|error| {
                         std::io::Error::new(std::io::ErrorKind::PermissionDenied, error)
                     })?;
-                hub_store::durable_account_export_replace(&staged_path, destination)
+                hub_store::durable_account_export_replace(&self.staged_path, self.admitted.path())
             })?;
         Ok(if durable {
             AccountStateExportSaveOutcome::Saved
@@ -87,6 +123,7 @@ impl PendingAccountStateExport {
         })
     }
 }
+
 #[derive(Debug, thiserror::Error)]
 pub enum AccountStateExportError {
     #[error(transparent)]
@@ -765,5 +802,36 @@ mod tests {
         let endpoints = current_peer_endpoints(root.account_id(), &ops).unwrap();
         assert_eq!(endpoints, vec![current_endpoint]);
         assert!(!endpoints.contains(&old_endpoint));
+    }
+    #[test]
+    fn staged_export_rechecks_new_signed_floor_before_atomic_promotion() {
+        let dir = tempfile::tempdir().unwrap();
+        let export_dir = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(dir.path())).unwrap();
+        let password = VaultPassword::new("staged-export-floor-test");
+        app.create_account(InitialVaultProtector::Password(&password))
+            .unwrap();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(
+                VaultKey::new(identity.account_id(), VaultRecordKind::Root),
+                &password,
+                1000,
+            )
+            .unwrap();
+        let destination = export_dir.path().join("backup.hubabk");
+        std::fs::write(&destination, b"previous-valid-copy").unwrap();
+        let pending = app
+            .export_account_state(Some(&root), prefs(), &mut OsEntropy)
+            .unwrap();
+        let staged = pending.stage(&app, &destination).unwrap();
+        let _newer = app
+            .export_account_state(Some(&root), prefs(), &mut OsEntropy)
+            .unwrap();
+        assert!(staged.promote(&app).is_err());
+        assert_eq!(std::fs::read(destination).unwrap(), b"previous-valid-copy");
+        assert_eq!(app.store().local_identity().unwrap(), Some(identity));
     }
 }

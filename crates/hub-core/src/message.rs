@@ -49,6 +49,9 @@ pub enum MessageType {
     ProfilePhotoRequest = 0x0025,
     ProfilePhotoResponse = 0x0026,
     DmTyping = 0x0027,
+    BackupBuddyRequest = 0x0028,
+    BackupBuddyResponse = 0x0029,
+    BackupFileChunk = 0x002a,
 }
 
 impl MessageType {
@@ -95,6 +98,9 @@ impl MessageType {
             0x0025 => Some(Self::ProfilePhotoRequest),
             0x0026 => Some(Self::ProfilePhotoResponse),
             0x0027 => Some(Self::DmTyping),
+            0x0028 => Some(Self::BackupBuddyRequest),
+            0x0029 => Some(Self::BackupBuddyResponse),
+            0x002a => Some(Self::BackupFileChunk),
             _ => None,
         }
     }

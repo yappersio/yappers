@@ -672,6 +672,23 @@ macro_rules! closed_u16_registry {
 }
 
 closed_u16_registry!(
+    /// Backup-buddy request registry (P-ACCOUNT-BACKUP).
+    BackupBuddyRequestKind {
+        MEET = 1,
+        OFFER = 2,
+        RETRIEVE = 3,
+    }
+);
+closed_u16_registry!(
+    /// Backup-buddy response outcome registry (P-ACCOUNT-BACKUP).
+    BackupBuddyOutcome {
+        OK = 1,
+        NOT_TRUSTED = 2,
+        REFUSED = 3,
+        NOT_HELD = 4,
+    }
+);
+closed_u16_registry!(
     /// Root-governance action registry.
     GovernanceActionKind {
         AUTHORIZE = 1,

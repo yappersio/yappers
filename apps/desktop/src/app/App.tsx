@@ -8,6 +8,7 @@ import {
   revealWindow,
 } from "../bridge/windowChromeBridge";
 import { DeadhandOwner } from "../features/deadhand/DeadhandOwner";
+import { AccountBackupOwner } from "../features/settings/AccountBackupOwner";
 import { AppLockOwner } from "../features/lock/AppLockOwner";
 import { useAppLockCovers } from "../features/lock/appLockStore";
 import { appliedAppearanceStore } from "../shared/theme/applyAppearance";
@@ -103,6 +104,7 @@ export function App() {
       <DeadhandOwner />
       <AppLockOwner>
         <StartupStoreNoticeOwner />
+        <AccountBackupOwner />
         <ShellGate state={state} onSnapshot={acceptSnapshot} />
         <ToastHost />
       </AppLockOwner>

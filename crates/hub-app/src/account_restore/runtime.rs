@@ -678,7 +678,13 @@ async fn attempt(
                         let body=RecoveryReadUnsigned{version:WireVersion::new(),request_id:request.unsigned.request_id,account_id:status.account_id,service_endpoint_id:IrohEndpointId::from_bytes(*candidate.id.as_bytes()),claimant_endpoint_id:status.endpoint_id,nonce,expected:None,after:None,limit:512,ext:Default::default()};
                         let signed=keys.root.root().sign_recovery_read(body).map_err(|_|Reason::InvalidHistory)?;
                         let endpoint=endpoint.clone();
-                        active.spawn(async move { tokio::time::timeout(FRIEND_FETCH_TIMEOUT, MailboxClient::new_friend_recovery().fetch_recovery_closure(&endpoint,candidate,&signed)).await.unwrap_or(Err(RecoveryReadError::Unavailable)) });
+                        let (backup_app,backup_keys,claimant)=(Arc::clone(app),Arc::clone(keys),status.endpoint_id);
+                        active.spawn(async move {
+                            let history=tokio::time::timeout(FRIEND_FETCH_TIMEOUT, MailboxClient::new_friend_recovery().fetch_recovery_closure(&endpoint,candidate.clone(),&signed)).await.unwrap_or(Err(RecoveryReadError::Unavailable));
+                            // P-ACCOUNT-BACKUP: the same friend may hold this account's backup; a verified copy waits in the adoption journal.
+                            let _=tokio::time::timeout(FRIEND_FETCH_TIMEOUT, crate::account_backup_buddies::retrieve_backup_for_restore(&backup_app,&endpoint,candidate,backup_keys.root.root(),claimant)).await;
+                            history
+                        });
                     },
                     result=active.join_next(),if !active.is_empty()=>{
                         match result {

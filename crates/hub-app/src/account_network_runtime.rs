@@ -138,6 +138,7 @@ pub enum AccountNetworkChildRuntime {
     ScopedRoomSessions,
     ProfilePublication,
     ProfilePhotos,
+    BackupBuddies,
     DmHistory,
     CachedMirrors,
     AccountSync,
@@ -161,6 +162,7 @@ impl AccountNetworkChildRuntime {
             Self::ScopedRoomSessions => "scoped_room_sessions",
             Self::ProfilePublication => "profile_publication",
             Self::ProfilePhotos => "profile_photos",
+            Self::BackupBuddies => "backup_buddies",
             Self::DmHistory => "dm_history",
             Self::CachedMirrors => "cached_mirrors",
             Self::AccountSync => "account_sync",
@@ -317,6 +319,8 @@ pub struct AccountNetworkRuntime {
     /// Plan slice S47a: sends the local profile to contacts and Spaces.
     profile_publication: ProfilePublicationRuntime,
     profile_photos: crate::profile_photo::ProfilePhotoRuntime,
+    /// P-ACCOUNT-BACKUP: meets the account's backup buddies.
+    backup_buddies: crate::account_backup_buddies::BackupBuddyRuntime,
     dm_history: crate::dm_history::DmHistoryRuntime,
     cached_mirrors: Option<crate::scoped_room::CachedMirrorRuntime>,
     relationship_publication: RelationshipPublicationRuntime,
@@ -548,6 +552,11 @@ impl AccountNetworkRuntime {
             server.signing_device(),
             content.as_ref().map(|content| content.blobs.clone()),
         );
+        let backup_buddies = crate::account_backup_buddies::BackupBuddyRuntime::spawn(
+            Arc::clone(&app),
+            server.endpoint().clone(),
+            server.identity().account_id(),
+        );
         let dm_history = crate::dm_history::DmHistoryRuntime::spawn(
             Arc::clone(&app),
             server.endpoint().clone(),
@@ -583,6 +592,7 @@ impl AccountNetworkRuntime {
             scoped_room_sessions: backgrounds.scoped_room_sessions,
             profile_publication: backgrounds.profile_publication,
             profile_photos,
+            backup_buddies,
             dm_history,
             cached_mirrors,
             inbox_processing,
@@ -1471,6 +1481,7 @@ impl AccountNetworkRuntime {
             scoped_room_sessions,
             profile_publication,
             profile_photos,
+            backup_buddies,
             dm_history,
             cached_mirrors,
             relationship_publication,
@@ -1508,6 +1519,11 @@ impl AccountNetworkRuntime {
             &mut first_failed,
             AccountNetworkChildRuntime::ProfilePhotos,
             profile_photos.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::BackupBuddies,
+            backup_buddies.shutdown().await.is_err(),
         );
         observe_child_shutdown(
             &mut first_failed,

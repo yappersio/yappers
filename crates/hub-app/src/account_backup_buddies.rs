@@ -1,0 +1,181 @@
+//! P-ACCOUNT-BACKUP backup buddies (see `hub_core::account_backup_buddy`).
+//!
+//! An account trusts any number of accepted friends with its backup, each by a statement its
+//! root signs, so changing trust needs the unlocked root. Two friends hold each
+//! other's encrypted backup only while both statements grant it; a revocation by either side
+//! drops the copy. This device hands out its account's newest backup -- produced only while the
+//! root is unlocked -- and, at each meeting, challenges a buddy's copy and sends the newest one
+//! when the copy is missing, stale or fails the challenge (see `protocol` and `runtime`). A
+//! device restored from the recovery words fetches the copy a friend holds (see
+//! [`retrieve_backup_for_restore`]).
+use hub_core::{
+    account_backup_buddy::BackupTrustUnsigned,
+    codec::OpaqueExtensions,
+    ids::AccountId,
+    wire::{ContactState, WireVersion},
+};
+use hub_crypto::RootVaultSession;
+use hub_store::{BackupBuddyStoreError, BackupHolderCheck, HeldBackupMeta, HoldOutcome};
+
+use crate::HubApp;
+
+mod protocol;
+mod runtime;
+
+pub(crate) use protocol::{BackupBuddyHandler, retrieve_backup_for_restore};
+pub(crate) use runtime::BackupBuddyRuntime;
+
+/// One friend this account exchanges backup trust with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupBuddy {
+    pub account: AccountId,
+    /// This account's standing statement grants trust.
+    pub trusted: bool,
+    /// The friend's standing statement grants trust back.
+    pub trusts_back: bool,
+    /// The newest copy of this account's backup the friend proved it holds.
+    pub verified: Option<BackupHolderCheck>,
+    /// The copy this device holds of the friend's backup.
+    pub holding: Option<HeldBackupMeta>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupBuddiesStatus {
+    /// This account's newest backup, which this device hands out.
+    pub own_backup: Option<HeldBackupMeta>,
+    pub buddies: Vec<BackupBuddy>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BackupBuddyError {
+    #[error("no account is open on this device")]
+    NoAccount,
+    #[error("backup waiting for unlock")]
+    WaitingForUnlock,
+    #[error("only an accepted friend can be a backup buddy")]
+    NotAFriend,
+    #[error(transparent)]
+    Buddies(#[from] BackupBuddyStoreError),
+    #[error(transparent)]
+    Store(#[from] hub_store::StoreError),
+    #[error(transparent)]
+    Crypto(#[from] hub_crypto::CryptoError),
+    #[error(transparent)]
+    AccountView(#[from] crate::RebuildAccountViewError),
+}
+
+impl HubApp {
+    /// Grants or revokes this account's trust in `peer` with a statement the unlocked root
+    /// signs. Granting needs an accepted, unblocked friend; revoking always works.
+    pub fn set_backup_buddy(
+        &self,
+        root: Option<&RootVaultSession>,
+        peer: AccountId,
+        granted: bool,
+    ) -> Result<(), BackupBuddyError> {
+        let root = root.ok_or(BackupBuddyError::WaitingForUnlock)?;
+        let local = self
+            .store()
+            .local_identity()?
+            .ok_or(BackupBuddyError::NoAccount)?
+            .account_id();
+        if root.root().account_id() != local {
+            return Err(BackupBuddyError::WaitingForUnlock);
+        }
+        if peer == local {
+            return Err(BackupBuddyError::NotAFriend);
+        }
+        if granted && !self.is_backup_friend(local, peer)? {
+            return Err(BackupBuddyError::NotAFriend);
+        }
+        let standing = self.store().backup_buddies().trust(local, peer)?;
+        let sequence = standing
+            .own
+            .as_ref()
+            .map_or(1, |own| own.unsigned.sequence.saturating_add(1));
+        let statement = root.root().sign_backup_trust(BackupTrustUnsigned {
+            version: WireVersion::new(),
+            grantor: local,
+            grantee: peer,
+            sequence,
+            granted,
+            ext: OpaqueExtensions::default(),
+        })?;
+        self.store()
+            .backup_buddies()
+            .record_trust(local, &statement)?;
+        self.backup_buddy_wake.notify_one();
+        Ok(())
+    }
+
+    /// Keeps `file` -- a backup this account's unlocked root just sealed -- as the newest copy
+    /// this device hands out to its buddies.
+    pub fn keep_own_backup_for_buddies(
+        &self,
+        file: &[u8],
+        now_ms: u64,
+    ) -> Result<HoldOutcome, BackupBuddyError> {
+        let local = self
+            .store()
+            .local_identity()?
+            .ok_or(BackupBuddyError::NoAccount)?
+            .account_id();
+        let outcome = self
+            .store()
+            .backup_buddies()
+            .hold(local, local, file, now_ms)?;
+        self.backup_buddy_wake.notify_one();
+        Ok(outcome)
+    }
+
+    /// Every friend with a backup trust statement either way, with what each holds.
+    pub fn backup_buddies_status(&self) -> Result<BackupBuddiesStatus, BackupBuddyError> {
+        let local = self
+            .store()
+            .local_identity()?
+            .ok_or(BackupBuddyError::NoAccount)?
+            .account_id();
+        let buddies = self.store().backup_buddies();
+        let checks = buddies.holder_checks()?;
+        let held = buddies.held_copies()?;
+        let mut status = BackupBuddiesStatus {
+            own_backup: held.iter().find(|copy| copy.owner == local).copied(),
+            buddies: Vec::new(),
+        };
+        for (account, standing) in buddies.standings(local)? {
+            status.buddies.push(BackupBuddy {
+                account,
+                trusted: standing.own_granted(),
+                trusts_back: standing
+                    .peer
+                    .as_ref()
+                    .is_some_and(|peer| peer.unsigned.granted),
+                verified: checks.iter().find(|check| check.holder == account).copied(),
+                holding: held.iter().find(|copy| copy.owner == account).copied(),
+            });
+        }
+        Ok(status)
+    }
+
+    /// An accepted friend this account has not blocked.
+    pub(crate) fn is_backup_friend(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+    ) -> Result<bool, BackupBuddyError> {
+        if self.account_block(local, peer)?.is_some() {
+            return Ok(false);
+        }
+        let view = self.current_account_view(local)?;
+        Ok(view
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .any(|contact| contact.peer_account == peer && contact.state == ContactState::ACCEPTED))
+    }
+}
+
+#[cfg(test)]
+mod tests;

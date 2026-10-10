@@ -254,6 +254,15 @@ mod tests {
             .unwrap();
         // Schema 119 added the replay order table.
         write.delete_table(schema::REPLAY_ORDER).unwrap();
+        for table in [
+            schema::ACCOUNT_BACKUP_ADOPTIONS,
+            schema::BACKUP_TRUST_RECORDS,
+            schema::BACKUP_HELD_COPIES,
+            schema::BACKUP_HELD_META,
+            schema::BACKUP_HOLDER_CHECKS,
+        ] {
+            write.delete_table(table).unwrap();
+        }
         // Schema 118 replaced the owner-locator table; a 116 store still has the old one.
         write
             .delete_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)

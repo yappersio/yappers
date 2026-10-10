@@ -4,6 +4,7 @@
 //! keeps only stable crate boundaries and protocol names.
 
 pub mod account_backup;
+pub mod account_backup_buddy;
 pub mod account_governance;
 pub mod account_state_export;
 pub mod account_view;
@@ -147,6 +148,7 @@ pub const ALPN_VOICE_LINK: &[u8] = b"/hub/voice-link/1";
 /// P-MULTI-DEVICE-DM, D2: the DM history log session between current siblings (`dm_history`).
 pub const ALPN_DM_HISTORY: &[u8] = b"/hub/dm-history/1";
 pub const ALPN_PROFILE_PHOTO: &[u8] = b"/hub/profile-photo/1";
+pub const ALPN_ACCOUNT_BACKUP: &[u8] = b"/hub/account-backup/1";
 
 pub const MVP_ALPNS: [&[u8]; 8] = [
     ALPN_FRIEND_REQUEST,
