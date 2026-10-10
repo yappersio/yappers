@@ -596,8 +596,12 @@ async fn a_used_up_link_admits_its_uses_then_refuses() {
         max_uses: Some(1),
         ..PLAIN_LINK
     };
-    let (room_id, _, link) =
-        owner_creates_space_with_history_and_link(&owner, RoomScopedJoinPolicy::OPEN, options, base);
+    let (room_id, _, link) = owner_creates_space_with_history_and_link(
+        &owner,
+        RoomScopedJoinPolicy::OPEN,
+        options,
+        base,
+    );
 
     let network = MemoryNetwork::new();
     let owner_runtime = spawn_runtime(&owner, &network);
@@ -654,7 +658,13 @@ async fn a_reset_link_refuses_the_old_key() {
         None
     );
     let shown = rooms
-        .join_link(&owner.device, room_id, new.link_operation_id(), hint, base + 80)
+        .join_link(
+            &owner.device,
+            room_id,
+            new.link_operation_id(),
+            hint,
+            base + 80,
+        )
         .expect("owner shows its link again");
     assert_eq!(shown, new);
     let links = rooms
@@ -740,8 +750,12 @@ async fn a_link_asking_for_approval_queues_under_an_open_policy() {
         requires_approval: true,
         ..PLAIN_LINK
     };
-    let (room_id, _, link) =
-        owner_creates_space_with_history_and_link(&owner, RoomScopedJoinPolicy::OPEN, options, base);
+    let (room_id, _, link) = owner_creates_space_with_history_and_link(
+        &owner,
+        RoomScopedJoinPolicy::OPEN,
+        options,
+        base,
+    );
 
     let network = MemoryNetwork::new();
     let owner_runtime = spawn_runtime(&owner, &network);
@@ -803,9 +817,11 @@ async fn an_approval_reaches_every_gatekeeper() {
         .expect("owner appoints the admin");
     let holds_invite = |account: &TestAccount| {
         governance::state(&account.app, room_id).is_ok_and(|state| {
-            state.permission_of(admin_account).is_some_and(|permissions| {
-                permissions.contains(hub_core::room_permissions::RoomPermissions::INVITE)
-            })
+            state
+                .permission_of(admin_account)
+                .is_some_and(|permissions| {
+                    permissions.contains(hub_core::room_permissions::RoomPermissions::INVITE)
+                })
         })
     };
     wait_for(|| holds_invite(&admin)).await;

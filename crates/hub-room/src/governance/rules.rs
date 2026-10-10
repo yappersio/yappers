@@ -2636,8 +2636,11 @@ impl<'a> Ctx<'a> {
             Action::SpaceCreated(_) => self.space_created(node),
             Action::ChannelCreated(_) => self.channel_created(node),
             Action::TargetInviteCreated(invite) => {
-                let verdict =
-                    self.require(node, RoomPermissions::INVITE, Reason::InvitePermissionDenied)?;
+                let verdict = self.require(
+                    node,
+                    RoomPermissions::INVITE,
+                    Reason::InvitePermissionDenied,
+                )?;
                 match invite.ext.link {
                     Some(link) if verdict.is_effective() => self.link_admits(node, link),
                     _ => Ok(verdict),
@@ -3002,10 +3005,7 @@ impl<'a> Ctx<'a> {
         {
             return Ok(no_effect(Reason::JoinLinkUsedUp));
         }
-        if !self
-            .standing_at(link, node)?
-            .holds(RoomPermissions::INVITE)
-        {
+        if !self.standing_at(link, node)?.holds(RoomPermissions::INVITE) {
             return Ok(no_effect(Reason::JoinLinkCreatorLostRight));
         }
         Ok(GovernanceVerdict::Effective)

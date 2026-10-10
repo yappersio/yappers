@@ -35,7 +35,10 @@ use crate::{HubApp, StateInvalidationScope};
 use super::{authoring, governance, sync::WriterQueue, voice_presence::presence_now_ms};
 
 /// `request`, as a relay carries it.
-pub(super) fn relayed(request: &RoomScopedJoinRequest, denied: bool) -> RoomScopedRelayedJoinRequest {
+pub(super) fn relayed(
+    request: &RoomScopedJoinRequest,
+    denied: bool,
+) -> RoomScopedRelayedJoinRequest {
     RoomScopedRelayedJoinRequest {
         requester_account_id: request.requester_account_id,
         requested_at_ms: request.requested_at_ms,
@@ -153,7 +156,10 @@ pub(super) fn received(
         match outcome {
             Ok(written) => changed |= written,
             Err(error) => {
-                tracing::debug!(?error, "scoped join requests: a relayed request was not kept");
+                tracing::debug!(
+                    ?error,
+                    "scoped join requests: a relayed request was not kept"
+                );
             }
         }
     }

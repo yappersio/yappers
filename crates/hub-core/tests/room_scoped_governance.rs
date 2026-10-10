@@ -373,7 +373,9 @@ fn a_join_link_subject_is_tag_24_with_its_link_id() {
     assert!(!UnknownGovernancePart::Subject(24).is_critical());
     // A body of another length is malformed, and a zero id is refused.
     assert!(decode_canonical_body::<SubjectKey>(&[0x18, 0x01, 0x00]).is_err());
-    assert!(encode_canonical_body(&SubjectKey::JoinLink(RoomOperationId::from_bytes([0; 32]))).is_err());
+    assert!(
+        encode_canonical_body(&SubjectKey::JoinLink(RoomOperationId::from_bytes([0; 32]))).is_err()
+    );
     let forged = SubjectKey::Unknown {
         tag: 24,
         body: UnknownSubjectBody::new(&[0x5a; 32]).unwrap(),

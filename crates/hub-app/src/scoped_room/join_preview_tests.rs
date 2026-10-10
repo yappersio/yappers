@@ -122,8 +122,8 @@ fn join_link(owner: &TestAccount, room_id: RoomId) -> String {
         answering_hint(),
     )
     .with_display_hint(display_hint)
-        .and_then(ScopedJoinLink::into_text)
-        .expect("a join link")
+    .and_then(ScopedJoinLink::into_text)
+    .expect("a join link")
 }
 
 /// Answers every preview the endpoint of `answering_secret` receives on

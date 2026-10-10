@@ -194,8 +194,7 @@ pub use scoped_space_settings::{
     ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse, ScopedDenyJoinRequestResponse,
     ScopedFetchSpaceAvatarResponse, ScopedHistoryPolicyResponse, ScopedJoinLinkResponse,
     ScopedJoinLinksResponse, ScopedJoinPolicyResponse, ScopedMessageSearchResponse,
-    ScopedOperationResponse,
-    ScopedPendingJoinRequestsResponse, ScopedRedeemJoinLinkResponse,
+    ScopedOperationResponse, ScopedPendingJoinRequestsResponse, ScopedRedeemJoinLinkResponse,
     ScopedSpaceAvatarImageResponse,
 };
 pub(crate) use scoped_spaces::ScopedErrorKind;

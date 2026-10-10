@@ -5586,8 +5586,7 @@ async fn redeem_join_link_over_dial(
         note,
     };
     let outcome =
-        establish_and_redeem_join_link(Arc::clone(app), link, session, device, ask, now_ms)
-            .await?;
+        establish_and_redeem_join_link(Arc::clone(app), link, session, device, ask, now_ms).await?;
     Ok(JoinLinkRedemptionOutcome {
         room_id,
         peer_account_id,

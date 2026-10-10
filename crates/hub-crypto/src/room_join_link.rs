@@ -60,7 +60,10 @@ impl RoomJoinLinkKey {
 
     /// Proves possession of this key for one session: the signature a join
     /// request carries.
-    pub fn prove(&self, possession: &RoomJoinLinkPossession) -> Result<Ed25519Signature, CryptoError> {
+    pub fn prove(
+        &self,
+        possession: &RoomJoinLinkPossession,
+    ) -> Result<Ed25519Signature, CryptoError> {
         possession
             .validate_shape()
             .map_err(|_| CryptoError::InvalidProtocolBody)?;
@@ -235,7 +238,9 @@ mod tests {
         // Another session's transcript, the same link.
         assert!(verify_join_link_possession(key.public_key(), &possession(4), signature).is_err());
         let other = RoomJoinLinkKey::generate(&mut FixedEntropy(77)).unwrap();
-        assert!(verify_join_link_possession(other.public_key(), &possession(3), signature).is_err());
+        assert!(
+            verify_join_link_possession(other.public_key(), &possession(3), signature).is_err()
+        );
         // Another link of the same key.
         let mut moved = possession(3);
         moved.link_operation_id = RoomOperationId::from_bytes([5; 32]);
@@ -255,7 +260,10 @@ mod tests {
             link_key: key.public_key(),
         };
         let seal = seal_join_link_key(&owner_device, &scope, &key, &mut FixedEntropy(31)).unwrap();
-        assert_eq!(open_join_link_key(&owner_device, &scope, &seal).unwrap(), key);
+        assert_eq!(
+            open_join_link_key(&owner_device, &scope, &seal).unwrap(),
+            key
+        );
 
         assert!(open_join_link_key(&device(41), &scope, &seal).is_err());
         for moved in [

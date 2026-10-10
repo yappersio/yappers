@@ -2056,9 +2056,9 @@ impl GovernanceState {
         let Some(link) = self.join_link(link_operation_id) else {
             return false;
         };
-        let used_up = link.max_uses.is_some_and(|max_uses| {
-            self.join_link_uses(link_operation_id) >= u32::from(max_uses)
-        });
+        let used_up = link
+            .max_uses
+            .is_some_and(|max_uses| self.join_link_uses(link_operation_id) >= u32::from(max_uses));
         !self.join_link_revoked(link_operation_id)
             && link
                 .expires_at_ms

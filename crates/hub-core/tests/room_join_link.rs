@@ -95,7 +95,11 @@ fn join_link_kinds_are_ignorable_known_codes() {
             RoomScopedControlKind::JOIN_LINK_REVOKED,
         ),
     ] {
-        assert_eq!(code % 2, 0, "an older build stores a link record without effect");
+        assert_eq!(
+            code % 2,
+            0,
+            "an older build stores a link record without effect"
+        );
         assert_eq!(RoomScopedControlKind::from_code(code).unwrap(), kind);
     }
     assert_eq!(
@@ -291,7 +295,8 @@ fn a_join_request_relay_round_trips_and_refuses_bad_lists() {
     assert!(encode_canonical_body(&relay(vec![unnamed])).is_err());
 
     let longest_note = "n".repeat(280);
-    let full: Vec<RoomScopedRelayedJoinRequest> = (1..=ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES)
+    let full: Vec<RoomScopedRelayedJoinRequest> = (1
+        ..=ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES)
         .map(|account| relayed(u8::try_from(account).unwrap(), Some(&longest_note)))
         .collect();
     let encoded = encode_canonical_body(&relay(full)).unwrap();

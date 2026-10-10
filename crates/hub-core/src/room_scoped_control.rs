@@ -1995,14 +1995,10 @@ impl RoomScopedControlAction {
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::NEW_MEMBER_WAIT_SET, body)
     }
-    pub fn join_link_created(
-        body: &RoomJoinLinkCreatedAction,
-    ) -> Result<Self, CanonicalWireError> {
+    pub fn join_link_created(body: &RoomJoinLinkCreatedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::JOIN_LINK_CREATED, body)
     }
-    pub fn join_link_revoked(
-        body: &RoomJoinLinkRevokedAction,
-    ) -> Result<Self, CanonicalWireError> {
+    pub fn join_link_revoked(body: &RoomJoinLinkRevokedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::JOIN_LINK_REVOKED, body)
     }
     pub fn target_invite_accepted(
@@ -2315,14 +2311,10 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::NewMemberWaitSet)
             }
-            RoomScopedControlKind::JOIN_LINK_CREATED => {
-                decode_canonical_body(self.body.as_slice())
-                    .map(DecodedRoomScopedControlAction::JoinLinkCreated)
-            }
-            RoomScopedControlKind::JOIN_LINK_REVOKED => {
-                decode_canonical_body(self.body.as_slice())
-                    .map(DecodedRoomScopedControlAction::JoinLinkRevoked)
-            }
+            RoomScopedControlKind::JOIN_LINK_CREATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::JoinLinkCreated),
+            RoomScopedControlKind::JOIN_LINK_REVOKED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::JoinLinkRevoked),
             kind => Err(CanonicalWireError::Unknown(UnknownPart::Kind(kind.code()))),
         }
     }

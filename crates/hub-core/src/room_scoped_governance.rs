@@ -728,10 +728,9 @@ impl<'de> Deserialize<'de> for SubjectKey {
                     }
                     24 => {
                         let body = next!(sequence, BoundedBytes<UNKNOWN_SUBJECT_BODY_BYTES>);
-                        let bytes: [u8; 32] = body
-                            .as_slice()
-                            .try_into()
-                            .map_err(|_| de::Error::custom("join link subject body is not an id"))?;
+                        let bytes: [u8; 32] = body.as_slice().try_into().map_err(|_| {
+                            de::Error::custom("join link subject body is not an id")
+                        })?;
                         SubjectKey::JoinLink(RoomOperationId::from_bytes(bytes))
                     }
                     tag => {

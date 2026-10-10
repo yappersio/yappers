@@ -22,9 +22,9 @@ pub use content_moderation::{
 pub use governance::{
     BundleEpochStanding, CheckpointDigest, FUTURE_DATED_MS, Frontier, GovernanceDenial,
     GovernanceDeviceLoss, GovernanceDraft, GovernanceDraftError, GovernanceEvaluator,
-    GovernanceInput, GovernanceJoinLink, GovernanceLossRecord, GovernanceReference, GovernanceRefusal,
-    GovernanceRejectReason, GovernanceSnapshot, GovernanceState, GovernanceStub, GovernanceVerdict,
-    GovernanceWait, GovernanceWordFilterPart, GovernanceWordFilterVersion,
+    GovernanceInput, GovernanceJoinLink, GovernanceLossRecord, GovernanceReference,
+    GovernanceRefusal, GovernanceRejectReason, GovernanceSnapshot, GovernanceState, GovernanceStub,
+    GovernanceVerdict, GovernanceWait, GovernanceWordFilterPart, GovernanceWordFilterVersion,
     HEADER_CLOCK_ENTRY_BUDGET, InsertReport, MAX_VERDICT_CHANGES, MEMBER_COUNT_CACHE_BYTES,
     MemberCountCache, REMOVED_CHAIN_BOUND, RemoveReport, SubjectHeads, acceptance_header,
     governance_chain_ref, has_frontier,

@@ -140,7 +140,10 @@ fn a_used_up_link_mints_no_effective_invite() {
         verdict(&evaluator, second),
         no_effect(ScopedRejectReason::JoinLinkUsedUp)
     );
-    assert_eq!(verdict(&evaluator, concurrent), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, concurrent),
+        GovernanceVerdict::Effective
+    );
     let state = evaluator.state();
     assert_eq!(state.join_link_uses(link), 2);
     assert!(!state.join_link_admits(link, NOW_MS));

@@ -134,7 +134,10 @@ impl Store {
             .map_err(StoreError::from)?
         {
             let (row_key, value) = entry.map_err(StoreError::from)?;
-            keys.push((link_from_key(row_key.value())?, decode_value(value.value())?));
+            keys.push((
+                link_from_key(row_key.value())?,
+                decode_value(value.value())?,
+            ));
         }
         Ok(keys)
     }
@@ -213,8 +216,11 @@ fn decode_value(value: &[u8]) -> Result<OwnRoomLinkKey, OwnRoomLinkKeyError> {
     let id = |bytes: &[u8]| -> [u8; 32] { bytes.try_into().unwrap_or([0; 32]) };
     let owner = AccountId::from_bytes(id(take(32)));
     let device_id = DeviceId::from_bytes(id(take(32)));
-    let device_generation =
-        u32::from_be_bytes(take(4).try_into().map_err(|_| OwnRoomLinkKeyError::Corrupt)?);
+    let device_generation = u32::from_be_bytes(
+        take(4)
+            .try_into()
+            .map_err(|_| OwnRoomLinkKeyError::Corrupt)?,
+    );
     let link_key = Ed25519PublicKey::from_bytes(id(take(32)));
     let encapsulated_key = id(take(32));
     let ciphertext: [u8; 48] = take(48)
@@ -237,7 +243,9 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read()?;
     let table = read.open_table(schema::OWN_ROOM_LINK_KEYS)?;
     if table.len()? > MAX_OWN_ROOM_LINK_KEYS as u64 {
-        return Err(StoreError::Corrupt("own room link key table exceeds its bound"));
+        return Err(StoreError::Corrupt(
+            "own room link key table exceeds its bound",
+        ));
     }
     for row in table.iter()? {
         let (key, value) = row?;
@@ -318,7 +326,8 @@ mod tests {
                 .put_own_room_link_key(room, RoomOperationId::from_bytes(link), &key(1))
                 .unwrap();
         }
-        let full = store.put_own_room_link_key(room, RoomOperationId::from_bytes([0xEE; 32]), &key(1));
+        let full =
+            store.put_own_room_link_key(room, RoomOperationId::from_bytes([0xEE; 32]), &key(1));
         assert!(matches!(
             full,
             Err(OwnRoomLinkKeyError::RoomQuotaExceeded { .. })

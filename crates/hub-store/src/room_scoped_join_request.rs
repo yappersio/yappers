@@ -152,7 +152,6 @@ impl Store {
         value: &[u8],
         replace: impl FnOnce(&[u8]) -> bool,
     ) -> Result<Option<RoomScopedJoinRequestPut>, RoomScopedJoinRequestError> {
-
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         write
             .set_durability(redb::Durability::Immediate)
@@ -562,7 +561,14 @@ mod tests {
             .put_room_scoped_join_request(room_id, account_id, Some("Ada"), None, None, 1_000)
             .unwrap();
         let outcome = store
-            .put_room_scoped_join_request(room_id, account_id, Some("Ada Lovelace"), None, None, 2_000)
+            .put_room_scoped_join_request(
+                room_id,
+                account_id,
+                Some("Ada Lovelace"),
+                None,
+                None,
+                2_000,
+            )
             .unwrap();
         assert_eq!(outcome, RoomScopedJoinRequestPut::Refreshed);
 
@@ -838,7 +844,14 @@ mod tests {
             "a".repeat(hub_core::limits::ROOM_SCOPED_JOIN_LINK_NOTE_CHARS + 1),
         ] {
             assert!(matches!(
-                store.put_room_scoped_join_request(room_id, account_id, None, Some(&note), None, 1_000),
+                store.put_room_scoped_join_request(
+                    room_id,
+                    account_id,
+                    None,
+                    Some(&note),
+                    None,
+                    1_000
+                ),
                 Err(RoomScopedJoinRequestError::InvalidNote)
             ));
         }

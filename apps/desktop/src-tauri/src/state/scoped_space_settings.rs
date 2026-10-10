@@ -49,9 +49,8 @@ use crate::network::{
 use super::scoped_spaces::{
     ScopedErrorKind, ScopedMessageDto, decode_hex_32, map_scoped_endpoint_hint_network_error,
     map_scoped_projection_error, map_scoped_room_error, parse_scoped_account_id,
-    parse_scoped_channel_id, parse_scoped_icon_id, parse_scoped_operation_id,
-    parse_scoped_room_id, scoped_invalid_input, scoped_message_dto, scoped_room_error_kind,
-    scoped_stale_binding,
+    parse_scoped_channel_id, parse_scoped_icon_id, parse_scoped_operation_id, parse_scoped_room_id,
+    scoped_invalid_input, scoped_message_dto, scoped_room_error_kind, scoped_stale_binding,
 };
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
@@ -450,9 +449,9 @@ fn map_scoped_join_link_create_error(error: ScopedJoinLinkCreateError) -> Deskto
     use ScopedJoinLinkCreateError as E;
     let kind = match &error {
         E::Room(inner) => scoped_room_error_kind(inner),
-        E::InvitePermissionDenied { .. } | E::PolicyIsInviteOnly { .. } | E::TooManyLinks { .. } => {
-            ScopedErrorKind::Rejected
-        }
+        E::InvitePermissionDenied { .. }
+        | E::PolicyIsInviteOnly { .. }
+        | E::TooManyLinks { .. } => ScopedErrorKind::Rejected,
         E::UnknownLink { .. } => ScopedErrorKind::NotFound,
         E::Keys(_) => ScopedErrorKind::StorageUnavailable,
         E::Crypto(_) | E::Canonical(_) => ScopedErrorKind::Internal,
@@ -1240,12 +1239,7 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
-        let result = build(
-            self.app.scoped_rooms(),
-            device.signing_device(),
-            hint,
-            now,
-        );
+        let result = build(self.app.scoped_rooms(), device.signing_device(), hint, now);
         device.lock();
         let link = result.map_err(map_scoped_join_link_create_error)?;
         let link_operation_id = link.link_operation_id();
@@ -1274,7 +1268,10 @@ impl DesktopState {
             .join_links(room_id, now)
             .map_err(map_scoped_join_link_create_error)?;
         Ok(ScopedJoinLinksResponse {
-            links: links.into_iter().map(scoped_join_link_summary_dto).collect(),
+            links: links
+                .into_iter()
+                .map(scoped_join_link_summary_dto)
+                .collect(),
         })
     }
 
