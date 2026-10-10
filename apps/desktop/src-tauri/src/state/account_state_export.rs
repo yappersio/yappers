@@ -148,101 +148,223 @@ impl DesktopState {
         let root = self.unlock_backup_root(identity, password).await?;
         let result = async {
             let preferences = {
-            let _operation = self.operations.lock().await;
-            self.require_app_unlocked().map_err(|_| error("account_export_waiting_unlock"))?;
-            if !self.device_unlock_binding_is_current(&prepared.binding) || self.app.store().local_identity().map_err(|_| error("account_export_stale"))? != Some(identity) {
-                return Err(error("account_export_stale"));
-            }
-            let mirrors = self.mirror_spaces.export_rooms().map_err(|_| error("account_export_preferences_unavailable"))?;
-            let mut spaces = BTreeMap::new();
-            for space in prepared.spaces {
-                if space.notification > 3 { return Err(error("account_export_preferences_invalid")); }
-                let room = super::scoped_spaces::parse_scoped_room_id(&space.space_id).map_err(|_| error("account_export_preferences_invalid"))?;
-                if spaces.insert(room, ExportSpacePreference { room_id: room, notification: space.notification, mirror: mirrors.contains(&room) }).is_some() {
-                    return Err(error("account_export_preferences_invalid"));
+                let _operation = self.operations.lock().await;
+                self.require_app_unlocked()
+                    .map_err(|_| error("account_export_waiting_unlock"))?;
+                if !self.device_unlock_binding_is_current(&prepared.binding)
+                    || self
+                        .app
+                        .store()
+                        .local_identity()
+                        .map_err(|_| error("account_export_stale"))?
+                        != Some(identity)
+                {
+                    return Err(error("account_export_stale"));
                 }
-            }
-            for room in mirrors { spaces.entry(room).or_insert(ExportSpacePreference { room_id: room, notification: 0, mirror: true }); }
-            let mut documents = BTreeMap::new();
-            for document in prepared.documents {
-                if document.key.len() > 64 || document.value.len() > 512 * 1024 { return Err(error("account_export_preferences_invalid")); }
-                if !matches!(document.key.as_str(), "appearance" | "notifications" | "notification-levels" | "interface-sounds" | "idle-lock" | "link-policy" | "voice-shortcut" | "go-live" | "ui-layout") || documents.contains_key(&document.key) {
-                    return Err(error("account_export_preferences_invalid"));
-                }
-                let _: serde_json::Value = serde_json::from_str(&document.value).map_err(|_| error("account_export_preferences_invalid"))?;
-                documents.insert(document.key, document.value);
-            }
-            // Every implemented frontend preference store must have an explicit capture;
-            // absence is not treated as an empty/default preference document.
-            for required in ["appearance", "notifications", "notification-levels", "interface-sounds", "idle-lock", "link-policy"] {
-                if !documents.contains_key(required) { return Err(error("account_export_preferences_unavailable")); }
-            }
-            let native_presence = serde_json::to_string(&self.presence_settings()).map_err(|_| error("account_export_preferences_unavailable"))?;
-            documents.insert("presence-settings".to_owned(), native_presence);
-            // Only explicit settings files, not applied route/cache files or user data.
-            for (key, file_name) in [("relay-settings", "relay-settings.json"), ("mailbox-settings", "mailbox-settings.json")] {
-                use std::io::Read as _;
-                let value = match std::fs::File::open(self.app.store().data_dir().join(file_name)) {
-                    Ok(file) => {
-                        let mut bytes = Vec::new();
-                        file.take(512 * 1024 + 1).read_to_end(&mut bytes).map_err(|_| error("account_export_preferences_unavailable"))?;
-                        if bytes.len() > 512 * 1024 { return Err(error("account_export_preferences_invalid")); }
-                        let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| error("account_export_preferences_unavailable"))?;
-                        serde_json::to_string(&value).map_err(|_| error("account_export_preferences_unavailable"))?
+                let mirrors = self
+                    .mirror_spaces
+                    .export_rooms()
+                    .map_err(|_| error("account_export_preferences_unavailable"))?;
+                let mut spaces = BTreeMap::new();
+                for space in prepared.spaces {
+                    if space.notification > 3 {
+                        return Err(error("account_export_preferences_invalid"));
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => "null".to_owned(),
-                    Err(_) => return Err(error("account_export_preferences_unavailable")),
+                    let room = super::scoped_spaces::parse_scoped_room_id(&space.space_id)
+                        .map_err(|_| error("account_export_preferences_invalid"))?;
+                    if spaces
+                        .insert(
+                            room,
+                            ExportSpacePreference {
+                                room_id: room,
+                                notification: space.notification,
+                                mirror: mirrors.contains(&room),
+                            },
+                        )
+                        .is_some()
+                    {
+                        return Err(error("account_export_preferences_invalid"));
+                    }
+                }
+                for room in mirrors {
+                    spaces.entry(room).or_insert(ExportSpacePreference {
+                        room_id: room,
+                        notification: 0,
+                        mirror: true,
+                    });
+                }
+                let mut documents = BTreeMap::new();
+                for document in prepared.documents {
+                    if document.key.len() > 64 || document.value.len() > 512 * 1024 {
+                        return Err(error("account_export_preferences_invalid"));
+                    }
+                    if !matches!(
+                        document.key.as_str(),
+                        "appearance"
+                            | "notifications"
+                            | "notification-levels"
+                            | "interface-sounds"
+                            | "idle-lock"
+                            | "link-policy"
+                            | "voice-shortcut"
+                            | "go-live"
+                            | "ui-layout"
+                    ) || documents.contains_key(&document.key)
+                    {
+                        return Err(error("account_export_preferences_invalid"));
+                    }
+                    let _: serde_json::Value = serde_json::from_str(&document.value)
+                        .map_err(|_| error("account_export_preferences_invalid"))?;
+                    documents.insert(document.key, document.value);
+                }
+                // Every implemented frontend preference store must have an explicit capture;
+                // absence is not treated as an empty/default preference document.
+                for required in [
+                    "appearance",
+                    "notifications",
+                    "notification-levels",
+                    "interface-sounds",
+                    "idle-lock",
+                    "link-policy",
+                ] {
+                    if !documents.contains_key(required) {
+                        return Err(error("account_export_preferences_unavailable"));
+                    }
+                }
+                let native_presence = serde_json::to_string(&self.presence_settings())
+                    .map_err(|_| error("account_export_preferences_unavailable"))?;
+                documents.insert("presence-settings".to_owned(), native_presence);
+                // Only explicit settings files, not applied route/cache files or user data.
+                for (key, file_name) in [
+                    ("relay-settings", "relay-settings.json"),
+                    ("mailbox-settings", "mailbox-settings.json"),
+                ] {
+                    use std::io::Read as _;
+                    let value = match std::fs::File::open(
+                        self.app.store().data_dir().join(file_name),
+                    ) {
+                        Ok(file) => {
+                            let mut bytes = Vec::new();
+                            file.take(512 * 1024 + 1)
+                                .read_to_end(&mut bytes)
+                                .map_err(|_| error("account_export_preferences_unavailable"))?;
+                            if bytes.len() > 512 * 1024 {
+                                return Err(error("account_export_preferences_invalid"));
+                            }
+                            let value: serde_json::Value = serde_json::from_slice(&bytes)
+                                .map_err(|_| error("account_export_preferences_unavailable"))?;
+                            serde_json::to_string(&value)
+                                .map_err(|_| error("account_export_preferences_unavailable"))?
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "null".to_owned(),
+                        Err(_) => return Err(error("account_export_preferences_unavailable")),
+                    };
+                    documents.insert(key.to_owned(), value);
+                }
+                let policy = self
+                    .app
+                    .store()
+                    .content_resource_policy()
+                    .get()
+                    .map_err(|_| error("account_export_preferences_unavailable"))?
+                    .policy;
+                let condition = |value| match value {
+                    hub_store::ContentResourceConditionPolicy::RequireAllowed => "require_allowed",
+                    hub_store::ContentResourceConditionPolicy::AllowUnknown => "allow_unknown",
+                    hub_store::ContentResourceConditionPolicy::AllowConstrained => {
+                        "allow_constrained"
+                    }
                 };
-                documents.insert(key.to_owned(), value);
-            }
-            let policy = self.app.store().content_resource_policy().get().map_err(|_| error("account_export_preferences_unavailable"))?.policy;
-            let condition = |value| match value { hub_store::ContentResourceConditionPolicy::RequireAllowed => "require_allowed",
-                hub_store::ContentResourceConditionPolicy::AllowUnknown => "allow_unknown", hub_store::ContentResourceConditionPolicy::AllowConstrained => "allow_constrained" };
-            documents.insert("content-contribution".to_owned(), serde_json::json!({ "enabled": policy.enabled, "paused": policy.paused,
-                "maxDiskBytes": policy.max_disk_bytes, "maxContentCount": policy.max_content_count, "maxServeConcurrency": policy.max_serve_concurrency,
-                "maxUploadBytesPerSecond": policy.max_upload_bytes_per_second, "networkCondition": condition(policy.network_condition),
-                "batteryCondition": condition(policy.battery_condition), "retentionMs": policy.retention_ms }).to_string());
-            let preferences = ExportPreferences { language: BoundedString::new(prepared.language).map_err(|_| error("account_export_preferences_invalid"))?,
-                theme: BoundedString::new(prepared.theme).map_err(|_| error("account_export_preferences_invalid"))?,
-                requests_with_code: Some(self.friend_request_sources().with_code),
-                requests_from_spaces: Some(self.friend_request_sources().from_spaces),
-                protect_trusted_friends: Some(self.backup_friends_enabled()),
-                // No persistent nickname feature exists in this source baseline.
-                nicknames: BoundedVec::new(Vec::new()).unwrap(), spaces: BoundedVec::new(spaces.into_values().collect()).map_err(|_| error("account_export_preferences_invalid"))?,
-                desktop_documents: BoundedVec::new(documents.into_iter().map(|(key, value)| Ok(ExportPreferenceDocument {
-                    key: BoundedString::new(key).map_err(|_| error("account_export_preferences_invalid"))?,
-                    value: BoundedString::new(value).map_err(|_| error("account_export_preferences_invalid"))?,
-                })).collect::<Result<Vec<_>, AccountExportCommandError>>()?).map_err(|_| error("account_export_preferences_invalid"))?, ext: OpaqueExtensions::default() };
-            preferences
+                documents.insert(
+                    "content-contribution".to_owned(),
+                    serde_json::json!({
+                        "enabled": policy.enabled,
+                        "paused": policy.paused,
+                        "maxDiskBytes": policy.max_disk_bytes,
+                        "maxContentCount": policy.max_content_count,
+                        "maxServeConcurrency": policy.max_serve_concurrency,
+                        "maxUploadBytesPerSecond": policy.max_upload_bytes_per_second,
+                        "networkCondition": condition(policy.network_condition),
+                        "batteryCondition": condition(policy.battery_condition),
+                        "retentionMs": policy.retention_ms
+                    })
+                    .to_string(),
+                );
+                let preferences = ExportPreferences {
+                    language: BoundedString::new(prepared.language)
+                        .map_err(|_| error("account_export_preferences_invalid"))?,
+                    theme: BoundedString::new(prepared.theme)
+                        .map_err(|_| error("account_export_preferences_invalid"))?,
+                    requests_with_code: Some(self.friend_request_sources().with_code),
+                    requests_from_spaces: Some(self.friend_request_sources().from_spaces),
+                    protect_trusted_friends: Some(self.backup_friends_enabled()),
+                    // No persistent nickname feature exists in this source baseline.
+                    nicknames: BoundedVec::new(Vec::new()).unwrap(),
+                    spaces: BoundedVec::new(spaces.into_values().collect())
+                        .map_err(|_| error("account_export_preferences_invalid"))?,
+                    desktop_documents: BoundedVec::new(
+                        documents
+                            .into_iter()
+                            .map(|(key, value)| {
+                                Ok(ExportPreferenceDocument {
+                                    key: BoundedString::new(key)
+                                        .map_err(|_| error("account_export_preferences_invalid"))?,
+                                    value: BoundedString::new(value)
+                                        .map_err(|_| error("account_export_preferences_invalid"))?,
+                                })
+                            })
+                            .collect::<Result<Vec<_>, AccountExportCommandError>>()?,
+                    )
+                    .map_err(|_| error("account_export_preferences_invalid"))?,
+                    ext: OpaqueExtensions::default(),
+                };
+                preferences
             };
             #[cfg(test)]
-            super::enter_network_operation_gate(&self.account_export_gates, |gates| gates.before_network.clone()).await;
+            super::enter_network_operation_gate(&self.account_export_gates, |gates| {
+                gates.before_network.clone()
+            })
+            .await;
             // Source rebuild, encryption, staging and sync run without operations.
             let staged = hub_app::run_store_work(|| {
-                let pending = self.app.export_account_state(Some(&root), preferences, &mut OsEntropy).map_err(map_export_error)?;
+                let pending = self
+                    .app
+                    .export_account_state(Some(&root), preferences, &mut OsEntropy)
+                    .map_err(map_export_error)?;
                 // Every sealed backup is also the newest copy handed to backup buddies. A file
                 // export still saves when that copy cannot be kept.
                 let now = now_ms().map_err(|_| error("account_export_write_failed"))?;
                 let kept = self.app.keep_own_backup_for_buddies(pending.bytes(), now);
                 match destination {
-                    Some(destination) => pending.stage(&self.app, destination).map(Some).map_err(map_export_error),
-                    None => kept.map(|_| None).map_err(|_| error("account_export_write_failed")),
+                    Some(destination) => pending
+                        .stage(&self.app, destination)
+                        .map(Some)
+                        .map_err(map_export_error),
+                    None => kept
+                        .map(|_| None)
+                        .map_err(|_| error("account_export_write_failed")),
                 }
             })?;
             let Some(staged) = staged else {
                 return Ok(None);
             };
             #[cfg(test)]
-            super::enter_network_operation_gate(&self.account_export_gates, |gates| gates.before_commit.clone()).await;
+            super::enter_network_operation_gate(&self.account_export_gates, |gates| {
+                gates.before_commit.clone()
+            })
+            .await;
             let _operation = self.operations.lock().await;
-            self.require_app_unlocked().map_err(|_| error("account_export_waiting_unlock"))?;
+            self.require_app_unlocked()
+                .map_err(|_| error("account_export_waiting_unlock"))?;
             if !self.device_unlock_binding_is_current(&prepared.binding) {
                 return Err(error("account_export_stale"));
             }
             // Native session/app lock is held only across the final short Store
             // identity/frontier/evidence/floor guard and filesystem promotion.
-            hub_app::run_store_work(|| staged.promote(&self.app).map_err(map_export_error)).map(Some)
-        }.await;
+            hub_app::run_store_work(|| staged.promote(&self.app).map_err(map_export_error))
+                .map(Some)
+        }
+        .await;
         root.lock();
         result
     }
