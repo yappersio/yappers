@@ -6,6 +6,7 @@ use hub_core::{
     friend_invite::{FriendInvite, FriendInviteError},
     hub_card::{HubCard, HubCardUnsigned},
     ids::FriendRequestId,
+    request_work::RequestWork,
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
 
@@ -102,10 +103,13 @@ impl AccountNetworkSupervisor {
         })
     }
 
+    /// Sends a friend request to the account `invite` names, carrying `work` when its friend
+    /// code asked work of strangers (backlog item 7h, `crate::solve_friend_request_work`).
     pub async fn request_friend_invite(
         &mut self,
         invite: FriendInvite,
         display_name: FriendDisplayName,
+        work: Option<RequestWork>,
         now_ms: u64,
     ) -> Result<AccountFriendControlReport, AccountFriendControlError> {
         let app = self.shared_app();
@@ -143,6 +147,7 @@ impl AccountNetworkSupervisor {
                 &device,
                 peer.imported().card(),
                 display_name,
+                work,
                 now_ms,
             )
             .await
@@ -243,6 +248,7 @@ impl AccountNetworkSupervisor {
                 &device,
                 peer.imported().card(),
                 display_name,
+                None,
                 now_ms,
             )
             .await

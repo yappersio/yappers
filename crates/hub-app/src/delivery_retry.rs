@@ -2325,6 +2325,7 @@ impl<'app> DeliveryRetry<'app> {
                 carrier: authority.carrier,
             },
             requested_copy_expires_at_ms,
+            ext: Default::default(),
         };
         #[cfg(test)]
         if let Some(hook) = &self.mailbox_submit_hook {

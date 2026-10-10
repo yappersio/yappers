@@ -133,6 +133,17 @@ export const peopleMessages = {
     }
   },
   sendRequest: "Send request",
+  sendingRequest: "Sending…",
+  requestSources: {
+    groupTitle: "Friend requests",
+    groupDescription: "Who can send you a friend request.",
+    withCode: "People who have my code",
+    withCodeDescription: "Anyone you gave your code, link or QR code.",
+    fromSpaces: "Members of Spaces we share",
+    fromSpacesDescription: "Anyone in one of your Spaces.",
+    loadFailed: "This setting could not be read.",
+    saveFailed: "That change was not saved.",
+  },
   aboutLabel: "About",
   accountIdLabel: "Account ID",
   contextEmpty: "Select a person to see their profile here.",
@@ -172,6 +183,10 @@ export const peopleMessages = {
         return "Friend invite could not be copied.";
       case "profile_required_for_friend_request":
         return "Set an account profile before sending a request.";
+      case "friend_request_on_probation":
+        return "New members can send friend requests here a little later.";
+      case "friend_request_setting_unavailable":
+        return "That change was not saved.";
       case "display_name_too_long":
         return "Display name is too long.";
       case "invalid_display_name":

@@ -16,6 +16,7 @@ mod mailbox_probe;
 pub mod protocols;
 mod recovery_paged_io;
 pub mod relays;
+mod request_work;
 pub mod resources;
 mod room_branding;
 mod room_gossip;
@@ -108,6 +109,7 @@ pub use relays::{
     RelayFallbackTask, RelayFallbackTimings, RelayProbeError, RelayRouteStatus,
     RelayStatusPublisher, RelayStatusUpdate, default_relay_map, probe_relay, spawn_relay_fallback,
 };
+pub use request_work::solve_request_work;
 pub use resources::{
     AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT, AUTHORITY_EXCHANGE_GLOBAL_HARD_MAX,
     AUTHORITY_EXCHANGE_SERVICE_ALLOWANCE, AUTHORITY_TRANSFER_HARD_MAX,

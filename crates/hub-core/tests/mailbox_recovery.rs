@@ -124,7 +124,8 @@ fn recovery_unsigned_binding_has_additive_exact_wire_bytes_and_rejects_unsafe_cu
     assert!(
         encode_canonical_body(&MailboxOutcomeResponse {
             version: WireVersion::new(),
-            outcome: MailboxOutcome::NOT_FOUND
+            outcome: MailboxOutcome::NOT_FOUND,
+            ext: Default::default(),
         })
         .is_err()
     );

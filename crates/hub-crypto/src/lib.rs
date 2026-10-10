@@ -51,6 +51,7 @@ pub mod stream_resume;
 pub mod stream_session;
 pub mod vault;
 pub mod voice_link;
+pub mod work;
 
 pub use account_governance::{
     CryptographicallyVerifiedAccountGovernanceClosure, verify_account_governance_pages,
@@ -201,6 +202,10 @@ pub use vault::{
 pub use voice_link::{
     VOICE_LINK_EXPORTER_LABEL, VoiceLinkExporterSecret, sign_voice_link_proof,
     verify_voice_link_proof, voice_link_exporter_context,
+};
+pub use work::{
+    WorkChallenge, WorkError, WorkEvaluator, WorkParams, friend_request_work_challenge,
+    mailbox_submit_work_challenge, solve_work, verify_work,
 };
 
 pub const CRATE_ROLE: &str = "keys, signatures, encryption, and vault boundary";

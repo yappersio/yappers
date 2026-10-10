@@ -10,10 +10,10 @@ use std::{
 use hub_app::{
     DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, FriendIngressError,
     FriendPacketAuthoringError, FriendPacketIngress, FriendPacketIngressError,
-    FriendPrivateDecisionWrite, FriendRequestIngress, HubApp, LocalDiagnosticDirection,
-    LocalDiagnosticFriendPacketFailure, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
-    LocalDiagnosticRuntime, ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState,
-    RetryPolicy, StateInvalidationScope,
+    FriendPrivateDecisionWrite, FriendRequestIngress, FriendRequestSources, HubApp,
+    LocalDiagnosticDirection, LocalDiagnosticFriendPacketFailure, LocalDiagnosticOutcome,
+    LocalDiagnosticProtocol, LocalDiagnosticRuntime, ManifestRefreshIngress, ManifestRefreshRoute,
+    NetworkActivityState, RetryPolicy, StateInvalidationScope,
 };
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
@@ -47,6 +47,7 @@ use hub_core::{
         derive_relationship_event_id,
     },
     relationship_proof::RelationshipLaneProofCarrier,
+    request_work::RequestWork,
     room_join::{
         ROOM_INVITE_CONTENT_TYPE, ROOM_JOIN_GRANTED_CONTENT_TYPE, ROOM_JOIN_REQUEST_CONTENT_TYPE,
     },
@@ -63,9 +64,9 @@ use hub_core::{
 use hub_crypto::{
     AccountMnemonic, ContentOfferParameters, DeviceKeyBundle, EntropyError, EntropySource,
     IrohEndpointSecret, LocalMessageDirection, PacketMetadata, RootSigningKey, VaultPassword,
-    VaultRecord, decrypt_packet, encrypt_content_container, encrypt_packet,
-    encrypt_packet_with_nonce, open_local_message, seal_content_offer, verify_hub_card,
-    verify_receipt_for_manifest,
+    VaultRecord, WorkEvaluator, WorkParams, decrypt_packet, encrypt_content_container,
+    encrypt_packet, encrypt_packet_with_nonce, friend_request_work_challenge, open_local_message,
+    seal_content_offer, solve_work, verify_hub_card, verify_receipt_for_manifest,
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FriendControlBody,
@@ -317,7 +318,18 @@ fn request_body_with_delivery_id_at(
 ) -> FriendRequestBody {
     let payload =
         request_payload_with_preview_at(sender, receiver, "Sender", "Sender", created_at_ms);
-    let plaintext = encode_canonical_body(&payload).unwrap();
+    request_body_of_payload(sender, receiver, delivery_id, created_at_ms, &payload)
+}
+
+/// The request body carrying `payload` as `delivery_id`.
+fn request_body_of_payload(
+    sender: &AccountFixture,
+    receiver: &AccountFixture,
+    delivery_id: DeliveryId,
+    created_at_ms: u64,
+    payload: &FriendRequestPayload,
+) -> FriendRequestBody {
+    let plaintext = encode_canonical_body(payload).unwrap();
     let packet = encrypt_packet(
         &sender.device,
         &sender.proof.manifest,
@@ -408,6 +420,7 @@ fn request_payload_with_preview_at(
         return_hub_card: sender.card(),
         display_name: FriendDisplayName::new(packet_display_name.to_owned()).unwrap(),
         small_avatar: None,
+        ext: Default::default(),
     }
 }
 
@@ -3955,3 +3968,216 @@ mod proofless_runtime_tests;
 #[path = "friend_request_ingress/stream_control_tests.rs"]
 mod stream_control_tests;
 mod support;
+
+/// Backlog item 7h: the clock of the work tests, past the grace a raised
+/// level waits after it was published at 0.
+fn work_time() -> u64 {
+    hub_app::FRIEND_REQUEST_WORK_RAISE_GRACE_MS + 2_000
+}
+
+/// The work of the tests: low, as the recipient verifies one evaluation at
+/// the standard parameters.
+const TEST_WORK_BITS: u8 = 3;
+
+/// `sender`'s request to `receiver` as `delivery_marker`, carrying `work`.
+fn request_body_with_work(
+    sender: &AccountFixture,
+    receiver: &AccountFixture,
+    delivery_marker: u8,
+    work: Option<RequestWork>,
+) -> FriendRequestBody {
+    let mut payload = request_payload_with_preview_at(sender, receiver, "Sender", "Sender", 1_000);
+    payload.ext.work = work;
+    request_body_of_payload(
+        sender,
+        receiver,
+        DeliveryId::from_bytes([delivery_marker; 16]),
+        1_000,
+        &payload,
+    )
+}
+
+/// Work of `bits` bound to `sender` and `recipient`.
+fn solved_work(sender: AccountId, recipient: AccountId, bits: u8) -> RequestWork {
+    solve_work(
+        WorkParams::STANDARD,
+        &friend_request_work_challenge(sender, recipient),
+        bits,
+        &mut PatternEntropy(9),
+        &AtomicBool::new(false),
+    )
+    .unwrap()
+    .unwrap()
+}
+
+/// A receiver whose friend codes published `TEST_WORK_BITS` of work at 0,
+/// its ingress on [`work_time`].
+fn receiver_asking_work() -> (
+    tempfile::TempDir,
+    Arc<HubApp>,
+    FriendRequestIngress,
+    AccountFixture,
+) {
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 43);
+    app.note_friend_request_work_published(TEST_WORK_BITS, 0);
+    let device = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(43)).unwrap());
+    let ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&app),
+        device,
+        receiver.proof_bytes(),
+        work_time,
+    )
+    .unwrap();
+    (directory, app, ingress, receiver)
+}
+
+fn pending_from(app: &HubApp, receiver: &AccountFixture, sender: AccountId) -> bool {
+    app.rebuild_account_view(receiver.root.account_id())
+        .unwrap()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .any(|contact| {
+            contact.peer_account == sender && contact.state == hub_core::wire::ContactState::PENDING
+        })
+}
+
+/// Backlog item 7h, the required tests: while the receiver's friend codes ask
+/// work of strangers, a request with none or too little is dropped -- answered
+/// like any refusal, nothing kept -- and so is work bound to another
+/// recipient; enough work bound to this recipient gets in.
+#[test]
+fn a_stranger_request_without_enough_work_for_this_recipient_is_dropped() {
+    let (_directory, app, ingress, receiver) = receiver_asking_work();
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 42);
+    let sender_account = sender.root.account_id();
+    let receiver_account = receiver.root.account_id();
+    let before = app.rebuild_account_view(receiver_account).unwrap();
+
+    ingress
+        .receive_from_mailbox_test(FriendControlBody::Request(request_body_with_work(
+            &sender, &receiver, 61, None,
+        )))
+        .unwrap();
+    assert_eq!(app.rebuild_account_view(receiver_account).unwrap(), before);
+
+    let challenge = friend_request_work_challenge(sender_account, receiver_account);
+    let mut evaluator = WorkEvaluator::new(WorkParams::STANDARD).unwrap();
+    let too_little = (0_u8..)
+        .map(|byte| RequestWork { nonce: [byte; 16] })
+        .find(|work| evaluator.work_bits(&challenge, work).unwrap() < u32::from(TEST_WORK_BITS))
+        .unwrap();
+    ingress
+        .receive_from_mailbox_test(FriendControlBody::Request(request_body_with_work(
+            &sender,
+            &receiver,
+            62,
+            Some(too_little),
+        )))
+        .unwrap();
+    assert_eq!(app.rebuild_account_view(receiver_account).unwrap(), before);
+
+    let other_recipient = AccountId::from_bytes([0x5a; 32]);
+    let elsewhere = solved_work(sender_account, other_recipient, TEST_WORK_BITS);
+    assert!(
+        evaluator.work_bits(&challenge, &elsewhere).unwrap() < u32::from(TEST_WORK_BITS),
+        "the fixed work happens not to fit this recipient too"
+    );
+    ingress
+        .receive_from_mailbox_test(FriendControlBody::Request(request_body_with_work(
+            &sender,
+            &receiver,
+            63,
+            Some(elsewhere),
+        )))
+        .unwrap();
+    assert_eq!(app.rebuild_account_view(receiver_account).unwrap(), before);
+
+    let work = solved_work(sender_account, receiver_account, TEST_WORK_BITS);
+    ingress
+        .receive_from_mailbox_test(FriendControlBody::Request(request_body_with_work(
+            &sender,
+            &receiver,
+            64,
+            Some(work),
+        )))
+        .unwrap();
+    assert!(pending_from(&app, &receiver, sender_account));
+}
+
+/// Backlog item 7h: a request is held to the level the friend codes
+/// published, and a raised one only after its grace, so a sender that read
+/// the earlier level still gets in.
+#[test]
+fn a_raised_level_applies_only_after_its_grace() {
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 43);
+    app.note_friend_request_work_published(TEST_WORK_BITS, fixed_time());
+    let device = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(43)).unwrap());
+    let ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&app),
+        device,
+        receiver.proof_bytes(),
+        fixed_time,
+    )
+    .unwrap();
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 42);
+    ingress
+        .receive_from_mailbox_test(FriendControlBody::Request(request_body_with_work(
+            &sender, &receiver, 65, None,
+        )))
+        .unwrap();
+    assert!(pending_from(&app, &receiver, sender.root.account_id()));
+}
+
+/// Backlog item 7h: with only "members of Spaces we share" on, a request
+/// from an account that shares no Space is dropped like any refusal; with
+/// "people who have my code" on again it gets in.
+#[test]
+fn the_request_setting_drops_strangers_when_only_spaces_may_send() {
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 43);
+    app.set_friend_request_sources(FriendRequestSources {
+        with_code: false,
+        from_spaces: true,
+    })
+    .unwrap();
+    let device = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(43)).unwrap());
+    let ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&app),
+        device,
+        receiver.proof_bytes(),
+        fixed_time,
+    )
+    .unwrap();
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 42);
+    let account = receiver.root.account_id();
+    let before = app.rebuild_account_view(account).unwrap();
+    ingress
+        .receive_from_mailbox_test(FriendControlBody::Request(request_body_with_work(
+            &sender, &receiver, 66, None,
+        )))
+        .unwrap();
+    assert_eq!(app.rebuild_account_view(account).unwrap(), before);
+
+    app.set_friend_request_sources(FriendRequestSources::default())
+        .unwrap();
+    drop(ingress);
+    let device = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(43)).unwrap());
+    FriendRequestIngress::with_clock(Arc::clone(&app), device, receiver.proof_bytes(), fixed_time)
+        .unwrap()
+        .receive_from_mailbox_test(FriendControlBody::Request(request_body_with_work(
+            &sender, &receiver, 67, None,
+        )))
+        .unwrap();
+    assert!(pending_from(&app, &receiver, sender.root.account_id()));
+}

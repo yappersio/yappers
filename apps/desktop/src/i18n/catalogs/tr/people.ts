@@ -122,6 +122,17 @@ export const peopleMessages: MessageCatalog["people"] = {
     }
   },
   sendRequest: "İstek gönder",
+  sendingRequest: "Gönderiliyor…",
+  requestSources: {
+    groupTitle: "Arkadaşlık istekleri",
+    groupDescription: "Sana kimler arkadaşlık isteği gönderebilir.",
+    withCode: "Kodum olanlar",
+    withCodeDescription: "Kodunu, bağlantını veya QR kodunu verdiğin herkes.",
+    fromSpaces: "Ortak Alanlardaki üyeler",
+    fromSpacesDescription: "Alanlarından birindeki herkes.",
+    loadFailed: "Bu ayar okunamadı.",
+    saveFailed: "Bu değişiklik kaydedilmedi.",
+  },
   aboutLabel: "Hakkında",
   accountIdLabel: "Hesap kimliği",
   contextEmpty: "Profilini burada görmek için bir kişi seç.",
@@ -161,6 +172,10 @@ export const peopleMessages: MessageCatalog["people"] = {
         return "Arkadaş daveti kopyalanamadı.";
       case "profile_required_for_friend_request":
         return "İstek göndermeden önce bir hesap profili ayarla.";
+      case "friend_request_on_probation":
+        return "Yeni üyeler buradan biraz sonra arkadaşlık isteği gönderebilir.";
+      case "friend_request_setting_unavailable":
+        return "Bu değişiklik kaydedilmedi.";
       case "display_name_too_long":
         return "Görünen ad çok uzun.";
       case "invalid_display_name":

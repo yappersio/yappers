@@ -1,11 +1,12 @@
 use std::sync::{Arc, atomic::Ordering};
 
 use hub_app::{
-    AccountFriendControlError, FriendControlDelivery, FriendDeliveryPath, LocalHubCardError,
+    AccountFriendControlError, FriendControlDelivery, FriendDeliveryPath, FriendRequestSources,
+    LocalHubCardError,
 };
 use hub_core::{friend::FriendDisplayName, friend_invite::FriendInvite};
 use hub_net::MailboxClientError;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::network::DesktopFriendNetworkError;
@@ -18,6 +19,35 @@ use super::{
 };
 
 pub(super) const MAX_FRIEND_INVITE_INPUT_BYTES: usize = 4 * 1024;
+
+/// Backlog item 7h: who may send this account a friend request, as Settings > Privacy shows
+/// and sets it (`hub_app::FriendRequestSources`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FriendRequestSourcesDto {
+    /// People who have my code.
+    pub with_code: bool,
+    /// Members of Spaces we share.
+    pub from_spaces: bool,
+}
+
+impl From<FriendRequestSources> for FriendRequestSourcesDto {
+    fn from(sources: FriendRequestSources) -> Self {
+        Self {
+            with_code: sources.with_code,
+            from_spaces: sources.from_spaces,
+        }
+    }
+}
+
+impl From<FriendRequestSourcesDto> for FriendRequestSources {
+    fn from(sources: FriendRequestSourcesDto) -> Self {
+        Self {
+            with_code: sources.with_code,
+            from_spaces: sources.from_spaces,
+        }
+    }
+}
 pub(super) const MAX_DISPLAY_NAME_INPUT_BYTES: usize = hub_core::limits::DISPLAY_NAME_BYTES;
 
 /// `display_name` as a friend request carries it, refused when too long
@@ -102,6 +132,23 @@ pub(super) struct FriendInvitePublicationTestGates {
 }
 
 impl DesktopState {
+    /// Backlog item 7h: who may send this account a friend request.
+    pub fn friend_request_sources(&self) -> FriendRequestSourcesDto {
+        self.app.friend_request_sources().into()
+    }
+
+    /// Backlog item 7h: keeps `sources` as who may send this account a friend request; the
+    /// next request received is held to it.
+    pub fn set_friend_request_sources(
+        &self,
+        sources: FriendRequestSourcesDto,
+    ) -> Result<FriendRequestSourcesDto, DesktopStateError> {
+        self.app
+            .set_friend_request_sources(sources.into())
+            .map_err(|_| DesktopStateError::FriendRequestSettingUnavailable)?;
+        Ok(self.friend_request_sources())
+    }
+
     pub async fn prepare_friend_invite(&self) -> Result<AppSnapshot, DesktopStateError> {
         self.prepare_friend_invite_inner(true)
             .await?
@@ -247,17 +294,22 @@ impl DesktopState {
         }
         let friend_invite = FriendInvite::parse(&normalized_invite)
             .map_err(|_| DesktopStateError::InvalidFriendInvite)?;
-        self.request_friend_with_invite(friend_invite, display_name)
+        // A long invite carries no published difficulty: it asks no work.
+        self.request_friend_with_invite(friend_invite, display_name, 0)
             .await
     }
 
     /// Sends a friend request to the account `friend_invite` names, as
     /// `request_friend` does once it parsed its text; plan slice FF1's short
-    /// codes and Space members come here with the invite they resolved to.
+    /// codes and Space members come here with the invite they resolved to
+    /// and the work its code asks of a stranger (backlog item 7h), which is
+    /// solved first, before any lock is taken: the webview shows the request
+    /// as sending meanwhile.
     pub(super) async fn request_friend_with_invite(
         &self,
         friend_invite: FriendInvite,
         display_name: FriendDisplayName,
+        work_bits: u8,
     ) -> Result<FriendControlResponse, DesktopStateError> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
@@ -265,6 +317,13 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await?;
+        let work = hub_app::solve_friend_request_work(
+            context.identity.account_id(),
+            friend_invite.card().unsigned.account_id,
+            work_bits,
+        )
+        .await
+        .map_err(|_| DesktopStateError::FriendNetworkUnavailable)?;
         let (result, configured, running, failure) = {
             let _network_owner = self.network_owner_transition.lock().await;
             if !self.network_operation_is_current(context) {
@@ -293,6 +352,7 @@ impl DesktopState {
                     Arc::clone(&self.app),
                     friend_invite,
                     display_name,
+                    work,
                     now_ms()?,
                 )
                 .await;

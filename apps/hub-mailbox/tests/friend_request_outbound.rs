@@ -10,7 +10,9 @@ use hub_app::{
 };
 use hub_core::friend::FriendDisplayName;
 use hub_crypto::VaultPassword;
-use hub_mailbox::{MailboxService, MailboxServiceConfig};
+use hub_mailbox::{
+    AdaptiveProofOfWorkPolicy, MailboxAbusePolicy, MailboxService, MailboxServiceConfig,
+};
 use hub_net::EndpointMode;
 
 const ACCOUNT_A_MNEMONIC: &str =
@@ -20,13 +22,37 @@ const ACCOUNT_B_MNEMONIC: &str =
 
 #[tokio::test]
 async fn offline_friend_request_stays_in_outbox_after_mailbox_ack() {
+    offline_friend_request_through(MailboxAbusePolicy::default()).await;
+}
+
+/// Backlog item 7h: a mailbox that asks work of every first contact answers
+/// the friend request's first submission with the work it owes; the client
+/// solves it and submits again, and the request is taken as before.
+#[tokio::test]
+async fn a_first_contact_friend_request_solves_the_work_its_mailbox_asks() {
+    offline_friend_request_through(
+        MailboxAbusePolicy::new(
+            60_000,
+            120,
+            120,
+            240,
+            120,
+            AdaptiveProofOfWorkPolicy::enabled(1, 2, 3).unwrap(),
+        )
+        .unwrap(),
+    )
+    .await;
+}
+
+async fn offline_friend_request_through(policy: MailboxAbusePolicy) {
     let mailbox_directory = tempfile::tempdir().unwrap();
     let mailbox = MailboxService::start(
         MailboxServiceConfig::load_or_create(
             Some(mailbox_directory.path()),
             EndpointMode::LocalOnly,
         )
-        .unwrap(),
+        .unwrap()
+        .with_abuse_policy(policy),
     )
     .await
     .unwrap();
@@ -88,6 +114,7 @@ async fn offline_friend_request_stays_in_outbox_after_mailbox_ack() {
         &node_a,
         peer.imported().card(),
         FriendDisplayName::new("Account A".to_owned()).unwrap(),
+        None,
         now_ms + 1,
     )
     .await

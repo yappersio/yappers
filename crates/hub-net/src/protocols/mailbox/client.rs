@@ -5,7 +5,7 @@ use hub_core::{
     control::MailboxCommand,
     frame::FRAME_HEADER_LEN,
     hub_card::HubCard,
-    ids::MailboxRequestId,
+    ids::{IrohEndpointId, MailboxRequestId},
     limits::{
         ARTIFACT_AUTHORITY_SESSION_BYTES, MAILBOX_COMMAND_BODY_BYTES, PACKET_BODY_BYTES,
         RECEIPT_BODY_BYTES,
@@ -17,7 +17,7 @@ use hub_core::{
     },
     manifest::DeviceRouteEnvelope,
     sender_authority::ArtifactAuthorityPagePlan,
-    wire::{MailboxItemKind, MailboxOperation, MailboxRecordRole},
+    wire::{MailboxItemKind, MailboxOperation, MailboxOutcome, MailboxRecordRole},
 };
 
 use super::super::connection_pool::{ConnectionPool, PooledRequest};
@@ -65,7 +65,6 @@ impl MailboxClient {
         request: &hub_core::mailbox_recovery::RecoveryReadRequest,
     ) -> Result<super::FetchedRecoveryClosure, super::RecoveryReadError> {
         use super::{RecoveryReadError as Error, recovery::RecoveryClosureReader};
-        use hub_core::ids::IrohEndpointId;
         let service = IrohEndpointId::from_bytes(*destination.id.as_bytes());
         let claimant = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
         hub_crypto::verify_recovery_read(request, claimant, service)
@@ -216,7 +215,56 @@ impl MailboxClient {
             .await
     }
 
+    /// Submits `item` to `destination`. Backlog item 7h: when the mailbox answers
+    /// `RETRY_LATER` asking work of the submission -- a first-contact delivery while it is
+    /// under pressure -- it is submitted once more with that work, bound to this endpoint, the
+    /// target inbox and the item, solved off the async runtime; that answer stands.
     pub async fn submit(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        request_id: MailboxRequestId,
+        request: &MailboxSubmitRequest,
+        item: &MailboxItemFrame,
+        authority: &ArtifactAuthorityPagePlan,
+    ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
+        let response = self
+            .submit_once(
+                endpoint,
+                destination.clone(),
+                request_id,
+                request,
+                item,
+                authority,
+            )
+            .await?;
+        let Some(work_bits) = response.ext.work_bits.filter(|_| {
+            response.outcome == MailboxOutcome::RETRY_LATER && request.ext.work.is_none()
+        }) else {
+            return Ok(response);
+        };
+        let challenge = hub_crypto::mailbox_submit_work_challenge(
+            IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
+            request.target_inbox_id,
+            request.item_id,
+        );
+        let Ok(Some(work)) = crate::solve_request_work(challenge, work_bits).await else {
+            return Ok(response);
+        };
+        let mut with_work = request.clone();
+        with_work.ext.work = Some(work);
+        self.submit_once(
+            endpoint,
+            destination,
+            request_id,
+            &with_work,
+            item,
+            authority,
+        )
+        .await
+    }
+
+    async fn submit_once(
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,

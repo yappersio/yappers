@@ -755,6 +755,7 @@ async fn submit_packet(
         item_id: hub_core::mailbox::mailbox_packet_item_id(packet.packet_id),
         authority,
         requested_copy_expires_at_ms: now + hub_core::limits::DEFAULT_MAILBOX_COPY_TTL_MS,
+        ext: Default::default(),
     };
     let response = MailboxClient::new()
         .submit(
@@ -827,6 +828,7 @@ fn friend_request_payload(
         return_hub_card: sender.card(1, FriendSubmissionSecret::from_bytes([97; 16])),
         display_name: FriendDisplayName::new("Recovery sender".to_owned()).unwrap(),
         small_avatar: None,
+        ext: Default::default(),
     };
     encode_canonical_body(&payload).unwrap()
 }

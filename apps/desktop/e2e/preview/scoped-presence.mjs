@@ -1,6 +1,7 @@
 // Space presence and typing for the scoped preview backend:
 // `scoped_space_presence`, the per-device `get_presence_settings` /
-// `set_presence_settings` pair (Settings, P9), `scoped_set_typing` and
+// `set_presence_settings` pair (Settings, P9), the friend request sources
+// pair next to it (backlog item 7h), `scoped_set_typing` and
 // `scoped_channel_typers`. Also scripts one peer typing in a mockup world's
 // active text channel (`scoped-typing-changed`), for the four concepts whose
 // own #chat frame shows a typing indicator, so a members panel or composer
@@ -179,6 +180,17 @@ export function presenceHandlers(context) {
       }
       state.presence = { shareStatus: args.shareStatus, typingIndicators: args.typingIndicators };
       return { ...state.presence };
+    },
+    friend_request_sources() {
+      return { ...state.friendRequestSources };
+    },
+    set_friend_request_sources(args) {
+      const sources = args.sources ?? {};
+      if (typeof sources.withCode !== "boolean" || typeof sources.fromSpaces !== "boolean") {
+        refuse("friend_request_setting_unavailable");
+      }
+      state.friendRequestSources = { withCode: sources.withCode, fromSpaces: sources.fromSpaces };
+      return { ...state.friendRequestSources };
     },
     scoped_set_typing(args) {
       const space = context.memberSpace(args.spaceId);

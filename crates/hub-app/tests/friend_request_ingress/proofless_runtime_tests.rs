@@ -259,6 +259,7 @@ fn proofless_request_body(
         return_hub_card: return_hub_card.clone(),
         display_name: FriendDisplayName::new("Large Sender".to_owned()).unwrap(),
         small_avatar: None,
+        ext: Default::default(),
     };
     let plaintext = encode_canonical_body(&payload).unwrap();
     let packet = encrypt_packet(

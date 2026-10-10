@@ -441,6 +441,7 @@ impl RealPair {
             return_hub_card: self.sender.hub_card(marker),
             display_name: FriendDisplayName::new("Sender".to_owned()).unwrap(),
             small_avatar: None,
+            ext: Default::default(),
         };
         let plaintext = encode_canonical_body(&payload).unwrap();
         let envelope = encrypt_packet(
