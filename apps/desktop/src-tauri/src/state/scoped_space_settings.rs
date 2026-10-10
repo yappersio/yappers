@@ -38,6 +38,7 @@ use hub_core::{
     room_permissions::RoomHistoryEntitlement,
     room_scoped_control::{RoomIconId, RoomScopedJoinPolicy},
 };
+use hub_store::RoomScopedHistoryChoice;
 use serde::Serialize;
 
 use crate::network::{
@@ -1086,6 +1087,33 @@ impl DesktopState {
         Ok(ScopedOperationResponse {
             operation_id: encode_id(operation_id.as_bytes()),
         })
+    }
+
+    /// How far back this device holds the Space it is about to join
+    /// (P-RANGED-HISTORY): `history` is one of `"last_7_days"`,
+    /// `"last_30_days"` or `"all"`, anything else `scoped_invalid_input`.
+    /// A local preference, stored before the join's redemption so the
+    /// Space's first sync already follows it; it needs no membership.
+    pub async fn scoped_choose_join_history(
+        &self,
+        space_id: String,
+        history: String,
+    ) -> Result<(), DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let choice = match history.as_str() {
+            "last_7_days" => RoomScopedHistoryChoice::Last7Days,
+            "last_30_days" => RoomScopedHistoryChoice::Last30Days,
+            "all" => RoomScopedHistoryChoice::All,
+            _ => return Err(scoped_invalid_input()),
+        };
+        let now = now_ms()?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        self.app
+            .scoped_rooms()
+            .choose_join_history_window(room_id, choice, now)
+            .map_err(map_scoped_room_error)?;
+        Ok(())
     }
 
     /// Creates a scoped-room approval join link over the network, naming

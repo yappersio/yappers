@@ -45,6 +45,13 @@ impl RoomScopedHistoryWindow {
             chosen_at_ms: now_ms,
         }
     }
+    /// Whether this device holds the Space's channels from a window rather
+    /// than from their start: every choice but `All`, which ordinary sync
+    /// serves.
+    #[must_use]
+    pub fn windowed(self) -> bool {
+        self.choice != RoomScopedHistoryChoice::All
+    }
     fn encode(self) -> [u8; 18] {
         let mut bytes = [0; 18];
         bytes[0] = 1;

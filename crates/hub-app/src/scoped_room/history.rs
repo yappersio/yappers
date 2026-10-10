@@ -117,6 +117,28 @@ impl ScopedRoomUseCases {
         }
         Ok(self.app.store().room_scoped_history_window(room_id)?)
     }
+    /// The history window this device joins `room_id` with (P-RANGED-HISTORY:
+    /// last 7 days, last 30 days or all), stored before the join so the
+    /// Space's first sync already holds its channels from the window. A local
+    /// fetch preference like [`Self::set_device_history_window`], which needs
+    /// no membership yet; a join that fails leaves it for the next join of
+    /// the Space, which chooses again.
+    pub fn choose_join_history_window(
+        &self,
+        room_id: RoomId,
+        choice: hub_store::RoomScopedHistoryChoice,
+        now_ms: u64,
+    ) -> Result<hub_store::RoomScopedHistoryWindow, ScopedRoomError> {
+        let window = hub_store::RoomScopedHistoryWindow::at(choice, now_ms);
+        self.app
+            .store()
+            .put_room_scoped_history_window(room_id, window)?;
+        self.app
+            .scoped_room_runtime
+            .history_backfill()
+            .cancel(room_id);
+        Ok(window)
+    }
     /// Explicit selection never changes authority/floors and never sends
     /// a join request. FROM_GRANT entitlement remains a stricter fetch gate.
     pub fn set_device_history_window(

@@ -3047,49 +3047,131 @@ async fn a_lane_gap_closed_by_reordering_asks_nobody() {
     drop(lone);
 }
 
-/// RH3: no client sends a `HistoryPull` yet, so a member's pull is answered
-/// `Unsupported` at once: no merge starts and the session keeps nothing.
-#[tokio::test]
-async fn history_pull_is_answered_unsupported_while_serving_is_off() {
+/// Every operation `server`'s pages of `pull` carry for `reader`, page by
+/// page to the last, each page asked afresh from the one before's cursor;
+/// only a page starting a chain names a seed.
+fn serve_all(
+    server: &TestAccount,
+    room_id: RoomId,
+    reader: AccountId,
+    pull: &hub_core::room_scoped_session::RoomScopedHistoryPull,
+    probe: &mut sync::HistoryServeProbe,
+) -> Vec<RoomOperationId> {
+    let mut served = Vec::new();
+    let mut continuation = pull.clone();
+    loop {
+        let (queue, mut frames) = sync::WriterQueue::new_for_test();
+        probe
+            .request(&server.app, room_id, reader, &queue, continuation.clone())
+            .unwrap();
+        let RoomScopedFrameKind::HistoryPage(page) = frames.try_recv().unwrap().frame.kind else {
+            panic!("expected a page");
+        };
+        assert!(page.operations.len() <= usize::from(pull.max_ops));
+        assert!(page.floors.len() <= hub_core::limits::ROOM_SCOPED_SESSION_NOT_HELD_CHAINS);
+        served.extend(
+            page.operations
+                .as_slice()
+                .iter()
+                .map(|operation| operation.unsigned.operation_id),
+        );
+        match page.next {
+            Some(next) => continuation.before = Some(next),
+            None => return served,
+        }
+    }
+}
+
+/// RH3: serving is on. A readable member's pull is answered with a page, an
+/// outsider's with `Unsupported` at once, which keeps its full-history
+/// fallback. A session served past its budget gets no answer until its rate
+/// earns one back -- never `Unsupported` -- and then the same page.
+#[tokio::test(start_paused = true)]
+async fn history_pulls_are_served_within_a_per_session_budget() {
     use hub_core::room_scoped_session::RoomScopedHistoryPull;
-    let owner = TestAccount::create("rh3-off-owner").await;
-    let member = TestAccount::create("rh3-off-member").await;
+    let owner = TestAccount::create("rh3-budget-owner").await;
+    let member = TestAccount::create("rh3-budget-member").await;
+    let outsider = TestAccount::create("rh3-budget-outsider").await;
     let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1000);
     owner
         .app
         .scoped_rooms()
         .send_text(&owner.device, room_id, channel_id, "history", 3000)
         .unwrap();
+    let pull = RoomScopedHistoryPull {
+        topic: channel_topic(room_id, channel_id),
+        since_ms: 0,
+        before: None,
+        max_ops: 32,
+        ext: Default::default(),
+    };
     let (queue, mut frames) = sync::WriterQueue::new_for_test();
     let mut probe = sync::HistoryServeProbe::new();
     probe
         .answer(
             &owner.app,
             room_id,
-            member.account_id(),
+            outsider.account_id(),
             &queue,
-            RoomScopedHistoryPull {
-                topic: channel_topic(room_id, channel_id),
-                since_ms: 0,
-                before: None,
-                max_ops: 64,
-                ext: Default::default(),
-            },
+            pull.clone(),
         )
         .unwrap();
     assert!(matches!(
         frames.try_recv().unwrap().frame.kind,
         RoomScopedFrameKind::Unsupported { kind: 54 }
     ));
-    assert!(frames.try_recv().is_err(), "no history page is served");
-    assert_eq!(probe.served_topics(), 0, "no merge is kept for the session");
+    probe
+        .answer(
+            &owner.app,
+            room_id,
+            member.account_id(),
+            &queue,
+            pull.clone(),
+        )
+        .unwrap();
+    let RoomScopedFrameKind::HistoryPage(first) = frames.try_recv().unwrap().frame.kind else {
+        panic!("a readable member is served a page");
+    };
+    assert!(first.next.is_none());
+    assert!(
+        first.operations.as_slice().iter().any(|operation| operation
+            .unsigned
+            .id_body
+            .created_at_ms
+            == 3000)
+    );
+    probe.charge(hub_core::limits::ROOM_SCOPED_SESSION_HISTORY_PAGE_BYTES as u64 + 1);
+    probe
+        .answer(
+            &owner.app,
+            room_id,
+            member.account_id(),
+            &queue,
+            pull.clone(),
+        )
+        .unwrap();
+    assert!(
+        frames.try_recv().is_err(),
+        "a session past its budget waits: no page and no Unsupported"
+    );
+    tokio::time::advance(Duration::from_secs(1)).await;
+    probe
+        .answer(&owner.app, room_id, member.account_id(), &queue, pull)
+        .unwrap();
+    match frames.try_recv().unwrap().frame.kind {
+        RoomScopedFrameKind::HistoryPage(again) => assert_eq!(again, first),
+        other => panic!("expected the page once the rate earned it back, got {other:?}"),
+    }
 }
 
-/// RH3a: real durable ChainPositions, objects and WriterQueue. A retry
-/// returns the same page, merged afresh; its continuation returns older lane
-/// positions, and unreadable topics never yield a history page.
+/// RH3: real durable chain positions, objects and WriterQueue. A page serves
+/// the owner's chain from its seed -- its highest anchor created at or
+/// before the window's start -- up its link, oldest first. A retry is read
+/// afresh and identical; its continuation goes on up the chain; only the
+/// page that starts the chain names its seed; unreadable topics never yield
+/// a page; lanes the channel lists without a stored chain are passed over.
 #[tokio::test]
-async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gates() {
+async fn history_pull_serves_seeded_runs_replays_exactly_and_preserves_read_gates() {
     use hub_core::room_scoped_session::{RoomScopedHistoryPage, RoomScopedHistoryPull};
     let owner = TestAccount::create("rh3a-owner").await;
     let member = TestAccount::create("rh3a-member").await;
@@ -3108,6 +3190,26 @@ async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gat
             )
             .unwrap();
     }
+    let lane = lane_scope(&owner, room_id, channel_id, owner.account_id());
+    let mut chain = authoring::fetch_scope_operations(owner.app.store(), lane).unwrap();
+    chain.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    let seed = chain
+        .iter()
+        .filter(|operation| {
+            index::carries_anchor(operation) && operation.unsigned.id_body.created_at_ms <= 3000
+        })
+        .next_back()
+        .expect("the lane is anchored before the window")
+        .clone();
+    let expected: Vec<RoomOperationId> = chain
+        .iter()
+        .skip_while(|operation| operation.unsigned.operation_id != seed.unsigned.operation_id)
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    assert!(
+        expected.len() >= 7,
+        "the seed and the six messages above it"
+    );
     let topic = channel_topic(room_id, channel_id);
     let pull = RoomScopedHistoryPull {
         topic,
@@ -3115,6 +3217,13 @@ async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gat
         before: None,
         max_ops: 2,
         ext: Default::default(),
+    };
+    let ids = |page: &RoomScopedHistoryPage| -> Vec<RoomOperationId> {
+        page.operations
+            .as_slice()
+            .iter()
+            .map(|operation| operation.unsigned.operation_id)
+            .collect()
     };
     let (queue, mut frames) = sync::WriterQueue::new_for_test();
     let mut probe = sync::HistoryServeProbe::new();
@@ -3134,6 +3243,37 @@ async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gat
     assert!(
         first.ext.request_nonce.is_none(),
         "legacy absent selector remains absent"
+    );
+    assert_eq!(ids(&first), expected[..2].to_vec());
+    assert_eq!(
+        first.floors.len(),
+        1,
+        "the page starting the chain seeds it"
+    );
+    assert_eq!(
+        first.floors.as_slice()[0].operation_id,
+        seed.unsigned.operation_id
+    );
+    assert_eq!(
+        first.floors.as_slice()[0].seq,
+        seed.unsigned.id_body.author_seq
+    );
+    let last = first.operations.as_slice().last().unwrap();
+    assert_eq!(
+        first.next,
+        Some((last.unsigned.id_body.author_seq, last.unsigned.operation_id))
+    );
+    assert_eq!(
+        first.objects.len(),
+        first
+            .operations
+            .as_slice()
+            .iter()
+            .filter(
+                |operation| operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE
+            )
+            .count(),
+        "each entitled message's object rides with it"
     );
     for nonce in [[0x72; 16], [0x73; 16]] {
         let mut bound = pull.clone();
@@ -3156,17 +3296,6 @@ async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gat
             "request binding changes no Original/object/floor contents"
         );
     }
-    assert_eq!(
-        first
-            .operations
-            .as_slice()
-            .iter()
-            .map(|operation| operation.unsigned.id_body.created_at_ms)
-            .collect::<Vec<_>>(),
-        vec![3005, 3004]
-    );
-    assert_eq!(first.objects.len(), 2);
-    assert!(first.floors.is_empty());
     probe
         .request(
             &owner.app,
@@ -3180,61 +3309,10 @@ async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gat
         RoomScopedFrameKind::HistoryPage(replay) => assert_eq!(replay, first),
         other => panic!("expected replay, got {other:?}"),
     }
-    let mut continuation = pull.clone();
-    continuation.before = first.next;
-    probe
-        .request(
-            &owner.app,
-            room_id,
-            member.account_id(),
-            &queue,
-            continuation.clone(),
-        )
-        .unwrap();
-    let second = match frames.try_recv().unwrap().frame.kind {
-        RoomScopedFrameKind::HistoryPage(page) => page,
-        other => panic!("expected second page, got {other:?}"),
-    };
     assert_eq!(
-        second
-            .operations
-            .as_slice()
-            .iter()
-            .map(|operation| operation.unsigned.id_body.created_at_ms)
-            .collect::<Vec<_>>(),
-        vec![3003, 3002]
+        serve_all(&owner, room_id, member.account_id(), &pull, &mut probe),
+        expected
     );
-    continuation.before = second.next;
-    probe
-        .request(
-            &owner.app,
-            room_id,
-            member.account_id(),
-            &queue,
-            continuation,
-        )
-        .unwrap();
-    match frames.try_recv().unwrap().frame.kind {
-        RoomScopedFrameKind::HistoryPage(final_page) => {
-            assert_eq!(
-                final_page
-                    .operations
-                    .as_slice()
-                    .iter()
-                    .map(|operation| operation.unsigned.id_body.created_at_ms)
-                    .collect::<Vec<_>>(),
-                vec![3001, 3000]
-            );
-            assert!(final_page.next.is_none());
-            assert_eq!(final_page.floors.len(), 1);
-            let lowest = final_page.operations.as_slice().last().unwrap();
-            assert_eq!(
-                final_page.floors.as_slice()[0].operation_id,
-                lowest.unsigned.operation_id
-            );
-        }
-        other => panic!("expected final page, got {other:?}"),
-    }
     assert!(
         probe
             .request(
@@ -3249,8 +3327,8 @@ async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gat
     assert!(frames.try_recv().is_err());
 
     // The selected channel never scans another readable channel's member lanes.
-    // A malformed oversized raw row there would make the former whole-room
-    // visible_scopes_for_peer traversal fail (and allocate before its bound).
+    // A malformed oversized raw row there would make a whole-room traversal
+    // fail (and allocate before its bound).
     let other_channel = owner
         .app
         .scoped_rooms()
@@ -3267,22 +3345,13 @@ async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gat
     );
     owner.app.store().commit_room_scoped_index(&poison).unwrap();
     let mut fresh = sync::HistoryServeProbe::new();
-    fresh
-        .request(
-            &owner.app,
-            room_id,
-            member.account_id(),
-            &queue,
-            pull.clone(),
-        )
-        .unwrap();
-    assert!(matches!(
-        frames.try_recv().unwrap().frame.kind,
-        RoomScopedFrameKind::HistoryPage(_)
-    ));
+    assert_eq!(
+        serve_all(&owner, room_id, member.account_id(), &pull, &mut fresh),
+        expected
+    );
 
-    // Nine selected lanes hit the bounded lookahead and refuse WITHOUT a
-    // truncated final-floor claim or changing any signed message originals.
+    // Nine more lanes the channel lists, with no chain stored, are passed
+    // over: pages go on past them, and no signed original changes.
     let mut overfull = hub_store::RoomScopedIndexDelta::for_room(room_id);
     for marker in 30..39u8 {
         let account = AccountId::from_bytes([marker; 32]);
@@ -3303,14 +3372,12 @@ async fn history_pull_serves_newest_first_replays_exactly_and_preserves_read_gat
         .store()
         .commit_room_scoped_index(&overfull)
         .unwrap();
-    assert!(matches!(
-        fresh.request(&owner.app, room_id, member.account_id(), &queue, pull),
-        Err(sync::ScopedSyncError::Protocol(
-            "history scope exceeds final floor bound"
-        ))
-    ));
-    assert!(frames.try_recv().is_err());
-    for operation in first.operations.as_slice() {
+    let mut past = sync::HistoryServeProbe::new();
+    assert_eq!(
+        serve_all(&owner, room_id, member.account_id(), &pull, &mut past),
+        expected
+    );
+    for operation in &chain {
         let scope = derive_room_scope_id(&operation.unsigned.id_body.scope).unwrap();
         assert_eq!(
             owner
@@ -3650,7 +3717,9 @@ async fn two_history_sessions_share_ownership_bytes_and_yield_to_actual_live_adm
 }
 
 /// Actual cryptographically verified boundary bytes, a stale real window,
-/// and a second store demonstrate first-floor/Original/cursor atomicity.
+/// and a second store demonstrate first-floor/Original/cursor atomicity. A
+/// chain held nothing of lands only with a seed naming its lowest signed
+/// operation: no seed, or a claim off that operation, lands nothing.
 #[tokio::test]
 async fn a_verified_history_first_floor_rolls_back_with_a_stale_window_and_commits_with_its_original()
  {
@@ -3689,9 +3758,23 @@ async fn a_verified_history_first_floor_rolls_back_with_a_stale_window_and_commi
     let store = hub_store::Store::open(Some(dir.path())).unwrap();
     let batch = hub_store::RoomScopedAdmissionBatch {
         room_id: room,
-        operations: hub_core::bounded::BoundedVec::new(vec![token]).unwrap(),
+        operations: hub_core::bounded::BoundedVec::new(vec![token.clone()]).unwrap(),
         objects: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
         index: hub_store::RoomScopedIndexDelta::for_room(room),
+    };
+    let claim = hub_core::room_scoped_session::RoomScopedHistoryFloor {
+        chain: hub_core::room_scoped_governance::derive_room_scoped_chain_ref(
+            &hub_core::room_scoped_governance::RoomScopedChainRefIdBody {
+                version: WireVersion::new(),
+                scope: lane,
+                account_id: operation.unsigned.id_body.author_account_id,
+                device_id: operation.unsigned.id_body.author_device_id,
+                device_generation: operation.unsigned.id_body.author_device_generation,
+            },
+        )
+        .unwrap(),
+        seq: operation.unsigned.id_body.author_seq,
+        operation_id: id,
     };
     let context = hub_store::RoomScopedHistoryAdmissionContext {
         room,
@@ -3703,11 +3786,11 @@ async fn a_verified_history_first_floor_rolls_back_with_a_stale_window_and_commi
             done: true,
         },
         expected_room_revision: 0,
-        requested_since: 0,
         required_operations: vec![id],
         required_scopes: std::collections::BTreeMap::from([(id, scope)]),
-        final_floors: Vec::new(),
+        seeds: vec![claim],
     };
+    let seeds = [token];
     store
         .put_room_scoped_history_window(
             room,
@@ -3718,7 +3801,7 @@ async fn a_verified_history_first_floor_rolls_back_with_a_stale_window_and_commi
         )
         .unwrap();
     assert!(matches!(
-        store.commit_room_scoped_history_admission(&batch, &context, &[], 64),
+        store.commit_room_scoped_history_admission(&batch, &context, &seeds, 64),
         Err(hub_store::RoomScopedAdmissionError::StaleHistoryContext)
     ));
     let body = &operation.unsigned.id_body;
@@ -3741,8 +3824,41 @@ async fn a_verified_history_first_floor_rolls_back_with_a_stale_window_and_commi
     store
         .put_room_scoped_history_window(room, Default::default())
         .unwrap();
+    let unseeded = hub_store::RoomScopedHistoryAdmissionContext {
+        seeds: Vec::new(),
+        ..context.clone()
+    };
+    let off = hub_store::RoomScopedHistoryAdmissionContext {
+        seeds: vec![hub_core::room_scoped_session::RoomScopedHistoryFloor {
+            seq: claim.seq + 1,
+            ..claim
+        }],
+        ..context.clone()
+    };
+    for (forged, tokens) in [(&unseeded, &[][..]), (&off, &seeds[..])] {
+        assert!(matches!(
+            store.commit_room_scoped_history_admission(&batch, forged, tokens, 64),
+            Err(hub_store::RoomScopedAdmissionError::InvalidHistoryContext)
+        ));
+        assert!(
+            store
+                .room_scoped_durable_operation(scope, id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .room_scoped_lane_floor(scope, body.author_device_id, body.author_device_generation)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store.room_scoped_backfill_cursor(room, channel).unwrap(),
+            None
+        );
+    }
     store
-        .commit_room_scoped_history_admission(&batch, &context, &[], 64)
+        .commit_room_scoped_history_admission(&batch, &context, &seeds, 64)
         .unwrap();
     assert_eq!(
         store.room_scoped_durable_operation(scope, id).unwrap(),
@@ -3863,4 +3979,659 @@ async fn ranged_history_waits_for_actual_7f_permission_work_without_recording_a_
         ),
         "completed current source work permits the first actual queued request"
     );
+}
+
+const DAY_MS: u64 = 86_400_000;
+
+/// `member` opens its writer lane in `channel_id` at `from_ms` and writes
+/// `texts` messages a millisecond apart in its own store, holding the
+/// Space's governance and the channel, and `owner` imports the lane.
+fn member_writes(
+    owner: &TestAccount,
+    member: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    texts: u64,
+    from_ms: u64,
+) {
+    import_scope(owner, member, room_id, authoring::space_scope(room_id));
+    import_scope(
+        owner,
+        member,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    // The owner's lane holds the channel key sealed for the member.
+    import_scope(
+        owner,
+        member,
+        room_id,
+        lane_scope(owner, room_id, channel_id, owner.account_id()),
+    );
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&member.device, room_id, channel_id, from_ms)
+        .unwrap();
+    for index in 0..texts {
+        member
+            .app
+            .scoped_rooms()
+            .send_text(
+                &member.device,
+                room_id,
+                channel_id,
+                &format!("written {index}"),
+                from_ms + 1 + index,
+            )
+            .unwrap();
+    }
+    import_scope(
+        member,
+        owner,
+        room_id,
+        lane_scope(owner, room_id, channel_id, member.account_id()),
+    );
+}
+
+/// RH (P2.8): a channel of eleven writer chains -- more than one page's
+/// eight seeds -- is served page after page, each read afresh from its
+/// cursor with no page kept: every chain once, every stored operation of
+/// it once, and each page's floors naming only chains that page starts.
+#[tokio::test]
+async fn history_pages_go_on_past_eight_chains_and_seed_each_chain_once() {
+    use hub_core::room_scoped_session::RoomScopedHistoryPull;
+    let owner = TestAccount::create("rh6b-chains-owner").await;
+    let mut members = Vec::new();
+    for index in 0..10 {
+        members.push(TestAccount::create(&format!("rh6b-chains-{index}")).await);
+    }
+    let joined: Vec<&TestAccount> = members.iter().collect();
+    let (room_id, channel_id) = join_space_with_members(&owner, &joined, 1000);
+    for (index, member) in (0_u64..).zip(&members) {
+        member_writes(&owner, member, room_id, channel_id, 2, 5_000 + index * 100);
+    }
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room_id, channel_id, "owner", 7_000)
+        .unwrap();
+    let mut expected = BTreeSet::new();
+    for author in std::iter::once(&owner).chain(&members) {
+        let lane = lane_scope(&owner, room_id, channel_id, author.account_id());
+        for operation in authoring::fetch_scope_operations(owner.app.store(), lane).unwrap() {
+            expected.insert(operation.unsigned.operation_id);
+        }
+    }
+    let mut pull = RoomScopedHistoryPull {
+        topic: channel_topic(room_id, channel_id),
+        since_ms: 0,
+        before: None,
+        max_ops: 32,
+        ext: Default::default(),
+    };
+    let mut served = BTreeSet::new();
+    let mut seeded = BTreeSet::new();
+    let mut pages = 0;
+    loop {
+        let (queue, mut frames) = sync::WriterQueue::new_for_test();
+        // A fresh session each page: nothing of the walk is kept.
+        sync::HistoryServeProbe::new()
+            .request(
+                &owner.app,
+                room_id,
+                members[0].account_id(),
+                &queue,
+                pull.clone(),
+            )
+            .unwrap();
+        let RoomScopedFrameKind::HistoryPage(page) = frames.try_recv().unwrap().frame.kind else {
+            panic!("expected a page");
+        };
+        pages += 1;
+        assert!(page.floors.len() <= hub_core::limits::ROOM_SCOPED_SESSION_NOT_HELD_CHAINS);
+        let first_ops: BTreeSet<RoomOperationId> = page
+            .operations
+            .as_slice()
+            .iter()
+            .map(|operation| operation.unsigned.operation_id)
+            .collect();
+        for floor in page.floors.as_slice() {
+            assert!(seeded.insert(floor.chain), "a chain is seeded once");
+            assert!(
+                first_ops.contains(&floor.operation_id),
+                "a page seeds only chains it reaches"
+            );
+        }
+        for operation in page.operations.as_slice() {
+            assert!(
+                served.insert(operation.unsigned.operation_id),
+                "an operation is served once"
+            );
+        }
+        match page.next {
+            Some(next) => pull.before = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(served, expected);
+    assert_eq!(seeded.len(), 11, "the owner's chain and ten members'");
+    assert!(pages >= 2, "eleven seeds need more than one page");
+}
+
+/// A Space whose owner wrote its channel on days 2, 5 and 9 -- each more
+/// than a day after its lane's last anchor, so each on a fresh anchor --
+/// before `members` joined, half a
+/// day later, each granted the channel and holding the Space's governance
+/// and the channel's but none of its lanes: a joiner's state.
+fn space_written_over_days(
+    owner: &TestAccount,
+    members: &[&TestAccount],
+) -> (RoomId, RoomChannelId) {
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Space", 1000)
+        .expect("create space")
+        .room_id;
+    let mut everyone: Vec<&TestAccount> = vec![owner];
+    everyone.extend(members.iter().copied());
+    register_all(&everyone, room_id);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "general", 1010)
+        .expect("create channel");
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&owner.device, room_id, channel_id, 1020)
+        .expect("open owner's writer lane");
+    for (day, text) in [(2, "day two"), (5, "day five"), (9, "day nine")] {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                text,
+                day * DAY_MS + 1000,
+            )
+            .unwrap();
+    }
+    let mut step_ms = 9 * DAY_MS + DAY_MS / 2;
+    for member in members {
+        let accept_operation_id = invite_and_join(owner, member, room_id, step_ms);
+        owner
+            .app
+            .scoped_rooms()
+            .grant_channel_access(
+                &owner.device,
+                room_id,
+                channel_id,
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: accept_operation_id,
+                },
+                RoomChannelAccessMode::READ_WRITE,
+                step_ms + 40,
+            )
+            .expect("grant member channel access");
+        step_ms += 100;
+    }
+    for member in members {
+        import_scope(owner, member, room_id, authoring::space_scope(room_id));
+        import_scope(
+            owner,
+            member,
+            room_id,
+            authoring::channel_scope(room_id, channel_id),
+        );
+    }
+    (room_id, channel_id)
+}
+
+/// `account`'s view of the newest messages of `channel_id`: each message's
+/// text, or how its content reads when it shows none.
+fn message_texts(account: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) -> Vec<String> {
+    account
+        .app
+        .scoped_rooms()
+        .messages(
+            &account.device,
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 50,
+            },
+        )
+        .expect("read the channel")
+        .messages
+        .iter()
+        .map(|message| match &message.content {
+            ScopedMessageContent::Available {
+                text: Some(text), ..
+            } => text.clone(),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+/// The owner's chain in `channel_id`, by position, and its seed for a window
+/// starting at `since_ms`: the highest operation carrying an anchor created
+/// at or before it.
+fn owner_chain_and_seed(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    since_ms: u64,
+) -> (Vec<SignedRoomScopedOperation>, SignedRoomScopedOperation) {
+    let lane = lane_scope(owner, room_id, channel_id, owner.account_id());
+    let mut chain = authoring::fetch_scope_operations(owner.app.store(), lane).unwrap();
+    chain.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    let seed = chain
+        .iter()
+        .filter(|operation| {
+            index::carries_anchor(operation) && operation.unsigned.id_body.created_at_ms <= since_ms
+        })
+        .next_back()
+        .expect("an anchor at or before the window's start")
+        .clone();
+    (chain, seed)
+}
+
+/// `member`'s bound request for `channel_id` under its window, and the page
+/// `owner` answers it with.
+fn requested_page(
+    owner: &TestAccount,
+    member: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    reader: &mut sync::HistoryReadProbe,
+) -> (
+    hub_core::room_scoped_session::RoomScopedHistoryPull,
+    hub_core::room_scoped_session::RoomScopedHistoryPage,
+) {
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    let RoomScopedFrameKind::HistoryPull(pull) =
+        queue.written_for_test(requests.try_recv().unwrap()).kind
+    else {
+        panic!("a bound request");
+    };
+    let (reply, mut pages) = sync::WriterQueue::new_for_test();
+    sync::HistoryServeProbe::new()
+        .request(
+            &owner.app,
+            room_id,
+            member.account_id(),
+            &reply,
+            pull.clone(),
+        )
+        .unwrap();
+    let RoomScopedFrameKind::HistoryPage(page) =
+        reply.written_for_test(pages.try_recv().unwrap()).kind
+    else {
+        panic!("a page");
+    };
+    (pull, page)
+}
+
+/// The join history window (P2.8): a device choosing the last 7 days on day
+/// 10 asks from day 3 on and holds the owner's chain from its anchor of day
+/// two, the highest at or before the window's start: day two's message, a
+/// day below the window, is kept with it, and nothing below the seed is.
+/// The floor comes from the seed's signed operation, the cursor completes,
+/// and the channel reads as on the owner's device, which holds it all.
+#[tokio::test(start_paused = true)]
+async fn a_seven_day_window_holds_each_chain_from_its_anchor_at_the_window_start() {
+    let owner = TestAccount::create("rh6b-window-owner").await;
+    let member = TestAccount::create("rh6b-window-member").await;
+    let (room_id, channel_id) = space_written_over_days(&owner, &[&member]);
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            10 * DAY_MS,
+        )
+        .unwrap();
+    let (chain, seed) = owner_chain_and_seed(&owner, room_id, channel_id, 3 * DAY_MS);
+    assert!(
+        seed.unsigned.id_body.author_seq > 1 && seed.unsigned.id_body.created_at_ms >= 2 * DAY_MS,
+        "the seed is day two's anchor, not the lane's opening"
+    );
+    let lane_id = derive_room_scope_id(&seed.unsigned.id_body.scope).unwrap();
+    let (queue, _requests) = sync::WriterQueue::new_for_test();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (pull, page) = requested_page(&owner, &member, room_id, channel_id, &mut reader);
+    assert_eq!(pull.since_ms, 3 * DAY_MS, "seven days before day 10");
+    assert!(page.next.is_none());
+    let expected: Vec<RoomOperationId> = chain
+        .iter()
+        .filter(|operation| {
+            operation.unsigned.id_body.author_seq >= seed.unsigned.id_body.author_seq
+        })
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    assert_eq!(
+        page.operations
+            .as_slice()
+            .iter()
+            .map(|operation| operation.unsigned.operation_id)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(page.floors.len(), 1);
+    assert_eq!(
+        page.floors.as_slice()[0].operation_id,
+        seed.unsigned.operation_id
+    );
+    assert!(reader.receive(&member.app, room_id, &queue, page).unwrap());
+    let body = &seed.unsigned.id_body;
+    assert_eq!(
+        member
+            .app
+            .store()
+            .room_scoped_lane_floor(
+                lane_id,
+                body.author_device_id,
+                body.author_device_generation
+            )
+            .unwrap(),
+        hub_store::RoomScopedLaneFloor::at(&seed)
+    );
+    assert_eq!(
+        member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room_id, channel_id)
+            .unwrap(),
+        Some(hub_store::RoomScopedBackfillCursor {
+            before: None,
+            done: true
+        })
+    );
+    for operation in &chain {
+        assert_eq!(
+            holds(&member, lane_id, operation.unsigned.operation_id),
+            operation.unsigned.id_body.author_seq >= body.author_seq,
+            "held exactly from the seed up"
+        );
+    }
+    let texts = message_texts(&member, room_id, channel_id);
+    for text in ["day two", "day five", "day nine"] {
+        assert!(texts.iter().any(|shown| shown == text), "{text} shows");
+    }
+    assert_eq!(texts, message_texts(&owner, room_id, channel_id));
+}
+
+/// Forged seeds and pages: a claim off its run's first operation, a run no
+/// claim seeds, a seed carrying no anchor, a broken link and a cursor naming
+/// anything but the page's last position are each refused whole -- no
+/// operation, floor or cursor lands -- and the exact page lands after them.
+#[tokio::test(start_paused = true)]
+async fn forged_history_seeds_and_pages_are_refused_whole() {
+    use hub_core::room_scoped_session::{RoomScopedHistoryFloor, RoomScopedOpsList};
+    let owner = TestAccount::create("rh6b-forged-owner").await;
+    let member = TestAccount::create("rh6b-forged-member").await;
+    let (room_id, channel_id) = space_written_over_days(&owner, &[&member]);
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            10 * DAY_MS,
+        )
+        .unwrap();
+    let (chain, seed) = owner_chain_and_seed(&owner, room_id, channel_id, 3 * DAY_MS);
+    let lane_id = derive_room_scope_id(&seed.unsigned.id_body.scope).unwrap();
+    let (queue, _requests) = sync::WriterQueue::new_for_test();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (_, page) = requested_page(&owner, &member, room_id, channel_id, &mut reader);
+    let operations = page.operations.as_slice().to_vec();
+    assert!(operations.len() >= 4);
+    assert!(!index::carries_anchor(&operations[1]), "day two's message");
+    let with = |operations: Vec<SignedRoomScopedOperation>,
+                floors: Vec<RoomScopedHistoryFloor>,
+                next: Option<(u64, RoomOperationId)>| {
+        let mut forged = page.clone();
+        forged.operations = RoomScopedOpsList::new(operations).unwrap();
+        forged.floors = hub_core::bounded::BoundedVec::new(floors).unwrap();
+        forged.next = next;
+        forged
+    };
+    let claim = page.floors.as_slice()[0];
+    let unanchored = RoomScopedHistoryFloor {
+        chain: claim.chain,
+        seq: operations[1].unsigned.id_body.author_seq,
+        operation_id: operations[1].unsigned.operation_id,
+    };
+    let mut broken = operations.clone();
+    broken.remove(2);
+    let forgeries = [
+        (
+            "a claim off its run's first position",
+            with(
+                operations.clone(),
+                vec![RoomScopedHistoryFloor {
+                    seq: claim.seq + 1,
+                    ..claim
+                }],
+                None,
+            ),
+        ),
+        (
+            "a run no claim seeds",
+            with(operations.clone(), Vec::new(), None),
+        ),
+        (
+            "a seed carrying no anchor",
+            with(operations[1..].to_vec(), vec![unanchored], None),
+        ),
+        ("a broken link", with(broken, vec![claim], None)),
+        (
+            "a cursor off the page's last position",
+            with(
+                operations.clone(),
+                vec![claim],
+                Some((
+                    operations[0].unsigned.id_body.author_seq,
+                    operations[0].unsigned.operation_id,
+                )),
+            ),
+        ),
+    ];
+    for (label, forged) in forgeries {
+        assert!(
+            reader
+                .receive(&member.app, room_id, &queue, forged)
+                .is_err(),
+            "{label} is refused"
+        );
+        for operation in &chain {
+            assert!(
+                !holds(&member, lane_id, operation.unsigned.operation_id),
+                "{label} lands nothing"
+            );
+        }
+        let body = &seed.unsigned.id_body;
+        assert_eq!(
+            member
+                .app
+                .store()
+                .room_scoped_lane_floor(
+                    lane_id,
+                    body.author_device_id,
+                    body.author_device_generation
+                )
+                .unwrap(),
+            None,
+            "{label} makes no floor"
+        );
+        assert_eq!(
+            member
+                .app
+                .store()
+                .room_scoped_backfill_cursor(room_id, channel_id)
+                .unwrap(),
+            None,
+            "{label} moves no cursor"
+        );
+    }
+    assert!(reader.receive(&member.app, room_id, &queue, page).unwrap());
+    assert!(holds(&member, lane_id, seed.unsigned.operation_id));
+    assert!(has_message_text(&member, room_id, channel_id, "day nine"));
+}
+
+/// Two windowed joiners converge whatever order a live operation and their
+/// backfill arrive in: one admits its page, then the owner's live message;
+/// the other holds the live message first, waiting for the seed its chain
+/// rests on -- never repaired from the chain's start -- and admits it with
+/// its page. Both hold the same operations from the same floor, and both
+/// judge every message as the owner, who holds the whole chain, does.
+#[tokio::test(start_paused = true)]
+async fn windowed_joiners_converge_across_arrival_orders_and_judge_as_a_full_holder() {
+    let owner = TestAccount::create("rh6b-converge-owner").await;
+    let early = TestAccount::create("rh6b-converge-early").await;
+    let late = TestAccount::create("rh6b-converge-late").await;
+    let (room_id, channel_id) = space_written_over_days(&owner, &[&early, &late]);
+    let mut readers = Vec::new();
+    for member in [&early, &late] {
+        member
+            .app
+            .scoped_rooms()
+            .set_device_history_window(
+                room_id,
+                hub_store::RoomScopedHistoryChoice::Last7Days,
+                10 * DAY_MS,
+            )
+            .unwrap();
+        let (queue, requests) = sync::WriterQueue::new_for_test();
+        let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+        let (_, page) = requested_page(&owner, member, room_id, channel_id, &mut reader);
+        readers.push((reader, (queue, requests), page));
+    }
+    let (_, seed) = owner_chain_and_seed(&owner, room_id, channel_id, 3 * DAY_MS);
+    let lane = lane_scope(&owner, room_id, channel_id, owner.account_id());
+    let lane_id = derive_room_scope_id(&lane).unwrap();
+    let body = seed.unsigned.id_body.clone();
+    let tip = readers[0]
+        .2
+        .operations
+        .as_slice()
+        .last()
+        .unwrap()
+        .unsigned
+        .id_body
+        .author_seq;
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            &owner.device,
+            room_id,
+            channel_id,
+            "live",
+            10 * DAY_MS + 5000,
+        )
+        .unwrap();
+    let live: Vec<SignedRoomScopedOperation> =
+        authoring::fetch_scope_operations(owner.app.store(), lane)
+            .unwrap()
+            .into_iter()
+            .filter(|operation| operation.unsigned.id_body.author_seq > tip)
+            .collect();
+    assert!(!live.is_empty());
+    let live_objects: Vec<RoomScopedAdmissionObject> = live
+        .iter()
+        .filter_map(|operation| object_of(&owner, operation))
+        .collect();
+    let (mut late_reader, (late_queue, _late_requests), late_page) = readers.pop().unwrap();
+    let (mut early_reader, (early_queue, _early_requests), early_page) = readers.pop().unwrap();
+
+    // Page first, then the live message.
+    assert!(
+        early_reader
+            .receive(&early.app, room_id, &early_queue, early_page)
+            .unwrap()
+    );
+    let report = early
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, live.clone(), live_objects.clone())
+        .unwrap();
+    assert_eq!(report.admitted.len(), live.len());
+
+    // The live message first: its chain is held nothing of while the
+    // channel backfills, so it waits for its seed.
+    let book = late.app.scoped_room_runtime.history_backfill();
+    assert!(
+        book.holds_cold(
+            &late.app,
+            room_id,
+            &lane,
+            body.author_device_id,
+            body.author_device_generation
+        )
+        .unwrap()
+    );
+    let report = late
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, live.clone(), live_objects)
+        .unwrap();
+    assert!(report.admitted.is_empty(), "the live message waits");
+    assert!(
+        late_reader
+            .receive(&late.app, room_id, &late_queue, late_page)
+            .unwrap()
+    );
+    assert!(
+        !book
+            .holds_cold(
+                &late.app,
+                room_id,
+                &lane,
+                body.author_device_id,
+                body.author_device_generation
+            )
+            .unwrap()
+    );
+
+    let held = |member: &TestAccount| -> BTreeSet<RoomOperationId> {
+        authoring::fetch_scope_operations(member.app.store(), lane)
+            .unwrap()
+            .into_iter()
+            .map(|operation| operation.unsigned.operation_id)
+            .collect()
+    };
+    assert_eq!(held(&early), held(&late));
+    for operation in &live {
+        assert!(holds(&late, lane_id, operation.unsigned.operation_id));
+    }
+    for member in [&early, &late] {
+        assert_eq!(
+            member
+                .app
+                .store()
+                .room_scoped_lane_floor(
+                    lane_id,
+                    body.author_device_id,
+                    body.author_device_generation
+                )
+                .unwrap(),
+            hub_store::RoomScopedLaneFloor::at(&seed)
+        );
+    }
+    let owner_view = message_texts(&owner, room_id, channel_id);
+    assert!(owner_view.iter().any(|text| text == "live"));
+    assert_eq!(message_texts(&early, room_id, channel_id), owner_view);
+    assert_eq!(message_texts(&late, room_id, channel_id), owner_view);
 }

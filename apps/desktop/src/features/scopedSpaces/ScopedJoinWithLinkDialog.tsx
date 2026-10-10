@@ -10,6 +10,9 @@ import {
 } from "react";
 import { useNavigate } from "react-router";
 
+import { scopedChooseJoinHistory, type ScopedJoinHistoryChoice } from "../../bridge/scopedHistoryBridge";
+import { commandErrorCode } from "../../bridge/scopedValidation";
+
 import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
@@ -19,6 +22,7 @@ import { useNetworkPhase } from "../../shared/network/useNetworkPhase";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
+import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
@@ -69,6 +73,8 @@ export interface JoinDialogState {
   displayName: string;
   /** The optional note to the owner, sent only with a link that asks for approval. */
   note: string;
+  /** How far back this device holds the Space it joins (P-RANGED-HISTORY). */
+  history: ScopedJoinHistoryChoice;
   /** The code field's own error line. */
   linkError: string | null;
   /** The request went out and waits for approval: the dialog offers Check approval. */
@@ -81,6 +87,7 @@ export const JOIN_DIALOG_START: JoinDialogState = {
   link: "",
   displayName: "",
   note: "",
+  history: "last_30_days",
   linkError: null,
   pending: false,
   stillWaiting: false,
@@ -91,6 +98,7 @@ export type JoinDialogAction =
   | { kind: "link"; value: string }
   | { kind: "name"; value: string }
   | { kind: "note"; value: string }
+  | { kind: "history"; value: ScopedJoinHistoryChoice }
   | { kind: "linkError"; message: string }
   | { kind: "requested" };
 
@@ -117,6 +125,8 @@ export function joinDialogReducer(
       return state.pending ? state : { ...state, displayName: action.value };
     case "note":
       return state.pending ? state : { ...state, note: action.value };
+    case "history":
+      return state.pending ? state : { ...state, history: action.value };
     case "linkError":
       return { ...state, linkError: action.message };
     case "requested":
@@ -262,6 +272,9 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
   // The note goes only with a request the owner decides.
   const asksApproval = preview.phase === "ready" && answer?.status === "open" &&
     answer.details?.admission === "approval";
+  // Every joinable Space offers the history window; it is stored right before the join.
+  const showHistory = preview.phase === "ready" && answer?.status === "open" &&
+    answer.spaceId !== null && answer.details?.admission !== "invite_only";
   const canSubmit = !full && (state.pending || (preview.phase === "ready" && answer !== null &&
     (answer.status === "alreadyMember" ||
       (answer.status === "open" && answer.details?.admission !== "invite_only" &&
@@ -275,6 +288,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
       dirty={!state.pending &&
         (state.link !== start || state.displayName !== ownName || state.note !== "")}
       showNote={asksApproval}
+      showHistory={showHistory}
       full={full}
       fullNoticeInFeedback={refusedFull}
       linkRef={linkRef}
@@ -290,6 +304,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
       }}
       onNameChange={(value) => dispatch({ kind: "name", value })}
       onNoteChange={(value) => dispatch({ kind: "note", value })}
+      onHistoryChange={(value) => dispatch({ kind: "history", value })}
       onClose={close}
       onSubmit={async () => {
         const current = query.capture();
@@ -299,6 +314,15 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
           close();
           void navigate(buildSpaceRoute(answer.spaceId), { state: productLocationState(accountId) });
           return { ok: true };
+        }
+        if (!state.pending && showHistory && answer?.spaceId != null) {
+          try {
+            await scopedChooseJoinHistory(answer.spaceId, state.history);
+          } catch (error) {
+            if (!current()) return;
+            return { ok: false, message: text.errorMessage(commandErrorCode(error)) };
+          }
+          if (!current()) return;
         }
         // A code joins the very link its preview resolved and showed (R-FRIEND-1).
         const previewed = answer?.linkText ?? state.link;
@@ -349,12 +373,14 @@ export function ScopedJoinDialogView({
   state,
   dirty,
   showNote = false,
+  showHistory = false,
   full = false,
   fullNoticeInFeedback = false,
   linkRef,
   onLinkChange,
   onNameChange,
   onNoteChange,
+  onHistoryChange,
   onSubmit,
   onClose,
   portal,
@@ -370,12 +396,15 @@ export function ScopedJoinDialogView({
   dirty: boolean;
   /** The link asks for approval: the note field shows. */
   showNote?: boolean;
+  /** The link can join: the history window line shows. */
+  showHistory?: boolean;
   full?: boolean;
   fullNoticeInFeedback?: boolean;
   linkRef?: RefObject<HTMLTextAreaElement | null>;
   onLinkChange(value: string): void;
   onNameChange(value: string): void;
   onNoteChange?(value: string): void;
+  onHistoryChange?(value: ScopedJoinHistoryChoice): void;
   onSubmit(): Promise<FormSubmitResult>;
   onClose(): void;
   /** `false`: a static specimen (markup tests), rendered in place, not modal. */
@@ -467,6 +496,19 @@ export function ScopedJoinDialogView({
               onChange={(event) => onNameChange(event.target.value)}
             />
           </HubField>
+          {showHistory && (
+            <HubField label={text.joinHistoryLabel}>
+              <HubSegmented
+                value={state.history}
+                options={[
+                  { value: "last_7_days", label: text.joinHistoryLast7Days },
+                  { value: "last_30_days", label: text.joinHistoryLast30Days },
+                  { value: "all", label: text.joinHistoryAll },
+                ]}
+                onValueChange={(value) => onHistoryChange?.(value as ScopedJoinHistoryChoice)}
+              />
+            </HubField>
+          )}
           {showNote && (
             <HubField
               label={text.joinNoteLabel}
