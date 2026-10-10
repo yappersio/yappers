@@ -2,9 +2,10 @@
 //!
 //! A small simulator holds, per device, the account-core documents it stores and its source head.
 //! Devices author, rotate, re-apply lost profile edits, carry and detach the way the hub-app
-//! maintenance pass does, and sync by merging the newest two core generations. Every scenario
-//! ends with all devices on one snapshot, and with the same verdicts a store that kept every
-//! superseded operation reaches.
+//! maintenance pass does (under `rotation_retention`), and sync the core generations device
+//! sync offers and fetches: the newest two, each device's target, and any other both hold.
+//! Every scenario ends with all devices on one snapshot, and with the same verdicts a store that
+//! kept every superseded operation reaches.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,7 +13,7 @@ use hub_core::{
     bounded::{BoundedString, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
     domain::{
-        AccountContactBlocked, AccountOperationBody, AccountOperationPayload,
+        AccountCheckpoint, AccountContactBlocked, AccountOperationBody, AccountOperationPayload,
         OperationCausalParents, ProfileSet, SpaceDirectoryJoined, SpaceDirectoryLeft,
     },
     governance::{
@@ -30,7 +31,7 @@ use hub_viewbase::{
     account_document::AccountDocumentDescriptor,
     checkpoint::{
         RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
-        reduce_account_sources_with_rotation, rotating_current_set,
+        reduce_account_sources_with_rotation, rotating_current_set, rotation_retention,
     },
     domain::DecodedDomainBody,
     profile::ProfileRejectionReason,
@@ -287,6 +288,13 @@ impl Device {
         fold(world, &self.documents)
     }
 
+    /// The account-core generation this device's view writes to.
+    fn target(&self, world: &World) -> u32 {
+        self.view(world)
+            .rotating()
+            .map_or(1, AppliedAccountCheckpoint::core_generation)
+    }
+
     fn store(&mut self, generation: u32, operation: SignedOp) {
         self.history
             .insert(operation.unsigned.operation_id, operation.clone());
@@ -500,9 +508,24 @@ impl Device {
             }
         }
         let view = self.view(world);
-        if let Some(applied) = view.rotating()
-            && let Some(newest_detached) = applied.core_generation().checked_sub(2)
-        {
+        if let Some(applied) = view.rotating() {
+            let bodies: Vec<_> = self
+                .documents
+                .keys()
+                .map(|generation| world.core(*generation).body)
+                .collect();
+            let catalog = DocumentCatalog::new(world.account_id, &bodies).unwrap();
+            let key = &world.keys[self.index];
+            let retention = rotation_retention(
+                applied,
+                &view.sources,
+                &catalog,
+                (key.device_id(), key.generation()),
+            );
+            let fallback = retention
+                .fallback
+                .as_ref()
+                .filter(|fallback| fallback.core_generation >= 2);
             let held: BTreeSet<_> = view
                 .sources
                 .iter()
@@ -523,18 +546,36 @@ impl Device {
                 .documents
                 .keys()
                 .copied()
-                .filter(|generation| *generation <= newest_detached)
+                .filter(|generation| *generation < retention.detach_below)
                 .collect();
             for generation in old {
-                let removed = self.documents.remove(&generation).unwrap();
-                for operation in removed.into_values() {
-                    let body = &operation.unsigned.id_body;
-                    let covered = applied
-                        .checkpoint()
-                        .covered_head(body.author_device_id, body.author_device_generation)
-                        .is_some_and(|head| body.source_seq <= head.source_seq);
-                    if !covered && held.contains(&operation.unsigned.operation_id) {
-                        self.store(applied.core_generation(), operation);
+                let mut to_target = Vec::new();
+                let mut to_fallback = Vec::new();
+                for operation in self.documents[&generation].values() {
+                    if !held.contains(&operation.unsigned.operation_id) {
+                        continue;
+                    }
+                    if !covers(applied.checkpoint(), operation) {
+                        to_target.push(operation.clone());
+                    } else if fallback
+                        .is_some_and(|fallback| !covers(&fallback.checkpoint, operation))
+                    {
+                        to_fallback.push(operation.clone());
+                    }
+                }
+                if let Some(fallback) = fallback
+                    && !to_fallback.is_empty()
+                    && !self.documents.contains_key(&fallback.core_generation)
+                {
+                    continue;
+                }
+                self.documents.remove(&generation);
+                for operation in to_target {
+                    self.store(applied.core_generation(), operation);
+                }
+                if let Some(fallback) = fallback {
+                    for operation in to_fallback {
+                        self.store(fallback.core_generation, operation);
                     }
                 }
                 changed = true;
@@ -544,37 +585,59 @@ impl Device {
     }
 }
 
-/// Merges the newest two account-core generations both devices hold, as device sync does.
-fn sync(devices: &mut [Device], left: usize, right: usize) -> bool {
-    let newest = devices[left]
-        .documents
-        .keys()
-        .chain(devices[right].documents.keys())
-        .max()
-        .copied()
-        .unwrap_or(1);
+/// Whether `checkpoint` covers `operation`: it lies at or below its selector's covered head.
+fn covers(checkpoint: &AccountCheckpoint, operation: &SignedOp) -> bool {
+    let body = &operation.unsigned.id_body;
+    checkpoint
+        .covered_head(body.author_device_id, body.author_device_generation)
+        .is_some_and(|head| body.source_seq <= head.source_seq)
+}
+
+/// Merges the account-core generations device sync moves between two devices. A device offers
+/// its newest two generations and the one it writes to; a device fetches, of what the other
+/// offers, the newest two of both catalogs, the one it writes to, and any it holds itself.
+fn sync(world: &World, devices: &mut [Device], left: usize, right: usize) -> bool {
+    let newest_two = |device: &Device| -> BTreeSet<u32> {
+        device.documents.keys().rev().take(2).copied().collect()
+    };
+    let mut union: BTreeSet<u32> = devices[left].documents.keys().copied().collect();
+    union.extend(devices[right].documents.keys().copied());
+    let union_newest: BTreeSet<u32> = union.iter().rev().take(2).copied().collect();
+    let targets = [devices[left].target(world), devices[right].target(world)];
+    let offers = [
+        newest_two(&devices[left])
+            .into_iter()
+            .chain([targets[0]])
+            .filter(|generation| devices[left].documents.contains_key(generation))
+            .collect::<BTreeSet<_>>(),
+        newest_two(&devices[right])
+            .into_iter()
+            .chain([targets[1]])
+            .filter(|generation| devices[right].documents.contains_key(generation))
+            .collect::<BTreeSet<_>>(),
+    ];
     let mut changed = false;
-    for generation in newest.saturating_sub(1).max(1)..=newest {
-        let mut union = BTreeMap::new();
-        for index in [left, right] {
-            if let Some(operations) = devices[index].documents.get(&generation) {
-                union.extend(operations.clone());
+    for (side, (to, from)) in [(left, right), (right, left)].into_iter().enumerate() {
+        for generation in &offers[1 - side] {
+            if !union_newest.contains(generation)
+                && *generation != targets[side]
+                && !devices[to].documents.contains_key(generation)
+            {
+                continue;
             }
-        }
-        if union.is_empty() {
-            continue;
-        }
-        for index in [left, right] {
-            let before = devices[index]
+            let operations = devices[from].documents[generation].clone();
+            let before = devices[to]
                 .documents
-                .get(&generation)
+                .get(generation)
                 .map_or(0, BTreeMap::len);
-            if before != union.len() {
-                changed = true;
-                for operation in union.values() {
-                    devices[index].store(generation, operation.clone());
-                }
+            for operation in operations.into_values() {
+                devices[to].store(*generation, operation);
             }
+            changed |= devices[to]
+                .documents
+                .get(generation)
+                .map_or(0, BTreeMap::len)
+                != before;
         }
     }
     changed
@@ -586,7 +649,7 @@ fn settle(world: &World, devices: &mut [Device], order: &[(usize, usize)]) -> Vi
     for _ in 0..16 {
         let mut changed = false;
         for (left, right) in order {
-            changed |= sync(devices, *left, *right);
+            changed |= sync(world, devices, *left, *right);
         }
         for device in devices.iter_mut() {
             changed |= device.maintain(world);
@@ -700,7 +763,7 @@ fn two_devices_converge_after_a_rotation_with_a_concurrent_profile_edit_in_every
                     "nothing lost before the rotation arrives"
                 );
             }
-            sync(&mut devices, order[0].0, order[0].1);
+            sync(&world, &mut devices, order[0].0, order[0].1);
             let losing = devices[0].view(&world);
             assert!(losing.reduction.profile().rejected.iter().any(
                 |rejected| rejected.operation_id == late.unsigned.operation_id
@@ -841,7 +904,7 @@ fn concurrent_rotations_merge_and_the_next_rotation_supersedes_them() {
     devices[1].edit_profile(&world, "three");
     devices[0].rotate(&world);
     devices[1].rotate(&world);
-    sync(&mut devices, 0, 1);
+    sync(&world, &mut devices, 0, 1);
     let merged: Vec<_> = devices.iter().map(|device| device.view(&world)).collect();
     assert_eq!(
         merged[0].reduction.snapshot(),
@@ -897,4 +960,74 @@ fn revoked_sole_checkpoint_author_keeps_every_device_converged() {
         assert_eq!(continued.profile_name(), "continued");
         assert!(continued.rotating().is_some());
     }
+}
+
+/// F1: one device writes two rotations while the revoking device is away; the revocation freezes
+/// it below both. A sibling under someone else's rotations keeps every generation, so it falls
+/// back to the full fold with a non-empty view, its own writes into the newest generation stand,
+/// and it and the revoking device converge on what a store keeping everything folds.
+#[test]
+fn a_stale_revocation_of_the_author_of_two_rotations_keeps_every_device_converged() {
+    let peer = AccountId::from_bytes([44; 32]);
+    let later_peer = AccountId::from_bytes([45; 32]);
+    let room = (
+        RoomId::from_bytes([46; 32]),
+        RoomOperationId::from_bytes([47; 32]),
+    );
+    let mut world = World::new(3);
+    let mut devices = vec![Device::new(0), Device::new(1), Device::new(2)];
+    // The sibling's first edit is superseded and never carried, so dropping generation one
+    // would leave a gap in its chain.
+    devices[1].edit_profile(&world, "draft");
+    devices[1].edit_profile(&world, "sibling");
+    let first_block = devices[0].block(&world, peer);
+    let frozen = devices[0].join(&world, room);
+    settle(&world, &mut devices, &pairs(3));
+
+    // The revoking device is away for both rotations.
+    devices[0].rotate(&world);
+    settle(&world, &mut devices[..2], &[(0, 1)]);
+    devices[0].rotate(&world);
+    settle(&world, &mut devices[..2], &[(0, 1)]);
+    let newest = devices[1].view(&world);
+    assert_eq!(newest.rotating().unwrap().core_generation(), 3);
+    assert!(
+        devices[1].documents.contains_key(&1),
+        "both rotations have one author: the sibling keeps generation one"
+    );
+    assert!(
+        !devices[0].documents.contains_key(&1),
+        "the author detaches behind its own rotations"
+    );
+    let written = devices[1].edit_profile(&world, "written into three");
+    let blocked = devices[1].block(&world, later_peer);
+    assert_eq!(
+        world.core(3).document_id,
+        written.unsigned.id_body.document_id
+    );
+    settle(&world, &mut devices[..2], &[(0, 1)]);
+
+    world.revoke(0, &frozen);
+    let remaining = &mut devices[1..];
+    let view = settle(&world, remaining, &[(0, 1)]);
+    assert!(view.rotating().is_none(), "both rotations are frozen out");
+    assert_eq!(view.profile_name(), "written into three");
+    let contacts = view.reduction.contacts();
+    for operation in [&first_block, &blocked] {
+        assert!(
+            contacts
+                .accepted
+                .iter()
+                .any(|accepted| accepted.operation_id == operation.unsigned.operation_id)
+        );
+    }
+    assert_eq!(view.reduction.space_directory().entries().len(), 1);
+
+    // The sibling rotates past the frozen rotations; both devices follow.
+    remaining[0].edit_profile(&world, "continued");
+    remaining[0].rotate(&world);
+    let continued = settle(&world, remaining, &[(0, 1)]);
+    assert_eq!(continued.profile_name(), "continued");
+    assert_eq!(continued.rotating().unwrap().core_generation(), 4);
+    assert_eq!(continued.reduction.space_directory().entries().len(), 1);
 }

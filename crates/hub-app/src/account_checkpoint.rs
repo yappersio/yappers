@@ -14,14 +14,18 @@
 //!    source append. Devices rotate at thresholds staggered by their place in the manifest, so
 //!    siblings seldom rotate at once; the fold judges a merged pair of containers alike on every
 //!    device, and the next rotation supersedes it.
-//! 4. A generation two below the applied one is detached, after the operations its checkpoint
-//!    does not cover are carried into the applied container.
-//! 5. Own source rows behind the second-newest checkpoint (D5) become pruned links, and activity
-//!    documents whose operations are all covered are detached.
+//! 4. Older generations are detached as far as no single revocation could leave the device
+//!    without a valid checkpoint over them (`rotation_retention`): under its own checkpoint two
+//!    below the applied one, under a sibling's only below the newest earlier rotation by another
+//!    device. Their operations are carried first: what the applied checkpoint does not cover
+//!    into its container, what the fallback checkpoint does not cover into the fallback's.
+//! 5. Own source rows the applied checkpoint supersedes at or below the fallback's covered head
+//!    (D5) become pruned links, and activity documents whose operations are all covered are
+//!    detached.
 //!
-//! Every write is one transaction, so a crash at any step leaves the next pass to finish it. The
-//! work is bounded by the current state and the events since the last checkpoint, never by the
-//! account's age: a pass at an unchanged evidence revision after an idle one returns at once.
+//! Every write is one transaction, so a crash at any step leaves the next pass to finish it. A
+//! pass at an unchanged evidence revision after an idle one returns at once; each new checkpoint
+//! reads the own source log once more, page by page, to prune what it newly supersedes.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -30,7 +34,7 @@ use std::{
 
 use hub_core::{
     bounded::LimitError,
-    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, encode_canonical_body},
     domain::{
         AccountCheckpoint, AccountOperationBody, AccountOperationPayload,
         DEVICE_FEATURE_CORE_ROTATION_V1, DeviceFeatures, OperationCausalParents,
@@ -39,7 +43,7 @@ use hub_core::{
         DocumentIdBody, DomainOperationPayload, OperationIdBody, SignedOp, SignedOpUnsigned,
         derive_operation_id,
     },
-    ids::{AccountId, ManifestId, OperationId},
+    ids::{AccountId, DocumentId, ManifestId, OperationId},
     wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle};
@@ -49,7 +53,10 @@ use hub_store::{
 use hub_viewbase::{
     AppliedAccountCheckpoint, CompleteGovernanceError, DocumentCatalog, DocumentCatalogError,
     SourceReduction, SourceSelectorKey,
-    checkpoint::{prepare_rotating_account_checkpoint, rotating_current_set, rotation_backlog},
+    checkpoint::{
+        RotationRetention, prepare_rotating_account_checkpoint, rotating_current_set,
+        rotation_backlog, rotation_retention,
+    },
     domain::DecodedDomainBody,
     prepare_account_checkpoint,
     profile::ProfileRejectionReason,
@@ -70,8 +77,8 @@ const MAX_SOURCE_HEAD_RETRIES: usize = 4;
 const PRUNE_BATCH_ROWS: usize = 1_024;
 
 /// When a device rotates the account core (D4). The first device of the manifest rotates at the
-/// base thresholds, the next at twice them, and so on; the core-size valve grows by a step per
-/// place.
+/// base thresholds, the next at twice them, and so on; the core-size valve, measured as the
+/// growth of the written container since it opened (`core_growth`), grows by a step per place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RotationPolicy {
     pub(crate) superseded_operations: u64,
@@ -200,14 +207,32 @@ impl<'app> AccountCheckpointUseCases<'app> {
         if report.reapplied.is_some() {
             prepared = self.app.prepare_rebuilt_account_view(account_id)?;
         }
-        report.rotated = self.retry(&mut prepared, |prepared| {
+        // A rotation that cannot be written (F5: a carried set past the document limit) must not
+        // hold back the detach and prune below, which bound the store without it.
+        report.rotated = match self.retry(&mut prepared, |prepared| {
             self.rotate_if_due(selector, device, created_at_ms, policy, prepared)
-        })?;
+        }) {
+            Ok(rotated) => rotated,
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "account core rotation failed; maintenance continues"
+                );
+                None
+            }
+        };
         if let Some(applied) = prepared.applied_checkpoint.clone() {
             let actor = DocumentActor::new(device.device_id(), device.generation())?;
-            let (carried, detached_cores) = self.detach_old_cores(&prepared, &applied, actor)?;
+            let retention = rotation_retention(
+                &applied,
+                &prepared.sources,
+                &DocumentCatalog::new(account_id, &account_descriptors(&prepared))?,
+                (selector.device_id, selector.device_generation),
+            );
+            let (carried, detached_cores) =
+                self.detach_old_cores(identity, &prepared, &applied, &retention, actor)?;
             report.carried = carried;
-            report.pruned_rows = self.prune_local_rows(selector, &prepared, &applied)?;
+            report.pruned_rows = self.prune_local_rows(selector, &applied, &retention)?;
             report.detached_documents = detached_cores
                 .saturating_add(self.detach_activity_documents(account_id, &applied, activity)?);
         }
@@ -461,13 +486,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
         let catalog = DocumentCatalog::new(account_id, &account_descriptors(prepared))?;
         let (superseded, superseded_bytes) =
             rotation_backlog(applied, &prepared.sources, &current, &catalog);
-        let target = prepared.core_authoring_target()?;
-        let core_bytes = prepared
-            .evidence
-            .documents()
-            .iter()
-            .find(|document| document.document_id == target.descriptor().document_id)
-            .map_or(0, |document| document.bytes.len() as u64);
+        let core_bytes = core_growth(prepared, applied, &catalog)?;
         if !policy.due(rank, superseded, superseded_bytes, core_bytes) {
             return Ok(Step::Idle);
         }
@@ -557,20 +576,37 @@ impl<'app> AccountCheckpointUseCases<'app> {
         }
     }
 
-    /// Detaches every account-core generation two or more below the applied one, after carrying
-    /// the operations of it that the applied checkpoint does not cover into the applied
-    /// container, so a sibling that has not synced them yet still receives them.
+    /// Detaches every account-core generation the retention rule lets go (F1). Each one first
+    /// receives the own operations a failed document write left only in the source log; then
+    /// its held operations are carried: those the applied checkpoint does not cover into the
+    /// applied container, so a sibling that has not synced them yet still receives them, and
+    /// those above the fallback checkpoint's covered heads into the fallback's container, so a
+    /// revocation that freezes the applied checkpoint out still finds every chain complete.
     fn detach_old_cores(
         &self,
+        identity: LocalIdentity,
         prepared: &PreparedAccountViewPublication,
         applied: &AppliedAccountCheckpoint,
+        retention: &RotationRetention,
         actor: DocumentActor,
     ) -> Result<(u64, u64), AccountCheckpointError> {
-        let Some(newest_detached) = applied.core_generation().checked_sub(2) else {
+        if retention.detach_below <= 1 {
             return Ok((0, 0));
-        };
+        }
         let account_id = applied.account_id();
         let target = prepared.core_authoring_target()?;
+        let fallback = retention
+            .fallback
+            .as_ref()
+            .filter(|fallback| fallback.core_generation >= 2)
+            .map(|fallback| {
+                AccountDocumentDescriptor::account_core_generation(
+                    account_id,
+                    fallback.core_generation,
+                )
+                .map(|descriptor| (descriptor, &fallback.checkpoint))
+            })
+            .transpose()?;
         let held: BTreeSet<_> = prepared
             .sources
             .iter()
@@ -587,60 +623,91 @@ impl<'app> AccountCheckpointUseCases<'app> {
                     )
             })
             .collect();
+        let holds = |document_id: DocumentId| {
+            prepared
+                .evidence
+                .documents()
+                .iter()
+                .any(|document| document.document_id == document_id)
+        };
+        let documents = self.app.store().documents();
         let mut carried = 0_u64;
         let mut detached = 0_u64;
-        for document in prepared.evidence.documents() {
-            let Some(body) = document.descriptor.account.clone() else {
-                continue;
-            };
+        for body in account_descriptors(prepared) {
             if body.document_kind != DocumentKind::ACCOUNT_CORE
                 || body.generation == 0
-                || body.generation > newest_detached
+                || body.generation >= retention.detach_below
             {
                 continue;
             }
             let descriptor = AccountDocumentDescriptor::new(account_id, body)?;
+            self.app
+                .recover_local_account_core_generation(identity, &descriptor)?;
+            let Some(snapshot) = documents.get(account_id, descriptor.document_id)? else {
+                continue;
+            };
             let (extracted, _) = SignedOpDocument::extract_saved(
-                descriptor,
-                &document.bytes,
+                descriptor.clone(),
+                &snapshot.bytes,
                 DocumentLimits::production(),
             )?;
-            let uncovered: Vec<_> = extracted
-                .operations
-                .into_iter()
-                .filter(|operation| {
-                    let body = &operation.unsigned.id_body;
-                    held.contains(&operation.unsigned.operation_id)
-                        && applied
-                            .checkpoint()
-                            .covered_head(body.author_device_id, body.author_device_generation)
-                            .is_none_or(|head| body.source_seq > head.source_seq)
-                })
-                .collect();
-            if !uncovered.is_empty() {
-                let merge = self.app.local_documents().merge_carried_operations(
-                    target.descriptor().clone(),
-                    actor.clone(),
-                    DocumentLimits::production(),
-                    &uncovered,
-                )?;
-                if merge.refused > 0 {
-                    // The applied container cannot take them; keep the old generation for now.
-                    tracing::warn!(
-                        refused = merge.refused,
-                        "account core detach postponed: operations could not be carried"
-                    );
+            let mut to_target = Vec::new();
+            let mut to_fallback = Vec::new();
+            for operation in extracted.operations {
+                if !held.contains(&operation.unsigned.operation_id) {
                     continue;
                 }
-                carried = carried.saturating_add(merge.inserted as u64);
+                if !covers(applied.checkpoint(), &operation) {
+                    to_target.push(operation);
+                } else if fallback
+                    .as_ref()
+                    .is_some_and(|(_, checkpoint)| !covers(checkpoint, &operation))
+                {
+                    to_fallback.push(operation);
+                }
             }
-            match self.app.store().documents().detach(
-                account_id,
-                document.document_id,
-                document.revision,
-            ) {
+            let mut carries = vec![(target.descriptor().clone(), to_target)];
+            if let Some((container, _)) = &fallback {
+                carries.push((container.clone(), to_fallback));
+            }
+            let mut complete = true;
+            for (container, operations) in carries {
+                if operations.is_empty() {
+                    continue;
+                }
+                if !holds(container.document_id) {
+                    // Merging would create a container without its checkpoint.
+                    complete = false;
+                    break;
+                }
+                let merge = self.app.local_documents().merge_carried_operations(
+                    container,
+                    actor.clone(),
+                    DocumentLimits::production(),
+                    &operations,
+                )?;
+                carried = carried.saturating_add(merge.inserted as u64);
+                if merge.refused > 0 {
+                    complete = false;
+                    break;
+                }
+            }
+            if !complete {
+                // Keep the old generation until every operation it holds has a place.
+                tracing::warn!("account core detach postponed: operations could not be carried");
+                continue;
+            }
+            let owner = self
+                .app
+                .document_owners
+                .owner(account_id, descriptor.document_id)
+                .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
+            let _guard = owner
+                .lock()
+                .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
+            match documents.detach(account_id, descriptor.document_id, snapshot.revision) {
                 Ok(_) => detached = detached.saturating_add(1),
-                // Sync changed it since the view was prepared; the next pass carries again.
+                // Sync changed it since it was read; the next pass carries again.
                 Err(DocumentStoreError::DocumentRevisionConflict { .. }) => {}
                 Err(error) => return Err(error.into()),
             }
@@ -649,50 +716,37 @@ impl<'app> AccountCheckpointUseCases<'app> {
     }
 
     /// Replaces this device's covered rows with their pruned links, batch by batch: behind the
-    /// applied generation-one checkpoint, or, under a rotation, the operations the second-newest
-    /// checkpoint covers that the applied one supersedes (D5), reading only what that checkpoint
-    /// covered beyond its own predecessor.
+    /// applied generation-one checkpoint, or, under a rotation, the operations the applied
+    /// checkpoint supersedes at or below the fallback checkpoint's covered head (D5, F1). Each
+    /// checkpoint's pass judges every row again (F3), so a row an earlier pass kept as current
+    /// is pruned once a later checkpoint supersedes it.
     fn prune_local_rows(
         &self,
         selector: SourceSelector,
-        prepared: &PreparedAccountViewPublication,
         applied: &AppliedAccountCheckpoint,
+        retention: &RotationRetention,
     ) -> Result<u64, AccountCheckpointError> {
-        let own_covered = |checkpoint: &AccountCheckpoint| {
-            checkpoint
-                .covered_head(selector.device_id, selector.device_generation)
-                .map(|head| head.source_seq)
-        };
-        let (floor, ceiling) = if applied.core_generation() >= 2 {
-            let Some(previous) = applied
-                .checkpoint()
-                .previous
-                .and_then(|id| checkpoint_body(&prepared.sources, id))
-            else {
-                return Ok(0);
-            };
-            let Some(ceiling) = own_covered(&previous) else {
-                return Ok(0);
-            };
-            let floor = previous
-                .previous
-                .and_then(|id| checkpoint_body(&prepared.sources, id))
-                .and_then(|earlier| own_covered(&earlier))
-                .unwrap_or(0)
-                .min(ceiling);
-            (floor, ceiling)
+        let bound = if applied.core_generation() >= 2 {
+            retention
+                .fallback
+                .as_ref()
+                .map(|fallback| &fallback.checkpoint)
         } else {
-            let Some(ceiling) = own_covered(applied.checkpoint()) else {
-                return Ok(0);
-            };
-            (0, ceiling)
+            Some(applied.checkpoint())
+        };
+        let Some(ceiling) = bound
+            .and_then(|checkpoint| {
+                checkpoint.covered_head(selector.device_id, selector.device_generation)
+            })
+            .map(|head| head.source_seq)
+        else {
+            return Ok(0);
         };
         let mut pruned = 0_u64;
         loop {
             let progress = self.app.store().local_sources().prune_covered_rows(
                 selector,
                 applied.operation_id(),
-                floor,
                 ceiling,
                 PRUNE_BATCH_ROWS,
                 |operation| applied.prunes(operation),
@@ -779,23 +833,55 @@ fn account_descriptors(prepared: &PreparedAccountViewPublication) -> Vec<Documen
         .collect()
 }
 
-/// The body of the accepted account checkpoint `operation_id`, as `sources` hold it.
-fn checkpoint_body(
-    sources: &[SourceReduction],
-    operation_id: OperationId,
-) -> Option<AccountCheckpoint> {
-    let operation = sources
+/// How far the account core this device writes to grew since it opened (the D4 size valve):
+/// generation one by its document size, a rotated container by the canonical bytes of the
+/// account-core operations above its checkpoint's covered heads. What the container carried at
+/// its opening does not count, so a large current set alone never makes every pass rotate.
+fn core_growth(
+    prepared: &PreparedAccountViewPublication,
+    applied: Option<&AppliedAccountCheckpoint>,
+    catalog: &DocumentCatalog,
+) -> Result<u64, AccountCheckpointError> {
+    let Some(applied) = applied.filter(|applied| applied.core_generation() >= 2) else {
+        let target = prepared.core_authoring_target()?;
+        return Ok(prepared
+            .evidence
+            .documents()
+            .iter()
+            .find(|document| document.document_id == target.descriptor().document_id)
+            .map_or(0, |document| document.bytes.len() as u64));
+    };
+    let mut bytes = 0_u64;
+    for operation in prepared
+        .sources
         .iter()
         .flat_map(SourceReduction::accepted)
         .map(|accepted| accepted.operation())
-        .find(|operation| operation.unsigned.operation_id == operation_id)?;
-    let payload = decode_canonical_body::<AccountOperationPayload>(
-        operation.unsigned.id_body.payload.as_slice(),
-    )
-    .ok()?;
-    (payload.operation_kind == AccountOperationKind::ACCOUNT_CHECKPOINT)
-        .then(|| decode_canonical_body(payload.operation_body.as_slice()).ok())
-        .flatten()
+    {
+        let body = &operation.unsigned.id_body;
+        if catalog
+            .descriptor(body.document_id)
+            .is_none_or(|descriptor| descriptor.document_kind != DocumentKind::ACCOUNT_CORE)
+            || applied
+                .checkpoint()
+                .covered_head(body.author_device_id, body.author_device_generation)
+                .is_some_and(|head| body.source_seq <= head.source_seq)
+        {
+            continue;
+        }
+        bytes = bytes.saturating_add(
+            encode_canonical_body(operation).map_or(0, |encoded| encoded.len() as u64),
+        );
+    }
+    Ok(bytes)
+}
+
+/// Whether `checkpoint` covers `operation`: it lies at or below its selector's covered head.
+fn covers(checkpoint: &AccountCheckpoint, operation: &SignedOp) -> bool {
+    let body = &operation.unsigned.id_body;
+    checkpoint
+        .covered_head(body.author_device_id, body.author_device_generation)
+        .is_some_and(|head| body.source_seq <= head.source_seq)
 }
 
 /// This device's head as its source reduction holds it: its newest accepted operation, or the

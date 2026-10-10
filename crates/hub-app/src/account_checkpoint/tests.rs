@@ -4,12 +4,18 @@
 //! a scenario needs a few profile edits rather than 256; time is fixed.
 
 use hub_core::{
-    bounded::BoundedString,
-    domain::ProfileSet,
+    account_state_export::ExportPreferences,
+    bounded::{BoundedString, BoundedVec},
+    codec::decode_canonical_body,
+    domain::{ProfileSet, SpaceDirectoryJoined},
     governance::{GovernanceRefs, RootGovernanceEnvelope},
-    ids::{DeviceId, IrohEndpointId},
+    ids::{DeviceId, IrohEndpointId, RoomId, RoomOperationId},
 };
-use hub_crypto::{AccountMnemonic, EntropyError, EntropySource, RootSigningKey, VaultPassword};
+use hub_crypto::{
+    AccountMnemonic, EntropyError, EntropySource, OsEntropy, RootSigningKey, VaultPassword,
+    VaultRecordKind,
+};
+use hub_store::VaultKey;
 use hub_viewbase::ManifestCatalog;
 
 use super::*;
@@ -28,6 +34,15 @@ const EAGER: RotationPolicy = RotationPolicy {
     superseded_bytes: u64::MAX,
     core_bytes: u64::MAX,
     core_bytes_step: 0,
+};
+
+/// Rotates once two superseded account events lie above the applied checkpoint, four for the
+/// manifest's second device. A fixture's own device key is random, so its place in the manifest
+/// is too: under [`EAGER`] one superseded event rotates the first device only, under this
+/// neither.
+const PATIENT: RotationPolicy = RotationPolicy {
+    superseded_operations: 2,
+    ..EAGER
 };
 
 const NOW: u64 = 1_000;
@@ -112,9 +127,17 @@ impl Fixture {
     }
 
     fn maintain(&self, device: &DeviceKeyBundle) -> AccountCheckpointReport {
+        self.maintain_with(device, EAGER)
+    }
+
+    fn maintain_with(
+        &self,
+        device: &DeviceKeyBundle,
+        policy: RotationPolicy,
+    ) -> AccountCheckpointReport {
         self.app()
             .account_checkpoints()
-            .maintain_with(device, NOW, EAGER)
+            .maintain_with(device, NOW, policy)
             .unwrap()
     }
 
@@ -624,11 +647,11 @@ fn a_profile_edit_that_loses_to_a_sibling_rotation_is_reapplied_once() {
         "the concurrent edit loses to the rotation"
     );
     assert_eq!(fixture.profile_name(), "one");
-    let report = fixture.maintain(device);
+    let report = fixture.maintain_with(device, PATIENT);
     let reapplied = report.reapplied.expect("the losing edit is written again");
     assert_ne!(reapplied, late);
     assert_eq!(fixture.profile_name(), "late");
-    assert_eq!(fixture.maintain(device).reapplied, None);
+    assert_eq!(fixture.maintain_with(device, PATIENT).reapplied, None);
     assert_eq!(
         fixture.own_edits_named(device, "late"),
         2,
@@ -651,7 +674,7 @@ fn a_profile_edit_that_loses_to_a_sibling_rotation_is_reapplied_once() {
     assert_eq!(fixture.profile_name(), "late");
     fixture.edit(device, "after revoke");
     fixture.edit(device, "again");
-    assert!(fixture.maintain(device).rotated.is_some());
+    assert!(fixture.maintain_with(device, PATIENT).rotated.is_some());
     assert_eq!(fixture.profile_name(), "again");
     assert_eq!(*fixture.core_generations().last().unwrap(), 3);
 }
@@ -767,12 +790,16 @@ fn rotation_crash_points_finish_on_the_next_pass() {
     // Interrupt the prune after one row, then let the pass finish everything.
     let prepared = fixture.prepared();
     let applied = prepared.applied_checkpoint.clone().unwrap();
-    let previous = applied
-        .checkpoint()
-        .previous
-        .and_then(|id| checkpoint_body(&prepared.sources, id))
-        .unwrap();
-    let ceiling = previous
+    let retention = rotation_retention(
+        &applied,
+        &prepared.sources,
+        &DocumentCatalog::new(fixture.account_id, &account_descriptors(&prepared)).unwrap(),
+        (device.device_id(), device.generation()),
+    );
+    let ceiling = retention
+        .fallback
+        .unwrap()
+        .checkpoint
         .covered_head(device.device_id(), device.generation())
         .unwrap()
         .source_seq;
@@ -780,14 +807,9 @@ fn rotation_crash_points_finish_on_the_next_pass() {
         .app()
         .store()
         .local_sources()
-        .prune_covered_rows(
-            selector,
-            applied.operation_id(),
-            0,
-            ceiling,
-            1,
-            |operation| applied.prunes(operation),
-        )
+        .prune_covered_rows(selector, applied.operation_id(), ceiling, 1, |operation| {
+            applied.prunes(operation)
+        })
         .unwrap();
     assert!(!first.complete);
     unlocked.lock();
@@ -814,4 +836,249 @@ fn rotation_crash_points_finish_on_the_next_pass() {
     );
     assert_eq!(fixture.profile_name(), "seven");
     assert_eq!(fixture.maintain(device), AccountCheckpointReport::default());
+}
+
+/// The sibling's profile, block and Space join, each signed into generation one and delivered.
+fn sibling_state(fixture: &Fixture, sibling: &mut Sibling, name: &str) -> (SignedOp, SignedOp) {
+    let profile = fixture.sibling_operation(
+        sibling,
+        1,
+        AccountOperationKind::PROFILE_SET,
+        encode_canonical_body(&ProfileSet {
+            version: WireVersion::new(),
+            revision: 1,
+            profile_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+            display_name: BoundedString::new(name.to_owned()).unwrap(),
+            about: None,
+            status: None,
+            small_avatar: None,
+            banner: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    let block = fixture.sibling_operation(
+        sibling,
+        1,
+        AccountOperationKind::CONTACT_BLOCKED,
+        encode_canonical_body(&hub_core::domain::AccountContactBlocked {
+            version: WireVersion::new(),
+            peer_account: AccountId::from_bytes([70; 32]),
+            request_id: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    let join = fixture.sibling_operation(
+        sibling,
+        1,
+        AccountOperationKind::SPACE_DIRECTORY_JOINED,
+        encode_canonical_body(&SpaceDirectoryJoined {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([71; 32]),
+            membership_operation_id: RoomOperationId::from_bytes([72; 32]),
+            bootstrap: BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    fixture.deliver(1, &[profile, block.clone(), join.clone()]);
+    (block, join)
+}
+
+/// The sibling rotates twice; each container arrives as sync delivers it. Returns the newest
+/// checkpoint.
+fn two_sibling_rotations(fixture: &Fixture, sibling: &mut Sibling) -> SignedOp {
+    let (_, generation, container) = fixture.sibling_rotation(sibling);
+    fixture.deliver(generation, &container);
+    let (newest, generation, container) = fixture.sibling_rotation(sibling);
+    fixture.deliver(generation, &container);
+    assert_eq!(generation, 3);
+    assert_eq!(
+        fixture
+            .prepared()
+            .applied_checkpoint
+            .unwrap()
+            .operation_id(),
+        newest.unsigned.operation_id
+    );
+    newest
+}
+
+fn holds_state(prepared: &PreparedAccountViewPublication, block: &SignedOp) {
+    assert!(
+        prepared
+            .base
+            .contacts()
+            .accepted
+            .iter()
+            .any(|accepted| accepted.operation_id == block.unsigned.operation_id),
+        "the block stands"
+    );
+    assert_eq!(
+        prepared.base.space_directory().entries().len(),
+        1,
+        "the Space stands"
+    );
+}
+
+/// F1: both rotations this device applies have one author, the sibling, so it keeps generation
+/// one and prunes nothing. The sibling is then revoked with a freeze below both rotations, as a
+/// device away for both would set it: the view falls back to the full fold with nothing lost,
+/// this device writes into generation one, which it still holds and offers to siblings, and a
+/// rotation of its own carries on.
+#[test]
+fn a_stale_revocation_of_the_author_of_two_rotations_keeps_the_view_whole() {
+    let fixture = Fixture::new("al6-stale-freeze");
+    let mut sibling = fixture.authorize_sibling();
+    fixture.declare_sibling(&mut sibling);
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.declare(device);
+    // A superseded own edit: pruning it, or dropping generation one, would leave a gap in this
+    // device's chain once no checkpoint applies.
+    fixture.edit(device, "draft");
+    fixture.edit(device, "mine");
+    let (block, join) = sibling_state(&fixture, &mut sibling, "sibling");
+    two_sibling_rotations(&fixture, &mut sibling);
+    let report = fixture.maintain(device);
+    assert_eq!(report.detached_documents, 0);
+    assert_eq!(report.pruned_rows, 0);
+    assert_eq!(fixture.core_generations(), vec![1, 2, 3]);
+    fixture.edit(device, "written into three");
+
+    fixture.revoke(&sibling, &join);
+    let prepared = fixture.prepared();
+    assert!(
+        prepared.applied_checkpoint.is_none(),
+        "both rotations are frozen out"
+    );
+    assert_eq!(fixture.profile_name(), "written into three");
+    holds_state(&prepared, &block);
+    assert_eq!(
+        fixture
+            .app()
+            .account_core_target_generation(fixture.account_id)
+            .unwrap(),
+        1
+    );
+    let entries: Vec<_> = fixture
+        .app()
+        .store()
+        .documents()
+        .catalog_entries(fixture.account_id)
+        .unwrap()
+        .into_iter()
+        .map(|entry| hub_core::device_catalog::CatalogEntry {
+            version: WireVersion::new(),
+            document_id: entry.document_id,
+            descriptor: entry.descriptor,
+            heads: hub_core::device_sync::SyncHeads::new(entry.heads).unwrap(),
+        })
+        .collect();
+    let synced: Vec<_> = crate::device_catalog::synced_core_entries(&entries, 1)
+        .into_iter()
+        .filter_map(|entry| Some(entry.descriptor.account.as_ref()?.generation))
+        .collect();
+    assert_eq!(
+        synced,
+        vec![3, 2, 1],
+        "the generation written to is offered"
+    );
+
+    fixture.edit(device, "after");
+    assert_eq!(
+        fixture.core_generations(),
+        vec![1, 2, 3],
+        "generation one is written to as held, never recreated"
+    );
+    assert_eq!(fixture.profile_name(), "after");
+    assert!(fixture.maintain(device).rotated.is_some());
+    assert_eq!(*fixture.core_generations().last().unwrap(), 4);
+    assert_eq!(fixture.profile_name(), "after");
+    holds_state(&fixture.prepared(), &block);
+}
+
+/// F2: a backup taken after two rotations restores the whole account on a store that lost
+/// every account core and has no sibling to sync from: the backup's operations go into the
+/// container of its applied rotation, which carries those of the earlier generations.
+#[test]
+fn a_backup_after_two_rotations_restores_profile_contacts_and_spaces() {
+    let fixture = Fixture::new("al6-backup");
+    let mut sibling = fixture.authorize_sibling();
+    fixture.declare_sibling(&mut sibling);
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.declare(device);
+    let (block, _) = sibling_state(&fixture, &mut sibling, "restored");
+    let newest = two_sibling_rotations(&fixture, &mut sibling);
+    assert_eq!(fixture.profile_name(), "restored");
+    let root = fixture
+        .app()
+        .store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(fixture.account_id, VaultRecordKind::Root),
+            &fixture.password,
+            NOW,
+        )
+        .unwrap();
+    let backup = fixture
+        .app()
+        .export_account_state(
+            Some(&root),
+            ExportPreferences {
+                language: BoundedString::new("en".to_owned()).unwrap(),
+                theme: BoundedString::new("dark".to_owned()).unwrap(),
+                requests_with_code: None,
+                requests_from_spaces: None,
+                protect_trusted_friends: None,
+                nicknames: BoundedVec::new(Vec::new()).unwrap(),
+                spaces: BoundedVec::new(Vec::new()).unwrap(),
+                desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
+                ext: Default::default(),
+            },
+            &mut OsEntropy,
+        )
+        .unwrap();
+
+    // Every account core is lost; only this device's own source log remains, from which
+    // startup recovery writes generation one again.
+    let documents = fixture.app().store().documents();
+    for entry in documents.catalog_entries(fixture.account_id).unwrap() {
+        if entry
+            .descriptor
+            .account
+            .is_some_and(|body| body.document_kind == DocumentKind::ACCOUNT_CORE)
+        {
+            documents
+                .detach(fixture.account_id, entry.document_id, entry.revision)
+                .unwrap();
+        }
+    }
+    let identity = fixture.app().store().local_identity().unwrap().unwrap();
+    fixture
+        .app()
+        .recover_local_account_core_document(identity)
+        .unwrap();
+    fixture
+        .app()
+        .rebuild_account_view(fixture.account_id)
+        .unwrap();
+    assert!(fixture.prepared().base.profile().profile.is_none());
+
+    let adoption = fixture
+        .app()
+        .adopt_account_backup(Some(&root), backup.bytes())
+        .unwrap();
+    assert!(adoption.account_records_merged > 0);
+    assert_eq!(adoption.account_records_left, 0);
+    assert_eq!(fixture.core_generations(), vec![1, 3]);
+    let prepared = fixture.prepared();
+    assert_eq!(
+        prepared.applied_checkpoint.as_ref().unwrap().operation_id(),
+        newest.unsigned.operation_id
+    );
+    assert_eq!(fixture.profile_name(), "restored");
+    holds_state(&prepared, &block);
 }

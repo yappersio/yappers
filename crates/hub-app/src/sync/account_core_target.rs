@@ -3,10 +3,11 @@
 //! verified account-view preparation, never from the newest generation a catalog lists, so a
 //! container whose checkpoint does not apply (yet) receives no new operation.
 use super::{AccountDocumentDescriptor, DocumentError};
-use crate::account_view_publication::PreparedAccountViewPublication;
-use hub_store::SourceSelector;
+use crate::{RebuildAccountViewError, account_view_publication::PreparedAccountViewPublication};
+use hub_core::ids::AccountId;
+use hub_store::{AccountViewCheckpointStoreError, SourceSelector};
 use hub_viewbase::SourceSelectorKey;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::PoisonError};
 
 #[derive(Clone, Debug)]
 pub(crate) struct AccountCoreTarget {
@@ -38,7 +39,48 @@ pub enum AccountCoreAuthoringError {
     Document(#[from] DocumentError),
 }
 
+impl crate::HubApp {
+    /// The account-core generation this device applies and writes to, as a full preparation
+    /// finds it, kept per evidence revision so a sibling's catalog request does not rebuild the
+    /// view each time.
+    pub(crate) fn account_core_target_generation(
+        &self,
+        account_id: AccountId,
+    ) -> Result<u32, RebuildAccountViewError> {
+        let revision = self
+            .store()
+            .account_views()
+            .evidence_revision(account_id)
+            .map_err(AccountViewCheckpointStoreError::from)?;
+        if let Some((cached, generation)) = self
+            .account_core_targets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&account_id)
+            && *cached == revision
+        {
+            return Ok(*generation);
+        }
+        let generation = self
+            .prepare_rebuilt_account_view(account_id)?
+            .core_target_generation();
+        self.account_core_targets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(account_id, (revision, generation));
+        Ok(generation)
+    }
+}
+
 impl PreparedAccountViewPublication {
+    /// The generation [`Self::core_authoring_target`] names: the applied rotating checkpoint's,
+    /// or one.
+    pub(crate) fn core_target_generation(&self) -> u32 {
+        self.applied_checkpoint
+            .as_ref()
+            .map_or(1, |checkpoint| checkpoint.core_generation())
+    }
+
     /// The generation of this publication's applied rotating checkpoint; its container is part
     /// of the evidence the publication was prepared from.
     pub(crate) fn core_authoring_target(

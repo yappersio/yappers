@@ -22,7 +22,8 @@ use crate::{
     PairingRootAuthorizationError, PairingRuntimeError, PeerGovernanceError,
     RebuildAccountViewError,
     device_catalog::{
-        FetchedDeviceCatalog, is_account_core, local_holds_peer_target, synced_core_entries,
+        FetchedDeviceCatalog, core_entries_newest_first, is_account_core, local_holds_peer_target,
+        synced_core_entries,
     },
     hub_card_bootstrap_import::CatalogContactAdoption,
     pairing_authorization::load_current_governance,
@@ -420,20 +421,32 @@ impl AccountSyncUseCases {
         let mut entries = self.union_entries(&local_entries, &fetched)?;
         let target = DeviceSyncTarget::new(peer_device_id, peer_device_generation, destination)?;
         let mut reports = Vec::with_capacity(entries.len());
-        // The newest two account-core generations, newest first (P-ACCOUNT-LOG AL6).
-        let cores = synced_core_entries(entries.values())
+        let remote_entries: BTreeMap<_, _> = fetched
+            .entries()
+            .iter()
+            .map(|entry| (entry.document_id, entry))
+            .collect();
+        // P-ACCOUNT-LOG AL6, newest first: the newest two account-core generations, the one this
+        // device writes to, and any other the peer offers (its own target) that this store still
+        // holds. A generation this store detached is never fetched back.
+        let synced = synced_core_entries(entries.values(), growth_view.core_target_generation())
             .into_iter()
+            .map(|entry| entry.document_id)
+            .collect::<BTreeSet<_>>();
+        let cores = core_entries_newest_first(entries.values())
+            .into_iter()
+            .map(|(_, entry)| entry)
+            .filter(|entry| {
+                synced.contains(&entry.document_id)
+                    || (local_entries.contains_key(&entry.document_id)
+                        && remote_entries.contains_key(&entry.document_id))
+            })
             .cloned()
             .collect::<Vec<_>>();
         let core_document_id = cores
             .first()
             .ok_or(AccountSyncError::AccountCoreMissing)?
             .document_id;
-        let remote_entries: BTreeMap<_, _> = fetched
-            .entries()
-            .iter()
-            .map(|entry| (entry.document_id, entry))
-            .collect();
         for core in &cores {
             if !document_needs_sync(
                 local_entries.get(&core.document_id),

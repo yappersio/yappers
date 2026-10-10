@@ -68,6 +68,18 @@ impl HubApp {
         self.recover_local_account_core_descriptor(identity, target.descriptor().clone(), floor)
     }
 
+    /// Recovers this device's operations into the held account core `descriptor` before it is
+    /// detached, so an own operation whose document write failed after its source row committed
+    /// is carried with the rest (P-ACCOUNT-LOG AL6).
+    pub(crate) fn recover_local_account_core_generation(
+        &self,
+        identity: LocalIdentity,
+        descriptor: &AccountDocumentDescriptor,
+    ) -> Result<(), AccountCoreRecoveryError> {
+        let floor = self.rotated_core_floor(descriptor, local_selector(identity))?;
+        self.recover_local_account_core_descriptor(identity, descriptor.clone(), floor)
+    }
+
     /// For a rotated container, the lowest head its checkpoints covered of `selector`, below
     /// which the device wrote nothing into it; zero for generation one.
     fn rotated_core_floor(

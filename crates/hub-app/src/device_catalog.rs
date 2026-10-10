@@ -46,20 +46,34 @@ pub(crate) fn is_account_core(entry: &CatalogEntry) -> bool {
         .is_some_and(|body| body.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE)
 }
 
-/// P-ACCOUNT-LOG AL6: the account-core generations siblings sync, newest first: the newest two
-/// that `entries` lists. An older generation is detached once the next-but-one exists, so no
-/// store offers or fetches it again.
-pub(crate) fn synced_core_entries<'entry>(
+/// The account-core entries of `entries`, newest generation first.
+pub(crate) fn core_entries_newest_first<'entry>(
     entries: impl IntoIterator<Item = &'entry CatalogEntry>,
-) -> Vec<&'entry CatalogEntry> {
+) -> Vec<(u32, &'entry CatalogEntry)> {
     let mut cores: Vec<_> = entries
         .into_iter()
         .filter(|entry| is_account_core(entry))
         .filter_map(|entry| Some((entry.descriptor.account.as_ref()?.generation, entry)))
         .collect();
     cores.sort_by_key(|(generation, _)| std::cmp::Reverse(*generation));
-    cores.truncate(2);
-    cores.into_iter().map(|(_, entry)| entry).collect()
+    cores
+}
+
+/// P-ACCOUNT-LOG AL6: the account-core generations siblings sync, newest first: the newest two
+/// that `entries` lists, and `target`, the generation this device applies and writes to. A
+/// revocation that freezes the newest checkpoints out sends a device back to an older
+/// generation, and its writes land there, so that one is offered and fetched as well. An older
+/// generation is detached only once no revocation can send a device back to it.
+pub(crate) fn synced_core_entries<'entry>(
+    entries: impl IntoIterator<Item = &'entry CatalogEntry>,
+    target: u32,
+) -> Vec<&'entry CatalogEntry> {
+    core_entries_newest_first(entries)
+        .into_iter()
+        .enumerate()
+        .filter(|(index, (generation, _))| *index < 2 || *generation == target)
+        .map(|(_, (_, entry))| entry)
+        .collect()
 }
 
 pub struct DeviceCatalogIngress {
@@ -155,8 +169,12 @@ impl DeviceCatalogIngress {
                 })
             })
             .collect::<Result<Vec<_>, DeviceCatalogError>>()?;
-        // A third account-core generation waits only for its detach; siblings never fetch it.
-        let synced_cores = synced_core_entries(&entries)
+        // A third account-core generation waits only for its detach, unless this device writes
+        // to it; siblings never fetch it otherwise.
+        let target = self
+            .app
+            .account_core_target_generation(unsigned.account_id)?;
+        let synced_cores = synced_core_entries(&entries, target)
             .into_iter()
             .map(|entry| entry.document_id)
             .collect::<BTreeSet<_>>();

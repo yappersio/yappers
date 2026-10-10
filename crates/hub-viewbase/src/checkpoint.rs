@@ -523,6 +523,118 @@ pub fn rotation_backlog(
     (count, bytes)
 }
 
+/// What a device keeps under an applied rotating checkpoint, so that no single revocation leaves
+/// it without a valid checkpoint over what it detached or pruned.
+///
+/// A revocation invalidates the applied checkpoint only when it freezes the checkpoint's author
+/// below it. The device's own checkpoint falls only with the device itself, so the device keeps
+/// the previous checkpoint's window (D5). Under a sibling's checkpoint it keeps everything above
+/// the newest earlier rotating checkpoint, along the `previous` chain, whose author is another
+/// device: that one stays valid whichever of the two authors is revoked, as its carried
+/// operations frozen out leave the current set (D6). Without such a checkpoint the device keeps
+/// every generation and prunes nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RotationRetention {
+    /// Account-core generations below this one may be detached; one keeps every generation.
+    pub detach_below: u32,
+    /// The checkpoint the device falls back to: own rows are pruned only at or below its covered
+    /// head, and operations a detached generation holds above its covered heads are carried
+    /// into its container. `None` prunes nothing.
+    pub fallback: Option<RetainedCheckpoint>,
+}
+
+/// A checkpoint of the applied one's `previous` chain and the account-core generation it opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetainedCheckpoint {
+    pub core_generation: u32,
+    pub checkpoint: AccountCheckpoint,
+}
+
+/// The [`RotationRetention`] of the device `local` under `applied`, from the accepted
+/// operations of `sources`, whose documents `documents` places.
+#[must_use]
+pub fn rotation_retention(
+    applied: &AppliedAccountCheckpoint,
+    sources: &[SourceReduction],
+    documents: &DocumentCatalog,
+    local: SourceSelectorKey,
+) -> RotationRetention {
+    let generation = applied.core_generation();
+    if generation < 2 {
+        return RotationRetention {
+            detach_below: 1,
+            fallback: None,
+        };
+    }
+    let own = applied.selector() == local;
+    let author = applied.selector().0;
+    let accepted: BTreeMap<_, _> = sources
+        .iter()
+        .flat_map(SourceReduction::accepted)
+        .map(|accepted| {
+            (
+                accepted.operation().unsigned.operation_id,
+                accepted.operation(),
+            )
+        })
+        .collect();
+    let mut walked = generation;
+    let mut next = applied.checkpoint().previous;
+    while let Some(operation_id) = next {
+        let Some((device, previous_generation, checkpoint)) = accepted
+            .get(&operation_id)
+            .and_then(|operation| accepted_checkpoint(operation, documents))
+        else {
+            break;
+        };
+        // Each rotation opens a generation above the one it supersedes; anything else is not a
+        // chain this walk follows.
+        if previous_generation >= walked {
+            break;
+        }
+        if own || (previous_generation >= 2 && device != author) {
+            return RotationRetention {
+                detach_below: if own {
+                    generation - 1
+                } else {
+                    previous_generation
+                },
+                fallback: Some(RetainedCheckpoint {
+                    core_generation: previous_generation,
+                    checkpoint,
+                }),
+            };
+        }
+        walked = previous_generation;
+        next = checkpoint.previous;
+    }
+    RotationRetention {
+        detach_below: if own { generation - 1 } else { 1 },
+        fallback: None,
+    }
+}
+
+/// The author device, account-core generation and body of `operation` when it is an account
+/// checkpoint placed in an account core.
+fn accepted_checkpoint(
+    operation: &SignedOp,
+    documents: &DocumentCatalog,
+) -> Option<(DeviceId, u32, AccountCheckpoint)> {
+    let body = &operation.unsigned.id_body;
+    let descriptor = documents
+        .descriptor(body.document_id)
+        .filter(|descriptor| descriptor.document_kind == DocumentKind::ACCOUNT_CORE)?;
+    if body.carrier_kind != DeviceOperationKind::DOMAIN_OPERATION || body.schema_version != 1 {
+        return None;
+    }
+    let payload = decode_canonical_body::<AccountOperationPayload>(body.payload.as_slice()).ok()?;
+    if payload.operation_kind != AccountOperationKind::ACCOUNT_CHECKPOINT {
+        return None;
+    }
+    let checkpoint = decode_canonical_body(payload.operation_body.as_slice()).ok()?;
+    Some((body.author_device_id, descriptor.generation, checkpoint))
+}
+
 struct Candidate {
     operation_id: OperationId,
     selector: SourceSelectorKey,

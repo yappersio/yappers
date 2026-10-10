@@ -798,15 +798,14 @@ impl<'store> LocalSourceRepository<'store> {
     }
 
     /// One pruning batch of `selector` under the account checkpoint `checkpoint_id`: from the
-    /// selector's cursor, replaces each stored operation above `floor_seq` and at or below
-    /// `covered_seq` that `prunes` selects with its pruned link, scanning at most `max_rows`
-    /// rows. The head row always stays an operation. The cursor restarts above `floor_seq` when
-    /// the checkpoint changes, so a pass after a rotation reads only what the rotation covered.
+    /// selector's cursor, replaces each stored operation at or below `covered_seq` that `prunes`
+    /// selects with its pruned link, scanning at most `max_rows` rows. The head row always stays
+    /// an operation. The cursor restarts at the first row when the checkpoint changes, so every
+    /// row a previous pass kept is judged again; rows already pruned cost only their read.
     pub fn prune_covered_rows(
         &self,
         selector: SourceSelector,
         checkpoint_id: OperationId,
-        floor_seq: u64,
         covered_seq: u64,
         max_rows: usize,
         prunes: impl Fn(&SignedOp) -> bool,
@@ -850,9 +849,7 @@ impl<'store> LocalSourceRepository<'store> {
                 .map(|value| decode_prune_cursor(value.value()))
                 .transpose()?
                 .filter(|(cursor_checkpoint, _)| *cursor_checkpoint == checkpoint_id)
-                .map_or(floor_seq.saturating_add(1), |(_, next_source_seq)| {
-                    next_source_seq
-                });
+                .map_or(1, |(_, next_source_seq)| next_source_seq);
             // The head row keeps its operation, so the chain always ends at a stored operation.
             let last_prunable = covered_seq.min(head.source_seq.saturating_sub(1));
             let max_rows =
@@ -1795,7 +1792,7 @@ mod tests {
         let prune = |store: &Store| {
             store
                 .local_sources()
-                .prune_covered_rows(selector, checkpoint, 0, 5, 2, prunes)
+                .prune_covered_rows(selector, checkpoint, 5, 2, prunes)
                 .unwrap()
         };
         assert_eq!(
@@ -1850,15 +1847,14 @@ mod tests {
             kept(store.local_sources().load_chain(selector).unwrap()),
             vec![1, 4, 5]
         );
-        // P-ACCOUNT-LOG AL6: a later checkpoint reads only above its floor, which the previous
-        // pass already judged, so a pass costs what the rotation covered, not the history.
+        // P-ACCOUNT-LOG AL6: a later checkpoint judges again every row a previous pass kept,
+        // so an operation superseded only later is pruned too; pruned links are skipped.
         let visited = std::cell::RefCell::new(Vec::new());
         let progress = store
             .local_sources()
             .prune_covered_rows(
                 selector,
                 OperationId::from_bytes([10; 32]),
-                3,
                 5,
                 8,
                 |operation| {
@@ -1876,7 +1872,7 @@ mod tests {
                 complete: true,
             }
         );
-        assert_eq!(visited.into_inner(), vec![4]);
+        assert_eq!(visited.into_inner(), vec![1, 4]);
     }
 
     #[test]
