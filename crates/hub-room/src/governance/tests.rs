@@ -5055,7 +5055,9 @@ fn crowded_denial<'a>(
     let mut before: Vec<RoomOperationId> = Vec::new();
     for (index, device) in devices.iter().enumerate() {
         let target = AccountId::from_bytes([u8::try_from(index).unwrap() + 30; 32]);
-        let parents = before.last().map_or(vec![member, third], |last| vec![*last]);
+        let parents = before
+            .last()
+            .map_or(vec![member, third], |last| vec![*last]);
         before.push(story.invite(*device, target, parents));
     }
     story.tick();
