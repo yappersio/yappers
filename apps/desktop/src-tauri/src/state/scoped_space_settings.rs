@@ -9,7 +9,7 @@
 //! the hub-app error types S7b1a never surfaced (`ScopedJoinRequestError`,
 //! `ScopedMessageSearchError`, `ScopedJoinLinkError`,
 //! `ScopedJoinLinkCreateError`/`ScopedJoinLinkRedemptionError`,
-//! `ScopedSpaceAvatarFetchError`, plus this file's own three network error
+//! `ScopedSpaceAvatarFetchError`, plus this file's own two network error
 //! enums in `network/scoped.rs`). Like `scoped_spaces.rs`, every response
 //! here is flat and carries no room revision -- the scoped protocol has
 //! none (see the plan doc's "no scoped analogue, by design").
@@ -28,13 +28,14 @@ use std::sync::{Arc, atomic::Ordering};
 
 use hub_app::{
     ScopedChannelNeighbors, ScopedJoinLink, ScopedJoinLinkCreateError, ScopedJoinLinkError,
-    ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedJoinRequestError,
-    ScopedJoinRequestSummary, ScopedMessageSearchCursor, ScopedMessageSearchError,
-    ScopedSpaceAvatarFetchError, ScopedSpaceAvatarImage,
+    ScopedJoinLinkOptions, ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError,
+    ScopedJoinLinkSummary, ScopedJoinRequestError, ScopedJoinRequestSummary,
+    ScopedMessageSearchCursor, ScopedMessageSearchError, ScopedSpaceAvatarFetchError,
+    ScopedSpaceAvatarImage,
 };
 use hub_core::{
-    ids::{RoomCategoryId, RoomOperationId},
-    limits::ROOM_AVATAR_ENCODED_BYTES,
+    ids::{RoomCategoryId, RoomId, RoomOperationId},
+    limits::{ROOM_AVATAR_ENCODED_BYTES, ROOM_JOIN_LINK_MAX_USES},
     room_permissions::RoomHistoryEntitlement,
     room_scoped_control::{RoomIconId, RoomScopedJoinPolicy},
 };
@@ -42,15 +43,14 @@ use hub_store::RoomScopedHistoryChoice;
 use serde::Serialize;
 
 use crate::network::{
-    DesktopScopedJoinLinkCreateNetworkError, DesktopScopedJoinLinkRedemptionNetworkError,
-    DesktopScopedSpaceAvatarFetchNetworkError,
+    DesktopScopedJoinLinkRedemptionNetworkError, DesktopScopedSpaceAvatarFetchNetworkError,
 };
 
 use super::scoped_spaces::{
-    ScopedErrorKind, ScopedMessageDto, decode_hex_32, map_scoped_projection_error,
-    map_scoped_room_error, parse_scoped_account_id, parse_scoped_channel_id, parse_scoped_icon_id,
-    parse_scoped_room_id, scoped_invalid_input, scoped_message_dto, scoped_room_error_kind,
-    scoped_stale_binding,
+    ScopedErrorKind, ScopedMessageDto, decode_hex_32, map_scoped_endpoint_hint_network_error,
+    map_scoped_projection_error, map_scoped_room_error, parse_scoped_account_id,
+    parse_scoped_channel_id, parse_scoped_icon_id, parse_scoped_operation_id, parse_scoped_room_id,
+    scoped_invalid_input, scoped_message_dto, scoped_room_error_kind, scoped_stale_binding,
 };
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
@@ -148,6 +148,28 @@ pub struct ScopedHistoryPolicyResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ScopedJoinLinkResponse {
     pub(super) link_text: String,
+    link_operation_id: String,
+}
+
+/// 6e E1: a Space's join links, newest first.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedJoinLinksResponse {
+    links: Vec<ScopedJoinLinkSummaryDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedJoinLinkSummaryDto {
+    link_operation_id: String,
+    creator_account_id: String,
+    created_at_ms: u64,
+    expires_at_ms: Option<u64>,
+    max_uses: Option<u16>,
+    uses: u32,
+    requires_approval: bool,
+    admits: bool,
+    own: bool,
 }
 
 /// Mirrors [`ScopedJoinLinkRedemption`]'s own two outcomes.
@@ -172,6 +194,7 @@ pub struct ScopedPendingJoinRequestsResponse {
 #[serde(rename_all = "camelCase")]
 struct ScopedJoinRequestSummaryDto {
     requester_account_id: String,
+    link_operation_id: Option<String>,
     display_name: Option<String>,
     note: Option<String>,
     requested_at_ms: u64,
@@ -194,10 +217,49 @@ fn scoped_join_request_summary_dto(
 ) -> ScopedJoinRequestSummaryDto {
     ScopedJoinRequestSummaryDto {
         requester_account_id: encode_id(summary.requester_account_id.as_bytes()),
+        link_operation_id: summary
+            .link_operation_id
+            .map(|link| encode_id(link.as_bytes())),
         display_name: summary.display_name,
         note: summary.note,
         requested_at_ms: summary.requested_at_ms,
     }
+}
+
+fn scoped_join_link_summary_dto(summary: ScopedJoinLinkSummary) -> ScopedJoinLinkSummaryDto {
+    ScopedJoinLinkSummaryDto {
+        link_operation_id: encode_id(summary.link_operation_id.as_bytes()),
+        creator_account_id: encode_id(summary.creator_account_id.as_bytes()),
+        created_at_ms: summary.created_at_ms,
+        expires_at_ms: summary.expires_at_ms,
+        max_uses: summary.max_uses,
+        uses: summary.uses,
+        requires_approval: summary.requires_approval,
+        admits: summary.admits,
+        own: summary.own,
+    }
+}
+
+/// 6e E1: a new link's options as the frontend sends them -- a lifetime of
+/// at least a minute, or none, and a use limit of 1 to
+/// [`ROOM_JOIN_LINK_MAX_USES`], or none -- else `scoped_invalid_input`
+/// before anything is signed.
+fn parse_scoped_join_link_options(
+    expires_in_ms: Option<u64>,
+    max_uses: Option<u16>,
+    requires_approval: bool,
+) -> Result<ScopedJoinLinkOptions, DesktopStateError> {
+    const MIN_LIFETIME_MS: u64 = 60_000;
+    if expires_in_ms.is_some_and(|lifetime| lifetime < MIN_LIFETIME_MS)
+        || max_uses.is_some_and(|uses| uses == 0 || uses > ROOM_JOIN_LINK_MAX_USES)
+    {
+        return Err(scoped_invalid_input());
+    }
+    Ok(ScopedJoinLinkOptions {
+        expires_in_ms,
+        max_uses,
+        requires_approval,
+    })
 }
 
 fn scoped_space_avatar_image_dto(image: ScopedSpaceAvatarImage) -> ScopedSpaceAvatarImageDto {
@@ -381,25 +443,19 @@ fn map_scoped_join_link_error(error: ScopedJoinLinkError) -> DesktopStateError {
 /// `EndpointHint` -- this device's running endpoint reports no address a
 /// link could carry (ADR 0055 plan slice S17b) -- is `NetworkUnavailable`,
 /// the same bucket `scoped_spaces.rs` gives the invite link's own
-/// unresolvable address and every other scoped network failure.
-fn scoped_join_link_create_error_kind(error: &ScopedJoinLinkCreateError) -> ScopedErrorKind {
+/// unresolvable address and every other scoped network failure. An unknown
+/// link, or one this device holds no key of (6e E1), is `NotFound`.
+fn map_scoped_join_link_create_error(error: ScopedJoinLinkCreateError) -> DesktopStateError {
     use ScopedJoinLinkCreateError as E;
-    match error {
-        E::Room(inner) => scoped_room_error_kind(inner),
-        E::InvitePermissionDenied { .. } | E::PolicyIsInviteOnly { .. } => {
-            ScopedErrorKind::Rejected
-        }
-        E::EndpointHint(_) => ScopedErrorKind::NetworkUnavailable,
-    }
-}
-
-fn map_scoped_join_link_create_network_error(
-    error: DesktopScopedJoinLinkCreateNetworkError,
-) -> DesktopStateError {
-    use DesktopScopedJoinLinkCreateNetworkError as E;
     let kind = match &error {
-        E::Unconfigured | E::Supervisor(_) => ScopedErrorKind::NetworkUnavailable,
-        E::Create(inner) => scoped_join_link_create_error_kind(inner),
+        E::Room(inner) => scoped_room_error_kind(inner),
+        E::InvitePermissionDenied { .. }
+        | E::PolicyIsInviteOnly { .. }
+        | E::TooManyLinks { .. } => ScopedErrorKind::Rejected,
+        E::UnknownLink { .. } => ScopedErrorKind::NotFound,
+        E::Keys(_) => ScopedErrorKind::StorageUnavailable,
+        E::Crypto(_) | E::Canonical(_) => ScopedErrorKind::Internal,
+        E::EndpointHint(_) => ScopedErrorKind::NetworkUnavailable,
     };
     DesktopStateError::Scoped(kind)
 }
@@ -1116,27 +1172,135 @@ impl DesktopState {
         Ok(())
     }
 
-    /// Creates a scoped-room approval join link over the network, naming
-    /// this device's own running endpoint (ADR 0055 plan slice S7b1b).
-    /// Never holds `self.operations` across the network call, matching
-    /// `scoped_redeem_invite_link`.
+    /// Creates a join link of the Space (6e E1) with the given options,
+    /// naming this device's own running endpoint, resolved through the
+    /// network (started first if it is not running) before the device is
+    /// unlocked or anything is signed, and the Space's name signed by that
+    /// endpoint's key. Never holds `self.operations` across the network call,
+    /// matching `scoped_create_invite_link`.
     pub async fn scoped_create_join_link(
         &self,
         space_id: String,
+        expires_in_ms: Option<u64>,
+        max_uses: Option<u16>,
+        requires_approval: bool,
     ) -> Result<ScopedJoinLinkResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
+        let options = parse_scoped_join_link_options(expires_in_ms, max_uses, requires_approval)?;
+        self.with_link_hints(room_id, |rooms, device, hint, now| {
+            rooms.create_join_link(device, room_id, options, hint, now)
+        })
+        .await
+    }
+
+    /// The text of the Space's join link `link_operation_id` again (6e E1):
+    /// only a link this device created, which still admits.
+    pub async fn scoped_join_link_text(
+        &self,
+        space_id: String,
+        link_operation_id: String,
+    ) -> Result<ScopedJoinLinkResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let link_operation_id = parse_scoped_operation_id(&link_operation_id)?;
+        self.with_link_hints(room_id, |rooms, device, hint, now| {
+            rooms.join_link(device, room_id, link_operation_id, hint, now)
+        })
+        .await
+    }
+
+    /// Resolves this device's link hints, unlocks the device and runs
+    /// `build`, then encodes the link it builds with the Space's signed name.
+    async fn with_link_hints(
+        &self,
+        room_id: RoomId,
+        build: impl FnOnce(
+            hub_app::ScopedRoomUseCases,
+            &hub_crypto::DeviceKeyBundle,
+            hub_app::ScopedEndpointHint,
+            u64,
+        ) -> Result<ScopedJoinLink, ScopedJoinLinkCreateError>,
+    ) -> Result<ScopedJoinLinkResponse, DesktopStateError> {
         {
             let _operation = self.operations.lock().await;
             self.ready_account()?;
         }
         let mut network = self.network.lock().await;
-        let link = network
-            .create_scoped_join_link(Arc::clone(&self.app), room_id)
+        let (hint, display_hint) = network
+            .scoped_link_hints(Arc::clone(&self.app), room_id)
             .await
-            .map_err(map_scoped_join_link_create_network_error)?;
+            .map_err(map_scoped_endpoint_hint_network_error)?;
         drop(network);
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = build(self.app.scoped_rooms(), device.signing_device(), hint, now);
+        device.lock();
+        let link = result.map_err(map_scoped_join_link_create_error)?;
+        let link_operation_id = link.link_operation_id();
+        // The hint is signed by the key of the endpoint the link names, so it
+        // always verifies; a link without it still joins.
+        let link = link.clone().with_display_hint(display_hint).unwrap_or(link);
         let link_text = link.into_text().map_err(map_scoped_join_link_error)?;
-        Ok(ScopedJoinLinkResponse { link_text })
+        Ok(ScopedJoinLinkResponse {
+            link_text,
+            link_operation_id: encode_id(link_operation_id.as_bytes()),
+        })
+    }
+
+    /// The Space's join links (6e E1), for a member holding `invite`.
+    pub async fn scoped_join_links(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedJoinLinksResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let now = now_ms()?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let links = self
+            .app
+            .scoped_rooms()
+            .join_links(room_id, now)
+            .map_err(map_scoped_join_link_create_error)?;
+        Ok(ScopedJoinLinksResponse {
+            links: links
+                .into_iter()
+                .map(scoped_join_link_summary_dto)
+                .collect(),
+        })
+    }
+
+    /// Revokes the Space's join link `link_operation_id` (6e E1).
+    pub async fn scoped_revoke_join_link(
+        &self,
+        space_id: String,
+        link_operation_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let link_operation_id = parse_scoped_operation_id(&link_operation_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().revoke_join_link(
+            device.signing_device(),
+            room_id,
+            link_operation_id,
+            now,
+        );
+        device.lock();
+        let operation_id = result.map_err(map_scoped_join_link_create_error)?;
+        Ok(ScopedOperationResponse::new(operation_id))
     }
 
     /// Redeems a scoped-room approval join link over the network (ADR 0055
@@ -1188,12 +1352,13 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedPendingJoinRequestsResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
+        let now = now_ms()?;
         let _operation = self.operations.lock().await;
         self.ready_account()?;
         let requests = self
             .app
             .scoped_rooms()
-            .pending_join_requests(room_id)
+            .pending_join_requests(room_id, now)
             .map_err(map_scoped_join_request_error)?;
         Ok(ScopedPendingJoinRequestsResponse {
             requests: requests
@@ -1203,10 +1368,10 @@ impl DesktopState {
         })
     }
 
-    /// Approves the request by issuing an ordinary targeted invite
-    /// (`ScopedRoomUseCases::approve_join_request` reuses `invite` as-is);
-    /// the requester receives it the next time it connects, so there is
-    /// nothing else to do here (ADR 0055 plan slice S7b1b).
+    /// Approves the request by issuing an ordinary targeted invite, through
+    /// the request's join link while it admits (6e E1); the requester
+    /// receives it the next time it connects, so there is nothing else to do
+    /// here (ADR 0055 plan slice S7b1b).
     pub async fn scoped_approve_join_request(
         &self,
         space_id: String,
@@ -1826,11 +1991,9 @@ mod tests {
     fn join_link_endpoint_hint_failures_map_to_their_buckets() {
         use hub_app::ScopedEndpointHintError;
 
-        let create = DesktopScopedJoinLinkCreateNetworkError::Create(
-            ScopedJoinLinkCreateError::EndpointHint(ScopedEndpointHintError::NoAddress),
-        );
+        let create = ScopedJoinLinkCreateError::EndpointHint(ScopedEndpointHintError::NoAddress);
         assert!(matches!(
-            map_scoped_join_link_create_network_error(create),
+            map_scoped_join_link_create_error(create),
             DesktopStateError::Scoped(ScopedErrorKind::NetworkUnavailable)
         ));
         assert!(matches!(

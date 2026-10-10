@@ -55,6 +55,7 @@ mod mirror_bookkeeping;
 mod mirror_source_changes;
 mod outbox;
 mod own_account_backup_versions;
+mod own_room_link_keys;
 mod packet_persistence;
 #[cfg(any(test, feature = "test-support"))]
 mod persisted_rows_fingerprint;
@@ -302,6 +303,9 @@ pub use own_account_backup_versions::{
     OwnAccountBackupPreparedPromotion, OwnAccountBackupSignedFloor, OwnAccountBackupVersionError,
     OwnAccountBackupVersionRepository, OwnAccountBackupVersionState,
     durable_account_export_replace,
+};
+pub use own_room_link_keys::{
+    MAX_OWN_ROOM_LINK_KEYS, MAX_OWN_ROOM_LINK_KEYS_PER_ROOM, OwnRoomLinkKey, OwnRoomLinkKeyError,
 };
 pub use packet_persistence::PacketPersistenceSnapshot;
 pub use pairing_bootstrap::{

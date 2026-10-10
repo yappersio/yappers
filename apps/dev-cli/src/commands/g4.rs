@@ -30,7 +30,7 @@ use std::{
 };
 
 use clap::{Args, Subcommand};
-use hub_app::{ScopedJoinLink, ScopedJoinLinkRedemption};
+use hub_app::{ScopedJoinLink, ScopedJoinLinkOptions, ScopedJoinLinkRedemption};
 use hub_core::{
     ids::{AccountId, RoomChannelId, RoomId},
     room_scoped_control::{
@@ -433,9 +433,14 @@ async fn host_setup(
     let voice_channel =
         rooms.create_voice_channel(device, room_id, VOICE_CHANNEL_NAME, &everyone, now + 3)?;
     rooms.set_join_policy(device, room_id, RoomScopedJoinPolicy::OPEN, now + 4)?;
-    let link = node
-        .supervisor
-        .create_scoped_join_link(room_id)??
+    let options = ScopedJoinLinkOptions {
+        expires_in_ms: None,
+        max_uses: None,
+        requires_approval: false,
+    };
+    let hint = node.supervisor.scoped_endpoint_hint()??;
+    let link = rooms
+        .create_join_link(device, room_id, options, hint, now + 5)?
         .into_text()?;
     let invite_path = results.join(INVITE_FILE);
     fs::write(&invite_path, format!("{link}\n"))?;

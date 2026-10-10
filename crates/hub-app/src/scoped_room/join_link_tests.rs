@@ -1,6 +1,6 @@
-//! In-process tests for ADR 0055 plan slice S25b2, owner decision 23:
-//! approval joins' session half, over `hub_net::scoped_link::MemoryNetwork`
-//! with a paused clock. Every test here runs two full
+//! In-process tests for ADR 0055 plan slice S25b2, owner decision 23, and
+//! 6e E1 (join links as records): approval joins' session half, over
+//! `hub_net::scoped_link::MemoryNetwork` with a paused clock. Every test here runs two full
 //! [`ScopedRoomSessionRuntime`]s with no manual session call anywhere --
 //! mirroring `session_runtime_tests.rs`'s own
 //! `redeem_invite_joins_the_space_with_pre_join_history`, per that file's
@@ -18,17 +18,21 @@ use std::{sync::Arc, time::Duration};
 use hub_core::{
     ids::{AccountId, RoomChannelId, RoomId},
     room_scoped_control::RoomScopedJoinPolicy,
-    room_scoped_session::{ROOM_SCOPED_SESSION_ALPN, RoomScopedCloseCode},
+    room_scoped_session::{
+        ROOM_SCOPED_SESSION_ALPN, RoomScopedCloseCode, RoomScopedJoinLinkRefusal,
+    },
 };
-use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_crypto::{DeviceKeyBundle, RoomJoinLinkKey, VaultPassword};
 use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedListener};
 use hub_store::LocalIdentity;
+use zeroize::Zeroizing;
 
-use crate::{HubApp, InitialVaultProtector, ScopedJoinLink};
+use crate::{HubApp, InitialVaultProtector, ScopedInviteTicket, ScopedJoinLink};
 
 use super::{
-    ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedMessageContent,
-    ScopedMessagePageRequest, ScopedRoomSessionRuntime, ScopedSessionError, authoring, governance,
+    ScopedJoinLinkOptions, ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError,
+    ScopedMessageContent, ScopedMessagePageRequest, ScopedRoomSessionRuntime, ScopedSessionError,
+    authoring, governance, join::ScopedJoinError,
 };
 
 const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
@@ -88,9 +92,8 @@ fn test_now_ms() -> u64 {
         .expect("system clock is available and in range")
 }
 
-/// A dialable hint naming `id` at one loopback address -- what
-/// `AccountNetworkRuntime::create_scoped_join_link` reads from its own live
-/// endpoint (ADR 0055 plan slice S17b). Copied from
+/// A dialable hint naming `id` at one loopback address -- what the desktop
+/// reads from its own live endpoint for a link (ADR 0055 plan slice S17b). Copied from
 /// `session_runtime_tests.rs`: `MemoryNetwork` routes by endpoint id alone
 /// and never reads the address.
 fn loopback_endpoint_hint(id: hub_core::ids::IrohEndpointId) -> super::ScopedEndpointHint {
@@ -152,16 +155,34 @@ fn has_message_text(
     })
 }
 
-/// Creates a Space, a channel and one pre-join message as `owner`, sets the
-/// Space's join policy, and builds a join link naming `owner`'s own
-/// endpoint ([`loopback_endpoint_hint`]) -- unlike `session_runtime_tests.rs`'s own
-/// `owner_creates_space_with_history_and_invite`, the requester's account is
-/// never named anywhere here: a join link carries no target account at all
-/// (ADR 0055 plan slice S25b1's own `ScopedJoinLink` doc), which is exactly
-/// what lets the very same link be redeemed by whichever account dials in.
+/// The options of a link that admits for ever, without a limit or approval.
+const PLAIN_LINK: ScopedJoinLinkOptions = ScopedJoinLinkOptions {
+    expires_in_ms: None,
+    max_uses: None,
+    requires_approval: false,
+};
+
+/// [`owner_creates_space_with_history_and_link`] with a link of
+/// [`PLAIN_LINK`].
 fn owner_creates_space_with_history_and_join_link(
     owner: &TestAccount,
     policy: RoomScopedJoinPolicy,
+    base_ms: u64,
+) -> (RoomId, RoomChannelId, ScopedJoinLink) {
+    owner_creates_space_with_history_and_link(owner, policy, PLAIN_LINK, base_ms)
+}
+
+/// Creates a Space, a channel and one pre-join message as `owner`, sets the
+/// Space's join policy, and creates a join link with `options` naming
+/// `owner`'s own endpoint ([`loopback_endpoint_hint`]) -- unlike
+/// `session_runtime_tests.rs`'s own `owner_creates_space_with_history_and_invite`,
+/// the requester's account is never named anywhere here: a join link carries
+/// no target account at all, which is exactly what lets the very same link be
+/// redeemed by whichever account dials in.
+fn owner_creates_space_with_history_and_link(
+    owner: &TestAccount,
+    policy: RoomScopedJoinPolicy,
+    options: ScopedJoinLinkOptions,
     base_ms: u64,
 ) -> (RoomId, RoomChannelId, ScopedJoinLink) {
     let space = owner
@@ -199,9 +220,34 @@ fn owner_creates_space_with_history_and_join_link(
     let link = owner
         .app
         .scoped_rooms()
-        .create_join_link(room_id, loopback_endpoint_hint(owner.endpoint_id()))
-        .expect("owner builds a join link");
+        .create_join_link(
+            &owner.device,
+            room_id,
+            options,
+            loopback_endpoint_hint(owner.endpoint_id()),
+            base_ms + 50,
+        )
+        .expect("owner creates a join link");
     (room_id, channel_id, link)
+}
+
+/// Whether `account` holds a pending join request of `room_id`.
+fn has_pending(account: &TestAccount, room_id: RoomId) -> bool {
+    !account
+        .app
+        .scoped_rooms()
+        .pending_join_requests(room_id, test_now_ms())
+        .unwrap_or_default()
+        .is_empty()
+}
+
+/// Whether `error` is the link device's typed `refusal`.
+fn refused(error: &ScopedJoinLinkRedemptionError, refusal: RoomScopedJoinLinkRefusal) -> bool {
+    matches!(
+        error,
+        ScopedJoinLinkRedemptionError::JoinRefused(ScopedJoinError::LinkRefused(code))
+            if *code == refusal
+    )
 }
 
 fn spawn_runtime(account: &TestAccount, network: &MemoryNetwork) -> ScopedRoomSessionRuntime {
@@ -246,22 +292,15 @@ async fn approval_policy_stores_then_joins_after_the_owner_approves() {
         .expect("the first redemption succeeds");
     assert_eq!(first, ScopedJoinLinkRedemption::RequestPending(room_id));
 
-    wait_for(|| {
-        !owner
-            .app
-            .scoped_rooms()
-            .pending_join_requests(room_id)
-            .unwrap_or_default()
-            .is_empty()
-    })
-    .await;
+    wait_for(|| has_pending(&owner, room_id)).await;
     let pending = owner
         .app
         .scoped_rooms()
-        .pending_join_requests(room_id)
+        .pending_join_requests(room_id, test_now_ms())
         .expect("owner reads its pending requests");
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].requester_account_id, requester_account);
+    assert_eq!(pending[0].link_operation_id, Some(link.link_operation_id()));
     assert_eq!(pending[0].display_name.as_deref(), Some("Ada"));
     assert_eq!(
         pending[0].note.as_deref(),
@@ -285,6 +324,7 @@ async fn approval_policy_stores_then_joins_after_the_owner_approves() {
         .approve_join_request(&owner.device, room_id, requester_account, base + 1_000)
         .expect("owner approves the pending request");
 
+    let link_operation_id = link.link_operation_id();
     let second = requester_runtime
         .redeem_join_link(link, None, None)
         .await
@@ -298,6 +338,14 @@ async fn approval_policy_stores_then_joins_after_the_owner_approves() {
     assert!(
         requester_state.is_member(requester_account),
         "requester's own store must consider it a Space member after joining"
+    );
+    // 6e E1: the approval minted its invite through the link it came
+    // through, which counts the join.
+    assert_eq!(
+        governance::state(&owner.app, room_id)
+            .unwrap()
+            .join_link_uses(link_operation_id),
+        1
     );
     // R-SYNC-6: admitting the join stored the new member's governance.
     assert!(
@@ -390,12 +438,7 @@ async fn invite_only_policy_refuses_at_the_handshake_and_stores_nothing() {
     );
 
     assert!(
-        owner
-            .app
-            .scoped_rooms()
-            .pending_join_requests(room_id)
-            .expect("owner reads its pending requests")
-            .is_empty(),
+        !has_pending(&owner, room_id),
         "a refusal at the handshake must never store a request"
     );
 
@@ -429,15 +472,7 @@ async fn owner_denies_a_pending_request_and_a_new_redemption_is_pending_again() 
         .await
         .expect("the first redemption succeeds");
     assert_eq!(first, ScopedJoinLinkRedemption::RequestPending(room_id));
-    wait_for(|| {
-        !owner
-            .app
-            .scoped_rooms()
-            .pending_join_requests(room_id)
-            .unwrap_or_default()
-            .is_empty()
-    })
-    .await;
+    wait_for(|| has_pending(&owner, room_id)).await;
 
     let denied = owner
         .app
@@ -445,29 +480,14 @@ async fn owner_denies_a_pending_request_and_a_new_redemption_is_pending_again() 
         .deny_join_request(room_id, requester_account)
         .expect("owner denies the pending request");
     assert!(denied);
-    assert!(
-        owner
-            .app
-            .scoped_rooms()
-            .pending_join_requests(room_id)
-            .expect("owner reads its pending requests")
-            .is_empty()
-    );
+    assert!(!has_pending(&owner, room_id));
 
     let second = requester_runtime
         .redeem_join_link(link, None, None)
         .await
         .expect("the second redemption succeeds");
     assert_eq!(second, ScopedJoinLinkRedemption::RequestPending(room_id));
-    wait_for(|| {
-        !owner
-            .app
-            .scoped_rooms()
-            .pending_join_requests(room_id)
-            .unwrap_or_default()
-            .is_empty()
-    })
-    .await;
+    wait_for(|| has_pending(&owner, room_id)).await;
 
     let _ = owner_runtime.shutdown().await;
     let _ = requester_runtime.shutdown().await;
@@ -562,4 +582,294 @@ async fn join_refused_full_ends_without_wait() {
             .member_count(),
         1
     );
+}
+
+/// 6e E1: a link with one use admits one join, then answers every other
+/// requester `POLICY_CLOSED`; the count is the record's, on every device.
+#[tokio::test(start_paused = true)]
+async fn a_used_up_link_admits_its_uses_then_refuses() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("6e-owner-used-up").await;
+    let first = TestAccount::create("6e-first-used-up").await;
+    let second = TestAccount::create("6e-second-used-up").await;
+    let options = ScopedJoinLinkOptions {
+        max_uses: Some(1),
+        ..PLAIN_LINK
+    };
+    let (room_id, _, link) = owner_creates_space_with_history_and_link(
+        &owner,
+        RoomScopedJoinPolicy::OPEN,
+        options,
+        base,
+    );
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let first_runtime = spawn_runtime(&first, &network);
+    let second_runtime = spawn_runtime(&second, &network);
+
+    let joined = first_runtime
+        .redeem_join_link(link.clone(), None, None)
+        .await
+        .expect("the first requester joins");
+    assert_eq!(joined, ScopedJoinLinkRedemption::Joined(room_id));
+    let error = second_runtime
+        .redeem_join_link(link.clone(), None, None)
+        .await
+        .expect_err("the link has no use left");
+    assert!(
+        refused(&error, RoomScopedJoinLinkRefusal::POLICY_CLOSED),
+        "expected POLICY_CLOSED, got {error:?}"
+    );
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert_eq!(state.join_link_uses(link.link_operation_id()), 1);
+    assert!(!state.join_link_admits(link.link_operation_id(), test_now_ms()));
+    assert!(!state.is_member(second.account_id()));
+
+    let _ = owner_runtime.shutdown().await;
+    let _ = first_runtime.shutdown().await;
+    let _ = second_runtime.shutdown().await;
+}
+
+/// 6e E1: resetting a link -- revoking it and creating another -- refuses
+/// the old one's holders and admits through the new one; the device keeps
+/// the new link's key only, and shows its text again from it.
+#[tokio::test(start_paused = true)]
+async fn a_reset_link_refuses_the_old_key() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("6e-owner-reset").await;
+    let requester = TestAccount::create("6e-requester-reset").await;
+    let (room_id, _, old) =
+        owner_creates_space_with_history_and_join_link(&owner, RoomScopedJoinPolicy::OPEN, base);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .revoke_join_link(&owner.device, room_id, old.link_operation_id(), base + 60)
+        .expect("owner revokes the link");
+    let hint = loopback_endpoint_hint(owner.endpoint_id());
+    let new = rooms
+        .create_join_link(&owner.device, room_id, PLAIN_LINK, hint.clone(), base + 70)
+        .expect("owner creates its replacement");
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .own_room_link_key(room_id, old.link_operation_id())
+            .unwrap(),
+        None
+    );
+    let shown = rooms
+        .join_link(
+            &owner.device,
+            room_id,
+            new.link_operation_id(),
+            hint,
+            base + 80,
+        )
+        .expect("owner shows its link again");
+    assert_eq!(shown, new);
+    let links = rooms
+        .join_links(room_id, base + 80)
+        .expect("owner lists the Space's links");
+    assert_eq!(links.len(), 1, "a revoked link is listed no more");
+    assert_eq!(links[0].link_operation_id, new.link_operation_id());
+    assert!(links[0].own && links[0].admits);
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let requester_runtime = spawn_runtime(&requester, &network);
+    let error = requester_runtime
+        .redeem_join_link(old, None, None)
+        .await
+        .expect_err("the revoked link admits nobody");
+    assert!(
+        refused(&error, RoomScopedJoinLinkRefusal::POLICY_CLOSED),
+        "expected POLICY_CLOSED, got {error:?}"
+    );
+    let joined = requester_runtime
+        .redeem_join_link(new, None, None)
+        .await
+        .expect("the new link admits");
+    assert_eq!(joined, ScopedJoinLinkRedemption::Joined(room_id));
+
+    let _ = owner_runtime.shutdown().await;
+    let _ = requester_runtime.shutdown().await;
+}
+
+/// 6e E1: a request whose proof another key signed -- a link text forged
+/// for a real link -- is closed `UNAUTHORIZED`, and nothing is stored or
+/// minted.
+#[tokio::test(start_paused = true)]
+async fn a_forged_link_key_is_refused() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("6e-owner-forged").await;
+    let requester = TestAccount::create("6e-requester-forged").await;
+    let (room_id, _, link) = owner_creates_space_with_history_and_join_link(
+        &owner,
+        RoomScopedJoinPolicy::APPROVAL,
+        base,
+    );
+    let forged = ScopedJoinLink::new(
+        room_id,
+        link.link_operation_id(),
+        RoomJoinLinkKey::from_seed(Zeroizing::new([0x5a; 32])),
+        link.issuer_endpoint_hint().clone(),
+    );
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let requester_runtime = spawn_runtime(&requester, &network);
+    let error = requester_runtime
+        .redeem_join_link(forged, None, None)
+        .await
+        .expect_err("a forged proof is refused");
+    assert!(
+        matches!(
+            error,
+            ScopedJoinLinkRedemptionError::JoinRefused(ScopedJoinError::ClosedByPeer {
+                code,
+                ..
+            }) if code == RoomScopedCloseCode::UNAUTHORIZED.code()
+        ),
+        "expected an UNAUTHORIZED close, got {error:?}"
+    );
+    settle().await;
+    assert!(!has_pending(&owner, room_id));
+
+    let _ = owner_runtime.shutdown().await;
+    let _ = requester_runtime.shutdown().await;
+}
+
+/// 6e E1: a link that asks for approval queues its requests even while the
+/// Space is `OPEN`.
+#[tokio::test(start_paused = true)]
+async fn a_link_asking_for_approval_queues_under_an_open_policy() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("6e-owner-approval-link").await;
+    let requester = TestAccount::create("6e-requester-approval-link").await;
+    let options = ScopedJoinLinkOptions {
+        requires_approval: true,
+        ..PLAIN_LINK
+    };
+    let (room_id, _, link) = owner_creates_space_with_history_and_link(
+        &owner,
+        RoomScopedJoinPolicy::OPEN,
+        options,
+        base,
+    );
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let requester_runtime = spawn_runtime(&requester, &network);
+    let outcome = requester_runtime
+        .redeem_join_link(link, Some("Ada".to_owned()), None)
+        .await
+        .expect("the redemption succeeds");
+    assert_eq!(outcome, ScopedJoinLinkRedemption::RequestPending(room_id));
+    wait_for(|| has_pending(&owner, room_id)).await;
+
+    let _ = owner_runtime.shutdown().await;
+    let _ = requester_runtime.shutdown().await;
+}
+
+/// 6e E1 (R-SPACE-3): a request the link's device stores reaches every
+/// device holding `invite` it holds a session with; one of them approves
+/// it, and the requester's next redemption of the same link, at the link's
+/// own device, joins through the invite that approval minted.
+#[tokio::test(start_paused = true)]
+async fn an_approval_reaches_every_gatekeeper() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("6e-owner-gatekeepers").await;
+    let admin = TestAccount::create("6e-admin-gatekeepers").await;
+    let requester = TestAccount::create("6e-requester-gatekeepers").await;
+    let admin_account = admin.account_id();
+    let requester_account = requester.account_id();
+    let (room_id, _, link) = owner_creates_space_with_history_and_join_link(
+        &owner,
+        RoomScopedJoinPolicy::APPROVAL,
+        base,
+    );
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room_id, admin_account, base + 60)
+        .expect("owner invites the admin");
+    let ticket = ScopedInviteTicket {
+        issuer_endpoint_hint: Some(loopback_endpoint_hint(owner.endpoint_id())),
+        ..ticket
+    };
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let admin_runtime = spawn_runtime(&admin, &network);
+    let requester_runtime = spawn_runtime(&requester, &network);
+    admin_runtime
+        .redeem_invite(ticket)
+        .await
+        .expect("the admin joins");
+    wait_for(|| {
+        governance::state(&owner.app, room_id).is_ok_and(|state| state.is_member(admin_account))
+    })
+    .await;
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(&owner.device, room_id, admin_account, test_now_ms())
+        .expect("owner appoints the admin");
+    let holds_invite = |account: &TestAccount| {
+        governance::state(&account.app, room_id).is_ok_and(|state| {
+            state
+                .permission_of(admin_account)
+                .is_some_and(|permissions| {
+                    permissions.contains(hub_core::room_permissions::RoomPermissions::INVITE)
+                })
+        })
+    };
+    wait_for(|| holds_invite(&admin)).await;
+
+    let outcome = requester_runtime
+        .redeem_join_link(link.clone(), Some("Ada".to_owned()), None)
+        .await
+        .expect("the redemption succeeds");
+    assert_eq!(outcome, ScopedJoinLinkRedemption::RequestPending(room_id));
+    wait_for(|| has_pending(&admin, room_id)).await;
+    let relayed = admin
+        .app
+        .scoped_rooms()
+        .pending_join_requests(room_id, test_now_ms())
+        .unwrap();
+    assert_eq!(relayed[0].requester_account_id, requester_account);
+    assert_eq!(relayed[0].display_name.as_deref(), Some("Ada"));
+    assert_eq!(relayed[0].link_operation_id, Some(link.link_operation_id()));
+
+    admin
+        .app
+        .scoped_rooms()
+        .approve_join_request(&admin.device, room_id, requester_account, test_now_ms())
+        .expect("the admin approves on its own device");
+    wait_for(|| {
+        governance::state(&owner.app, room_id).is_ok_and(|state| {
+            state
+                .open_invites_to(requester_account, test_now_ms())
+                .next()
+                .is_some()
+        })
+    })
+    .await;
+    // The owner's copy is resolved by the admin's invite.
+    assert!(!has_pending(&owner, room_id));
+
+    let joined = requester_runtime
+        .redeem_join_link(link, None, None)
+        .await
+        .expect("the second redemption joins");
+    assert_eq!(joined, ScopedJoinLinkRedemption::Joined(room_id));
+    wait_for(|| {
+        governance::state(&requester.app, room_id)
+            .is_ok_and(|state| state.is_member(requester_account))
+    })
+    .await;
+
+    let _ = owner_runtime.shutdown().await;
+    let _ = admin_runtime.shutdown().await;
+    let _ = requester_runtime.shutdown().await;
 }

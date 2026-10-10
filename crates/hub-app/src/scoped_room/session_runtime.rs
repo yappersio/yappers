@@ -351,8 +351,8 @@ use super::{
     derived::ScopedDecryptWorkers,
     establish_and_join_scoped_session, governance,
     join::{
-        ScopedJoinLinkAnswer, ScopedJoinLinkRequesterOutcome, establish_and_answer_join_link,
-        establish_and_redeem_join_link, serve_removal_notice,
+        ScopedJoinLinkAnswer, ScopedJoinLinkRequesterOutcome, ScopedLinkAsk,
+        establish_and_answer_join_link, establish_and_redeem_join_link, serve_removal_notice,
     },
     scoped_session_initiate,
     space_directory::{self, DirectoryRecordKey},
@@ -5579,16 +5579,14 @@ async fn redeem_join_link_over_dial(
         link.close(u32::from(RoomScopedCloseCode::UNAUTHORIZED.code()), b"");
         return Err(ScopedJoinLinkRedemptionError::IssuerBlocked);
     }
-    let outcome = establish_and_redeem_join_link(
-        Arc::clone(app),
-        link,
-        session,
-        device,
+    let ask = ScopedLinkAsk {
+        link_operation_id: join_link.link_operation_id(),
+        link_key: join_link.link_key().clone(),
         display_name,
         note,
-        now_ms,
-    )
-    .await?;
+    };
+    let outcome =
+        establish_and_redeem_join_link(Arc::clone(app), link, session, device, ask, now_ms).await?;
     Ok(JoinLinkRedemptionOutcome {
         room_id,
         peer_account_id,

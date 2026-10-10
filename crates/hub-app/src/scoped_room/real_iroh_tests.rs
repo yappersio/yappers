@@ -741,8 +741,18 @@ async fn requester_redeems_a_join_link_over_the_addresses_it_carries() {
     let link_text = owner
         .app
         .scoped_rooms()
-        .create_join_link(room_id, owner_hint)
-        .expect("owner builds a join link")
+        .create_join_link(
+            &owner.device,
+            room_id,
+            super::ScopedJoinLinkOptions {
+                expires_in_ms: None,
+                max_uses: None,
+                requires_approval: false,
+            },
+            owner_hint,
+            base_ms + 50,
+        )
+        .expect("owner creates a join link")
         .into_text()
         .expect("encode the join link");
     let join_link = ScopedJoinLink::parse(&link_text).expect("parse the join link");

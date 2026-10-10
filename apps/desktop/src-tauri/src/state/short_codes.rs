@@ -289,7 +289,16 @@ impl DesktopState {
                     .await?
                     .link_text
             }
-            None => self.scoped_create_join_link(space_id).await?.link_text,
+            None => {
+                self.scoped_create_join_link(
+                    space_id,
+                    Some(SPACE_JOIN_CODE_LIFETIME_MS),
+                    None,
+                    false,
+                )
+                .await?
+                .link_text
+            }
         };
         let expires_at_ms = issued_at
             .checked_add(SPACE_JOIN_CODE_LIFETIME_MS)

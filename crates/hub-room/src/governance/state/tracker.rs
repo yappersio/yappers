@@ -48,9 +48,9 @@ use hub_core::{
 };
 
 use super::{
-    GovernanceDenial, GovernanceDeviceLoss, GovernanceState, GovernanceWordFilterPart,
-    GovernanceWordFilterVersion, LiveGrant, LossRecords, Member, conflict_key, current,
-    effective_of,
+    GovernanceDenial, GovernanceDeviceLoss, GovernanceJoinLink, GovernanceState,
+    GovernanceWordFilterPart, GovernanceWordFilterVersion, LiveGrant, LossRecords, Member,
+    conflict_key, current, effective_of,
 };
 use crate::{
     GrantLoss, GrantLosses, ModerationPrune, ModerationPurge, ModerationRecord, ModerationSetting,
@@ -131,6 +131,11 @@ enum Contribution {
     WordFilter(GovernanceWordFilterVersion),
     Moderation(ModerationRecord),
     JoinedAt(u64),
+    /// 6e E1: a join link's creation, a revocation of the link it names, and
+    /// an invite minted through the link it names.
+    JoinLink(GovernanceJoinLink),
+    JoinLinkRevoked(RoomOperationId),
+    JoinLinkUse(RoomOperationId),
     Approval(RoomChannelId, RoomOperationId),
     Pin(RoomChannelId, RoomOperationId),
     Category(RoomCategoryId),
@@ -683,6 +688,11 @@ impl Book {
                 self.moderation_changed = true;
             }
             Contribution::JoinedAt(at) => set(&mut state.joined_at, id, *at, add),
+            Contribution::JoinLink(link) => set(&mut state.join_links, id, link.clone(), add),
+            Contribution::JoinLinkRevoked(link) => {
+                count(&mut state.join_link_revocations, *link, add);
+            }
+            Contribution::JoinLinkUse(link) => count(&mut state.join_link_uses, *link, add),
             Contribution::Approval(channel, revision) => state.approvals.update(
                 *channel,
                 |approved| {
@@ -1141,6 +1151,21 @@ impl Book {
     }
 }
 
+/// One more under `key` in `map`, or one fewer.
+fn count<K: ShardKey + Clone>(map: &mut Sharded<K, u32>, key: K, add: bool) {
+    map.update(
+        key,
+        |count| {
+            if add {
+                *count += 1;
+            } else {
+                *count = count.saturating_sub(1);
+            }
+        },
+        |count| *count == 0,
+    );
+}
+
 /// `value` under `key` in `map`, or taken out.
 fn set<K: ShardKey + Clone, V: Clone>(map: &mut Sharded<K, V>, key: K, value: V, add: bool) {
     if add {
@@ -1201,6 +1226,23 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                 accepted_by,
                 cancelled,
             }));
+            if let Some(link) = invite.ext.link {
+                given.push(Contribution::JoinLinkUse(link));
+            }
+        }
+        (Action::JoinLinkCreated(created), _) if effective => {
+            given.push(Contribution::JoinLink(GovernanceJoinLink {
+                operation_id,
+                creator_account_id: record.author(),
+                link_key: created.link_key,
+                created_at_ms: record.body().created_at_ms,
+                expires_at_ms: created.expires_at_ms,
+                max_uses: created.max_uses,
+                requires_approval: created.requires_approval,
+            }));
+        }
+        (Action::JoinLinkRevoked(revocation), _) if effective => {
+            given.push(Contribution::JoinLinkRevoked(revocation.link_operation_id));
         }
         (Action::TargetInviteAccepted(acceptance), _) => {
             if record.author() == acceptance.target_account_id {

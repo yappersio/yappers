@@ -82,6 +82,7 @@ pub mod room_category;
 pub mod room_channel;
 pub mod room_document;
 pub mod room_join;
+pub mod room_join_link;
 pub mod room_join_preview;
 pub mod room_member_profile_card;
 pub mod room_metadata;

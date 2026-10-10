@@ -950,20 +950,6 @@ impl AccountNetworkSupervisor {
             .await)
     }
 
-    /// Creates a scoped-room approval join link naming this device's own
-    /// dialable address (ADR 0055 plan slices S25b1 and S17b). See
-    /// [`AccountNetworkRuntime::create_scoped_join_link`].
-    pub fn create_scoped_join_link(
-        &self,
-        room_id: hub_core::ids::RoomId,
-    ) -> Result<
-        Result<crate::ScopedJoinLink, crate::ScopedJoinLinkCreateError>,
-        AccountNetworkSupervisorError,
-    > {
-        let runtime = self.active_runtime()?;
-        Ok(runtime.create_scoped_join_link(room_id))
-    }
-
     /// This device's own dialable address, for a scoped invite link it is
     /// about to share (ADR 0055 plan slice S17b). See
     /// [`AccountNetworkRuntime::scoped_endpoint_hint`].

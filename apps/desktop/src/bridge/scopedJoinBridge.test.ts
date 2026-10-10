@@ -5,9 +5,12 @@ import {
   scopedApproveJoinRequest,
   scopedCreateJoinLink,
   scopedDenyJoinRequest,
+  scopedJoinLinks,
+  scopedJoinLinkText,
   scopedJoinPolicy,
   scopedPendingJoinRequests,
   scopedRedeemJoinLink,
+  scopedRevokeJoinLink,
   scopedSetJoinPolicy,
 } from "./scopedJoinBridge";
 
@@ -19,7 +22,20 @@ const SPACE_ID = "1".repeat(64);
 const REQUESTER_ACCOUNT_ID = "2".repeat(64);
 const OPERATION_ID = "3".repeat(64);
 const INVITE_OPERATION_ID = "4".repeat(64);
+const LINK_OPERATION_ID = "6".repeat(64);
 const JOIN_LINK = `hubjoin1:${"B".repeat(40)}`;
+const LINK_OPTIONS = { expiresInMs: 3_600_000, maxUses: 10, requiresApproval: true };
+const LINK_SUMMARY = {
+  linkOperationId: LINK_OPERATION_ID,
+  creatorAccountId: REQUESTER_ACCOUNT_ID,
+  createdAtMs: 1_737_000_000_000,
+  expiresAtMs: null,
+  maxUses: 10,
+  uses: 3,
+  requiresApproval: false,
+  admits: true,
+  own: true,
+};
 
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
@@ -52,17 +68,66 @@ describe("scopedJoinPolicy/scopedSetJoinPolicy", () => {
   });
 });
 
-describe("scopedCreateJoinLink", () => {
-  it("returns the parsed link text", async () => {
-    vi.mocked(invoke).mockResolvedValue({ linkText: JOIN_LINK });
-    const response = await scopedCreateJoinLink(SPACE_ID);
-    expect(invoke).toHaveBeenCalledWith("scoped_create_join_link", { spaceId: SPACE_ID });
-    expect(response).toEqual({ linkText: JOIN_LINK });
+describe("scopedCreateJoinLink/scopedJoinLinkText", () => {
+  it("passes the options through and returns the parsed link", async () => {
+    vi.mocked(invoke).mockResolvedValue({ linkText: JOIN_LINK, linkOperationId: LINK_OPERATION_ID });
+    const response = await scopedCreateJoinLink(SPACE_ID, LINK_OPTIONS);
+    expect(invoke).toHaveBeenCalledWith("scoped_create_join_link", {
+      spaceId: SPACE_ID,
+      ...LINK_OPTIONS,
+    });
+    expect(response).toEqual({ linkText: JOIN_LINK, linkOperationId: LINK_OPERATION_ID });
   });
 
   it("rejects a response carrying an invite link's prefix instead", async () => {
-    vi.mocked(invoke).mockResolvedValue({ linkText: `hubinvite1:${"B".repeat(40)}` });
-    await expect(scopedCreateJoinLink(SPACE_ID)).rejects.toThrow();
+    vi.mocked(invoke).mockResolvedValue({
+      linkText: `hubinvite1:${"B".repeat(40)}`,
+      linkOperationId: LINK_OPERATION_ID,
+    });
+    await expect(scopedCreateJoinLink(SPACE_ID, LINK_OPTIONS)).rejects.toThrow();
+  });
+
+  it("reads an existing link's text by its id", async () => {
+    vi.mocked(invoke).mockResolvedValue({ linkText: JOIN_LINK, linkOperationId: LINK_OPERATION_ID });
+    await scopedJoinLinkText(SPACE_ID, LINK_OPERATION_ID);
+    expect(invoke).toHaveBeenCalledWith("scoped_join_link_text", {
+      spaceId: SPACE_ID,
+      linkOperationId: LINK_OPERATION_ID,
+    });
+  });
+
+  it("rejects a response without the link's id", async () => {
+    vi.mocked(invoke).mockResolvedValue({ linkText: JOIN_LINK });
+    await expect(scopedJoinLinkText(SPACE_ID, LINK_OPERATION_ID)).rejects.toThrow();
+  });
+});
+
+describe("scopedJoinLinks/scopedRevokeJoinLink", () => {
+  it("returns the parsed links", async () => {
+    vi.mocked(invoke).mockResolvedValue({ links: [LINK_SUMMARY] });
+    const response = await scopedJoinLinks(SPACE_ID);
+    expect(invoke).toHaveBeenCalledWith("scoped_join_links", { spaceId: SPACE_ID });
+    expect(response).toEqual({ links: [LINK_SUMMARY] });
+  });
+
+  it.each([
+    ["extra key", { ...LINK_SUMMARY, extra: true }],
+    ["use limit past u16", { ...LINK_SUMMARY, maxUses: 70_000 }],
+    ["string expiry", { ...LINK_SUMMARY, expiresAtMs: "soon" }],
+    ["missing own", { ...LINK_SUMMARY, own: undefined }],
+  ])("rejects a link with %s", async (_label, link) => {
+    vi.mocked(invoke).mockResolvedValue({ links: [link] });
+    await expect(scopedJoinLinks(SPACE_ID)).rejects.toThrow();
+  });
+
+  it("revokes by the link's id", async () => {
+    vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
+    const response = await scopedRevokeJoinLink(SPACE_ID, LINK_OPERATION_ID);
+    expect(invoke).toHaveBeenCalledWith("scoped_revoke_join_link", {
+      spaceId: SPACE_ID,
+      linkOperationId: LINK_OPERATION_ID,
+    });
+    expect(response).toEqual({ operationId: OPERATION_ID });
   });
 });
 
@@ -104,12 +169,14 @@ describe("scopedPendingJoinRequests", () => {
   it("returns requests with and without a display name and note", async () => {
     const withName = {
       requesterAccountId: REQUESTER_ACCOUNT_ID,
+      linkOperationId: LINK_OPERATION_ID,
       displayName: "Alex",
       note: "Ada sent me",
       requestedAtMs: 1_737_000_000_000,
     };
     const withoutName = {
       requesterAccountId: "5".repeat(64),
+      linkOperationId: null,
       displayName: null,
       note: null,
       requestedAtMs: 1_737_000_000_001,
@@ -122,17 +189,18 @@ describe("scopedPendingJoinRequests", () => {
 
   it("accepts an empty-string display name (the backend never normalises it to null)", async () => {
     vi.mocked(invoke).mockResolvedValue({
-      requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, displayName: "", note: null, requestedAtMs: 1 }],
+      requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: null, displayName: "", note: null, requestedAtMs: 1 }],
     });
     await expect(scopedPendingJoinRequests(SPACE_ID)).resolves.toBeTruthy();
   });
 
   it.each([
-    ["extra request key", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, displayName: null, note: null, requestedAtMs: 1, extra: true }] }],
-    ["missing note", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, displayName: null, requestedAtMs: 1 }] }],
-    ["non-string note", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, displayName: null, note: 7, requestedAtMs: 1 }] }],
-    ["bad requesterAccountId", { requests: [{ requesterAccountId: "short", displayName: null, note: null, requestedAtMs: 1 }] }],
-    ["negative requestedAtMs", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, displayName: null, note: null, requestedAtMs: -1 }] }],
+    ["extra request key", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: null, displayName: null, note: null, requestedAtMs: 1, extra: true }] }],
+    ["missing note", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: null, displayName: null, requestedAtMs: 1 }] }],
+    ["non-string note", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: null, displayName: null, note: 7, requestedAtMs: 1 }] }],
+    ["bad linkOperationId", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: "short", displayName: null, note: null, requestedAtMs: 1 }] }],
+    ["bad requesterAccountId", { requests: [{ requesterAccountId: "short", linkOperationId: null, displayName: null, note: null, requestedAtMs: 1 }] }],
+    ["negative requestedAtMs", { requests: [{ requesterAccountId: REQUESTER_ACCOUNT_ID, linkOperationId: null, displayName: null, note: null, requestedAtMs: -1 }] }],
   ])("rejects: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(scopedPendingJoinRequests(SPACE_ID)).rejects.toThrow();

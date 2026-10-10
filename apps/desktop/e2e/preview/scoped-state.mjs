@@ -286,6 +286,7 @@ export function buildSpaceState(spec, localKey) {
           },
     joinRequests: spec.joinRequests.map(([person, displayName, minutes, note = null]) => ({
       requesterAccountId: accountId(person),
+      linkOperationId: null,
       displayName,
       note,
       requestedAtMs: minutesAgo(minutes),

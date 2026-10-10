@@ -41,6 +41,7 @@ pub mod pairing_bootstrap;
 pub mod pairing_recovery;
 pub mod profile_card;
 pub mod recovery;
+pub mod room_join_link;
 pub mod room_scoped_session;
 pub mod root;
 pub mod seed;
@@ -143,6 +144,10 @@ pub use recovery::{
     verify_recovery_claim_header_fields_proof, verify_recovery_claim_header_proof,
     verify_recovery_claim_page_proof, verify_recovery_probe_proof, verify_recovery_proof,
     verify_recovery_read,
+};
+pub use room_join_link::{
+    RoomJoinLinkKey, RoomJoinLinkSeal, RoomJoinLinkSealScope, open_join_link_key,
+    seal_join_link_key, verify_join_link_possession,
 };
 pub use room_scoped_session::{
     ROOM_SCOPED_SESSION_EXPORTER_LABEL, RoomScopedSessionExporterSecret,
