@@ -437,6 +437,11 @@ export interface DmAttachmentSnapshot {
   plaintextBytes: number;
   state: DmAttachmentState;
   failure: string | null;
+  /**
+   * While the backend runs a fetch of this file, the id `dm_cancel_attachment_fetch` takes to
+   * stop it (the backend mints it per fetch); `null` otherwise.
+   */
+  fetchCancelId: string | null;
 }
 
 export interface ConversationPageResponse {

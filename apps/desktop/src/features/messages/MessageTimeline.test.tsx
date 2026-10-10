@@ -209,6 +209,7 @@ describe("MessageTimeline files", () => {
     plaintextBytes: 2_000 * (index + 1),
     state,
     failure: state === "failed" ? "dm_attachment_sender_unreachable" : null,
+    fetchCancelId: null,
   });
 
   it("renders a card per file under the text, each in its own state", () => {
