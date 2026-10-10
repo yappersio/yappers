@@ -10,6 +10,7 @@ import { processMemory, summarizeProcesses } from '../../../../docs/design/perf/
 import { installMemoryResourceCounters } from './memory-resources.mjs';
 import { captureHeap, listenerInventory } from './memory-snapshot.mjs';
 import { assessPlateau, PLATEAU_LIMITS } from './plateau-summary.mjs';
+import { stopInspectorNetworkRecording } from './inspector-network.mjs';
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const argument = (key, fallback) => {
@@ -18,6 +19,8 @@ const argument = (key, fallback) => {
 };
 const port = Number(argument('--port', '5191')), minutes = Number(argument('--minutes', '60'));
 const label = argument('--label', 'production-before');
+const networkRecorder = argument('--network-recorder', 'on');
+if (!['on', 'off'].includes(networkRecorder)) throw new Error('Network recorder must be on or off');
 if (!Number.isFinite(minutes) || minutes < 1) throw new Error('Positive real minutes required');
 const out = path.resolve(desktop, 'e2e/preview/out/memory-plateau-2026-10-10', label);
 const profile = path.resolve(desktop, '.ui-local/perf-profiles', `plateau-${label}-${Date.now()}`);
@@ -37,6 +40,7 @@ await client.send('HeapProfiler.enable');
 const errors = [], rows = [], warmup = [];
 page.on('pageerror', error => { if (errors.length < 100) errors.push(error.message); });
 let started = 0, cycles = 0, activeMs = 0, completed = false;
+let networkRecording = { enabled: networkRecorder === 'on' };
 const looks = ['sky-light', 'sky-dark', 'night-dark', 'lens-light', 'lens-dark',
   'horizon-dark', 'pixel-light', 'pixel-dark', 'relay-dark'];
 const channel = (space, name) => `/spaces/${previewIds.space(space)}/channels/${previewIds.channel(space, name)}`;
@@ -95,6 +99,9 @@ async function checkpoint(final = false) {
     client.send('Performance.getMetrics'), client.send('Memory.getDOMCounters'),
     page.evaluate(() => ({ ...window.__HUB_PREVIEW__.memoryInventory(),
       resources: window.__HUB_MEMORY_RESOURCES__.read(), renderedElements: document.querySelectorAll('*').length,
+      portalContainers: document.querySelectorAll('[data-floating-ui-portal]').length,
+      emptyPortalContainers: [...document.querySelectorAll('[data-floating-ui-portal]')]
+        .filter(node => node.childElementCount === 0).length,
       currentLook: [...document.documentElement.classList].find(value => value.startsWith('hub-look-')),
       animations: document.getAnimations().length, measures: performance.getEntriesByType('measure').length,
     })), processMemory(profile), client.send('Target.getTargets'),
@@ -112,7 +119,8 @@ async function checkpoint(final = false) {
     cycles, activeMs, errors, warmup, limits: PLATEAU_LIMITS, acceptance,
     configuration: { productionReact: true, HMR: false, viewport: '1440x900', dpr: 1,
       browser: 'headless Edge', mockIPC: true, clock: 'live', gc: 'two native collections before every full snapshot',
-      checkpoint: 'Home / Sky light, completed look switch, fonts ready, 2 s settle',
+      networkRecording,
+      checkpoint: 'Neutral pointer/blur, Home / Sky light, completed look switch, fonts ready, 2 s settle',
       snapshotPolicy: 'Every checkpoint counted; full graph saved at N=0,10,20,... and final',
       instrumentation: 'Numeric/weak page counters; all listener remote handles released before snapshot',
       concurrentOwnQA: false }, rows,
@@ -125,6 +133,9 @@ async function checkpoint(final = false) {
 }
 
 try {
+  if (networkRecorder === 'off') {
+    networkRecording = { enabled: false, ...await stopInspectorNetworkRecording(page) };
+  }
   const params = new URLSearchParams({ scenario: 'shell-switcher-many', route: channel('crowd-large-space', 'general'),
     look: 'sky-light', locale: 'en', quality: 'full', clock: 'live', run: 'none' });
   await page.goto(`http://127.0.0.1:${port}/?${params}`);
@@ -142,6 +153,9 @@ try {
     await page.evaluate(value => window.__HUB_PREVIEW__.setLook(value), look);
     for (let round = 0; round < 3; round++) await cycle();
     warmup.push({ look, cycles: 3 }); console.log(`warm-up ${look}: all routes, scroll, draft, switcher, overlays`);
+  }
+  if (networkRecorder === 'off') {
+    networkRecording = { enabled: false, ...await stopInspectorNetworkRecording(page) };
   }
   started = performance.now();
   await checkpoint();
