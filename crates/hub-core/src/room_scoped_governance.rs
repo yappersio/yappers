@@ -110,7 +110,9 @@ macro_rules! open_field {
 /// genesis, which a role assignment may read. Since test round 1, T34
 /// `WORD_FILTER_SET` writes `WordFilter`, the word filter's settings, and
 /// since P-SPACE-CHECKPOINTS a Space-scope `GOVERNANCE_CHECKPOINT` writes
-/// `Checkpoint`, an even code an older build ignores.
+/// `Checkpoint`, an even code an older build ignores. Since
+/// P-MODERATION-SCALE `NEW_MEMBER_WAIT_SET` writes `NewMemberWait`, an odd
+/// code: a build that does not know it stops managing the Space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpaceField {
     Name,
@@ -120,6 +122,7 @@ pub enum SpaceField {
     Owner,
     WordFilter,
     Checkpoint,
+    NewMemberWait,
     /// A field this build does not know, by its code.
     Unknown(u16),
 }
@@ -133,13 +136,15 @@ open_field!(
     Owner = 4,
     WordFilter = 5,
     Checkpoint = 6,
+    NewMemberWait = 7,
 );
 
 /// The channel setting a [`SubjectKey::ChannelField`] subject names (ADR
 /// 0055 plan slice S46j): `CHANNEL_UPDATED` writes `Name`, `Topic` and/or
 /// `Icon` (test round 1, T10), and `CHANNEL_PLACEMENT_SET` writes
 /// `Placement`. A channel-scope `GOVERNANCE_CHECKPOINT` writes `Checkpoint`
-/// (P-SPACE-CHECKPOINTS slice SC5).
+/// (P-SPACE-CHECKPOINTS slice SC5), and `CHANNEL_SLOW_MODE_SET` writes
+/// `SlowMode`, an odd code (P-MODERATION-SCALE).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChannelField {
     Name,
@@ -147,6 +152,7 @@ pub enum ChannelField {
     Placement,
     Icon,
     Checkpoint,
+    SlowMode,
     /// A field this build does not know, by its code.
     Unknown(u16),
 }
@@ -158,6 +164,7 @@ open_field!(
     Placement = 2,
     Icon = 3,
     Checkpoint = 4,
+    SlowMode = 5,
 );
 
 /// The body of a subject this build does not know, kept byte for byte so a

@@ -368,9 +368,11 @@ fn subject_fields_are_open_codes() {
         encode_canonical_body(&space_field).unwrap(),
         vec![0x01, 0x05]
     );
-    let unknown = decode_canonical_body::<SubjectKey>(&[0x01, 0x07]).unwrap();
-    assert_eq!(unknown, SubjectKey::SpaceField(SpaceField::Unknown(7)));
-    assert_eq!(unknown.unknown_code(), Some(7));
+    // Code 7 is NEW_MEMBER_WAIT_SET's field (P-MODERATION-SCALE); 9 is
+    // still unknown.
+    let unknown = decode_canonical_body::<SubjectKey>(&[0x01, 0x09]).unwrap();
+    assert_eq!(unknown, SubjectKey::SpaceField(SpaceField::Unknown(9)));
+    assert_eq!(unknown.unknown_code(), Some(9));
     assert_eq!(space_field.unknown_code(), None);
     let channel = RoomChannelId::from_bytes(fid(0x82));
     let mut bytes = vec![0x0c];

@@ -1498,6 +1498,19 @@ pub const PAIRING_QR_ZBASE32_CHARS: usize = 1_639;
 pub const PAIRING_QR_VISIBLE_CHARS: usize = 1_647;
 
 pub const ALLOWED_CLOCK_SKEW_MS: u64 = 300_000;
+/// P-MODERATION-SCALE section 4: a message create is over the per-author
+/// rate limit when its account's previous `SPACE_MESSAGE_RATE_LIMIT_CREATES`
+/// creates in the same channel lie within `SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS`
+/// before it, by signed time.
+pub const SPACE_MESSAGE_RATE_LIMIT_CREATES: usize = 5;
+pub const SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS: u64 = 5_000;
+/// P-MODERATION-SCALE section 5: the longest slow-mode interval, 6 hours.
+pub const CHANNEL_SLOW_MODE_MAX_SECONDS: u16 = 21_600;
+/// P-MODERATION-SCALE section 6: the longest new-member posting wait, a day;
+/// the client offers 5, 10 and 30 minutes.
+pub const NEW_MEMBER_WAIT_MAX_MINUTES: u16 = 1_440;
+/// P-MODERATION-SCALE section 3: the most pinned messages one prune keeps.
+pub const ROOM_CONTENT_PRUNE_KEPT: usize = 64;
 pub const DEFAULT_MAILBOX_COPY_TTL_MS: u64 = 604_800_000;
 pub const PAIRING_SESSION_CONTROL_TTL_MS: u64 = 300_000;
 // Applies only after an authenticated authorization proposal durably stages identity;
