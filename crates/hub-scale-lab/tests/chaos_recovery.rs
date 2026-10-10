@@ -315,6 +315,7 @@ async fn offline_retained_mailbox_packet_and_scoped_history_both_return() {
         item_id,
         authority,
         requested_copy_expires_at_ms: now + DEFAULT_MAILBOX_COPY_TTL_MS,
+        ext: Default::default(),
     };
     assert_eq!(
         client

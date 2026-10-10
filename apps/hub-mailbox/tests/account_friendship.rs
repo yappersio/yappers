@@ -509,7 +509,7 @@ async fn friend_request_and_accept_reach_a_peer_that_was_offline() {
         mailbox.shutdown().await.unwrap();
 
         let requested = network_a
-            .request_friend_invite(invite_b, display_name("Account A"), current_time_ms())
+            .request_friend_invite(invite_b, display_name("Account A"), None, current_time_ms())
             .await
             .unwrap();
         assert_eq!(requested.delivery.path, FriendDeliveryPath::Deferred);
@@ -593,6 +593,7 @@ async fn friend_request_and_accept_reach_offline_peers_through_the_always_on_mai
             .request_friend_invite(
                 invite_b.clone(),
                 display_name("Account A"),
+                None,
                 current_time_ms(),
             )
             .await
@@ -603,7 +604,7 @@ async fn friend_request_and_accept_reach_offline_peers_through_the_always_on_mai
         );
         network_a.shutdown().await.unwrap();
         let requested_c = network_c
-            .request_friend_invite(invite_b, display_name("Account C"), current_time_ms())
+            .request_friend_invite(invite_b, display_name("Account C"), None, current_time_ms())
             .await
             .unwrap();
         assert_eq!(
@@ -671,7 +672,7 @@ async fn a_short_code_request_reaches_an_offline_recipient() {
         assert_eq!(invite.card().unsigned.account_id, account_b);
         assert!(invite.card().unsigned.inline_manifest_proof.is_some());
         let requested = network_a
-            .request_friend_invite(invite, display_name("Account A"), current_time_ms())
+            .request_friend_invite(invite, display_name("Account A"), None, current_time_ms())
             .await
             .unwrap();
         assert_eq!(
@@ -772,9 +773,10 @@ async fn a_space_member_request_reaches_a_member_that_was_offline() {
         let invite = network_a
             .member_friend_invite(room_id, account_b, current_time_ms())
             .await
-            .unwrap();
+            .unwrap()
+            .invite;
         let requested = network_a
-            .request_friend_invite(invite, display_name("Account A"), current_time_ms())
+            .request_friend_invite(invite, display_name("Account A"), None, current_time_ms())
             .await
             .unwrap();
         assert_eq!(requested.delivery.path, FriendDeliveryPath::Deferred);
@@ -850,7 +852,7 @@ async fn friend_requests_by_code_reach_an_account_whose_card_is_past_two_kilobyt
         };
         assert!(invite.card().unsigned.inline_manifest_proof.is_none());
         let requested_c = network_c
-            .request_friend_invite(invite, display_name("Account C"), current_time_ms())
+            .request_friend_invite(invite, display_name("Account C"), None, current_time_ms())
             .await
             .unwrap();
         assert_eq!(requested_c.delivery.path, FriendDeliveryPath::DirectReceipt);
@@ -868,7 +870,7 @@ async fn friend_requests_by_code_reach_an_account_whose_card_is_past_two_kilobyt
             panic!("a friend code stands for a friend invite");
         };
         let requested = network_a
-            .request_friend_invite(invite, display_name("Account A"), current_time_ms())
+            .request_friend_invite(invite, display_name("Account A"), None, current_time_ms())
             .await
             .unwrap();
         assert_eq!(
@@ -932,7 +934,7 @@ async fn a_crossing_request_wakes_the_pending_one_at_once() {
         mailbox.shutdown().await.unwrap();
 
         let requested_a = network_a
-            .request_friend_invite(invite_b, display_name("Account A"), current_time_ms())
+            .request_friend_invite(invite_b, display_name("Account A"), None, current_time_ms())
             .await
             .unwrap();
         assert_eq!(requested_a.delivery.path, FriendDeliveryPath::Deferred);
@@ -941,7 +943,7 @@ async fn a_crossing_request_wakes_the_pending_one_at_once() {
 
         let mut network_b = start_network(&app_b, &route, patient_config()).await;
         let requested_b = network_b
-            .request_friend_invite(invite_a, display_name("Account B"), current_time_ms())
+            .request_friend_invite(invite_a, display_name("Account B"), None, current_time_ms())
             .await
             .unwrap();
         assert_eq!(requested_b.delivery.path, FriendDeliveryPath::DirectReceipt);
@@ -1012,7 +1014,7 @@ async fn a_request_to_an_account_that_blocked_the_sender_stays_blocked() {
         network_b.shutdown().await.unwrap();
 
         let requested = network_a
-            .request_friend_invite(invite_b, display_name("Account A"), current_time_ms())
+            .request_friend_invite(invite_b, display_name("Account A"), None, current_time_ms())
             .await
             .unwrap();
         assert_eq!(

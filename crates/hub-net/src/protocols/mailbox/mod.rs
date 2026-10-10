@@ -2121,6 +2121,7 @@ mod resolver_governance_tests {
                 response: hub_core::mailbox::MailboxOutcomeResponse {
                     version: WireVersion::new(),
                     outcome: hub_core::wire::MailboxOutcome::ACCEPTED,
+                    ext: Default::default(),
                 },
             })
         }
@@ -2193,6 +2194,7 @@ mod resolver_governance_tests {
                         response: hub_core::mailbox::MailboxOutcomeResponse {
                             version: WireVersion::new(),
                             outcome: hub_core::wire::MailboxOutcome::ACCEPTED,
+                            ext: Default::default(),
                         },
                     })
                 }

@@ -75,6 +75,7 @@ mod friend_packet_ingress;
 mod friend_packet_outbound;
 mod friend_private_decision;
 mod friend_request_outbound;
+mod friend_request_policy;
 mod friends;
 mod hub_card_bootstrap_import;
 mod inbox_processing_runtime;
@@ -197,7 +198,7 @@ pub use account_restore::{
     AccountRestoreReason, AccountRestoreRuntime, AccountRestoreStatus,
 };
 pub use account_scoped_sessions::AccountScopedSessions;
-pub use account_short_codes::{AccountShortCodeClient, AccountShortCodeError};
+pub use account_short_codes::{AccountShortCodeClient, AccountShortCodeError, MemberFriendInvite};
 pub use account_sync::{
     AccountDocumentSyncReport, AccountSyncDisposition, AccountSyncError, AccountSyncReport,
     AccountSyncStatus, AccountSyncUseCases, PeerAccountSyncStatus,
@@ -318,7 +319,11 @@ pub use friend_private_decision::{
 };
 pub use friend_request_outbound::{
     FriendControlDelivery, FriendControlOutboundError, FriendDeliveryPath, send_friend_accept,
-    send_friend_request,
+    send_friend_request, solve_friend_request_work,
+};
+pub use friend_request_policy::{
+    FriendRequestSources, FriendRequestSourcesError,
+    RAISE_GRACE_MS as FRIEND_REQUEST_WORK_RAISE_GRACE_MS,
 };
 pub use friends::{ImportHubCardError, ImportedHubCard, LocalMailboxRouteError};
 pub use hub_card_bootstrap_import::{
@@ -610,6 +615,9 @@ pub struct HubApp {
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     friend_request_locks: FriendRequestLocks,
     friend_request_admission_locks: friend_ingress::FriendRequestAdmissionLocks,
+    /// Backlog item 7h: who may send this account a friend request, and the work asked of
+    /// strangers.
+    friend_request_policy: friend_request_policy::FriendRequestPolicyState,
     relationship_delivery: RelationshipDeliveryCoordinator,
     relationship_publication_owners:
         relationship_publication_runtime::RelationshipPublicationOwnerRegistry,
@@ -751,6 +759,7 @@ impl HubApp {
             delivery_locks: Mutex::new(BTreeMap::new()),
             friend_request_locks: Mutex::new(BTreeMap::new()),
             friend_request_admission_locks: friend_ingress::FriendRequestAdmissionLocks::default(),
+            friend_request_policy: friend_request_policy::FriendRequestPolicyState::default(),
             relationship_delivery: RelationshipDeliveryCoordinator::default(),
             relationship_publication_owners:
                 relationship_publication_runtime::RelationshipPublicationOwnerRegistry::default(),

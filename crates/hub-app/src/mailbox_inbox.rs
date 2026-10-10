@@ -474,6 +474,7 @@ impl MailboxInbox {
                 carrier: receipt.body.authority.clone(),
             },
             requested_copy_expires_at_ms,
+            ext: Default::default(),
         };
         let mut request_id = [0_u8; 16];
         request_id.copy_from_slice(&item_id.as_bytes()[..16]);

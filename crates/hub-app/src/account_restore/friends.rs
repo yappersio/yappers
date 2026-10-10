@@ -141,6 +141,7 @@ impl MailboxProtocolService for FriendHistoryService {
                 response: MailboxOutcomeResponse {
                     version: WireVersion::new(),
                     outcome: MailboxOutcome::NOT_FOUND,
+                    ext: Default::default(),
                 },
             }),
         }

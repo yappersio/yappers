@@ -77,6 +77,10 @@
 //! (R-FRIEND-1), and lives a day: the republisher makes it anew and sends
 //! the card again. The permanent friend code is never on a card.
 //!
+//! Backlog item 7h: whether a request from a member counts as from a Space
+//! shared with the recipient, and whether a newcomer on probation may send
+//! one, are read here too (`crate::friend_request_policy`).
+//!
 //! ## Removal
 //!
 //! The stored cards of accounts that are no members any more go whenever
@@ -136,6 +140,20 @@ use super::{
     sync::{ScopedSyncError, WriterQueue},
     voice_presence::presence_now_ms,
 };
+
+/// Backlog item 7h, the hook item 6e's newcomer probation fills: whether
+/// `account_id` is a newcomer on probation in the Space `state` governs. No
+/// probation state exists yet, so no member is; while one is, it sends no
+/// friend request from the Space to a member who is not a friend
+/// ([`ScopedRoomUseCases::may_request_member`]), and a request from it
+/// does not count as from a Space shared with the recipient
+/// ([`ScopedRoomUseCases::shares_space_with`]).
+pub(crate) const fn on_newcomer_probation(
+    _state: &GovernanceState,
+    _account_id: AccountId,
+) -> bool {
+    false
+}
 
 /// How many sessions of a Space one card request goes to (see the module
 /// doc's "Cards for the rows on screen").
@@ -601,6 +619,53 @@ impl ScopedRoomUseCases {
             .next()
             .and_then(|card| card.unsigned.friend_code)
             .and_then(|code| ShortCode::parse(code.as_str()).ok()))
+    }
+
+    /// Backlog item 7h: whether `peer` is a current member of a Space the
+    /// local account `local` is a member of, and not on newcomer probation
+    /// there ([`on_newcomer_probation`]): what makes a friend request from
+    /// it one from a Space we share. A Space whose governance cannot be read
+    /// counts as not shared. It reads each known Space's governance, so a
+    /// caller asks only when the answer can change its verdict.
+    pub(crate) fn shares_space_with(&self, local: AccountId, peer: AccountId) -> bool {
+        let Ok(room_ids) = self.app.store().room_scoped_known_rooms() else {
+            return false;
+        };
+        room_ids.into_iter().any(|room_id| {
+            governance::state(&self.app, room_id).is_ok_and(|state| {
+                state.is_member(local)
+                    && state.is_member(peer)
+                    && !on_newcomer_probation(&state, peer)
+            })
+        })
+    }
+
+    /// Backlog item 7h: whether the local account may send a friend request
+    /// from `room_id` to its member `account_id`: not while it is a newcomer
+    /// on probation there ([`on_newcomer_probation`]) and they are not
+    /// friends yet, the same rule as for DMs. An account view that cannot be
+    /// read then counts as not friends.
+    pub(crate) fn may_request_member(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+    ) -> Result<bool, ScopedRoomError> {
+        let local_account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        if !on_newcomer_probation(&state, local_account_id) {
+            return Ok(true);
+        }
+        Ok(self
+            .app
+            .action_projection(local_account_id)
+            .is_ok_and(|(view, _)| {
+                let contacts = view.checkpoint().snapshot.id_body.contacts.as_slice();
+                contacts
+                    .binary_search_by_key(&account_id, |contact| contact.peer_account)
+                    .is_ok_and(|index| {
+                        contacts[index].state == hub_core::wire::ContactState::ACCEPTED
+                    })
+            }))
     }
 
     /// P-PRESENCE-SCALE section 3: asks the Space's sessions for the cards

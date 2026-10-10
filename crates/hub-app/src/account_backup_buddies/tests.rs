@@ -215,6 +215,7 @@ async fn befriend(
             &owner_server.node.shared_signing_device(),
             &card,
             hub_core::friend::FriendDisplayName::new("Backup owner".to_owned()).unwrap(),
+            None,
             now_ms(),
         ),
     )

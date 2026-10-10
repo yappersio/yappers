@@ -929,6 +929,7 @@ async fn friends_fetch_without_a_space_but_unaccepted_and_blocked_peers_are_deni
             &owner_server.signing_device(),
             &card,
             hub_core::friend::FriendDisplayName::new("Photo owner".to_owned()).unwrap(),
+            None,
             now_ms(),
         ),
     )
@@ -1117,6 +1118,7 @@ async fn damaged_friend_cache_is_refetched_through_the_authenticated_framed_prot
             &server.signing_device(),
             &card,
             hub_core::friend::FriendDisplayName::new("Photo owner".to_owned()).unwrap(),
+            None,
             now_ms(),
         ),
     )
