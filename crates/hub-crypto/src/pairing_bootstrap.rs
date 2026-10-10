@@ -77,11 +77,6 @@ impl OpenedPairingBootstrap {
         &self.bundle
     }
 
-    #[must_use]
-    pub fn into_bundle(self) -> PairingBootstrapBundle {
-        self.bundle
-    }
-
     pub(crate) const fn bootstrap_hash(&self) -> PairingBootstrapHash {
         self.binding.bootstrap_hash
     }
