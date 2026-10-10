@@ -1,4 +1,5 @@
 import AVFoundation
+import Darwin
 import UIKit
 import UserNotifications
 import WebKit
@@ -18,17 +19,6 @@ func hubIOSNativeOpenURL(_ rawURL: UnsafePointer<CChar>?) {
   guard let rawURL else { return }
   let url = String(cString: rawURL)
   DispatchQueue.main.async { IOSNativeBridge.enqueueOpenURL(url) }
-}
-
-@_cdecl("hub_ios_exclude_from_backup")
-func hubIOSExcludeFromBackup(_ rawPath: UnsafePointer<CChar>?) -> Bool {
-  guard let rawPath else { return false }
-  var url = URL(fileURLWithPath: String(cString: rawPath), isDirectory: true)
-  var isDirectory: ObjCBool = false
-  guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else { return false }
-  var values = URLResourceValues()
-  values.isExcludedFromBackup = true
-  do { try url.setResourceValues(values); return true } catch { return false }
 }
 
 private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
@@ -53,8 +43,15 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
     current = bridge
     let controller = view.configuration.userContentController
     controller.add(bridge, name: "hubNative")
+    #if DEBUG
+    let devOrigin = " || (location.protocol === 'http:' && location.hostname === 'localhost' && location.port === '1420')"
+    #else
+    let devOrigin = ""
+    #endif
     let source = """
       (() => {
+        if (location.username !== '' || location.password !== '' ||
+            !((location.protocol === 'tauri:' && location.hostname === 'localhost' && location.port === '')\(devOrigin))) return;
         if (window.HubNative) return;
         const native = { onmessage: null, postMessage(message) {
           window.webkit.messageHandlers.hubNative.postMessage(message);
@@ -82,18 +79,16 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
     let origin = message.frameInfo.securityOrigin
-    let currentURL = webView?.url
-    let bundled = origin.protocol == "tauri" && origin.host == "localhost"
-    let dev = origin.protocol == "http" && origin.port == 1420 &&
-      currentURL?.scheme == origin.protocol && currentURL?.host == origin.host && currentURL?.port == origin.port
-    guard message.frameInfo.isMainFrame, bundled || dev,
+    guard message.frameInfo.isMainFrame,
+      let frameURL = message.frameInfo.request.url, let currentURL = webView?.url,
+      frameURL == currentURL, Self.trusted(frameURL, origin: origin),
       let source = message.body as? String, source.utf8.count <= 16_384,
       let data = source.data(using: .utf8),
       let request = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
       let id = request["id"] as? String, (1...96).contains(id.count),
       let method = request["method"] as? String else { return }
     let args = request["args"] as? [String: Any] ?? [:]
-    let reply: ([String: Any]) -> Void = { [weak self] result in self?.reply(id: id, result: result) }
+    let reply: ([String: Any]) -> Void = { [weak self] result in self?.reply(id: id, result: result, from: frameURL) }
     switch method {
     case "takeOpenUrls":
       var urls = openURLs
@@ -107,7 +102,19 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
     }
   }
 
-  private func reply(id: String, result: [String: Any]) {
+  private static func trusted(_ url: URL, origin: WKSecurityOrigin) -> Bool {
+    guard url.user == nil, url.password == nil,
+      origin.protocol == url.scheme, origin.host == url.host,
+      origin.port == (url.port ?? 0) else { return false }
+    if url.scheme == "tauri" && url.host == "localhost" && url.port == nil { return true }
+    #if DEBUG
+    if url.scheme == "http" && url.host == "localhost" && url.port == 1420 { return true }
+    #endif
+    return false
+  }
+
+  private func reply(id: String, result: [String: Any], from frameURL: URL) {
+    guard webView?.url == frameURL else { return }
     var value = result
     value["id"] = id
     guard JSONSerialization.isValidJSONObject(value),
@@ -244,11 +251,23 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
 
 private final class IOSFileEngine {
   private let root: URL
+  private let rootPath: String
   private var requests = Set<String>()
   private var sharing = false
-  init(cachePath: String) { root = URL(fileURLWithPath: cachePath).appendingPathComponent("mobile-exports").resolvingSymlinksInPath().standardizedFileURL }
+  private var activeFolders = Set<String>()
+  private var sweepFolders: FileManager.DirectoryEnumerator?
+  init(cachePath: String) {
+    rootPath = (Self.canonical(cachePath) ?? cachePath) + "/mobile-exports"
+    root = URL(fileURLWithPath: rootPath)
+    sweepOldFiles()
+  }
 
   func handle(_ method: String, args: [String: Any], reply: @escaping ([String: Any]) -> Void) {
+    if method == "files.save" || method == "files.view" {
+      let requestedFolder = (args["path"] as? String).flatMap { checked($0) }
+        .flatMap { Self.canonical($0.path) }.map { ($0 as NSString).deletingLastPathComponent }
+      sweepOldFiles(protecting: requestedFolder)
+    }
     switch method {
     case "files.save":
       if args["prepareOnly"] as? Bool == true {
@@ -257,12 +276,19 @@ private final class IOSFileEngine {
         reply(IOSNativeBridge.ok(["destination": NSNull(), "requestId": token]))
       } else {
         guard let token = args["requestId"] as? String, requests.remove(token) != nil,
-          let path = args["path"] as? String, let file = checked(path), !sharing,
+          let path = args["path"] as? String, let file = checked(path),
+          let folderPath = Self.canonical(file.path), !sharing,
           let host = topController() else { reply(IOSNativeBridge.failure("mobile_file_invalid")); return }
+        let folder = (folderPath as NSString).deletingLastPathComponent
+        guard !activeFolders.contains(folder) else {
+          reply(IOSNativeBridge.failure("mobile_files_busy")); return
+        }
         sharing = true
+        activeFolders.insert(folder)
         let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
         sheet.completionWithItemsHandler = { [weak self] _, completed, _, error in
           self?.sharing = false
+          self?.activeFolders.remove(folder)
           try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
           reply(error == nil ? IOSNativeBridge.ok(["destination": completed ? "share-sheet" as Any : NSNull()])
             : IOSNativeBridge.failure("mobile_file_save_failed"))
@@ -275,9 +301,16 @@ private final class IOSFileEngine {
       }
     case "files.view":
       guard let path = args["path"] as? String, let file = checked(path),
+        let folderPath = Self.canonical(file.path),
         let host = topController() else { reply(IOSNativeBridge.failure("mobile_file_invalid")); return }
+      let folder = (folderPath as NSString).deletingLastPathComponent
+      guard !activeFolders.contains(folder) else { reply(IOSNativeBridge.failure("mobile_files_busy")); return }
+      activeFolders.insert(folder)
       let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-      sheet.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+      sheet.completionWithItemsHandler = { [weak self] _, _, _, _ in
+        self?.activeFolders.remove(folder)
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+      }
       if let popover = sheet.popoverPresentationController {
         popover.sourceView = host.view
         popover.sourceRect = CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY, width: 1, height: 1)
@@ -287,7 +320,10 @@ private final class IOSFileEngine {
     case "files.discard":
       if let token = args["requestId"] as? String { requests.remove(token) }
       if let path = args["path"] as? String, let file = checked(path) {
-        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+        let folder = Self.canonical(file.path).map { ($0 as NSString).deletingLastPathComponent }
+        if let folder, !activeFolders.contains(folder) {
+          try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+        }
       }
       reply(IOSNativeBridge.ok(["destination": NSNull()]))
     default: reply(IOSNativeBridge.failure("ios_native_unavailable"))
@@ -295,13 +331,79 @@ private final class IOSFileEngine {
   }
 
   private func checked(_ path: String) -> URL? {
-    guard path.utf8.count <= 4096, !path.unicodeScalars.contains(where: { $0.value < 32 }) else { return nil }
-    let file = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
-    let folder = file.deletingLastPathComponent()
-    guard folder.deletingLastPathComponent() == root,
-      folder.lastPathComponent.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil,
-      (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
-    return file
+    guard path.hasPrefix("/"), path.utf8.count <= 4096,
+      !path.unicodeScalars.contains(where: { $0.value < 32 }),
+      Self.canonical(root.path) == rootPath,
+      let canonicalFile = Self.canonical(path) else { return nil }
+    let supplied = URL(fileURLWithPath: path).standardizedFileURL
+    let folder = (canonicalFile as NSString).deletingLastPathComponent
+    guard (folder as NSString).deletingLastPathComponent == rootPath,
+      (folder as NSString).lastPathComponent.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil,
+      Self.canonical(supplied.deletingLastPathComponent().path) == folder,
+      let folderValues = try? supplied.deletingLastPathComponent().resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+      folderValues.isDirectory == true, folderValues.isSymbolicLink != true,
+      let fileValues = try? supplied.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+      fileValues.isRegularFile == true, fileValues.isSymbolicLink != true else { return nil }
+    return supplied
+  }
+
+  private static func canonical(_ path: String) -> String? {
+    path.withCString { source in
+      var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+      return buffer.withUnsafeMutableBufferPointer { storage in
+        guard let resolved = Darwin.realpath(source, storage.baseAddress) else { return nil }
+        return String(cString: resolved)
+      }
+    }
+  }
+
+  private func sweepOldFiles(protecting requestedFolder: String? = nil) {
+    let manager = FileManager.default
+    guard Self.canonical(root.path) == rootPath else { return }
+    let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
+    if sweepFolders == nil {
+      sweepFolders = manager.enumerator(at: root, includingPropertiesForKeys: keys,
+        options: [.skipsSubdirectoryDescendants], errorHandler: nil)
+    }
+    let cutoff = Date().addingTimeInterval(-60 * 60)
+    let deadline = ProcessInfo.processInfo.systemUptime + 0.02
+    var remaining = 128
+    while remaining > 0 && ProcessInfo.processInfo.systemUptime < deadline {
+      guard let folder = sweepFolders?.nextObject() as? URL else {
+        sweepFolders = nil
+        break
+      }
+      remaining -= 1
+      guard let folderPath = Self.canonical(folder.path),
+        (folderPath as NSString).deletingLastPathComponent == rootPath,
+        (folderPath as NSString).lastPathComponent.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil,
+        folderPath != requestedFolder, !activeFolders.contains(folderPath),
+        let values = try? folder.resourceValues(forKeys: Set(keys)),
+        values.isDirectory == true, values.isSymbolicLink != true,
+        let modified = values.contentModificationDate, modified < cutoff,
+        let children = manager.enumerator(at: folder, includingPropertiesForKeys: keys,
+          options: [.skipsSubdirectoryDescendants], errorHandler: nil) else { continue }
+      var files: [URL] = []
+      var valid = true
+      while ProcessInfo.processInfo.systemUptime < deadline, let child = children.nextObject() as? URL {
+        remaining -= 1
+        guard remaining > 0, let checkedFile = checked(child.path),
+          Self.canonical(checkedFile.path) == Self.canonical(child.path) else {
+          valid = false; break
+        }
+        files.append(checkedFile)
+      }
+      if ProcessInfo.processInfo.systemUptime >= deadline { valid = false }
+      if valid {
+        for file in files {
+          if ProcessInfo.processInfo.systemUptime >= deadline { break }
+          try? manager.removeItem(at: file)
+        }
+        if ProcessInfo.processInfo.systemUptime < deadline {
+          _ = folder.path.withCString { Darwin.rmdir($0) }
+        }
+      }
+    }
   }
 }
 

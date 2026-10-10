@@ -4,11 +4,9 @@
 extern "C" {
 void hub_ios_native_install(void *view, const char *cache_root);
 void hub_ios_native_open_url(const char *url);
-bool hub_ios_exclude_from_backup(const char *path);
 void hub_ios_register_native_hooks(
     void (*install)(void *, const char *),
-    void (*open_url)(const char *),
-    bool (*exclude_from_backup)(const char *));
+    void (*open_url)(const char *));
 }
 
 int main(int argc, char * argv[]) {
@@ -23,8 +21,7 @@ int main(int argc, char * argv[]) {
 #endif
 	hub_ios_register_native_hooks(
 	    hub_ios_native_install,
-	    hub_ios_native_open_url,
-	    hub_ios_exclude_from_backup);
+	    hub_ios_native_open_url);
 	ffi::start_app();
 	return 0;
 }

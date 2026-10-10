@@ -28,6 +28,8 @@ mod dm_call_commands;
 #[cfg(windows)]
 mod installer_splash;
 mod invalidation;
+#[cfg(any(target_os = "ios", test))]
+mod ios_backup;
 mod latency_trace;
 mod link_image;
 mod link_metadata;
@@ -80,7 +82,6 @@ use tauri::{AppHandle, Manager};
 struct IosNativeHooks {
     install: unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char),
     open_url: unsafe extern "C" fn(*const std::ffi::c_char),
-    exclude_from_backup: unsafe extern "C" fn(*const std::ffi::c_char) -> bool,
 }
 
 #[cfg(target_os = "ios")]
@@ -92,20 +93,8 @@ static IOS_NATIVE_HOOKS: std::sync::OnceLock<IosNativeHooks> = std::sync::OnceLo
 pub extern "C" fn hub_ios_register_native_hooks(
     install: unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char),
     open_url: unsafe extern "C" fn(*const std::ffi::c_char),
-    exclude_from_backup: unsafe extern "C" fn(*const std::ffi::c_char) -> bool,
 ) {
-    let _ = IOS_NATIVE_HOOKS.set(IosNativeHooks {
-        install,
-        open_url,
-        exclude_from_backup,
-    });
-}
-
-#[cfg(target_os = "ios")]
-pub(crate) fn ios_exclude_from_backup(path: *const std::ffi::c_char) -> bool {
-    IOS_NATIVE_HOOKS
-        .get()
-        .is_some_and(|hooks| unsafe { (hooks.exclude_from_backup)(path) })
+    let _ = IOS_NATIVE_HOOKS.set(IosNativeHooks { install, open_url });
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -174,7 +163,7 @@ pub fn run() {
             .as_ref()
             .and_then(single_instance::StartupGuard::store_notice),
     ));
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "android")]
     let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(None));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -237,6 +226,12 @@ pub fn run() {
             // R-DESK-3: a failed open never fails setup; the window opens on the startup error
             // screen, whose Retry opens the state again (`startup_recovery.rs`).
             let opened = tauri::async_runtime::block_on(startup.open());
+            #[cfg(target_os = "ios")]
+            app.manage(startup_notice_commands::StartupStoreNoticeState::new(
+                startup
+                    .backup_exclusion_failed()
+                    .then(startup_notice_commands::StartupStoreNotice::ios_backup_exclusion_failed),
+            ));
             app.manage(startup);
             #[cfg(target_os = "ios")]
             {

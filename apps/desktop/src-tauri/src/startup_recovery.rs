@@ -39,6 +39,8 @@ pub(crate) struct DesktopStartup {
     migration: Mutex<Option<crate::data_migration::Migration>>,
     resource_dir: Option<PathBuf>,
     failure: Mutex<Option<DesktopStartupFailure>>,
+    #[cfg(target_os = "ios")]
+    backup_exclusion_failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// One open or move at a time: a double click never opens the store twice.
     busy: AsyncMutex<()>,
 }
@@ -51,6 +53,8 @@ impl DesktopStartup {
             migration: Mutex::new(None),
             resource_dir,
             failure: Mutex::new(None),
+            #[cfg(target_os = "ios")]
+            backup_exclusion_failed: Default::default(),
             busy: AsyncMutex::new(()),
         }
     }
@@ -72,6 +76,12 @@ impl DesktopStartup {
         *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = failure;
     }
 
+    #[cfg(target_os = "ios")]
+    pub(crate) fn backup_exclusion_failed(&self) -> bool {
+        self.backup_exclusion_failed
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Opens the desktop state on the blocking pool; a failure is logged and recorded.
     pub(crate) async fn open(&self) -> Result<DesktopState, DesktopStartupFailure> {
         let data_dir = self
@@ -80,10 +90,26 @@ impl DesktopStartup {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let resource_dir = self.resource_dir.clone();
+        #[cfg(target_os = "ios")]
+        let backup_exclusion_failed = self.backup_exclusion_failed.clone();
         let opened = tauri::async_runtime::spawn_blocking(move || {
             #[cfg(target_os = "ios")]
             if let Some(path) = data_dir.as_deref() {
-                prepare_ios_data_dir(path)?;
+                let protected = crate::ios_backup::prepare_data_dir(
+                    path,
+                    crate::ios_backup::exclude_from_backup,
+                )
+                .map_err(|error| {
+                    tracing::error!(%error, "iOS data directory could not be created");
+                    DesktopStartupFailure::StoreIo
+                })?;
+                backup_exclusion_failed.store(!protected, std::sync::atomic::Ordering::Relaxed);
+                if !protected {
+                    tracing::warn!(
+                        code = "ios_backup_exclusion_failed",
+                        "iOS backup protection failed; continuing startup with a visible warning"
+                    );
+                }
             }
             let open = DesktopState::open_embedded(data_dir.as_deref(), resource_dir.as_deref());
             tauri::async_runtime::block_on(open).map_err(|error| {
@@ -129,26 +155,6 @@ impl DesktopStartup {
         }
         self.set_failure(opened.as_ref().err().copied());
         opened
-    }
-}
-
-#[cfg(target_os = "ios")]
-fn prepare_ios_data_dir(path: &Path) -> Result<(), DesktopStartupFailure> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-
-    fs::create_dir_all(path).map_err(|error| {
-        tracing::error!(%error, directory = %path.display(), "iOS data directory could not be created");
-        DesktopStartupFailure::StoreIo
-    })?;
-    let path_c = CString::new(path.as_os_str().as_bytes()).map_err(|error| {
-        tracing::error!(%error, "iOS data directory path could not be encoded");
-        DesktopStartupFailure::StoreIo
-    })?;
-    if crate::ios_exclude_from_backup(path_c.as_ptr()) {
-        Ok(())
-    } else {
-        tracing::error!(directory = %path.display(), "iOS data directory backup exclusion failed");
-        Err(DesktopStartupFailure::StoreIo)
     }
 }
 
