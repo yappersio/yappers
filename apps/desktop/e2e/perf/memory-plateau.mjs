@@ -95,7 +95,9 @@ async function checkpoint(final = false) {
     let quietSince = started;
     while (performance.now() - started < 30000) {
       const pending = window.__HUB_MEMORY_RESOURCES__.read().pendingDrawWork;
-      if (Object.values(pending).some(count => count !== 0)) quietSince = performance.now();
+      // Deferred idle jobs are not active raster work; normal animation can keep
+      // a job pending indefinitely. Observe them without forcing it to execute.
+      if (pending.imageDecodes !== 0 || pending.imageBitmaps !== 0) quietSince = performance.now();
       else if (performance.now() - quietSince >= 1000) return;
       await new Promise(resolve => setTimeout(resolve, 100));
     }
@@ -135,7 +137,7 @@ async function checkpoint(final = false) {
     configuration: { productionReact: true, HMR: false, viewport: '1440x900', dpr: 1,
       browser: 'headless Edge', mockIPC: true, clock: 'live', gc: 'two native collections before every full snapshot',
       networkRecording,
-      checkpoint: 'Neutral pointer/blur, Home / Sky light, look/fonts ready, 2 s then draw work quiet for 1 s',
+      checkpoint: 'Neutral pointer/blur, Home / Sky light, look/fonts ready, 2 s then no active decode/bitmap for 1 s; deferred idle observed',
       metricOrder: 'Heap/native counters immediately after double GC; full ownership snapshot next',
       snapshotPolicy: 'Every checkpoint counted; full graph saved at N=0,10,20,... and final',
       instrumentation: 'Numeric/weak page counters; all listener remote handles released before snapshot',
