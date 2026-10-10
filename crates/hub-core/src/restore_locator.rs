@@ -1,23 +1,51 @@
-//! Public, short-lived restore rendezvous; contains no recovery capability.
+//! Restore rendezvous (P-ACCOUNT-BACKUP, "Restore locators"): a short-lived route a device
+//! restoring from the recovery words publishes while its mailbox is unreachable, and the grant
+//! that lets one accepted friend find it.
+//!
+//! The locator lives under a pkarr key derived from the recovery words, never under the public
+//! account id, and its body is sealed under a key derived from the words too: a relay sees an
+//! unlinkable key and ciphertext. The account's root-holding device hands each accepted friend a
+//! [`RestoreRendezvousGrant`] over the friend packet lane: the locator's public key, its seal
+//! key, and a holder secret derived from the words and that friend's account id. A friend
+//! answering a locator proves it with the holder secret, so the restoring device admits one
+//! candidate per friend account and none from anyone else, without knowing its friends yet.
 use crate::{
-    codec::{CanonicalBody, CanonicalShapeError, private},
+    codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions, private},
     ids::{AccountId, IrohEndpointId},
+    limits::SMALL_EXTENSION_BYTES,
     manifest::{DirectAddresses, RelayUrls},
     wire::WireVersion,
 };
+use serde::{Deserialize, Serialize};
 
-/// A transport-authenticated dialing hint, never account authority. The receiver
-/// must bind holder_endpoint_id to the actual connection peer and its pending
-/// account/nonce before admitting a bounded candidate.
+pub const RESTORE_LOCATOR_RECORD_NAME: &str = "_hub-restore";
+pub const RESTORE_LOCATOR_BODY_BYTES: usize = 512;
+/// A sealed locator: a 24-byte nonce, the body and a 16-byte tag.
+pub const RESTORE_LOCATOR_SEALED_BYTES: usize = 24 + RESTORE_LOCATOR_BODY_BYTES + 16;
+pub const RESTORE_LOCATOR_LIFETIME_MS: u64 = 5 * 60 * 1000;
+/// The domain of a holder hint's proof.
+pub const RESTORE_HOLDER_PROOF_DOMAIN: &[u8] = b"hub.restore-holder-proof.v1";
+/// The friend packet content type that carries a [`RestoreRendezvousGrant`].
+pub const RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE: &str =
+    "application/vnd.hub.restore-rendezvous-grant.v1";
+
+/// A transport-authenticated dialing hint, never account authority. The receiver binds
+/// `holder_endpoint_id` to the actual connection peer and its pending account and nonce, and
+/// checks `holder_proof` under the holder secret of `holder_account_id` before admitting one
+/// bounded candidate per holder account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryHolderHint {
     pub version: WireVersion,
     pub recovered_account_id: AccountId,
+    /// The friend account whose grant answers the locator.
+    pub holder_account_id: AccountId,
     pub restore_nonce: [u8; 32],
     pub holder_endpoint_id: IrohEndpointId,
     pub expires_at_ms: u64,
     pub direct_addresses: DirectAddresses,
     pub relay_urls: RelayUrls,
+    /// Keyed BLAKE3 under the holder secret over [`Self::proof_transcript`].
+    pub holder_proof: [u8; 32],
 }
 impl RecoveryHolderHint {
     pub fn validate_at(&self, now_ms: u64) -> Result<(), CanonicalShapeError> {
@@ -30,15 +58,53 @@ impl RecoveryHolderHint {
         }
         Ok(())
     }
+
+    /// The bytes [`Self::holder_proof`] covers: every field but the proof, and the restoring
+    /// endpoint the hint is for, each fixed-length or length-prefixed.
+    #[must_use]
+    pub fn proof_transcript(&self, claimant_endpoint_id: IrohEndpointId) -> Vec<u8> {
+        let mut transcript = Vec::with_capacity(256);
+        transcript.extend_from_slice(RESTORE_HOLDER_PROOF_DOMAIN);
+        transcript.extend_from_slice(self.recovered_account_id.as_bytes());
+        transcript.extend_from_slice(self.holder_account_id.as_bytes());
+        transcript.extend_from_slice(&self.restore_nonce);
+        transcript.extend_from_slice(self.holder_endpoint_id.as_bytes());
+        transcript.extend_from_slice(claimant_endpoint_id.as_bytes());
+        transcript.extend_from_slice(&self.expires_at_ms.to_be_bytes());
+        let direct = self
+            .direct_addresses
+            .as_slice()
+            .iter()
+            .map(|value| value.as_str());
+        let relays = self
+            .relay_urls
+            .as_slice()
+            .iter()
+            .map(|value| value.as_str());
+        for list in [direct.collect::<Vec<_>>(), relays.collect::<Vec<_>>()] {
+            transcript
+                .extend_from_slice(&u16::try_from(list.len()).unwrap_or(u16::MAX).to_be_bytes());
+            for value in list {
+                transcript.extend_from_slice(
+                    &u16::try_from(value.len()).unwrap_or(u16::MAX).to_be_bytes(),
+                );
+                transcript.extend_from_slice(value.as_bytes());
+            }
+        }
+        transcript
+    }
 }
 impl private::Sealed for RecoveryHolderHint {}
 impl CanonicalBody for RecoveryHolderHint {
-    const BODY_NAME: &'static str = "account-recovery-holder-hint-v1";
-    const MAX_BODY_BYTES: usize = RESTORE_LOCATOR_BODY_BYTES;
+    const BODY_NAME: &'static str = "account-recovery-holder-hint-v2";
+    const MAX_BODY_BYTES: usize = RESTORE_LOCATOR_BODY_BYTES + 64;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if self.recovered_account_id.as_bytes() == &[0; 32]
+            || self.holder_account_id.as_bytes() == &[0; 32]
+            || self.holder_account_id == self.recovered_account_id
             || self.holder_endpoint_id.as_bytes() == &[0; 32]
             || self.restore_nonce == [0; 32]
+            || self.holder_proof == [0; 32]
             || self.expires_at_ms == 0
             || self
                 .direct_addresses
@@ -59,10 +125,7 @@ impl CanonicalBody for RecoveryHolderHint {
 impl crate::codec::WireBody for RecoveryHolderHint {
     const MESSAGE_TYPE: crate::message::MessageType = crate::message::MessageType::AccountRecovery;
 }
-use serde::{Deserialize, Serialize};
-pub const RESTORE_LOCATOR_RECORD_NAME: &str = "_hub-restore";
-pub const RESTORE_LOCATOR_BODY_BYTES: usize = 512;
-pub const RESTORE_LOCATOR_LIFETIME_MS: u64 = 5 * 60 * 1000;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestoreLocatorBody {
     pub version: WireVersion,
@@ -109,5 +172,125 @@ impl CanonicalBody for RestoreLocatorBody {
             return Err(CanonicalShapeError::new("invalid restore locator"));
         }
         Ok(())
+    }
+}
+
+/// What one accepted friend (`holder`) needs to find and answer `owner`'s restore locator. Every
+/// value is derived from `owner`'s recovery words, so a device restored from them recomputes it
+/// without knowing its friends; `holder_secret` is derived from `holder`'s account id as well, so
+/// one friend cannot answer as another. `Debug` hides both secrets.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreRendezvousGrant {
+    pub version: WireVersion,
+    pub owner: AccountId,
+    pub holder: AccountId,
+    /// The Ed25519 public key the locator's pkarr record lives under.
+    pub locator_key: [u8; 32],
+    /// The XChaCha20-Poly1305 key the locator body is sealed with.
+    pub seal_key: [u8; 32],
+    /// The keyed-BLAKE3 key of this holder's hint proofs.
+    pub holder_secret: [u8; 32],
+    pub ext: OpaqueExtensions,
+}
+impl std::fmt::Debug for RestoreRendezvousGrant {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RestoreRendezvousGrant")
+            .field("owner", &self.owner)
+            .field("holder", &self.holder)
+            .field("locator_key", &self.locator_key)
+            .finish_non_exhaustive()
+    }
+}
+impl private::Sealed for RestoreRendezvousGrant {}
+impl CanonicalBody for RestoreRendezvousGrant {
+    const BODY_NAME: &'static str = "account-restore-rendezvous-grant-v1";
+    const MAX_BODY_BYTES: usize = 256 + SMALL_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if self.owner.as_bytes() == &[0; 32]
+            || self.holder.as_bytes() == &[0; 32]
+            || self.owner == self.holder
+            || self.locator_key == [0; 32]
+            || self.seal_key == [0; 32]
+            || self.holder_secret == [0; 32]
+        {
+            return Err(CanonicalShapeError::new("invalid restore rendezvous grant"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::{decode_canonical_body, encode_canonical_body};
+
+    fn hint() -> RecoveryHolderHint {
+        RecoveryHolderHint {
+            version: WireVersion::new(),
+            recovered_account_id: AccountId::from_bytes([1; 32]),
+            holder_account_id: AccountId::from_bytes([2; 32]),
+            restore_nonce: [3; 32],
+            holder_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
+            expires_at_ms: 10_000,
+            direct_addresses: DirectAddresses::new(vec![]).unwrap(),
+            relay_urls: RelayUrls::new(vec![]).unwrap(),
+            holder_proof: [5; 32],
+        }
+    }
+
+    #[test]
+    fn a_hint_proof_covers_every_field_but_itself_and_names_the_claimant() {
+        let base = hint();
+        let claimant = IrohEndpointId::from_bytes([6; 32]);
+        let transcript = base.proof_transcript(claimant);
+        let mut reproofed = base.clone();
+        reproofed.holder_proof = [9; 32];
+        assert_eq!(reproofed.proof_transcript(claimant), transcript);
+        assert_ne!(
+            base.proof_transcript(IrohEndpointId::from_bytes([7; 32])),
+            transcript
+        );
+        let mut changed = base.clone();
+        changed.holder_account_id = AccountId::from_bytes([8; 32]);
+        assert_ne!(changed.proof_transcript(claimant), transcript);
+        let mut changed = base.clone();
+        changed.restore_nonce = [8; 32];
+        assert_ne!(changed.proof_transcript(claimant), transcript);
+        let mut changed = base.clone();
+        changed.holder_endpoint_id = IrohEndpointId::from_bytes([8; 32]);
+        assert_ne!(changed.proof_transcript(claimant), transcript);
+        let mut changed = base;
+        changed.expires_at_ms += 1;
+        assert_ne!(changed.proof_transcript(claimant), transcript);
+    }
+
+    #[test]
+    fn a_grant_round_trips_and_its_debug_hides_the_secrets() {
+        let grant = RestoreRendezvousGrant {
+            version: WireVersion::new(),
+            owner: AccountId::from_bytes([1; 32]),
+            holder: AccountId::from_bytes([2; 32]),
+            locator_key: [3; 32],
+            seal_key: [0xa5; 32],
+            holder_secret: [0x5a; 32],
+            ext: OpaqueExtensions::default(),
+        };
+        let encoded = encode_canonical_body(&grant).unwrap();
+        assert!(encoded.len() <= RestoreRendezvousGrant::MAX_BODY_BYTES);
+        assert_eq!(
+            decode_canonical_body::<RestoreRendezvousGrant>(&encoded).unwrap(),
+            grant
+        );
+        let debug = format!("{grant:?}");
+        assert!(!debug.contains("seal_key") && !debug.contains("holder_secret"));
+        assert!(!debug.contains("165") && !debug.contains("90"));
+        let mut own = grant;
+        own.holder = own.owner;
+        assert!(encode_canonical_body(&own).is_err());
     }
 }

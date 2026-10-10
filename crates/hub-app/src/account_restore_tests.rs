@@ -250,7 +250,6 @@ async fn restore_shutdown_joins_cancelled_transport_and_a_new_owner_can_retry_wi
 #[tokio::test]
 async fn friend_held_root_history_recovers_authority_without_a_mailbox_but_never_claims_service_ready()
  {
-    use hub_core::{restore_locator::RecoveryHolderHint, wire::WireVersion};
     use hub_net::{EndpointMode, HubDialer, HubProtocol, HubRouterBuilder, write_wire_body};
     use std::{
         sync::Arc,
@@ -363,15 +362,13 @@ async fn friend_held_root_history_recovers_authority_without_a_mailbox_but_never
                     .await
                 {
                     if let Ok(mut stream) = connection.open_bi().await {
-                        let hint = RecoveryHolderHint {
-                            version: WireVersion::new(),
-                            recovered_account_id: staged.account_id,
-                            restore_nonce: nonce,
-                            holder_endpoint_id: holder_identity.iroh_endpoint_id(),
-                            expires_at_ms: now() + 60_000,
-                            direct_addresses: direct_addresses.clone(),
-                            relay_urls: relay_urls.clone(),
-                        };
+                        let hint = friend_hint(
+                            holder_identity.account_id(),
+                            staged.endpoint_id,
+                            nonce,
+                            holder_identity.iroh_endpoint_id(),
+                            (direct_addresses.clone(), relay_urls.clone()),
+                        );
                         if write_wire_body(
                             stream.send_mut(),
                             &hint,
@@ -466,6 +463,203 @@ async fn friend_held_root_history_recovers_authority_without_a_mailbox_but_never
     assert!(holder_addr.ip_addrs().next().is_some());
 }
 
+/// The hint the friend `holder` sends the restore of [`WORDS`] at `claimant` under `nonce`,
+/// proven with the grant the words derive for that friend.
+#[cfg(windows)]
+fn friend_hint(
+    holder: hub_core::ids::AccountId,
+    claimant: hub_core::ids::IrohEndpointId,
+    nonce: [u8; 32],
+    holder_endpoint: hub_core::ids::IrohEndpointId,
+    routes: (
+        hub_core::manifest::DirectAddresses,
+        hub_core::manifest::RelayUrls,
+    ),
+) -> hub_core::restore_locator::RecoveryHolderHint {
+    let secrets = AccountMnemonic::import(WORDS)
+        .unwrap()
+        .derive_restore_rendezvous()
+        .unwrap();
+    let grant = secrets.grant_for(holder).unwrap();
+    let issued_at_ms = hub_core::time::unix_now_ms_saturating();
+    let locator = hub_core::restore_locator::RestoreLocatorBody {
+        version: hub_core::wire::WireVersion::new(),
+        account_id: secrets.account_id(),
+        claimant_endpoint_id: claimant,
+        nonce,
+        issued_at_ms,
+        expires_at_ms: issued_at_ms + 60_000,
+        direct_addresses: hub_core::manifest::DirectAddresses::new(vec![]).unwrap(),
+        relay_urls: hub_core::manifest::RelayUrls::new(vec![]).unwrap(),
+    };
+    crate::account_restore::friends::holder_hint(&grant, &locator, holder_endpoint, routes)
+}
+
+/// The restore publishes its locator under the key the recovery words derive -- never under
+/// the account id -- and, once the mailbox failed, keeps listening for the locator's whole
+/// lifetime: a friend that finds the locator well past the old ten-second window still gets
+/// through with its grant, and the restore installs the friend-held history.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_friend_finds_the_restore_by_its_sealed_locator_for_the_whole_lifetime() {
+    use hub_net::{
+        EndpointMode, HubProtocol, HubRouterBuilder,
+        short_code_registry::{MemoryShortCodeRegistry, ShortCodeRegistry},
+    };
+    use std::{
+        sync::Arc,
+        time::{Duration, SystemTime, UNIX_EPOCH},
+    };
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    };
+    let owner_dir = tempfile::tempdir().unwrap();
+    let holder_dir = tempfile::tempdir().unwrap();
+    let restore_dir = tempfile::tempdir().unwrap();
+    let owner = Arc::new(HubApp::open(Some(owner_dir.path())).unwrap());
+    owner
+        .create_seeded_account_fixture(WORDS, InitialVaultProtector::WindowsUser)
+        .unwrap();
+    let old_identity = owner.store().local_identity().unwrap().unwrap();
+    let owner_node = owner
+        .unlock_local_device_windows()
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let unreachable =
+        hub_net::IrohEndpointAddr::new(hub_net::IrohSecretKey::from_bytes(&[243; 32]).public());
+    let mailbox = crate::DefaultMailboxRoute::from_endpoint_addr(unreachable).unwrap();
+    let card = owner_node
+        .prepare_local_hub_card(&owner, &mailbox, now())
+        .unwrap()
+        .card()
+        .clone();
+    owner_node.shutdown().await;
+    let holder = Arc::new(HubApp::open(Some(holder_dir.path())).unwrap());
+    holder
+        .create_account(InitialVaultProtector::WindowsUser)
+        .unwrap();
+    let holder_identity = holder.store().local_identity().unwrap().unwrap();
+    holder.import_hub_card(&card).unwrap();
+    let holder_node = holder
+        .unlock_local_device_windows()
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let holder_router = HubRouterBuilder::new(holder_node.endpoint().clone())
+        .accept_handler(
+            HubProtocol::FriendRecovery,
+            crate::account_restore::friends::history_handler(
+                Arc::clone(&holder),
+                holder_identity.account_id(),
+                holder_identity.iroh_endpoint_id(),
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+
+    let registry = Arc::new(MemoryShortCodeRegistry::default());
+    let restored = Arc::new(HubApp::open(Some(restore_dir.path())).unwrap());
+    restored
+        .short_codes()
+        .use_registry(Arc::clone(&registry) as Arc<dyn ShortCodeRegistry>);
+    restored
+        .import_account_platform_user(WORDS, None)
+        .await
+        .unwrap();
+    let runtime = crate::AccountRestoreRuntime::start(
+        Arc::clone(&restored),
+        EndpointMode::LocalOnly,
+        &mailbox,
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while registry.record_count() == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the restore published its locator");
+    let secrets = AccountMnemonic::import(WORDS)
+        .unwrap()
+        .derive_restore_rendezvous()
+        .unwrap();
+    assert_eq!(
+        registry
+            .resolve_packet(old_identity.account_id().as_bytes())
+            .await
+            .unwrap(),
+        None,
+        "nothing lives under the account id"
+    );
+    assert!(
+        registry
+            .resolve_packet(&secrets.locator_key())
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // Well past the ten seconds a restore used to wait for friends after the mailbox failed.
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    assert!(restored.store().local_identity().unwrap().is_none());
+    assert!(runtime.active_endpoint_addr().is_some());
+    // Without a grant from these words, a lookup finds nothing it can open.
+    let stranger = AccountMnemonic::import(
+        "legal winner thank year wave sausage worth useful legal winner thank yellow",
+    )
+    .unwrap()
+    .derive_restore_rendezvous()
+    .unwrap()
+    .grant_for(holder_identity.account_id())
+    .unwrap();
+    assert_eq!(
+        crate::account_restore::friends::probe(
+            Arc::clone(&registry) as Arc<dyn ShortCodeRegistry>,
+            holder_node.endpoint().clone(),
+            EndpointMode::LocalOnly,
+            stranger,
+        )
+        .await,
+        Ok(false)
+    );
+    let grant = secrets.grant_for(holder_identity.account_id()).unwrap();
+    assert_eq!(
+        crate::account_restore::friends::probe(
+            Arc::clone(&registry) as Arc<dyn ShortCodeRegistry>,
+            holder_node.endpoint().clone(),
+            EndpointMode::LocalOnly,
+            grant,
+        )
+        .await,
+        Ok(true)
+    );
+    tokio::time::timeout(Duration::from_secs(90), async {
+        while restored.store().local_identity().unwrap().is_none() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|error| {
+        panic!(
+            "friend-held authority did not install: {error}; status={:?}",
+            runtime.status()
+        )
+    });
+    let installed = restored.store().local_identity().unwrap().unwrap();
+    assert_eq!(installed.account_id(), old_identity.account_id());
+    runtime.shutdown().await.unwrap();
+    holder_router.shutdown().await.unwrap();
+    holder_node.shutdown().await;
+}
+
 #[cfg(windows)]
 struct JoinedFriendRestoreFixture {
     _dirs: [tempfile::TempDir; 3],
@@ -500,7 +694,6 @@ async fn joined_friend_restore_fixture_with(
     override_mailbox: Option<crate::DefaultMailboxRoute>,
     backup: bool,
 ) -> JoinedFriendRestoreFixture {
-    use hub_core::{restore_locator::RecoveryHolderHint, wire::WireVersion};
     use hub_net::{EndpointMode, HubDialer, HubProtocol, HubRouterBuilder, write_wire_body};
     use std::{
         sync::Arc,
@@ -651,15 +844,13 @@ async fn joined_friend_restore_fixture_with(
                     .await
                 {
                     if let Ok(mut stream) = connection.open_bi().await {
-                        let hint = RecoveryHolderHint {
-                            version: WireVersion::new(),
-                            recovered_account_id: staged.account_id,
-                            restore_nonce: nonce,
-                            holder_endpoint_id: holder_identity.iroh_endpoint_id(),
-                            expires_at_ms: now() + 60_000,
-                            direct_addresses: direct_addresses.clone(),
-                            relay_urls: relay_urls.clone(),
-                        };
+                        let hint = friend_hint(
+                            holder_identity.account_id(),
+                            staged.endpoint_id,
+                            nonce,
+                            holder_identity.iroh_endpoint_id(),
+                            (direct_addresses.clone(), relay_urls.clone()),
+                        );
                         if write_wire_body(
                             stream.send_mut(),
                             &hint,

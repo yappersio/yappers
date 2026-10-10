@@ -41,6 +41,7 @@ pub mod pairing_bootstrap;
 pub mod pairing_recovery;
 pub mod profile_card;
 pub mod recovery;
+pub mod restore_rendezvous;
 pub mod room_join_link;
 pub mod room_scoped_session;
 pub mod root;
@@ -144,6 +145,9 @@ pub use recovery::{
     verify_recovery_claim_header_fields_proof, verify_recovery_claim_header_proof,
     verify_recovery_claim_page_proof, verify_recovery_probe_proof, verify_recovery_proof,
     verify_recovery_read,
+};
+pub use restore_rendezvous::{
+    RestoreRendezvousSecrets, open_restore_locator, restore_holder_proof,
 };
 pub use room_join_link::{
     RoomJoinLinkKey, RoomJoinLinkSeal, RoomJoinLinkSealScope, open_join_link_key,

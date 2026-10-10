@@ -292,6 +292,11 @@ impl RootVaultSession {
         self.mnemonic.derive_recovery_material()
     }
 
+    /// The account's restore rendezvous secrets (`crate::restore_rendezvous`).
+    pub fn restore_rendezvous(&self) -> Result<crate::RestoreRendezvousSecrets, CryptoError> {
+        self.mnemonic.derive_restore_rendezvous()
+    }
+
     /// An independent copy for a process that keeps a password-sealed root
     /// vault open after the app password was entered on a mobile target.
     pub fn duplicate(&self) -> Result<Self, VaultError> {

@@ -362,8 +362,8 @@ mod tests {
         assert!(Store::open(Some(directory.path())).is_err());
 
         let store = Store::open(Some(directory.path())).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 121);
-        assert_eq!(crate::CURRENT_SCHEMA_VERSION, 121);
+        assert_eq!(store.schema_version().unwrap(), 122);
+        assert_eq!(crate::CURRENT_SCHEMA_VERSION, 122);
         assert!(store.own_room_link_keys(room).unwrap().is_empty());
         assert!(
             store

@@ -74,7 +74,10 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// all empty. The step reads no existing row and grants no trust.
 /// Schema 121 (6e E1): this device's own join link keys, each a link seed sealed to the
 /// device's own key, empty. The step reads no existing row.
-pub const CURRENT_SCHEMA_VERSION: u64 = 121;
+/// Schema 122 (P-ACCOUNT-BACKUP restore locators): the restore rendezvous grants friends gave
+/// this account and the contacts this device sent its own grant to, both empty. The step reads
+/// no existing row.
+pub const CURRENT_SCHEMA_VERSION: u64 = 122;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -96,7 +99,7 @@ const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
 const PHYSICAL_OWNER_LOCATORS: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("physical_owner_locators");
 
-static MIGRATIONS: [Migration; 46] = [
+static MIGRATIONS: [Migration; 47] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -590,6 +593,19 @@ static MIGRATIONS: [Migration; 46] = [
             Ok(())
         },
     },
+    Migration {
+        from: 121,
+        added_tables: &[
+            "restore_rendezvous_grants_held",
+            "restore_rendezvous_grants_sent",
+        ],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_HELD)?;
+            write.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_SENT)?;
+            Ok(())
+        },
+    },
 ];
 
 #[cfg(test)]
@@ -704,6 +720,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::BACKUP_HELD_META)?;
     write.open_table(schema::BACKUP_HOLDER_CHECKS)?;
     write.open_table(schema::OWN_ROOM_LINK_KEYS)?;
+    write.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_HELD)?;
+    write.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_SENT)?;
     Ok(())
 }
 
@@ -1198,7 +1216,7 @@ mod schema_114_cleanup_repair_tests {
         );
         initialize(&database).unwrap();
         let after = snapshot(&database);
-        assert_eq!(after.0.len(), 210);
+        assert_eq!(after.0.len(), 212);
         assert_eq!(
             after.1,
             vec![(
@@ -1235,7 +1253,7 @@ mod schema_114_cleanup_repair_tests {
         assert_eq!(snapshot(&database), before);
         initialize(&database).unwrap();
         let after = snapshot(&database);
-        assert_eq!(after.0.len(), 210);
+        assert_eq!(after.0.len(), 212);
         assert_eq!(
             after.1,
             vec![(

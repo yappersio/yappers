@@ -423,6 +423,7 @@ impl AccountProtocolServer {
                 endpoint.clone(),
                 mode,
                 identity.account_id(),
+                Arc::clone(&device),
             )
         });
         Ok((

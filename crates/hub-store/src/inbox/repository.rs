@@ -6,6 +6,7 @@ use hub_core::{
     packet::PacketEnvelope,
     profile_card::{PROFILE_CARD_CONTENT_TYPE, ProfileCard},
     receipt::Receipt,
+    restore_locator::{RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE, RestoreRendezvousGrant},
     stream::{StreamAccept, StreamOffer, StreamReject, StreamStop},
     wire::{ContactState, PacketKind, PayloadClass},
 };
@@ -885,6 +886,46 @@ impl<'store> InboxRepository<'store> {
             prepared_authority,
             build_receipt,
             |_| Ok(()),
+        )
+    }
+
+    /// P-ACCOUNT-BACKUP restore locators: records a restore rendezvous grant packet from an
+    /// accepted contact and keeps the grant (`crate::restore_rendezvous_grants`) in the same
+    /// commit, replacing an older one of that contact. Only the sending account's own grant, for
+    /// the receiving account, is taken.
+    pub fn receive_restore_rendezvous_grant_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedAcceptedArtifactIngress,
+        plaintext: &[u8],
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::InvalidRestoreRendezvousGrantCarrier);
+        }
+        let grant = decode_canonical_body::<RestoreRendezvousGrant>(plaintext)
+            .map_err(|_| InboxStoreError::InvalidRestoreRendezvousGrantCarrier)?;
+        let envelope = verified.envelope();
+        if envelope.kind != PacketKind::GENERIC
+            || envelope.content_type.as_str() != RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE
+            || envelope.schema_version != 1
+            || envelope.payload_class != PayloadClass::INLINE
+            || grant.owner != envelope.from_account
+            || grant.holder != envelope.to_account
+        {
+            return Err(InboxStoreError::InvalidRestoreRendezvousGrantCarrier);
+        }
+        self.receive_with_prepared_authority_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
+            move |write| {
+                crate::restore_rendezvous_grants::keep_held_grant_in_write(write, &grant)?;
+                Ok(())
+            },
         )
     }
 
@@ -2534,6 +2575,8 @@ pub enum InboxStoreError {
     ProfileCardPlaintextMismatch,
     #[error("profile card carrier does not match its signed packet")]
     InvalidProfileCardCarrier,
+    #[error("restore rendezvous grant carrier does not match its signed packet")]
+    InvalidRestoreRendezvousGrantCarrier,
     #[error("stream control plaintext does not match verified packet")]
     StreamControlPlaintextMismatch,
     #[error("stream control is expired")]

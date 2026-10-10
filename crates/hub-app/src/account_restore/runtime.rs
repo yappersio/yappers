@@ -16,6 +16,10 @@ use tokio_util::sync::CancellationToken;
 /// How long friends may still answer once the mailbox failed and no locator
 /// is out (LocalOnly, or a failed publication).
 const FRIEND_FALLBACK_WINDOW: Duration = Duration::from_secs(10);
+/// The pause before the next attempt after one that listened through a whole
+/// locator lifetime: the attempt itself took that long, and the next one
+/// publishes a fresh locator, so friends find the restore at any time.
+const LOCATOR_RENEW_DELAY: Duration = Duration::from_secs(1);
 /// One friend's history read, connection included; a silent candidate frees
 /// its slot after this.
 const FRIEND_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -431,6 +435,7 @@ async fn run(
     let router = Arc::new(Mutex::new(None::<hub_net::HubRouter>));
     let mut failures = 0_u32;
     while owned(&app, owner, &cancel) {
+        let mut listened = false;
         let attempt = tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
@@ -445,6 +450,7 @@ async fn run(
                 &sender,
                 &transport,
                 &router,
+                &mut listened,
             ) => result,
         };
         let active = router.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -461,12 +467,19 @@ async fn run(
         match attempt {
             Ok(()) => break,
             Err(reason) => {
-                failures = failures.saturating_add(1);
-                let delay = Duration::from_secs(
-                    2_u64
-                        .saturating_mul(1_u64 << failures.saturating_sub(1).min(8))
-                        .min(300),
-                );
+                // An attempt that listened through its whole locator lifetime waited already;
+                // the next one renews the locator at once, so the restore stays findable.
+                let delay = if listened {
+                    failures = 0;
+                    LOCATOR_RENEW_DELAY
+                } else {
+                    failures = failures.saturating_add(1);
+                    Duration::from_secs(
+                        2_u64
+                            .saturating_mul(1_u64 << failures.saturating_sub(1).min(8))
+                            .min(300),
+                    )
+                };
                 let at = unix_now_ms_saturating()
                     .saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
                 if !owned(&app, owner, &cancel) {
@@ -569,6 +582,7 @@ async fn attempt(
     sender: &watch::Sender<AccountRestoreStatus>,
     transport: &Arc<Mutex<Option<IrohEndpoint>>>,
     router: &Arc<Mutex<Option<hub_net::HubRouter>>>,
+    listened: &mut bool,
 ) -> Result<(), Reason> {
     if app
         .store()
@@ -616,17 +630,17 @@ async fn attempt(
                 ext: Default::default(),
             })
             .map_err(|_| Reason::InvalidHistory)?;
-        let (candidates_tx, mut candidates) = tokio::sync::mpsc::channel(8);
+        // P-ACCOUNT-BACKUP restore locators: everything friends need to find and prove
+        // themselves to this restore comes from the recovery words.
+        let secrets = Arc::new(
+            keys.root
+                .restore_rendezvous()
+                .map_err(|_| Reason::InvalidHistory)?,
+        );
+        let (handler, mut candidates) =
+            super::friends::RendezvousHandler::new(nonce, status.endpoint_id, Arc::clone(&secrets));
         let listener = hub_net::HubRouterBuilder::new(endpoint.clone())
-            .accept_handler(
-                hub_net::HubProtocol::RestoreRendezvous,
-                super::friends::RendezvousHandler {
-                    account: status.account_id,
-                    nonce,
-                    candidates: candidates_tx,
-                    sources: Arc::new(Mutex::new(std::collections::BTreeSet::new())),
-                },
-            )
+            .accept_handler(hub_net::HubProtocol::RestoreRendezvous, handler)
             .map_err(|_| Reason::DiscoveryUnavailable)?
             .spawn()
             .map_err(|_| Reason::DiscoveryUnavailable)?;
@@ -634,33 +648,26 @@ async fn attempt(
         // A published locator keeps this listener open for its whole lifetime
         // once the mailbox failed: a friend's lookup may come at any point in it.
         let mut listen_until = None;
-        if mode != EndpointMode::LocalOnly {
-            if let Ok(registry) =
-                hub_net::short_code_registry::PkarrShortCodeRegistry::new(&endpoint)
+        if let Some(registry) = super::friends::locator_registry(app, &endpoint, mode) {
+            let routes = super::friends::route_hints(&endpoint, mode);
+            let issued_at_ms = unix_now_ms_saturating();
+            let locator = hub_core::restore_locator::RestoreLocatorBody {
+                version: WireVersion::new(),
+                account_id: status.account_id,
+                claimant_endpoint_id: status.endpoint_id,
+                nonce,
+                issued_at_ms,
+                expires_at_ms: issued_at_ms.saturating_add(RESTORE_LOCATOR_LIFETIME_MS),
+                direct_addresses: routes.0,
+                relay_urls: routes.1,
+            };
+            if let Ok(packet) = secrets.sign_locator_packet(&locator, &mut OsEntropy)
+                && registry.publish_packet(&packet).await.is_ok()
             {
-                let (direct_addresses, relay_urls) = super::friends::route_hints(&endpoint, mode);
-                let issued_at_ms = unix_now_ms_saturating();
-                let locator = hub_core::restore_locator::RestoreLocatorBody {
-                    version: WireVersion::new(),
-                    account_id: status.account_id,
-                    claimant_endpoint_id: status.endpoint_id,
-                    nonce,
-                    issued_at_ms,
-                    expires_at_ms: issued_at_ms.saturating_add(RESTORE_LOCATOR_LIFETIME_MS),
-                    direct_addresses,
-                    relay_urls,
-                };
-                if let Ok(packet) = keys.root.root().sign_restore_locator_packet(&locator)
-                    && registry
-                        .publish_restore_locator(&packet, unix_now_ms_saturating())
-                        .await
-                        .is_ok()
-                {
-                    listen_until = Some(
-                        tokio::time::Instant::now()
-                            + Duration::from_millis(RESTORE_LOCATOR_LIFETIME_MS),
-                    );
-                }
+                listen_until = Some(
+                    tokio::time::Instant::now()
+                        + Duration::from_millis(RESTORE_LOCATOR_LIFETIME_MS),
+                );
             }
         }
         // A known friend can answer while an unreachable hosted endpoint is
@@ -764,6 +771,7 @@ async fn attempt(
                             None => std::future::pending::<()>().await,
                         }
                     } => {
+                        *listened = listen_until.is_some();
                         break Err(mailbox_error.unwrap_or(RecoveryReadError::Unavailable));
                     },
                 }

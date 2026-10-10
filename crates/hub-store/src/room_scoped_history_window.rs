@@ -257,6 +257,9 @@ mod tests {
             schema::BACKUP_HOLDER_CHECKS,
             // Schema 121 added the own join link keys.
             schema::OWN_ROOM_LINK_KEYS,
+            // Schema 122 added the restore rendezvous grants.
+            schema::RESTORE_RENDEZVOUS_GRANTS_HELD,
+            schema::RESTORE_RENDEZVOUS_GRANTS_SENT,
         ] {
             write.delete_table(table).unwrap();
         }
