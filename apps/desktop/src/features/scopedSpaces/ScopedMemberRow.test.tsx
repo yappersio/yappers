@@ -53,8 +53,8 @@ function context(
     spaceId: SPACE_ID,
     standing: { isOwner, permissions: isOwner ? SCOPED_PERMISSIONS : REGULAR },
     moderation: isOwner
-      ? { canKick: true, canBan: true, canUnban: true, canLeave: true, bans: [] }
-      : { canKick: false, canBan: false, canUnban: false, canLeave: true, bans: [] },
+      ? { canKick: true, canBan: true, canUnban: true, canLeave: true, canPurge: false, canPrune: false, canSetNewMemberWait: false, newMemberWaitMinutes: 0, bans: [] }
+      : { canKick: false, canBan: false, canUnban: false, canLeave: true, canPurge: false, canPrune: false, canSetNewMemberWait: false, newMemberWaitMinutes: 0, bans: [] },
     rolesEntry: null,
     held: SCOPED_PERMISSIONS,
     hidingSelf: false,

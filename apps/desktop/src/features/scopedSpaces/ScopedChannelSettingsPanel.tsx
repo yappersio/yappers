@@ -6,13 +6,14 @@ import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 
 import { ScopedChannelAccessSection } from "./ScopedChannelAccessSection";
 import { ScopedChannelIconSection } from "./ScopedChannelIconSection";
+import { ScopedSlowModeSetting } from "./ScopedPacingSettings";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
 /**
  * The open channel's settings in the context column (design-system 10.6,
  * ADR 0055 plan slice S36c), for an account holding `manage_channels`: the
  * header "#name settings" with close, then the Icon section (test round 1,
- * T19) and the Access section. The route keys it by channel, so nothing
+ * T19), slow mode (P-MODERATION-SCALE) and the Access section. The route keys it by channel, so nothing
  * picked or pending for one channel carries over to the next.
  */
 export function ScopedChannelSettingsPanel({
@@ -63,6 +64,7 @@ export function ScopedChannelSettingsPanel({
         className="hub-has-scope hub-scope-space-channel-settings hub-has-part hub-part-body"
       >
         <ScopedChannelIconSection spaceId={spaceId} channelId={channelId} icon={channelIcon} />
+        <ScopedSlowModeSetting spaceId={spaceId} channelId={channelId} />
         <ScopedChannelAccessSection
           spaceId={spaceId}
           channelId={channelId}

@@ -1,5 +1,5 @@
 import { createElement } from "react";
-import { Ban, Crown, LogOut, MessageCircle, Scissors, ShieldMinus, ShieldPlus, Tags, Undo2, UserMinus, UserPlus } from "lucide-react";
+import { Ban, Crown, Eraser, LogOut, MessageCircle, Scissors, ShieldMinus, ShieldPlus, Tags, Undo2, UserMinus, UserPlus } from "lucide-react";
 import type { MessageCatalog } from "../../i18n/types";
 import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
@@ -95,6 +95,15 @@ export function memberMenuItems(
           tone: "danger",
           icon: createElement(Ban, { "aria-hidden": true, size: 15 }),
           onSelect: () => onModerate({ kind: "ban", accountId }, view.name),
+        });
+        break;
+      case "purge":
+        items.push({
+          id: action,
+          label: text.deleteRecentMessages,
+          tone: "danger",
+          icon: createElement(Eraser, { "aria-hidden": true, size: 15 }),
+          onSelect: () => onModerate({ kind: "purge", accountId }, view.name),
         });
         break;
       case "cutUse":

@@ -57,8 +57,10 @@ import { editScopedMessageAction } from "./scopedSpaceActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 import { ScopedTypingLine } from "./ScopedTypingLine";
+import { useScopedSendPacing } from "./useScopedSendPacing";
 import { useScopedTypingSender } from "./useScopedTypingSender";
 import { useWordFilterGate } from "./useWordFilterGate";
+import { waitParts } from "./scopedPacingModel";
 
 /** The channel message limit in characters (design-system 10.2); the counter shows from 3,600. */
 export const SCOPED_MESSAGE_MAX_LENGTH = 4_000;
@@ -201,6 +203,11 @@ export interface ScopedComposerProps {
  * picker. A reply asked for during an edit ends the edit first, asking if it
  * holds changes. The selection the tray holds is let go of again when the
  * composer goes.
+ *
+ * P-MODERATION-SCALE: a new message waits out the rate limit, the channel's
+ * slow mode and the new-member wait (`useScopedSendPacing`): the composer says
+ * how long is left, counting down, and sends nothing meanwhile; during the
+ * new-member wait it takes no text at all. An edit is not paced.
  */
 export function ScopedComposer({
   accountId,
@@ -237,6 +244,8 @@ export function ScopedComposer({
   const busy = sendState === "sending" || picking || adding || removingIndex !== null || discarding;
   // The typing signals of a new message: not in a read-only channel, not while editing.
   const typing = useScopedTypingSender(spaceId, channelId, !readOnly && editing === null);
+  const pacing = useScopedSendPacing(spaceId, channelId, !readOnly);
+  const paced = editing === null ? pacing.wait : null;
 
   // What the async work below reads at the moment it lands, not as it was when it began.
   const selectionRef = useRef<SpaceAttachmentSelection | null>(null);
@@ -550,6 +559,8 @@ export function ScopedComposer({
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: 0, outcome: "empty" });
       return;
     }
+    // The composer already counts the wait down; nothing is sent before it ends.
+    if (paced !== null) return;
     setFeedback(null);
     const unsendable = selection?.files.some((file) => trayProblem(Number(file.sizeBytes)) !== null);
     if (unsendable === true) {
@@ -569,6 +580,7 @@ export function ScopedComposer({
         ...(mentions.length === 0 ? {} : { mentions }),
       }, trimmed);
       if (answered !== null) composerReplies.clear(replyKey);
+      pacing.noteSent();
       setValue("");
       typing.stop();
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: trimmed.length, outcome: "queued" });
@@ -592,6 +604,7 @@ export function ScopedComposer({
     }
     setSelection(null);
     setSendState("confirmed");
+    pacing.noteSent();
     if (answered !== null && composerReplies.store.getState().replies[replyKey] === answered) {
       composerReplies.clear(replyKey);
     }
@@ -622,6 +635,19 @@ export function ScopedComposer({
         };
   // An edit has the strip; the reply waits behind it and comes back when the edit ends.
   const context = editContext ?? strip.context;
+  // The wait a new message has, counting down where the composer gives feedback.
+  const pacedFeedback: ComposerFeedback | null = (() => {
+    if (paced === null) return null;
+    const left = waitParts(paced.leftMs);
+    const time = text.waitTime(left.minutes, left.seconds);
+    const line =
+      paced.pace === "tooFast"
+        ? text.composerTooFast(time)
+        : paced.pace === "slowMode"
+          ? text.composerSlowModeWait(time)
+          : text.composerNewMemberWait(time);
+    return { tone: "neutral", text: line };
+  })();
 
   if (readOnly) {
     return (
@@ -661,8 +687,8 @@ export function ScopedComposer({
         }}
         onSubmit={() => void submit()}
         sendState={sendState}
-        readOnly={false}
-        feedback={feedback}
+        readOnly={paced?.pace === "newMemberWait"}
+        feedback={feedback ?? pacedFeedback}
         context={context}
         attachments={
           selection === null ? null : (
@@ -695,6 +721,13 @@ export function ScopedComposer({
         hint={
           <>
             {securityNote !== null && <ChatSecurityNote wording={securityNote} placement="footer" />}
+            {pacing.slowModeSeconds > 0 && (
+              <span data-scope="space-composer" data-part="slow-mode"
+                className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-slow-mode"
+              >
+                {text.composerSlowModeOn(text.slowModeChoice(pacing.slowModeSeconds))}
+              </span>
+            )}
             <span data-scope="space-composer" data-part="enter-hint"
               className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-enter-hint"
             >

@@ -29,6 +29,7 @@ import { ScopedJoinPolicyControls } from "./ScopedJoinPolicyControls";
 import { ScopedJoinRequestsList } from "./ScopedJoinRequestsList";
 import { ScopedModerationSection } from "./ScopedModerationSection";
 import { ScopedSpaceMembersSection } from "./ScopedOwnershipTransfer";
+import { ScopedNewMemberWaitSetting } from "./ScopedPacingSettings";
 import { ScopedRolesSection } from "./ScopedRolesSection";
 import { ScopedSpaceAvatarEditor } from "./ScopedSpaceAvatarEditor";
 import { ScopedSpaceDeleteZone } from "./ScopedSpaceDeleteZone";
@@ -105,8 +106,9 @@ const SECTION_ICONS: Record<SpaceSettingsSectionId, ReactNode> = {
  * number open at once, Space open first: the name field and the avatar editor
  * for a `manage_space` holder, and the device-local backdrop; "Manage
  * categories" opening the category manager; the join policy cards and the join
- * link; the pending join requests; the history switch; the roles with their
- * dialogs; the word filter and its review queue (test round 1, T34b); the owner
+ * link and the new-member wait (P-MODERATION-SCALE); the pending join
+ * requests; the history switch; the roles with their dialogs; the old-message
+ * prune, the word filter and its review queue (test round 1, T34b); the owner
  * and the ownership transfer. Below them, for the owner only, Delete this Space
  * (test round 1, T29a).
  */
@@ -184,17 +186,24 @@ export function ScopedSpaceSettingsSections({
         </div>
       </div>
     ),
-    joining: <ScopedJoinPolicyControls spaceId={spaceId} />,
+    joining: (
+      <>
+        <ScopedJoinPolicyControls spaceId={spaceId} />
+        <ScopedNewMemberWaitSetting spaceId={spaceId} />
+      </>
+    ),
     requests: <ScopedJoinRequestsList spaceId={spaceId} entry={requestsEntry} />,
     history: <ScopedHistoryPolicyControls spaceId={spaceId} isOwner={isOwner} permissions={permissions} />,
     roles: <ScopedRolesSection spaceId={spaceId} entry={rolesEntry} held={permissions} />,
     moderation: (
       <ScopedModerationSection
         spaceId={spaceId}
+        spaceName={spaceName}
         channels={channels}
         membersEntry={membersEntry}
         canDeleteOthers={permissions.includes("delete_others_messages")}
         canModerateMessages={can.moderateMessages}
+        canPrune={can.manageChannels && permissions.includes("delete_others_messages")}
         rolesEntry={rolesEntry}
       />
     ),

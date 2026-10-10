@@ -1,16 +1,24 @@
-import { useCallback } from "react";
+import { useCallback, type ReactNode } from "react";
 
+import type { ScopedPurgeWindow } from "../../bridge/scopedModerationBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
 import type { ConfirmActionResult, ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { heldSpaceCall, spaceCallLine, withCallLines } from "../calls/callImpact";
 
+import { ScopedPurgeChoice } from "./ScopedPurgeChoice";
 import {
   moderationTargetListed,
   runScopedModerationAction,
   type ScopedModerationTarget,
 } from "./scopedModerationActions";
+import {
+  SCOPED_BAN_PURGE_CHOICES,
+  SCOPED_PURGE_CHOICES,
+  type ScopedBanPurgeChoice,
+} from "./scopedPacingModel";
+import { scopedModerationKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 /** What a moderation question adds to its plain words. */
@@ -22,6 +30,8 @@ export interface ScopedModerationExtras {
    * question about one that is not closes itself with a word for why. Absent: it always holds.
    */
   isCurrent?(): boolean;
+  /** What a ban or a purge asks besides its words: which of the member's messages go with it. */
+  details?: ReactNode;
 }
 
 /**
@@ -67,9 +77,19 @@ export function scopedModerationRequest(
       return {
         title: text.banMemberTitle(name),
         description: text.banMemberDetail,
+        ...(extras.details === undefined ? {} : { details: extras.details }),
         confirmLabel: text.banMember,
         tone: "danger",
         typeToConfirm: { expected: name, prompt: admin.banTypePrompt(name) },
+        action,
+      };
+    case "purge":
+      return {
+        title: text.deleteRecentMessagesTitle(name),
+        description: text.deleteRecentMessagesDetail,
+        ...(extras.details === undefined ? {} : { details: extras.details }),
+        confirmLabel: text.deleteMessagesConfirm,
+        tone: "danger",
         action,
       };
     case "leave":
@@ -115,7 +135,9 @@ export function scopedModerationRequest(
  * Asks for a moderation action's confirmation (`scopedModerationRequest`)
  * and runs it once given. Nothing runs on Cancel or Escape. A leave from a
  * Space whose voice channel the reader is in says the call ends with it (the
- * leave itself ends it first, `leaveScopedSpaceAction`).
+ * leave itself ends it first, `leaveScopedSpaceAction`). A ban by a reader who
+ * may purge offers to delete the member's messages too, none by default; a
+ * purge asks which (P-MODERATION-SCALE), each with how many this device holds.
  */
 export function useScopedModeration(spaceId: string): (target: ScopedModerationTarget, name: string) => void {
   const { messages } = useI18n();
@@ -126,6 +148,11 @@ export function useScopedModeration(spaceId: string): (target: ScopedModerationT
   return useCallback(
     (target: ScopedModerationTarget, name: string) => {
       const call = target.kind === "leave" ? heldSpaceCall(spaceId) : null;
+      const chosen: { current: ScopedBanPurgeChoice } = {
+        current: target.kind === "purge" ? "hour" : "none",
+      };
+      const details = purgeDetails(spaceId, target, text, chosen);
+      const purge = (): ScopedPurgeWindow | null => (chosen.current === "none" ? null : chosen.current);
       void confirm(
         scopedModerationRequest(
           target,
@@ -133,17 +160,48 @@ export function useScopedModeration(spaceId: string): (target: ScopedModerationT
           text,
           admin,
           async () => {
-            const result = await runScopedModerationAction(scopedSpaceQueryStore, spaceId, target);
+            const result = await runScopedModerationAction(scopedSpaceQueryStore, spaceId, target, purge());
             if (result.ok) return { ok: true };
             return { ok: false, message: text.errorMessage(result.errorCode) };
           },
           {
             callLines: call === null ? [] : [spaceCallLine(calls, call)],
             isCurrent: () => moderationTargetListed(scopedSpaceQueryStore, spaceId, target),
+            ...(details === undefined ? {} : { details }),
           },
         ),
       );
     },
     [admin, calls, confirm, spaceId, text],
+  );
+}
+
+/**
+ * The purge choice a ban or a purge asks with: a purge always, a ban only for a
+ * reader the Space lets purge (its moderation standing, `canPurge`).
+ */
+function purgeDetails(
+  spaceId: string,
+  target: ScopedModerationTarget,
+  text: MessageCatalog["scopedSpaces"],
+  chosen: { current: ScopedBanPurgeChoice },
+): ReactNode | undefined {
+  if (target.kind !== "ban" && target.kind !== "purge") return undefined;
+  if (target.kind === "ban") {
+    const entry = scopedSpaceQueryStore.getState().entries[scopedModerationKey(spaceId)];
+    const canPurge = entry?.kind === "moderation" && entry.moderation?.canPurge === true;
+    if (!canPurge) return undefined;
+  }
+  return (
+    <ScopedPurgeChoice
+      spaceId={spaceId}
+      accountId={target.accountId}
+      choices={target.kind === "ban" ? SCOPED_BAN_PURGE_CHOICES : SCOPED_PURGE_CHOICES}
+      initial={chosen.current}
+      label={target.kind === "ban" ? text.banPurgeLabel : text.purgeWindowLabel}
+      onChange={(choice) => {
+        chosen.current = choice;
+      }}
+    />
   );
 }

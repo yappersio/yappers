@@ -24,7 +24,6 @@ type AccountWrite = (spaceId: string, accountId: string) => Promise<ScopedOperat
 /** Label, the Tauri command it invokes, and the wrapper itself. */
 const ACCOUNT_WRITES: [string, string, AccountWrite][] = [
   ["scopedKickMember", "scoped_kick_member", scopedKickMember],
-  ["scopedBanMember", "scoped_ban_member", scopedBanMember],
   ["scopedUnbanMember", "scoped_unban_member", scopedUnbanMember],
 ];
 
@@ -33,6 +32,10 @@ const OWNER_MODERATION = {
   canBan: true,
   canUnban: true,
   canLeave: false,
+  canPurge: true,
+  canPrune: true,
+  canSetNewMemberWait: true,
+  newMemberWaitMinutes: 10,
   bans: [{ accountId: ACCOUNT_ID, banOperationIds: [BAN_OPERATION_ID] }],
 };
 
@@ -58,7 +61,24 @@ describe("scopedKickMember/scopedBanMember/scopedUnbanMember", () => {
     vi.mocked(invoke).mockResolvedValueOnce({ operationId: OPERATION_ID, extra: true });
     await expect(scopedKickMember(SPACE_ID, ACCOUNT_ID)).rejects.toThrow();
     vi.mocked(invoke).mockResolvedValueOnce({ operationId: "short" });
-    await expect(scopedBanMember(SPACE_ID, ACCOUNT_ID)).rejects.toThrow();
+    await expect(scopedBanMember(SPACE_ID, ACCOUNT_ID, null)).rejects.toThrow();
+  });
+
+  it("scopedBanMember invokes scoped_ban_member with its purge window, or none", async () => {
+    vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
+    await expect(scopedBanMember(SPACE_ID, ACCOUNT_ID, null)).resolves.toEqual({ operationId: OPERATION_ID });
+    expect(invoke).toHaveBeenLastCalledWith("scoped_ban_member", {
+      spaceId: SPACE_ID,
+      accountId: ACCOUNT_ID,
+      purge: null,
+    });
+    await scopedBanMember(SPACE_ID, ACCOUNT_ID, "day");
+    expect(invoke).toHaveBeenLastCalledWith("scoped_ban_member", {
+      spaceId: SPACE_ID,
+      accountId: ACCOUNT_ID,
+      purge: "day",
+    });
+    await expect(scopedBanMember("bad", ACCOUNT_ID, null)).rejects.toThrow("spaceId is invalid");
   });
 });
 
@@ -90,7 +110,17 @@ describe("scopedSpaceModeration", () => {
   });
 
   it("returns a member's standing with no bans", async () => {
-    const standing = { canKick: false, canBan: false, canUnban: false, canLeave: true, bans: [] };
+    const standing = {
+      canKick: false,
+      canBan: false,
+      canUnban: false,
+      canLeave: true,
+      canPurge: false,
+      canPrune: false,
+      canSetNewMemberWait: false,
+      newMemberWaitMinutes: 0,
+      bans: [],
+    };
     vi.mocked(invoke).mockResolvedValue(standing);
     await expect(scopedSpaceModeration(SPACE_ID)).resolves.toEqual(standing);
   });
@@ -99,6 +129,8 @@ describe("scopedSpaceModeration", () => {
     ["extra key", { ...OWNER_MODERATION, isOwner: true }],
     ["missing flag", { canKick: true, canBan: true, canUnban: true, bans: [] }],
     ["non-boolean flag", { ...OWNER_MODERATION, canLeave: "no" }],
+    ["non-boolean purge flag", { ...OWNER_MODERATION, canPurge: 1 }],
+    ["negative wait", { ...OWNER_MODERATION, newMemberWaitMinutes: -1 }],
     ["bans not an array", { ...OWNER_MODERATION, bans: null }],
     ["extra ban key", { ...OWNER_MODERATION, bans: [{ accountId: ACCOUNT_ID, banOperationIds: [BAN_OPERATION_ID], at: 1 }] }],
     ["bad ban accountId", { ...OWNER_MODERATION, bans: [{ accountId: "short", banOperationIds: [BAN_OPERATION_ID] }] }],

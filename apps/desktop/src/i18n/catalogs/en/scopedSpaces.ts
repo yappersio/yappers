@@ -201,6 +201,59 @@ export const scopedSpacesMessages = {
   unbanMemberLabel: (name: string) => `Unban ${name}`,
   spaceDepartedNotice: (name: string) => `You're no longer a member of ${name}.`,
 
+  // P-MODERATION-SCALE: purges, prunes, slow mode and the new-member wait.
+  deleteRecentMessages: "Delete recent messages",
+  deleteRecentMessagesTitle: (name: string) => `Delete ${name}'s messages?`,
+  deleteRecentMessagesDetail:
+    "They disappear for everyone, with their attachments and reactions. This can't be undone.",
+  deleteMessagesConfirm: "Delete messages",
+  purgeWindowLabel: "Messages from",
+  banPurgeLabel: "Also delete their messages",
+  purgeWindows: {
+    none: "Don't delete any",
+    hour: "Last hour",
+    day: "Last 24 hours",
+    week: "Last 7 days",
+    all: "All time",
+  },
+  purgeCounting: "Counting…",
+  purgeCount: (count: number, formatted: string) =>
+    `At least ${formatted} ${count === 1 ? "message" : "messages"} on this device.`,
+  modifiedClientNote: "A modified app could keep copies.",
+  pruneHeading: "Old messages",
+  pruneHint: "Delete old messages in every channel to free space.",
+  pruneOpen: "Delete old messages…",
+  pruneTitle: "Delete old messages?",
+  pruneDetail:
+    "Messages older than this disappear for everyone, with their attachments. This can't be undone.",
+  pruneAgeLabel: "Older than",
+  pruneAges: { month: "30 days", quarter: "90 days", half: "6 months", year: "1 year" },
+  pruneKeepPinned: "Keep pinned messages",
+  pruneCount: (messages: string, attachments: string, oldest: string) =>
+    `At least ${messages} messages and ${attachments} attachments on this device, the oldest from ${oldest}.`,
+  pruneNothing: "Nothing that old on this device.",
+  pruneTypePrompt: (space: string) => `Type ${space} to confirm`,
+  slowModeLabel: "Slow mode",
+  slowModeHint: "How long members wait between messages.",
+  slowModeChoice: (seconds: number) =>
+    seconds === 0
+      ? "Off"
+      : seconds < 60
+        ? `${seconds}s`
+        : seconds < 3_600
+          ? `${seconds / 60}m`
+          : `${seconds / 3_600}h`,
+  newMemberWaitLabel: "New member wait",
+  newMemberWaitHint: "How long new members wait before posting.",
+  newMemberWaitChoice: (minutes: number) => (minutes === 0 ? "Off" : `${minutes} minutes`),
+  settingSaveFailed: (reason: string) => `Not saved. ${reason}`,
+  waitTime: (minutes: number, seconds: number) =>
+    minutes > 0 ? `${minutes}m ${String(seconds).padStart(2, "0")}s` : `${seconds}s`,
+  composerTooFast: (wait: string) => `You are sending messages too fast. Wait ${wait}.`,
+  composerSlowModeWait: (wait: string) => `Slow mode. You can send again in ${wait}.`,
+  composerNewMemberWait: (wait: string) => `New members wait before posting: ${wait} left.`,
+  composerSlowModeOn: (interval: string) => `Slow mode: ${interval}`,
+
   // Roles and the Admin class (S36b, owner decision 30).
   adminBadge: "Admin",
   memberRolesLabel: (name: string) => `Roles held by ${name}`,
@@ -605,6 +658,8 @@ export const scopedSpacesMessages = {
         return "Nothing to cut.";
       case "scoped_update_required":
         return "Update Yappers to manage this Space.";
+      case "scoped_send_paced":
+        return "You are sending messages too fast. Wait a moment.";
       case "scoped_voice_call_full":
         return "This call is full (75 people).";
       case "scoped_voice_call_full_capacity":

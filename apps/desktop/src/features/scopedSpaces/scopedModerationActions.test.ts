@@ -4,6 +4,7 @@ import {
   scopedBanMember,
   scopedKickMember,
   scopedLeaveSpace,
+  scopedPurgeMember,
   scopedSpaceModeration,
   scopedUnbanMember,
 } from "../../bridge/scopedModerationBridge";
@@ -29,6 +30,7 @@ import { CALL_NOT_ENDED } from "../calls/callImpact";
 vi.mock("../../bridge/scopedModerationBridge", () => ({
   scopedKickMember: vi.fn(),
   scopedBanMember: vi.fn(),
+  scopedPurgeMember: vi.fn(),
   scopedUnbanMember: vi.fn(),
   scopedLeaveSpace: vi.fn(),
   scopedSpaceModeration: vi.fn(),
@@ -70,6 +72,10 @@ const OWNER_STANDING = {
   canBan: true,
   canUnban: true,
   canLeave: false,
+  canPurge: false,
+  canPrune: false,
+  canSetNewMemberWait: false,
+  newMemberWaitMinutes: 0,
   bans: [],
 };
 
@@ -127,9 +133,9 @@ describe("banScopedMemberAction", () => {
     vi.mocked(scopedSpaceModeration).mockResolvedValue(banned);
     const store = createScopedSpaceQueryStore();
 
-    const result = await banScopedMemberAction(store, SPACE_ID, MEMBER_ACCOUNT_ID);
+    const result = await banScopedMemberAction(store, SPACE_ID, MEMBER_ACCOUNT_ID, null);
 
-    expect(scopedBanMember).toHaveBeenCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID);
+    expect(scopedBanMember).toHaveBeenCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID, null);
     expect(result).toEqual({ ok: true });
     expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toMatchObject({
       kind: "members",
@@ -312,11 +318,24 @@ describe("runScopedModerationAction", () => {
       kind: "ban",
       accountId: MEMBER_ACCOUNT_ID,
     });
-    expect(scopedBanMember).toHaveBeenCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID);
+    expect(scopedBanMember).toHaveBeenCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID, null);
+    await runScopedModerationAction(store, SPACE_ID, { kind: "ban", accountId: MEMBER_ACCOUNT_ID }, "week");
+    expect(scopedBanMember).toHaveBeenLastCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID, "week");
 
     await runScopedModerationAction(store, SPACE_ID, { kind: "leave" });
     expect(scopedLeaveSpace).toHaveBeenCalledWith(SPACE_ID);
     expect(scopedUnbanMember).not.toHaveBeenCalled();
+  });
+
+  // P-MODERATION-SCALE: a purge runs with the window its confirmation chose, the last hour by default.
+  it("runs a confirmed purge with its window", async () => {
+    vi.mocked(scopedPurgeMember).mockResolvedValue({ operationId: OPERATION_ID });
+    const store = createScopedSpaceQueryStore();
+    const target = { kind: "purge", accountId: MEMBER_ACCOUNT_ID } as const;
+    await expect(runScopedModerationAction(store, SPACE_ID, target)).resolves.toEqual({ ok: true });
+    expect(scopedPurgeMember).toHaveBeenLastCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID, "hour");
+    await runScopedModerationAction(store, SPACE_ID, target, "all");
+    expect(scopedPurgeMember).toHaveBeenLastCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID, "all");
   });
 
   // ADR 0055 plan slice S36b.

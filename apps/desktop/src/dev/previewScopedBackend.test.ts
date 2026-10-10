@@ -644,7 +644,7 @@ describe("preview scoped backend writes", () => {
     expect(grants.map((entry) => entry.grantId)).toContain(grant.operationId);
     await scopedRevokeChannelAccess(TOKYO, TOKYO_GENERAL, grant.operationId);
 
-    await scopedBanMember(TOKYO, noah.accountId);
+    await scopedBanMember(TOKYO, noah.accountId, null);
     let moderation = await scopedSpaceModeration(TOKYO);
     expect(moderation.bans.map((ban) => ban.accountId)).toContain(noah.accountId);
     await scopedUnbanMember(TOKYO, noah.accountId);

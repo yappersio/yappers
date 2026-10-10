@@ -87,7 +87,7 @@ const readyModeration: ScopedQueryEntry = {
   kind: "moderation",
   spaceId: SPACE_ID,
   status: "ready",
-  moderation: { canKick: false, canBan: false, canUnban: false, canLeave: true, bans: [] },
+  moderation: { canKick: false, canBan: false, canUnban: false, canLeave: true, canPurge: false, canPrune: false, canSetNewMemberWait: false, newMemberWaitMinutes: 0, bans: [] },
   requestGeneration: 1,
   errorCode: null,
 };

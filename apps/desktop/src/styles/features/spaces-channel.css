@@ -663,6 +663,12 @@
   display: none;
 }
 
+/* P-MODERATION-SCALE: the channel's slow mode, beside the composer's hints. */
+.hub-scope-space-composer.hub-part-slow-mode {
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+}
+
 /* The typing line's reserved room: the skins whose concept keeps one give it its height. */
 .hub-scope-space-composer.hub-part-typing {
   display: none;

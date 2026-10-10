@@ -246,6 +246,10 @@ describe("fetchScopedSpaceModeration", () => {
       canBan: true,
       canUnban: true,
       canLeave: false,
+      canPurge: false,
+      canPrune: false,
+      canSetNewMemberWait: false,
+      newMemberWaitMinutes: 0,
       bans: [{ accountId: "d".repeat(64), banOperationIds: ["e".repeat(64)] }],
     };
     vi.mocked(scopedSpaceModeration).mockResolvedValue(standing);

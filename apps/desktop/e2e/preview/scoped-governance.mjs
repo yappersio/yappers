@@ -2,7 +2,8 @@
 // scoped preview backend: every `scopedRolesBridge.ts`,
 // `scopedModerationBridge.ts`, `scopedChannelAccessBridge.ts` and
 // `scopedHistoryBridge.ts` command, refusing with the same closed codes the
-// real commands do.
+// real commands do. A purge or prune (P-MODERATION-SCALE) counts and deletes
+// nothing in the preview: the preview holds no signed history to delete.
 
 import { assertName, refuse, scope, VOICE_CHANGED_EVENT } from "./scoped-context.mjs";
 import { ALL_PERMISSIONS, findMember, permissionsOf } from "./scoped-state.mjs";
@@ -203,11 +204,16 @@ export function governanceHandlers(context) {
       const space = context.memberSpace(args.spaceId);
       const held = permissionsOf(space, context.localAccountId());
       const canUnban = held.includes("unban");
+      const canPurge = held.includes("delete_others_messages");
       return {
         canKick: held.includes("kick"),
         canBan: held.includes("ban"),
         canUnban,
         canLeave: space.ownerAccountId !== context.localAccountId(),
+        canPurge,
+        canPrune: canPurge && held.includes("manage_channels"),
+        canSetNewMemberWait: held.includes("manage_space"),
+        newMemberWaitMinutes: space.newMemberWaitMinutes ?? 0,
         bans: canUnban
           ? space.bans.map((ban) => ({
               accountId: ban.accountId,
@@ -242,6 +248,49 @@ export function governanceHandlers(context) {
       space.bans.push({ accountId: args.accountId, banOperationIds: [response.operationId] });
       removeMember(space, args.accountId);
       return response;
+    },
+    scoped_purge_member(args) {
+      const space = moderationTarget(args, "delete_others_messages");
+      return spaceOperation(space, "purge");
+    },
+    scoped_purge_preview(args) {
+      moderationTarget(args, "delete_others_messages");
+      return { messages: 0, capped: false };
+    },
+    scoped_prune_preview(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_channels");
+      return { messages: 0, attachments: 0, oldestAtMs: null, capped: false };
+    },
+    scoped_prune_content(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_channels");
+      context.requirePermission(space, "delete_others_messages");
+      context.invalidate(scope.space(space.spaceId));
+      return { operationIds: space.channels.map(() => context.nextId("prune")) };
+    },
+    scoped_set_slow_mode(args) {
+      const { space, channel } = accessChannel(args);
+      channel.slowModeSeconds = args.seconds;
+      context.invalidate(scope.channel(space.spaceId, channel.channelId), scope.space(space.spaceId));
+      return { operationId: context.nextId("slow-mode") };
+    },
+    scoped_set_new_member_wait(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_space");
+      space.newMemberWaitMinutes = args.minutes;
+      return spaceOperation(space, "new-member-wait");
+    },
+    scoped_send_pacing(args) {
+      const space = context.memberSpace(args.spaceId);
+      const channel = context.channel(space, args.channelId);
+      const held = permissionsOf(space, context.localAccountId());
+      return {
+        slowModeSeconds: channel.slowModeSeconds ?? 0,
+        newMemberWaitMinutes: space.newMemberWaitMinutes ?? 0,
+        exempt: held.includes("delete_others_messages") || held.includes("moderate_messages"),
+        wait: null,
+      };
     },
     scoped_unban_member(args) {
       const space = context.memberSpace(args.spaceId);

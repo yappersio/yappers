@@ -282,6 +282,10 @@ describe("transferScopedOwnershipAction", () => {
       canBan: true,
       canUnban: true,
       canLeave: true,
+      canPurge: false,
+      canPrune: false,
+      canSetNewMemberWait: false,
+      newMemberWaitMinutes: 0,
       bans: [],
     });
     const store = createScopedSpaceQueryStore();
@@ -304,6 +308,10 @@ describe("transferScopedOwnershipAction", () => {
       canBan: true,
       canUnban: true,
       canLeave: true,
+      canPurge: false,
+      canPrune: false,
+      canSetNewMemberWait: false,
+      newMemberWaitMinutes: 0,
       bans: [],
     });
     const summary = {

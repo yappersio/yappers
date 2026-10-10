@@ -183,7 +183,10 @@ pub use scoped_attachments::{
 pub use scoped_channel_access::{
     ScopedChannelAccessChoice, ScopedChannelAccessResponse, ScopedChannelGranteeInput,
 };
-pub use scoped_moderation::ScopedSpaceModerationResponse;
+pub use scoped_moderation::{
+    ScopedPrunePreviewResponse, ScopedPurgePreviewResponse, ScopedSendPacingResponse,
+    ScopedSpaceModerationResponse,
+};
 pub use scoped_roles::{
     ScopedDefineRoleResponse, ScopedOperationsResponse, ScopedSpaceRolesResponse,
 };
