@@ -140,8 +140,11 @@ impl PendingDevicePairing {
         let bootstrap_installs = service.subscribe_bootstrap_installs();
         let device_limit_refusals = service.subscribe_device_limit_refusals();
         service.create_local(payload)?;
+        // The device's own endpoint key serves only pairing until it joins; the router
+        // declines the rest as not served now, never refuses them as lacking (D7).
         let router = HubRouterBuilder::new(endpoint)
             .accept_handler(HubProtocol::Pairing, PairingHandler::new(service))?
+            .decline_unserved_protocols()
             .spawn()?;
 
         Ok(Self {

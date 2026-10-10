@@ -1,6 +1,6 @@
 //! Forward-compat decision D7 (`docs/design/proposals/P-FORWARD-COMPAT.md`):
-//! a peer that does not speak an ALPN says so on the first dial, and that
-//! answer is remembered.
+//! a peer that does not speak an ALPN says so on the first dial, and a
+//! confirmed answer is remembered for a while.
 //!
 //! - A QUIC server refuses an ALPN it does not serve with the TLS alert
 //!   `no_application_protocol` (120, `0x78`), carried as the transport close
@@ -8,20 +8,31 @@
 //!   `ConnectionError::ConnectionClosed` with that code inside iroh's
 //!   `ConnectError`. [`connect_alpn`] classifies it as [`PeerLacksProtocol`],
 //!   kept apart from network errors.
-//! - The refusal is remembered per (remote endpoint, ALPN) in one bounded,
-//!   process-local table on the monotonic clock: until restart or
-//!   [`PEER_LACKS_PROTOCOL_TTL`], whichever comes first, at most
-//!   [`PEER_LACKS_PROTOCOL_CAPACITY`] entries (the oldest goes first). A
-//!   remembered refusal answers [`PeerLacksProtocol`] at once without dialing,
-//!   so no scheduler can turn it into a retry loop on the network.
-//! - An inbound connection from that endpoint on that ALPN proves it speaks
-//!   it now (the peer updated) and forgets the entry
-//!   ([`note_peer_speaks_protocol`]).
+//! - A single refusal never blocks: a peer may refuse for a moment, while one
+//!   of its endpoints serves a reduced router (pairing, a restore). Refusals
+//!   are kept per (local endpoint, remote endpoint, ALPN) in one bounded,
+//!   process-local table on the monotonic clock. A second refusal at least
+//!   [`PEER_LACKS_PROTOCOL_CONFIRM_SPACING`] after the first, and within
+//!   [`PEER_LACKS_PROTOCOL_CONFIRM_WINDOW`] of it, confirms it: dials of that
+//!   key are then answered with [`PeerLacksProtocol`] at once, without
+//!   dialing, for [`PEER_LACKS_PROTOCOL_FIRST_BLOCK`]. Each later refusal
+//!   once a block ended doubles the block, up to
+//!   [`PEER_LACKS_PROTOCOL_MAX_BLOCK`]. The error says how long the block
+//!   still runs ([`PeerLacksProtocol::retry_after`]), so a scheduler waits
+//!   it out instead of its backoff; an unconfirmed refusal says nothing, and
+//!   it backs off as for any failure.
+//! - Any success forgets the key: a dial that connects on the ALPN, or an
+//!   inbound connection from that peer on it ([`note_peer_speaks_protocol`]).
+//! - At most [`PEER_LACKS_PROTOCOL_CAPACITY`] keys are kept; the oldest goes
+//!   first. Restart forgets them all, and so does binding a local endpoint
+//!   again ([`forget_local_endpoint`], from `EndpointConfig::bind`): a
+//!   restarted network starts with no refusals, and two endpoints bound one
+//!   after the other under one key (tests do) never share any.
 //!
 //! The refusal arrives before the server proves its identity, so an on-path
-//! party could forge one. That costs at most this one (peer, ALPN) pair until
-//! the entry expires, the app restarts or the peer dials in on that ALPN; it
-//! never touches authority or stored data.
+//! party could forge one. That costs at most one (peer, ALPN) pair for a
+//! block, until a success, the end of the block or a restart; it never
+//! touches authority or stored data.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -38,27 +49,43 @@ use iroh::{
 /// The TLS alert `no_application_protocol` (RFC 7301 section 3.2).
 pub const NO_APPLICATION_PROTOCOL_ALERT: u8 = 0x78;
 
-/// How long a refusal is remembered at most (D7: until restart or 24 h).
-pub const PEER_LACKS_PROTOCOL_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long after a first refusal a second one may confirm it, at the
+/// earliest: two refusals closer together count as one.
+pub const PEER_LACKS_PROTOCOL_CONFIRM_SPACING: Duration = Duration::from_secs(10);
 
-/// How many (remote endpoint, ALPN) refusals are remembered at once.
+/// How long a first refusal waits for a second one to confirm it.
+pub const PEER_LACKS_PROTOCOL_CONFIRM_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+/// How long a confirmed refusal blocks dials of its key.
+pub const PEER_LACKS_PROTOCOL_FIRST_BLOCK: Duration = Duration::from_secs(10 * 60);
+
+/// The longest block: each later refusal doubles the block up to this (D7:
+/// until restart or 24 h). A refusal this long after a block ended starts
+/// afresh.
+pub const PEER_LACKS_PROTOCOL_MAX_BLOCK: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How many (local endpoint, remote endpoint, ALPN) keys are kept at once.
 pub const PEER_LACKS_PROTOCOL_CAPACITY: usize = 1024;
 
-/// The remote endpoint does not speak the dialed ALPN: it runs an older (or a
-/// different) build. Not a network error, and not retryable until the peer
-/// updates.
+/// The remote endpoint refused the dialed ALPN: it runs an older (or a
+/// different) build, or, for a moment, serves only some of its protocols.
+/// Not a network error.
 #[derive(Clone, PartialEq, Eq, thiserror::Error)]
 pub struct PeerLacksProtocol {
     remote: EndpointId,
     alpn: Box<[u8]>,
+    retry_after: Option<Duration>,
 }
 
 impl PeerLacksProtocol {
+    /// A refusal of `alpn` by `remote`; `retry_after` is how long dials of it
+    /// stay blocked, `None` while the refusal is not confirmed.
     #[must_use]
-    pub fn new(remote: EndpointId, alpn: &[u8]) -> Self {
+    pub fn new(remote: EndpointId, alpn: &[u8], retry_after: Option<Duration>) -> Self {
         Self {
             remote,
             alpn: alpn.into(),
+            retry_after,
         }
     }
 
@@ -73,6 +100,14 @@ impl PeerLacksProtocol {
     pub fn alpn(&self) -> &[u8] {
         &self.alpn
     }
+
+    /// How long dials of this (peer, ALPN) stay blocked: the wait a scheduler
+    /// takes instead of its backoff. `None` for a refusal not yet confirmed,
+    /// which a scheduler retries on its usual backoff.
+    #[must_use]
+    pub const fn retry_after(&self) -> Option<Duration> {
+        self.retry_after
+    }
 }
 
 impl fmt::Display for PeerLacksProtocol {
@@ -82,7 +117,11 @@ impl fmt::Display for PeerLacksProtocol {
             "peer {} does not speak ALPN {}",
             self.remote.fmt_short(),
             String::from_utf8_lossy(&self.alpn)
-        )
+        )?;
+        if let Some(retry_after) = self.retry_after {
+            write!(formatter, " (not dialed for {}s)", retry_after.as_secs())?;
+        }
+        Ok(())
     }
 }
 
@@ -92,6 +131,7 @@ impl fmt::Debug for PeerLacksProtocol {
             .debug_struct("PeerLacksProtocol")
             .field("remote", &self.remote.fmt_short().to_string())
             .field("alpn", &String::from_utf8_lossy(&self.alpn))
+            .field("retry_after", &self.retry_after)
             .finish()
     }
 }
@@ -129,49 +169,71 @@ pub fn connect_error_is_alpn_refusal(error: &ConnectError) -> bool {
     }
 }
 
-/// Dials `destination` on `alpn` through `endpoint`, unless the peer is
-/// remembered to lack `alpn` (then [`PeerLacksProtocol`] at once, without
-/// dialing). A new refusal is remembered.
+/// Dials `destination` on `alpn` through `endpoint`, unless a confirmed
+/// refusal blocks that (local, remote, ALPN) key (then [`PeerLacksProtocol`]
+/// at once, without dialing). A refusal is recorded, a connection forgets
+/// the key.
 pub async fn connect_alpn(
     endpoint: &Endpoint,
     destination: impl Into<EndpointAddr>,
     alpn: &[u8],
 ) -> Result<Connection, AlpnConnectError> {
     let destination = destination.into();
-    let remote = destination.id;
-    if peer_lacks_protocol(remote, alpn) {
-        return Err(PeerLacksProtocol::new(remote, alpn).into());
+    let (local, remote) = (endpoint.id(), destination.id);
+    if let Some(retry_after) = with_table(|table| table.blocked_for(local, remote, alpn, now())) {
+        return Err(PeerLacksProtocol::new(remote, alpn, Some(retry_after)).into());
     }
     match endpoint.connect(destination, alpn).await {
-        Ok(connection) => Ok(connection),
+        Ok(connection) => {
+            note_peer_speaks_protocol(local, remote, alpn);
+            Ok(connection)
+        }
         Err(error) if connect_error_is_alpn_refusal(&error) => {
+            let retry_after = note_peer_refused_protocol(local, remote, alpn);
             tracing::debug!(
                 remote = %remote.fmt_short(),
                 alpn = %String::from_utf8_lossy(alpn),
-                "peer refused the ALPN; it needs to update"
+                ?retry_after,
+                "peer refused the ALPN"
             );
-            remember_peer_lacks_protocol(remote, alpn);
-            Err(PeerLacksProtocol::new(remote, alpn).into())
+            Err(PeerLacksProtocol::new(remote, alpn, retry_after).into())
         }
         Err(error) => Err(error.into()),
     }
 }
 
-/// Whether `remote` is remembered to lack `alpn`.
+/// Whether a confirmed refusal blocks dials from `local` to `remote` on
+/// `alpn` now.
 #[must_use]
-pub fn peer_lacks_protocol(remote: EndpointId, alpn: &[u8]) -> bool {
-    with_table(|table| table.contains(remote, alpn, Instant::now()))
+pub fn peer_lacks_protocol(local: EndpointId, remote: EndpointId, alpn: &[u8]) -> bool {
+    with_table(|table| table.blocked_for(local, remote, alpn, now())).is_some()
 }
 
-/// Remembers that `remote` refused `alpn`.
-pub fn remember_peer_lacks_protocol(remote: EndpointId, alpn: &[u8]) {
-    with_table(|table| table.remember(remote, alpn, Instant::now()));
+/// Records that `remote` refused `alpn` to `local` (what [`connect_alpn`]
+/// does on a refusal), answering how long dials of it are now blocked:
+/// `None` while the refusal is not confirmed.
+pub fn note_peer_refused_protocol(
+    local: EndpointId,
+    remote: EndpointId,
+    alpn: &[u8],
+) -> Option<Duration> {
+    with_table(|table| table.refused(local, remote, alpn, now()))
 }
 
-/// `remote` connected in on `alpn`, so it speaks it: forgets a remembered
-/// refusal.
-pub fn note_peer_speaks_protocol(remote: EndpointId, alpn: &[u8]) {
-    with_table(|table| table.forget(remote, alpn));
+/// `remote` connected with `local` on `alpn`, so it speaks it: forgets its
+/// refusals.
+pub fn note_peer_speaks_protocol(local: EndpointId, remote: EndpointId, alpn: &[u8]) {
+    with_table(|table| table.forget(local, remote, alpn));
+}
+
+/// Forgets every refusal recorded for `local`: it was bound again. O(n) over
+/// the bounded table, once per bind.
+pub fn forget_local_endpoint(local: EndpointId) {
+    with_table(|table| table.forget_local(local));
+}
+
+fn now() -> Instant {
+    Instant::now()
 }
 
 fn with_table<T>(operation: impl FnOnce(&mut RefusalTable) -> T) -> T {
@@ -179,97 +241,192 @@ fn with_table<T>(operation: impl FnOnce(&mut RefusalTable) -> T) -> T {
     let table = TABLE.get_or_init(|| {
         Mutex::new(RefusalTable::new(
             PEER_LACKS_PROTOCOL_CAPACITY,
-            PEER_LACKS_PROTOCOL_TTL,
+            RefusalPolicy::D7,
         ))
     });
     operation(&mut table.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
-type RefusalKey = (EndpointId, Box<[u8]>);
+/// When a refusal confirms and how long it blocks (see the module doc).
+#[derive(Clone, Copy, Debug)]
+struct RefusalPolicy {
+    confirm_spacing: Duration,
+    confirm_window: Duration,
+    first_block: Duration,
+    max_block: Duration,
+}
 
-/// Bounded (remote, ALPN) refusals with one shared lifetime.
+impl RefusalPolicy {
+    const D7: Self = Self {
+        confirm_spacing: PEER_LACKS_PROTOCOL_CONFIRM_SPACING,
+        confirm_window: PEER_LACKS_PROTOCOL_CONFIRM_WINDOW,
+        first_block: PEER_LACKS_PROTOCOL_FIRST_BLOCK,
+        max_block: PEER_LACKS_PROTOCOL_MAX_BLOCK,
+    };
+}
+
+/// (local endpoint, remote endpoint, ALPN).
+type RefusalKey = (EndpointId, EndpointId, Box<[u8]>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refusal {
+    /// One refusal at `first`; dials go on.
+    Pending { first: Instant },
+    /// Confirmed: no dial until `until`. `block` is its length, which the
+    /// next refusal doubles; one past `until + max_block` starts afresh.
+    Blocked { until: Instant, block: Duration },
+}
+
+#[derive(Debug)]
+struct Entry {
+    refusal: Refusal,
+    stamp: u64,
+}
+
+/// Bounded refusals per key.
 ///
-/// Every entry lives for the same `ttl`, so insertion order is expiry order:
-/// `order` is a FIFO of (key, recorded-at) and the oldest record is both the
-/// first to expire and the one evicted at capacity. A record whose key was
-/// forgotten or re-recorded since stays in `order` as a stale record until it
-/// reaches the front, where it is dropped without touching `entries`. Both
-/// collections hold at most `capacity` items.
+/// `order` is a FIFO of (key, stamp), one record per write; a record whose
+/// stamp no longer matches its key's entry is stale and skipped. At capacity
+/// the oldest written key goes first, and `order` is compacted to its live
+/// records once it holds twice the capacity, so both stay bounded and every
+/// operation is amortized O(1).
 #[derive(Debug)]
 struct RefusalTable {
-    entries: HashMap<RefusalKey, Instant>,
-    order: VecDeque<(RefusalKey, Instant)>,
+    entries: HashMap<RefusalKey, Entry>,
+    order: VecDeque<(RefusalKey, u64)>,
+    next_stamp: u64,
     capacity: usize,
-    ttl: Duration,
+    policy: RefusalPolicy,
 }
 
 impl RefusalTable {
-    fn new(capacity: usize, ttl: Duration) -> Self {
+    fn new(capacity: usize, policy: RefusalPolicy) -> Self {
         Self {
             entries: HashMap::new(),
             order: VecDeque::new(),
+            next_stamp: 0,
             capacity: capacity.max(1),
-            ttl,
+            policy,
         }
     }
 
-    fn contains(&mut self, remote: EndpointId, alpn: &[u8], now: Instant) -> bool {
+    /// How long dials of the key stay blocked, if they are; drops a key past
+    /// its use.
+    fn blocked_for(
+        &mut self,
+        local: EndpointId,
+        remote: EndpointId,
+        alpn: &[u8],
+        now: Instant,
+    ) -> Option<Duration> {
         if self.entries.is_empty() {
-            return false;
+            return None;
         }
-        let key = (remote, Box::<[u8]>::from(alpn));
-        match self.entries.get(&key) {
-            None => false,
-            Some(recorded) if self.expired(*recorded, now) => {
+        let key = (local, remote, Box::<[u8]>::from(alpn));
+        let refusal = self.entries.get(&key)?.refusal;
+        match refusal {
+            Refusal::Blocked { until, .. } if now < until => Some(until - now),
+            _ if self.lapsed(refusal, now) => {
                 self.entries.remove(&key);
-                false
+                None
             }
-            Some(_) => true,
+            _ => None,
         }
     }
 
-    fn remember(&mut self, remote: EndpointId, alpn: &[u8], now: Instant) {
-        self.drop_expired_front(now);
-        let key = (remote, Box::<[u8]>::from(alpn));
-        if let Some(recorded) = self.entries.get(&key)
-            && !self.expired(*recorded, now)
-        {
-            // Dials in flight before the first refusal land here; the first
-            // refusal's lifetime stands.
-            return;
+    /// Records a refusal; answers the block it leaves in force.
+    fn refused(
+        &mut self,
+        local: EndpointId,
+        remote: EndpointId,
+        alpn: &[u8],
+        now: Instant,
+    ) -> Option<Duration> {
+        let key = (local, remote, Box::<[u8]>::from(alpn));
+        let policy = self.policy;
+        let next = match self.entries.get(&key).map(|entry| entry.refusal) {
+            Some(refusal) if self.lapsed(refusal, now) => Refusal::Pending { first: now },
+            None => Refusal::Pending { first: now },
+            Some(Refusal::Pending { first }) => {
+                if now.saturating_duration_since(first) < policy.confirm_spacing {
+                    // Too close to the first to tell a lasting refusal from a
+                    // passing one.
+                    return None;
+                }
+                Refusal::Blocked {
+                    until: now + policy.first_block,
+                    block: policy.first_block,
+                }
+            }
+            // A dial that started before the block refused inside it.
+            Some(Refusal::Blocked { until, .. }) if now < until => return Some(until - now),
+            Some(Refusal::Blocked { block, .. }) => {
+                let block = block.saturating_mul(2).min(policy.max_block);
+                Refusal::Blocked {
+                    until: now + block,
+                    block,
+                }
+            }
+        };
+        self.write(key, next);
+        match next {
+            Refusal::Blocked { block, .. } => Some(block),
+            Refusal::Pending { .. } => None,
         }
-        while self.order.len() >= self.capacity {
-            self.pop_front();
-        }
-        self.entries.insert(key.clone(), now);
-        self.order.push_back((key, now));
     }
 
-    fn forget(&mut self, remote: EndpointId, alpn: &[u8]) {
+    fn forget(&mut self, local: EndpointId, remote: EndpointId, alpn: &[u8]) {
         if self.entries.is_empty() {
             return;
         }
-        self.entries.remove(&(remote, Box::<[u8]>::from(alpn)));
+        self.entries
+            .remove(&(local, remote, Box::<[u8]>::from(alpn)));
     }
 
-    fn expired(&self, recorded: Instant, now: Instant) -> bool {
-        now.saturating_duration_since(recorded) >= self.ttl
+    fn forget_local(&mut self, local: EndpointId) {
+        if self.entries.is_empty() {
+            return;
+        }
+        self.entries
+            .retain(|(entry_local, _, _), _| *entry_local != local);
     }
 
-    fn drop_expired_front(&mut self, now: Instant) {
-        while let Some((_, recorded)) = self.order.front() {
-            if !self.expired(*recorded, now) {
-                break;
+    /// Whether `refusal` no longer matters: a first refusal nothing
+    /// confirmed in time, or a block ended so long ago that the next refusal
+    /// starts afresh.
+    fn lapsed(&self, refusal: Refusal, now: Instant) -> bool {
+        match refusal {
+            Refusal::Pending { first } => {
+                now.saturating_duration_since(first) > self.policy.confirm_window
             }
-            self.pop_front();
+            Refusal::Blocked { until, .. } => {
+                now.saturating_duration_since(until) > self.policy.max_block
+            }
         }
     }
 
-    fn pop_front(&mut self) {
-        if let Some((key, recorded)) = self.order.pop_front()
-            && self.entries.get(&key) == Some(&recorded)
-        {
-            self.entries.remove(&key);
+    fn write(&mut self, key: RefusalKey, refusal: Refusal) {
+        let stamp = self.next_stamp;
+        self.next_stamp = self.next_stamp.wrapping_add(1);
+        let replaced = self
+            .entries
+            .insert(key.clone(), Entry { refusal, stamp })
+            .is_some();
+        self.order.push_back((key, stamp));
+        if !replaced {
+            while self.entries.len() > self.capacity {
+                let Some((oldest, stamp)) = self.order.pop_front() else {
+                    break;
+                };
+                if self.entries.get(&oldest).map(|entry| entry.stamp) == Some(stamp) {
+                    self.entries.remove(&oldest);
+                }
+            }
+        }
+        if self.order.len() > self.capacity.saturating_mul(2) {
+            let entries = &self.entries;
+            self.order
+                .retain(|(key, stamp)| entries.get(key).map(|entry| entry.stamp) == Some(*stamp));
         }
     }
 
@@ -298,6 +455,9 @@ mod tests {
             String::new(),
         )))
     }
+
+    const SECOND: Duration = Duration::from_secs(1);
+    const MINUTE: Duration = Duration::from_secs(60);
 
     #[test]
     fn dial_classification_finds_the_alpn_refusal_and_nothing_else() {
@@ -338,74 +498,178 @@ mod tests {
     }
 
     #[test]
-    fn refusal_table_remembers_per_remote_and_alpn_until_the_ttl() {
-        let ttl = Duration::from_secs(60);
-        let mut table = RefusalTable::new(8, ttl);
+    fn one_refusal_does_not_block_and_two_ten_seconds_apart_do() {
+        let mut table = RefusalTable::new(8, RefusalPolicy::D7);
         let start = Instant::now();
-        let (alice, bob) = (endpoint_id(201), endpoint_id(202));
-        assert!(!table.contains(alice, b"/hub/new/1", start));
+        let (local, remote) = (endpoint_id(200), endpoint_id(201));
+        let alpn = b"/hub/new/1".as_slice();
 
-        table.remember(alice, b"/hub/new/1", start);
-        assert!(table.contains(alice, b"/hub/new/1", start + ttl / 2));
-        // Keyed by both halves.
-        assert!(!table.contains(alice, b"/hub/other/1", start));
-        assert!(!table.contains(bob, b"/hub/new/1", start));
-
-        // A second refusal from an in-flight dial keeps the first lifetime.
-        table.remember(alice, b"/hub/new/1", start + ttl / 2);
-        assert!(!table.contains(alice, b"/hub/new/1", start + ttl));
-        assert_eq!(table.len(), 0, "an expired entry is dropped when read");
-
-        // Remembered again after expiry, then forgotten on inbound evidence.
-        table.remember(alice, b"/hub/new/1", start + ttl * 2);
-        assert!(table.contains(alice, b"/hub/new/1", start + ttl * 2));
-        table.forget(alice, b"/hub/new/1");
-        assert!(!table.contains(alice, b"/hub/new/1", start + ttl * 2));
+        assert_eq!(table.refused(local, remote, alpn, start), None);
+        assert_eq!(table.blocked_for(local, remote, alpn, start), None);
+        // A second refusal right after is the same passing refusal.
+        assert_eq!(table.refused(local, remote, alpn, start + 9 * SECOND), None);
+        assert_eq!(
+            table.blocked_for(local, remote, alpn, start + 9 * SECOND),
+            None
+        );
+        // Ten seconds after the first, it confirms: blocked for ten minutes.
+        let confirmed = start + 10 * SECOND;
+        assert_eq!(
+            table.refused(local, remote, alpn, confirmed),
+            Some(PEER_LACKS_PROTOCOL_FIRST_BLOCK)
+        );
+        assert_eq!(
+            table.blocked_for(local, remote, alpn, confirmed + MINUTE),
+            Some(PEER_LACKS_PROTOCOL_FIRST_BLOCK - MINUTE)
+        );
+        // Keyed by every part.
+        assert_eq!(
+            table.blocked_for(local, remote, b"/hub/other/1", confirmed),
+            None
+        );
+        assert_eq!(
+            table.blocked_for(local, endpoint_id(202), alpn, confirmed),
+            None
+        );
+        // A dial in flight before the block refused inside it: no doubling.
+        assert_eq!(
+            table.refused(local, remote, alpn, confirmed + MINUTE),
+            Some(PEER_LACKS_PROTOCOL_FIRST_BLOCK - MINUTE)
+        );
+        // The block ends; the next refusal doubles it, up to the cap.
+        let ended = confirmed + PEER_LACKS_PROTOCOL_FIRST_BLOCK;
+        assert_eq!(table.blocked_for(local, remote, alpn, ended), None);
+        assert_eq!(table.refused(local, remote, alpn, ended), Some(20 * MINUTE));
+        let mut at = ended;
+        let mut block = 20 * MINUTE;
+        for _ in 0..16 {
+            at += block;
+            block = table.refused(local, remote, alpn, at).unwrap();
+        }
+        assert_eq!(block, PEER_LACKS_PROTOCOL_MAX_BLOCK);
+        // Any success forgets it.
+        table.forget(local, remote, alpn);
+        assert_eq!(table.blocked_for(local, remote, alpn, at), None);
+        assert_eq!(table.refused(local, remote, alpn, at), None);
     }
 
     #[test]
-    fn refusal_table_is_bounded_and_evicts_the_oldest() {
-        let mut table = RefusalTable::new(4, Duration::from_secs(60));
+    fn a_first_refusal_lapses_unconfirmed_and_a_block_lapses_after_the_cap() {
+        let mut table = RefusalTable::new(8, RefusalPolicy::D7);
         let start = Instant::now();
+        let (local, remote) = (endpoint_id(203), endpoint_id(204));
+        let alpn = b"a".as_slice();
+        assert_eq!(table.refused(local, remote, alpn, start), None);
+        // Past the confirmation window the next refusal is a new first one.
+        let late = start + PEER_LACKS_PROTOCOL_CONFIRM_WINDOW + SECOND;
+        assert_eq!(table.refused(local, remote, alpn, late), None);
+        let confirmed = late + 10 * SECOND;
+        assert!(table.refused(local, remote, alpn, confirmed).is_some());
+        // A refusal more than the cap after the block ended starts afresh.
+        let much_later =
+            confirmed + PEER_LACKS_PROTOCOL_FIRST_BLOCK + PEER_LACKS_PROTOCOL_MAX_BLOCK + SECOND;
+        assert_eq!(table.blocked_for(local, remote, alpn, much_later), None);
+        assert_eq!(table.len(), 0, "a lapsed key is dropped when read");
+        assert_eq!(table.refused(local, remote, alpn, much_later), None);
+    }
+
+    #[test]
+    fn two_local_endpoints_keep_separate_refusals() {
+        let mut table = RefusalTable::new(8, RefusalPolicy::D7);
+        let start = Instant::now();
+        let (first, second, remote) = (endpoint_id(205), endpoint_id(206), endpoint_id(207));
+        let alpn = b"/hub/device-sync/1".as_slice();
+        table.refused(first, remote, alpn, start);
+        assert!(
+            table
+                .refused(first, remote, alpn, start + 10 * SECOND)
+                .is_some()
+        );
+        assert!(
+            table
+                .blocked_for(first, remote, alpn, start + 11 * SECOND)
+                .is_some()
+        );
+        assert_eq!(
+            table.blocked_for(second, remote, alpn, start + 11 * SECOND),
+            None
+        );
+        // The other endpoint's own first refusal does not block it either.
+        assert_eq!(
+            table.refused(second, remote, alpn, start + 11 * SECOND),
+            None
+        );
+        // A success on one leaves the other's block standing.
+        table.forget(second, remote, alpn);
+        assert!(
+            table
+                .blocked_for(first, remote, alpn, start + 12 * SECOND)
+                .is_some()
+        );
+        // Binding the first again forgets its refusals, and only its.
+        assert!(
+            table
+                .refused(second, remote, alpn, start + 30 * SECOND)
+                .is_none()
+        );
+        assert!(
+            table
+                .refused(second, remote, alpn, start + 40 * SECOND)
+                .is_some()
+        );
+        table.forget_local(first);
+        assert_eq!(
+            table.blocked_for(first, remote, alpn, start + 41 * SECOND),
+            None
+        );
+        assert!(
+            table
+                .blocked_for(second, remote, alpn, start + 41 * SECOND)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn refusals_are_bounded_and_the_oldest_goes_first() {
+        let mut table = RefusalTable::new(4, RefusalPolicy::D7);
+        let start = Instant::now();
+        let local = endpoint_id(208);
         for seed in 0..10u8 {
-            table.remember(
-                endpoint_id(seed),
-                b"/hub/new/1",
-                start + Duration::from_millis(u64::from(seed)),
-            );
+            let at = start + Duration::from_millis(u64::from(seed));
+            table.refused(local, endpoint_id(seed), b"a", at);
+            table.refused(local, endpoint_id(seed), b"a", at + 10 * SECOND);
             assert!(table.entries.len() <= 4);
-            assert!(table.order.len() <= 4);
+            assert!(table.order.len() <= 8);
         }
-        let now = start + Duration::from_secs(1);
+        let now = start + 11 * SECOND;
         for seed in 0..6u8 {
-            assert!(!table.contains(endpoint_id(seed), b"/hub/new/1", now));
+            assert_eq!(table.blocked_for(local, endpoint_id(seed), b"a", now), None);
         }
         for seed in 6..10u8 {
-            assert!(table.contains(endpoint_id(seed), b"/hub/new/1", now));
+            assert!(
+                table
+                    .blocked_for(local, endpoint_id(seed), b"a", now)
+                    .is_some()
+            );
         }
 
-        // Stale records of forgotten keys are dropped first and never evict a
-        // live entry early.
-        let mut table = RefusalTable::new(2, Duration::from_secs(60));
-        table.remember(endpoint_id(1), b"a", start);
-        table.forget(endpoint_id(1), b"a");
-        table.remember(endpoint_id(2), b"a", start);
-        table.remember(endpoint_id(3), b"a", start);
-        assert!(table.contains(endpoint_id(2), b"a", start));
-        assert!(table.contains(endpoint_id(3), b"a", start));
-        assert!(table.order.len() <= 2);
-    }
-
-    #[test]
-    fn expired_records_leave_the_order_queue_on_the_next_refusal() {
-        let ttl = Duration::from_secs(60);
-        let mut table = RefusalTable::new(16, ttl);
-        let start = Instant::now();
-        for seed in 0..5u8 {
-            table.remember(endpoint_id(seed), b"a", start);
-        }
-        table.remember(endpoint_id(99), b"a", start + ttl);
-        assert_eq!(table.order.len(), 1);
-        assert_eq!(table.len(), 1);
+        // A forgotten key's stale record never evicts a live entry early.
+        let mut table = RefusalTable::new(2, RefusalPolicy::D7);
+        table.refused(local, endpoint_id(1), b"a", start);
+        table.forget(local, endpoint_id(1), b"a");
+        table.refused(local, endpoint_id(2), b"a", start);
+        table.refused(local, endpoint_id(3), b"a", start);
+        table.refused(local, endpoint_id(2), b"a", start + 10 * SECOND);
+        table.refused(local, endpoint_id(3), b"a", start + 10 * SECOND);
+        assert!(
+            table
+                .blocked_for(local, endpoint_id(2), b"a", start + 11 * SECOND)
+                .is_some()
+        );
+        assert!(
+            table
+                .blocked_for(local, endpoint_id(3), b"a", start + 11 * SECOND)
+                .is_some()
+        );
     }
 }

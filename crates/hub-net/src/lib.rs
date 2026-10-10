@@ -76,8 +76,10 @@ pub use frame_io::{
 };
 pub use mailbox_probe::{MailboxProbeError, probe_mailbox};
 pub use peer_protocol::{
-    AlpnConnectError, PEER_LACKS_PROTOCOL_CAPACITY, PEER_LACKS_PROTOCOL_TTL, PeerLacksProtocol,
-    connect_alpn, note_peer_speaks_protocol, peer_lacks_protocol,
+    AlpnConnectError, PEER_LACKS_PROTOCOL_CAPACITY, PEER_LACKS_PROTOCOL_CONFIRM_SPACING,
+    PEER_LACKS_PROTOCOL_CONFIRM_WINDOW, PEER_LACKS_PROTOCOL_FIRST_BLOCK,
+    PEER_LACKS_PROTOCOL_MAX_BLOCK, PeerLacksProtocol, connect_alpn, forget_local_endpoint,
+    note_peer_refused_protocol, note_peer_speaks_protocol, peer_lacks_protocol,
 };
 pub use protocols::{
     ConnectionPool, DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler,

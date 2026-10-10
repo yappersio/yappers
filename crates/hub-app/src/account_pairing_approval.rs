@@ -286,10 +286,10 @@ enum PairingAuthorizationStageError {
 
 fn retryable_bootstrap_error(error: &PairingApprovalError) -> bool {
     match error {
-        // D7: the device lacks the protocol; a retry is answered the same from memory.
-        PairingApprovalError::Network(PairingClientError::Connect(error)) => {
-            error.peer_lacks_protocol().is_none()
-        }
+        // D7: a confirmed refusal is answered the same until its block ends.
+        PairingApprovalError::Network(PairingClientError::Connect(error)) => error
+            .peer_lacks_protocol()
+            .is_none_or(|refusal| refusal.retry_after().is_none()),
         PairingApprovalError::Network(
             PairingClientError::Stream(_)
             | PairingClientError::Frame(_)

@@ -151,9 +151,10 @@
 //!   at once; a `BUSY` refusal its own `retry_after_ms`; `UNAUTHORIZED`
 //!   [`UNAUTHORIZED_RETRY`]; a protocol violation [`PROTOCOL_RETRY`]; a
 //!   transport failure none; and a dial that every endpoint of the peer
-//!   refused in the handshake (P-FORWARD-COMPAT D7, `PeerLacksProtocol`)
-//!   `hub_net::PEER_LACKS_PROTOCOL_TTL`, as long as the refusal is
-//!   remembered, so it is never redialed on the backoff. A peer's `BUSY`
+//!   refused in the handshake with a confirmed refusal (P-FORWARD-COMPAT
+//!   D7, `PeerLacksProtocol` with a `retry_after`) the shortest block left,
+//!   so it is never redialed on the backoff meanwhile; an unconfirmed
+//!   refusal backs off as any failed dial. A peer's `BUSY`
 //!   close arrives after the S11a handshake succeeded, so the session was
 //!   installed, and its task ends almost at once with
 //!   [`super::ScopedSyncError::ClosedByPeer`] (see
@@ -2172,10 +2173,9 @@ impl Drop for InboundSlot {
 enum OutboundAttemptOutcome {
     Ordinary(Option<ScopedSyncHandle>),
     /// An ordinary attempt where every endpoint of the peer refused the
-    /// session protocol in the handshake (P-FORWARD-COMPAT D7,
-    /// `PeerLacksProtocol`): its build needs to update, so the pair waits
-    /// out the remembered refusal ([`hub_net::PEER_LACKS_PROTOCOL_TTL`]).
-    OrdinaryPeerLacksProtocol,
+    /// session protocol with a confirmed refusal (P-FORWARD-COMPAT D7,
+    /// `PeerLacksProtocol`): the pair waits out the shortest block left.
+    OrdinaryPeerLacksProtocol(Duration),
     Redemption(Result<ScopedSyncHandle, ScopedInviteRedemptionError>),
     /// ADR 0055 plan slice S25b2: a caller-driven `redeem_join_link`
     /// attempt. Spawned onto this same `outbound_attempts` `JoinSet`, but
@@ -3071,18 +3071,19 @@ async fn run(
                             }
                             Some(
                                 failed @ (OutboundAttemptOutcome::Ordinary(None)
-                                | OutboundAttemptOutcome::OrdinaryPeerLacksProtocol),
+                                | OutboundAttemptOutcome::OrdinaryPeerLacksProtocol(_)),
                             ) => {
                                 if visit_attempt { priorities.note_visit_end(key.0, false, Instant::now()); }
                                 #[cfg(any(test, feature = "scale-lab"))]
                                 super::metrics::record_session_event(
                                     super::metrics::SessionEvent::DialFailed,
                                 );
-                                let floor = matches!(
-                                    failed,
-                                    OutboundAttemptOutcome::OrdinaryPeerLacksProtocol
-                                )
-                                .then_some(hub_net::PEER_LACKS_PROTOCOL_TTL);
+                                let floor = match failed {
+                                    OutboundAttemptOutcome::OrdinaryPeerLacksProtocol(block) => {
+                                        Some(block)
+                                    }
+                                    _ => None,
+                                };
                                 schedule_retry(&mut retries, key, Instant::now(), floor);
                                 if bootstrapping.contains(&key.0) {
                                     *bootstrap_failures.entry(key.0).or_insert(0) += 1;
@@ -5158,10 +5159,11 @@ fn full_jitter(ceiling: Duration) -> Duration {
 }
 
 /// Why an ordinary outbound attempt established nothing: every endpoint of
-/// the peer refused the session protocol (D7), or anything else.
+/// the peer refused the session protocol with a confirmed refusal (D7), dials
+/// of the soonest blocked for the duration it carries, or anything else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum OutboundAttemptFailure {
-    PeerLacksProtocol,
+    PeerLacksProtocol(Duration),
     Other,
 }
 
@@ -5183,10 +5185,10 @@ pub(super) enum OutboundAttemptFailure {
 /// authenticate the peer the attempt names.
 ///
 /// P-FORWARD-COMPAT D7: an attempt where every endpoint of the peer refused
-/// the session protocol in the handshake fails as
+/// the session protocol with a confirmed refusal fails as
 /// [`OutboundAttemptFailure::PeerLacksProtocol`], the one failure the
-/// scheduler does not retry on its backoff; every other is
-/// [`OutboundAttemptFailure::Other`].
+/// scheduler does not retry on its backoff; every other, an unconfirmed
+/// refusal included, is [`OutboundAttemptFailure::Other`].
 pub(super) async fn run_outbound_attempt(
     app: Arc<HubApp>,
     dialer: Arc<dyn ScopedDialer>,
@@ -5240,8 +5242,9 @@ pub(super) async fn run_outbound_attempt(
 
     let dial_each = async {
         let last = endpoint_ids.len().saturating_sub(1);
-        // Whether every endpoint dialed refused the session protocol.
-        let mut lacks_protocol = None;
+        // Every endpoint dialed refused the session protocol with a confirmed
+        // refusal: the shortest block left; `None` once one failed otherwise.
+        let mut blocked: Option<Option<Duration>> = None;
         for (index, endpoint_id) in endpoint_ids.into_iter().enumerate() {
             let remote = match (hint, peer) {
                 (None, SessionPeer::Member(peer_account_id)) => ordinary_member_destination(
@@ -5264,7 +5267,7 @@ pub(super) async fn run_outbound_attempt(
                         ?error,
                         "scoped session runtime: a peer's endpoint route is unusable"
                     );
-                    lacks_protocol = Some(false);
+                    blocked = Some(None);
                     continue;
                 }
             };
@@ -5282,15 +5285,19 @@ pub(super) async fn run_outbound_attempt(
             match established {
                 Ok(established) => return Ok(established),
                 Err(failure) => {
-                    *lacks_protocol.get_or_insert(true) &=
-                        failure == OutboundAttemptFailure::PeerLacksProtocol;
+                    let so_far = blocked.unwrap_or(Some(Duration::MAX));
+                    blocked = Some(match failure {
+                        OutboundAttemptFailure::PeerLacksProtocol(block) => {
+                            so_far.map(|so_far| so_far.min(block))
+                        }
+                        OutboundAttemptFailure::Other => None,
+                    });
                 }
             }
         }
-        Err(if lacks_protocol == Some(true) {
-            OutboundAttemptFailure::PeerLacksProtocol
-        } else {
-            OutboundAttemptFailure::Other
+        Err(match blocked.flatten() {
+            Some(block) => OutboundAttemptFailure::PeerLacksProtocol(block),
+            None => OutboundAttemptFailure::Other,
         })
     };
     let outcome = tokio::time::timeout(SCOPED_SESSION_ESTABLISH_DEADLINE, dial_each).await;
@@ -5406,8 +5413,11 @@ async fn dial_and_handshake(
 ) -> Result<(Arc<dyn ScopedLink>, EstablishedScopedSession), OutboundAttemptFailure> {
     let link = match dialer.dial(remote, ALPN_ROOM_SCOPED_SESSION).await {
         Ok(link) => link,
-        Err(ScopedLinkError::PeerLacksProtocol(_)) => {
-            return Err(OutboundAttemptFailure::PeerLacksProtocol);
+        Err(ScopedLinkError::PeerLacksProtocol(refusal)) => {
+            return Err(refusal.retry_after().map_or(
+                OutboundAttemptFailure::Other,
+                OutboundAttemptFailure::PeerLacksProtocol,
+            ));
         }
         Err(_) => return Err(OutboundAttemptFailure::Other),
     };
@@ -5448,8 +5458,8 @@ async fn ordinary_attempt_outcome(
     }
     match attempt {
         Ok(handle) => OutboundAttemptOutcome::Ordinary(Some(handle)),
-        Err(OutboundAttemptFailure::PeerLacksProtocol) => {
-            OutboundAttemptOutcome::OrdinaryPeerLacksProtocol
+        Err(OutboundAttemptFailure::PeerLacksProtocol(block)) => {
+            OutboundAttemptOutcome::OrdinaryPeerLacksProtocol(block)
         }
         Err(OutboundAttemptFailure::Other) => OutboundAttemptOutcome::Ordinary(None),
     }

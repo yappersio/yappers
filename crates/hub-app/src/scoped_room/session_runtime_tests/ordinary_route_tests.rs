@@ -209,10 +209,11 @@ async fn ordinary_member_without_a_current_card_keeps_endpoint_only_discovery() 
     );
 }
 
-/// Refuses every dial: as a build without the session protocol does in the
-/// handshake (D7), or as an unreachable peer.
+/// Refuses every dial: in the handshake (D7), its refusal confirmed or not,
+/// or as an unreachable peer.
 struct RefusingDialer {
-    lacks_protocol: bool,
+    /// `Some` refuses the protocol, with the block the refusal carries.
+    refusal: Option<Option<Duration>>,
 }
 
 impl ScopedDialer for RefusingDialer {
@@ -221,33 +222,36 @@ impl ScopedDialer for RefusingDialer {
         remote: IrohEndpointAddr,
         alpn: &'a [u8],
     ) -> ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
-        let error = if self.lacks_protocol {
-            ScopedLinkError::PeerLacksProtocol(hub_net::PeerLacksProtocol::new(remote.id, alpn))
-        } else {
-            ScopedLinkError::Unreachable
+        let error = match self.refusal {
+            Some(retry_after) => ScopedLinkError::PeerLacksProtocol(
+                hub_net::PeerLacksProtocol::new(remote.id, alpn, retry_after),
+            ),
+            None => ScopedLinkError::Unreachable,
         };
         Box::pin(async move { Err(error) })
     }
 }
 
-/// D7: a member whose every endpoint refuses the session protocol is told
-/// apart from an unreachable one, so the scheduler waits out the remembered
-/// refusal instead of redialing it on the backoff.
+/// D7: a member whose every endpoint refuses the session protocol with a
+/// confirmed refusal is told apart, with the block, so the scheduler waits it
+/// out; an unconfirmed refusal backs off as an unreachable member does.
 #[tokio::test(start_paused = true)]
 async fn ordinary_member_lacking_the_session_protocol_is_told_apart_from_unreachable() {
     let owner = TestAccount::create("d7-session-owner").await;
     let member = TestAccount::create("d7-session-member").await;
     let (room_id, _) = join_space(&owner, &member, test_now_ms());
-    for (lacks_protocol, expected) in [
+    let block = Duration::from_secs(600);
+    for (refusal, expected) in [
         (
-            true,
-            session_runtime::OutboundAttemptFailure::PeerLacksProtocol,
+            Some(Some(block)),
+            session_runtime::OutboundAttemptFailure::PeerLacksProtocol(block),
         ),
-        (false, session_runtime::OutboundAttemptFailure::Other),
+        (Some(None), session_runtime::OutboundAttemptFailure::Other),
+        (None, session_runtime::OutboundAttemptFailure::Other),
     ] {
         let attempt = session_runtime::run_outbound_attempt(
             Arc::clone(&owner.app),
-            Arc::new(RefusingDialer { lacks_protocol }) as Arc<dyn ScopedDialer>,
+            Arc::new(RefusingDialer { refusal }) as Arc<dyn ScopedDialer>,
             Arc::clone(&owner.device),
             owner.account_id(),
             (
@@ -257,11 +261,7 @@ async fn ordinary_member_lacking_the_session_protocol_is_told_apart_from_unreach
             None,
         )
         .await;
-        assert_eq!(
-            attempt.err(),
-            Some(expected),
-            "lacks protocol: {lacks_protocol}"
-        );
+        assert_eq!(attempt.err(), Some(expected), "refusal: {refusal:?}");
     }
 }
 

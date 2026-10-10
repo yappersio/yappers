@@ -952,7 +952,8 @@ impl AccountSyncUseCases {
                 [crate::StateInvalidationScope::NetworkRoutes],
             );
             // D7: every requirement dials this same device on the same protocol, which it
-            // lacks; the rest of the pass would only be answered the same from memory.
+            // refused; the rest of the pass would only be refused the same. The pass fails
+            // and backs off as usual.
             if detail == "refresh_peer_lacks_protocol" {
                 break;
             }

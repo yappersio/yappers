@@ -296,68 +296,105 @@ async fn outbound_dialer_holds_connection_permits() {
     router.shutdown().await.expect("router shutdown");
 }
 
-/// D7: a peer that does not serve an ALPN refuses it in the handshake
+/// A raw handler that holds its connection, for a router built without the
+/// Hub router's declines: a build that knows only this protocol.
+#[derive(Debug)]
+struct RawHold;
+
+impl iroh::protocol::ProtocolHandler for RawHold {
+    async fn accept(&self, _connection: iroh::endpoint::Connection) -> Result<(), AcceptError> {
+        pending().await
+    }
+}
+
+/// D7: a peer whose build lacks an ALPN refuses it in the handshake
 /// (`no_application_protocol`, 0x178); the dialer classifies that as
-/// `PeerLacksProtocol`, apart from network errors, and answers a second dial
-/// from memory without dialing.
+/// `PeerLacksProtocol`, apart from network errors. One refusal never blocks:
+/// the next dial goes out again (the confirm-then-block policy is tested on
+/// an injected clock in `peer_protocol`). A Hub router that declines what it
+/// does not serve now is never taken for a build that lacks the protocol.
 #[tokio::test]
-async fn dialer_classifies_and_remembers_a_peer_that_lacks_the_protocol() {
+async fn dialer_classifies_a_refusal_and_one_refusal_does_not_block() {
     let server = EndpointConfig::new(SecretKey::from_bytes(&[0xd7; 32]), EndpointMode::LocalOnly)
         .bind()
         .await
         .expect("bind server");
-    let router = HubRouterBuilder::new(server)
-        .accept_handler(HubProtocol::FriendRequest, HoldConnection)
-        .expect("register handler")
-        .spawn()
-        .expect("spawn router");
+    // A build that knows only friend requests.
+    let router = iroh::protocol::Router::builder(server)
+        .accept(HubProtocol::FriendRequest.alpn(), RawHold)
+        .spawn();
     let server_id = router.endpoint().id();
     let client = EndpointConfig::new(SecretKey::from_bytes(&[0xd8; 32]), EndpointMode::LocalOnly)
         .bind()
         .await
         .expect("bind client");
     let lacking = HubProtocol::DeviceCatalog;
-    assert!(!hub_net::peer_lacks_protocol(server_id, lacking.alpn()));
 
-    let error = timeout(
-        Duration::from_secs(10),
-        HubDialer::new(lacking).connect(&client, router.endpoint().addr()),
-    )
-    .await
-    .expect("refusal arrives before the deadline")
-    .expect_err("the server does not serve the protocol");
-    let refusal = error
-        .peer_lacks_protocol()
-        .unwrap_or_else(|| panic!("classified as a missing protocol, got {error:?}"));
-    assert_eq!(refusal.remote(), server_id);
-    assert_eq!(refusal.alpn(), lacking.alpn());
-    assert!(hub_net::peer_lacks_protocol(server_id, lacking.alpn()));
-    // Only that (peer, ALPN) pair: the protocol the peer serves still dials.
-    assert!(!hub_net::peer_lacks_protocol(
-        server_id,
-        HubProtocol::FriendRequest.alpn()
-    ));
+    for attempt in 0..2 {
+        let error = timeout(
+            Duration::from_secs(10),
+            HubDialer::new(lacking).connect(&client, router.endpoint().addr()),
+        )
+        .await
+        .expect("refusal arrives before the deadline")
+        .expect_err("the server does not serve the protocol");
+        let refusal = error
+            .peer_lacks_protocol()
+            .unwrap_or_else(|| panic!("classified as a missing protocol, got {error:?}"));
+        assert_eq!(refusal.remote(), server_id);
+        assert_eq!(refusal.alpn(), lacking.alpn());
+        assert_eq!(
+            refusal.retry_after(),
+            None,
+            "attempt {attempt}: not confirmed"
+        );
+        assert!(!hub_net::peer_lacks_protocol(
+            client.id(),
+            server_id,
+            lacking.alpn()
+        ));
+    }
+    // The protocol the peer serves still dials.
     let served = HubDialer::new(HubProtocol::FriendRequest)
         .connect(&client, router.endpoint().addr())
         .await
         .expect("the served protocol connects");
     served.close(0u8.into(), b"test complete");
     drop(served);
-
-    // With the server gone, a real dial could only time out or fail as a
-    // network error; the remembered refusal answers at once.
     router.shutdown().await.expect("router shutdown");
-    let remembered = timeout(
-        Duration::from_secs(1),
-        HubDialer::new(lacking).connect(&client, router.endpoint().addr()),
+
+    // A Hub router serving part of the protocols on a device key for a while
+    // (pairing, a restore) declines the rest after the handshake: a dialer
+    // sees "not now", never a refusal.
+    let partial = EndpointConfig::new(SecretKey::from_bytes(&[0xd9; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .expect("bind partial server");
+    let partial = HubRouterBuilder::new(partial)
+        .accept_handler(HubProtocol::FriendRequest, HoldConnection)
+        .expect("register handler")
+        .decline_unserved_protocols()
+        .spawn()
+        .expect("spawn partial router");
+    let declined = timeout(
+        Duration::from_secs(10),
+        HubDialer::new(lacking).connect(&client, partial.endpoint().addr()),
     )
     .await
-    .expect("answered without dialing")
-    .expect_err("still remembered");
-    assert!(remembered.peer_lacks_protocol().is_some(), "{remembered:?}");
-
-    // An inbound connection on that protocol proves the peer has it now.
-    hub_net::note_peer_speaks_protocol(server_id, lacking.alpn());
-    assert!(!hub_net::peer_lacks_protocol(server_id, lacking.alpn()));
+    .expect("handshake completes before the deadline")
+    .expect("a known protocol is never refused in the handshake");
+    let closed = timeout(Duration::from_secs(10), declined.closed())
+        .await
+        .expect("declined at once");
+    assert!(
+        matches!(
+            &closed,
+            iroh::endpoint::ConnectionError::ApplicationClosed(close)
+                if close.error_code == 0u32.into()
+        ),
+        "{closed:?}"
+    );
+    drop(declined);
     client.close().await;
+    partial.shutdown().await.expect("partial router shutdown");
 }

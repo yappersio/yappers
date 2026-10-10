@@ -10,7 +10,7 @@ use hub_core::{
     ALPN_ACCOUNT_BACKUP, ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG,
     ALPN_DEVICE_SYNC, ALPN_DM_HISTORY, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO,
     ALPN_MAILBOX, ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_PROFILE_PHOTO,
-    ALPN_VOICE_LINK,
+    ALPN_ROOM_SCOPED_PREVIEW, ALPN_ROOM_SCOPED_SESSION, ALPN_VOICE_LINK,
 };
 use iroh::{
     Endpoint,
@@ -254,6 +254,27 @@ pub enum HubProtocol {
 }
 
 impl HubProtocol {
+    /// Every Hub protocol.
+    pub const ALL: [Self; 17] = [
+        Self::FriendRequest,
+        Self::FriendPacket,
+        Self::DeviceSync,
+        Self::DmHistory,
+        Self::Pairing,
+        Self::Mailbox,
+        Self::DeviceCatalog,
+        Self::PeerGovernance,
+        Self::ManifestRefresh,
+        Self::ByteStream,
+        Self::LiveAudio,
+        Self::AccountRecovery,
+        Self::AccountRecoveryPaged,
+        Self::FriendRecovery,
+        Self::RestoreRendezvous,
+        Self::ProfilePhoto,
+        Self::AccountBackup,
+    ];
+
     #[must_use]
     pub const fn alpn(self) -> &'static [u8] {
         match self {
@@ -311,6 +332,7 @@ pub struct HubRouterBuilder {
     blobs_registered: bool,
     raw_protocols: HashSet<&'static [u8]>,
     voice_link_registered: bool,
+    decline_unserved: bool,
     connection_events: Option<HubConnectionEvents>,
     authority_transfer_resources: AuthorityTransferResources,
 }
@@ -348,6 +370,7 @@ impl HubRouterBuilder {
             blobs_registered: false,
             raw_protocols: HashSet::new(),
             voice_link_registered: false,
+            decline_unserved: false,
             connection_events: None,
             authority_transfer_resources: AuthorityTransferResources::default(),
         }
@@ -447,6 +470,7 @@ impl HubRouterBuilder {
         if self.blobs_registered {
             return Err(HubRouterBuildError::DuplicateBlobProtocol);
         }
+        let handler = NotesPeerSpeaks::new(self.local_endpoint_id, iroh_blobs::ALPN, handler);
         self.inner = self.inner.accept(iroh_blobs::ALPN, handler);
         self.blobs_registered = true;
         Ok(self)
@@ -471,6 +495,7 @@ impl HubRouterBuilder {
         if !self.raw_protocols.insert(alpn) {
             return Err(HubRouterBuildError::DuplicateRawProtocol);
         }
+        let handler = NotesPeerSpeaks::new(self.local_endpoint_id, alpn, handler);
         self.inner = self.inner.accept(alpn, handler);
         Ok(self)
     }
@@ -488,12 +513,26 @@ impl HubRouterBuilder {
         if self.voice_link_registered {
             return Err(HubRouterBuildError::DuplicateVoiceLinkProtocol);
         }
+        let handler = NotesPeerSpeaks::new(self.local_endpoint_id, ALPN_VOICE_LINK, handler);
         self.inner = self.inner.accept(ALPN_VOICE_LINK, handler);
         self.voice_link_registered = true;
         Ok(self)
     }
 
-    pub fn spawn(self) -> Result<Router, HubRouterBuildError> {
+    /// For a router that serves only part of the Hub protocols on a device's
+    /// own long-lived endpoint key for a while -- a device being paired, an
+    /// account being restored. Every other protocol this build knows is
+    /// accepted and closed at once as not served now (code 0, "try again
+    /// later"), instead of being refused in the TLS handshake: a refusal
+    /// tells a dialer the peer's build lacks the protocol (forward-compat
+    /// D7), and this device's build lacks none of them.
+    #[must_use]
+    pub const fn decline_unserved_protocols(mut self) -> Self {
+        self.decline_unserved = true;
+        self
+    }
+
+    pub fn spawn(mut self) -> Result<Router, HubRouterBuildError> {
         if self.protocols.is_empty()
             && !self.blobs_registered
             && self.raw_protocols.is_empty()
@@ -501,7 +540,89 @@ impl HubRouterBuilder {
         {
             return Err(HubRouterBuildError::EmptyRegistry);
         }
+        if !self.decline_unserved {
+            return Ok(self.inner.spawn());
+        }
+        let mut unserved: Vec<&'static [u8]> = HubProtocol::ALL
+            .into_iter()
+            .filter(|protocol| !self.protocols.contains(protocol))
+            .map(HubProtocol::alpn)
+            .collect();
+        unserved.extend(
+            [ALPN_ROOM_SCOPED_SESSION, ALPN_ROOM_SCOPED_PREVIEW]
+                .into_iter()
+                .filter(|alpn| !self.raw_protocols.contains(alpn)),
+        );
+        if !self.voice_link_registered {
+            unserved.push(ALPN_VOICE_LINK);
+        }
+        if !self.blobs_registered {
+            unserved.push(iroh_blobs::ALPN);
+        }
+        for alpn in unserved {
+            self.inner = self.inner.accept(alpn, DeclineUnserved);
+        }
         Ok(self.inner.spawn())
+    }
+}
+
+/// Closes a connection on a protocol its router does not serve now, once the
+/// handshake completed (see [`HubRouterBuilder::decline_unserved_protocols`]).
+#[derive(Debug)]
+struct DeclineUnserved;
+
+impl ProtocolHandler for DeclineUnserved {
+    async fn accept(&self, connection: Connection) -> Result<(), iroh::protocol::AcceptError> {
+        connection.close(
+            iroh::endpoint::VarInt::from_u32(INBOUND_ENDED_CLOSE_CODE),
+            b"protocol not served now",
+        );
+        Ok(())
+    }
+}
+
+/// A raw handler that first notes the peer speaks its ALPN (D7: an inbound
+/// connection on it forgets this endpoint's refusals of that peer and ALPN).
+#[derive(Debug)]
+struct NotesPeerSpeaks {
+    local_endpoint_id: iroh::EndpointId,
+    alpn: &'static [u8],
+    inner: Box<dyn DynProtocolHandler>,
+}
+
+impl NotesPeerSpeaks {
+    fn new(
+        local_endpoint_id: iroh::EndpointId,
+        alpn: &'static [u8],
+        inner: impl Into<Box<dyn DynProtocolHandler>>,
+    ) -> Self {
+        Self {
+            local_endpoint_id,
+            alpn,
+            inner: inner.into(),
+        }
+    }
+}
+
+impl ProtocolHandler for NotesPeerSpeaks {
+    async fn on_accepting(
+        &self,
+        accepting: Accepting,
+    ) -> Result<Connection, iroh::protocol::AcceptError> {
+        self.inner.on_accepting(accepting).await
+    }
+
+    async fn accept(&self, connection: Connection) -> Result<(), iroh::protocol::AcceptError> {
+        crate::peer_protocol::note_peer_speaks_protocol(
+            self.local_endpoint_id,
+            connection.remote_id(),
+            self.alpn,
+        );
+        self.inner.accept(connection).await
+    }
+
+    async fn shutdown(&self) {
+        self.inner.shutdown().await;
     }
 }
 
@@ -574,6 +695,7 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
     async fn accept(&self, connection: Connection) -> Result<(), iroh::protocol::AcceptError> {
         // D7: dialing in on this protocol proves the peer speaks it now.
         crate::peer_protocol::note_peer_speaks_protocol(
+            self.local_endpoint_id,
             connection.remote_id(),
             self.protocol.alpn(),
         );

@@ -106,8 +106,9 @@ pub enum ScopedLinkError {
     /// Establishing the underlying Iroh connection failed.
     #[error("iroh connect failed: {0}")]
     Connect(#[from] ConnectError),
-    /// The remote's build does not speak the dialed ALPN (D7); remembered,
-    /// so a retry answers this again without dialing.
+    /// The remote refused the dialed ALPN in the handshake (D7). A confirmed
+    /// refusal blocks dials for a while, and a retry then answers this again
+    /// without dialing (see `PeerLacksProtocol::retry_after`).
     #[error(transparent)]
     PeerLacksProtocol(#[from] crate::PeerLacksProtocol),
     /// The underlying Iroh connection failed after it was established.
@@ -297,8 +298,6 @@ impl IrohScopedAcceptHandler {
 
 impl ProtocolHandler for IrohScopedAcceptHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        // D7: dialing in on this ALPN proves the peer speaks it now.
-        crate::peer_protocol::note_peer_speaks_protocol(connection.remote_id(), connection.alpn());
         let link: Arc<dyn ScopedLink> = Arc::new(IrohScopedLink {
             connection: connection.clone(),
         });

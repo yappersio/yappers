@@ -346,9 +346,8 @@ pub enum ScopedAttachmentTransferError {
     /// transport failure occurred.
     #[error("connecting to the provider's endpoint over iroh-blobs failed")]
     Connect,
-    /// The provider's build does not speak [`iroh_blobs::ALPN`] (D7,
-    /// `PeerLacksProtocol`): it needs to update. Remembered, so this holder
-    /// is not dialed again for it until the refusal expires.
+    /// The provider refused [`iroh_blobs::ALPN`] in the handshake (D7,
+    /// `PeerLacksProtocol`): its build needs to update.
     #[error("the provider's endpoint does not speak iroh-blobs; it needs to update")]
     PeerLacksProtocol,
     #[error(transparent)]

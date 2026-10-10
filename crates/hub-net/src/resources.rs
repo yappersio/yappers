@@ -1847,8 +1847,9 @@ pub enum HubConnectError {
     Timeout,
     #[error("Iroh connection failed: {0}")]
     Connect(#[from] iroh::endpoint::ConnectError),
-    /// The peer does not speak this protocol yet (D7): not a network error,
-    /// and remembered, so a retry answers this again without dialing.
+    /// The peer refused this protocol in the handshake (D7): not a network
+    /// error. A confirmed refusal blocks dials for a while, and a retry then
+    /// answers this again without dialing (see `PeerLacksProtocol::retry_after`).
     #[error(transparent)]
     PeerLacksProtocol(#[from] crate::PeerLacksProtocol),
 }

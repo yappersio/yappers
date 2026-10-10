@@ -348,7 +348,7 @@ async fn a_device_without_join_previews_needs_to_update() {
         ) -> hub_net::ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
             Box::pin(async move {
                 Err(ScopedLinkError::PeerLacksProtocol(
-                    hub_net::PeerLacksProtocol::new(remote.id, alpn),
+                    hub_net::PeerLacksProtocol::new(remote.id, alpn, None),
                 ))
             })
         }

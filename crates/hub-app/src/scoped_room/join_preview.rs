@@ -167,7 +167,7 @@ pub enum ScopedJoinPreviewStatus {
     Unreachable,
     /// The link's device runs a build without join previews: it refused the
     /// preview protocol in the handshake (D7, `PeerLacksProtocol`) and needs
-    /// to update. Remembered, so it is not asked again until that expires.
+    /// to update.
     NeedsUpdate,
 }
 

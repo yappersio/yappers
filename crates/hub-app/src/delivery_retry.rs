@@ -166,9 +166,9 @@ pub enum ExactDeliveryLane {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ExactDeliveryFailureStage {
     RouteAuthority,
-    /// The peer's build does not speak the dialed protocol (D7): it needs to
-    /// update; the dial is not made again while that is remembered. Ordered
-    /// before `Connect`, so a definite answer outranks a network failure.
+    /// The peer refused the dialed protocol in the handshake (D7): its build
+    /// needs to update. Ordered before `Connect`, so a definite answer
+    /// outranks a network failure.
     PeerLacksProtocol,
     Connect,
     Stream,

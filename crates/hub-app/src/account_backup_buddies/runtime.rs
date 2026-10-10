@@ -122,10 +122,10 @@ async fn meet_due(
                 at: Instant::now() + VERIFIED_FOR,
                 failures: 0,
             },
-            // A buddy whose build lacks the protocol is met again once the
-            // remembered refusal expires (D7).
-            Ok(Err(BackupExchangeError::PeerLacksProtocol)) => Due {
-                at: Instant::now() + hub_net::PEER_LACKS_PROTOCOL_TTL,
+            // A buddy whose every device refused the protocol with a confirmed
+            // refusal is met again once its block ends (D7).
+            Ok(Err(BackupExchangeError::PeerLacksProtocol { retry_after })) => Due {
+                at: Instant::now() + retry_after,
                 failures: schedule.get(&buddy.account).map_or(0, |due| due.failures),
             },
             // A refusal or an unreachable buddy is retried later, never in a tight loop.

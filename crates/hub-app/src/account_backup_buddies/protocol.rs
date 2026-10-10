@@ -48,18 +48,20 @@ pub(crate) enum BackupExchangeError {
     State,
     #[error("no device of the backup buddy answered")]
     Unreachable,
-    /// Every device of the buddy that was dialed runs a build without backup
-    /// buddies (D7, `PeerLacksProtocol`): it needs to update.
+    /// Every device of the buddy that was dialed refused backup buddies with a
+    /// confirmed refusal (D7, `PeerLacksProtocol`): it needs to update, and
+    /// dials of the soonest stay blocked for `retry_after`.
     #[error("the backup buddy needs to update")]
-    PeerLacksProtocol,
+    PeerLacksProtocol { retry_after: std::time::Duration },
 }
 
 impl BackupExchangeError {
-    const fn is_peer_lacks_protocol(&self) -> bool {
-        matches!(
-            self,
-            Self::Connect(hub_net::HubConnectError::PeerLacksProtocol(_))
-        )
+    /// How long a confirmed refusal of the protocol blocks dials of the device.
+    fn refusal_block(&self) -> Option<std::time::Duration> {
+        match self {
+            Self::Connect(error) => error.peer_lacks_protocol()?.retry_after(),
+            _ => None,
+        }
     }
 }
 
@@ -268,8 +270,9 @@ pub(super) async fn meet(
             .map_err(|_| BackupExchangeError::State)?;
     let providers = crate::profile_photo::participants(app, local, local_endpoint, peer, None)
         .map_err(|_| BackupExchangeError::Unauthorized)?;
-    // Whether every device dialed refused the protocol: the buddy needs to update.
-    let mut lacks_protocol = None;
+    // Every device dialed refused the protocol with a confirmed refusal: the shortest block
+    // left; `None` once one failed otherwise.
+    let mut blocked: Option<Option<std::time::Duration>> = None;
     for provider in providers {
         let Ok(address) = crate::profile_photo::provider_address(app, local, peer, provider) else {
             continue;
@@ -277,7 +280,8 @@ pub(super) async fn meet(
         let attempt = meet_device(app, endpoint, address, local, peer, &own, own_copy.as_ref());
         let attempt = attempt.await;
         if let Err(error) = &attempt {
-            *lacks_protocol.get_or_insert(true) &= error.is_peer_lacks_protocol();
+            let so_far = blocked.unwrap_or(Some(std::time::Duration::MAX));
+            blocked = Some(so_far.zip(error.refusal_block()).map(|(a, b)| a.min(b)));
         }
         if let Ok(outcome) = attempt {
             if outcome == MeetOutcome::Verified
@@ -296,10 +300,9 @@ pub(super) async fn meet(
             return Ok(outcome);
         }
     }
-    Err(if lacks_protocol == Some(true) {
-        BackupExchangeError::PeerLacksProtocol
-    } else {
-        BackupExchangeError::Unreachable
+    Err(match blocked.flatten() {
+        Some(retry_after) => BackupExchangeError::PeerLacksProtocol { retry_after },
+        None => BackupExchangeError::Unreachable,
     })
 }
 

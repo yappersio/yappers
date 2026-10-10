@@ -82,6 +82,13 @@ impl PeerState {
     }
 
     fn fail(&mut self, code: &'static str) {
+        self.fail_at(code, None);
+    }
+
+    /// Fails the attempt; `blocked` is how long a confirmed refusal of DM history by this
+    /// device blocks dials of it (D7), waited out instead of the backoff. A later account
+    /// exchange still asks again: a blocked dial is answered from memory at no cost.
+    fn fail_at(&mut self, code: &'static str, blocked: Option<Duration>) {
         if self.ready_during_attempt {
             // A newer successful account exchange supersedes this older attempt's failure.
             self.ready_during_attempt = false;
@@ -90,11 +97,8 @@ impl PeerState {
         }
         self.failures = self.failures.saturating_add(1);
         self.pending = true;
-        if code == PEER_NEEDS_UPDATE {
-            // D7: the device's build lacks DM history. Asked again once the remembered
-            // refusal expires, or at its next account exchange, which a dial answered from
-            // memory costs nothing.
-            self.due = Instant::now() + hub_net::PEER_LACKS_PROTOCOL_TTL;
+        if let Some(blocked) = blocked {
+            self.due = Instant::now() + blocked;
             self.status.syncing = false;
             self.status.error = Some(code);
             return;
@@ -159,8 +163,13 @@ impl PeerState {
     }
 }
 
-/// The failure code of a device whose build lacks DM history (D7).
-const PEER_NEEDS_UPDATE: &str = "peer_needs_update";
+/// How long a confirmed refusal of DM history blocks dials of the device (D7).
+fn refusal_block(error: &DmHistoryError) -> Option<Duration> {
+    match error {
+        DmHistoryError::Connect(error) => error.peer_lacks_protocol()?.retry_after(),
+        _ => None,
+    }
+}
 
 fn retry_delay(failures: u8) -> Duration {
     capped_doubling(
@@ -174,7 +183,7 @@ fn retry_delay(failures: u8) -> Duration {
 fn failure_code(error: &DmHistoryError) -> &'static str {
     match error {
         DmHistoryError::Connect(error) if error.peer_lacks_protocol().is_some() => {
-            PEER_NEEDS_UPDATE
+            "peer_needs_update"
         }
         DmHistoryError::Connect(_) => "peer_unavailable",
         DmHistoryError::Busy => "peer_busy",
@@ -514,7 +523,7 @@ async fn run(
                                 match result {
                                     Ok(report) => state.complete(report),
                                     Err(DmHistoryError::BudgetExhausted(report)) => state.budget_progress(report),
-                                    Err(error) => state.fail(failure_code(&error)),
+                                    Err(error) => state.fail_at(failure_code(&error), refusal_block(&error)),
                                 }
                             } else { state.status.syncing = false; }
                         }

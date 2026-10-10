@@ -147,6 +147,7 @@ mod tests {
         let refusal = crate::PeerLacksProtocol::new(
             iroh::SecretKey::from_bytes(&[0xd7; 32]).public(),
             crate::HubProtocol::Mailbox.alpn(),
+            None,
         );
         assert!(matches!(
             classify(MailboxClientError::Connect(

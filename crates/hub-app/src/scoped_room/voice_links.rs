@@ -1022,9 +1022,12 @@ enum DialFailure {
     Busy {
         retry_after: Duration,
     },
-    /// The peer device's build does not speak the voice link protocol (D7):
-    /// it is not dialed again while the refusal is remembered.
-    PeerLacksProtocol,
+    /// The peer device refused the voice link protocol (D7). A confirmed
+    /// refusal blocks dials for `retry_after`, which the peer waits out; an
+    /// unconfirmed one backs off as any failure.
+    PeerLacksProtocol {
+        retry_after: Option<Duration>,
+    },
     Failed,
 }
 
@@ -1032,8 +1035,10 @@ impl DialFailure {
     fn of(error: &VoiceLinkError) -> Self {
         match error {
             VoiceLinkError::Link(ScopedLinkError::PeerLacksProtocol(refusal)) => {
-                tracing::debug!(%refusal, "scoped voice links: a peer device needs to update");
-                Self::PeerLacksProtocol
+                tracing::debug!(%refusal, "scoped voice links: a peer device refused the protocol");
+                Self::PeerLacksProtocol {
+                    retry_after: refusal.retry_after(),
+                }
             }
             VoiceLinkError::ClosedByPeer {
                 reason,
@@ -1551,16 +1556,18 @@ impl LinkManager {
                 }
                 Flow::Continue
             }
-            Err(DialFailure::PeerLacksProtocol) => {
+            Err(DialFailure::PeerLacksProtocol {
+                retry_after: Some(retry_after),
+            }) => {
                 if let Some(peer) = self.peers.get_mut(&key) {
                     peer.state = PeerState::Waiting {
-                        at: Instant::now() + hub_net::PEER_LACKS_PROTOCOL_TTL,
+                        at: Instant::now() + retry_after,
                         reason: Some(ScopedVoiceLinkRetry::Failed),
                     };
                 }
                 Flow::Continue
             }
-            Err(DialFailure::Failed) => {
+            Err(DialFailure::PeerLacksProtocol { retry_after: None } | DialFailure::Failed) => {
                 self.retry(key, ScopedVoiceLinkRetry::Failed);
                 Flow::Continue
             }

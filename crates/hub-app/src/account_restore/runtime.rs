@@ -689,9 +689,12 @@ async fn attempt(
         );
         let (handler, mut candidates) =
             super::friends::RendezvousHandler::new(nonce, status.endpoint_id, Arc::clone(&secrets));
+        // The restored device's own endpoint key serves only the rendezvous until the restore
+        // ends; friends dialing it on anything else are told "not now", never "lacks it" (D7).
         let listener = hub_net::HubRouterBuilder::new(endpoint.clone())
             .accept_handler(hub_net::HubProtocol::RestoreRendezvous, handler)
             .map_err(|_| Reason::DiscoveryUnavailable)?
+            .decline_unserved_protocols()
             .spawn()
             .map_err(|_| Reason::DiscoveryUnavailable)?;
         *router.lock().unwrap_or_else(PoisonError::into_inner) = Some(listener);
