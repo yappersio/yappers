@@ -61,7 +61,7 @@ const ROLE_MANAGER: ScopedLocalStanding = {
   permissions: ["ban", "kick", "manage_roles", "send_message", "unban", "view_channel"],
 };
 const MEMBER: ScopedLocalStanding = { isOwner: false, permissions: ["send_message", "view_channel"] };
-const FULL_MODERATION = { canKick: true, canBan: true };
+const FULL_MODERATION = { canKick: true, canBan: true, canPurge: false };
 
 describe("SCOPED_PERMISSION_GROUPS", () => {
   it("holds each of the seventeen permissions exactly once, in four groups", () => {
@@ -183,12 +183,20 @@ describe("member row controls", () => {
     expect(
       scopedMemberMenuActions(ROLE_MANAGER, FULL_MODERATION, member({ isAdmin: true })),
     ).toEqual([]);
-    expect(scopedMemberMenuActions(ROLE_MANAGER, { canKick: true, canBan: false }, member())).toEqual(
-      ["kick", "cutUse"],
-    );
+    expect(
+      scopedMemberMenuActions(ROLE_MANAGER, { canKick: true, canBan: false, canPurge: false }, member()),
+    ).toEqual(["kick", "cutUse"]);
     expect(scopedMemberMenuActions(MEMBER, FULL_MODERATION, member())).toEqual(["kick", "ban"]);
     expect(scopedMemberMenuActions(OWNER, null, member())).toEqual([]);
     expect(scopedMemberMenuActions(OWNER, FULL_MODERATION, member({ isLocal: true }))).toEqual([]);
+  });
+
+  it("offers a purge of a member's messages after the ban, where a kick or a ban reaches the row", () => {
+    const purging = { ...FULL_MODERATION, canPurge: true };
+    expect(scopedMemberMenuActions(MEMBER, purging, member())).toEqual(["kick", "ban", "purge"]);
+    expect(scopedMemberMenuActions(ROLE_MANAGER, purging, member({ isAdmin: true }))).toEqual([]);
+    expect(scopedMemberMenuActions(OWNER, purging, member({ isAdmin: true }))).toContain("purge");
+    expect(scopedMemberMenuActions(OWNER, purging, member({ isLocal: true }))).toEqual([]);
   });
 
   it("names a member's roles in the role list's own order, skipping ones it does not know", () => {

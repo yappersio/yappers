@@ -87,6 +87,9 @@ pub(crate) enum ScopedErrorKind {
     /// The Space holds governance this build cannot apply, so it refuses
     /// every management write until an update (P-FORWARD-COMPAT slice 4).
     UpdateRequired,
+    /// The message would break the rate limit, slow mode or the new-member
+    /// wait (P-MODERATION-SCALE): `scoped_send_pacing` says until when.
+    SendPaced,
     Internal,
 }
 
@@ -118,6 +121,7 @@ impl ScopedErrorKind {
             Self::VoiceCallFullCapacity => "scoped_voice_call_full_capacity",
             Self::VoiceCallNeedsUpdate => "scoped_voice_call_needs_update",
             Self::UpdateRequired => "scoped_update_required",
+            Self::SendPaced => "scoped_send_paced",
             Self::Internal => "scoped_internal",
         }
     }
@@ -882,6 +886,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
         E::WordFilterBlocked { .. } => ScopedErrorKind::WordFilterBlocked,
+        E::SendPaced { .. } => ScopedErrorKind::SendPaced,
         E::VoiceCallFull { reason, .. } => voice_call_full_kind(*reason),
         E::KeyBundle(_) => ScopedErrorKind::Internal,
         // The Space holds a record this build cannot apply; the summary carries

@@ -56,7 +56,11 @@ export const spaceAdminMessages = {
       admin_appointed: "Admin appointment",
       admin_removed: "Admin removal",
       ownership_transferred: "Ownership transfer",
-      word_filter_changed: "Word filter change"
+      word_filter_changed: "Word filter change",
+      member_purged: "Member messages deletion",
+      content_pruned: "Old messages deletion",
+      slow_mode_set: "Slow mode change",
+      new_member_wait_set: "New member wait change"
     },
     count: (count: number) => `${count} records on this page`,
   },

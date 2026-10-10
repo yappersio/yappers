@@ -157,6 +157,7 @@ export function canTransferScopedOwnership(
 export type ScopedMemberMenuAction =
   | "kick"
   | "ban"
+  | "purge"
   | "cutUse"
   | "appointAdmin"
   | "removeAdmin"
@@ -164,7 +165,8 @@ export type ScopedMemberMenuAction =
 
 /**
  * What another member's row menu offers the local account, in menu order:
- * a kick and a ban where its moderation standing allows them and
+ * a kick, a ban and a purge of its messages (P-MODERATION-SCALE) where its
+ * moderation standing allows them and
  * `canModerateScopedMember` lets them reach this row, a `manage_roles` holder's
  * "Cut use of the last role change" (P-SPACE-AUTHZ section 4), then the
  * owner's "Make Admin" or "Remove Admin" and "Transfer ownership". Nothing on the local
@@ -173,7 +175,7 @@ export type ScopedMemberMenuAction =
  */
 export function scopedMemberMenuActions(
   standing: ScopedLocalStanding,
-  moderation: { canKick: boolean; canBan: boolean } | null,
+  moderation: { canKick: boolean; canBan: boolean; canPurge: boolean } | null,
   member: ScopedSpaceMember,
 ): ScopedMemberMenuAction[] {
   if (moderation === null || member.isOwner || member.isLocal) return [];
@@ -181,6 +183,7 @@ export function scopedMemberMenuActions(
   if (canModerateScopedMember(standing, member)) {
     if (moderation.canKick) actions.push("kick");
     if (moderation.canBan) actions.push("ban");
+    if (moderation.canPurge) actions.push("purge");
   }
   if (canManageScopedMemberRoles(standing, member)) actions.push("cutUse");
   if (canAppointScopedAdmin(standing, member)) {

@@ -232,6 +232,12 @@ fn draft_writes(
             target: action.target,
         }],
         Action::GovernanceCheckpoint(_) => vec![super::subject::checkpoint_subject(channel)],
+        Action::MemberPurged(_) | Action::ContentPruned(_) => Vec::new(),
+        Action::ChannelSlowModeSet(_) => vec![SubjectKey::ChannelField {
+            channel_id: in_channel()?,
+            field: ChannelField::SlowMode,
+        }],
+        Action::NewMemberWaitSet(_) => vec![SubjectKey::SpaceField(SpaceField::NewMemberWait)],
         // A build never authors what it does not know.
         Action::Unknown(_) => return Err(GovernanceDraftError::Underivable),
     };
@@ -417,7 +423,8 @@ impl GovernanceEvaluator {
 /// The subjects `draft`'s kind reads (the `subject` module's convention):
 /// an invite its target's membership and the Space's history policy; a
 /// denial the Admin class of the incarnation it ends, or of its subject's
-/// current or latest one; a role update by a member its own assignment of
+/// current or latest one, and a purge (P-MODERATION-SCALE) that of its
+/// subject's current or latest one; a role update by a member its own assignment of
 /// the role; an assignment the role, its subject's Admin class and the
 /// Space's owner (plan slice S38); an unassignment its subject's Admin
 /// class.
@@ -432,19 +439,15 @@ fn draft_reads(
             SubjectKey::SpaceField(SpaceField::HistoryPolicy),
         ],
         Action::Denial(denial) => {
-            let membership = denial.grant_operation_id.or_else(|| {
-                let account = denial.subject_account_id;
-                ctx.current_membership(account)
-                    .or_else(|| {
-                        ctx.incarnations(account).into_iter().max_by_key(|node| {
-                            let record = ctx.record(*node);
-                            (record.body().created_at_ms, record.id())
-                        })
-                    })
-                    .map(|node| ctx.record(node).id())
-            });
+            let membership = denial
+                .grant_operation_id
+                .or_else(|| latest_membership(ctx, denial.subject_account_id));
             membership.map(SubjectKey::Admin).into_iter().collect()
         }
+        Action::MemberPurged(purge) => latest_membership(ctx, purge.subject_account_id)
+            .map(SubjectKey::Admin)
+            .into_iter()
+            .collect(),
         Action::RoleUpdated(update) => {
             let incarnation = authority.filter(|first| {
                 ctx.lookup(*first)
@@ -484,6 +487,18 @@ fn draft_reads(
         _ => Vec::new(),
     };
     Ok(reads)
+}
+
+/// `account`'s current membership incarnation, or else its latest one.
+fn latest_membership(ctx: &Ctx<'_>, account: AccountId) -> Option<RoomOperationId> {
+    ctx.current_membership(account)
+        .or_else(|| {
+            ctx.incarnations(account).into_iter().max_by_key(|node| {
+                let record = ctx.record(*node);
+                (record.body().created_at_ms, record.id())
+            })
+        })
+        .map(|node| ctx.record(node).id())
 }
 
 /// The header of an acceptance of the invite `invite_id`, whose body and

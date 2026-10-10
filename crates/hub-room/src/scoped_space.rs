@@ -59,7 +59,7 @@ pub use fold::{
 pub use judge::{
     AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLoss, GrantLosses,
     LaneChainId, LanePosition, LaneStanding, PermissionLayer, PermissionOverrideLayer,
-    PermissionOverrideLoss, StatementReading, lane_standing_at,
+    PermissionOverrideLoss, StatementReading, lane_holds_at, lane_standing_at,
 };
 pub use profile::{
     LaneChainOperations, LaneForks, LaneOverlay, LaneProfile, LaneSegment, LaneVerdict,
@@ -589,6 +589,19 @@ pub enum ScopedRejectReason {
     WordFilterPermissionDenied,
     #[error("issuer lacks moderate_messages permission for approving held messages")]
     MessageApprovalPermissionDenied,
+    /// P-MODERATION-SCALE: a purge needs `delete_others_messages`.
+    #[error("issuer lacks delete_others_messages permission for a purge")]
+    PurgePermissionDenied,
+    #[error("the owner the purge had seen cannot be purged")]
+    OwnerCannotBePurged,
+    /// P-MODERATION-SCALE: a prune needs `manage_channels` and
+    /// `delete_others_messages` in its channel.
+    #[error("issuer lacks manage_channels or delete_others_messages permission for a prune")]
+    PrunePermissionDenied,
+    #[error("issuer lacks manage_channels permission for slow mode")]
+    SlowModePermissionDenied,
+    #[error("issuer lacks manage_space permission for the new-member wait")]
+    NewMemberWaitPermissionDenied,
     /// P-FORWARD-COMPAT slice 4: the record's kind, a value or critical field
     /// of it, or a subject it names is unknown to this build, which stores it
     /// without effect.
@@ -654,6 +667,10 @@ impl ScopedRejectReason {
                 | Self::OwnershipTransferNotOwner
                 | Self::WordFilterPermissionDenied
                 | Self::MessageApprovalPermissionDenied
+                | Self::PurgePermissionDenied
+                | Self::PrunePermissionDenied
+                | Self::SlowModePermissionDenied
+                | Self::NewMemberWaitPermissionDenied
         )
     }
 }

@@ -3113,7 +3113,7 @@ async fn nothing_queued_for_a_banned_member_is_written() {
     owner
         .app
         .scoped_rooms()
-        .ban_member(&owner.device, room_id, member.account_id(), 2_200)
+        .ban_member(&owner.device, room_id, member.account_id(), None, 2_200)
         .expect("the owner bans the member");
     settle().await;
 

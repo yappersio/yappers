@@ -139,6 +139,10 @@ const ownerStanding: ScopedSpaceModeration = {
   canBan: true,
   canUnban: true,
   canLeave: false,
+  canPurge: false,
+  canPrune: false,
+  canSetNewMemberWait: false,
+  newMemberWaitMinutes: 0,
   bans: [{ accountId: BANNED_ACCOUNT_ID, banOperationIds: ["f".repeat(64)] }],
 };
 
@@ -147,6 +151,10 @@ const memberStanding: ScopedSpaceModeration = {
   canBan: false,
   canUnban: false,
   canLeave: true,
+  canPurge: false,
+  canPrune: false,
+  canSetNewMemberWait: false,
+  newMemberWaitMinutes: 0,
   bans: [],
 };
 
@@ -433,6 +441,10 @@ describe("ScopedMemberPanel roles and Admins", () => {
     canBan: true,
     canUnban: false,
     canLeave: true,
+    canPurge: false,
+    canPrune: false,
+    canSetNewMemberWait: false,
+    newMemberWaitMinutes: 0,
     bans: [],
   };
 

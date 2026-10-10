@@ -15,8 +15,9 @@ describe("moderation settings permission split", () => {
       expect(canOpenSpaceSettings(false, [bit])).toBe(true);
       expect(spaceSettingsSections(false, [bit])).toContain("moderation");
       const html = renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}>
-        <ScopedModerationSection spaceId={"a".repeat(64)} channels={[]} membersEntry={null} rolesEntry={null}
-          canDeleteOthers={bit === "delete_others_messages"} canModerateMessages={can.moderateMessages} />
+        <ScopedModerationSection spaceId={"a".repeat(64)} spaceName="Space" channels={[]} membersEntry={null}
+          rolesEntry={null} canDeleteOthers={bit === "delete_others_messages"}
+          canModerateMessages={can.moderateMessages} canPrune={false} />
       </I18nProvider>);
       expect(html).toContain("log marker");
       expect(html.includes("queue marker")).toBe(bit === "moderate_messages");

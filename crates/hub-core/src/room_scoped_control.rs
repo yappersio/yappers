@@ -1,6 +1,10 @@
 //! Access, invitation and denial controls carried by scoped signed operations.
 //! These checks bind canonical shape and partition, not effective authority.
 
+pub use crate::room_moderation_controls::{
+    RoomChannelSlowModeSetAction, RoomContentPrunedAction, RoomMemberPurgedAction,
+    RoomNewMemberWaitSetAction,
+};
 pub use crate::room_permission_controls::{
     RoomChannelPermissionOverrideSetAction, RoomPermissionOverrideTarget,
     RoomSpaceEveryonePermissionsSetAction,
@@ -198,7 +202,14 @@ open_kind!(
     // stores it without effect and keeps its full history.
     GOVERNANCE_CHECKPOINT = 40,
     SPACE_EVERYONE_PERMISSIONS_SET = 41,
-    CHANNEL_PERMISSION_OVERRIDE_SET = 43
+    CHANNEL_PERMISSION_OVERRIDE_SET = 43,
+    // P-MODERATION-SCALE: a member's purge and the new-member wait in
+    // SPACE_GOVERNANCE, a prune and slow mode in the channel's own
+    // CHANNEL_AUTHORITY scope. Odd codes: they change what content counts.
+    MEMBER_PURGED = 45,
+    CONTENT_PRUNED = 47,
+    CHANNEL_SLOW_MODE_SET = 49,
+    NEW_MEMBER_WAIT_SET = 51
 );
 // Test round 1, T34: how a word-filter entry matches -- a whole word, or a
 // word's start, for suffixed forms -- and what a match does: masks the
@@ -1801,6 +1812,10 @@ pub enum DecodedRoomScopedControlAction {
     GovernanceCheckpoint(RoomGovernanceCheckpointAction),
     SpaceEveryonePermissionsSet(RoomSpaceEveryonePermissionsSetAction),
     ChannelPermissionOverrideSet(RoomChannelPermissionOverrideSetAction),
+    MemberPurged(RoomMemberPurgedAction),
+    ContentPruned(RoomContentPrunedAction),
+    ChannelSlowModeSet(RoomChannelSlowModeSetAction),
+    NewMemberWaitSet(RoomNewMemberWaitSetAction),
     /// A record this build cannot apply (P-FORWARD-COMPAT slice 4): only
     /// [`decode_room_scoped_control_action`] reports it, through
     /// [`crate::room_scoped_governance::GovernanceRecord::decode_action`],
@@ -1939,6 +1954,22 @@ impl RoomScopedControlAction {
         body: &RoomChannelPermissionOverrideSetAction,
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::CHANNEL_PERMISSION_OVERRIDE_SET, body)
+    }
+    pub fn member_purged(body: &RoomMemberPurgedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::MEMBER_PURGED, body)
+    }
+    pub fn content_pruned(body: &RoomContentPrunedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CONTENT_PRUNED, body)
+    }
+    pub fn channel_slow_mode_set(
+        body: &RoomChannelSlowModeSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_SLOW_MODE_SET, body)
+    }
+    pub fn new_member_wait_set(
+        body: &RoomNewMemberWaitSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::NEW_MEMBER_WAIT_SET, body)
     }
     pub fn target_invite_accepted(
         body: &RoomTargetInviteAcceptanceAction,
@@ -2238,6 +2269,18 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::ChannelPermissionOverrideSet)
             }
+            RoomScopedControlKind::MEMBER_PURGED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::MemberPurged),
+            RoomScopedControlKind::CONTENT_PRUNED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::ContentPruned),
+            RoomScopedControlKind::CHANNEL_SLOW_MODE_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::ChannelSlowModeSet)
+            }
+            RoomScopedControlKind::NEW_MEMBER_WAIT_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::NewMemberWaitSet)
+            }
             kind => Err(CanonicalWireError::Unknown(UnknownPart::Kind(kind.code()))),
         }
     }
@@ -2361,6 +2404,13 @@ pub fn decode_room_scoped_control_action(
         DecodedRoomScopedControlAction::WordFilterSet(_)
         | DecodedRoomScopedControlAction::WordFilterEntriesSet(_) => public,
         DecodedRoomScopedControlAction::MessageApproved(_) => channel,
+        // P-MODERATION-SCALE: a purge names an account, never a channel, and
+        // the new-member wait is Space-wide; a prune and slow mode reach only
+        // the channel's readers, as its name does.
+        DecodedRoomScopedControlAction::MemberPurged(_)
+        | DecodedRoomScopedControlAction::NewMemberWaitSet(_) => public,
+        DecodedRoomScopedControlAction::ContentPruned(_)
+        | DecodedRoomScopedControlAction::ChannelSlowModeSet(_) => channel,
         // P-SPACE-CHECKPOINTS: a checkpoint covers the scope it is written
         // in, the Space's or, since slice SC5, after its genesis a channel's
         // own, which only its readers receive.

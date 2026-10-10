@@ -1225,6 +1225,10 @@ fn admitting_messages_builds_no_governance_state() {
     const MESSAGE_BATCH: usize = 100;
     let owner = TestAccount::create("s46m-cost-owner");
     let member = TestAccount::create("s46m-cost-member");
+    // A burst past the rate limit on purpose; the pacing rules have tests of their own.
+    for account in [&owner, &member] {
+        account.app.scoped_room_runtime.index_knobs().pace_freely();
+    }
     let room_id = space_with_member(&owner, &member, 1_000);
     let channel_id = owner
         .app

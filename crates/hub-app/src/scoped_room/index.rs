@@ -148,7 +148,12 @@ use super::{
 };
 use crate::HubApp;
 
+mod moderation;
 mod own_read;
+pub(super) use moderation::{
+    CoveredRows, author_creates_before, content_created_at, count_covered, covered_objects_page,
+    pacing_exempt,
+};
 use own_read::{bootstrap_own_read, own_read_needs_bootstrap};
 pub(super) use own_read::{reconcile_own_read_for_commit, reconcile_own_read_through};
 
@@ -1693,9 +1698,9 @@ impl<'a> Rows<'a> {
 
 /// Whether a governance operation changes nothing a content judgment reads
 /// (design section 5.1 "Skipping"): names and topics, categories and placements,
-/// the avatar, pins, the history policy, mailbox routes and new invites, and
-/// the word filter and its approvals (test round 1, T34), which only the
-/// read side applies.
+/// the avatar, pins, the history policy, mailbox routes and new invites, the
+/// word filter and its approvals (test round 1, T34), and the moderation
+/// records (P-MODERATION-SCALE), which only the read side applies.
 fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
     matches!(
         decode_room_scoped_control_action(operation),
@@ -1714,9 +1719,37 @@ fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::WordFilterSet(_)
             | DecodedRoomScopedControlAction::WordFilterEntriesSet(_)
             | DecodedRoomScopedControlAction::MessageApproved(_)
+            | DecodedRoomScopedControlAction::MemberPurged(_)
+            | DecodedRoomScopedControlAction::ContentPruned(_)
+            | DecodedRoomScopedControlAction::ChannelSlowModeSet(_)
+            | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
             | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
             | DecodedRoomScopedControlAction::Unknown(_))
     )
+}
+
+/// The channels whose shown messages a moderation record among `operations`
+/// changes (P-MODERATION-SCALE): a prune's or slow mode's own, and every
+/// channel `state` holds for a purge or the new-member wait.
+fn moderated_channels(
+    state: &GovernanceState,
+    operations: &[SignedRoomScopedOperation],
+) -> BTreeSet<RoomChannelId> {
+    let mut channels = BTreeSet::new();
+    for operation in operations {
+        match decode_room_scoped_control_action(operation) {
+            Ok(
+                DecodedRoomScopedControlAction::MemberPurged(_)
+                | DecodedRoomScopedControlAction::NewMemberWaitSet(_),
+            ) => channels.extend(state.channels().map(|(channel_id, _)| channel_id)),
+            Ok(
+                DecodedRoomScopedControlAction::ContentPruned(_)
+                | DecodedRoomScopedControlAction::ChannelSlowModeSet(_),
+            ) => channels.extend(operation.unsigned.id_body.scope.channel_id),
+            _ => {}
+        }
+    }
+    channels
 }
 
 /// Whether a governance operation is a loss (design section 5.5), which the
@@ -3068,6 +3101,7 @@ impl<'a> IndexBatch<'a> {
                 &timeline_key(topic, row.created_at_ms, operation_id),
                 timeline_value(row),
             );
+            self.write_author_row(topic, operation_id, row, true);
             self.counter_appended(row.chain.lane.channel_id, operation_id);
         }
         if let Some(message_id) = row.message_id {
@@ -3621,8 +3655,14 @@ impl<'a> IndexBatch<'a> {
                 let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
                 let key = timeline_key(topic, row.created_at_ms, operation_id);
                 match (was_listed, row.listed()) {
-                    (false, true) => self.rows.put(Table::Timeline, &key, timeline_value(&row)),
-                    (true, false) => self.rows.delete(Table::Timeline, &key),
+                    (false, true) => {
+                        self.rows.put(Table::Timeline, &key, timeline_value(&row));
+                        self.write_author_row(topic, operation_id, &row, true);
+                    }
+                    (true, false) => {
+                        self.rows.delete(Table::Timeline, &key);
+                        self.write_author_row(topic, operation_id, &row, false);
+                    }
                     _ => {}
                 }
                 self.derive_message(operation_id, derived_before)?;
@@ -3875,6 +3915,11 @@ impl<'a> IndexBatch<'a> {
         );
         channels.extend(changed_epochs.iter().map(|(channel_id, _)| *channel_id));
         self.state = None;
+        // P-MODERATION-SCALE: a moderation record changes no content row, only
+        // what its channels show, which their unread counters count again.
+        for channel_id in moderated_channels(&*self.state()?, operations) {
+            self.counter_stale(channel_id);
+        }
         self.snapshot_losses(operations)?;
         if self.permission_work_pending()? {
             // Cutoff records in the same permission loss batch must not fall
@@ -5972,7 +6017,8 @@ impl ScopedRoomUseCases {
     /// device stores that create with effect and shows it (ADR 0055 plan
     /// slice S46d, design section 3.6): what an edit or a tombstone binds, read
     /// from its content and message rows. `None` for any other operation,
-    /// and for a create this device does not store, gave no effect or holds.
+    /// and for a create this device does not store, gave no effect, holds or
+    /// a moderation rule covers (P-MODERATION-SCALE).
     pub(super) fn indexed_message(
         &self,
         room_id: RoomId,
@@ -5989,9 +6035,7 @@ impl ScopedRoomUseCases {
         {
             return Ok(None);
         }
-        let state = batch.state()?;
-        let chain_state = batch.chain_state(create.chain, &state)?;
-        if chain_state.profile.at(create.seq).held[ContentKind::Create.need().index()].is_some() {
+        if !batch.listing(create_operation_id, &create)?.shown {
             return Ok(None);
         }
         let operation = batch
@@ -6012,13 +6056,15 @@ impl ScopedRoomUseCases {
 
 /// One message of a channel as a reader names it (ADR 0055 plan slice
 /// S46f): its create, that create's creation time, whether it shows --
-/// stored with effect and not held -- and whether a tombstone with effect
-/// deletes it.
+/// stored with effect, not held and no moderation rule covering it -- whether
+/// a moderation rule covers it (P-MODERATION-SCALE, `moderation`), and
+/// whether a tombstone with effect deletes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ListedMessage {
     pub(super) create_operation_id: RoomOperationId,
     pub(super) created_at_ms: u64,
     pub(super) shown: bool,
+    pub(super) moderated: bool,
     pub(super) deleted: bool,
 }
 
@@ -6031,18 +6077,25 @@ impl IndexBatch<'_> {
         create: &ContentRow,
     ) -> Result<ListedMessage, ScopedRoomError> {
         self.require_permission_fresh(create.chain.lane.channel_id)?;
-        let shown = if create.standing == ContentStanding::Effective {
+        let (shown, moderated) = if create.standing == ContentStanding::Effective {
             let state = self.state()?;
             let chain_state = self.chain_state(create.chain, &state)?;
-            chain_state.profile.at(create.seq).held[ContentKind::Create.need().index()].is_none()
+            let held = chain_state.profile.at(create.seq).held[ContentKind::Create.need().index()]
+                .is_some();
+            let moderated = !held
+                && self
+                    .moderation_cover(create_operation_id, create)?
+                    .is_some();
+            (!held && !moderated, moderated)
         } else {
-            false
+            (false, false)
         };
         let message = self.message(create_operation_id, create)?;
         Ok(ListedMessage {
             create_operation_id,
             created_at_ms: create.created_at_ms,
             shown,
+            moderated,
             deleted: message.tombstones > 0,
         })
     }
@@ -6666,15 +6719,19 @@ pub(super) fn chain_positions_after(
         .collect()
 }
 
-/// Whether gossip forwards the stored operation `operation_id` (ADR 0055
-/// plan slice S46g, design section 6.1): every one but a writer-lane
-/// operation this device holds back -- one on an epoch not announced yet,
-/// or at a position its chain's profile holds -- which travels by
-/// anti-entropy alone. An operation without effect is forwarded.
+/// Whether gossip forwards the stored operation `operation_id` of `room_id`
+/// (ADR 0055 plan slice S46g, design section 6.1): every one but a
+/// writer-lane operation this device holds back -- one on an epoch not
+/// announced yet, at a position its chain's profile holds, or a create a
+/// moderation rule leaves without effect (P-MODERATION-SCALE, so a flood
+/// stops at the first honest hop) -- which travels by anti-entropy alone.
+/// An operation the judge gave no effect is forwarded.
 pub(super) fn gossip_forwards(
-    store: &Store,
+    app: &HubApp,
+    room_id: RoomId,
     operation_id: RoomOperationId,
 ) -> Result<bool, ScopedRoomError> {
+    let store = app.store();
     let Some(raw) = store.room_scoped_index_get(Table::Content, &content_key(operation_id))? else {
         return Ok(true);
     };
@@ -6699,7 +6756,15 @@ pub(super) fn gossip_forwards(
         return Ok(true);
     };
     let (_, chain_state) = ChainState::decode(&chain_key, &raw)?;
-    Ok(chain_state.profile.at(row.seq).held[row.kind.need().index()].is_none())
+    if chain_state.profile.at(row.seq).held[row.kind.need().index()].is_some() {
+        return Ok(false);
+    }
+    if row.kind != ContentKind::Create {
+        return Ok(true);
+    }
+    Ok(IndexBatch::new(app, room_id)
+        .moderation_cover(operation_id, &row)?
+        .is_none())
 }
 
 /// The lock every admission and [`ensure_index_ready`]'s own rebuild take for `room_id`, so
@@ -7504,6 +7569,11 @@ impl ScopedRoomUseCases {
             .operation(create_row.chain.lane_scope, create_operation_id)?
             .ok_or_else(corrupt)?;
         let listed = batch.listing(create_operation_id, &create_row)?;
+        // P-MODERATION-SCALE: a create a moderation rule covers has no
+        // effect, as one the judge gave none.
+        if listed.moderated {
+            return Ok(None);
+        }
         if !listed.shown {
             return Ok(Some(ResolvedMessage {
                 create,
@@ -7863,10 +7933,21 @@ pub(super) struct IndexTestKnobs {
     derives: std::sync::atomic::AtomicUsize,
     /// The rows the last admission's commit wrote (PERF1).
     admission_rows: std::sync::Mutex<Option<AdmissionRows>>,
+    /// P-MODERATION-SCALE: this app neither paces its sends nor judges
+    /// content by the rate limit, lane times, slow mode or the new-member
+    /// wait, for a test about something else that sends in bursts.
+    pace_freely: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(test)]
 impl IndexTestKnobs {
+    pub(super) fn pace_freely(&self) {
+        self.pace_freely
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub(super) fn paces_freely(&self) -> bool {
+        self.pace_freely.load(std::sync::atomic::Ordering::Relaxed)
+    }
     fn note_upgrade_work(&self, records: usize) {
         self.upgrade_work
             .fetch_add(records, std::sync::atomic::Ordering::Relaxed);

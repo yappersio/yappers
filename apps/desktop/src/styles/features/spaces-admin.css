@@ -771,6 +771,27 @@
   font-weight: 600;
 }
 
+/* P-MODERATION-SCALE: a pacing setting's refusal, and a purge's or prune's choices in its confirmation. */
+.hub-scope-space-settings.hub-part-setting-error {
+  margin: 0;
+  color: var(--hub-danger-ink);
+  font: var(--hub-type-caption);
+}
+
+.hub-scope-space-purge.hub-part-root,
+.hub-scope-space-prune.hub-part-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hub-scope-space-purge.hub-part-count,
+.hub-scope-space-prune.hub-part-count {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+}
+
 .hub-scope-space-avatar-editor.hub-part-root {
   display: flex;
   align-items: center;

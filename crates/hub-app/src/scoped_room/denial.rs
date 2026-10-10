@@ -182,8 +182,8 @@ use hub_room::{AcceptedRoomAccountAuthority, GovernanceState, ScopedRejectReason
 use hub_store::Store;
 
 use super::{
-    ScopedRoomError, ScopedRoomUseCases, authoring, epoch_rotation::AccountDevices, governance,
-    index, projection,
+    ScopedPurgeWindow, ScopedRoomError, ScopedRoomUseCases, authoring,
+    epoch_rotation::AccountDevices, governance, index, projection,
 };
 use crate::StateInvalidationScope;
 
@@ -247,6 +247,7 @@ impl ScopedRoomUseCases {
             room_id,
             RoomScopedDenialKind::GRANT_REVOKED,
             subject_account_id,
+            None,
             now_ms,
         )
     }
@@ -258,13 +259,18 @@ impl ScopedRoomUseCases {
     /// join link or approved request -- until an unban observes this ban.
     /// Needs `ban`; the account need not be a member, but the owner can
     /// never be banned and an account already banned is refused
-    /// ([`ScopedRoomError::AccountBanned`]). Returns the ban's own operation
-    /// id, the one an unban names.
+    /// ([`ScopedRoomError::AccountBanned`]). With `purge`, the same batch
+    /// also purges the account's messages within that window
+    /// (P-MODERATION-SCALE, `super::purge`), which needs
+    /// `delete_others_messages` as well and is refused before anything is
+    /// signed without it. Returns the ban's own operation id, the one an
+    /// unban names.
     pub fn ban_member(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
         subject_account_id: AccountId,
+        purge: Option<ScopedPurgeWindow>,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         self.author_denial(
@@ -272,6 +278,7 @@ impl ScopedRoomUseCases {
             room_id,
             RoomScopedDenialKind::ACCOUNT_BANNED,
             subject_account_id,
+            purge,
             now_ms,
         )
     }
@@ -298,6 +305,7 @@ impl ScopedRoomUseCases {
             room_id,
             RoomScopedDenialKind::MEMBER_LEFT,
             account_id,
+            None,
             now_ms,
         )
     }
@@ -487,6 +495,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         kind: RoomScopedDenialKind,
         subject_account_id: AccountId,
+        purge: Option<ScopedPurgeWindow>,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
@@ -500,6 +509,9 @@ impl ScopedRoomUseCases {
         authoring::require_space_member(&state, room_id, account_id)?;
         let grant_operation_id =
             denial_incarnation(&state, room_id, kind, account_id, subject_account_id)?;
+        if purge.is_some() {
+            super::purge::require_purge(&state, account_id, subject_account_id)?;
+        }
 
         // The subject's Space-scope chains are cut at what the denial's own
         // causal past holds (P-SPACE-AUTHZ slice AZ0): it lists none.
@@ -527,6 +539,21 @@ impl ScopedRoomUseCases {
             now_ms,
         )?;
         let denial_operation_id = denial.unsigned.operation_id;
+        let mut revocations = vec![denial];
+        // P-MODERATION-SCALE: a ban's purge rides in its batch, after it.
+        if let Some(window) = purge {
+            let control = super::purge::purge_control(subject_account_id, window, now_ms)?;
+            let purge = governance::sign(
+                &self.app,
+                device,
+                space,
+                &local_authority,
+                &control,
+                &revocations,
+                now_ms,
+            )?;
+            revocations.push(purge);
+        }
 
         // ADR 0055 plan slice S18: the denial changes this Space's own
         // member list; a leave also takes the Space off the leaver's own
@@ -536,6 +563,9 @@ impl ScopedRoomUseCases {
             invalidations.push(StateInvalidationScope::SpaceList);
         }
         invalidations.push(StateInvalidationScope::Space { room_id });
+        if purge.is_some() {
+            invalidations.extend(super::purge::content_invalidations(&self.app, room_id)?);
+        }
         // ADR 0055 plan slice S32: a kick or ban by a `manage_channels`
         // holder also rotates, in this same batch, every channel whose
         // current epoch the denial leaves with a device that lost access
@@ -548,7 +578,7 @@ impl ScopedRoomUseCases {
         self.author_loss_batch(
             device,
             local_authority,
-            vec![denial],
+            revocations,
             rotate,
             invalidations,
             now_ms,

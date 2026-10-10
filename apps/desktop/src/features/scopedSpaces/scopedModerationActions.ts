@@ -15,12 +15,18 @@
 //
 // ADR 0055 plan slice S36b: the owner's Admin appointment and removal run
 // behind the same confirmation, through `scopedRoleActions.ts`.
+//
+// P-MODERATION-SCALE: a ban may purge the member's messages in its own batch,
+// and a purge runs alone from the member's menu; the channels it changes
+// refresh through the backend's own invalidations.
 
 import {
   scopedBanMember,
   scopedKickMember,
   scopedLeaveSpace,
+  scopedPurgeMember,
   scopedUnbanMember,
+  type ScopedPurgeWindow,
 } from "../../bridge/scopedModerationBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { CALL_NOT_ENDED, endSpaceCall } from "../calls/callImpact";
@@ -43,6 +49,7 @@ import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 export type ScopedModerationTarget =
   | { kind: "kick"; accountId: string }
   | { kind: "ban"; accountId: string }
+  | { kind: "purge"; accountId: string }
   | { kind: "leave" }
   | { kind: "appointAdmin"; accountId: string }
   | { kind: "removeAdmin"; accountId: string }
@@ -61,6 +68,7 @@ export function moderationTargetListed(
   const { entries } = store.getState();
   switch (target.kind) {
     case "ban":
+    case "purge":
       return true;
     case "leave": {
       const list = entries[SCOPED_SPACE_LIST_KEY];
@@ -96,13 +104,28 @@ export async function banScopedMemberAction(
   store: ScopedSpaceQueryStore,
   spaceId: string,
   accountId: string,
+  purge: ScopedPurgeWindow | null,
 ): Promise<ScopedActionResult> {
   try {
-    await scopedBanMember(spaceId, accountId);
+    await scopedBanMember(spaceId, accountId, purge);
     await Promise.all([
       fetchScopedSpaceMembers(store, spaceId),
       fetchScopedSpaceModeration(store, spaceId),
     ]);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+/** Deletes the member's messages within `window` for everyone (P-MODERATION-SCALE). */
+export async function purgeScopedMemberAction(
+  spaceId: string,
+  accountId: string,
+  window: ScopedPurgeWindow,
+): Promise<ScopedActionResult> {
+  try {
+    await scopedPurgeMember(spaceId, accountId, window);
     return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };
@@ -139,17 +162,20 @@ export async function leaveScopedSpaceAction(
   }
 }
 
-/** Runs `target`'s own action once its confirmation is given. */
+/** Runs `target`'s own action once its confirmation is given, a ban or purge with the window chosen there. */
 export function runScopedModerationAction(
   store: ScopedSpaceQueryStore,
   spaceId: string,
   target: ScopedModerationTarget,
+  purge: ScopedPurgeWindow | null = null,
 ): Promise<ScopedActionResult> {
   switch (target.kind) {
     case "kick":
       return kickScopedMemberAction(store, spaceId, target.accountId);
     case "ban":
-      return banScopedMemberAction(store, spaceId, target.accountId);
+      return banScopedMemberAction(store, spaceId, target.accountId, purge);
+    case "purge":
+      return purgeScopedMemberAction(spaceId, target.accountId, purge ?? "hour");
     case "leave":
       return leaveScopedSpaceAction(store, spaceId);
     case "appointAdmin":

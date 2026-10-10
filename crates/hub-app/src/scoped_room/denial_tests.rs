@@ -653,7 +653,7 @@ async fn unban_and_a_fresh_invite_found_a_new_membership_the_old_cutoffs_leave_a
     let ban_id = owner
         .app
         .scoped_rooms()
-        .ban_member(&owner.device, room_id, bob_account, 3_000)
+        .ban_member(&owner.device, room_id, bob_account, None, 3_000)
         .expect("owner bans bob");
     let owner_space = space_state(&owner, room_id);
     assert!(owner_space.is_banned(bob_account));
@@ -910,7 +910,7 @@ async fn denial_refusals_are_typed_and_author_nothing() {
         ScopedRejectReason::KickPermissionDenied
     ));
     assert!(rejected(
-        use_cases.ban_member(&bob.device, room_id, carol_account, 2_010),
+        use_cases.ban_member(&bob.device, room_id, carol_account, None, 2_010),
         ScopedRejectReason::BanPermissionDenied
     ));
     assert!(rejected(
@@ -922,7 +922,7 @@ async fn denial_refusals_are_typed_and_author_nothing() {
         ScopedRejectReason::OwnerCannotBeDenied
     ));
     assert!(rejected(
-        use_cases.ban_member(&bob.device, room_id, owner_account, 2_040),
+        use_cases.ban_member(&bob.device, room_id, owner_account, None, 2_040),
         ScopedRejectReason::OwnerCannotBeDenied
     ));
     let owner_use_cases = owner.app.scoped_rooms();
@@ -947,10 +947,10 @@ async fn denial_refusals_are_typed_and_author_nothing() {
     assert_eq!(space_operation_count(&owner), owner_before);
 
     owner_use_cases
-        .ban_member(&owner.device, room_id, carol_account, 2_090)
+        .ban_member(&owner.device, room_id, carol_account, None, 2_090)
         .expect("owner bans carol");
     assert!(matches!(
-        owner_use_cases.ban_member(&owner.device, room_id, carol_account, 2_100),
+        owner_use_cases.ban_member(&owner.device, room_id, carol_account, None, 2_100),
         Err(ScopedRoomError::AccountBanned { account_id, .. }) if account_id == carol_account
     ));
     assert_eq!(space_operation_count(&owner), owner_before + 1);
@@ -1015,7 +1015,7 @@ async fn banned_account_is_refused_an_invite_a_join_request_and_an_acceptance() 
     owner
         .app
         .scoped_rooms()
-        .ban_member(&owner.device, room_id, dave_account, 1_020)
+        .ban_member(&owner.device, room_id, dave_account, None, 1_020)
         .expect("owner bans dave before he joins");
 
     let banned = |result: Result<(), ScopedRoomError>| {
@@ -1075,7 +1075,7 @@ async fn banned_invitee_is_refused_at_the_handshake() {
     owner
         .app
         .scoped_rooms()
-        .ban_member(&owner.device, room_id, dave_account, 1_020)
+        .ban_member(&owner.device, room_id, dave_account, None, 1_020)
         .expect("owner bans dave");
 
     let network = MemoryNetwork::new();

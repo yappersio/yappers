@@ -16,18 +16,27 @@
 //! `self.operations` -- and reads the clock only after that, under the lock
 //! its commit runs under, so a write that waited for the lock never carries a
 //! time from before the writes that ran while it waited.
+//!
+//! P-MODERATION-SCALE adds a member's purge (alone, or in a ban's batch), a
+//! prune of old content, slow mode, the new-member wait, the dry runs that
+//! count what a purge or prune deletes here, and a composer's pacing. A
+//! purge window is `"hour"`, `"day"`, `"week"` or `"all"`.
 
-use hub_app::{ScopedRoomError, ScopedSpaceBan, ScopedSpaceModeration};
-use hub_core::ids::RoomOperationId;
+use hub_app::{
+    ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow, ScopedRoomError, ScopedSendPace,
+    ScopedSendPacing, ScopedSpaceBan, ScopedSpaceModeration,
+};
+use hub_core::ids::{RoomChannelId, RoomOperationId};
 use hub_crypto::DeviceKeyBundle;
 use serde::Serialize;
 
 use crate::latency_trace::CommandTrace;
 
+use super::scoped_roles::{ScopedOperationsResponse, scoped_operations_response};
 use super::scoped_space_settings::ScopedOperationResponse;
 use super::scoped_spaces::{
     map_scoped_projection_error, map_scoped_room_error, parse_scoped_account_id,
-    parse_scoped_room_id, scoped_stale_binding,
+    parse_scoped_channel_id, parse_scoped_room_id, scoped_invalid_input, scoped_stale_binding,
 };
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
@@ -41,7 +50,87 @@ pub struct ScopedSpaceModerationResponse {
     can_ban: bool,
     can_unban: bool,
     can_leave: bool,
+    can_purge: bool,
+    can_prune: bool,
+    can_set_new_member_wait: bool,
+    new_member_wait_minutes: u16,
     bans: Vec<ScopedSpaceBanDto>,
+}
+
+/// Mirrors [`ScopedPurgePreview`]: at least `messages`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedPurgePreviewResponse {
+    messages: u64,
+    capped: bool,
+}
+
+/// Mirrors [`ScopedPrunePreview`]: at least `messages` and `attachments`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedPrunePreviewResponse {
+    messages: u64,
+    attachments: u64,
+    oldest_at_ms: Option<u64>,
+    capped: bool,
+}
+
+/// Mirrors [`ScopedSendPacing`]; `wait.pace` is `"tooFast"`, `"slowMode"`
+/// or `"newMemberWait"`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedSendPacingResponse {
+    slow_mode_seconds: u16,
+    new_member_wait_minutes: u16,
+    exempt: bool,
+    wait: Option<ScopedSendWaitDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedSendWaitDto {
+    pace: &'static str,
+    until_ms: u64,
+}
+
+pub(super) const fn scoped_send_pace_name(pace: ScopedSendPace) -> &'static str {
+    match pace {
+        ScopedSendPace::TooFast => "tooFast",
+        ScopedSendPace::SlowMode => "slowMode",
+        ScopedSendPace::NewMemberWait => "newMemberWait",
+    }
+}
+
+fn scoped_send_pacing_response(pacing: ScopedSendPacing) -> ScopedSendPacingResponse {
+    ScopedSendPacingResponse {
+        slow_mode_seconds: pacing.slow_mode_seconds,
+        new_member_wait_minutes: pacing.new_member_wait_minutes,
+        exempt: pacing.exempt,
+        wait: pacing.wait.map(|wait| ScopedSendWaitDto {
+            pace: scoped_send_pace_name(wait.pace),
+            until_ms: wait.until_ms,
+        }),
+    }
+}
+
+/// A purge window's wire name.
+fn parse_purge_window(value: &str) -> Result<ScopedPurgeWindow, DesktopStateError> {
+    match value {
+        "hour" => Ok(ScopedPurgeWindow::LastHour),
+        "day" => Ok(ScopedPurgeWindow::LastDay),
+        "week" => Ok(ScopedPurgeWindow::LastWeek),
+        "all" => Ok(ScopedPurgeWindow::All),
+        _ => Err(scoped_invalid_input()),
+    }
+}
+
+/// Every channel id of `channel_ids`, `None` for every channel.
+fn parse_channel_ids(
+    channel_ids: Option<Vec<String>>,
+) -> Result<Option<Vec<RoomChannelId>>, DesktopStateError> {
+    channel_ids
+        .map(|ids| ids.iter().map(|id| parse_scoped_channel_id(id)).collect())
+        .transpose()
 }
 
 #[derive(Debug, Serialize)]
@@ -70,6 +159,10 @@ fn scoped_space_moderation_response(
         can_ban: moderation.can_ban,
         can_unban: moderation.can_unban,
         can_leave: moderation.can_leave,
+        can_purge: moderation.can_purge,
+        can_prune: moderation.can_prune,
+        can_set_new_member_wait: moderation.can_set_new_member_wait,
+        new_member_wait_minutes: moderation.new_member_wait_minutes,
         bans: moderation
             .bans
             .into_iter()
@@ -96,19 +189,180 @@ impl DesktopState {
     }
 
     /// Needs `ban`; the account need not be a member, but the owner and an
-    /// account already banned are refused (ADR 0055 plan slice S36a).
+    /// account already banned are refused (ADR 0055 plan slice S36a). With
+    /// `purge`, the ban also deletes the account's messages within that
+    /// window (P-MODERATION-SCALE), which needs `delete_others_messages`.
     pub async fn scoped_ban_member(
         &self,
         space_id: String,
         account_id: String,
+        purge: Option<String>,
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let account_id = parse_scoped_account_id(&account_id)?;
+        let purge = purge.as_deref().map(parse_purge_window).transpose()?;
         let scoped = self.app.scoped_rooms();
         self.scoped_moderation_write(|device, now| {
-            scoped.ban_member(device, room_id, account_id, now)
+            scoped.ban_member(device, room_id, account_id, purge, now)
         })
         .await
+    }
+
+    /// Deletes the account's messages within `window` for everyone
+    /// (P-MODERATION-SCALE); needs `delete_others_messages`, never the
+    /// owner, an Admin only by the owner.
+    pub async fn scoped_purge_member(
+        &self,
+        space_id: String,
+        account_id: String,
+        window: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let account_id = parse_scoped_account_id(&account_id)?;
+        let window = parse_purge_window(&window)?;
+        let scoped = self.app.scoped_rooms();
+        self.scoped_moderation_write(|device, now| {
+            scoped.purge_member_messages(device, room_id, account_id, window, now)
+        })
+        .await
+    }
+
+    /// How many of the account's messages within `window` this device holds:
+    /// what a purge's confirmation shows. Signs nothing.
+    pub async fn scoped_purge_preview(
+        &self,
+        space_id: String,
+        account_id: String,
+        window: String,
+    ) -> Result<ScopedPurgePreviewResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let account_id = parse_scoped_account_id(&account_id)?;
+        let window = parse_purge_window(&window)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let preview: ScopedPurgePreview = self
+            .app
+            .scoped_rooms()
+            .purge_preview(room_id, account_id, window, now_ms()?)
+            .map_err(map_scoped_room_error)?;
+        Ok(ScopedPurgePreviewResponse {
+            messages: preview.messages,
+            capped: preview.capped,
+        })
+    }
+
+    /// Deletes the content signed before `before_ms` of `channel_ids`, or of
+    /// every text channel when `None`, keeping pinned messages when
+    /// `keep_pinned` (P-MODERATION-SCALE); needs `manage_channels` and
+    /// `delete_others_messages`. Answers one operation id per channel.
+    pub async fn scoped_prune_content(
+        &self,
+        space_id: String,
+        channel_ids: Option<Vec<String>>,
+        before_ms: u64,
+        keep_pinned: bool,
+    ) -> Result<ScopedOperationsResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_ids = parse_channel_ids(channel_ids)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = now_ms().map(|now| {
+            self.app.scoped_rooms().prune_content(
+                device.signing_device(),
+                room_id,
+                channel_ids.as_deref(),
+                before_ms,
+                keep_pinned,
+                now,
+            )
+        });
+        device.lock();
+        let operation_ids = result?.map_err(map_scoped_room_error)?;
+        Ok(scoped_operations_response(operation_ids))
+    }
+
+    /// What a prune would delete here: the dry run its dialog shows. Signs
+    /// nothing.
+    pub async fn scoped_prune_preview(
+        &self,
+        space_id: String,
+        channel_ids: Option<Vec<String>>,
+        before_ms: u64,
+        keep_pinned: bool,
+    ) -> Result<ScopedPrunePreviewResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_ids = parse_channel_ids(channel_ids)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let preview: ScopedPrunePreview = self
+            .app
+            .scoped_rooms()
+            .prune_preview(room_id, channel_ids.as_deref(), before_ms, keep_pinned)
+            .map_err(map_scoped_room_error)?;
+        Ok(ScopedPrunePreviewResponse {
+            messages: preview.messages,
+            attachments: preview.attachments,
+            oldest_at_ms: preview.oldest_at_ms,
+            capped: preview.capped,
+        })
+    }
+
+    /// Sets a channel's slow mode in seconds, 0 for off (P-MODERATION-SCALE);
+    /// needs `manage_channels`.
+    pub async fn scoped_set_slow_mode(
+        &self,
+        space_id: String,
+        channel_id: String,
+        seconds: u16,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let scoped = self.app.scoped_rooms();
+        self.scoped_moderation_write(|device, now| {
+            scoped.set_channel_slow_mode(device, room_id, channel_id, seconds, now)
+        })
+        .await
+    }
+
+    /// Sets the Space's new-member posting wait in minutes, 0 for off
+    /// (P-MODERATION-SCALE); needs `manage_space`.
+    pub async fn scoped_set_new_member_wait(
+        &self,
+        space_id: String,
+        minutes: u16,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let scoped = self.app.scoped_rooms();
+        self.scoped_moderation_write(|device, now| {
+            scoped.set_new_member_wait(device, room_id, minutes, now)
+        })
+        .await
+    }
+
+    /// A composer's pacing in one channel: its slow mode, the Space's
+    /// new-member wait, and how long the local account's next message waits
+    /// (P-MODERATION-SCALE). Signs nothing.
+    pub async fn scoped_send_pacing(
+        &self,
+        space_id: String,
+        channel_id: String,
+    ) -> Result<ScopedSendPacingResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let pacing = self
+            .app
+            .scoped_rooms()
+            .send_pacing(room_id, channel_id)
+            .map_err(map_scoped_room_error)?;
+        Ok(scoped_send_pacing_response(pacing))
     }
 
     /// Needs `unban`; lifts every ban of the account in force here and
@@ -373,12 +627,16 @@ mod tests {
                 "canBan": true,
                 "canUnban": true,
                 "canLeave": false,
+                "canPurge": true,
+                "canPrune": true,
+                "canSetNewMemberWait": true,
+                "newMemberWaitMinutes": 0,
                 "bans": [],
             })
         );
 
         let banned = owner
-            .scoped_ban_member(space_id.clone(), member_account_id.clone())
+            .scoped_ban_member(space_id.clone(), member_account_id.clone(), None)
             .await
             .unwrap();
         let banned = serde_json::to_value(banned).unwrap();
@@ -401,7 +659,7 @@ mod tests {
         assert_eq!(member_count(members), 1, "a ban ends the membership");
         assert!(matches!(
             owner
-                .scoped_ban_member(space_id.clone(), member_account_id.clone())
+                .scoped_ban_member(space_id.clone(), member_account_id.clone(), None)
                 .await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
         ));
@@ -469,6 +727,10 @@ mod tests {
                 "canBan": false,
                 "canUnban": false,
                 "canLeave": true,
+                "canPurge": false,
+                "canPrune": false,
+                "canSetNewMemberWait": false,
+                "newMemberWaitMinutes": 0,
                 "bans": [],
             })
         );
@@ -478,7 +740,13 @@ mod tests {
                 .scoped_kick_member(space_id.clone(), stranger.clone())
                 .await,
             member
-                .scoped_ban_member(space_id.clone(), stranger.clone())
+                .scoped_ban_member(space_id.clone(), stranger.clone(), None)
+                .await,
+            member
+                .scoped_purge_member(space_id.clone(), stranger.clone(), "all".to_owned())
+                .await,
+            member
+                .scoped_set_new_member_wait(space_id.clone(), 10)
                 .await,
             member.scoped_unban_member(space_id.clone(), stranger).await,
             member
@@ -508,7 +776,13 @@ mod tests {
                 .scoped_kick_member("not-a-space".to_owned(), valid.clone())
                 .await,
             state
-                .scoped_ban_member(valid.clone(), "short".to_owned())
+                .scoped_ban_member(valid.clone(), "short".to_owned(), None)
+                .await,
+            state
+                .scoped_ban_member(valid.clone(), valid.clone(), Some("month".to_owned()))
+                .await,
+            state
+                .scoped_purge_member(valid.clone(), valid.clone(), "forever".to_owned())
                 .await,
             state.scoped_unban_member(valid, "A".repeat(64)).await,
             state.scoped_leave_space("x".repeat(64)).await,

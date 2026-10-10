@@ -1,0 +1,560 @@
+//! P-MODERATION-SCALE: the content index's read of a Space's moderation.
+//!
+//! A listed create a moderation rule covers (`hub_room::content_moderation`)
+//! shows nowhere: [`IndexBatch::listing`] reads it as not shown and
+//! [`ScopedRoomUseCases::resolve_message_in_state`] as stored without
+//! effect, so pages, single views, pins, search, replies, unread counts and
+//! attachment liveness all leave it out alike.
+//!
+//! # Author rows
+//!
+//! The rate limit and slow mode read an author's previous creates in a
+//! channel by signed time, merged across its devices. Beside each listed
+//! create's timeline row the index keeps a second timeline row under the
+//! author's own pseudo-topic of the channel ([`author_topic`]): a BLAKE3
+//! derive-key of the channel's topic and the account, which no gossip topic
+//! can equal. They are written and dropped with the timeline row, so a
+//! rebuild writes them too; content stored before them has none, which the
+//! rules read as no previous create (the proposal's migration: "the rows
+//! fill as content is admitted"). Reading the latest few is a handful of
+//! reverse point reads, however busy the channel.
+
+use std::cell::RefCell;
+
+use hub_core::{
+    channel_object::derive_channel_object_commitment_digest,
+    ids::ChannelObjectCommitmentDigest,
+    limits::{
+        ALLOWED_CLOCK_SKEW_MS, SPACE_MESSAGE_RATE_LIMIT_CREATES, SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS,
+    },
+    room_permissions::RoomPermissions,
+};
+use hub_room::{
+    MODERATION_EXEMPT, ModerationCover, lane_holds_at, over_rate_limit, within_new_member_wait,
+    within_slow_mode,
+};
+use hub_store::message_payload_refs_key;
+
+use super::*;
+
+/// The derive-key context of an author's pseudo-topic (see the module doc).
+const AUTHOR_TOPIC_CONTEXT: &str = "hub.room-scoped-author-timeline.v1";
+
+/// The pseudo-topic `account_id`'s listed creates in the channel `topic`
+/// names are kept under a second time (see the module doc).
+pub(in crate::scoped_room) fn author_topic(
+    topic: RoomScopeId,
+    account_id: AccountId,
+) -> RoomScopeId {
+    let mut hasher = blake3::Hasher::new_derive_key(AUTHOR_TOPIC_CONTEXT);
+    hasher.update(topic.as_bytes());
+    hasher.update(account_id.as_bytes());
+    RoomScopeId::from_bytes(*hasher.finalize().as_bytes())
+}
+
+/// Whether `account_id` is exempt from the rate limit, slow mode and the
+/// new-member wait in `state` now (decision D5): it holds
+/// `delete_others_messages` or `moderate_messages`, as the owner holds every
+/// bit. What an honest client paces its next message by; a stored create is
+/// judged where it rests instead ([`IndexBatch::exempt_at`]).
+pub(in crate::scoped_room) fn pacing_exempt(
+    state: &GovernanceState,
+    account_id: AccountId,
+) -> bool {
+    state
+        .permission_of(account_id)
+        .is_some_and(|held| held.intersection(MODERATION_EXEMPT) != RoomPermissions::NONE)
+}
+
+/// The signed times of `account_id`'s listed creates in the channel `topic`
+/// at or after `floor_ms` and strictly before `before`, newest first, at
+/// most `limit`, read from the committed index.
+pub(in crate::scoped_room) fn author_creates_before(
+    store: &Store,
+    topic: RoomScopeId,
+    account_id: AccountId,
+    before_position: Option<TimelinePosition>,
+    floor_ms: u64,
+    limit: usize,
+) -> Result<Vec<u64>, ScopedRoomError> {
+    let author = author_topic(topic, account_id);
+    let floor = timeline_key(author, floor_ms, RoomOperationId::from_bytes(ZERO_ID));
+    let ceiling = match before_position {
+        Some((created_at_ms, operation_id)) => {
+            before(&timeline_key(author, created_at_ms, operation_id))
+        }
+        None => timeline_key(author, u64::MAX, RoomOperationId::from_bytes(MAX_ID)).to_vec(),
+    };
+    if ceiling.as_slice() < floor.as_slice() {
+        return Ok(Vec::new());
+    }
+    store
+        .room_scoped_index_range_reverse(Table::Timeline, &floor, &ceiling, limit)?
+        .iter()
+        .map(|(key, _)| timeline_position(key).map(|(created_at_ms, _)| created_at_ms))
+        .collect()
+}
+
+/// When the stored writer-lane operation `operation_id` of `room_id` was
+/// signed, if this device stores it: what an honest author's next lane
+/// operation is signed no earlier than.
+pub(in crate::scoped_room) fn content_created_at(
+    app: &HubApp,
+    room_id: RoomId,
+    operation_id: RoomOperationId,
+) -> Result<Option<u64>, ScopedRoomError> {
+    Ok(IndexBatch::new(app, room_id)
+        .content(operation_id)?
+        .map(|row| row.created_at_ms))
+}
+
+impl IndexBatch<'_> {
+    /// Puts or drops `row`'s author row beside its timeline row in `topic`,
+    /// for the create `operation_id` (see the module doc).
+    pub(super) fn write_author_row(
+        &mut self,
+        topic: RoomScopeId,
+        operation_id: RoomOperationId,
+        row: &ContentRow,
+        listed: bool,
+    ) {
+        let key = timeline_key(
+            author_topic(topic, row.chain.lane.account_id),
+            row.created_at_ms,
+            operation_id,
+        );
+        if listed {
+            self.rows.put(Table::Timeline, &key, Vec::new());
+        } else {
+            self.rows.delete(Table::Timeline, &key);
+        }
+    }
+
+    /// The signed times of the listed creates of `row`'s author in its
+    /// channel before the create `operation_id` it stores, newest first,
+    /// at or after `floor_ms`, at most `limit`: one reverse point read each,
+    /// under this batch's writes.
+    fn previous_creates(
+        &self,
+        operation_id: RoomOperationId,
+        row: &ContentRow,
+        floor_ms: u64,
+        limit: usize,
+    ) -> Result<Vec<u64>, ScopedRoomError> {
+        let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
+        let author = author_topic(topic, row.chain.lane.account_id);
+        let floor = timeline_key(author, floor_ms, RoomOperationId::from_bytes(ZERO_ID));
+        let mut ceiling = before(&timeline_key(author, row.created_at_ms, operation_id));
+        let mut times = Vec::with_capacity(limit);
+        while times.len() < limit && ceiling.as_slice() >= floor.as_slice() {
+            let Some((key, _)) = self.rows.last(Table::Timeline, &floor, &ceiling)? else {
+                break;
+            };
+            times.push(timeline_position(&key)?.0);
+            ceiling = before(&key);
+        }
+        Ok(times)
+    }
+
+    /// The anchor in force at `row`'s lane position, if any: its chain's
+    /// latest `ANCHORED` or `OPENED` anchor at or below it.
+    fn anchor_at(&self, row: &ContentRow) -> Result<Option<RoomScopedAnchor>, ScopedRoomError> {
+        let (start, _) = row.chain.positions(0, 0);
+        let end = row
+            .chain
+            .position_key(row.seq, RoomOperationId::from_bytes(MAX_ID));
+        self.rows
+            .last(Table::LaneAnchors, &start, &end)?
+            .map(|(_, value)| decode_canonical_body::<RoomScopedAnchor>(&value))
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    /// Whether the author of the create stored as `row`, anchored by
+    /// `anchor`, was exempt from pacing where it rests (decision D5,
+    /// `hub_room::lane_holds_at`): a later demotion leaves an earlier burst
+    /// shown, and a later promotion leaves an earlier paced create hidden.
+    /// A source counts when the lane's anchor there holds it or, for a
+    /// position no anchor covers, when it was signed no later than the create
+    /// plus the skew. An account that never held an exempting bit costs no
+    /// more than a look at its grants.
+    fn exempt_at(
+        &mut self,
+        row: &ContentRow,
+        anchor: Option<&RoomScopedAnchor>,
+        state: &GovernanceState,
+    ) -> Result<bool, ScopedRoomError> {
+        let lane = &row.chain.lane;
+        let owner = state.owner() == Some((lane.account_id, lane.membership));
+        let ever =
+            |had: RoomPermissions| had.intersection(MODERATION_EXEMPT) != RoomPermissions::NONE;
+        let held_ever = owner
+            || ever(state.everyone_permissions().had)
+            || state
+                .incarnation_grants(lane.account_id, lane.membership)
+                .any(|grant| ever(grant.had));
+        if !held_ever {
+            return Ok(false);
+        }
+        let anchors = self.chain_anchors(&row.chain, state)?;
+        let heads = anchor.map(anchor_heads);
+        let failure = RefCell::new(None);
+        let (app, room_id) = (self.app, self.room_id);
+        let source_held = |source: RoomOperationId| match &heads {
+            Some(heads) => {
+                governance::anchor_holds(app, room_id, heads, source).unwrap_or_else(|error| {
+                    failure.borrow_mut().get_or_insert(error);
+                    false
+                })
+            }
+            None => state.created_at(source).is_some_and(|signed| {
+                signed <= row.created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
+            }),
+        };
+        let exempt = lane_holds_at(
+            state,
+            &anchors,
+            &lane.at(row.seq),
+            MODERATION_EXEMPT,
+            source_held,
+        );
+        match failure.into_inner() {
+            Some(error) => Err(error),
+            None => Ok(exempt),
+        }
+    }
+
+    /// When the predecessor of the operation `operation_id`, stored as
+    /// `row`, was signed, if this device stores it.
+    fn predecessor_time(
+        &self,
+        operation_id: RoomOperationId,
+        row: &ContentRow,
+    ) -> Result<Option<u64>, ScopedRoomError> {
+        let Some(position) = self.rows.get(
+            Table::ChainPositions,
+            &row.chain.position_key(row.seq, operation_id),
+        )?
+        else {
+            return Ok(None);
+        };
+        let (_, previous) = decode_position(&position)?;
+        let Some(previous) = previous else {
+            return Ok(None);
+        };
+        Ok(self
+            .content(previous)?
+            .map(|previous| previous.created_at_ms))
+    }
+
+    /// Why the listed create `operation_id`, stored as `row`, has no effect
+    /// under the Space's moderation, if it has none (see the module doc and
+    /// `hub_room::content_moderation`): a few point reads, none at all for a
+    /// Space without moderation records beyond the lane's anchor, its
+    /// predecessor and its author's last creates.
+    pub(super) fn moderation_cover(
+        &mut self,
+        operation_id: RoomOperationId,
+        row: &ContentRow,
+    ) -> Result<Option<ModerationCover>, ScopedRoomError> {
+        // An inactive mirror read holds no author rows to read.
+        if self.rows.mirror.is_some() {
+            return Ok(None);
+        }
+        let state = self.state()?;
+        let moderation = state.moderation();
+        let lane = &row.chain.lane;
+        let anchor = self.anchor_at(row)?;
+        if !moderation.purges_of(lane.account_id).is_empty() {
+            let heads = anchor.as_ref().map(anchor_heads);
+            let (app, room_id) = (self.app, self.room_id);
+            let purge = moderation.purge_covering(lane.account_id, row.created_at_ms, |purge| {
+                heads
+                    .as_deref()
+                    .map(|heads| governance::anchor_holds(app, room_id, heads, purge))
+                    .transpose()
+            })?;
+            if let Some(purge) = purge {
+                return Ok(Some(ModerationCover::Purged(purge)));
+            }
+        }
+        if let Some(prune) =
+            moderation.prune_covering(lane.channel_id, operation_id, row.created_at_ms)
+        {
+            return Ok(Some(ModerationCover::Pruned(prune)));
+        }
+        // The rate limit and lane times bind anchored positions only, so no
+        // message stored before anchors loses its effect. Moderators are
+        // exempt from the pacing rules, as from slow mode (decision D5).
+        #[cfg(test)]
+        let exempt = self.app.scoped_room_runtime.index_knobs().paces_freely()
+            || self.exempt_at(row, anchor.as_ref(), &state)?;
+        #[cfg(not(test))]
+        let exempt = self.exempt_at(row, anchor.as_ref(), &state)?;
+        if anchor.is_some() && !exempt {
+            if self
+                .predecessor_time(operation_id, row)?
+                .is_some_and(|previous| row.created_at_ms < previous)
+            {
+                return Ok(Some(ModerationCover::LaneTimeBackwards));
+            }
+            let floor = row
+                .created_at_ms
+                .saturating_sub(SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS);
+            let previous =
+                self.previous_creates(operation_id, row, floor, SPACE_MESSAGE_RATE_LIMIT_CREATES)?;
+            if over_rate_limit(row.created_at_ms, &previous) {
+                return Ok(Some(ModerationCover::RateLimited));
+            }
+        }
+        if exempt || !moderation.has_pacing_settings() {
+            return Ok(None);
+        }
+        let seconds = moderation.slow_mode_seconds_at(lane.channel_id, row.created_at_ms);
+        if seconds > 0 {
+            let previous = self.previous_creates(operation_id, row, 0, 1)?;
+            if within_slow_mode(row.created_at_ms, previous.first().copied(), seconds) {
+                return Ok(Some(ModerationCover::SlowMode));
+            }
+        }
+        let minutes = moderation.new_member_wait_minutes_at(row.created_at_ms);
+        if minutes > 0
+            && let Some(joined_at_ms) = state.joined_at(lane.membership)
+            && within_new_member_wait(row.created_at_ms, joined_at_ms, minutes)
+        {
+            return Ok(Some(ModerationCover::NewMemberWait));
+        }
+        Ok(None)
+    }
+}
+
+/// What a dry run counts of one channel's content a purge or prune would
+/// cover (see `super::super::purge`): the shown, undeleted messages among
+/// at most `cap` scanned, the attachments their current revisions name,
+/// the oldest one's signed time, and whether the scan stopped at `cap`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::scoped_room) struct CoveredCount {
+    pub(in crate::scoped_room) messages: u64,
+    pub(in crate::scoped_room) attachments: u64,
+    pub(in crate::scoped_room) oldest_at_ms: Option<u64>,
+    pub(in crate::scoped_room) capped: bool,
+}
+
+/// Which creates of a channel a purge or prune covers, by the timeline
+/// rows they are listed under (see the module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::scoped_room) enum CoveredRows {
+    /// `account_id`'s creates of the channel signed at or after `since_ms`:
+    /// a purge's.
+    Author {
+        account_id: AccountId,
+        since_ms: u64,
+    },
+    /// The channel's creates signed before `before_ms`: a prune's.
+    Before { before_ms: u64 },
+}
+
+impl CoveredRows {
+    /// The first and last timeline keys of these rows in `topic`, the
+    /// channel's; `None` for none at all.
+    fn range(self, topic: RoomScopeId) -> Option<([u8; 72], [u8; 72])> {
+        match self {
+            Self::Author {
+                account_id,
+                since_ms,
+            } => {
+                let author = author_topic(topic, account_id);
+                Some((
+                    timeline_key(author, since_ms, RoomOperationId::from_bytes(ZERO_ID)),
+                    timeline_key(author, u64::MAX, RoomOperationId::from_bytes(MAX_ID)),
+                ))
+            }
+            Self::Before { before_ms: 0 } => None,
+            Self::Before { before_ms } => Some((
+                timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)),
+                timeline_key(topic, before_ms - 1, RoomOperationId::from_bytes(MAX_ID)),
+            )),
+        }
+    }
+}
+
+/// [`CoveredCount`] of `rows` of `channel_id`, leaving out the creates
+/// `kept` names, ascending, and scanning at most `cap` rows.
+pub(in crate::scoped_room) fn count_covered(
+    app: &HubApp,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    rows: CoveredRows,
+    kept: &[RoomOperationId],
+    cap: usize,
+) -> Result<CoveredCount, ScopedRoomError> {
+    let topic = channel_topic(room_id, channel_id)?;
+    let Some((start, end)) = rows.range(topic) else {
+        return Ok(CoveredCount::default());
+    };
+    let listed = app.store().room_scoped_index_range(
+        Table::Timeline,
+        &start,
+        &end,
+        cap.saturating_add(1),
+    )?;
+    let mut count = CoveredCount {
+        capped: listed.len() > cap,
+        ..CoveredCount::default()
+    };
+    let mut batch = IndexBatch::new(app, room_id);
+    for (key, _) in listed.iter().take(cap) {
+        let (created_at_ms, operation_id) = timeline_position(key)?;
+        if kept.binary_search(&operation_id).is_ok() || !batch.shows_undeleted(operation_id)? {
+            continue;
+        }
+        count.messages += 1;
+        count.oldest_at_ms = Some(
+            count
+                .oldest_at_ms
+                .map_or(created_at_ms, |oldest| oldest.min(created_at_ms)),
+        );
+        if let Some(origins) = batch.rows.get(
+            Table::MessagePayloadRefs,
+            &message_payload_refs_key(operation_id),
+        )? {
+            count.attachments += u64::try_from(origins.len() / 32).unwrap_or(u64::MAX);
+        }
+    }
+    Ok(count)
+}
+
+/// One page of the background deletion of a channel's covered content:
+/// the objects of the covered creates read, how many rows were read, and
+/// where the next page starts, `None` once the rows end.
+pub(in crate::scoped_room) struct CoveredPage {
+    pub(in crate::scoped_room) objects: Vec<ChannelObjectCommitmentDigest>,
+    pub(in crate::scoped_room) read: usize,
+    pub(in crate::scoped_room) next: Option<Vec<u8>>,
+}
+
+/// One page of the background deletion of `rows` of `channel_id` (see
+/// `super::super::purge`): of at most `limit` listed creates after
+/// `cursor`, those a purge or prune covers, with the objects of their own
+/// publications and of the edits and reactions naming them.
+pub(in crate::scoped_room) fn covered_objects_page(
+    app: &HubApp,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    rows: CoveredRows,
+    cursor: Option<&[u8]>,
+    limit: usize,
+) -> Result<CoveredPage, ScopedRoomError> {
+    let topic = channel_topic(room_id, channel_id)?;
+    let done = CoveredPage {
+        objects: Vec::new(),
+        read: 0,
+        next: None,
+    };
+    let Some((start, end)) = rows.range(topic) else {
+        return Ok(done);
+    };
+    let start = cursor.map_or_else(|| start.to_vec(), after);
+    if start.as_slice() > end.as_slice() {
+        return Ok(done);
+    }
+    let listed = app
+        .store()
+        .room_scoped_index_range(Table::Timeline, &start, &end, limit)?;
+    let next = if listed.len() == limit {
+        listed.last().map(|(key, _)| key.clone())
+    } else {
+        None
+    };
+    let mut batch = IndexBatch::new(app, room_id);
+    let mut objects = Vec::new();
+    for (key, _) in &listed {
+        let (_, operation_id) = timeline_position(key)?;
+        let Some(row) = batch.content(operation_id)? else {
+            continue;
+        };
+        if row.kind != ContentKind::Create || row.standing != ContentStanding::Effective {
+            continue;
+        }
+        if !matches!(
+            batch.moderation_cover(operation_id, &row)?,
+            Some(ModerationCover::Purged(_) | ModerationCover::Pruned(_))
+        ) {
+            continue;
+        }
+        let mut publications = vec![(row.chain.lane_scope, operation_id)];
+        for kind in [ContentKind::Edit, ContentKind::Reaction] {
+            let (touch_start, touch_end) = (
+                touches_key(
+                    operation_id,
+                    kind.code(),
+                    0,
+                    RoomOperationId::from_bytes(ZERO_ID),
+                ),
+                touches_key(
+                    operation_id,
+                    kind.code(),
+                    u64::MAX,
+                    RoomOperationId::from_bytes(MAX_ID),
+                ),
+            );
+            let touches = batch
+                .rows
+                .range(Table::Touches, &touch_start, &touch_end, usize::MAX)?;
+            for (touch_key, _) in touches {
+                let (_, _, touch_id) = touch_of(&touch_key)?;
+                if let Some(touch) = batch.content(touch_id)? {
+                    publications.push((touch.chain.lane_scope, touch_id));
+                }
+            }
+        }
+        for (lane_scope, publication_id) in publications {
+            let Some(operation) = batch.operation(lane_scope, publication_id)? else {
+                continue;
+            };
+            let Ok(publication) = decode_scoped_channel_publication(&operation) else {
+                continue;
+            };
+            objects.push(derive_channel_object_commitment_digest(
+                &publication.commitment,
+            )?);
+        }
+    }
+    Ok(CoveredPage {
+        objects,
+        read: listed.len(),
+        next,
+    })
+}
+
+impl IndexBatch<'_> {
+    /// Whether this batch keeps no object for the stored publication
+    /// `operation_id`: a create a moderation rule covers, or an edit or
+    /// reaction of one (P-MODERATION-SCALE: admission stores no object for
+    /// content without effect).
+    pub(in crate::scoped_room) fn object_moderated(
+        &mut self,
+        operation_id: RoomOperationId,
+    ) -> Result<bool, ScopedRoomError> {
+        let Some(row) = self.content(operation_id)? else {
+            return Ok(false);
+        };
+        let (create_id, create) = match row.kind {
+            ContentKind::Create => (operation_id, row),
+            ContentKind::Edit | ContentKind::Reaction => {
+                let Some(target) = row.target else {
+                    return Ok(false);
+                };
+                let Some(create) = self.content(target)? else {
+                    return Ok(false);
+                };
+                (target, create)
+            }
+            _ => return Ok(false),
+        };
+        if create.kind != ContentKind::Create || create.standing != ContentStanding::Effective {
+            return Ok(false);
+        }
+        Ok(self.moderation_cover(create_id, &create)?.is_some())
+    }
+}

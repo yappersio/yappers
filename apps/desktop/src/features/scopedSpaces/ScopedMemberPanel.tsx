@@ -199,6 +199,7 @@ export function ScopedMemberPanel({
             canKick: reported.canKick && permissions.includes("kick"),
             canBan: reported.canBan && permissions.includes("ban"),
             canUnban: reported.canUnban && permissions.includes("unban"),
+            canPurge: reported.canPurge && permissions.includes("delete_others_messages"),
           },
     [permissions, reported],
   );

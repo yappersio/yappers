@@ -1,5 +1,7 @@
 // Space settings > Moderation: the local log for any moderation permission.
-// Only moderate_messages also grants the review queue and word filter editor.
+// Only moderate_messages also grants the review queue and word filter editor;
+// manage_channels with delete_others_messages the old-message prune
+// (P-MODERATION-SCALE).
 
 import { useMemo } from "react";
 
@@ -12,24 +14,31 @@ import { ScopedWordFilterEditor } from "./ScopedWordFilterEditor";
 import { scopedAuthor, scopedMemberNames } from "./scopedTimelineAdapter";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { ScopedModerationLog } from "./ScopedModerationLog";
+import { ScopedPruneControl } from "./ScopedPruneControl";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useMobileCopy } from "../../mobile/mobileCopy";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 
 export function ScopedModerationSection({
   spaceId,
+  spaceName,
   channels,
   membersEntry,
   canDeleteOthers,
   canModerateMessages,
+  canPrune,
   rolesEntry,
 }: {
   spaceId: string;
+  /** What the prune's confirmation asks typed. */
+  spaceName: string;
   channels: readonly ScopedChannelSummary[];
   membersEntry: ScopedQueryEntry | null;
   /** The reader holds `delete_others_messages`: Delete on other people's held messages too. */
   canDeleteOthers: boolean;
   canModerateMessages: boolean;
+  /** The reader holds `manage_channels` and `delete_others_messages`: it may delete old messages. */
+  canPrune: boolean;
   rolesEntry: ScopedQueryEntry | null;
 }) {
   const { messages } = useI18n();
@@ -75,6 +84,7 @@ export function ScopedModerationSection({
       className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-section"
     >
       {mobile && <HubCallout tone="info" title={messages.spaceAdmin.sectionTitles.moderation}>{copy.advancedModerationDesktop}</HubCallout>}
+      {canPrune && !mobile && <ScopedPruneControl spaceId={spaceId} spaceName={spaceName} />}
       <ScopedModerationLog spaceId={spaceId} names={logNames} />
       {canModerateMessages && !mobile && <>
         <ScopedReviewQueue

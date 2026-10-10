@@ -32,6 +32,10 @@
 //! | `WORD_FILTER_SET` | `SPACE_FIELD(word filter)` | -- |
 //! | `WORD_FILTER_ENTRIES_SET` | `WORD_FILTER_PAGE(page)` | -- |
 //! | `MESSAGE_APPROVED` | `APPROVAL(c, revision)` | -- |
+//! | `MEMBER_PURGED` | -- | `ADMIN(*)` |
+//! | `CONTENT_PRUNED` | -- | -- |
+//! | `CHANNEL_SLOW_MODE_SET` | `CHANNEL_FIELD(c, slow mode)` | -- |
+//! | `NEW_MEMBER_WAIT_SET` | `SPACE_FIELD(new-member wait)` | -- |
 //!
 //! A route's incarnation is its `authority[0]`, or the one the transfer
 //! there names when that is the author's ownership (plan slice S38).
@@ -277,6 +281,10 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         | Action::WordFilterEntriesSet(_)
         | Action::MessageApproved(_)
         | Action::SpaceEveryonePermissionsSet(_)
+        | Action::MemberPurged(_)
+        | Action::ContentPruned(_)
+        | Action::ChannelSlowModeSet(_)
+        | Action::NewMemberWaitSet(_)
         | Action::Unknown(_) => Vec::new(),
     }
 }
@@ -447,6 +455,11 @@ pub(crate) fn implied_subject_keys<'a>(
             target: action.target,
         }],
         Action::GovernanceCheckpoint(_) => vec![checkpoint_subject(channel)],
+        // P-MODERATION-SCALE: a purge and a prune are events, writing no
+        // subject; slow mode and the new-member wait are settings.
+        Action::MemberPurged(_) | Action::ContentPruned(_) => Vec::new(),
+        Action::ChannelSlowModeSet(_) => vec![field_of(ChannelField::SlowMode)?],
+        Action::NewMemberWaitSet(_) => vec![SubjectKey::SpaceField(SpaceField::NewMemberWait)],
         Action::Unknown(_) => return None,
     };
     Some(writes)
@@ -476,7 +489,7 @@ fn read_allowed(action: &DecodedRoomScopedControlAction, subject: SubjectId) -> 
         (Action::TargetInviteCreated(_), SubjectId::SpaceField(field)) => {
             field == SpaceField::HistoryPolicy.code()
         }
-        (Action::Denial(_), SubjectId::Admin(_)) => true,
+        (Action::Denial(_) | Action::MemberPurged(_), SubjectId::Admin(_)) => true,
         (Action::RoleUpdated(update), SubjectId::Assign(_, role_id)) => update.role_id == role_id,
         (Action::ChannelPermissionOverrideSet(action), SubjectId::Role(role_id)) => {
             matches!(action.target, RoomPermissionOverrideTarget::Role { role_id: target } if target == role_id)

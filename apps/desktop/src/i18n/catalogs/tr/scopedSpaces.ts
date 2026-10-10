@@ -173,6 +173,58 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   unbanMemberLabel: (name: string) => `${name} için yasağı kaldır`,
   spaceDepartedNotice: (name: string) => `Artık ${name} adlı Space'in üyesi değilsin.`,
 
+  // P-MODERATION-SCALE: purges, prunes, slow mode and the new-member wait.
+  deleteRecentMessages: "Son mesajlarını sil",
+  deleteRecentMessagesTitle: (name: string) => `${name} kişisinin mesajları silinsin mi?`,
+  deleteRecentMessagesDetail:
+    "Ekleri ve tepkileriyle birlikte herkes için kaybolurlar. Bu geri alınamaz.",
+  deleteMessagesConfirm: "Mesajları sil",
+  purgeWindowLabel: "Silinecek mesajlar",
+  banPurgeLabel: "Mesajlarını da sil",
+  purgeWindows: {
+    none: "Hiçbirini silme",
+    hour: "Son 1 saat",
+    day: "Son 24 saat",
+    week: "Son 7 gün",
+    all: "Tümü",
+  },
+  purgeCounting: "Sayılıyor…",
+  purgeCount: (_count: number, formatted: string) => `Bu cihazda en az ${formatted} mesaj.`,
+  modifiedClientNote: "Değiştirilmiş bir uygulama kopya tutabilir.",
+  pruneHeading: "Eski mesajlar",
+  pruneHint: "Yer açmak için tüm kanallardaki eski mesajları sil.",
+  pruneOpen: "Eski mesajları sil…",
+  pruneTitle: "Eski mesajlar silinsin mi?",
+  pruneDetail:
+    "Bundan eski mesajlar ekleriyle birlikte herkes için kaybolur. Bu geri alınamaz.",
+  pruneAgeLabel: "Şundan eski",
+  pruneAges: { month: "30 gün", quarter: "90 gün", half: "6 ay", year: "1 yıl" },
+  pruneKeepPinned: "Sabitlenmiş mesajları tut",
+  pruneCount: (messages: string, attachments: string, oldest: string) =>
+    `Bu cihazda en az ${messages} mesaj ve ${attachments} ek; en eskisi ${oldest} tarihli.`,
+  pruneNothing: "Bu cihazda o kadar eski bir şey yok.",
+  pruneTypePrompt: (space: string) => `Onaylamak için ${space} yaz`,
+  slowModeLabel: "Yavaş mod",
+  slowModeHint: "Üyelerin mesajlar arasında ne kadar bekleyeceği.",
+  slowModeChoice: (seconds: number) =>
+    seconds === 0
+      ? "Kapalı"
+      : seconds < 60
+        ? `${seconds} sn`
+        : seconds < 3_600
+          ? `${seconds / 60} dk`
+          : `${seconds / 3_600} sa`,
+  newMemberWaitLabel: "Yeni üye beklemesi",
+  newMemberWaitHint: "Yeni üyelerin yazmadan önce ne kadar bekleyeceği.",
+  newMemberWaitChoice: (minutes: number) => (minutes === 0 ? "Kapalı" : `${minutes} dakika`),
+  settingSaveFailed: (reason: string) => `Kaydedilmedi. ${reason}`,
+  waitTime: (minutes: number, seconds: number) =>
+    minutes > 0 ? `${minutes} dk ${seconds} sn` : `${seconds} sn`,
+  composerTooFast: (wait: string) => `Çok hızlı mesaj gönderiyorsun. ${wait} bekle.`,
+  composerSlowModeWait: (wait: string) => `Yavaş mod. ${wait} sonra tekrar gönderebilirsin.`,
+  composerNewMemberWait: (wait: string) => `Yeni üyeler yazmadan önce bekler: ${wait} kaldı.`,
+  composerSlowModeOn: (interval: string) => `Yavaş mod: ${interval}`,
+
   // Roles and the Admin class (S36b, owner decision 30).
   adminBadge: "Yönetici",
   memberRolesLabel: (name: string) => `${name} için roller`,
@@ -560,6 +612,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Kesilecek bir şey yok.";
       case "scoped_update_required":
         return "Bu Space'i yönetmek için Yappers'ı güncelle.";
+      case "scoped_send_paced":
+        return "Çok hızlı mesaj gönderiyorsun. Biraz bekle.";
       case "scoped_voice_call_full":
         return "Bu görüşme dolu (75 kişi).";
       case "scoped_voice_call_full_capacity":

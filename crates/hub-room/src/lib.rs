@@ -3,6 +3,7 @@
 mod account_authority;
 #[cfg(test)]
 mod account_authority_tests;
+mod content_moderation;
 mod governance;
 mod scoped_log_staging;
 mod scoped_space;
@@ -13,6 +14,11 @@ mod scoped_writer_segment;
 mod staging_document;
 
 pub use account_authority::{AcceptedRoomAccountAuthority, RoomAccountAuthorityError};
+pub use content_moderation::{
+    MODERATION_EXEMPT, ModerationCover, ModerationPrune, ModerationPurge, ModerationRecord,
+    ModerationSetting, SpaceModeration, new_member_wait_free_at, over_rate_limit,
+    rate_limit_free_at, slow_mode_free_at, within_new_member_wait, within_slow_mode,
+};
 pub use governance::{
     BundleEpochStanding, CheckpointDigest, FUTURE_DATED_MS, Frontier, GovernanceDenial,
     GovernanceDeviceLoss, GovernanceDraft, GovernanceDraftError, GovernanceEvaluator,
@@ -35,7 +41,7 @@ pub use scoped_space::{
     ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason, ScopedSpaceAvatarState,
     ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceMailboxRoute,
     ScopedSpaceRole, ScopedVoiceStanding, StatementReading, StatementTip, content_fingerprint,
-    lane_losses, lane_profile, lane_standing_at,
+    lane_holds_at, lane_losses, lane_profile, lane_standing_at,
 };
 /// The joint fold (plan slice S46h): the oracle the subject model and the
 /// content index are tested against, for tests and the `fold-oracle` feature

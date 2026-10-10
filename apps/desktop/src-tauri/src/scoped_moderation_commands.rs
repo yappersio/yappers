@@ -7,7 +7,10 @@
 use tauri::State;
 
 use crate::commands::CommandError;
-use crate::state::{DesktopState, ScopedOperationResponse, ScopedSpaceModerationResponse};
+use crate::state::{
+    DesktopState, ScopedOperationResponse, ScopedOperationsResponse, ScopedPrunePreviewResponse,
+    ScopedPurgePreviewResponse, ScopedSendPacingResponse, ScopedSpaceModerationResponse,
+};
 
 #[tauri::command]
 pub async fn scoped_moderation_log(
@@ -37,10 +40,102 @@ pub async fn scoped_kick_member(
 pub async fn scoped_ban_member(
     space_id: String,
     account_id: String,
+    purge: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
-        .scoped_ban_member(space_id, account_id)
+        .scoped_ban_member(space_id, account_id, purge)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_purge_member(
+    space_id: String,
+    account_id: String,
+    window: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_purge_member(space_id, account_id, window)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_purge_preview(
+    space_id: String,
+    account_id: String,
+    window: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedPurgePreviewResponse, CommandError> {
+    state
+        .scoped_purge_preview(space_id, account_id, window)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_prune_content(
+    space_id: String,
+    channel_ids: Option<Vec<String>>,
+    before_ms: u64,
+    keep_pinned: bool,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationsResponse, CommandError> {
+    state
+        .scoped_prune_content(space_id, channel_ids, before_ms, keep_pinned)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_prune_preview(
+    space_id: String,
+    channel_ids: Option<Vec<String>>,
+    before_ms: u64,
+    keep_pinned: bool,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedPrunePreviewResponse, CommandError> {
+    state
+        .scoped_prune_preview(space_id, channel_ids, before_ms, keep_pinned)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_set_slow_mode(
+    space_id: String,
+    channel_id: String,
+    seconds: u16,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_set_slow_mode(space_id, channel_id, seconds)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_set_new_member_wait(
+    space_id: String,
+    minutes: u16,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_set_new_member_wait(space_id, minutes)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_send_pacing(
+    space_id: String,
+    channel_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedSendPacingResponse, CommandError> {
+    state
+        .scoped_send_pacing(space_id, channel_id)
         .await
         .map_err(Into::into)
 }

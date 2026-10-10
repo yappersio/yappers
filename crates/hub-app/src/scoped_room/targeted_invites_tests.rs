@@ -212,7 +212,7 @@ fn targeted_invites_report_revoked_expired_and_denied_invites() {
     owner
         .app
         .scoped_rooms()
-        .ban_member(owner.device(), room, stranger(0x63), 1_500)
+        .ban_member(owner.device(), room, stranger(0x63), None, 1_500)
         .unwrap();
 
     let (rows, _) = sent(&owner, room, NOW);

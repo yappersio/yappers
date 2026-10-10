@@ -73,6 +73,9 @@ impl TestAccount {
         let unlocked = app
             .unlock_local_device_password(&vault_password, 1)
             .expect("unlock device");
+        // These tests send in bursts to exercise the index; the pacing rules
+        // have tests of their own (`moderation_scale_tests`).
+        app.scoped_room_runtime.index_knobs().pace_freely();
         Self {
             _dir: dir,
             app,
@@ -1557,7 +1560,7 @@ fn held_content_stays_off_gossip_until_its_hold_clears() {
             .unseen
             .iter()
             .map(|operation_id| {
-                index::gossip_forwards(third.app.store(), *operation_id).expect("read the index")
+                index::gossip_forwards(&third.app, room_id, *operation_id).expect("read the index")
             })
             .collect()
     };
@@ -1585,9 +1588,10 @@ fn held_content_stays_off_gossip_until_its_hold_clears() {
 /// message, timeline, message-id and epoch rows -- and, since P2.1, the
 /// channel's unread counter and one decrypt queue row, which has the worker
 /// look once for a mention of the local account in another account's
-/// message. The store adds its heads, chain tip, revision and admission-log
-/// rows.
-const PLAIN_MESSAGE_ROWS: usize = 11;
+/// message, and since P-MODERATION-SCALE the author's own timeline row the
+/// rate limit and slow mode read. The store adds its heads, chain tip,
+/// revision and admission-log rows.
+const PLAIN_MESSAGE_ROWS: usize = 12;
 
 /// PERF1 and P2.1: admitting another account's plain text message writes at
 /// most [`PLAIN_MESSAGE_ROWS`] rows, none of them an objectless, late-unread

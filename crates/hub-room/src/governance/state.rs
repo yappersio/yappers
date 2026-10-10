@@ -29,6 +29,11 @@
 //! and each page of its entries are subjects of their own -- and keeps every
 //! effective version besides, since a hold judges a message by the filter in
 //! force when it was written. Approvals are a set, as pins are, and final.
+//!
+//! The moderation records (P-MODERATION-SCALE) -- purges, prunes, slow mode
+//! and the new-member wait -- are kept whole, every effective one, as
+//! [`SpaceModeration`]; the content rules read them with each incarnation's
+//! join time.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -49,6 +54,8 @@ use hub_core::{
         RoomWordFilterSetAction, derive_space_key_line_id,
     },
 };
+
+use crate::SpaceModeration;
 
 use super::{
     GovernanceEvaluator, GovernanceSnapshot,
@@ -254,6 +261,11 @@ pub struct GovernanceState {
     approvals: Sharded<RoomChannelId, BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>>,
     /// Every effective word-filter record, ascending by (creation time, id).
     word_filter_versions: Arc<Vec<GovernanceWordFilterVersion>>,
+    /// Every effective moderation record (P-MODERATION-SCALE).
+    moderation: Arc<SpaceModeration>,
+    /// Each effective acceptance to when its incarnation joined: the later
+    /// of its own and its invite's signed times.
+    joined_at: Sharded<RoomOperationId, u64>,
     /// Each channel to its live access grants.
     live_grants: Sharded<RoomChannelId, BTreeMap<RoomOperationId, LiveGrant>>,
     /// Each channel to each account to the incarnations its effective member
@@ -314,6 +326,8 @@ impl GovernanceState {
             pins: Sharded::default(),
             approvals: Sharded::default(),
             word_filter_versions: Arc::new(Vec::new()),
+            moderation: Arc::new(SpaceModeration::default()),
+            joined_at: Sharded::default(),
             live_grants: Sharded::default(),
             member_grants: Sharded::default(),
             categories: Sharded::default(),
@@ -380,6 +394,8 @@ impl GovernanceState {
             pins,
             approvals,
             word_filter_versions,
+            moderation,
+            joined_at,
             live_grants,
             member_grants,
             categories,
@@ -1950,6 +1966,21 @@ impl GovernanceState {
         &self.word_filter_versions
     }
 
+    /// Every effective moderation record (P-MODERATION-SCALE).
+    #[must_use]
+    pub fn moderation(&self) -> &SpaceModeration {
+        &self.moderation
+    }
+
+    /// When the incarnation `membership` joined, the later of its
+    /// acceptance's and its invite's signed times (P-MODERATION-SCALE
+    /// section 6); `None` for the founder's genesis and a join without
+    /// effect.
+    #[must_use]
+    pub fn joined_at(&self, membership: RoomOperationId) -> Option<u64> {
+        self.joined_at.get(&membership).copied()
+    }
+
     /// Whether an effective approval in `channel_id` names the message
     /// revision `revision_operation_id` (test round 1, T34).
     #[must_use]
@@ -1987,6 +2018,10 @@ impl GovernanceState {
 impl GovernanceView for GovernanceState {
     fn owner(&self) -> Option<(AccountId, RoomOperationId)> {
         self.view.owner()
+    }
+
+    fn owner_record(&self) -> Option<RoomOperationId> {
+        self.view.owner_record()
     }
 
     fn default_mask(&self) -> RoomPermissions {

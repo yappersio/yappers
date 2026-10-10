@@ -3536,7 +3536,7 @@ fn forwards(app: Option<&HubApp>, room_id: RoomId, operation: RoomOperationId) -
     let Some(app) = app else {
         return true;
     };
-    index::gossip_forwards(app.store(), operation).unwrap_or_else(|error| {
+    index::gossip_forwards(app, room_id, operation).unwrap_or_else(|error| {
         tracing::debug!(
             room = ?room_id,
             ?error,

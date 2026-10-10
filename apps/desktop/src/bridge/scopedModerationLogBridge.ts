@@ -6,7 +6,8 @@ export const MODERATION_LOG_ACTIONS = ["message_deleted", "member_kicked", "memb
   "space_updated", "space_archived", "channel_created", "channel_updated", "channel_archived",
   "channel_access_changed", "category_created", "category_updated", "category_archived", "role_created",
   "role_updated", "role_deleted", "role_assigned", "role_unassigned", "admin_appointed", "admin_removed",
-  "ownership_transferred", "word_filter_changed"] as const;
+  "ownership_transferred", "word_filter_changed", "member_purged", "content_pruned", "slow_mode_set",
+  "new_member_wait_set"] as const;
 export const MODERATION_LOG_STATUSES = ["effective", "without_effect", "held"] as const;
 export const MODERATION_LOG_REASONS = ["rules_without_effect", "awaiting_evidence", "invalid_target"] as const;
 export type ModerationLogAction = (typeof MODERATION_LOG_ACTIONS)[number];

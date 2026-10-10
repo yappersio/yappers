@@ -55,7 +55,11 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
       admin_appointed: "Admin atama",
       admin_removed: "Admin kaldırma",
       ownership_transferred: "Sahiplik devri",
-      word_filter_changed: "Kelime filtresi değişikliği"
+      word_filter_changed: "Kelime filtresi değişikliği",
+      member_purged: "Üye mesajlarını silme",
+      content_pruned: "Eski mesajları silme",
+      slow_mode_set: "Yavaş mod değişikliği",
+      new_member_wait_set: "Yeni üye beklemesi değişikliği"
     },
     count: (count: number) => `Bu sayfada ${count} kayıt`,
   },

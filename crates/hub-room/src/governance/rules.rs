@@ -2793,6 +2793,16 @@ impl<'a> Ctx<'a> {
                 Reason::WordFilterPermissionDenied,
             ),
             Action::MessageApproved(_) => self.message_approved(node),
+            Action::MemberPurged(purge) => self.purged(node, purge.subject_account_id),
+            Action::ContentPruned(_) => self.pruned(node),
+            Action::ChannelSlowModeSet(_) => {
+                self.channel_setting(node, Reason::SlowModePermissionDenied)
+            }
+            Action::NewMemberWaitSet(_) => self.require(
+                node,
+                RoomPermissions::MANAGE_SPACE,
+                Reason::NewMemberWaitPermissionDenied,
+            ),
             Action::GovernanceCheckpoint(checkpoint) => {
                 self.governance_checkpoint(node, checkpoint)
             }
@@ -3615,6 +3625,47 @@ impl<'a> Ctx<'a> {
             node,
             RoomPermissions::MODERATE_MESSAGES,
             Reason::MessageApprovalPermissionDenied,
+        )
+    }
+
+    /// A purge of `subject`'s messages (P-MODERATION-SCALE section 2):
+    /// `delete_others_messages`, within the role order a denial follows --
+    /// never the owner it faces, and an Admin it had seen only by the owner.
+    fn purged(&self, node: NodeId, subject: AccountId) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let standing = self.standing(node)?;
+        let verdict = standing.verdict(
+            RoomPermissions::DELETE_OTHERS_MESSAGES,
+            Reason::PurgePermissionDenied,
+        );
+        if !verdict.is_admitted() {
+            return Ok(verdict);
+        }
+        if self.owner_facing(node, subject) {
+            return Ok(no_effect(Reason::OwnerCannotBePurged));
+        }
+        if !verdict.is_effective() || standing.owner {
+            return Ok(verdict);
+        }
+        if self.admin_seen(node, subject) {
+            return Ok(no_effect(Reason::PrivilegedSubject));
+        }
+        Ok(verdict)
+    }
+
+    /// A prune of a channel's content (P-MODERATION-SCALE section 3): the
+    /// channel must exist, and its author needs `manage_channels` and
+    /// `delete_others_messages` and access there, as for the channel's
+    /// other settings.
+    fn pruned(&self, node: NodeId) -> Judged<GovernanceVerdict> {
+        let Some(channel) = self.record(node).channel() else {
+            return Ok(reject(ScopedRejectReason::InvalidPayload));
+        };
+        self.channel_exists(channel)?;
+        self.require_channel(
+            node,
+            RoomPermissions::MANAGE_CHANNELS.union(RoomPermissions::DELETE_OTHERS_MESSAGES),
+            ScopedRejectReason::PrunePermissionDenied,
         )
     }
 
