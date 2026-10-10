@@ -67,6 +67,8 @@ fn reference_add_remove_is_exact_idempotent_and_arms_grace() {
 
 #[test]
 fn lease_exclusivity_ttl_and_concurrent_serves_are_enforced() {
+    // Leases expire on the store's real lease clock; these two must outlive a loaded machine.
+    const LIVE_LEASE_TTL_MS: u64 = 60_000;
     let (_directory, store) = store();
     let repository = ContentPinRepository::new(&store);
     let first = repository
@@ -77,7 +79,7 @@ fn lease_exclusivity_ttl_and_concurrent_serves_are_enforced() {
             ContentLeaseToken::from_bytes([1; 16]),
             ContentLeaseKind::Serve,
             100,
-            100,
+            LIVE_LEASE_TTL_MS,
         )
         .unwrap();
     repository
@@ -88,7 +90,7 @@ fn lease_exclusivity_ttl_and_concurrent_serves_are_enforced() {
             ContentLeaseToken::from_bytes([2; 16]),
             ContentLeaseKind::Serve,
             100,
-            100,
+            LIVE_LEASE_TTL_MS,
         )
         .unwrap();
     assert!(matches!(

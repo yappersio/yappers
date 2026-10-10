@@ -23,6 +23,7 @@ mod data_migration;
 mod deadhand_commands;
 mod dm_attachment_commands;
 mod dm_call_commands;
+mod friend_request_settings_commands;
 #[cfg(windows)]
 mod installer_splash;
 mod invalidation;
@@ -463,6 +464,8 @@ pub fn run() {
             short_code_commands::space_short_codes,
             short_code_commands::revoke_space_short_code,
             short_code_commands::resolve_short_code,
+            friend_request_settings_commands::friend_request_sources,
+            friend_request_settings_commands::set_friend_request_sources,
             short_code_commands::request_friend_by_code,
             short_code_commands::request_friend_from_space,
             short_code_commands::join_space_by_code,

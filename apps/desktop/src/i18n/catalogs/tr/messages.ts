@@ -215,8 +215,6 @@ export const messagesMessages: MessageCatalog["messages"] = {
 
   // The classic view.
   choosePerson: "Konuşacak birini seç",
-  choosePersonDetail:
-    "Konuşmalar kabul ettiğin arkadaşlarla olur. Geçmişleri senin cihazlarında durur.",
   openConversationShort: "Konuşmayı aç",
   noAcceptedPeopleTitle: "Henüz arkadaş yok",
   noAcceptedPeople:
@@ -396,7 +394,6 @@ export const messagesMessages: MessageCatalog["messages"] = {
     "Onun kopyası ve diğer cihazların konuşmayı korur.",
   clearConfirmWord: "temizle",
   clearConfirmPrompt: (word: string) => `Onaylamak için "${word}" yaz`,
-  clearConfirmMismatch: "Eşleşmiyor. Kelimeyi küçük harflerle aynen yaz.",
   confirmClearThisDevice: "Bu cihazdan temizle",
   blockEllipsis: "Engelle…",
   blockPerson: "Engelle",

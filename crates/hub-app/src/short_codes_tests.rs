@@ -485,12 +485,14 @@ async fn a_friend_code_stands_for_the_invite_and_a_request_goes_out() {
     let ResolvedShortCode::FriendInvite {
         invite: resolved,
         display_name,
+        request_work_bits,
     } = resolved
     else {
         panic!("a friend code stands for a friend invite");
     };
     assert_eq!(resolved, invite);
     assert_eq!(display_name.as_deref(), Some("Alice"));
+    assert_eq!(request_work_bits, 0, "a calm account asks no work");
 
     request_through_mailbox(&bob, &alice, resolved.card(), 90);
     assert_eq!(
@@ -531,6 +533,7 @@ async fn another_account_cannot_publish_for_someone_elses_code() {
                 ticket: &bob_ticket,
                 label: Some("Alice"),
                 expires_at_ms: Some(NOW_MS + DAY_MS / 2),
+                friend_request_work_bits: 0,
             },
             &mut PatternEntropy(0x62),
         )
@@ -1113,6 +1116,7 @@ async fn codes_fail_as_they_should() {
             ticket: b"ticket",
             label: None,
             expires_at_ms: Some(NOW_MS + DAY_MS),
+            friend_request_work_bits: 0,
         },
         &mut PatternEntropy(1),
     )

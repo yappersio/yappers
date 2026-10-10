@@ -62,11 +62,20 @@ impl AccountNetworkSupervisor {
         room_id: RoomId,
         account_id: AccountId,
         now_ms: u64,
-    ) -> Result<FriendInvite, AccountShortCodeError> {
+    ) -> Result<MemberFriendInvite, AccountShortCodeError> {
         self.short_code_client()?
             .member_friend_invite(room_id, account_id, now_ms)
             .await
     }
+}
+
+/// The friend invite a Space member's card leads to
+/// ([`AccountShortCodeClient::member_friend_invite`]), and the work its code
+/// asks of a stranger's request (backlog item 7h, `0` for none).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberFriendInvite {
+    pub invite: FriendInvite,
+    pub request_work_bits: u8,
 }
 
 /// See [`AccountNetworkSupervisor::short_code_client`]. A client that
@@ -187,25 +196,38 @@ impl AccountShortCodeClient {
     /// any other. The card is signed by the member's device, and the code
     /// bound to its publisher, so the invite is the member's own. Refused
     /// [`AccountShortCodeError::MemberHasNoFriendCode`] when the member
-    /// shares none, and [`AccountShortCodeError::MemberCodeMismatch`] when its
-    /// code stands for anything but that account's invite.
+    /// shares none, [`AccountShortCodeError::MemberCodeMismatch`] when its
+    /// code stands for anything but that account's invite, and
+    /// [`AccountShortCodeError::NewcomerProbation`] while the local account is
+    /// a newcomer on probation in the Space and the member no friend
+    /// (backlog item 7h).
     pub async fn member_friend_invite(
         &self,
         room_id: RoomId,
         account_id: AccountId,
         now_ms: u64,
-    ) -> Result<FriendInvite, AccountShortCodeError> {
+    ) -> Result<MemberFriendInvite, AccountShortCodeError> {
+        if !self
+            .app
+            .scoped_rooms()
+            .may_request_member(room_id, account_id)?
+        {
+            return Err(AccountShortCodeError::NewcomerProbation);
+        }
         let code = self
             .app
             .scoped_rooms()
             .member_friend_code(room_id, account_id)?
             .ok_or(AccountShortCodeError::MemberHasNoFriendCode)?;
         match self.resolve(code.as_str(), now_ms).await? {
-            ResolvedShortCode::FriendInvite { invite, .. }
-                if invite.card().unsigned.account_id == account_id =>
-            {
-                Ok(invite)
-            }
+            ResolvedShortCode::FriendInvite {
+                invite,
+                request_work_bits,
+                ..
+            } if invite.card().unsigned.account_id == account_id => Ok(MemberFriendInvite {
+                invite,
+                request_work_bits,
+            }),
             _ => Err(AccountShortCodeError::MemberCodeMismatch),
         }
     }
@@ -225,6 +247,8 @@ pub enum AccountShortCodeError {
     MemberHasNoFriendCode,
     #[error("the Space member's friend code stands for another account")]
     MemberCodeMismatch,
+    #[error("a newcomer on probation sends no friend request to a member who is no friend")]
+    NewcomerProbation,
 }
 
 impl From<AccountFriendControlError> for AccountShortCodeError {

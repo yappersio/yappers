@@ -7,11 +7,13 @@ import { AppPasswordGroups } from "../lock/AppPasswordGroups";
 import { SettingsLinkPreviewsGroup } from "./SettingsLinkPreviewsGroup";
 import { SettingsPage } from "./SettingsPage";
 import { SettingsAccountBackupGroup } from "./SettingsAccountBackupGroup";
+import { SettingsFriendRequestsGroup } from "./SettingsFriendRequestsGroup";
 import { SettingsPresenceGroup } from "./SettingsPresenceGroup";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 /**
- * This device's presence choices (`SettingsPresenceGroup`), what a message's links can do
+ * This device's presence choices (`SettingsPresenceGroup`), who may send friend requests
+ * (`SettingsFriendRequestsGroup`, backlog item 7h), what a message's links can do
  * (`SettingsLinkPreviewsGroup`, test round 1, T6 and T16), its app password (`AppPasswordGroups`,
  * test round 1, T30), the panic and deadhand triggers that need that password (`DeadhandGroups`,
  * test round 1, T44), then the existing privacy statements as a list of info Callouts
@@ -30,6 +32,7 @@ export function SettingsPrivacySection({ accountId }: { accountId: string }) {
       description={text.privacyDescription}
     >
       <SettingsPresenceGroup />
+      <SettingsFriendRequestsGroup />
       <SettingsLinkPreviewsGroup accountId={accountId} />
       <AppPasswordGroups />
       {!mobile ? (

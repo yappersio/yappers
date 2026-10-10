@@ -222,6 +222,7 @@ pub async fn stage_missing_peer_governance(
         return_hub_card: sender.card(marker),
         display_name: FriendDisplayName::new("Sender".to_owned()).unwrap(),
         small_avatar: None,
+        ext: Default::default(),
     };
     let envelope = encrypt_packet(
         &sender.device,

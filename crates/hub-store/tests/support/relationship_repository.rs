@@ -482,6 +482,7 @@ impl Fixture {
             return_hub_card: card,
             display_name: selected.display_name,
             small_avatar: None,
+            ext: Default::default(),
         };
         let plaintext = encode_canonical_body(&payload).unwrap();
         let envelope = encrypt_packet(

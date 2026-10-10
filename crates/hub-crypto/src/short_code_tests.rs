@@ -28,6 +28,7 @@ fn ticket(kind: ShortTicketKind, bytes: &[u8], expires_at_ms: Option<u64>) -> Sh
         ticket: bytes,
         label: None,
         expires_at_ms,
+        friend_request_work_bits: 0,
     }
 }
 
@@ -100,6 +101,7 @@ fn a_short_ticket_opens_with_its_label_until_it_expires() {
     let (publisher, secret, code) = bound(5, expires);
     let sealed = ShortTicket {
         label: Some("Ayla"),
+        friend_request_work_bits: 12,
         ..ticket(
             ShortTicketKind::FriendInvite,
             b"friend-invite",
@@ -115,6 +117,7 @@ fn a_short_ticket_opens_with_its_label_until_it_expires() {
             ticket: b"friend-invite".to_vec(),
             label: Some("Ayla".to_owned()),
             expires_at_ms: Some(expires),
+            friend_request_work_bits: 12,
         }
     );
     assert_eq!(
@@ -381,4 +384,33 @@ fn a_publisher_keeps_by_its_seed_and_hides_it() {
     assert_eq!(kept, publisher);
     assert_eq!(kept.public_key(), publisher.public_key());
     assert!(!format!("{publisher:?}").contains("[31, 31, 31"));
+}
+
+/// Backlog item 7h: a friend ticket's difficulty is signed with it, and one
+/// past the most a sender is asked is never sealed.
+#[test]
+fn a_ticket_difficulty_is_signed_and_bounded() {
+    let expires = NOW_MS + 24 * HOUR_MS;
+    let (publisher, secret, code) = bound(29, expires);
+    let asking = |bits| ShortTicket {
+        friend_request_work_bits: bits,
+        ..ticket(ShortTicketKind::FriendInvite, b"invite", Some(expires))
+    };
+    let chunks = seal_short_ticket(&code, &secret, &publisher, &asking(9), &mut Fixed(1)).unwrap();
+    assert_eq!(
+        open_short_ticket(&code, &chunks, NOW_MS)
+            .unwrap()
+            .friend_request_work_bits,
+        9
+    );
+    assert_eq!(
+        seal_short_ticket(
+            &code,
+            &secret,
+            &publisher,
+            &asking(hub_core::request_work::MAX_REQUEST_WORK_BITS + 1),
+            &mut Fixed(1),
+        ),
+        Err(ShortCodeError::Malformed)
+    );
 }

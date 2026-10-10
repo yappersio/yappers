@@ -11,8 +11,8 @@ use std::{
 
 use clap::Parser;
 use hub_mailbox::{
-    DEFAULT_MAILBOX_OBSERVABILITY_ADDR, MailboxObservabilityServer, MailboxRouteFile,
-    MailboxService, MailboxServiceConfig,
+    DEFAULT_MAILBOX_OBSERVABILITY_ADDR, MailboxAbusePolicy, MailboxObservabilityServer,
+    MailboxRouteFile, MailboxService, MailboxServiceConfig,
 };
 use hub_net::EndpointMode;
 
@@ -45,6 +45,10 @@ struct Cli {
     /// Write Hub client endpoint JSON after the Iroh endpoint becomes dialable.
     #[arg(long)]
     write_client_config: Option<PathBuf>,
+    /// Ask proof of work of first-contact deliveries once 60 arrived in a minute
+    /// (backlog item 7h). Clients solve it when asked; the per-endpoint rate limits stay.
+    #[arg(long)]
+    first_contact_work: bool,
 }
 
 #[tokio::main]
@@ -73,6 +77,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     };
     let config = if cli.drain_only {
         config.enter_drain_only()?
+    } else {
+        config
+    };
+    let config = if cli.first_contact_work {
+        config.with_abuse_policy(MailboxAbusePolicy::default().with_first_contact_work())
     } else {
         config
     };

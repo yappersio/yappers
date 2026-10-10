@@ -98,7 +98,6 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
     "Görünen adlar global olarak benzersiz değildir ve arkadaşlık öncesinde görünebilir. Hakkında ve durum, kabul edilmiş kişilerle paylaşılır. Durum, canlı çevrimiçi bilgisi değildir.",
   skipProfile: "Şimdilik atla",
   saveProfile: "Profili kaydet",
-  savingProfile: "Profil kaydediliyor",
   finalizationTitle: "Yappers'ın hazır",
   finalizationDetail: "Bu cihazın geçerli durumundan kontrol edildi.",
   finalizationIdentity: "Kimlik",

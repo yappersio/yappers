@@ -1,17 +1,18 @@
 use hub_core::{
     friend::FriendDisplayName,
     hub_card::HubCard,
-    ids::{DeliveryId, FriendRequestId, IrohEndpointId, MailboxRequestId, PacketId},
+    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxRequestId, PacketId},
     limits::DEFAULT_MAILBOX_COPY_TTL_MS,
     mailbox::{
         MailboxItemAuthority, MailboxSubmitRequest, derive_friend_submission_capability_id,
         mailbox_packet_item_id,
     },
     packet::PacketEnvelope,
+    request_work::RequestWork,
     sender_authority::{ArtifactAuthorityPagePlan, ArtifactKind},
     wire::{MailboxItemKind, MailboxOutcome, WireVersion},
 };
-use hub_crypto::{EntropyError, OsEntropy};
+use hub_crypto::{EntropyError, OsEntropy, WorkError, friend_request_work_challenge};
 use hub_net::{
     FriendControlBody, FriendRequestClient, IrohEndpoint, IrohEndpointAddr, MailboxClient,
     MailboxItemFrame, endpoint_addr_from_hints,
@@ -19,13 +20,19 @@ use hub_net::{
 use hub_store::{AccountViewCheckpointStoreError, LocalIdentity, OutboxMailboxCopyState};
 
 use crate::friend_code_resolution::retry_mailbox_transport;
-use crate::{AcceptFriendRequestError, HubApp, LocalDeviceNode, LocalHubCardError, RetryPolicy};
+use crate::{
+    AcceptFriendRequestError, ApplyReceiptError, HubApp, LocalDeviceNode, LocalHubCardError,
+    RetryPolicy,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FriendDeliveryPath {
     DirectReceipt,
     MailboxSubmitted,
     Deferred,
+    /// The recipient's pending-request window is full: it kept nothing, and the request is
+    /// sent again later (R-FRIEND-6).
+    RetryLater,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,11 +45,14 @@ pub struct FriendControlDelivery {
     pub delivery_state_degraded: bool,
 }
 
+/// Sends a friend request to `peer_card`'s account, carrying `work` when its friend code's
+/// ticket asked work of strangers ([`solve_friend_request_work`], backlog item 7h).
 pub async fn send_friend_request(
     app: &HubApp,
     node: &LocalDeviceNode,
     peer_card: &HubCard,
     display_name: FriendDisplayName,
+    work: Option<RequestWork>,
     now_ms: u64,
 ) -> Result<FriendControlDelivery, FriendControlOutboundError> {
     send_friend_request_on_endpoint(
@@ -51,6 +61,7 @@ pub async fn send_friend_request(
         node.signing_device(),
         peer_card,
         display_name,
+        work,
         now_ms,
     )
     .await
@@ -62,6 +73,7 @@ pub(crate) async fn send_friend_request_on_endpoint(
     device: &hub_crypto::DeviceKeyBundle,
     peer_card: &HubCard,
     display_name: FriendDisplayName,
+    work: Option<RequestWork>,
     now_ms: u64,
 ) -> Result<FriendControlDelivery, FriendControlOutboundError> {
     let routes = FriendControlRoutes::from_card(peer_card)?;
@@ -71,13 +83,14 @@ pub(crate) async fn send_friend_request_on_endpoint(
         .ok_or(FriendControlOutboundError::LocalHubCardUnavailable)?;
     let local_authority = app.current_manifest_authority(local.card().unsigned.account_id)?;
     let mut entropy = OsEntropy;
-    let authored = app.friend_authoring().request(
+    let authored = app.friend_authoring().request_with_work(
         device,
         local_authority,
         local.card(),
         peer_card,
         display_name,
         None,
+        work,
         now_ms,
         &mut entropy,
     )?;
@@ -102,6 +115,23 @@ pub(crate) async fn send_friend_request_on_endpoint(
         path: delivery.path,
         delivery_state_degraded: delivery.state_degraded,
     })
+}
+
+/// Backlog item 7h: the work of `work_bits` a friend request from `sender` to `recipient`
+/// carries, solved off the async runtime; none for `0`. A sender solves it before it takes
+/// any lock, as it may take half a minute; dropping the future stops the solver.
+pub async fn solve_friend_request_work(
+    sender: AccountId,
+    recipient: AccountId,
+    work_bits: u8,
+) -> Result<Option<RequestWork>, FriendControlOutboundError> {
+    if work_bits == 0 {
+        return Ok(None);
+    }
+    hub_net::solve_request_work(friend_request_work_challenge(sender, recipient), work_bits)
+        .await?
+        .map(Some)
+        .ok_or(FriendControlOutboundError::WorkUnavailable)
 }
 
 pub async fn send_friend_accept(
@@ -251,15 +281,34 @@ async fn deliver_friend_control(
         && let Ok(receipt) = FriendRequestClient::new()
             .send(endpoint, direct, body, authority_plan)
             .await
-        && app
+    {
+        match app
             .deliveries()
             .apply_receipt_exchange_with_outcome(&receipt, now_ms)
-            .is_ok()
-    {
-        return FriendControlDeliveryState {
-            path: FriendDeliveryPath::DirectReceipt,
-            state_degraded: false,
-        };
+        {
+            Ok(_) => {
+                return FriendControlDeliveryState {
+                    path: FriendDeliveryPath::DirectReceipt,
+                    state_degraded: false,
+                };
+            }
+            Err(ApplyReceiptError::RetryLater) => {
+                // A mailbox copy would meet the same full window; the retry sends it later.
+                let retry_failed = app
+                    .deliveries()
+                    .record_retry(
+                        envelope.delivery_id,
+                        now_ms,
+                        RetryPolicy::default().next_retry_at(now_ms, 0, envelope.delivery_id),
+                    )
+                    .is_err();
+                return FriendControlDeliveryState {
+                    path: FriendDeliveryPath::RetryLater,
+                    state_degraded: retry_failed,
+                };
+            }
+            Err(_) => {}
+        }
     }
 
     let mailbox = routes.mailbox;
@@ -278,6 +327,7 @@ async fn deliver_friend_control(
             carrier: body.authority().clone(),
         },
         requested_copy_expires_at_ms,
+        ext: Default::default(),
     };
     let request_id = MailboxRequestId::from_bytes(request_id);
     let item = MailboxItemFrame::Packet(envelope.clone());
@@ -353,6 +403,10 @@ pub enum FriendControlOutboundError {
     PeerHubCardUnavailable,
     #[error("mailbox copy expiry overflow")]
     MailboxExpiryOverflow,
+    #[error("the proof of work the peer asks could not be made")]
+    WorkUnavailable,
+    #[error(transparent)]
+    Work(#[from] WorkError),
     #[error(transparent)]
     Authoring(Box<AcceptFriendRequestError>),
     #[error(transparent)]

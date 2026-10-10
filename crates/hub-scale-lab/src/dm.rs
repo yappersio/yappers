@@ -558,6 +558,7 @@ fn friend_request(
         return_hub_card: sender.card()?,
         display_name: display_name()?,
         small_avatar: None,
+        ext: Default::default(),
     };
     let plaintext = encode_canonical_body(&payload).lab("encode the friend request")?;
     let packet = encrypt_packet(

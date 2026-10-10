@@ -43,6 +43,18 @@
 //! without the owner opening their code again, and an old mailbox is not
 //! left to its grace.
 //!
+//! ## The work asked of strangers
+//!
+//! Backlog item 7h: a friend code's ticket carries, in its extension
+//! region, the proof of work the account asks of a friend request from a
+//! stranger (`crate::friend_request_policy`), as the pending window makes it
+//! when the ticket is sealed. The republisher compares it with the one
+//! published every [`crate::friend_request_policy::WORK_LEVEL_CHECK_EVERY`]
+//! and whenever a request arrives, and publishes the friend codes at once
+//! when it changed; each publish tells the app the level it published,
+//! which is the one requests are held to. A resolver hands it on
+//! ([`ResolvedShortCode::FriendInvite`]) for the sender to solve.
+//!
 //! ## Kept codes
 //!
 //! This device keeps what it shares in `short-codes.v2` in the data
@@ -93,6 +105,7 @@ use zeroize::Zeroizing;
 use crate::{
     AccountFriendControlError, AccountShortCodeError, HubApp,
     account_friendship::friend_invite_of_card,
+    friend_request_policy::WORK_LEVEL_CHECK_EVERY,
     scoped_invite_link::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink},
     scoped_join_link::{SCOPED_JOIN_LINK_PREFIX, ScopedJoinLink},
 };
@@ -209,11 +222,13 @@ pub(crate) struct ShortCodeState {
 // Keep the opened invite carrier inline; resolution adds no heap indirection to the public result.
 #[allow(clippy::large_enum_variant)]
 pub enum ResolvedShortCode {
-    /// A friend code: the account's friend invite, and the display name its
-    /// owner signed with it.
+    /// A friend code: the account's friend invite, and the display name and
+    /// the work asked of a stranger's request (backlog item 7h, `0` for
+    /// none) its owner signed with it.
     FriendInvite {
         invite: FriendInvite,
         display_name: Option<String>,
+        request_work_bits: u8,
     },
     /// A Space code for an invite: the `hubinvite1:` link text.
     SpaceInvite { link_text: String },
@@ -377,7 +392,12 @@ impl<'app> ShortCodes<'app> {
         friend.ticket = ticket;
         friend.label = label;
         change(&mut friend, &publisher)?;
-        publish_friend(registry, &publisher, &friend, now_ms).await?;
+        let work_bits = self
+            .app
+            .friend_request_work_target(invite.card().unsigned.account_id);
+        publish_friend(registry, &publisher, &friend, work_bits, now_ms).await?;
+        self.app
+            .note_friend_request_work_published(work_bits, now_ms);
         let kept = friend.clone();
         self.update(|book| book.friend = Some(kept))?;
         Ok((friend, publisher))
@@ -532,6 +552,23 @@ impl<'app> ShortCodes<'app> {
             .is_some_and(|book| book.friend.is_some() || !book.space.is_empty()))
     }
 
+    /// Backlog item 7h: whether the work the friend codes ask of strangers
+    /// is no longer the level last published, so they are to be published
+    /// again.
+    fn friend_work_changed(&self) -> Result<bool, ShortCodeUseError> {
+        let book = self.book()?;
+        let Some(account) = book
+            .as_ref()
+            .and_then(|book| book.friend.as_ref())
+            .and_then(friend_account)
+        else {
+            return Ok(false);
+        };
+        drop(book);
+        Ok(self.app.friend_request_work_target(account)
+            != self.app.published_friend_request_work_bits())
+    }
+
     fn has_friend_codes(&self) -> Result<bool, ShortCodeUseError> {
         Ok(self
             .book()?
@@ -643,6 +680,7 @@ impl<'app> ShortCodes<'app> {
                 .map(|invite| ResolvedShortCode::FriendInvite {
                     invite,
                     display_name: opened.label,
+                    request_work_bits: opened.friend_request_work_bits,
                 })
                 .map_err(|_| ShortCodeUseError::TicketMalformed),
             ShortTicketKind::SpaceInvite => {
@@ -717,8 +755,14 @@ impl<'app> ShortCodes<'app> {
             (publisher, friend, space)
         };
         if let Some(friend) = &friend {
-            match publish_friend(registry, &publisher, friend, now_ms).await {
-                Ok(published) => report.published += published,
+            let work_bits = friend_account(friend)
+                .map_or(0, |account| self.app.friend_request_work_target(account));
+            match publish_friend(registry, &publisher, friend, work_bits, now_ms).await {
+                Ok(published) => {
+                    report.published += published;
+                    self.app
+                        .note_friend_request_work_published(work_bits, now_ms);
+                }
                 Err(error) => {
                     tracing::warn!(?error, "short codes: a friend code republish failed");
                     report.failed += 1;
@@ -826,13 +870,22 @@ async fn publish_chunks(
     Ok(())
 }
 
-/// Publishes the friend codes in `friend`, sealed afresh by `publisher`:
-/// the short code while it lives at `now_ms`, and the permanent code;
-/// returns how many codes it published.
+/// The account whose friend invite `friend` stands for.
+fn friend_account(friend: &FriendCodes) -> Option<AccountId> {
+    FriendInvite::parse(&ticket_text(ShortTicketKind::FriendInvite, &friend.ticket))
+        .ok()
+        .map(|invite| invite.card().unsigned.account_id)
+}
+
+/// Publishes the friend codes in `friend`, sealed afresh by `publisher`
+/// with `work_bits` asked of a stranger's request: the short code while it
+/// lives at `now_ms`, and the permanent code; returns how many codes it
+/// published.
 async fn publish_friend(
     registry: &dyn ShortCodeRegistry,
     publisher: &ShortCodePublisher,
     friend: &FriendCodes,
+    work_bits: u8,
     now_ms: u64,
 ) -> Result<usize, ShortCodeUseError> {
     let mut published = 0;
@@ -842,6 +895,7 @@ async fn publish_friend(
             ticket: &friend.ticket,
             label: friend.label.as_deref(),
             expires_at_ms: Some(short.expires_at_ms),
+            friend_request_work_bits: work_bits,
         };
         let chunks = seal_short_ticket(
             &short.code,
@@ -859,6 +913,7 @@ async fn publish_friend(
             ticket: &friend.ticket,
             label: friend.label.as_deref(),
             expires_at_ms: None,
+            friend_request_work_bits: work_bits,
         };
         let chunks = seal_permanent_ticket(&code, publisher, &ticket, &mut OsEntropy)?;
         publish_chunks(registry, |index| code.record_seed(index), &chunks).await?;
@@ -879,6 +934,7 @@ async fn publish_space(
         ticket: &kept.ticket,
         label: None,
         expires_at_ms: Some(short.expires_at_ms),
+        friend_request_work_bits: 0,
     };
     let chunks = seal_short_ticket(
         &short.code,
@@ -1141,8 +1197,10 @@ impl<'a> Reader<'a> {
 /// pass makes the current card's invite with the signing device `device`
 /// holds, and a device sent there -- the network started again -- runs a
 /// pass for the friend codes alone at once, which publishes them only when
-/// their invite changed. A pass that makes the short friend code anew has
-/// the Space member cards carry the new one.
+/// their invite changed. So does a check of the work asked of strangers,
+/// every [`WORK_LEVEL_CHECK_EVERY`] and as requests arrive, which publishes
+/// them only when the level changed. A pass that makes the short friend
+/// code anew has the Space member cards carry the new one.
 pub fn spawn_short_code_republisher(
     app: Arc<HubApp>,
     registry: Arc<dyn ShortCodeRegistry>,
@@ -1157,6 +1215,7 @@ pub fn spawn_short_code_republisher(
         let mut retry_keys = Vec::new();
         let mut retry_all = false;
         let mut retry_delay = SHORT_CODE_RETRY_INITIAL;
+        let mut next_level_check = Instant::now() + WORK_LEVEL_CHECK_EVERY;
         loop {
             let periodic = every_code && Instant::now() >= next_periodic_pass;
             if periodic {
@@ -1218,6 +1277,11 @@ pub fn spawn_short_code_republisher(
                     device_open = changed.is_ok();
                     every_code = false;
                 }
+                () = tokio::time::sleep_until(next_level_check) => {
+                    next_level_check = Instant::now() + WORK_LEVEL_CHECK_EVERY;
+                    every_code = false;
+                }
+                () = app.friend_request_window_changed() => every_code = false,
             }
         }
     })
@@ -1231,8 +1295,8 @@ struct RepublishPass {
 /// One pass of [`spawn_short_code_republisher`]: the friend codes follow the
 /// current card, made with `device`; then every kept code (or those in
 /// `only`) is published again when `every_code`, else the friend codes
-/// alone when their invite changed. A renewed short friend code goes out on
-/// this device's member cards.
+/// alone when their invite or the work they ask changed. A renewed short
+/// friend code goes out on this device's member cards.
 async fn republish_pass(
     app: &Arc<HubApp>,
     registry: &dyn ShortCodeRegistry,
@@ -1260,9 +1324,10 @@ async fn republish_pass(
             false
         }
     };
+    let work_changed = !every_code && matches!(codes.friend_work_changed(), Ok(true));
     let republished = if every_code {
         codes.republish_selected(registry, now_ms, only).await
-    } else if followed {
+    } else if followed || work_changed {
         codes
             .republish_selected(registry, now_ms, Some([KeptKey::Friend].as_slice()))
             .await

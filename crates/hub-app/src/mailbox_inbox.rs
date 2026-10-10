@@ -416,6 +416,10 @@ impl MailboxInbox {
                             ReceiptOutcome::AlreadyDelivered,
                         ))
                     }
+                    Err(crate::ApplyReceiptError::RetryLater) => {
+                        tracing::info!(%delivery, "mailbox receipt: retry later");
+                        MailboxItemResult::Success(ItemOutcome::Receipt(ReceiptOutcome::RetryLater))
+                    }
                     Err(error) if is_terminal_obsolete_receipt(&error) => {
                         tracing::info!(%delivery, "mailbox receipt: obsolete");
                         MailboxItemResult::Success(ItemOutcome::Receipt(
@@ -474,6 +478,7 @@ impl MailboxInbox {
                 carrier: receipt.body.authority.clone(),
             },
             requested_copy_expires_at_ms,
+            ext: Default::default(),
         };
         let mut request_id = [0_u8; 16];
         request_id.copy_from_slice(&item_id.as_bytes()[..16]);

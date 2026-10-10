@@ -408,6 +408,7 @@ impl FixtureGraph {
             return_hub_card: hub_card.clone(),
             display_name: requested_body.display_name.clone(),
             small_avatar: None,
+            ext: Default::default(),
         };
 
         let sync_open = SyncOpen {

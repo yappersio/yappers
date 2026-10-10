@@ -5,9 +5,7 @@ import type { MessageCatalog } from "../../types";
 export const screenShareMessages: MessageCatalog["screenShare"] = {
   // The Share screen button and the live section of the voice panel.
   shareScreen: "Ekranı paylaş",
-  shareScreenHint: "Ekranını ya da bir pencereyi bu görüşmedeki herkese göster",
   panelLabel: "Ekran paylaşımı",
-  liveNow: "Yayındasın",
   qualitySummary: (resolution: string, frameRate: number) => `${resolution} · ${frameRate} fps`,
   stop: "Durdur",
   stopLabel: "Ekran paylaşımını durdur",
@@ -71,7 +69,6 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
       : "Ardından sistemin hangi ekranın paylaşılacağını soracak.",
   includeSound: "Sesi de paylaş",
   includeSoundHint: "Bilgisayarının çaldığı her şey; Yappers'ın kendi sesleri ve konuşmalar hariç",
-  soundLabel: "Bilgisayarının çaldığı sesi paylaş",
   goLive: "Yayına başla",
   goLiveWorking: "Seçimin bekleniyor…",
   noQualityOffered: "Bu cihaz paylaşım için video kodlayamıyor.",
@@ -142,13 +139,11 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   youAreLive: "Yayındasın",
   watch: "İzle",
   watchLabel: (name: string) => `${name} kişisinin ekranını izle`,
-  watchHint: "Bu yayını izle",
   isSharing: (name: string) => `${name} ekranını paylaşıyor`,
   watchingNow: (name: string) => `${name} izleniyor`,
   stopWatching: "İzlemeyi bırak",
   stopWatchingLabel: (name: string) => `${name} kişisinin ekranını izlemeyi bırak`,
   openStage: "Yayını aç",
-  blockedNoWatch: "Onu engellediğin için yayını gösterilmiyor.",
 
   // The stream stage.
   stageLabel: (name: string) => `${name} kişisinin ekranı`,
@@ -163,7 +158,6 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   muteStream: "Yayının sesini kapat",
   unmuteStream: "Yayının sesini aç",
   streamVolumeFailed: "Yayın sesi kaydedilemedi.",
-  fullScreenHint: "Tam ekrandan çıkmak için çift tıkla ya da Esc'ye bas",
   stripLabel: "Bu görüşmede",
   dismissEnded: "Kapat",
   viewerNotice: (notice: "reconnecting" | "catching_up"): string => {

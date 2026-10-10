@@ -332,9 +332,16 @@ async fn request(
         node.publish_local_hub_card(&app, &route, &local, now_ms)
             .await?;
         let peer = resolve_friend_code(&app, &node, &route, code).await?;
-        send_friend_request(&app, &node, peer.imported().card(), display_name, now_ms)
-            .await
-            .map_err(FriendCommandError::from)
+        send_friend_request(
+            &app,
+            &node,
+            peer.imported().card(),
+            display_name,
+            None,
+            now_ms,
+        )
+        .await
+        .map_err(FriendCommandError::from)
     }
     .await;
     node.shutdown().await;
@@ -383,6 +390,7 @@ const fn delivery_path(path: FriendDeliveryPath) -> &'static str {
         FriendDeliveryPath::DirectReceipt => "direct_receipt",
         FriendDeliveryPath::MailboxSubmitted => "mailbox_submitted",
         FriendDeliveryPath::Deferred => "deferred",
+        FriendDeliveryPath::RetryLater => "retry_later",
     }
 }
 

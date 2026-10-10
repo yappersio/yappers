@@ -64,9 +64,11 @@
 //! the expiry in Unix ms (big endian, `0` for none), the publisher's public
 //! key, the code secret, the publisher's signature, the label's length and
 //! UTF-8 (the publisher's display name for a friend ticket, at most
-//! [`SHORT_CODE_LABEL_BYTES`]), then the ticket's binary form. The signature
-//! covers `"hub.short-code.v2.ticket"`, the code form (short or permanent),
-//! and every other field. The ciphertext is sealed once, as nonce ||
+//! [`SHORT_CODE_LABEL_BYTES`]), the extension region
+//! ([`hub_core::request_work::ShortTicketExt`], one zero byte when empty: a
+//! friend ticket's proof-of-work difficulty, backlog item 7h), then the
+//! ticket's binary form. The signature covers `"hub.short-code.v2.ticket"`,
+//! the code form (short or permanent), and every other field. The ciphertext is sealed once, as nonce ||
 //! ciphertext || tag, with `"hub.short-code.v2"`, the code form and the
 //! chunk count as associated data. It is then split into at most
 //! [`SHORT_CODE_MAX_CHUNKS`] chunks of at most [`SHORT_CODE_CHUNK_BYTES`]
@@ -88,6 +90,7 @@ use argon2::{Algorithm, Argon2, Block, Params, Version};
 use data_encoding::BASE64URL_NOPAD;
 use hub_core::{
     limits::{ALLOWED_CLOCK_SKEW_MS, DISPLAY_NAME_BYTES},
+    request_work::{SHORT_TICKET_EXTENSION_BYTES, ShortTicketExt, is_published_work_bits},
     wire::{Ed25519PublicKey, Ed25519Signature},
 };
 use zeroize::Zeroizing;
@@ -109,11 +112,13 @@ pub const SHORT_CODE_CHUNK_BYTES: usize = 640;
 pub const SHORT_CODE_MAX_CHUNKS: usize = 8;
 /// The longest label a ticket carries: a display name.
 pub const SHORT_CODE_LABEL_BYTES: usize = DISPLAY_NAME_BYTES;
-/// The longest ticket a code can stand for, with the longest label.
+/// The longest ticket a code can stand for, with the longest label and the
+/// fullest extension region.
 pub const SHORT_CODE_MAX_TICKET_BYTES: usize = SHORT_CODE_MAX_CHUNKS * (SHORT_CODE_CHUNK_BYTES - 1)
     - SEAL_OVERHEAD
     - HEADER_BYTES
-    - SHORT_CODE_LABEL_BYTES;
+    - SHORT_CODE_LABEL_BYTES
+    - SHORT_TICKET_EXTENSION_BYTES;
 /// The longest text [`ShortCode::parse`] looks at.
 pub const SHORT_CODE_MAX_INPUT_CHARS: usize = 32;
 /// The longest a short code may live: as long as a Space invite.
@@ -137,7 +142,7 @@ const SIGNATURE_PREFIX: &[u8] = b"hub.short-code.v2.ticket";
 const BINDING_SALT_PREFIX: &[u8; 8] = b"hubsc2.d";
 const BINDING_MEMORY_KIB: u32 = 8 * 1024;
 const BINDING_PASSES: u32 = 2;
-const BODY_VERSION: u8 = 2;
+const BODY_VERSION: u8 = 3;
 const NONCE_BYTES: usize = 24;
 const TAG_BYTES: usize = 16;
 const SEAL_OVERHEAD: usize = NONCE_BYTES + TAG_BYTES;
@@ -460,6 +465,9 @@ pub struct ShortTicket<'a> {
     /// When the code stops standing for the ticket; a short code's always
     /// does.
     pub expires_at_ms: Option<u64>,
+    /// For a friend ticket, the work in leading zero bits its owner asks of
+    /// a friend request from a stranger (backlog item 7h); `0` for none.
+    pub friend_request_work_bits: u8,
 }
 
 /// A ticket opened from its chunks and checked against its code.
@@ -471,6 +479,9 @@ pub struct OpenedShortTicket {
     pub label: Option<String>,
     /// When the code stops standing for the ticket, if ever.
     pub expires_at_ms: Option<u64>,
+    /// The work its owner asks of a friend request from a stranger, as it
+    /// signed it; `0` for none.
+    pub friend_request_work_bits: u8,
 }
 
 /// Seals `ticket` under the short code `code`, which [`ShortCode::bind`]
@@ -532,23 +543,35 @@ fn seal(
     entropy: &mut impl EntropySource,
 ) -> Result<Vec<Vec<u8>>, ShortCodeError> {
     let label = ticket.label.unwrap_or_default();
-    if ticket.ticket.is_empty() || ticket.expires_at_ms == Some(0) || !label_is_valid(label) {
+    let work_bits = ticket.friend_request_work_bits;
+    if ticket.ticket.is_empty()
+        || ticket.expires_at_ms == Some(0)
+        || !label_is_valid(label)
+        || (work_bits != 0 && !is_published_work_bits(work_bits))
+    {
         return Err(ShortCodeError::Malformed);
     }
     if ticket.ticket.len() > SHORT_CODE_MAX_TICKET_BYTES {
         return Err(ShortCodeError::TooLarge);
     }
+    let ext = ShortTicketExt {
+        friend_request_work_bits: Some(work_bits).filter(|bits| *bits != 0),
+        ..ShortTicketExt::default()
+    }
+    .encode()
+    .map_err(|_| ShortCodeError::Malformed)?;
     let body = SignedBody {
         kind: ticket.kind,
         expires_at_ms: ticket.expires_at_ms,
         publisher: publisher.public_key(),
         secret: *secret,
         label,
+        ext: &ext,
         ticket: ticket.ticket,
     };
     let signature = publisher.0.sign(&body.signed_message(form));
 
-    let sealed_len = SEAL_OVERHEAD + HEADER_BYTES + label.len() + ticket.ticket.len();
+    let sealed_len = SEAL_OVERHEAD + HEADER_BYTES + label.len() + ext.len() + ticket.ticket.len();
     let per_chunk = SHORT_CODE_CHUNK_BYTES - 1;
     let total = sealed_len.div_ceil(per_chunk);
     let total_byte = u8::try_from(total).map_err(|_| ShortCodeError::TooLarge)?;
@@ -562,6 +585,7 @@ fn seal(
     plaintext.extend_from_slice(signature.as_bytes());
     plaintext.push(u8::try_from(label.len()).map_err(|_| ShortCodeError::Malformed)?);
     plaintext.extend_from_slice(label.as_bytes());
+    plaintext.extend_from_slice(body.ext);
     plaintext.extend_from_slice(body.ticket);
     let mut nonce = [0_u8; NONCE_BYTES];
     entropy
@@ -653,13 +677,19 @@ struct SignedBody<'a> {
     publisher: Ed25519PublicKey,
     secret: ShortCodeSecret,
     label: &'a str,
+    /// The extension region's encoding.
+    ext: &'a [u8],
     ticket: &'a [u8],
 }
 
 impl SignedBody<'_> {
     fn signed_message(&self, form: CodeForm) -> Vec<u8> {
         let mut message = Vec::with_capacity(
-            SIGNATURE_PREFIX.len() + HEADER_BYTES + self.label.len() + self.ticket.len(),
+            SIGNATURE_PREFIX.len()
+                + HEADER_BYTES
+                + self.label.len()
+                + self.ext.len()
+                + self.ticket.len(),
         );
         message.extend_from_slice(SIGNATURE_PREFIX);
         message.push(form.code());
@@ -668,9 +698,11 @@ impl SignedBody<'_> {
         message.extend_from_slice(self.publisher.as_bytes());
         message.extend_from_slice(&self.secret);
         // A valid label is at most `SHORT_CODE_LABEL_BYTES`, so its length
-        // fits one byte and the ticket after it is unambiguous.
+        // fits one byte; the region leads with its own length, so the ticket
+        // after them is unambiguous.
         message.push(u8::try_from(self.label.len()).unwrap_or(u8::MAX));
         message.extend_from_slice(self.label.as_bytes());
+        message.extend_from_slice(self.ext);
         message.extend_from_slice(self.ticket);
         message
     }
@@ -702,7 +734,8 @@ fn open(
         .iter()
         .flat_map(|chunk| chunk[1..].iter().copied())
         .collect();
-    if sealed.len() < SEAL_OVERHEAD + HEADER_BYTES + 1 {
+    // The region is at least its zero length byte, the ticket at least one.
+    if sealed.len() < SEAL_OVERHEAD + HEADER_BYTES + 2 {
         return Err(ShortCodeError::Unreadable);
     }
     let mut nonce = [0_u8; NONCE_BYTES];
@@ -716,7 +749,7 @@ fn open(
         )
         .map_err(|_| ShortCodeError::Unreadable)?,
     );
-    if plaintext.len() < HEADER_BYTES + 1 || plaintext[0] != BODY_VERSION {
+    if plaintext.len() < HEADER_BYTES + 2 || plaintext[0] != BODY_VERSION {
         return Err(ShortCodeError::Unreadable);
     }
     let kind = ShortTicketKind::from_code(plaintext[1]).ok_or(ShortCodeError::Unreadable)?;
@@ -743,13 +776,20 @@ fn open(
     if !label_is_valid(label) {
         return Err(ShortCodeError::Unreadable);
     }
+    let after_label = &rest[label_len..];
+    let (ext, ticket) =
+        ShortTicketExt::decode(after_label).map_err(|_| ShortCodeError::Unreadable)?;
+    if ticket.is_empty() {
+        return Err(ShortCodeError::Unreadable);
+    }
     let body = SignedBody {
         kind,
         expires_at_ms: Some(u64::from_be_bytes(expiry)).filter(|expiry| *expiry != 0),
         publisher: Ed25519PublicKey::from_bytes(publisher),
         secret,
         label,
-        ticket: &rest[label_len..],
+        ext: &after_label[..after_label.len() - ticket.len()],
+        ticket,
     };
     verify_strict(
         body.publisher,
@@ -763,6 +803,7 @@ fn open(
             ticket: body.ticket.to_vec(),
             label: Some(label.to_owned()).filter(|label| !label.is_empty()),
             expires_at_ms: body.expires_at_ms,
+            friend_request_work_bits: ext.friend_request_work_bits.unwrap_or(0),
         },
         publisher: body.publisher,
         secret,

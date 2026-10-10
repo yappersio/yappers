@@ -951,6 +951,7 @@ async fn paired_contact_accept_phase(
                 a1_device.as_ref(),
                 &b_card,
                 display_name,
+                None,
                 observed_now_ms,
             ),
         )

@@ -134,6 +134,7 @@ fn request_body(
         return_hub_card: card(sender),
         display_name: FriendDisplayName::new("Content peer".to_owned()).unwrap(),
         small_avatar: None,
+        ext: Default::default(),
     };
     let plaintext = encode_canonical_body(&payload).unwrap();
     let packet = encrypt_packet(

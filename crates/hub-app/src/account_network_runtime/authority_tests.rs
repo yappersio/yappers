@@ -334,6 +334,7 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
             .unwrap()
             .card(),
         hub_core::friend::FriendDisplayName::new("Mutual".to_owned()).unwrap(),
+        None,
         now_ms().unwrap(),
     )
     .await
@@ -669,6 +670,7 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
         &observer_device,
         peer_card.card(),
         hub_core::friend::FriendDisplayName::new("Observer".to_owned()).unwrap(),
+        None,
         observed_now_ms,
     )
     .await

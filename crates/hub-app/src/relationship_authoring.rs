@@ -10,7 +10,7 @@ use hub_core::{
     friend::{
         FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionBody,
         FriendDecisionPayload, FriendDisplayName, FriendRequestBody, FriendRequestPayload,
-        FriendSmallAvatar,
+        FriendRequestPayloadExt, FriendSmallAvatar,
     },
     hub_card::HubCard,
     ids::{AccountId, FriendRequestId, RelationshipEventId},
@@ -23,6 +23,7 @@ use hub_core::{
     },
     relationship_proof::RelationshipLaneProofCarrier,
     relationship_publication::RelationshipDocumentRecord,
+    request_work::RequestWork,
     wire::{
         ContactState, ContentType, FriendDecisionKind, PacketKind, PayloadClass,
         RelationshipEventKind, WireVersion,
@@ -61,6 +62,35 @@ impl<'app> FriendRequestAuthoring<'app> {
         peer_hub_card: &HubCard,
         display_name: FriendDisplayName,
         small_avatar: Option<FriendSmallAvatar>,
+        created_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<AuthoredFriendRequest, AcceptFriendRequestError> {
+        self.request_with_work(
+            device,
+            local_manifest_authority,
+            local_hub_card,
+            peer_hub_card,
+            display_name,
+            small_avatar,
+            None,
+            created_at_ms,
+            entropy,
+        )
+    }
+
+    /// [`Self::request`] carrying `work`, the proof of work the peer's published difficulty
+    /// asked of a stranger (backlog item 7h). A pending request this device already sent is
+    /// reused as it was.
+    #[allow(clippy::too_many_arguments)]
+    pub fn request_with_work<E: EntropySource, D: Borrow<DeviceKeyBundle>>(
+        &self,
+        device: D,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        local_hub_card: &HubCard,
+        peer_hub_card: &HubCard,
+        display_name: FriendDisplayName,
+        small_avatar: Option<FriendSmallAvatar>,
+        work: Option<RequestWork>,
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<AuthoredFriendRequest, AcceptFriendRequestError> {
@@ -163,6 +193,10 @@ impl<'app> FriendRequestAuthoring<'app> {
             return_hub_card: local_hub_card.clone(),
             display_name,
             small_avatar,
+            ext: FriendRequestPayloadExt {
+                work,
+                ..FriendRequestPayloadExt::default()
+            },
         };
         let plaintext = encode_canonical_body(&payload)?;
         let record = RelationshipDocumentRecord::relationship_event(&event)?;

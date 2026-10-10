@@ -7,7 +7,7 @@ use crate::{
     bounded::{BoundedBytes, BoundedString},
     codec::{
         CanonicalBody, CanonicalShapeError, ExtensionRegion, WireBody, decode_canonical_body,
-        encode_canonical_body, private,
+        encode_canonical_body, extensions, private,
     },
     content::CONTENT_OFFER_CONTENT_TYPE,
     hub_card::HubCard,
@@ -26,6 +26,7 @@ use crate::{
         RelationshipRequestWithdrawn, SignedRelationshipEvent,
     },
     relationship_proof::RelationshipLaneProofCarrier,
+    request_work::RequestWork,
     sender_authority::{ArtifactAuthorityCarrier, ArtifactSubject},
     stream::is_stream_control_content_type,
     wire::{FriendDecisionKind, PacketKind, PayloadClass, RelationshipEventKind, WireVersion},
@@ -65,6 +66,16 @@ pub struct ReceiptBody {
 pub type FriendDisplayName = BoundedString<DISPLAY_NAME_BYTES>;
 pub type FriendSmallAvatar = BoundedBytes<FRIEND_SMALL_AVATAR_BYTES>;
 
+extensions! {
+    /// A friend request payload's extension region (P-FORWARD-COMPAT). Every field is
+    /// ignorable.
+    pub struct FriendRequestPayloadExt {
+        /// Backlog item 7h: the proof of work the recipient's published difficulty asked of a
+        /// stranger, bound to the sender and recipient accounts (`hub_crypto::work`).
+        2 => work: RequestWork,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendRequestPayload {
     pub version: WireVersion,
@@ -73,6 +84,7 @@ pub struct FriendRequestPayload {
     pub return_hub_card: HubCard,
     pub display_name: FriendDisplayName,
     pub small_avatar: Option<FriendSmallAvatar>,
+    pub ext: FriendRequestPayloadExt,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -466,11 +478,22 @@ impl WireBody for ReceiptBody {
     const MESSAGE_TYPE: MessageType = MessageType::Receipt;
 }
 
-canonical_payload!(
-    FriendRequestPayload,
-    "friend-request-payload-v1",
-    FriendRequestPayload::validate_shape
-);
+// The extension region ends the payload; a payload written before it existed reads as empty.
+impl private::Sealed for FriendRequestPayload {}
+impl CanonicalBody for FriendRequestPayload {
+    const BODY_NAME: &'static str = "friend-request-payload-v1";
+    const MAX_BODY_BYTES: usize = INLINE_PLAINTEXT_PAYLOAD_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        FriendRequestPayload::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid friend-request-payload-v1"))
+    }
+}
 canonical_payload!(
     FriendDecisionPayload,
     "friend-decision-payload-v1",

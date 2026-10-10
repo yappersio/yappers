@@ -58,6 +58,8 @@ export function createScopedContext(world, host) {
     // next to `voice`/`mailbox` rather than inside a `space` record.
     syncing: structuredClone(world.syncingSpaces ?? []),
     presence: { shareStatus: true, typingIndicators: true },
+    // Backlog item 7h: who may send friend requests, both on by default.
+    friendRequestSources: { withCode: true, fromSpaces: true },
     mirroredSpaces: new Set(),
   };
 

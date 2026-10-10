@@ -1,6 +1,5 @@
 export const commonMessages = {
   appName: "Yappers",
-  appMark: "Y",
   close: "Close",
   back: "Back",
   save: "Save",
@@ -8,7 +7,6 @@ export const commonMessages = {
   retry: "Retry",
   loading: "Loading",
   clear: "Clear",
-  noOptions: "No options",
   notifications: "Notifications",
   toastCount: (count: number) => `\u00d7${count}`,
   resizePanel: "Resize panel",

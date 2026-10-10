@@ -31,7 +31,6 @@ export const peopleMessages = {
   message: "Message",
   messagePerson: (name: string) => `Message ${name}`,
   acceptPerson: (name: string) => `Accept ${name}`,
-  ignorePerson: (name: string) => `Ignore ${name}`,
   blockPerson: (name: string) => `Block ${name}`,
   moreActions: (name: string) => `More actions for ${name}`,
   blockContactTitle: "Block person",
@@ -49,7 +48,6 @@ export const peopleMessages = {
   unblockDetail: "You won't be friends again; you can send a new request.",
   unblockNotBlocked: "This person isn't blocked anymore.",
   removeFriend: "Remove friend",
-  removeFriendPerson: (name: string) => `Remove ${name} from friends`,
   removeFriendTitle: (name: string) => `Remove ${name}?`,
   removeFriendDetail:
     "You will no longer be friends on either side. Either of you can send a new request later.",
@@ -57,10 +55,6 @@ export const peopleMessages = {
   dismissOutcome: "Dismiss",
   relationshipError: (code: string) =>
     platformVaultErrorMessage(code) ?? "This action could not be completed.",
-  noPending: "No pending relationships.",
-  noAccepted: "No friends yet.",
-  noIgnored: "No ignored people.",
-  noBlocked: "No blocked people.",
   /** The collections' designed empty states (THEME2): a short title, one true line. */
   emptyAcceptedTitle: "No friends yet",
   emptyAcceptedDetail: "Share your friend code, or add someone with theirs.",
@@ -82,6 +76,7 @@ export const peopleMessages = {
       | "direct_verified"
       | "mailbox_submitted"
       | "deferred"
+      | "retry_later"
       | "degraded",
   ): string => {
     switch (kind) {
@@ -91,6 +86,8 @@ export const peopleMessages = {
         return "Request submitted to mailbox";
       case "deferred":
         return "Request queued for retry";
+      case "retry_later":
+        return "They can't take requests right now";
       case "degraded":
         return "Request outcome needs attention";
     }
@@ -100,6 +97,7 @@ export const peopleMessages = {
       | "direct_verified"
       | "mailbox_submitted"
       | "deferred"
+      | "retry_later"
       | "degraded",
   ): string => {
     switch (kind) {
@@ -109,6 +107,8 @@ export const peopleMessages = {
         return "Submitted and queued for retrieval. Recipient delivery is not verified.";
       case "deferred":
         return "Local retry responsibility remains active.";
+      case "retry_later":
+        return "Their request list is full. Yappers sends yours again later.";
       case "degraded":
         return "The attempt returned with degraded or incomplete state.";
     }
@@ -133,6 +133,17 @@ export const peopleMessages = {
     }
   },
   sendRequest: "Send request",
+  sendingRequest: "Sending…",
+  requestSources: {
+    groupTitle: "Friend requests",
+    groupDescription: "Who can send you a friend request.",
+    withCode: "People who have my code",
+    withCodeDescription: "Anyone you gave your code, link or QR code.",
+    fromSpaces: "Members of Spaces we share",
+    fromSpacesDescription: "Anyone in one of your Spaces.",
+    loadFailed: "This setting could not be read.",
+    saveFailed: "That change was not saved.",
+  },
   aboutLabel: "About",
   accountIdLabel: "Account ID",
   contextEmpty: "Select a person to see their profile here.",
@@ -158,6 +169,8 @@ export const peopleMessages = {
         return "Friend invite is invalid.";
       case "friend_network_unavailable":
         return "Connection is not ready.";
+      case "friend_request_retry_later":
+        return "Their request list is full. Yappers sends yours again later.";
       case "friend_limit_reached":
         return "Friend limit reached (3,000). Remove a friend to add another.";
       case "friend_invite_service_unreachable":
@@ -170,6 +183,10 @@ export const peopleMessages = {
         return "Friend invite could not be copied.";
       case "profile_required_for_friend_request":
         return "Set an account profile before sending a request.";
+      case "friend_request_on_probation":
+        return "New members can send friend requests here a little later.";
+      case "friend_request_setting_unavailable":
+        return "That change was not saved.";
       case "display_name_too_long":
         return "Display name is too long.";
       case "invalid_display_name":

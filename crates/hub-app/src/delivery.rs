@@ -3,6 +3,7 @@ use hub_core::{
     packet::PacketEnvelope,
     receipt::Receipt,
     sender_authority::{ArtifactAuthorityCarrier, FinalizedArtifactAuthorityEvidence},
+    wire::ReceiptStatus,
 };
 use hub_crypto::{CryptoError, EntropySource, verify_receipt_for_manifest};
 use hub_store::{
@@ -290,6 +291,10 @@ impl<'store> DeliveryUseCases<'store> {
                 artifact_governance,
             )?;
         let verified = verify_receipt_for_manifest(receipt, historical.manifest())?;
+        if receipt.unsigned.status == ReceiptStatus::RETRY_LATER {
+            // R-FRIEND-6: the recipient kept nothing; the delivery stays pending.
+            return Err(ApplyReceiptError::RetryLater);
+        }
         let outbox = self.store.outbox();
         let outcome = if record_direct_attempt {
             outbox.apply_direct_receipt_attempt_with_historical_authority_with_outcome(
@@ -327,4 +332,8 @@ pub enum ApplyReceiptError {
     Authority(#[from] hub_store::ArtifactAuthorityIngressPrepareError),
     #[error(transparent)]
     ArtifactGovernance(#[from] hub_viewbase::ValidatedArtifactGovernanceError),
+    /// The recipient's verified `RETRY_LATER` receipt: it refused the packet for now and kept
+    /// nothing of it, so the delivery stays pending and is sent again later (R-FRIEND-6).
+    #[error("the recipient asked for the delivery again later")]
+    RetryLater,
 }
