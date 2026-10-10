@@ -232,6 +232,20 @@ pub async fn scoped_set_history_policy(
         .map_err(Into::into)
 }
 
+/// P-RANGED-HISTORY: the history window this device joins the Space with,
+/// chosen in the join dialog before the join is redeemed.
+#[tauri::command]
+pub async fn scoped_choose_join_history(
+    space_id: String,
+    history: String,
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
+    state
+        .scoped_choose_join_history(space_id, history)
+        .await
+        .map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn scoped_create_join_link(
     space_id: String,

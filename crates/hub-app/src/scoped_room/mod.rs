@@ -497,6 +497,12 @@ use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
 
 const GOVERNANCE_PAGE_SIZE: usize = 512;
 
+/// P-RANGED-HISTORY: how old a writer lane's last anchor may grow while it
+/// writes before [`ScopedRoomUseCases::anchor_lane`] anchors it again: one
+/// day, so a chain is held from at most about a day before a joiner's
+/// history window starts.
+const ANCHOR_REFRESH_MS: u64 = 86_400_000;
+
 /// Result of [`ScopedRoomUseCases::create_space`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceCreated {
@@ -2805,8 +2811,9 @@ impl ScopedRoomUseCases {
     /// operation, committed alone, when the lane's last anchor misses a loss
     /// reaching the lane or the anchor of its channel's current key epoch,
     /// so what it writes next is judged by every loss it has admitted and
-    /// rests on the epoch it encrypts under. Any other governance change
-    /// costs the lane nothing. The caller holds the room lock.
+    /// rests on the epoch it encrypts under, or when the last anchor is
+    /// [`ANCHOR_REFRESH_MS`] old. Any other governance change costs the lane
+    /// nothing. The caller holds the room lock.
     pub(super) fn anchor_lane(
         &self,
         device: &DeviceKeyBundle,
@@ -2817,9 +2824,12 @@ impl ScopedRoomUseCases {
     ) -> Result<(), ScopedRoomError> {
         let room_id = author.room_id();
         let store = self.app.store();
-        if let Some(current) = index::lane_anchor(store, room_id, lane)? {
+        if let Some((current, anchored_at_ms)) = index::lane_anchor(store, room_id, lane)? {
             let heads = index::anchor_heads(&current);
-            let mut stale = false;
+            // P-RANGED-HISTORY: a lane writing goes on from a fresh anchor at
+            // least daily, which bounds how far below a joiner's history
+            // window its chain is served from (`index::history_seed`).
+            let mut stale = anchored_at_ms.saturating_add(ANCHOR_REFRESH_MS) <= now_ms;
             // P-MODERATION-SCALE: a lane anchored before a purge of its own
             // account is written under it again, so what it writes next is
             // not covered by it; and before a grant of it, so what it writes
@@ -2844,10 +2854,10 @@ impl ScopedRoomUseCases {
                 .chain(grants)
                 .chain(ownership)
             {
-                if !governance::anchor_holds(&self.app, room_id, &heads, loss)? {
-                    stale = true;
+                if stale {
                     break;
                 }
+                stale = !governance::anchor_holds(&self.app, room_id, &heads, loss)?;
             }
             if !stale
                 && let Some(epoch) = state.channel_key_epoch(lane.channel_id)

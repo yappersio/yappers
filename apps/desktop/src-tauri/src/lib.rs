@@ -392,6 +392,7 @@ pub fn run() {
             scoped_settings_commands::scoped_set_join_policy,
             scoped_settings_commands::scoped_history_policy,
             scoped_settings_commands::scoped_set_history_policy,
+            scoped_settings_commands::scoped_choose_join_history,
             scoped_settings_commands::scoped_create_join_link,
             scoped_settings_commands::scoped_join_link_text,
             scoped_settings_commands::scoped_join_links,

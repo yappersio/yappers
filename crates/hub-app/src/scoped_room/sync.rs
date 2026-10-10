@@ -1922,6 +1922,11 @@ async fn run_scoped_sync_loop_body(
             )
         });
         let history_active = peer.history_session.is_some();
+        let history_blocked = peer.history_session.as_ref().is_some_and(|session| {
+            app.scoped_room_runtime
+                .history_backfill()
+                .waits_for_capacity(room_id, session.id)
+        });
         let step = tokio::time::timeout(SCOPED_SYNC_LOOP_STEP_TIMEOUT, async {
             tokio::select! {
                 biased;
@@ -1945,7 +1950,7 @@ async fn run_scoped_sync_loop_body(
                 _ = wait_bundle_due(bundle_due) => LoopStep::BundleDue,
                 _ = wait_history_due(history_due), if history_active => LoopStep::HistoryDue,
                 _ = history_wake.notified(), if history_active => LoopStep::HistoryWake,
-                _ = queue.capacity_changed(), if history_active => LoopStep::HistoryCapacity,
+                _ = queue.capacity_changed(), if history_blocked => LoopStep::HistoryCapacity,
                 next = frame_rx.recv() => LoopStep::Frame(next),
                 // Never ready once its watch's sender is gone, which the
                 // watch itself keeps alive, so this arm cannot spin.
@@ -1994,7 +1999,7 @@ async fn run_scoped_sync_loop_body(
                 }
             }
             LoopStep::HistoryDue | LoopStep::HistoryWake => {
-                drive_ranged_history(app, room_id, queue, &mut peer, Some(&repair))?;
+                drive_ranged_history(app, room_id, queue, &mut peer)?;
             }
             LoopStep::HistoryCapacity => {
                 if let Some(session) = &peer.history_session {
@@ -2002,7 +2007,7 @@ async fn run_scoped_sync_loop_body(
                         .history_backfill()
                         .unblocked(room_id, session.id);
                 }
-                drive_ranged_history(app, room_id, queue, &mut peer, Some(&repair))?;
+                drive_ranged_history(app, room_id, queue, &mut peer)?;
             }
             LoopStep::BundleDue => {
                 drive_bundle_due(
@@ -2072,7 +2077,7 @@ async fn run_scoped_sync_loop_body(
                 if may_change_snapshot {
                     peer.opening.request_refresh();
                 }
-                drive_ranged_history(app, room_id, queue, &mut peer, Some(&repair))?;
+                drive_ranged_history(app, room_id, queue, &mut peer)?;
                 advance_pulls(app, room_id, queue, &repair, &mut peer)?;
                 release_parked_heads(app, gossip, &repair, &mut peer)?;
             }
@@ -4181,16 +4186,20 @@ fn advance_pulls(
             break;
         };
         let part = if peer.history_session.is_some()
-            && app
-                .scoped_room_runtime
-                .history_backfill()
-                .ranged_topic(room_id, topic)
             && matches!(
                 part,
                 RoomScopedTopicPullPart::ALL | RoomScopedTopicPullPart::LANES
-            ) {
-            // Governance/keys remain ordinary control pulls. Ranged lane
-            // history falls back to ALL only after no live bound-capable peer.
+            )
+            && app
+                .scoped_room_runtime
+                .history_backfill()
+                .lane_source(app, room_id, topic)?
+                != super::history_backfill::LaneSource::Ordinary
+        {
+            // Governance/keys remain ordinary control pulls; a windowed
+            // channel's lanes come from its seeds and repairs above them.
+            // Ranged lane history falls back to ALL only after no live
+            // bound-capable peer.
             RoomScopedTopicPullPart::AUTHORITY
         } else {
             part
@@ -6772,9 +6781,24 @@ fn want_missing(
         .iter()
         .filter(|gap| !waiting.contains(&gap.operation_id))
         .collect();
+    // RH: a chain held nothing of in a channel still backfilling waits for
+    // its seed, neither asked from its start nor chased by id.
+    let book = app.scoped_room_runtime.history_backfill();
+    let mut repaired = Vec::with_capacity(gaps.len());
+    for gap in &gaps {
+        if !book.holds_cold(
+            app,
+            gap.scope.room_id,
+            &gap.scope,
+            gap.device_id,
+            gap.device_generation,
+        )? {
+            repaired.push(*gap);
+        }
+    }
     repair.want_lanes(
         app.store(),
-        &gaps,
+        &repaired,
         |gap| missing.contains(&gap.operation_id),
         |operation_id| gossip.is_arriving(operation_id),
     )?;
@@ -6961,7 +6985,8 @@ pub(super) struct AuthorityRelayState {
 #[derive(Default)]
 struct PeerKnowledge {
     opening: Opening,
-    history_served: BTreeMap<RoomScopeId, HistoryServe>,
+    /// RH: the history pages served to this session beyond its rate.
+    history_budget: HistoryBudget,
     history_session: Option<HistorySession>,
     bundle_headers: super::key_bundle::Headers,
     bundle_due: BTreeSet<(tokio::time::Instant, [u8; 32])>,
@@ -8217,9 +8242,6 @@ fn close_code_for(error: &ScopedSyncError) -> Option<RoomScopedCloseCode> {
     }
 }
 
-type HistoryPosition = (u64, RoomOperationId);
-type HistoryKey = (u64, RoomOperationId, PullChain);
-
 fn history_original_available(
     store: &Store,
     operation: &SignedRoomScopedOperation,
@@ -8239,233 +8261,64 @@ fn history_original_available(
         == Some(operation))
 }
 
-#[derive(Clone)]
-struct HistoryChain {
-    chain: PullChain,
-    ceiling: Vec<u8>,
-    front: Option<(HistoryPosition, SignedRoomScopedOperation)>,
-    stopped: bool,
+/// RH3: whether a `HistoryPull` is served ([`serve_history_pull`]).
+const HISTORY_PULL_SERVING: bool = true;
+/// The page bytes one session is served per second, and how far it may run
+/// ahead of that: one page of the largest size. Its own pacing
+/// (`super::history_backfill`'s per-Space rate) stays below it.
+const HISTORY_SERVE_RATE: u64 = 512 * 1024;
+const HISTORY_SERVE_BURST: u64 = hub_core::limits::ROOM_SCOPED_SESSION_HISTORY_PAGE_BYTES as u64;
+/// The index rows one page reads at most, whatever the channel's size.
+const HISTORY_SERVE_WORK: usize = 4096;
+
+/// RH: the history page bytes one session was served beyond its rate.
+#[derive(Default)]
+struct HistoryBudget {
+    debt: u64,
+    at: Option<tokio::time::Instant>,
 }
 
-impl HistoryChain {
-    fn advance(
-        &mut self,
-        store: &Store,
-        since: u64,
-        before: Option<HistoryPosition>,
-        now_ms: u64,
-        work: &mut usize,
-    ) -> Result<(), ScopedSyncError> {
-        self.front = None;
-        let (scope, device, generation) = self.chain;
-        // A sender never reads or claims evidence below its existing local floor.
-        let floor = store
-            .room_scoped_lane_floor(scope, device, generation)
-            .map_err(ScopedRoomError::from)?
-            .map_or(1, |floor| floor.seq);
-        let start = hub_store::chain_positions_key(
-            scope,
-            device,
-            generation,
-            floor,
-            RoomOperationId::from_bytes([0; 32]),
-        );
-        while !self.stopped && self.ceiling.as_slice() >= start.as_slice() {
-            if *work == 0 {
-                return Err(ScopedSyncError::Protocol("bounded history seek exhausted"));
-            }
-            *work -= 1;
-            let mut rows = store
-                .room_scoped_index_range_reverse(
-                    RoomScopedIndexTable::ChainPositions,
-                    &start,
-                    &self.ceiling,
-                    1,
-                )
-                .map_err(ScopedRoomError::from)?;
-            let Some((key, _)) = rows.pop() else {
-                self.stopped = true;
-                return Ok(());
-            };
-            let id = RoomOperationId::from_bytes(
-                key.get(LANE_CHAIN_KEY_BYTES + 8..)
-                    .and_then(|bytes| bytes.try_into().ok())
-                    .ok_or(ScopedSyncError::Protocol("malformed history position"))?,
-            );
-            self.ceiling = key;
-            // Exclusive binary cursor preserves same-sequence sibling IDs.
-            for byte in self.ceiling.iter_mut().rev() {
-                if *byte != 0 {
-                    *byte -= 1;
-                    break;
-                } else {
-                    *byte = 255;
-                }
-            }
-            let operation = store
-                .room_scoped_durable_operation(scope, id)
-                .map_err(ScopedRoomError::from)?
-                .ok_or(ScopedSyncError::Protocol(
-                    "history position lacks ORIGINAL operation",
-                ))?;
-            let created = index::history_position_time(store, id)?
-                .ok_or(ScopedSyncError::Protocol(
-                    "history position lacks content row",
-                ))?
-                .min(now_ms);
-            // Approved Q-6b-3: accept a backdated edge until lane times are monotonic.
-            if created < since {
-                self.stopped = true;
-                return Ok(());
-            }
-            let position = (created, id);
-            if before.is_some_and(|before| position >= before) {
-                continue;
-            }
-            self.front = Some((position, operation));
-            return Ok(());
+impl HistoryBudget {
+    /// Whether a page may go now: what was served ran at most
+    /// [`HISTORY_SERVE_BURST`] ahead of [`HISTORY_SERVE_RATE`].
+    fn ready(&mut self, now: tokio::time::Instant) -> bool {
+        if let Some(at) = self.at {
+            let elapsed = now.saturating_duration_since(at).as_nanos();
+            let credit = (elapsed.saturating_mul(u128::from(HISTORY_SERVE_RATE)) / 1_000_000_000)
+                .min(u128::from(u64::MAX)) as u64;
+            self.debt = self.debt.saturating_sub(credit);
         }
-        self.stopped = true;
-        Ok(())
+        self.at = Some(now);
+        self.debt <= HISTORY_SERVE_BURST
+    }
+
+    fn spend(&mut self, bytes: u64) {
+        self.debt = self.debt.saturating_add(bytes);
     }
 }
 
-/// RH3: whether a `HistoryPull` is served. No client sends one yet (the RH3b
-/// client, `history_backfill`, stays off), so every pull is answered
-/// `Unsupported` at once and the full-history fallback stays. Serving needs,
-/// before this turns on: a merge over a channel's writer chains that pages
-/// past `ROOM_SCOPED_SESSION_NOT_HELD_CHAINS` instead of refusing (chain tips
-/// loaded lazily, floors claimed only for chains it reached; the final-floor
-/// contract past 8 chains is still open) and a per-peer serving budget. A
-/// retry is answered by a fresh merge, never a cached page.
-const HISTORY_PULL_SERVING: bool = false;
-
-struct HistoryServe {
-    since: u64,
-    now_ms: u64,
-    expected: Option<HistoryPosition>,
-    chains: BTreeMap<PullChain, HistoryChain>,
-    heap: BinaryHeap<HistoryKey>,
-    lowest_sent: BTreeMap<ChainRef, hub_core::room_scoped_session::RoomScopedHistoryFloor>,
+/// About what one page's operations and objects cost on the wire: their
+/// bodies and a generous fixed share for each one's signature, ids and
+/// framing. Only paces serving, so it is never encoded to be measured.
+fn history_page_cost(
+    operations: &[SignedRoomScopedOperation],
+    objects: &[RoomScopedObjectPush],
+) -> u64 {
+    let operations: u64 = operations
+        .iter()
+        .map(|operation| operation.unsigned.id_body.operation_body.len() as u64 + 512)
+        .sum();
+    let objects: u64 = objects
+        .iter()
+        .map(|object| object.ciphertext.len() as u64 + 256)
+        .sum();
+    operations.saturating_add(objects)
 }
 
-impl HistoryServe {
-    fn start(
-        store: &Store,
-        scopes: &[RoomScopeIdBody],
-        since: u64,
-        before: Option<HistoryPosition>,
-        now_ms: u64,
-    ) -> Result<Self, ScopedSyncError> {
-        let mut result = Self {
-            since,
-            now_ms,
-            expected: before,
-            chains: BTreeMap::new(),
-            heap: BinaryHeap::new(),
-            lowest_sent: BTreeMap::new(),
-        };
-        let mut work = 4096;
-        for scope in scopes {
-            let lane = derive_room_scope_id(scope)?;
-            for tip in index::history_lane_chain_tips(
-                store,
-                lane,
-                ROOM_SCOPED_SESSION_NOT_HELD_CHAINS.saturating_sub(result.chains.len()) + 1,
-            )? {
-                if result.chains.len() >= ROOM_SCOPED_SESSION_NOT_HELD_CHAINS {
-                    return Err(ScopedSyncError::Protocol(
-                        "history final floor page exceeds approved bound",
-                    ));
-                }
-                let chain = (lane, tip.device_id, tip.device_generation);
-                let mut front = HistoryChain {
-                    chain,
-                    ceiling: hub_store::chain_positions_key(
-                        lane,
-                        tip.device_id,
-                        tip.device_generation,
-                        tip.seq,
-                        RoomOperationId::from_bytes([255; 32]),
-                    )
-                    .to_vec(),
-                    front: None,
-                    stopped: false,
-                };
-                front.advance(store, since, before, now_ms, &mut work)?;
-                if let Some((position, _)) = &front.front {
-                    result.heap.push((position.0, position.1, chain));
-                }
-                result.chains.insert(chain, front);
-            }
-        }
-        Ok(result)
-    }
-
-    fn take(
-        &mut self,
-        store: &Store,
-        limit: usize,
-    ) -> Result<(Vec<SignedRoomScopedOperation>, Option<HistoryPosition>), ScopedSyncError> {
-        let mut sent = Vec::new();
-        let mut last = None;
-        let mut work = 4096;
-        while sent.len() < limit {
-            let Some((created, id, chain)) = self.heap.pop() else {
-                break;
-            };
-            let front = self
-                .chains
-                .get_mut(&chain)
-                .ok_or(ScopedSyncError::Protocol("history merge lost chain"))?;
-            let (_, operation) = front
-                .front
-                .take()
-                .ok_or(ScopedSyncError::Protocol("history merge lost position"))?;
-            if !history_original_available(store, &operation)? {
-                return Err(ScopedSyncError::Protocol(
-                    "history ORIGINAL/floor changed during page",
-                ));
-            }
-            let body = &operation.unsigned.id_body;
-            let chain_ref = hub_core::room_scoped_governance::derive_room_scoped_chain_ref(
-                &hub_core::room_scoped_governance::RoomScopedChainRefIdBody {
-                    version: WireVersion::new(),
-                    scope: body.scope,
-                    account_id: body.author_account_id,
-                    device_id: body.author_device_id,
-                    device_generation: body.author_device_generation,
-                },
-            )?;
-            self.lowest_sent
-                .entry(chain_ref)
-                .and_modify(|floor| {
-                    if (body.author_seq, id) < (floor.seq, floor.operation_id) {
-                        floor.seq = body.author_seq;
-                        floor.operation_id = id;
-                    }
-                })
-                .or_insert(hub_core::room_scoped_session::RoomScopedHistoryFloor {
-                    chain: chain_ref,
-                    seq: body.author_seq,
-                    operation_id: id,
-                });
-            sent.push(operation);
-            last = Some((created, id));
-            front.advance(store, self.since, last, self.now_ms, &mut work)?;
-            if let Some((position, _)) = &front.front {
-                self.heap.push((position.0, position.1, chain));
-            }
-        }
-        let next = if self.heap.is_empty() { None } else { last };
-        self.expected = next;
-        Ok((sent, next))
-    }
-}
-
-/// A peer's `HistoryPull`: a page while [`HISTORY_PULL_SERVING`]; otherwise,
-/// or when no page is available, `Unsupported` at once, which keeps the
-/// full-history fallback and starts no merge.
+/// A peer's `HistoryPull`: a page while [`HISTORY_PULL_SERVING`]. A pull its
+/// session's budget or this device's own permission work holds back is not
+/// answered yet, and the asker asks again; anything else that leaves no page
+/// is answered `Unsupported` at once, which keeps the full-history fallback.
 fn answer_history_pull(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -8475,14 +8328,16 @@ fn answer_history_pull(
     pull: hub_core::room_scoped_session::RoomScopedHistoryPull,
 ) -> Result<(), ScopedSyncError> {
     let served = HISTORY_PULL_SERVING
-        && serve_history_pull(app, room_id, peer_account, queue, peer, pull)
-            .inspect_err(|error| {
+        && match serve_history_pull(app, room_id, peer_account, queue, peer, pull) {
+            Ok(()) | Err(ScopedSyncError::App(ScopedRoomError::Pending { .. })) => true,
+            Err(error) => {
                 tracing::debug!(
                     ?error,
                     "history page unavailable; preserve full-history fallback"
                 );
-            })
-            .is_ok();
+                false
+            }
+        };
     if !served {
         let _queued = queue.enqueue_required(RoomScopedFrame {
             version: WireVersion::new(),
@@ -8492,6 +8347,20 @@ fn answer_history_pull(
     Ok(())
 }
 
+/// One page of `pull`'s channel (P-RANGED-HISTORY, the join history window),
+/// read afresh from the store: no merge or page is kept between requests.
+///
+/// The channel's chains are walked in a fixed order (lanes by account and
+/// incarnation, each lane's chains by device and generation), each from its
+/// seed -- its highest anchor created at or before the window's start, else
+/// its lowest held position ([`index::history_seed`]) -- up its link to its
+/// tip. A page carries at most `max_ops` operations, continues at most the
+/// one chain its request's cursor stopped in, and starts at most
+/// [`ROOM_SCOPED_SESSION_NOT_HELD_CHAINS`] more, each named in its `floors`
+/// by its seed; its `next` is its last operation's position while anything
+/// is left. So pages go on past any number of chains, each page's floors
+/// name only chains it reached, and reading one costs a bounded number of
+/// index rows ([`HISTORY_SERVE_WORK`]).
 fn serve_history_pull(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -8500,8 +8369,8 @@ fn serve_history_pull(
     peer: &mut PeerKnowledge,
     pull: hub_core::room_scoped_session::RoomScopedHistoryPull,
 ) -> Result<(), ScopedSyncError> {
-    // Resolve this topic by one durable point read; do not enumerate every
-    // channel/member lane in the room before checking the small-scope bound.
+    // Resolve this topic by one durable point read; never enumerate every
+    // channel/member lane in the room.
     let channel_scope = app
         .store()
         .room_scoped_known_scope(room_id, pull.topic)
@@ -8527,74 +8396,98 @@ fn serve_history_pull(
         ));
     }
     index::require_scope_permission_fresh(app.store(), room_id, channel)?;
-    let lanes = index::history_channel_lanes(
-        app.store(),
-        room_id,
-        channel,
-        ROOM_SCOPED_SESSION_NOT_HELD_CHAINS + 1,
-    )?;
-    if lanes.len() > ROOM_SCOPED_SESSION_NOT_HELD_CHAINS {
-        return Err(ScopedSyncError::Protocol(
-            "history scope exceeds final floor bound",
-        ));
-    }
-    let scopes: Vec<_> = lanes
-        .into_iter()
-        .map(|(account, membership)| authoring::writer_scope(room_id, channel, account, membership))
-        .collect();
     let from = objects::channel_objects_from(app, room_id, peer_account, channel)?.ok_or(
         ScopedSyncError::Protocol("history topic lacks read entitlement"),
     )?;
     let since = pull.since_ms.max(from);
-    let now_ms = system_now_ms()?;
-    let visible: BTreeSet<_> = scopes
-        .iter()
-        .map(derive_room_scope_id)
-        .collect::<Result<_, _>>()?;
-    // Only the exact continuation resumes a merge; a retry starts a fresh one.
-    let compatible = peer.history_served.get(&pull.topic).is_some_and(|served| {
-        served.since == since
-            && served.chains.keys().all(|chain| visible.contains(&chain.0))
-            && served.expected == pull.before
-    });
-    let served = if compatible {
-        peer.history_served.remove(&pull.topic)
-    } else {
-        None
-    };
-    let mut served = match served {
-        Some(served) => served,
-        None => {
-            if peer.history_served.len() >= SCOPED_SYNC_MAX_PULLS
-                && !peer.history_served.contains_key(&pull.topic)
-            {
-                return Err(ScopedSyncError::Protocol("too many served history topics"));
-            }
-            HistoryServe::start(app.store(), &scopes, since, pull.before, now_ms)?
+    if !peer.history_budget.ready(tokio::time::Instant::now()) {
+        return Err(ScopedRoomError::Pending { missing: 0 }.into());
+    }
+    let store = app.store();
+    let limit = usize::from(pull.max_ops).min(ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH);
+    let mut work = HISTORY_SERVE_WORK;
+    // The last position served: the request's cursor, then this page's.
+    let mut current = match pull.before {
+        None => None,
+        Some((seq, operation_id)) => {
+            let place = index::content_place(store, operation_id)?
+                .filter(|place| place.channel_id == channel && place.seq == seq)
+                .ok_or(ScopedSyncError::Protocol(
+                    "history continuation is no position of the channel",
+                ))?;
+            Some((index::HistoryChain::of(&place), seq, operation_id))
         }
     };
-    let limit = usize::from(pull.max_ops).min(ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH);
-    let (operations, next) = served.take(app.store(), limit)?;
+    let mut operations = Vec::new();
+    let mut seeds = Vec::new();
+    let mut complete = false;
+    while operations.len() < limit {
+        let step = match history_page_step(store, room_id, channel, since, current, &mut work) {
+            Ok(step) => step,
+            // A page the work bound ends early goes on from its cursor.
+            Err(ScopedRoomError::ActionAdmissionUnavailable) if !operations.is_empty() => break,
+            Err(error) => return Err(error.into()),
+        };
+        let Some((chain, seq, operation_id, seed)) = step else {
+            complete = true;
+            break;
+        };
+        if seed && seeds.len() == ROOM_SCOPED_SESSION_NOT_HELD_CHAINS {
+            break;
+        }
+        let operation = store
+            .room_scoped_durable_operation(chain.lane_scope, operation_id)
+            .map_err(ScopedRoomError::from)?
+            .ok_or(ScopedSyncError::Protocol(
+                "history position lacks ORIGINAL operation",
+            ))?;
+        if !history_original_available(store, &operation)? {
+            return Err(ScopedSyncError::Protocol(
+                "history ORIGINAL/floor changed during page",
+            ));
+        }
+        if seed {
+            let body = &operation.unsigned.id_body;
+            seeds.push(hub_core::room_scoped_session::RoomScopedHistoryFloor {
+                chain: hub_core::room_scoped_governance::derive_room_scoped_chain_ref(
+                    &hub_core::room_scoped_governance::RoomScopedChainRefIdBody {
+                        version: WireVersion::new(),
+                        scope: body.scope,
+                        account_id: body.author_account_id,
+                        device_id: body.author_device_id,
+                        device_generation: body.author_device_generation,
+                    },
+                )?,
+                seq,
+                operation_id,
+            });
+        }
+        operations.push(operation);
+        current = Some((chain, seq, operation_id));
+    }
+    seeds.sort_unstable_by_key(|seed| seed.chain);
+    let next = if complete {
+        None
+    } else {
+        current.map(|(_, seq, operation_id)| (seq, operation_id))
+    };
     let mut entitlement = objects::ObjectEntitlement::new(peer_account);
     let mut objects = Vec::new();
     for operation in &operations {
         if operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE
             && entitlement.sends(app, room_id, operation)?
-            && let Some(object) = resolve_object_for_operation(app.store(), operation)?
+            && let Some(object) = resolve_object_for_operation(store, operation)?
         {
             objects.push(object);
         }
     }
+    let cost = history_page_cost(&operations, &objects);
     let page = hub_core::room_scoped_session::RoomScopedHistoryPage {
         topic: pull.topic,
         operations: RoomScopedOpsList::new(operations)?,
         objects: RoomScopedObjectBatch::new(objects)?,
         next,
-        floors: hub_core::bounded::BoundedVec::new(if next.is_none() {
-            served.lowest_sent.values().copied().collect()
-        } else {
-            Vec::new()
-        })?,
+        floors: hub_core::bounded::BoundedVec::new(seeds)?,
         ext: hub_core::room_scoped_session::RoomScopedHistoryExt {
             request_nonce: pull.ext.request_nonce,
             ..Default::default()
@@ -8604,9 +8497,36 @@ fn serve_history_pull(
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::HistoryPage(page),
     })? {
-        peer.history_served.insert(pull.topic, served);
+        peer.history_budget.spend(cost);
     }
     Ok(())
+}
+
+/// The position a history page serves after `current`, the last one served:
+/// the next on `current`'s chain, else the seed of the next chain that has
+/// one -- marked `true` -- else `None` once the channel's last chain is done.
+fn history_page_step(
+    store: &Store,
+    room_id: RoomId,
+    channel: RoomChannelId,
+    since: u64,
+    current: Option<(index::HistoryChain, u64, RoomOperationId)>,
+    work: &mut usize,
+) -> Result<Option<(index::HistoryChain, u64, RoomOperationId, bool)>, ScopedRoomError> {
+    if let Some((chain, seq, operation_id)) = current
+        && let Some((seq, operation_id)) =
+            index::history_successor(store, &chain, seq, operation_id, work)?
+    {
+        return Ok(Some((chain, seq, operation_id, false)));
+    }
+    let mut after = current.map(|(chain, ..)| chain);
+    while let Some(chain) = index::history_next_chain(store, room_id, channel, after, work)? {
+        if let Some((seq, operation_id)) = index::history_seed(store, &chain, since, work)? {
+            return Ok(Some((chain, seq, operation_id, true)));
+        }
+        after = Some(chain);
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -8627,9 +8547,9 @@ impl HistoryServeProbe {
     ) -> Result<(), ScopedSyncError> {
         answer_history_pull(app, room, peer, queue, &mut self.0, pull)
     }
-    /// How many topics' merges this session keeps.
-    pub(super) fn served_topics(&self) -> usize {
-        self.0.history_served.len()
+    /// Charges the session's serving budget as if `bytes` of pages went out.
+    pub(super) fn charge(&mut self, bytes: u64) {
+        self.0.history_budget.spend(bytes);
     }
     pub(super) fn request(
         &mut self,
@@ -9131,23 +9051,19 @@ fn drive_ranged_history(
     room: RoomId,
     queue: &WriterQueue,
     peer: &mut PeerKnowledge,
-    repair: Option<&RepairSession>,
 ) -> Result<(), ScopedSyncError> {
     let Some(id) = peer.history_session.as_ref().map(|session| session.id) else {
         return Ok(());
     };
     let book = app.scoped_room_runtime.history_backfill();
+    if book.idle(room) {
+        return Ok(());
+    }
     let now = tokio::time::Instant::now();
     book.source_event(app, room)?;
     if let Some((request, page)) = book.take_ready(room, id, now) {
-        let context = match super::history_backfill::validate_page(
-            app,
-            room,
-            &request,
-            &page,
-            system_now_ms()?,
-        ) {
-            Ok(context) => context,
+        let admissible = match super::history_backfill::validate_page(app, room, &request, &page) {
+            Ok(admissible) => admissible,
             Err(ScopedSyncError::App(ScopedRoomError::Pending { .. })) => {
                 let current_window = app
                     .store()
@@ -9163,13 +9079,12 @@ fn drive_ranged_history(
                     // Reuse entitled objects-only transport. A missing object
                     // is availability, not an empty-page completion.
                     peer.want_pull(request.topic, RoomScopedTopicPullPart::OBJECTS);
-                    book.park(app, room, &request, page)?;
+                    book.park(app, room, &request, page, now)?;
                 }
                 return Ok(());
             }
             Err(error) => return Err(error),
         };
-        let operations = page.operations.as_slice().to_vec();
         let objects = page
             .objects
             .as_slice()
@@ -9179,60 +9094,22 @@ fn drive_ranged_history(
                 ciphertext: object.ciphertext.as_slice().to_vec(),
             })
             .collect();
-        let report = match app.scoped_rooms().admit_history_page(
+        match app.scoped_rooms().admit_history_page(
             room,
             request.peer,
-            operations,
+            admissible.operations,
             objects,
-            context,
+            admissible.context,
         ) {
-            Ok(report) => report,
+            Ok(_) => book.settled(room, id, request.nonce, page.next.is_none()),
+            // Its sources (governance, authority, an anchor's heads) are
+            // not all here yet: the page waits for them, then for another
+            // session ([`super::history_backfill::Book::park`]).
             Err(ScopedRoomError::Pending { .. }) => {
-                book.park(app, room, &request, page)?;
+                book.park(app, room, &request, page, now)?;
                 return Ok(());
             }
             Err(error) => return Err(error.into()),
-        };
-        let complete = app
-            .store()
-            .room_scoped_backfill_cursor(room, request.channel)
-            .map_err(ScopedRoomError::from)?;
-        let expected = Some(hub_store::RoomScopedBackfillCursor {
-            before: page.next,
-            done: page.next.is_none(),
-        });
-        if complete == expected {
-            book.settled(room, id, request.nonce, page.next.is_none());
-        } else {
-            if let Some(repair) = repair {
-                let controls = report
-                    .pending
-                    .iter()
-                    .flat_map(|pending| match &pending.reason {
-                        admission::ScopedAdmissionPendingReason::MissingReference { missing } => {
-                            missing.clone()
-                        }
-                        _ => Vec::new(),
-                    })
-                    .filter(|(scope, _)| scope.kind != RoomScopeKind::WRITER_LANE)
-                    .map(|(scope, id)| (Some(scope), id))
-                    .collect::<Vec<_>>();
-                // Named governance/controls reuse ordinary WantOps. A plain
-                // boundary does not name its prior anchor: do not manufacture
-                // one or start an unbounded writer-prefix chase here.
-                repair.want_operations(controls);
-                // An exact named first writer position is a bounded OPENED
-                // support fetch. Decode and historical signature/authority
-                // admission still decide what those bytes actually are.
-                repair.want_operations(
-                    report
-                        .lane_gaps
-                        .iter()
-                        .filter(|gap| gap.seq == 1)
-                        .map(|gap| (Some(gap.scope), gap.operation_id)),
-                );
-            }
-            book.park(app, room, &request, page)?;
         }
     }
     for topic in book.fallback(room) {
@@ -9263,7 +9140,7 @@ impl HistoryReadProbe {
                 .history_backfill()
                 .select(room, channel, 0)?
         );
-        drive_ranged_history(app, room, queue, &mut self.0, None)
+        drive_ranged_history(app, room, queue, &mut self.0)
     }
     pub(super) fn receive(
         &mut self,
@@ -9279,7 +9156,7 @@ impl HistoryReadProbe {
             page,
             tokio::time::Instant::now(),
         )?;
-        drive_ranged_history(app, room, queue, &mut self.0, None)?;
+        drive_ranged_history(app, room, queue, &mut self.0)?;
         Ok(accepted)
     }
     pub(super) fn due(&self, app: &Arc<HubApp>, room: RoomId) -> Option<tokio::time::Instant> {
@@ -9295,7 +9172,7 @@ impl HistoryReadProbe {
         room: RoomId,
         queue: &WriterQueue,
     ) -> Result<(), ScopedSyncError> {
-        drive_ranged_history(app, room, queue, &mut self.0, None)
+        drive_ranged_history(app, room, queue, &mut self.0)
     }
     pub(super) fn unsupported(&mut self, app: &Arc<HubApp>, room: RoomId) {
         app.scoped_room_runtime
