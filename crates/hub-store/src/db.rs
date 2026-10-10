@@ -1,7 +1,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::Mutex,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
 use crate::{
@@ -290,7 +290,7 @@ impl Store {
     /// does not decode is dropped with them and reported repaired; a failure
     /// is reported degraded, never fatal.
     fn recover_process_leases(&self) {
-        let now_ms = unix_now_ms();
+        let now_ms = hub_core::time::unix_now_ms_saturating();
         let content = crate::pins::persistence::recover_process_leases(&self.database, now_ms)
             .map_err(|error| error.to_string());
         let physical = crate::physical_blobs::gc::recover_process_leases(&self.database, now_ms)
@@ -328,14 +328,4 @@ fn open_database(data_dir: &DataDir) -> StoreResult<redb::Database> {
         })?;
     schema_init::initialize(&database)?;
     Ok(database)
-}
-
-pub(crate) fn unix_now_ms() -> u64 {
-    u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis(),
-    )
-    .unwrap_or(u64::MAX)
 }

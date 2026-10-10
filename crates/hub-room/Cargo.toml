@@ -15,6 +15,7 @@ fold-oracle = []
 [dependencies]
 automerge.workspace = true
 blake3.workspace = true
+data-encoding.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
 hub-viewbase.workspace = true

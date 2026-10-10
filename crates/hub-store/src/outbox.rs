@@ -1,6 +1,5 @@
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    content_provider::ContentProviderClaim,
     ids::{
         AccountId, CapabilityId, DeliveryId, DeviceId, GovernanceOpId, IrohEndpointId,
         MailboxInboxId, PacketId, RelationshipEventId,
@@ -14,7 +13,6 @@ use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropyError, EntropySource, LocalMessageDirection,
     VerifiedReceipt, verify_receipt_for_manifest,
 };
-use hub_viewbase::CompleteGovernance;
 use hub_viewbase::RelationshipLaneReduction;
 use redb::{ReadableDatabase, ReadableTable};
 
@@ -163,15 +161,6 @@ struct DeliveryMeta {
 struct Usage {
     count: u64,
     bytes: u64,
-}
-
-struct ContentProviderClaimHook<'content> {
-    local_account_id: AccountId,
-    expected_revision: Option<u64>,
-    provider_governance: &'content CompleteGovernance,
-    provider_authority_guard: &'content crate::RoomAccountAuthorityGuard,
-    claim: ContentProviderClaim,
-    now_ms: u64,
 }
 
 struct MessageArchiveHook<'message> {

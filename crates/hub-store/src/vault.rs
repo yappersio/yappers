@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use data_encoding::HEXLOWER;
 use hub_core::ids::AccountId;
 use hub_crypto::{
     DeviceVaultSession, EntropySource, RootVaultSession, UnlockThrottle, VaultError, VaultPassword,
@@ -507,7 +508,7 @@ impl<'store> VaultRepository<'store> {
         };
         self.store.data_dir().join(VAULT_DIR).join(format!(
             "{}.{}.vault",
-            encode_hex(key.account_id.as_bytes()),
+            HEXLOWER.encode(key.account_id.as_bytes()),
             kind
         ))
     }
@@ -771,16 +772,6 @@ fn vault_io(operation: &'static str, path: &Path, source: std::io::Error) -> Sto
     }
 }
 
-fn encode_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        encoded.push(HEX[(byte >> 4) as usize] as char);
-        encoded.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    encoded
-}
-
 #[cfg(test)]
 mod tests {
     use hub_crypto::{AccountMnemonic, OsEntropy, VaultPassword};
@@ -833,6 +824,21 @@ mod tests {
         let visible = store.vault().load(key).expect("new visible");
         assert_eq!(visible.revision, 2);
         assert_eq!(visible.record.encode().unwrap(), new.encode().unwrap());
+    }
+
+    #[test]
+    fn vault_file_names_are_the_lowercase_hex_account_id() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(Some(temp.path())).expect("store");
+        let mut account = [0xab_u8; 32];
+        account[31] = 0x01;
+        let key = VaultKey::new(AccountId::from_bytes(account), VaultRecordKind::Root);
+        let path = store.vault().path(key);
+        let expected = format!("{}01.root.vault", "ab".repeat(31));
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some(expected.as_str())
+        );
     }
 
     #[test]

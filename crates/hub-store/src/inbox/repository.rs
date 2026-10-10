@@ -2,7 +2,6 @@ use hub_core::{
     account_view::AccountViewCheckpoint,
     audio::{AudioAccept, AudioOffer, AudioReject, AudioStop},
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    content_provider::{CONTENT_PROVIDER_CLAIM_CONTENT_TYPE, ContentProviderClaim},
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId},
     packet::PacketEnvelope,
     profile_card::{PROFILE_CARD_CONTENT_TYPE, ProfileCard},
@@ -847,76 +846,6 @@ impl<'store> InboxRepository<'store> {
             move |write, kind| {
                 if kind == InboxReceiveKind::NewDelivery {
                     crate::parked_unknown::park_in_write(write, &parked)?;
-                }
-                Ok(())
-            },
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn receive_content_provider_claim_with_prepared_authority<F>(
-        &self,
-        verified: &VerifiedPacket,
-        prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        plaintext: &[u8],
-        now_ms: u64,
-        build_receipt: F,
-    ) -> Result<InboxReceiveOutcome, InboxStoreError>
-    where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
-    {
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::ContentProviderPlaintextMismatch);
-        }
-        let claim = decode_canonical_body::<ContentProviderClaim>(plaintext)?;
-        let envelope = verified.envelope();
-        if envelope.kind != PacketKind::GENERIC
-            || envelope.content_type.as_str() != CONTENT_PROVIDER_CLAIM_CONTENT_TYPE
-            || envelope.schema_version != 1
-            || envelope.payload_class != PayloadClass::INLINE
-            || claim.unsigned.provider_account_id != envelope.from_account
-            || claim.unsigned.provider_device_id != envelope.from_device
-            || claim.unsigned.provider_device_generation != envelope.from_device_generation
-            || claim.unsigned.audience.contact_account_id != Some(envelope.to_account)
-            || claim.unsigned.audience.room_id.is_some()
-        {
-            return Err(InboxStoreError::InvalidContentProviderCarrier);
-        }
-        let provider_governance = prepared_authority
-            .authority()
-            .evaluation()
-            .current()
-            .ok_or(InboxStoreError::PreparedAuthorityUnavailable)?
-            .complete_governance();
-        let provider_authority_guard = crate::RoomAccountAuthorityGuard::peer(
-            envelope.to_account,
-            envelope.from_account,
-            provider_governance.reduction().governance_heads.clone(),
-            prepared_authority
-                .authority()
-                .proposed_governance_frontier()
-                .clone(),
-        );
-        let prepared_claim = crate::content_provider_store::prepare_contact_claim(
-            provider_governance,
-            &claim,
-            now_ms,
-        );
-        self.receive_with_prepared_authority_kind_hook(
-            verified,
-            prepared_authority,
-            build_receipt,
-            |write, kind| {
-                if kind == InboxReceiveKind::NewDelivery {
-                    let prepared_claim = prepared_claim?;
-                    crate::content_provider_store::apply_prepared_contact_claim_in_write(
-                        write,
-                        envelope.to_account,
-                        provider_governance,
-                        &provider_authority_guard,
-                        prepared_claim,
-                    )?;
                 }
                 Ok(())
             },
@@ -2601,10 +2530,6 @@ pub enum InboxStoreError {
     PreparedAuthorityDelta(crate::PeerGovernanceDeltaApplyError),
     #[error("text message plaintext does not match verified packet")]
     TextMessagePlaintextMismatch,
-    #[error("content provider claim plaintext does not match verified packet")]
-    ContentProviderPlaintextMismatch,
-    #[error("content provider claim carrier does not match its signed packet")]
-    InvalidContentProviderCarrier,
     #[error("profile card plaintext does not match verified packet")]
     ProfileCardPlaintextMismatch,
     #[error("profile card carrier does not match its signed packet")]

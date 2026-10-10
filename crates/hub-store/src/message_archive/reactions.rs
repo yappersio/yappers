@@ -602,7 +602,6 @@ pub(super) fn max_value_bytes() -> usize {
     MAX_REACTION_VALUE_BYTES
 }
 
-pub(super) const REACTION_GROUP_BYTES: usize = GROUP_BYTES;
 pub(super) const REACTION_KEY_BYTES: usize = KEY_BYTES;
 pub(super) const MAX_REACTION_GROUP: usize = MAX_EMOJI;
 

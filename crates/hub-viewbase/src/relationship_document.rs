@@ -6,6 +6,7 @@ use automerge::{
     sync::{Message, State, SyncDoc},
     transaction::Transactable,
 };
+use data_encoding::HEXLOWER;
 use hub_core::{
     document::RelationshipDocumentIdBody,
     relationship_publication::{
@@ -551,7 +552,7 @@ impl RecordIdentity {
         };
         let mut key = String::with_capacity(prefix.len() + RECORD_ID_HEX_LEN);
         key.push_str(prefix);
-        push_lower_hex(&mut key, &self.id);
+        HEXLOWER.encode_append(&self.id, &mut key);
         key
     }
 
@@ -731,19 +732,13 @@ fn parse_key(key: &str) -> Result<RecordIdentity, RelationshipDocumentError> {
             key: key.to_owned(),
         });
     };
-    if hex.len() != RECORD_ID_HEX_LEN
-        || !hex
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(RelationshipDocumentError::MalformedKey {
+    let id = HEXLOWER
+        .decode(hex.as_bytes())
+        .ok()
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        .ok_or_else(|| RelationshipDocumentError::MalformedKey {
             key: key.to_owned(),
-        });
-    }
-    let mut id = [0_u8; 32];
-    for (index, pair) in hex.as_bytes().chunks_exact(2).enumerate() {
-        id[index] = (hex_nibble(pair[0]) << 4) | hex_nibble(pair[1]);
-    }
+        })?;
     Ok(RecordIdentity { namespace, id })
 }
 
@@ -799,22 +794,6 @@ fn checked_add(left: usize, right: usize) -> Result<usize, RelationshipDocumentE
         .ok_or(RelationshipDocumentError::InvalidChange)
 }
 
-fn push_lower_hex(output: &mut String, bytes: &[u8]) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    for byte in bytes {
-        output.push(HEX[(byte >> 4) as usize] as char);
-        output.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-}
-
-fn hex_nibble(byte: u8) -> u8 {
-    match byte {
-        b'0'..=b'9' => byte - b'0',
-        b'a'..=b'f' => byte - b'a' + 10,
-        _ => unreachable!("relationship key hex was validated"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -848,6 +827,35 @@ mod tests {
 
     fn event(sequence: u16) -> SignedRelationshipEvent {
         event_with_parents(sequence, 0)
+    }
+
+    #[test]
+    fn record_keys_are_lowercase_hex_and_parse_back_strictly() {
+        let mut id = [0_u8; 32];
+        id[0] = 0x0f;
+        id[1] = 0xa0;
+        id[31] = 0xff;
+        let hex = format!("0fa0{}ff", "00".repeat(29));
+        for (namespace, prefix) in [(1, EVENT_KEY_PREFIX), (2, FREEZE_KEY_PREFIX)] {
+            let identity = RecordIdentity { namespace, id };
+            let key = identity.key();
+            assert_eq!(key, format!("{prefix}{hex}"));
+            assert_eq!(parse_key(&key).unwrap(), identity);
+        }
+        for malformed in [
+            format!("{EVENT_KEY_PREFIX}{}", hex.to_uppercase()),
+            format!("{EVENT_KEY_PREFIX}{}", &hex[2..]),
+            format!("{EVENT_KEY_PREFIX}{}zz", &hex[2..]),
+            format!("v1/other/{hex}"),
+        ] {
+            assert!(
+                matches!(
+                    parse_key(&malformed),
+                    Err(RelationshipDocumentError::MalformedKey { .. })
+                ),
+                "{malformed}"
+            );
+        }
     }
 
     fn event_with_parents(sequence: u16, parent_count: usize) -> SignedRelationshipEvent {

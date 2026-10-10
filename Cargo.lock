@@ -3080,6 +3080,7 @@ version = "0.1.0"
 dependencies = [
  "automerge",
  "blake3",
+ "data-encoding",
  "hub-core",
  "hub-crypto",
  "hub-room",
@@ -3113,6 +3114,7 @@ name = "hub-store"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "data-encoding",
  "hub-core",
  "hub-crypto",
  "hub-room",

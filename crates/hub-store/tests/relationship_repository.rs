@@ -79,7 +79,7 @@ use hub_viewbase::{
     reduce_private_relationship_policies, reduce_relationship_direction, reduce_relationship_lane,
     reduce_relationship_pair, validate_complete_governance,
 };
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
+use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition};
 
 use hub_store as store_api;
 #[path = "support/relationship_repository.rs"]
