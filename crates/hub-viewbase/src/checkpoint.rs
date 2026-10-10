@@ -614,6 +614,30 @@ pub fn rotation_retention(
     }
 }
 
+/// Whether the device `local` trails under `applied` (the cadence rule of D9): the applied
+/// rotating checkpoint is a sibling's, and the device has no fallback, or one two or more
+/// generations below it, so it keeps more than about three generations until it rotates itself.
+/// Such a device rotates at any backlog. Right after it does, the sibling's fallback is that
+/// rotation, one generation below the sibling's next, so the two do not rotate in turn.
+#[must_use]
+pub fn rotation_trails(
+    applied: &AppliedAccountCheckpoint,
+    sources: &[SourceReduction],
+    documents: &DocumentCatalog,
+    local: SourceSelectorKey,
+) -> bool {
+    applied.core_generation() >= 2
+        && applied.selector() != local
+        && rotation_retention(applied, sources, documents, local)
+            .fallback
+            .is_none_or(|fallback| {
+                applied
+                    .core_generation()
+                    .saturating_sub(fallback.core_generation)
+                    >= 2
+            })
+}
+
 /// The author device, account-core generation and body of `operation` when it is an account
 /// checkpoint placed in an account core.
 fn accepted_checkpoint(

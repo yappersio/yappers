@@ -32,6 +32,7 @@ use hub_viewbase::{
     checkpoint::{
         RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
         reduce_account_sources_with_rotation, rotating_current_set, rotation_retention,
+        rotation_trails,
     },
     domain::DecodedDomainBody,
     profile::ProfileRejectionReason,
@@ -1030,4 +1031,52 @@ fn a_stale_revocation_of_the_author_of_two_rotations_keeps_every_device_converge
     assert_eq!(continued.profile_name(), "continued");
     assert_eq!(continued.rotating().unwrap().core_generation(), 4);
     assert_eq!(continued.reduction.space_directory().entries().len(), 1);
+}
+
+/// D9 cadence: one device does every threshold rotation; the other rotates whenever it trails
+/// them. In every sync order the two converge, the trailing device rotates every other round,
+/// and no store holds more than three core generations.
+#[test]
+fn a_trailing_device_rotates_and_every_store_keeps_a_few_generations() {
+    for order in [vec![(0, 1)], vec![(1, 0)]] {
+        let world = World::new(2);
+        let mut devices = vec![Device::new(0), Device::new(1)];
+        devices[1].edit_profile(&world, "start");
+        settle(&world, &mut devices, &order);
+        let mut trailing_rotations = 0;
+        for round in 0..6 {
+            devices[0].edit_profile(&world, &format!("leader {round}"));
+            devices[0].rotate(&world);
+            settle(&world, &mut devices, &order);
+            devices[1].edit_profile(&world, &format!("draft {round}"));
+            devices[1].edit_profile(&world, &format!("trailer {round}"));
+            let view = devices[1].view(&world);
+            let bodies: Vec<_> = devices[1]
+                .documents
+                .keys()
+                .map(|generation| world.core(*generation).body)
+                .collect();
+            let catalog = DocumentCatalog::new(world.account_id, &bodies).unwrap();
+            let key = &world.keys[1];
+            if rotation_trails(
+                view.rotating().unwrap(),
+                &view.sources,
+                &catalog,
+                (key.device_id(), key.generation()),
+            ) {
+                devices[1].rotate(&world);
+                trailing_rotations += 1;
+            }
+            let settled = settle(&world, &mut devices, &order);
+            assert_eq!(settled.profile_name(), format!("trailer {round}"));
+            for device in &devices {
+                assert!(
+                    device.documents.len() <= 3,
+                    "round {round}: {:?}",
+                    device.documents.keys().collect::<Vec<_>>()
+                );
+            }
+        }
+        assert_eq!(trailing_rotations, 3);
+    }
 }

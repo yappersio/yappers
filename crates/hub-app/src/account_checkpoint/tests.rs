@@ -34,14 +34,16 @@ const EAGER: RotationPolicy = RotationPolicy {
     superseded_bytes: u64::MAX,
     core_bytes: u64::MAX,
     core_bytes_step: 0,
+    trails: true,
 };
 
 /// Rotates once two superseded account events lie above the applied checkpoint, four for the
 /// manifest's second device. A fixture's own device key is random, so its place in the manifest
 /// is too: under [`EAGER`] one superseded event rotates the first device only, under this
-/// neither.
+/// neither. It also never trails (D9 cadence), so a sibling's rotation stays the applied one.
 const PATIENT: RotationPolicy = RotationPolicy {
     superseded_operations: 2,
+    trails: false,
     ..EAGER
 };
 
@@ -1081,4 +1083,60 @@ fn a_backup_after_two_rotations_restores_profile_contacts_and_spaces() {
     );
     assert_eq!(fixture.profile_name(), "restored");
     holds_state(&prepared, &block);
+}
+
+/// D9 cadence: in a two-device account the sibling does every threshold rotation, and this
+/// device's own threshold never fires. Trailing the sibling's rotations, it rotates at any
+/// backlog whenever it has no fallback by the sibling's other author within one generation, so
+/// it never holds more than a few core generations and its superseded rows are pruned.
+#[test]
+fn a_device_trailing_a_siblings_rotations_rotates_and_stays_bounded() {
+    const NEVER: RotationPolicy = RotationPolicy {
+        superseded_operations: u64::MAX,
+        superseded_bytes: u64::MAX,
+        core_bytes: u64::MAX,
+        core_bytes_step: 0,
+        trails: true,
+    };
+    let fixture = Fixture::new("al6-trailing");
+    let mut sibling = fixture.authorize_sibling();
+    fixture.declare_sibling(&mut sibling);
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.declare(device);
+    let mut rotated = 0;
+    let mut pruned = 0;
+    for round in 0..6 {
+        fixture.edit(device, &format!("round {round} a"));
+        fixture.edit(device, &format!("round {round} b"));
+        let (_, generation, container) = fixture.sibling_rotation(&mut sibling);
+        fixture.deliver(generation, &container);
+        // One edit above the sibling's checkpoint, superseded by the next: a backlog of one.
+        fixture.edit(device, &format!("round {round} c"));
+        fixture.edit(device, &format!("round {round} d"));
+        let report = fixture.maintain_with(device, NEVER);
+        rotated += usize::from(report.rotated.is_some());
+        pruned += report.pruned_rows;
+        assert!(
+            fixture.core_generations().len() <= 3,
+            "round {round} holds {:?}",
+            fixture.core_generations()
+        );
+        assert_eq!(fixture.profile_name(), format!("round {round} d"));
+        assert_eq!(
+            fixture.maintain_with(device, NEVER).rotated,
+            None,
+            "no rotation in turn"
+        );
+    }
+    assert_eq!(
+        rotated, 3,
+        "every other sibling rotation leaves this device trailing"
+    );
+    assert!(pruned > 0);
+    assert_eq!(
+        fixture.own_edits_named(device, "round 0 a"),
+        0,
+        "a superseded own row is pruned"
+    );
 }

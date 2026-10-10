@@ -55,7 +55,7 @@ use hub_viewbase::{
     SourceReduction, SourceSelectorKey,
     checkpoint::{
         RotationRetention, prepare_rotating_account_checkpoint, rotating_current_set,
-        rotation_backlog, rotation_retention,
+        rotation_backlog, rotation_retention, rotation_trails,
     },
     domain::DecodedDomainBody,
     prepare_account_checkpoint,
@@ -79,12 +79,16 @@ const PRUNE_BATCH_ROWS: usize = 1_024;
 /// When a device rotates the account core (D4). The first device of the manifest rotates at the
 /// base thresholds, the next at twice them, and so on; the core-size valve, measured as the
 /// growth of the written container since it opened (`core_growth`), grows by a step per place.
+/// A device that trails a sibling's rotations (`rotation_trails`, D9) rotates at any backlog,
+/// so no device keeps more than about three account-core generations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RotationPolicy {
     pub(crate) superseded_operations: u64,
     pub(crate) superseded_bytes: u64,
     pub(crate) core_bytes: u64,
     pub(crate) core_bytes_step: u64,
+    /// Whether a trailing device rotates at any backlog (D9 cadence).
+    pub(crate) trails: bool,
 }
 
 impl RotationPolicy {
@@ -93,12 +97,21 @@ impl RotationPolicy {
         superseded_bytes: 1024 * 1024,
         core_bytes: 8 * 1024 * 1024,
         core_bytes_step: 512 * 1024,
+        trails: true,
     };
 
-    fn due(self, rank: u64, superseded: u64, superseded_bytes: u64, core_bytes: u64) -> bool {
+    fn due(
+        self,
+        rank: u64,
+        trailing: bool,
+        superseded: u64,
+        superseded_bytes: u64,
+        core_bytes: u64,
+    ) -> bool {
         let factor = rank.saturating_add(1);
         superseded > 0
-            && (superseded >= self.superseded_operations.saturating_mul(factor)
+            && ((self.trails && trailing)
+                || superseded >= self.superseded_operations.saturating_mul(factor)
                 || superseded_bytes >= self.superseded_bytes.saturating_mul(factor)
                 || core_bytes
                     >= self
@@ -487,7 +500,15 @@ impl<'app> AccountCheckpointUseCases<'app> {
         let (superseded, superseded_bytes) =
             rotation_backlog(applied, &prepared.sources, &current, &catalog);
         let core_bytes = core_growth(prepared, applied, &catalog)?;
-        if !policy.due(rank, superseded, superseded_bytes, core_bytes) {
+        let trailing = applied.is_some_and(|applied| {
+            rotation_trails(
+                applied,
+                &prepared.sources,
+                &catalog,
+                (selector.device_id, selector.device_generation),
+            )
+        });
+        if !policy.due(rank, trailing, superseded, superseded_bytes, core_bytes) {
             return Ok(Step::Idle);
         }
         let governance = validate_complete_governance(account_id, prepared.evidence.governance())?;
