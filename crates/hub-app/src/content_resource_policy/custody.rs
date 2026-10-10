@@ -276,10 +276,7 @@ fn release(
 }
 
 fn system_now_ms() -> Option<u64> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+    hub_core::time::unix_now_ms().ok()
 }
 
 #[cfg(test)]

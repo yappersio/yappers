@@ -306,7 +306,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::{Arc, Mutex, PoisonError},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use hub_core::{
@@ -1125,6 +1125,7 @@ enum RuntimeCommand {
     /// synchronously, right inside the loop's own command-handling branch
     /// (a plain read of `sessions`, no `.await` involved), unlike
     /// `RequestAttachmentPermit` above.
+    #[cfg(any(test, feature = "scale-lab"))]
     ConnectedPeers {
         room_id: RoomId,
         reply: oneshot::Sender<Vec<AccountId>>,
@@ -1461,6 +1462,7 @@ impl ScopedRoomSessionClient {
     /// enforces once it reaches the session. `chunk_ranges` are exactly those
     /// of the Blob GET the caller is about to send: the provider reserves the
     /// permit for that one intent.
+    #[cfg(test)]
     pub(crate) async fn request_attachment_permit(
         &self,
         room_id: RoomId,
@@ -1528,6 +1530,7 @@ impl ScopedRoomSessionClient {
     /// every other method here, there is no meaningfully distinct failure
     /// to report for a request this simple, and "no peers reachable" is
     /// already the honest answer in that case.
+    #[cfg(any(test, feature = "scale-lab"))]
     pub(crate) async fn connected_peers(&self, room_id: RoomId) -> Vec<AccountId> {
         let (reply, reply_rx) = oneshot::channel();
         if self
@@ -3243,6 +3246,7 @@ async fn run(
                             }
                         }
                     }
+                    #[cfg(any(test, feature = "scale-lab"))]
                     Some(RuntimeCommand::ConnectedPeers { room_id, reply }) => {
                         let peers: BTreeSet<AccountId> = sessions
                             .iter()
@@ -5832,10 +5836,8 @@ fn spawn_accept_loop(
 /// unavailable or out of range: what this runtime, and the sweep it runs
 /// (`super::sweep`), author at.
 pub(super) fn current_time_ms() -> Option<u64> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    hub_core::time::unix_now_ms()
         .ok()
-        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
         .filter(|now_ms| *now_ms != 0)
 }
 

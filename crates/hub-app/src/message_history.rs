@@ -1071,11 +1071,7 @@ pub(crate) fn conversation_attachment(
 }
 
 fn message_history_now_ms() -> Result<u64, MessageHistoryError> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| MessageHistoryError::Clock)?
-        .as_millis();
-    u64::try_from(now).map_err(|_| MessageHistoryError::Clock)
+    hub_core::time::unix_now_ms().map_err(|_| MessageHistoryError::Clock)
 }
 
 #[derive(Debug, thiserror::Error)]

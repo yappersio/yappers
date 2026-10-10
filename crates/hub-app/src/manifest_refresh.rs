@@ -16,8 +16,8 @@ use crate::{AccountRebuildError, HubApp, SyncAuthorityStateError, rebuild::load_
 mod network;
 
 pub use network::{
-    AcceptedContactDeliveryRefreshReport, ManifestRefreshIngress, ManifestRefreshNetworkError,
-    ManifestRefreshRoute, ManifestRefreshUseCases,
+    ManifestRefreshIngress, ManifestRefreshNetworkError, ManifestRefreshRoute,
+    ManifestRefreshUseCases,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]

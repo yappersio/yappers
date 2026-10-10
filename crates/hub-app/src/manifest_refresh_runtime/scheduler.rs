@@ -173,23 +173,6 @@ async fn run_runtime(
                     }
                     let _ = reply.send(removed);
                 }
-                Some(RuntimeCommand::RefreshNow { reply }) => {
-                    if refreshes.is_empty() {
-                        spawn_refresh(
-                            &mut refreshes,
-                            &mut active_accounts,
-                            app.clone(),
-                            endpoint.clone(),
-                            Arc::clone(&local_device),
-                            select_due_routes(&routes, &mut cursor, &backoffs),
-                            &account_revisions,
-                            ManifestRefreshRetryTrigger::Manual,
-                            Some(reply),
-                        );
-                    } else {
-                        let _ = reply.send(Err(ManifestRefreshRetryRuntimeError::RuntimeBusy));
-                    }
-                }
                 Some(RuntimeCommand::Shutdown { reply }) => {
                     while let Some(completion) = refreshes.join_next().await {
                         if let Ok(completion) = completion {

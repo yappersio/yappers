@@ -71,10 +71,7 @@ pub(crate) use voice_forwarding::{
 pub(crate) use voice_session::VoiceDeviceClaims;
 pub use voice_session::{VoiceSession, VoiceSessionLinks, VoiceSessionReport, start_voice_session};
 
-use std::{
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::sync::Arc;
 
 use hub_core::{
     audio_session::{
@@ -612,11 +609,7 @@ fn unix_time_ms() -> Result<u64, AudioHandshakeError> {
 }
 
 fn runtime_time_ms() -> Result<u64, AudioRuntimeError> {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| AudioRuntimeError::ClockUnavailable)?
-        .as_millis();
-    u64::try_from(millis).map_err(|_| AudioRuntimeError::ClockUnavailable)
+    hub_core::time::unix_now_ms().map_err(|_| AudioRuntimeError::ClockUnavailable)
 }
 
 impl From<AdmissionError> for AudioRuntimeError {

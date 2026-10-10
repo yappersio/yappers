@@ -2,6 +2,7 @@
 //! delivery to an accepted friend. Each friend's lookup cooldown survives
 //! restarts, and lookups stay bounded in number and rate.
 use super::*;
+use hub_core::time::unix_now_ms_saturating;
 use hub_core::{
     mailbox::MailboxOutcomeResponse,
     restore_locator::RecoveryHolderHint,
@@ -18,19 +19,12 @@ use hub_net::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     sync::{broadcast, mpsc},
     task::{JoinHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis() as u64)
-}
 
 /// The routes a restore locator or holder hint names. Privacy mode (relays
 /// only) names no IP address.
@@ -193,7 +187,7 @@ impl HubProtocolHandler for RendezvousHandler {
             .map_err(|_| {
                 ProtocolAcceptError::from_err(std::io::Error::other("restore hint frame"))
             })?;
-        hint.validate_at(now()).map_err(|_| {
+        hint.validate_at(unix_now_ms_saturating()).map_err(|_| {
             ProtocolAcceptError::from_err(std::io::Error::other("restore hint expired"))
         })?;
         if hint.recovered_account_id != self.account
@@ -376,7 +370,10 @@ async fn probe(
     mode: EndpointMode,
     peer: AccountId,
 ) -> Result<bool, ShortCodeRegistryError> {
-    let Some(locator) = registry.resolve_restore_locator(peer, now()).await? else {
+    let Some(locator) = registry
+        .resolve_restore_locator(peer, unix_now_ms_saturating())
+        .await?
+    else {
         return Ok(false);
     };
     let destination = hub_net::endpoint_addr_from_hints(
@@ -438,7 +435,7 @@ impl FriendRecoveryDiscovery {
                 return;
             };
             let registry = Arc::new(registry);
-            let mut schedule = ProbeSchedule::load(&data_dir, now());
+            let mut schedule = ProbeSchedule::load(&data_dir, unix_now_ms_saturating());
             let mut queued = BTreeSet::<AccountId>::new();
             let mut active = JoinSet::new();
             loop {
@@ -446,7 +443,7 @@ impl FriendRecoveryDiscovery {
                     let Some(peer) = queued.pop_first() else {
                         break;
                     };
-                    if !schedule.admit(peer, now()) {
+                    if !schedule.admit(peer, unix_now_ms_saturating()) {
                         continue;
                     }
                     if let Err(error) = schedule.store(&data_dir) {

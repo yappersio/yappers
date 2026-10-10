@@ -1,7 +1,4 @@
-use std::{
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::sync::Arc;
 
 use hub_core::ids::{IrohEndpointId, ManifestId};
 use hub_crypto::DeviceKeyBundle;
@@ -1031,13 +1028,12 @@ fn mailbox_preparation_failed(error: &AccountNetworkRuntimeError) -> bool {
 
 /// The wall clock, for the mailbox grace an adoption is checked against.
 fn supervisor_now_ms() -> Result<u64, AccountNetworkSupervisorError> {
-    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| {
-        AccountNetworkSupervisorError::Restart(Box::new(
-            AccountNetworkRuntimeError::ClockUnavailable,
-        ))
-    })?;
-    u64::try_from(elapsed.as_millis()).map_err(|_| {
-        AccountNetworkSupervisorError::Restart(Box::new(AccountNetworkRuntimeError::ClockOverflow))
+    use hub_core::time::{ClockError, unix_now_ms};
+    unix_now_ms().map_err(|error| {
+        AccountNetworkSupervisorError::Restart(Box::new(match error {
+            ClockError::BeforeEpoch => AccountNetworkRuntimeError::ClockUnavailable,
+            ClockError::Overflow => AccountNetworkRuntimeError::ClockOverflow,
+        }))
     })
 }
 

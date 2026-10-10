@@ -45,6 +45,7 @@ mod attachment_safety;
 mod attachment_thumbnail;
 mod audio_control_authoring;
 mod audio_runtime;
+mod backoff;
 mod content_blocking;
 mod content_contact;
 mod content_gc;
@@ -353,11 +354,10 @@ pub use manifest_authority::{
     PreparedPacketAuthority, PreparedReceiptAuthority, PreparedReceiptAuthorityError,
 };
 pub use manifest_refresh::{
-    AcceptedContactDeliveryRefreshReport, AcceptedContactManifestRefreshError,
-    AcceptedContactManifestRefreshReport, CurrentAccountAuthorityError,
-    CurrentAccountAuthorityReport, ManifestRefreshConnection, ManifestRefreshIngress,
-    ManifestRefreshNetworkError, ManifestRefreshRoute, ManifestRefreshUseCases,
-    SameAccountManifestRefreshError, SameAccountManifestRefreshReport,
+    AcceptedContactManifestRefreshError, AcceptedContactManifestRefreshReport,
+    CurrentAccountAuthorityError, CurrentAccountAuthorityReport, ManifestRefreshConnection,
+    ManifestRefreshIngress, ManifestRefreshNetworkError, ManifestRefreshRoute,
+    ManifestRefreshUseCases, SameAccountManifestRefreshError, SameAccountManifestRefreshReport,
 };
 pub use manifest_refresh_runtime::{
     MAX_MANIFEST_REFRESH_RETRY_ROUTES, ManifestRefreshRetryReport, ManifestRefreshRetryRoute,
@@ -544,8 +544,6 @@ pub const fn backend_status() -> BackendStatus {
     }
 }
 
-pub const BASELINE_PHASE: u8 = 0;
-
 pub(crate) fn canonical_governance_set_matches(
     expected: &[hub_core::governance::RootGovernanceEnvelope],
     actual: &[hub_core::governance::RootGovernanceEnvelope],
@@ -572,22 +570,6 @@ pub(crate) fn canonical_governance_set_matches(
         }
     }
     expected_by_id == actual_by_id
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BaselineStatus {
-    pub baseline_phase: u8,
-    pub planned_mvp_alpns: usize,
-    pub backend_implemented: bool,
-}
-
-#[must_use]
-pub fn baseline_status() -> BaselineStatus {
-    BaselineStatus {
-        baseline_phase: BASELINE_PHASE,
-        planned_mvp_alpns: hub_net::hub_alpns().len(),
-        backend_implemented: false,
-    }
 }
 
 type FriendRequestLockKey = (

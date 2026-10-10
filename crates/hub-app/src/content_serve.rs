@@ -4,7 +4,7 @@ use std::{
         Arc, PoisonError,
         atomic::{AtomicU16, Ordering},
     },
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use hub_core::ids::{AccountId, CiphertextBlobHash, ContentId, IrohEndpointId};
@@ -1252,11 +1252,7 @@ fn policy_abort(decision: ContentResourceDecision) -> AbortReason {
 }
 
 fn system_now_ms() -> Result<u64, ()> {
-    let millis = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(|_| ())?
-        .as_millis();
-    u64::try_from(millis).map_err(|_| ())
+    hub_core::time::unix_now_ms().map_err(|_| ())
 }
 
 #[cfg(test)]

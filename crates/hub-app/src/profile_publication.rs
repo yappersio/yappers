@@ -278,10 +278,7 @@ fn profile_revision(app: &HubApp, account_id: AccountId) -> Option<u64> {
 }
 
 fn wall_clock_ms() -> Option<u64> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+    hub_core::time::unix_now_ms().ok()
 }
 
 #[derive(Debug, thiserror::Error)]

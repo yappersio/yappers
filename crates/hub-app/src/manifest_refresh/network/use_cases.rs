@@ -1,17 +1,14 @@
-use std::{
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::sync::Arc;
 
+use hub_core::time::unix_now_ms_saturating;
 use hub_core::{
-    ids::{AccountId, DeliveryId, DeviceId, IrohEndpointId},
-    manifest::{DeviceManifest, ManifestGovernanceProof, ManifestProofBytes},
+    ids::{AccountId, DeviceId, IrohEndpointId},
+    manifest::{DeviceManifest, ManifestGovernanceProof},
     manifest_refresh::ManifestRefreshRequestUnsigned,
     wire::{ContactState, ManifestRefreshRequestNonce, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource};
 use hub_net::{IrohEndpoint, IrohEndpointAddr, ManifestRefreshClient};
-use hub_store::OutboxDelivery;
 use hub_viewbase::validate_complete_governance;
 
 use super::{
@@ -22,12 +19,6 @@ use crate::{
     AcceptedContactManifestRefreshReport, HubApp, ManifestRefreshConnection,
     SameAccountManifestRefreshReport, rebuild::load_governance,
 };
-
-#[derive(Clone, Debug)]
-pub struct AcceptedContactDeliveryRefreshReport {
-    pub manifest: AcceptedContactManifestRefreshReport,
-    pub delivery: Option<OutboxDelivery>,
-}
 
 pub struct ManifestRefreshUseCases {
     app: Arc<HubApp>,
@@ -106,7 +97,7 @@ impl ManifestRefreshUseCases {
         let connection = ManifestRefreshConnection::new(local_endpoint_id, authenticated_peer);
         let app = Arc::clone(&self.app);
         let permit = acquire_manifest_refresh_blocking_permit().await?;
-        let now_ms = system_now_ms();
+        let now_ms = unix_now_ms_saturating();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             app.adopt_same_account_manifest_refresh(connection, &request, &pages, now_ms)
@@ -278,7 +269,7 @@ impl ManifestRefreshUseCases {
             &self.app,
             local,
             peer,
-            system_now_ms(),
+            unix_now_ms_saturating(),
         ) {
             Ok(candidates) => candidates,
             Err(error) => {
@@ -426,7 +417,7 @@ impl ManifestRefreshUseCases {
         let connection = ManifestRefreshConnection::new(local_endpoint_id, authenticated_peer);
         let app = Arc::clone(&self.app);
         let permit = acquire_manifest_refresh_blocking_permit().await?;
-        let now_ms = system_now_ms();
+        let now_ms = unix_now_ms_saturating();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             app.adopt_accepted_contact_manifest_refresh(connection, &request, &pages, now_ms)
@@ -438,46 +429,6 @@ impl ManifestRefreshUseCases {
         })
         .await
         .map_err(|_| ManifestRefreshNetworkError::Unavailable)?
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn refresh_accepted_contact_delivery<E: EntropySource>(
-        &self,
-        endpoint: &IrohEndpoint,
-        destination: IrohEndpointAddr,
-        local_account: AccountId,
-        local_device: Arc<DeviceKeyBundle>,
-        local_manifest_proof: ManifestProofBytes,
-        peer_account: AccountId,
-        responder_device_id: DeviceId,
-        responder_device_generation: u32,
-        delivery_id: DeliveryId,
-        entropy: &mut E,
-    ) -> Result<AcceptedContactDeliveryRefreshReport, ManifestRefreshNetworkError> {
-        let manifest = self
-            .refresh_accepted_contact(
-                endpoint,
-                destination,
-                local_account,
-                local_device.as_ref(),
-                peer_account,
-                responder_device_id,
-                responder_device_generation,
-                entropy,
-            )
-            .await?;
-        let delivery = self
-            .app
-            .friend_packet_authoring()
-            .refresh_stale_recipient_manifest(
-                local_device,
-                local_manifest_proof,
-                delivery_id,
-                entropy,
-            )
-            .await
-            .map_err(|error| ManifestRefreshNetworkError::FriendPacket(Box::new(error)))?;
-        Ok(AcceptedContactDeliveryRefreshReport { manifest, delivery })
     }
 }
 
@@ -509,12 +460,4 @@ fn require_accepted_contact(
     } else {
         Err(ManifestRefreshNetworkError::Unauthorized)
     }
-}
-
-fn system_now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| {
-            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-        })
 }

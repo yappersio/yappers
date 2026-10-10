@@ -1,6 +1,7 @@
 //! One cancellable owner of a durable pending restore; retries never create authority.
 use super::*;
 use hub_core::restore_locator::RESTORE_LOCATOR_LIFETIME_MS;
+use hub_core::time::unix_now_ms_saturating;
 use hub_core::{
     governance::GovernanceRefs, ids::MailboxRequestId, mailbox_recovery::RecoveryReadUnsigned,
     wire::WireVersion,
@@ -8,7 +9,7 @@ use hub_core::{
 use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{EndpointMode, IrohEndpoint, MailboxClient, RecoveryReadError};
 use hub_store::{AccountRestoreJournalPhase as Phase, AccountRestoreJournalReason as Reason};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
@@ -385,14 +386,6 @@ impl Drop for AccountRestoreRuntime {
     }
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| {
-            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-        })
-}
-
 fn owned(app: &crate::HubApp, owner: u64, cancel: &CancellationToken) -> bool {
     !cancel.is_cancelled() && app.account_restore.owner.load(Ordering::Acquire) == owner
 }
@@ -459,7 +452,8 @@ async fn run(
                         .saturating_mul(1_u64 << failures.saturating_sub(1).min(8))
                         .min(300),
                 );
-                let at = now().saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
+                let at = unix_now_ms_saturating()
+                    .saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
                 if !owned(&app, owner, &cancel) {
                     break;
                 }
@@ -627,7 +621,7 @@ async fn attempt(
                 hub_net::short_code_registry::PkarrShortCodeRegistry::new(&endpoint)
             {
                 let (direct_addresses, relay_urls) = super::friends::route_hints(&endpoint, mode);
-                let issued_at_ms = now();
+                let issued_at_ms = unix_now_ms_saturating();
                 let locator = hub_core::restore_locator::RestoreLocatorBody {
                     version: WireVersion::new(),
                     account_id: status.account_id,
@@ -640,7 +634,7 @@ async fn attempt(
                 };
                 if let Ok(packet) = keys.root.root().sign_restore_locator_packet(&locator)
                     && registry
-                        .publish_restore_locator(&packet, now())
+                        .publish_restore_locator(&packet, unix_now_ms_saturating())
                         .await
                         .is_ok()
                 {
@@ -776,7 +770,7 @@ async fn attempt(
                 &history,
                 &authorization,
                 binding,
-                now(),
+                unix_now_ms_saturating(),
             )
         })?;
         *status = finalized.status;
@@ -833,10 +827,10 @@ async fn attempt(
     *transport.lock().unwrap_or_else(PoisonError::into_inner) = Some(node.endpoint().clone());
     let result = async {
         let prepared = node
-            .prepare_local_hub_card(app, mailbox, now())
+            .prepare_local_hub_card(app, mailbox, unix_now_ms_saturating())
             .map_err(|_| Reason::ActivationFailed)?;
         if let Err(error) = node
-            .publish_local_hub_card(app, mailbox, &prepared, now())
+            .publish_local_hub_card(app, mailbox, &prepared, unix_now_ms_saturating())
             .await
         {
             if matches!(
@@ -892,7 +886,7 @@ async fn attempt(
                     fetch: MailboxRequestId::from_bytes(fetch),
                     lease_ack: MailboxRequestId::from_bytes(ack),
                 },
-                now(),
+                unix_now_ms_saturating(),
                 1,
             )
             .await

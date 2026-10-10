@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Display,
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 #[cfg(test)]
@@ -28,6 +28,7 @@ use crate::account_attachment_fetcher::AccountAttachmentFetcher;
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::account_restore::service::AccountRestoreServiceRuntime;
 use crate::account_scoped_sessions::AccountScopedSessions;
+use crate::backoff::capped_doubling;
 use crate::inbox_processing_runtime::InboxProcessingRuntime;
 use crate::profile_publication::ProfilePublicationRuntime;
 use crate::route_publication_runtime::RoutePublicationRuntime;
@@ -277,10 +278,7 @@ impl Degradations {
 /// half of it to all of it, so devices that failed together do not retry in
 /// step.
 pub(crate) fn optional_retry_delay(failures: u32) -> Duration {
-    let doublings = failures.saturating_sub(1).min(16);
-    let base = OPTIONAL_RETRY_BASE
-        .saturating_mul(1_u32 << doublings)
-        .min(OPTIONAL_RETRY_CAP);
+    let base = capped_doubling(failures, OPTIONAL_RETRY_BASE, 16, OPTIONAL_RETRY_CAP);
     let half_ms = u64::try_from(base.as_millis() / 2).unwrap_or(u64::MAX);
     let mut bytes = [0_u8; 8];
     let jitter_ms = if OsEntropy.fill(&mut bytes).is_ok() {
@@ -1013,38 +1011,6 @@ impl AccountNetworkRuntime {
         &self,
     ) -> Result<crate::ScopedEndpointHint, crate::ScopedEndpointHintError> {
         crate::ScopedEndpointHint::from_endpoint_addr(&self.endpoint_addr())
-    }
-
-    /// ADR 0055 plan slice S23c2a, owner decision 21: requests a one-use
-    /// scoped attachment permit from a connected peer's own live session --
-    /// see [`crate::scoped_room::ScopedRoomSessionRuntime::request_attachment_permit`]'s
-    /// own doc for the correlation, timeout and outstanding-request bound
-    /// this enforces. `chunk_ranges` are exactly those of the Blob GET the
-    /// caller is about to send. Forwarded the same way
-    /// [`Self::scoped_sessions`] redeems.
-    pub async fn request_scoped_attachment_permit(
-        &self,
-        room_id: hub_core::ids::RoomId,
-        peer_account_id: AccountId,
-        origin_operation_id: hub_core::ids::RoomOperationId,
-        chunk_ranges: hub_core::space_blob_get::SpaceBlobChunkRanges,
-    ) -> Result<crate::ScopedAttachmentPermitGrant, crate::ScopedAttachmentPermitRequestError> {
-        self.scoped_room_sessions
-            .request_attachment_permit(room_id, peer_account_id, origin_operation_id, chunk_ranges)
-            .await
-    }
-
-    /// ADR 0055 plan slice S23c2a: the account ids of every peer this
-    /// account currently holds a live scoped sync session with in
-    /// `room_id` -- for a caller (S23c2b) that wants to try more than one
-    /// peer in turn for the same attachment. See
-    /// [`crate::scoped_room::ScopedRoomSessionRuntime::connected_peers`]'s
-    /// own doc.
-    pub async fn scoped_room_connected_peers(
-        &self,
-        room_id: hub_core::ids::RoomId,
-    ) -> Vec<AccountId> {
-        self.scoped_room_sessions.connected_peers(room_id).await
     }
 
     /// R-DESK-2: the attachment fetcher this runtime hands out, a cheap clone
@@ -2763,11 +2729,11 @@ fn device_destination(
 }
 
 fn now_ms() -> Result<u64, AccountNetworkRuntimeError> {
-    let millis = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(|_| AccountNetworkRuntimeError::ClockUnavailable)?
-        .as_millis();
-    u64::try_from(millis).map_err(|_| AccountNetworkRuntimeError::ClockOverflow)
+    use hub_core::time::{ClockError, unix_now_ms};
+    unix_now_ms().map_err(|error| match error {
+        ClockError::BeforeEpoch => AccountNetworkRuntimeError::ClockUnavailable,
+        ClockError::Overflow => AccountNetworkRuntimeError::ClockOverflow,
+    })
 }
 
 #[derive(Debug, thiserror::Error)]

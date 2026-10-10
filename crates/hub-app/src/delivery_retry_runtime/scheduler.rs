@@ -1,10 +1,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use hub_core::ids::{AccountId, DeliveryId};
+use hub_core::time::unix_now_ms_saturating;
 use hub_net::{IrohEndpoint, wait_for_endpoint_addr_change};
 use tokio::{
     sync::{broadcast, mpsc, oneshot, watch},
@@ -565,7 +565,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 );
             },
             _ = interval.tick() => {
-                let selected = match selector.due(&app, unix_time_ms()) {
+                let selected = match selector.due(&app, unix_now_ms_saturating()) {
                     Ok(keys) => keys.into_iter().filter(|key| routes.contains_key(key)).collect::<Vec<_>>(),
                     Err(error) => {
                         tracing::warn!(?error, "delivery retry: due route selection failed");
@@ -658,7 +658,7 @@ fn spawn_available_peer_owners(
         routes,
         explicit_retries,
         active_cancellations,
-        unix_time_ms(),
+        unix_now_ms_saturating(),
         config,
     );
 }
@@ -902,14 +902,6 @@ fn publish_snapshot(
         report,
         retained_exact_failure,
     }));
-}
-
-fn unix_time_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| {
-            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-        })
 }
 
 #[cfg(test)]

@@ -1411,11 +1411,7 @@ fn wake_space_projection(app: &Arc<HubApp>, room_id: RoomId) {
 }
 
 fn system_now_ms() -> Result<u64, ScopedCiphertextFetchError> {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| ScopedCiphertextFetchError::ClockUnavailable)?
-        .as_millis();
-    u64::try_from(millis).map_err(|_| ScopedCiphertextFetchError::ClockUnavailable)
+    hub_core::time::unix_now_ms().map_err(|_| ScopedCiphertextFetchError::ClockUnavailable)
 }
 
 #[cfg(test)]

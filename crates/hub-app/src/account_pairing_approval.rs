@@ -1,9 +1,6 @@
 //! Pairing approval through the account network's existing endpoint.
 
-use std::{
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{sync::Arc, time::Duration};
 
 use hub_core::pairing::{PairingQrPayload, PairingSessionSecret};
 use hub_crypto::{CryptoError, OsEntropy};
@@ -300,11 +297,11 @@ fn retryable_bootstrap_error(error: &PairingApprovalError) -> bool {
 }
 
 fn wall_time_ms() -> Result<u64, AccountPairingApprovalError> {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| AccountPairingApprovalError::ClockUnavailable)?
-        .as_millis();
-    u64::try_from(millis).map_err(|_| AccountPairingApprovalError::ClockOverflow)
+    use hub_core::time::{ClockError, unix_now_ms};
+    unix_now_ms().map_err(|error| match error {
+        ClockError::BeforeEpoch => AccountPairingApprovalError::ClockUnavailable,
+        ClockError::Overflow => AccountPairingApprovalError::ClockOverflow,
+    })
 }
 
 #[derive(Debug, thiserror::Error)]

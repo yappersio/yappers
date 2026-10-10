@@ -1,4 +1,4 @@
-use std::{future::pending, sync::Arc, time::SystemTime};
+use std::{future::pending, sync::Arc, time::Duration};
 
 use hub_core::{ids::DeviceRouteEnvelopeDigest, manifest::derive_device_route_envelope_digest};
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
@@ -10,7 +10,7 @@ use tokio::{
     time::{Instant, MissedTickBehavior},
 };
 
-use crate::{DefaultMailboxRoute, HubApp};
+use crate::{DefaultMailboxRoute, HubApp, backoff::capped_doubling};
 
 use super::{
     MAX_ROUTE_PUBLICATION_ATTEMPTS, PreparedPublication, RoutePublicationReport,
@@ -417,8 +417,13 @@ fn require_current_digest(
 }
 
 pub(super) fn retry_delay_ms(attempts: u8) -> u64 {
-    let shift = u32::from(attempts.saturating_sub(1)).min(8);
-    let nominal_ms = 1_000_u64.saturating_mul(1_u64 << shift).min(300_000);
+    let nominal = capped_doubling(
+        u32::from(attempts),
+        Duration::from_secs(1),
+        8,
+        Duration::from_secs(300),
+    );
+    let nominal_ms = u64::try_from(nominal.as_millis()).unwrap_or(u64::MAX);
     let spread = nominal_ms / 5;
     let jitter = u64::from(attempts).wrapping_mul(1_103_515_245) % (spread + 1);
     nominal_ms.saturating_sub(spread).saturating_add(jitter)
@@ -430,9 +435,9 @@ pub(super) fn record_prepare_failure(attempts: &mut u8) -> bool {
 }
 
 fn system_now_ms() -> Result<u64, RoutePublicationRuntimeError> {
-    let millis = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(|_| RoutePublicationRuntimeError::ClockUnavailable)?
-        .as_millis();
-    u64::try_from(millis).map_err(|_| RoutePublicationRuntimeError::ClockOverflow)
+    use hub_core::time::{ClockError, unix_now_ms};
+    unix_now_ms().map_err(|error| match error {
+        ClockError::BeforeEpoch => RoutePublicationRuntimeError::ClockUnavailable,
+        ClockError::Overflow => RoutePublicationRuntimeError::ClockOverflow,
+    })
 }

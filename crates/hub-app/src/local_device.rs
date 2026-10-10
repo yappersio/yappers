@@ -443,30 +443,6 @@ impl HubApp {
         }
     }
 
-    pub fn import_local_root_windows(&self, words: &str) -> Result<(), LocalRootImportError> {
-        let identity = self
-            .activate_local_account()?
-            .ok_or(LocalRootImportError::AccountNotInitialized)?;
-        if self.has_local_root(identity.account_id())? {
-            return Err(LocalRootImportError::RootAlreadyAvailable);
-        }
-
-        let mnemonic = AccountMnemonic::import(words)?;
-        if mnemonic.derive_root_signing_key()?.account_id() != identity.account_id() {
-            return Err(LocalRootImportError::AccountMismatch);
-        }
-        let record = VaultRecord::seal_root_windows(&mnemonic, &mut OsEntropy)?;
-        match self
-            .store()
-            .vault()
-            .create(&record, UnlockThrottle::default())
-        {
-            Ok(_) => Ok(()),
-            Err(StoreError::VaultAlreadyExists) => Err(LocalRootImportError::RootAlreadyAvailable),
-            Err(error) => Err(error.into()),
-        }
-    }
-
     pub async fn import_local_root_platform_user(
         &self,
         words: &str,
@@ -695,10 +671,11 @@ fn route_hint_mode(
 }
 
 fn unix_time_ms() -> Result<u64, LocalDeviceBindError> {
-    let elapsed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| LocalDeviceBindError::SystemClockBeforeEpoch)?;
-    u64::try_from(elapsed.as_millis()).map_err(|_| LocalDeviceBindError::SystemTimeOverflow)
+    use hub_core::time::{ClockError, unix_now_ms};
+    unix_now_ms().map_err(|error| match error {
+        ClockError::BeforeEpoch => LocalDeviceBindError::SystemClockBeforeEpoch,
+        ClockError::Overflow => LocalDeviceBindError::SystemTimeOverflow,
+    })
 }
 
 #[derive(Debug, thiserror::Error)]

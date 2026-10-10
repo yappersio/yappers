@@ -4,7 +4,7 @@ use std::{
     fmt,
     future::{Future, pending},
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use hub_core::{
@@ -549,11 +549,11 @@ fn pairing_payload(
 }
 
 fn wall_time_ms() -> Result<u64, DevicePairingError> {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| DevicePairingError::ClockUnavailable)?
-        .as_millis();
-    u64::try_from(millis).map_err(|_| DevicePairingError::ClockOverflow)
+    use hub_core::time::{ClockError, unix_now_ms};
+    unix_now_ms().map_err(|error| match error {
+        ClockError::BeforeEpoch => DevicePairingError::ClockUnavailable,
+        ClockError::Overflow => DevicePairingError::ClockOverflow,
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
