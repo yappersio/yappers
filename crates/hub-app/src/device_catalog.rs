@@ -37,6 +37,45 @@ mod summary_targets;
 use summary_targets::SummaryTarget;
 pub(crate) use summary_targets::SummaryTargetCache;
 
+/// Whether `entry` is an account-core document of some generation.
+pub(crate) fn is_account_core(entry: &CatalogEntry) -> bool {
+    entry
+        .descriptor
+        .account
+        .as_ref()
+        .is_some_and(|body| body.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE)
+}
+
+/// The account-core entries of `entries`, newest generation first.
+pub(crate) fn core_entries_newest_first<'entry>(
+    entries: impl IntoIterator<Item = &'entry CatalogEntry>,
+) -> Vec<(u32, &'entry CatalogEntry)> {
+    let mut cores: Vec<_> = entries
+        .into_iter()
+        .filter(|entry| is_account_core(entry))
+        .filter_map(|entry| Some((entry.descriptor.account.as_ref()?.generation, entry)))
+        .collect();
+    cores.sort_by_key(|(generation, _)| std::cmp::Reverse(*generation));
+    cores
+}
+
+/// P-ACCOUNT-LOG AL6: the account-core generations siblings sync, newest first: the newest two
+/// that `entries` lists, and `target`, the generation this device applies and writes to. A
+/// revocation that freezes the newest checkpoints out sends a device back to an older
+/// generation, and its writes land there, so that one is offered and fetched as well. An older
+/// generation is detached only once no revocation can send a device back to it.
+pub(crate) fn synced_core_entries<'entry>(
+    entries: impl IntoIterator<Item = &'entry CatalogEntry>,
+    target: u32,
+) -> Vec<&'entry CatalogEntry> {
+    core_entries_newest_first(entries)
+        .into_iter()
+        .enumerate()
+        .filter(|(index, (generation, _))| *index < 2 || *generation == target)
+        .map(|(_, (_, entry))| entry)
+        .collect()
+}
+
 pub struct DeviceCatalogIngress {
     app: Arc<HubApp>,
     local_device: Arc<DeviceKeyBundle>,
@@ -130,11 +169,18 @@ impl DeviceCatalogIngress {
                 })
             })
             .collect::<Result<Vec<_>, DeviceCatalogError>>()?;
-        if !entries.iter().any(|entry| {
-            entry.descriptor.account.as_ref().is_some_and(|body| {
-                body.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE
-            })
-        }) {
+        // A third account-core generation waits only for its detach, unless this device writes
+        // to it; siblings never fetch it otherwise.
+        let target = self
+            .app
+            .account_core_target_generation(unsigned.account_id)?;
+        let synced_cores = synced_core_entries(&entries, target)
+            .into_iter()
+            .map(|entry| entry.document_id)
+            .collect::<BTreeSet<_>>();
+        entries
+            .retain(|entry| !is_account_core(entry) || synced_cores.contains(&entry.document_id));
+        if synced_cores.is_empty() {
             let core = AccountDocumentDescriptor::account_core(unsigned.account_id)
                 .map_err(|_| DeviceCatalogError::InvalidAccountCore)?;
             entries.push(CatalogEntry {

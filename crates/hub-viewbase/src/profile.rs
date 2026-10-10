@@ -220,6 +220,8 @@ pub(crate) fn reduce_profile_with_external_causal_and_limits(
     )
 }
 
+// Path-local integration fixtures compile this module without the account reducer.
+#[allow(dead_code)]
 pub(crate) fn reduce_profile_with_rotation(
     account_id: AccountId,
     owner_operations: &[DecodedDomainOperation],

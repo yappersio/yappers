@@ -798,9 +798,10 @@ impl<'store> LocalSourceRepository<'store> {
     }
 
     /// One pruning batch of `selector` under the account checkpoint `checkpoint_id`: from the
-    /// selector's cursor, replaces each stored operation at or below `covered_seq` that
-    /// `prunes` selects with its pruned link, scanning at most `max_rows` rows. The head row
-    /// always stays an operation. The cursor restarts when the checkpoint changes.
+    /// selector's cursor, replaces each stored operation at or below `covered_seq` that `prunes`
+    /// selects with its pruned link, scanning at most `max_rows` rows. The head row always stays
+    /// an operation. The cursor restarts at the first row when the checkpoint changes, so every
+    /// row a previous pass kept is judged again; rows already pruned cost only their read.
     pub fn prune_covered_rows(
         &self,
         selector: SourceSelector,
@@ -1846,6 +1847,32 @@ mod tests {
             kept(store.local_sources().load_chain(selector).unwrap()),
             vec![1, 4, 5]
         );
+        // P-ACCOUNT-LOG AL6: a later checkpoint judges again every row a previous pass kept,
+        // so an operation superseded only later is pruned too; pruned links are skipped.
+        let visited = std::cell::RefCell::new(Vec::new());
+        let progress = store
+            .local_sources()
+            .prune_covered_rows(
+                selector,
+                OperationId::from_bytes([10; 32]),
+                5,
+                8,
+                |operation| {
+                    visited
+                        .borrow_mut()
+                        .push(operation.unsigned.id_body.source_seq);
+                    false
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            progress,
+            SourcePruneProgress {
+                pruned: 0,
+                complete: true,
+            }
+        );
+        assert_eq!(visited.into_inner(), vec![1, 4]);
     }
 
     #[test]

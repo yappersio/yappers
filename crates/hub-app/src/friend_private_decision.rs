@@ -331,7 +331,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             }
             let manifest = &checkpoint.snapshot.id_body.manifest;
             let target = prepared.core_authoring_target()?;
-            let descriptor = target.authoring_descriptor()?;
+            let descriptor = target.descriptor().clone();
             let selector = SourceSelector {
                 account_id: account,
                 device_id: device.device_id(),
@@ -612,7 +612,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             else {
                 return Ok(None);
             };
-            let descriptor = target.authoring_descriptor()?;
+            let descriptor = target.descriptor().clone();
             let selector = SourceSelector {
                 account_id,
                 device_id: device.device_id(),
@@ -726,7 +726,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 close_intent = Some(begin_block_close(self.app, account_id, peer_account));
             }
 
-            let descriptor = target.authoring_descriptor()?;
+            let descriptor = target.descriptor().clone();
             let selector = SourceSelector {
                 account_id,
                 device_id: device.device_id(),

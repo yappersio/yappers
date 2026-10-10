@@ -219,8 +219,8 @@ pub fn extract_saved_account_document(
     extract_saved_account_document_inner(descriptor, bytes, limits, None)
 }
 
-/// Extracts signed carried operations only against explicitly known account descriptors.
-/// Keep historical origin descriptors after detaching document bytes; missing origins reject.
+/// [`extract_saved_account_document`] that also accepts carried operations naming a document
+/// `catalog` lists. An account-core document accepts those of its earlier generations anyway.
 pub fn extract_saved_account_document_with_catalog(
     descriptor: &AccountDocumentDescriptor,
     bytes: &[u8],
@@ -470,6 +470,7 @@ pub fn validate_account_document_delta(
     let mut canonical_bytes = schema.counts.canonical_bytes;
     let mut unique = BTreeMap::<String, std::collections::BTreeSet<Vec<u8>>>::new();
     let mut rejected = Vec::new();
+    let origins = carried_origins(descriptor);
     for (change_index, change) in changes.iter().enumerate() {
         work.decoded_changes = work.decoded_changes.saturating_add(1);
         let expanded = change.decode();
@@ -493,7 +494,7 @@ pub fn validate_account_document_delta(
                 change_index: schema.counts.change_count + change_index,
                 operation_index,
             };
-            match classify_operation(operation, descriptor, location, catalog) {
+            match classify_operation(operation, descriptor, location, catalog, origins.as_ref()) {
                 ClassifiedOperation::Candidate(candidate) => {
                     let candidate = *candidate;
                     unique
@@ -611,6 +612,7 @@ fn extract_account_document_history_with_work(
     let mut canonical_bytes = 0_usize;
     let mut candidates: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
     let mut rejected = Vec::new();
+    let origins = carried_origins(descriptor);
     for (change_index, change) in changes.iter().enumerate() {
         work.decoded_changes = work.decoded_changes.saturating_add(1);
         let expanded = change.decode();
@@ -635,7 +637,7 @@ fn extract_account_document_history_with_work(
                 change_index,
                 operation_index,
             };
-            match classify_operation(operation, descriptor, location, catalog) {
+            match classify_operation(operation, descriptor, location, catalog, origins.as_ref()) {
                 ClassifiedOperation::Candidate(candidate) => {
                     candidates
                         .entry(candidate.key.clone())
@@ -678,11 +680,45 @@ fn extract_account_document_history_with_work(
     })
 }
 
+/// The earlier account-core generations whose original operations an account-core document of
+/// generation two or more may carry (P-ACCOUNT-LOG AL6 B1): every one below its own, derived
+/// from the account. `None` for any other document.
+fn carried_origins(
+    descriptor: &AccountDocumentDescriptor,
+) -> Option<crate::domain::DocumentCatalog> {
+    if descriptor.body.document_kind != DocumentKind::ACCOUNT_CORE
+        || descriptor.body.partition != 0
+        || descriptor.body.generation < 2
+    {
+        return None;
+    }
+    crate::domain::DocumentCatalog::new(
+        descriptor.account_id,
+        std::slice::from_ref(&descriptor.body),
+    )
+    .ok()
+}
+
+/// Whether an account-core document described by `descriptor` may carry an original operation
+/// that names `document_id`: one of the account's earlier core generations.
+#[must_use]
+pub fn carries_core_origin(
+    descriptor: &AccountDocumentDescriptor,
+    document_id: DocumentId,
+) -> bool {
+    carried_origins(descriptor).is_some_and(|origins| {
+        origins
+            .descriptor(document_id)
+            .is_some_and(|origin| origin.generation < descriptor.body.generation)
+    })
+}
+
 fn classify_operation(
     operation: automerge::legacy::Op,
     descriptor: &AccountDocumentDescriptor,
     location: OperationLocation,
     catalog: Option<&crate::domain::DocumentCatalog>,
+    origins: Option<&crate::domain::DocumentCatalog>,
 ) -> ClassifiedOperation {
     let key = match &operation.key {
         Key::Map(key) => Some(key.to_string()),
@@ -729,7 +765,7 @@ fn classify_operation(
     let id_body = &signed.unsigned.id_body;
     let carried = descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
         && descriptor.body.partition == 0
-        && catalog.is_some_and(|catalog| {
+        && [catalog, origins].into_iter().flatten().any(|catalog| {
             catalog.account_id() == descriptor.account_id
                 && catalog
                     .descriptor(id_body.document_id)

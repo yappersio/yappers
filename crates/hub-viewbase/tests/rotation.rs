@@ -1,0 +1,1082 @@
+//! P-ACCOUNT-LOG AL6: account-core rotation across devices and arrival orders.
+//!
+//! A small simulator holds, per device, the account-core documents it stores and its source head.
+//! Devices author, rotate, re-apply lost profile edits, carry and detach the way the hub-app
+//! maintenance pass does (under `rotation_retention`), and sync the core generations device
+//! sync offers and fetches: the newest two, each device's target, and any other both hold.
+//! Every scenario ends with all devices on one snapshot, and with the same verdicts a store that
+//! kept every superseded operation reaches.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use hub_core::{
+    bounded::{BoundedString, BoundedVec},
+    codec::{decode_canonical_body, encode_canonical_body},
+    domain::{
+        AccountCheckpoint, AccountContactBlocked, AccountOperationBody, AccountOperationPayload,
+        OperationCausalParents, ProfileSet, SpaceDirectoryJoined, SpaceDirectoryLeft,
+    },
+    governance::{
+        DomainOperationPayload, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, SignedOp,
+        SignedOpUnsigned, derive_operation_id,
+    },
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, OperationId, RoomId, RoomOperationId},
+    wire::{AccountOperationKind, DeviceOperationKind, SpaceDirectoryLeftReason, WireVersion},
+};
+use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
+use hub_viewbase::{
+    AccountReducerInput, AccountReduction, AppliedAccountCheckpoint, CompleteGovernance,
+    DocumentCatalog, ExternalContactEvidenceCatalog, ExtractedDocument, ManifestCatalog,
+    SourceReduction, VerifiedSignatures,
+    account_document::AccountDocumentDescriptor,
+    checkpoint::{
+        RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
+        reduce_account_sources_with_rotation, rotating_current_set, rotation_retention,
+        rotation_trails,
+    },
+    domain::DecodedDomainBody,
+    profile::ProfileRejectionReason,
+    reduce_account,
+    reducer::reduce_account_with_rotation,
+    validate_complete_governance,
+};
+
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+struct World {
+    root: RootSigningKey,
+    account_id: AccountId,
+    keys: Vec<DeviceKeyBundle>,
+    governance_operations: Vec<RootGovernanceEnvelope>,
+    governance: CompleteGovernance,
+    manifests: ManifestCatalog,
+}
+
+impl World {
+    fn new(devices: u8) -> Self {
+        let root = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let keys: Vec<_> = (0..devices).map(|index| device_key(index + 1)).collect();
+        let mut governance_operations: Vec<RootGovernanceEnvelope> = Vec::new();
+        for (height, key) in keys.iter().enumerate() {
+            let parents = governance_operations
+                .last()
+                .map(|operation| vec![operation.unsigned.governance_op_id])
+                .unwrap_or_default();
+            governance_operations.push(
+                root.authorize_device(
+                    key,
+                    IrohEndpointId::from_bytes([20 + height as u8; 32]),
+                    MailboxInboxId::from_bytes([9; 32]),
+                    GovernanceRefs::new(parents).unwrap(),
+                    height as u64,
+                )
+                .unwrap(),
+            );
+        }
+        let account_id = root.account_id();
+        let governance = validate_complete_governance(account_id, &governance_operations).unwrap();
+        let mut manifests = ManifestCatalog::new();
+        manifests
+            .validate_and_insert(
+                governance.reduction().manifest.as_ref().unwrap(),
+                &governance_operations,
+            )
+            .unwrap();
+        Self {
+            root,
+            account_id,
+            keys,
+            governance_operations,
+            governance,
+            manifests,
+        }
+    }
+
+    /// Revokes device `index`, frozen at `frozen`, its last operation the account keeps.
+    fn revoke(&mut self, index: usize, frozen: &SignedOp) {
+        let key = &self.keys[index];
+        let operation = self
+            .root
+            .revoke_device(
+                key.device_id(),
+                key.generation(),
+                frozen.unsigned.id_body.source_seq,
+                Some(frozen.unsigned.operation_id),
+                GovernanceRefs::new(self.governance.reduction().governance_heads.clone()).unwrap(),
+                self.governance_operations.len() as u64,
+            )
+            .unwrap();
+        self.governance_operations.push(operation);
+        self.governance =
+            validate_complete_governance(self.account_id, &self.governance_operations).unwrap();
+        self.manifests
+            .validate_and_insert(
+                self.governance.reduction().manifest.as_ref().unwrap(),
+                &self.governance_operations,
+            )
+            .unwrap();
+    }
+
+    fn core(&self, generation: u32) -> AccountDocumentDescriptor {
+        AccountDocumentDescriptor::account_core_generation(self.account_id, generation).unwrap()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sign(
+        &self,
+        device: usize,
+        source_seq: u64,
+        previous: Option<OperationId>,
+        kind: AccountOperationKind,
+        causal_parents: &[OperationId],
+        body: Vec<u8>,
+        generation: u32,
+    ) -> SignedOp {
+        let payload = AccountOperationPayload {
+            version: WireVersion::new(),
+            operation_kind: kind,
+            causal_parents: OperationCausalParents::new(causal_parents.to_vec()).unwrap(),
+            operation_body: AccountOperationBody::new(body).unwrap(),
+        };
+        let descriptor = self.core(generation);
+        let id_body = OperationIdBody {
+            version: WireVersion::new(),
+            account_id: self.account_id,
+            scope_id: descriptor.body.scope_id,
+            document_id: descriptor.document_id,
+            author_device_id: self.keys[device].device_id(),
+            author_device_generation: self.keys[device].generation(),
+            author_manifest_id: self
+                .governance
+                .reduction()
+                .manifest
+                .as_ref()
+                .unwrap()
+                .manifest_id,
+            source_seq,
+            previous_operation_id: previous,
+            created_at_ms: source_seq * 1_000,
+            carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
+            schema_version: 1,
+            payload: DomainOperationPayload::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+        };
+        self.keys[device]
+            .sign_operation(SignedOpUnsigned {
+                version: WireVersion::new(),
+                operation_id: derive_operation_id(&id_body).unwrap(),
+                id_body,
+            })
+            .unwrap()
+    }
+}
+
+/// The account-core documents one device stores, by generation, and its own source head.
+#[derive(Clone)]
+struct Device {
+    index: usize,
+    documents: BTreeMap<u32, BTreeMap<OperationId, SignedOp>>,
+    head: Option<(u64, OperationId)>,
+    /// Every operation the device ever stored, for the keep-everything oracle.
+    history: BTreeMap<OperationId, SignedOp>,
+}
+
+struct View {
+    applied: Option<AppliedAccountCheckpoint>,
+    sources: Vec<SourceReduction>,
+    reduction: AccountReduction,
+}
+
+impl View {
+    fn rotating(&self) -> Option<&AppliedAccountCheckpoint> {
+        self.applied
+            .as_ref()
+            .filter(|applied| applied.core_generation() >= 2)
+    }
+
+    fn profile_name(&self) -> String {
+        self.reduction
+            .profile()
+            .profile
+            .as_ref()
+            .map(|profile| profile.display_name.as_str().to_owned())
+            .unwrap_or_default()
+    }
+}
+
+/// Folds `documents` as a store holding exactly them does.
+fn fold(world: &World, documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>>) -> View {
+    let bodies: Vec<_> = documents
+        .keys()
+        .map(|generation| world.core(*generation).body)
+        .collect();
+    let catalog = DocumentCatalog::new(world.account_id, &bodies).unwrap();
+    let mut chains = BTreeMap::<_, Vec<SignedOp>>::new();
+    let mut seen = BTreeSet::new();
+    let mut rotations = BTreeMap::new();
+    for (generation, operations) in documents {
+        let extracted = ExtractedDocument {
+            operations: operations.values().cloned().collect(),
+            rejected: Vec::new(),
+            change_count: 0,
+            operation_count: 0,
+            canonical_bytes: 0,
+        };
+        if let Some(container) =
+            RotatingCheckpointDocument::from_extracted(&world.core(*generation), &extracted)
+        {
+            rotations.insert(*generation, container);
+        }
+        for operation in operations.values() {
+            if seen.insert(operation.unsigned.operation_id) {
+                let body = &operation.unsigned.id_body;
+                chains
+                    .entry((body.author_device_id, body.author_device_generation))
+                    .or_default()
+                    .push(operation.clone());
+            }
+        }
+    }
+    let reduced = reduce_account_sources_with_rotation(
+        world.account_id,
+        &world.governance,
+        &chains,
+        &world.manifests,
+        &VerifiedSignatures::default(),
+        &catalog,
+        &rotations,
+    );
+    let (applied, reductions) = reduced.into_parts();
+    let sources: Vec<_> = reductions
+        .into_values()
+        .map(|reduction| reduction.unwrap())
+        .collect();
+    let input = AccountReducerInput {
+        account_id: world.account_id,
+        governance: &world.governance,
+        sources: &sources,
+        documents: &catalog,
+        external_contacts: &ExternalContactEvidenceCatalog::empty(),
+    };
+    let reduction = match applied
+        .as_ref()
+        .filter(|applied| applied.core_generation() >= 2)
+    {
+        Some(applied) => reduce_account_with_rotation(input, applied).unwrap(),
+        None => reduce_account(input).unwrap(),
+    };
+    View {
+        applied,
+        sources,
+        reduction,
+    }
+}
+
+impl Device {
+    fn new(index: usize) -> Self {
+        Self {
+            index,
+            documents: BTreeMap::from([(1, BTreeMap::new())]),
+            head: None,
+            history: BTreeMap::new(),
+        }
+    }
+
+    fn view(&self, world: &World) -> View {
+        fold(world, &self.documents)
+    }
+
+    /// The account-core generation this device's view writes to.
+    fn target(&self, world: &World) -> u32 {
+        self.view(world)
+            .rotating()
+            .map_or(1, AppliedAccountCheckpoint::core_generation)
+    }
+
+    fn store(&mut self, generation: u32, operation: SignedOp) {
+        self.history
+            .insert(operation.unsigned.operation_id, operation.clone());
+        self.documents
+            .entry(generation)
+            .or_default()
+            .insert(operation.unsigned.operation_id, operation);
+    }
+
+    /// Authors one operation into the account core this device's view targets.
+    fn author(
+        &mut self,
+        world: &World,
+        kind: AccountOperationKind,
+        causal_parents: &[OperationId],
+        body: Vec<u8>,
+    ) -> SignedOp {
+        let generation = self
+            .view(world)
+            .rotating()
+            .map_or(1, AppliedAccountCheckpoint::core_generation);
+        self.author_into(world, generation, kind, causal_parents, body)
+    }
+
+    fn author_into(
+        &mut self,
+        world: &World,
+        generation: u32,
+        kind: AccountOperationKind,
+        causal_parents: &[OperationId],
+        body: Vec<u8>,
+    ) -> SignedOp {
+        let source_seq = self.head.map_or(1, |(seq, _)| seq + 1);
+        let operation = world.sign(
+            self.index,
+            source_seq,
+            self.head.map(|(_, id)| id),
+            kind,
+            causal_parents,
+            body,
+            generation,
+        );
+        self.head = Some((source_seq, operation.unsigned.operation_id));
+        self.store(generation, operation.clone());
+        operation
+    }
+
+    fn edit_profile(&mut self, world: &World, name: &str) -> SignedOp {
+        let view = self.view(world);
+        let profile = view.reduction.profile();
+        let revision = profile
+            .accepted
+            .iter()
+            .map(|accepted| accepted.revision)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let parents = profile.heads.clone();
+        let body = ProfileSet {
+            version: WireVersion::new(),
+            revision,
+            profile_parents: OperationCausalParents::new(parents.clone()).unwrap(),
+            display_name: BoundedString::new(name.to_owned()).unwrap(),
+            about: None,
+            status: None,
+            small_avatar: None,
+            banner: None,
+            ext: Default::default(),
+        };
+        self.author(
+            world,
+            AccountOperationKind::PROFILE_SET,
+            &parents,
+            encode_canonical_body(&body).unwrap(),
+        )
+    }
+
+    fn block(&mut self, world: &World, peer: AccountId) -> SignedOp {
+        self.author(
+            world,
+            AccountOperationKind::CONTACT_BLOCKED,
+            &[],
+            encode_canonical_body(&AccountContactBlocked {
+                version: WireVersion::new(),
+                peer_account: peer,
+                request_id: None,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        )
+    }
+
+    fn join(&mut self, world: &World, incarnation: (RoomId, RoomOperationId)) -> SignedOp {
+        self.author(
+            world,
+            AccountOperationKind::SPACE_DIRECTORY_JOINED,
+            &[],
+            encode_canonical_body(&SpaceDirectoryJoined {
+                version: WireVersion::new(),
+                room_id: incarnation.0,
+                membership_operation_id: incarnation.1,
+                bootstrap: BoundedVec::new(Vec::new()).unwrap(),
+                ext: Default::default(),
+            })
+            .unwrap(),
+        )
+    }
+
+    fn leave(&mut self, world: &World, incarnation: (RoomId, RoomOperationId)) -> SignedOp {
+        self.author(
+            world,
+            AccountOperationKind::SPACE_DIRECTORY_LEFT,
+            &[],
+            encode_canonical_body(&SpaceDirectoryLeft {
+                version: WireVersion::new(),
+                room_id: incarnation.0,
+                membership_operation_id: incarnation.1,
+                reason: SpaceDirectoryLeftReason::LEFT,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        )
+    }
+
+    /// Opens the next account-core generation: the checkpoint, then the current operations.
+    fn rotate(&mut self, world: &World) -> SignedOp {
+        let view = self.view(world);
+        let applied = view.applied.as_ref();
+        let heads = &view.reduction.profile().heads;
+        let checkpoint =
+            prepare_rotating_account_checkpoint(applied, &view.sources, heads).unwrap();
+        let current = rotating_current_set(
+            &view.sources,
+            heads,
+            applied.map(AppliedAccountCheckpoint::operation_id),
+        );
+        let generation = self.documents.keys().max().copied().unwrap_or(1) + 1;
+        let operation = self.author_into(
+            world,
+            generation,
+            AccountOperationKind::ACCOUNT_CHECKPOINT,
+            &[],
+            encode_canonical_body(&checkpoint).unwrap(),
+        );
+        let accepted: BTreeMap<_, _> = view
+            .sources
+            .iter()
+            .flat_map(SourceReduction::accepted)
+            .map(|accepted| {
+                (
+                    accepted.operation().unsigned.operation_id,
+                    accepted.operation(),
+                )
+            })
+            .collect();
+        for id in current {
+            self.store(generation, accepted[&id].clone());
+        }
+        operation
+    }
+
+    /// The hub-app maintenance steps that follow a rotation: re-apply this device's newest lost
+    /// profile edit once, then carry and detach generations two below the applied one. Returns
+    /// whether it changed anything.
+    fn maintain(&mut self, world: &World) -> bool {
+        let mut changed = false;
+        let view = self.view(world);
+        if view.rotating().is_some() {
+            let key = &world.keys[self.index];
+            let late: BTreeSet<_> = view
+                .reduction
+                .profile()
+                .rejected
+                .iter()
+                .filter(|rejected| rejected.reason == ProfileRejectionReason::LateAfterRotation)
+                .map(|rejected| rejected.operation_id)
+                .collect();
+            let own: Vec<_> = view
+                .reduction
+                .domain()
+                .decoded
+                .iter()
+                .filter_map(|operation| {
+                    let unsigned = &operation.operation().unsigned;
+                    match operation.body() {
+                        DecodedDomainBody::ProfileSet(set)
+                            if unsigned.id_body.author_device_id == key.device_id() =>
+                        {
+                            Some((
+                                unsigned.id_body.source_seq,
+                                unsigned.operation_id,
+                                set.display_name.as_str().to_owned(),
+                            ))
+                        }
+                        _ => None,
+                    }
+                })
+                .collect();
+            if let Some((lost_seq, _, name)) = own
+                .iter()
+                .filter(|(_, id, _)| late.contains(id))
+                .max()
+                .cloned()
+                && !own
+                    .iter()
+                    .any(|(seq, id, _)| *seq > lost_seq && !late.contains(id))
+                && view.profile_name() != name
+            {
+                self.edit_profile(world, &name);
+                changed = true;
+            }
+        }
+        let view = self.view(world);
+        if let Some(applied) = view.rotating() {
+            let bodies: Vec<_> = self
+                .documents
+                .keys()
+                .map(|generation| world.core(*generation).body)
+                .collect();
+            let catalog = DocumentCatalog::new(world.account_id, &bodies).unwrap();
+            let key = &world.keys[self.index];
+            let retention = rotation_retention(
+                applied,
+                &view.sources,
+                &catalog,
+                (key.device_id(), key.generation()),
+            );
+            let fallback = retention
+                .fallback
+                .as_ref()
+                .filter(|fallback| fallback.core_generation >= 2);
+            let held: BTreeSet<_> = view
+                .sources
+                .iter()
+                .flat_map(|source| {
+                    source
+                        .accepted()
+                        .iter()
+                        .map(|accepted| accepted.operation().unsigned.operation_id)
+                        .chain(
+                            source
+                                .buffered()
+                                .iter()
+                                .map(|buffered| buffered.operation_id),
+                        )
+                })
+                .collect();
+            let old: Vec<u32> = self
+                .documents
+                .keys()
+                .copied()
+                .filter(|generation| *generation < retention.detach_below)
+                .collect();
+            for generation in old {
+                let mut to_target = Vec::new();
+                let mut to_fallback = Vec::new();
+                for operation in self.documents[&generation].values() {
+                    if !held.contains(&operation.unsigned.operation_id) {
+                        continue;
+                    }
+                    if !covers(applied.checkpoint(), operation) {
+                        to_target.push(operation.clone());
+                    } else if fallback
+                        .is_some_and(|fallback| !covers(&fallback.checkpoint, operation))
+                    {
+                        to_fallback.push(operation.clone());
+                    }
+                }
+                if let Some(fallback) = fallback
+                    && !to_fallback.is_empty()
+                    && !self.documents.contains_key(&fallback.core_generation)
+                {
+                    continue;
+                }
+                self.documents.remove(&generation);
+                for operation in to_target {
+                    self.store(applied.core_generation(), operation);
+                }
+                if let Some(fallback) = fallback {
+                    for operation in to_fallback {
+                        self.store(fallback.core_generation, operation);
+                    }
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+/// Whether `checkpoint` covers `operation`: it lies at or below its selector's covered head.
+fn covers(checkpoint: &AccountCheckpoint, operation: &SignedOp) -> bool {
+    let body = &operation.unsigned.id_body;
+    checkpoint
+        .covered_head(body.author_device_id, body.author_device_generation)
+        .is_some_and(|head| body.source_seq <= head.source_seq)
+}
+
+/// Merges the account-core generations device sync moves between two devices. A device offers
+/// its newest two generations and the one it writes to; a device fetches, of what the other
+/// offers, the newest two of both catalogs, the one it writes to, and any it holds itself.
+fn sync(world: &World, devices: &mut [Device], left: usize, right: usize) -> bool {
+    let newest_two = |device: &Device| -> BTreeSet<u32> {
+        device.documents.keys().rev().take(2).copied().collect()
+    };
+    let mut union: BTreeSet<u32> = devices[left].documents.keys().copied().collect();
+    union.extend(devices[right].documents.keys().copied());
+    let union_newest: BTreeSet<u32> = union.iter().rev().take(2).copied().collect();
+    let targets = [devices[left].target(world), devices[right].target(world)];
+    let offers = [
+        newest_two(&devices[left])
+            .into_iter()
+            .chain([targets[0]])
+            .filter(|generation| devices[left].documents.contains_key(generation))
+            .collect::<BTreeSet<_>>(),
+        newest_two(&devices[right])
+            .into_iter()
+            .chain([targets[1]])
+            .filter(|generation| devices[right].documents.contains_key(generation))
+            .collect::<BTreeSet<_>>(),
+    ];
+    let mut changed = false;
+    for (side, (to, from)) in [(left, right), (right, left)].into_iter().enumerate() {
+        for generation in &offers[1 - side] {
+            if !union_newest.contains(generation)
+                && *generation != targets[side]
+                && !devices[to].documents.contains_key(generation)
+            {
+                continue;
+            }
+            let operations = devices[from].documents[generation].clone();
+            let before = devices[to]
+                .documents
+                .get(generation)
+                .map_or(0, BTreeMap::len);
+            for operation in operations.into_values() {
+                devices[to].store(*generation, operation);
+            }
+            changed |= devices[to]
+                .documents
+                .get(generation)
+                .map_or(0, BTreeMap::len)
+                != before;
+        }
+    }
+    changed
+}
+
+/// Syncs every pair in `order` and runs maintenance until nothing changes, then checks that every
+/// device folds to one snapshot, which a store keeping every operation it ever held agrees with.
+fn settle(world: &World, devices: &mut [Device], order: &[(usize, usize)]) -> View {
+    for _ in 0..16 {
+        let mut changed = false;
+        for (left, right) in order {
+            changed |= sync(world, devices, *left, *right);
+        }
+        for device in devices.iter_mut() {
+            changed |= device.maintain(world);
+        }
+        if !changed {
+            let views: Vec<_> = devices.iter().map(|device| device.view(world)).collect();
+            for view in &views[1..] {
+                assert_eq!(view.reduction.snapshot(), views[0].reduction.snapshot());
+            }
+            // Verdicts are the same with and without the superseded operations: a store that
+            // never detached anything holds every generation each device ever stored.
+            let mut everything = BTreeMap::<u32, BTreeMap<OperationId, SignedOp>>::new();
+            for device in devices.iter() {
+                for operation in device.history.values() {
+                    let generation = (1..=64)
+                        .find(|generation| {
+                            world.core(*generation).document_id
+                                == operation.unsigned.id_body.document_id
+                        })
+                        .unwrap();
+                    everything
+                        .entry(generation)
+                        .or_default()
+                        .insert(operation.unsigned.operation_id, operation.clone());
+                }
+                for (generation, operations) in &device.documents {
+                    everything
+                        .entry(*generation)
+                        .or_default()
+                        .extend(operations.clone());
+                }
+            }
+            let full = fold(world, &everything);
+            assert_eq!(full.reduction.snapshot(), views[0].reduction.snapshot());
+            return views.into_iter().next().unwrap();
+        }
+    }
+    panic!("devices never settled");
+}
+
+fn device_key(byte: u8) -> DeviceKeyBundle {
+    DeviceKeyBundle::generate(
+        1,
+        &mut ScriptEntropy {
+            values: [[byte; 32], [byte + 50; 32], [byte + 100; 32]],
+            index: 0,
+        },
+    )
+    .unwrap()
+}
+
+struct ScriptEntropy {
+    values: [[u8; 32]; 3],
+    index: usize,
+}
+
+impl EntropySource for ScriptEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.copy_from_slice(&self.values[self.index]);
+        self.index += 1;
+        Ok(())
+    }
+}
+
+fn pairs(devices: usize) -> Vec<(usize, usize)> {
+    let mut pairs = Vec::new();
+    for left in 0..devices {
+        for right in left + 1..devices {
+            pairs.push((left, right));
+        }
+    }
+    pairs
+}
+
+/// How many profile edits naming `name` the device ever authored.
+fn authored_profile_edits(world: &World, device: &Device, name: &str) -> usize {
+    device
+        .history
+        .values()
+        .filter(|operation| {
+            let body = &operation.unsigned.id_body;
+            body.author_device_id == world.keys[device.index].device_id()
+                && decode_canonical_body::<AccountOperationPayload>(body.payload.as_slice())
+                    .ok()
+                    .filter(|payload| payload.operation_kind == AccountOperationKind::PROFILE_SET)
+                    .and_then(|payload| {
+                        decode_canonical_body::<ProfileSet>(payload.operation_body.as_slice()).ok()
+                    })
+                    .is_some_and(|set| set.display_name.as_str() == name)
+        })
+        .count()
+}
+
+/// B2: a profile edit concurrent with a rotation loses on every device, and its device writes
+/// it again on top exactly once, whichever device hears of which first.
+#[test]
+fn two_devices_converge_after_a_rotation_with_a_concurrent_profile_edit_in_every_order() {
+    for order in [vec![(0, 1)], vec![(1, 0)]] {
+        for maintain_first in [false, true] {
+            let world = World::new(2);
+            let mut devices = vec![Device::new(0), Device::new(1)];
+            devices[0].edit_profile(&world, "first");
+            devices[1].edit_profile(&world, "second");
+            settle(&world, &mut devices, &order);
+            // Concurrently: B rotates while A, not hearing of it, edits again.
+            devices[1].rotate(&world);
+            let late = devices[0].edit_profile(&world, "late edit");
+            if maintain_first {
+                assert!(
+                    !devices[0].maintain(&world),
+                    "nothing lost before the rotation arrives"
+                );
+            }
+            sync(&world, &mut devices, order[0].0, order[0].1);
+            let losing = devices[0].view(&world);
+            assert!(losing.reduction.profile().rejected.iter().any(
+                |rejected| rejected.operation_id == late.unsigned.operation_id
+                    && rejected.reason == ProfileRejectionReason::LateAfterRotation
+            ));
+            let settled = settle(&world, &mut devices, &order);
+            assert_eq!(settled.profile_name(), "late edit");
+            assert_eq!(
+                authored_profile_edits(&world, &devices[0], "late edit"),
+                2,
+                "the losing edit and exactly one re-apply"
+            );
+            assert_eq!(settled.rotating().unwrap().core_generation(), 2);
+        }
+    }
+}
+
+/// Three devices edit the profile, block, join and leave Spaces around two rotations, synced in
+/// every pair order. They converge on the full-history verdicts: the late block applies, a late
+/// Joined of an incarnation whose Left was covered stays ended (B2 incarnation tombstone), the
+/// losing profile edit is re-applied once, and the oldest generation leaves every store.
+#[test]
+fn three_devices_converge_with_late_events_across_two_rotations_in_every_sync_order() {
+    let room = RoomId::from_bytes([40; 32]);
+    let ended = (room, RoomOperationId::from_bytes([41; 32]));
+    let rejoined = (room, RoomOperationId::from_bytes([42; 32]));
+    let peer = AccountId::from_bytes([43; 32]);
+    let base = pairs(3);
+    let mut orders = Vec::new();
+    for rotation in 0..base.len() {
+        let mut order = base.clone();
+        order.rotate_left(rotation);
+        orders.push(order.clone());
+        order.reverse();
+        orders.push(order);
+    }
+    for order in orders {
+        let world = World::new(3);
+        let mut devices = vec![Device::new(0), Device::new(1), Device::new(2)];
+        devices[0].join(&world, ended);
+        devices[0].leave(&world, ended);
+        devices[1].edit_profile(&world, "base");
+        settle(&world, &mut devices, &order);
+
+        // B rotates, covering A's Left; meanwhile C, unaware, joins the ended incarnation again
+        // and blocks a peer, and A edits the profile.
+        devices[1].rotate(&world);
+        let late_join = devices[2].join(&world, ended);
+        let late_block = devices[2].block(&world, peer);
+        devices[0].edit_profile(&world, "late profile");
+        let first = settle(&world, &mut devices, &order);
+        assert_eq!(first.rotating().unwrap().core_generation(), 2);
+        assert!(first.reduction.space_directory().has_left(ended.0, ended.1));
+        assert!(first.reduction.space_directory().entries().is_empty());
+        assert!(
+            first
+                .reduction
+                .accepts_source_operation(late_join.unsigned.operation_id),
+            "the late Joined is accepted and folds into nothing"
+        );
+        assert!(
+            first
+                .reduction
+                .contacts()
+                .accepted
+                .iter()
+                .any(|accepted| accepted.operation_id == late_block.unsigned.operation_id)
+        );
+        assert_eq!(first.profile_name(), "late profile");
+        assert_eq!(
+            authored_profile_edits(&world, &devices[0], "late profile"),
+            2
+        );
+
+        // A real rejoin, then a second rotation by C: generation one leaves every store, and
+        // the Left still ends the old incarnation.
+        devices[1].join(&world, rejoined);
+        settle(&world, &mut devices, &order);
+        devices[2].rotate(&world);
+        let second = settle(&world, &mut devices, &order);
+        assert_eq!(second.rotating().unwrap().core_generation(), 3);
+        for device in &devices {
+            assert!(
+                !device.documents.contains_key(&1),
+                "generation one detached"
+            );
+        }
+        assert!(
+            second
+                .reduction
+                .space_directory()
+                .has_left(ended.0, ended.1)
+        );
+        let entries = second.reduction.space_directory().entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            (entries[0].room_id, entries[0].membership_operation_id),
+            rejoined
+        );
+        assert_eq!(second.profile_name(), "late profile");
+        assert_eq!(
+            authored_profile_edits(&world, &devices[0], "late profile"),
+            2
+        );
+        assert!(
+            second
+                .reduction
+                .contacts()
+                .accepted
+                .iter()
+                .any(|accepted| accepted.operation_id == late_block.unsigned.operation_id)
+        );
+        // A device paired now syncs only the two newest generations and folds the same.
+        let mut fresh = Device::new(2);
+        fresh.documents.clear();
+        for generation in [2, 3] {
+            fresh
+                .documents
+                .insert(generation, devices[0].documents[&generation].clone());
+        }
+        assert_eq!(
+            fresh.view(&world).reduction.snapshot(),
+            second.reduction.snapshot()
+        );
+    }
+}
+
+/// Two devices rotate at once: their containers merge into one generation. Every device judges
+/// the merged container alike, each checkpoint against exactly what it pinned, and the next
+/// rotation supersedes the merged generation.
+#[test]
+fn concurrent_rotations_merge_and_the_next_rotation_supersedes_them() {
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[0].edit_profile(&world, "one");
+    settle(&world, &mut devices, &[(0, 1)]);
+    devices[0].edit_profile(&world, "two");
+    devices[1].edit_profile(&world, "three");
+    devices[0].rotate(&world);
+    devices[1].rotate(&world);
+    sync(&world, &mut devices, 0, 1);
+    let merged: Vec<_> = devices.iter().map(|device| device.view(&world)).collect();
+    assert_eq!(
+        merged[0].reduction.snapshot(),
+        merged[1].reduction.snapshot()
+    );
+    devices[1].rotate(&world);
+    let settled = settle(&world, &mut devices, &[(0, 1)]);
+    assert_eq!(settled.rotating().unwrap().core_generation(), 3);
+}
+
+/// The sole author of the applied rotation is revoked. A freeze at or above its checkpoint keeps
+/// the rotation on every device, dropping only that device's later operations; a freeze below it
+/// falls back to the full fold of what the stores hold. Both converge, and a remaining device
+/// rotates again.
+#[test]
+fn revoked_sole_checkpoint_author_keeps_every_device_converged() {
+    for freeze_below_checkpoint in [false, true] {
+        let mut world = World::new(3);
+        let mut devices = vec![Device::new(0), Device::new(1), Device::new(2)];
+        let before = devices[0].edit_profile(&world, "before");
+        settle(&world, &mut devices, &pairs(3));
+        devices[1].edit_profile(&world, "sibling");
+        settle(&world, &mut devices, &pairs(3));
+        let checkpoint = devices[0].rotate(&world);
+        let after = devices[0].edit_profile(&world, "after the checkpoint");
+        settle(&world, &mut devices, &pairs(3));
+        let frozen = if freeze_below_checkpoint {
+            before.clone()
+        } else {
+            checkpoint.clone()
+        };
+        world.revoke(0, &frozen);
+        let remaining = &mut devices[1..];
+        let view = settle(&world, remaining, &[(0, 1)]);
+        assert!(
+            !view
+                .reduction
+                .accepts_source_operation(after.unsigned.operation_id)
+        );
+        assert_eq!(view.profile_name(), "sibling");
+        if freeze_below_checkpoint {
+            assert!(view.rotating().is_none());
+        } else {
+            assert_eq!(
+                view.rotating().unwrap().operation_id(),
+                checkpoint.unsigned.operation_id,
+                "the revoked author's checkpoint stays authoritative"
+            );
+        }
+        remaining[0].edit_profile(&world, "continued");
+        remaining[0].rotate(&world);
+        let continued = settle(&world, remaining, &[(0, 1)]);
+        assert_eq!(continued.profile_name(), "continued");
+        assert!(continued.rotating().is_some());
+    }
+}
+
+/// F1: one device writes two rotations while the revoking device is away; the revocation freezes
+/// it below both. A sibling under someone else's rotations keeps every generation, so it falls
+/// back to the full fold with a non-empty view, its own writes into the newest generation stand,
+/// and it and the revoking device converge on what a store keeping everything folds.
+#[test]
+fn a_stale_revocation_of_the_author_of_two_rotations_keeps_every_device_converged() {
+    let peer = AccountId::from_bytes([44; 32]);
+    let later_peer = AccountId::from_bytes([45; 32]);
+    let room = (
+        RoomId::from_bytes([46; 32]),
+        RoomOperationId::from_bytes([47; 32]),
+    );
+    let mut world = World::new(3);
+    let mut devices = vec![Device::new(0), Device::new(1), Device::new(2)];
+    // The sibling's first edit is superseded and never carried, so dropping generation one
+    // would leave a gap in its chain.
+    devices[1].edit_profile(&world, "draft");
+    devices[1].edit_profile(&world, "sibling");
+    let first_block = devices[0].block(&world, peer);
+    let frozen = devices[0].join(&world, room);
+    settle(&world, &mut devices, &pairs(3));
+
+    // The revoking device is away for both rotations.
+    devices[0].rotate(&world);
+    settle(&world, &mut devices[..2], &[(0, 1)]);
+    devices[0].rotate(&world);
+    settle(&world, &mut devices[..2], &[(0, 1)]);
+    let newest = devices[1].view(&world);
+    assert_eq!(newest.rotating().unwrap().core_generation(), 3);
+    assert!(
+        devices[1].documents.contains_key(&1),
+        "both rotations have one author: the sibling keeps generation one"
+    );
+    assert!(
+        !devices[0].documents.contains_key(&1),
+        "the author detaches behind its own rotations"
+    );
+    let written = devices[1].edit_profile(&world, "written into three");
+    let blocked = devices[1].block(&world, later_peer);
+    assert_eq!(
+        world.core(3).document_id,
+        written.unsigned.id_body.document_id
+    );
+    settle(&world, &mut devices[..2], &[(0, 1)]);
+
+    world.revoke(0, &frozen);
+    let remaining = &mut devices[1..];
+    let view = settle(&world, remaining, &[(0, 1)]);
+    assert!(view.rotating().is_none(), "both rotations are frozen out");
+    assert_eq!(view.profile_name(), "written into three");
+    let contacts = view.reduction.contacts();
+    for operation in [&first_block, &blocked] {
+        assert!(
+            contacts
+                .accepted
+                .iter()
+                .any(|accepted| accepted.operation_id == operation.unsigned.operation_id)
+        );
+    }
+    assert_eq!(view.reduction.space_directory().entries().len(), 1);
+
+    // The sibling rotates past the frozen rotations; both devices follow.
+    remaining[0].edit_profile(&world, "continued");
+    remaining[0].rotate(&world);
+    let continued = settle(&world, remaining, &[(0, 1)]);
+    assert_eq!(continued.profile_name(), "continued");
+    assert_eq!(continued.rotating().unwrap().core_generation(), 4);
+    assert_eq!(continued.reduction.space_directory().entries().len(), 1);
+}
+
+/// D9 cadence: one device does every threshold rotation; the other rotates whenever it trails
+/// them. In every sync order the two converge, the trailing device rotates every other round,
+/// and no store holds more than three core generations.
+#[test]
+fn a_trailing_device_rotates_and_every_store_keeps_a_few_generations() {
+    for order in [vec![(0, 1)], vec![(1, 0)]] {
+        let world = World::new(2);
+        let mut devices = vec![Device::new(0), Device::new(1)];
+        devices[1].edit_profile(&world, "start");
+        settle(&world, &mut devices, &order);
+        let mut trailing_rotations = 0;
+        for round in 0..6 {
+            devices[0].edit_profile(&world, &format!("leader {round}"));
+            devices[0].rotate(&world);
+            settle(&world, &mut devices, &order);
+            devices[1].edit_profile(&world, &format!("draft {round}"));
+            devices[1].edit_profile(&world, &format!("trailer {round}"));
+            let view = devices[1].view(&world);
+            let bodies: Vec<_> = devices[1]
+                .documents
+                .keys()
+                .map(|generation| world.core(*generation).body)
+                .collect();
+            let catalog = DocumentCatalog::new(world.account_id, &bodies).unwrap();
+            let key = &world.keys[1];
+            if rotation_trails(
+                view.rotating().unwrap(),
+                &view.sources,
+                &catalog,
+                (key.device_id(), key.generation()),
+            ) {
+                devices[1].rotate(&world);
+                trailing_rotations += 1;
+            }
+            let settled = settle(&world, &mut devices, &order);
+            assert_eq!(settled.profile_name(), format!("trailer {round}"));
+            for device in &devices {
+                assert!(
+                    device.documents.len() <= 3,
+                    "round {round}: {:?}",
+                    device.documents.keys().collect::<Vec<_>>()
+                );
+            }
+        }
+        assert_eq!(trailing_rotations, 3);
+    }
+}

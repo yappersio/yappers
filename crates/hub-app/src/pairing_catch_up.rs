@@ -2,7 +2,9 @@ use crate::{
     DeviceCatalogError, FetchedDeviceCatalog, HubAccountRebuildError, HubApp, PeerGovernanceError,
     RebuildAccountViewError,
     account_view_publication::prepare_rebuilt_account_view_with_authority,
-    device_catalog::manifest_and_summaries_from_prepared,
+    device_catalog::{
+        core_entries_newest_first, is_account_core, manifest_and_summaries_from_prepared,
+    },
     friend_ingress::validate_manifest_proof,
     sync::{
         AccountDocumentDescriptor, DeviceSyncClient, DeviceSyncNetworkError, DeviceSyncReport,
@@ -13,7 +15,6 @@ use hub_core::{
     device_catalog::CatalogEntry,
     ids::{CatalogId, DocumentId, IrohEndpointId},
     manifest::ManifestProofBytes,
-    wire::DocumentKind,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource};
 use hub_net::{IrohEndpoint, IrohEndpointAddr};
@@ -238,14 +239,22 @@ impl<'app> PairingCatchUpUseCases<'app> {
             .install_historical_manifests(fetched, local_authority)?;
 
         let mut documents = Vec::with_capacity(fetched.entries().len());
-        let core = account_core_entry(fetched.entries().iter())?;
-        let sync = self
-            .sync_entry(endpoint, destination.clone(), local_device, fetched, core)
-            .await?;
-        documents.push(PairingDocumentSyncReport {
-            document_id: core.document_id,
-            sync,
-        });
+        // The newest account-core generations first: a rotated core carries the current state
+        // the other documents build on (P-ACCOUNT-LOG AL6). A new device holds none, so it
+        // fetches every one the sibling offers: its newest two and the one it writes to.
+        let cores = core_entries_newest_first(fetched.entries());
+        if cores.is_empty() {
+            return Err(PairingCatchUpError::AccountCoreMissing);
+        }
+        for (_, core) in cores {
+            let sync = self
+                .sync_entry(endpoint, destination.clone(), local_device, fetched, core)
+                .await?;
+            documents.push(PairingDocumentSyncReport {
+                document_id: core.document_id,
+                sync,
+            });
+        }
         for entry in fetched
             .entries()
             .iter()
@@ -408,25 +417,6 @@ impl<'app> PairingCatchUpUseCases<'app> {
         }
         Ok(())
     }
-}
-
-fn is_account_core(entry: &CatalogEntry) -> bool {
-    entry
-        .descriptor
-        .account
-        .as_ref()
-        .is_some_and(|body| body.document_kind == DocumentKind::ACCOUNT_CORE)
-}
-
-fn account_core_entry<'entry>(
-    entries: impl Iterator<Item = &'entry CatalogEntry>,
-) -> Result<&'entry CatalogEntry, PairingCatchUpError> {
-    let mut core = entries.filter(|entry| is_account_core(entry));
-    let selected = core.next().ok_or(PairingCatchUpError::AccountCoreMissing)?;
-    if core.next().is_some() {
-        return Err(PairingCatchUpError::InvalidCatalogEntry);
-    }
-    Ok(selected)
 }
 
 fn validate_source(

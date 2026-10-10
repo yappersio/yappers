@@ -319,6 +319,7 @@ impl RebuildFixture {
             std::slice::from_ref(&self.document),
             &ExternalContactEvidenceCatalog::empty(),
             &[],
+            &std::collections::BTreeMap::new(),
             RebuildLimits::PRODUCTION,
             checkpoint,
         )
@@ -335,6 +336,7 @@ impl RebuildFixture {
             std::slice::from_ref(&self.document),
             &ExternalContactEvidenceCatalog::empty(),
             evidence,
+            &std::collections::BTreeMap::new(),
             limits,
             |_| {},
         )

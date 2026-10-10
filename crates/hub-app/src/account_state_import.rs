@@ -24,10 +24,13 @@ use hub_core::{
     governance::SignedOp,
     ids::{AccountId, DocumentId, RelationshipEventId},
     relationship::SignedRelationshipEvent,
+    wire::DocumentKind,
 };
 use hub_crypto::{RootVaultSession, account_backup::verify_account_backup};
 use hub_store::{LocalIdentity, OwnAccountBackupSignedFloor, PendingAccountBackupAdoption};
-use hub_viewbase::{CompleteGovernance, ManifestCatalog, RelationshipLaneSelector};
+use hub_viewbase::{
+    CompleteGovernance, DocumentCatalog, ManifestCatalog, RelationshipLaneSelector,
+};
 use std::{collections::BTreeMap, io::Read, path::Path};
 
 /// How a backup's signed version compares with the newest one this device knows.
@@ -302,12 +305,18 @@ impl HubApp {
         Some(AdoptionEvidence {
             governance,
             manifests,
+            core_generation: prepared.core_target_generation(),
         })
     }
 
-    /// Merges each verified carried operation into the account document it was authored in.
-    /// Only first-generation documents are recreated: a rotated container needs its complete
-    /// checkpoint evidence, which sibling sync supplies.
+    /// Merges each verified carried operation as sibling sync would. Every account-core
+    /// operation goes into one container: the newer of the generation the backup's applied
+    /// checkpoint opened and the one this device writes to. A rotated container carries the
+    /// original operations of its earlier generations (AL6 B1), so a backup taken after any
+    /// rotation restores whole, and that generation is never one this device detached, as a
+    /// device detaches only below the generation it applies. Which generations are cores is
+    /// derived from the account; the backup's own list only names the applied one's number.
+    /// Another account document is recreated only at its first generation.
     fn merge_backup_account_records(
         &self,
         identity: LocalIdentity,
@@ -322,35 +331,62 @@ impl HubApp {
         ) else {
             return (0, carried.len());
         };
+        let mut left = 0;
+        let mut verified = Vec::with_capacity(carried.len());
+        for operation in carried {
+            if evidence.verifies_operation(owner, operation) {
+                verified.push(operation);
+            } else {
+                left += 1;
+            }
+        }
+        let generation =
+            backup_core_generation(owner, snapshot, &verified).max(evidence.core_generation);
+        let Ok(core) = AccountDocumentDescriptor::account_core_generation(owner, generation) else {
+            return (0, carried.len());
+        };
+        let Ok(cores) = DocumentCatalog::new(owner, std::slice::from_ref(&core.body)) else {
+            return (0, carried.len());
+        };
         let mut origins = BTreeMap::new();
         for body in snapshot.origin_descriptors.as_slice() {
             if let Ok(descriptor) = AccountDocumentDescriptor::new(owner, body.clone()) {
                 origins.insert(descriptor.document_id, descriptor);
             }
         }
-        let mut left = 0;
+        let mut core_operations = Vec::new();
         let mut by_document = BTreeMap::<DocumentId, Vec<SignedOp>>::new();
-        for operation in carried {
-            if evidence.verifies_operation(owner, operation) {
+        for operation in verified {
+            let document_id = operation.unsigned.id_body.document_id;
+            if cores
+                .descriptor(document_id)
+                .is_some_and(|body| body.document_kind == DocumentKind::ACCOUNT_CORE)
+            {
+                core_operations.push(operation.clone());
+            } else {
                 by_document
-                    .entry(operation.unsigned.id_body.document_id)
+                    .entry(document_id)
                     .or_default()
                     .push(operation.clone());
-            } else {
-                left += 1;
             }
         }
         let mut merged = 0;
+        let mut merges = vec![(core, core_operations)];
         for (document_id, operations) in by_document {
-            let Some(descriptor) = origins
+            match origins
                 .get(&document_id)
                 .filter(|descriptor| descriptor.body.generation == 1)
-            else {
-                left += operations.len();
+            {
+                Some(descriptor) => merges.push((descriptor.clone(), operations)),
+                None => left += operations.len(),
+            }
+        }
+        for (descriptor, operations) in merges {
+            if operations.is_empty() {
                 continue;
-            };
+            }
             match self.local_documents().merge_carried_operations(
-                descriptor.clone(),
+                descriptor,
                 actor.clone(),
                 DocumentLimits::production(),
                 &operations,
@@ -448,6 +484,8 @@ impl HubApp {
 struct AdoptionEvidence {
     governance: CompleteGovernance,
     manifests: ManifestCatalog,
+    /// The account-core generation this device writes to.
+    core_generation: u32,
 }
 
 impl AdoptionEvidence {
@@ -468,6 +506,34 @@ impl AdoptionEvidence {
                         .is_ok()
                 })
     }
+}
+
+/// The account-core generation the backup's applied checkpoint opened, when that checkpoint is
+/// among the `verified` records: the generation the backup lists whose document, derived from
+/// the account, holds it. One for a backup from before any rotation.
+fn backup_core_generation(
+    owner: AccountId,
+    snapshot: &AccountStateExport,
+    verified: &[&SignedOp],
+) -> u32 {
+    let Some(document_id) = snapshot.applied_checkpoint.and_then(|checkpoint| {
+        verified
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == checkpoint)
+            .map(|operation| operation.unsigned.id_body.document_id)
+    }) else {
+        return 1;
+    };
+    snapshot
+        .origin_descriptors
+        .as_slice()
+        .iter()
+        .filter(|body| body.document_kind == DocumentKind::ACCOUNT_CORE)
+        .filter_map(|body| {
+            AccountDocumentDescriptor::account_core_generation(owner, body.generation).ok()
+        })
+        .find(|descriptor| descriptor.document_id == document_id)
+        .map_or(1, |descriptor| descriptor.body.generation)
 }
 
 fn version_relation(

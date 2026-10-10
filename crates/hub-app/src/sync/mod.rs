@@ -1,6 +1,4 @@
 mod account;
-// Pure snapshot-bound targets; authorers/producer remain on their legacy paths.
-#[allow(dead_code)]
 pub(crate) mod account_core_target;
 mod authorization;
 mod cache;
@@ -10,11 +8,8 @@ mod document;
 mod network;
 mod publication;
 mod registry;
-// Prepared memory candidates only; no registry/ingress/recovery activation yet.
 mod relationship_registry;
 mod relationship_session;
-#[allow(dead_code)]
-pub(crate) mod rotation_preparation;
 mod session;
 
 pub(crate) use account::{DocumentOwnerError, DocumentOwners, RoomOwners};

@@ -190,7 +190,7 @@ pub enum CoreRotationGateError {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AccountReduceError {
-    #[error("rotating checkpoint belongs to another account or its signer is no longer current")]
+    #[error("rotating checkpoint belongs to another account or its source does not accept it")]
     RotationAuthorityUnavailable,
     #[error("rotating checkpoint current set is not completely present")]
     RotationCurrentSetMissing,
@@ -277,25 +277,22 @@ fn reduce_account_inner(
     enforce_source_evidence_limit(evidence_count, limits.max_source_evidence)?;
 
     let manifest = governance.manifest.clone()?;
-    let rotation = rotation.filter(|checkpoint| checkpoint.core_generation() >= 2);
-    if rotation.is_some_and(|checkpoint| {
-        checkpoint.account_id() != input.account_id
-            || !manifest
-                .id_body
-                .active_devices
-                .as_slice()
-                .iter()
-                .any(|device| (device.device_id, device.device_generation) == checkpoint.selector())
-    }) {
-        return Err(AccountReduceError::RotationAuthorityUnavailable);
-    }
     let source_heads = collect_sources(input.account_id, manifest.manifest_id, input.sources)?;
-    let accepted_source_operations = input
+    let accepted_source_operations: BTreeSet<_> = input
         .sources
         .iter()
         .flat_map(|source| source.accepted().iter())
         .map(|accepted| accepted.operation().unsigned.operation_id)
         .collect();
+    // A rotating checkpoint is authoritative while its own source accepts it, as every operation
+    // its device signed before a revocation froze it is.
+    let rotation = rotation.filter(|checkpoint| checkpoint.core_generation() >= 2);
+    if rotation.is_some_and(|checkpoint| {
+        checkpoint.account_id() != input.account_id
+            || !accepted_source_operations.contains(&checkpoint.operation_id())
+    }) {
+        return Err(AccountReduceError::RotationAuthorityUnavailable);
+    }
     let accepted_count = input.sources.iter().fold(0usize, |total, source| {
         total.saturating_add(source.accepted().len())
     });
@@ -335,13 +332,15 @@ fn reduce_account_inner(
             .flat_map(|source| source.accepted().iter())
         {
             let op = accepted.operation();
-            // Account source chains can also contain non-core document operations;
-            // those are outside this checkpoint's rotating core barrier.
-            let Some(descriptor) = input.documents.descriptor(op.unsigned.id_body.document_id)
-            else {
-                return Err(AccountReduceError::RotationDescriptorMissing);
-            };
-            if descriptor.document_kind != hub_core::wire::DocumentKind::ACCOUNT_CORE {
+            // Account source chains can also contain operations of other documents, such as
+            // retired activity; those are outside this checkpoint's rotating core barrier.
+            if input
+                .documents
+                .descriptor(op.unsigned.id_body.document_id)
+                .is_none_or(|descriptor| {
+                    descriptor.document_kind != hub_core::wire::DocumentKind::ACCOUNT_CORE
+                })
+            {
                 continue;
             }
             let class = checkpoint

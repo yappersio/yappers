@@ -2095,9 +2095,8 @@ fn validate_id_body(id_body: &DocumentIdBody) -> Result<(), DocumentStoreError> 
     if id_body.version != WireVersion::new() || id_body.generation == 0 {
         return Err(DocumentStoreError::InvalidDescriptor);
     }
-    if id_body.document_kind == DocumentKind::ACCOUNT_CORE
-        && (id_body.partition != 0 || id_body.generation != 1)
-    {
+    // P-ACCOUNT-LOG AL6: each rotation opens the next account-core generation.
+    if id_body.document_kind == DocumentKind::ACCOUNT_CORE && id_body.partition != 0 {
         return Err(DocumentStoreError::InvalidDescriptor);
     }
     if id_body.document_kind == DocumentKind::ACTIVITY {

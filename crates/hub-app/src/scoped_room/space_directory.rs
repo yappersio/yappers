@@ -660,7 +660,7 @@ impl ScopedRoomUseCases {
         while published < records.len() {
             let prepared = self.app.rebuild_account_view_preparation(account_id)?;
             let target = prepared.core_authoring_target()?;
-            let descriptor = target.authoring_descriptor()?;
+            let descriptor = target.descriptor().clone();
             let reduction = &prepared.base;
             let manifest = &reduction.snapshot().id_body.manifest;
             let active = manifest
