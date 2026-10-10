@@ -429,6 +429,15 @@ impl ScopedRoomUseCases {
                 "ownership_transferred"
             }
             Action::WordFilterSet(_) | Action::WordFilterEntriesSet(_) => "word_filter_changed",
+            // P-MODERATION-SCALE: a purge names its subject; a prune and
+            // slow mode their channel, as the record's scope does.
+            Action::MemberPurged(value) => {
+                entry.target_account_id = Some(value.subject_account_id);
+                "member_purged"
+            }
+            Action::ContentPruned(_) => "content_pruned",
+            Action::ChannelSlowModeSet(_) => "slow_mode_set",
+            Action::NewMemberWaitSet(_) => "new_member_wait_set",
             _ => return Ok(None),
         };
         if let Some(channel) = entry.channel_id

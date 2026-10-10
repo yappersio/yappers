@@ -713,6 +713,9 @@ impl TestAccount {
         let unlocked = app
             .unlock_local_device_password(&vault_password, 1)
             .expect("unlock device");
+        // The load these tests drive exceeds one member's rate limit per
+        // channel on purpose; the pacing rules have tests of their own.
+        app.scoped_room_runtime.index_knobs().pace_freely();
         Self {
             app,
             identity,

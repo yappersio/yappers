@@ -90,13 +90,16 @@ fn objectless_key_of(
 /// (`objects`) nor is stored already joins the list, and every publication
 /// it admits -- newly, or again as a duplicate that brought its object --
 /// whose object `objects` stores leaves it. `admitted` is every operation
-/// the admission admits, `newly_admitted` the ones it newly stores.
+/// the admission admits, `newly_admitted` the ones it newly stores. An
+/// object `withheld` names -- content a moderation rule leaves without
+/// effect (P-MODERATION-SCALE) -- is never wanted, so it joins no list.
 pub(super) fn objectless_rows(
     store: &Store,
     room_id: RoomId,
     admitted: &BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
     newly_admitted: &[SignedRoomScopedOperation],
     objects: &[RoomScopedAdmissionObject],
+    withheld: &BTreeSet<ChannelObjectCommitmentDigest>,
 ) -> Result<RoomScopedIndexDelta, ScopedRoomError> {
     let stored_now: BTreeSet<ChannelObjectCommitmentDigest> = objects
         .iter()
@@ -117,7 +120,10 @@ pub(super) fn objectless_rows(
             if !is_new {
                 delta.delete(RoomScopedIndexTable::Objectless, &key);
             }
-        } else if is_new && !store.room_scoped_object_exists(digest)? {
+        } else if is_new
+            && !withheld.contains(&digest)
+            && !store.room_scoped_object_exists(digest)?
+        {
             let body = &operation.unsigned.id_body;
             let lane_scope = derive_room_scope_id(&body.scope)?;
             let mut value = Vec::with_capacity(OBJECTLESS_VALUE_BYTES);

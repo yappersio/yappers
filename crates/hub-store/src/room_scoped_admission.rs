@@ -1335,6 +1335,40 @@ impl Store {
             .is_some())
     }
 
+    /// Deletes the durable channel objects `object_ids` names, those this
+    /// store holds, in one durable write (P-MODERATION-SCALE: content a
+    /// purge or prune covers keeps its signed operations as chain evidence
+    /// but not its objects). Returns how many it deleted; a repeated call
+    /// deletes nothing new.
+    pub fn delete_room_scoped_objects(
+        &self,
+        object_ids: &[ChannelObjectCommitmentDigest],
+    ) -> Result<usize, RoomScopedAdmissionError> {
+        if object_ids.is_empty() {
+            return Ok(0);
+        }
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        configure_durable_write(&mut write)?;
+        let deleted = {
+            let mut table = write
+                .open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)
+                .map_err(StoreError::from)?;
+            let mut deleted = 0;
+            for object_id in object_ids {
+                if table
+                    .remove(object_id.as_bytes().as_slice())
+                    .map_err(StoreError::from)?
+                    .is_some()
+                {
+                    deleted += 1;
+                }
+            }
+            deleted
+        };
+        commit_durable_write(self, write)?;
+        Ok(deleted)
+    }
+
     /// Prunes `operation_ids` of `scope_id` (P-SPACE-CHECKPOINTS SC4b):
     /// deletes their durable rows and applies `index` in one immediately
     /// durable write, then forgets every cached closure of the scope, which

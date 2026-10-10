@@ -213,7 +213,7 @@ impl ScopedRoomUseCases {
     /// `control` as this device's next step in the channel's authority scope
     /// and commits it, publishing `invalidations`.
     #[allow(clippy::too_many_arguments)]
-    fn author_channel_setting(
+    pub(super) fn author_channel_setting(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
@@ -257,7 +257,7 @@ impl ScopedRoomUseCases {
     /// a deleted Space, then signs `control` as this device's next step in
     /// the Space scope, leaves its permission to the reducer and commits it,
     /// publishing `invalidations`.
-    fn author_space_setting(
+    pub(super) fn author_space_setting(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,

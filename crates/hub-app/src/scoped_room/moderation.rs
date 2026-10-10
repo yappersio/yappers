@@ -27,12 +27,21 @@ use super::{ScopedProjectionError, ScopedRoomError, ScopedRoomUseCases, governan
 /// owner holds every bit), and every member but the owner may leave. `bans`
 /// lists the Space's effective bans, in ascending account order, only for an
 /// account that may lift them; it is empty for everyone else.
+///
+/// P-MODERATION-SCALE: `can_purge` is its `delete_others_messages` bit,
+/// `can_prune` that and `manage_channels`, and `can_set_new_member_wait`
+/// its `manage_space` bit; `new_member_wait_minutes` is the Space's current
+/// new-member posting wait, 0 for off.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceModeration {
     pub can_kick: bool,
     pub can_ban: bool,
     pub can_unban: bool,
     pub can_leave: bool,
+    pub can_purge: bool,
+    pub can_prune: bool,
+    pub can_set_new_member_wait: bool,
+    pub new_member_wait_minutes: u16,
     pub bans: Vec<ScopedSpaceBan>,
 }
 
@@ -71,11 +80,16 @@ impl ScopedRoomUseCases {
         } else {
             Vec::new()
         };
+        let can_purge = held.contains(RoomPermissions::DELETE_OTHERS_MESSAGES);
         Ok(ScopedSpaceModeration {
             can_kick: held.contains(RoomPermissions::KICK),
             can_ban: held.contains(RoomPermissions::BAN),
             can_unban,
             can_leave: state.owner_account_id() != Some(local_account_id),
+            can_purge,
+            can_prune: can_purge && held.contains(RoomPermissions::MANAGE_CHANNELS),
+            can_set_new_member_wait: held.contains(RoomPermissions::MANAGE_SPACE),
+            new_member_wait_minutes: state.moderation().new_member_wait_minutes(),
             bans,
         })
     }
@@ -218,6 +232,10 @@ mod tests {
                 can_ban: true,
                 can_unban: true,
                 can_leave: false,
+                can_purge: true,
+                can_prune: true,
+                can_set_new_member_wait: true,
+                new_member_wait_minutes: 0,
                 bans: Vec::new(),
             }
         );
@@ -228,6 +246,10 @@ mod tests {
                 can_ban: false,
                 can_unban: false,
                 can_leave: true,
+                can_purge: false,
+                can_prune: false,
+                can_set_new_member_wait: false,
+                new_member_wait_minutes: 0,
                 bans: Vec::new(),
             }
         );
@@ -245,10 +267,10 @@ mod tests {
         let use_cases = owner.app.scoped_rooms();
 
         let member_ban = use_cases
-            .ban_member(owner.device(), room_id, member_account, 2_000)
+            .ban_member(owner.device(), room_id, member_account, None, 2_000)
             .expect("owner bans the member");
         let stranger_ban = use_cases
-            .ban_member(owner.device(), room_id, stranger, 2_010)
+            .ban_member(owner.device(), room_id, stranger, None, 2_010)
             .expect("owner bans an account that never joined");
         let stranger_bans = ScopedSpaceBan {
             account_id: stranger,
@@ -281,7 +303,7 @@ mod tests {
         owner
             .app
             .scoped_rooms()
-            .ban_member(owner.device(), room_id, stranger, 2_000)
+            .ban_member(owner.device(), room_id, stranger, None, 2_000)
             .expect("owner bans an account that never joined");
         import_space_scope(&owner, &member, room_id);
 

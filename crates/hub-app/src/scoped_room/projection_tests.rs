@@ -1172,6 +1172,10 @@ fn channel_unread_count_reflects_read_marker() {
 fn channel_unread_count_saturates_at_cap() {
     let owner = TestAccount::create("s7a-owner-6");
     let foreign = TestAccount::create("c10-foreign-channel_unread_count_saturates_at_cap");
+    // A burst past the rate limit on purpose; the pacing rules have tests of their own.
+    for account in [&owner, &foreign] {
+        account.app.scoped_room_runtime.index_knobs().pace_freely();
+    }
     let (room_id, channel_id) = setup_shared_channel(&owner, &foreign, 1_000);
 
     let over_cap = u64::from(MAX_SCOPED_CHANNEL_UNREAD_COUNT) + 5;
@@ -1217,6 +1221,10 @@ fn page_and_badge_reads_never_touch_history_before_their_window() {
     let foreign = TestAccount::create(
         "c10-foreign-page_and_badge_reads_never_touch_history_before_their_window",
     );
+    // A burst past the rate limit on purpose; the pacing rules have tests of their own.
+    for account in [&owner, &foreign] {
+        account.app.scoped_room_runtime.index_knobs().pace_freely();
+    }
     let (room_id, channel_id) = setup_shared_channel(&owner, &foreign, 1_000);
     let rooms = owner.app.scoped_rooms();
 
@@ -2855,6 +2863,10 @@ fn first_catch_up_bounds_the_badge_and_a_late_arrival_counts_once() {
     let foreign = TestAccount::create(
         "c10-foreign-first_catch_up_bounds_the_badge_and_a_late_arrival_counts_once",
     );
+    // A burst past the rate limit on purpose; the pacing rules have tests of their own.
+    for account in [&owner, &foreign] {
+        account.app.scoped_room_runtime.index_knobs().pace_freely();
+    }
     let (room_id, channel_id) = setup_shared_channel(&owner, &foreign, 1_000);
     let topic = index::channel_topic(room_id, channel_id).unwrap();
     let owner_rooms = owner.app.scoped_rooms();

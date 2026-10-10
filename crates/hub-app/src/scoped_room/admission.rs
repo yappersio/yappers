@@ -1873,10 +1873,21 @@ impl ScopedRoomUseCases {
             .filter_map(|operation| publication_digests.get(&operation.unsigned.operation_id))
             .copied()
             .collect();
+        // P-MODERATION-SCALE: no object is kept of content a purge, a prune
+        // or a pacing rule leaves without effect.
+        let mut moderated_digests = BTreeSet::new();
+        for (operation_id, digest) in &publication_digests {
+            if carried_objects.contains_key(digest)
+                && index_batch.object_moderated(*operation_id)?
+            {
+                moderated_digests.insert(*digest);
+            }
+        }
         let mut objects_to_commit = Vec::new();
         let mut committed_digests = BTreeSet::new();
         for (digest, object) in &carried_objects {
             if admitted_object_digests.contains(digest)
+                && !moderated_digests.contains(digest)
                 && (newly_stored.contains(digest) || !store.room_scoped_object_exists(*digest)?)
             {
                 objects_to_commit.push(object.clone());
@@ -1924,6 +1935,7 @@ impl ScopedRoomUseCases {
                 &admitted_ops,
                 &newly_admitted,
                 &objects_to_commit,
+                &moderated_digests,
             )?);
         }
         #[cfg(test)]
@@ -2155,6 +2167,9 @@ impl ScopedRoomUseCases {
         };
         if governance_admitted {
             governance::landed(&self.app, room_id);
+        }
+        if committed.is_some() {
+            super::purge::continue_moderation_deletion(&self.app, room_id);
         }
         // PERF1: the drain reads the fallout queue only when the commit left
         // any there.

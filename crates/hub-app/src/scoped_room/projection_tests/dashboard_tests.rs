@@ -314,6 +314,10 @@ fn dashboard_keeps_missing_unread_bodies_explicitly_partial_then_recovers_locall
 fn dashboard_caps_opened_creates_and_never_reads_poisoned_history_below_its_window() {
     let owner = TestAccount::create("t18-bounded");
     let foreign = TestAccount::create("c10-foreign-t18-bounded");
+    // A burst past the rate limit on purpose; the pacing rules have tests of their own.
+    for account in [&owner, &foreign] {
+        account.app.scoped_room_runtime.index_knobs().pace_freely();
+    }
     let (room, channel) = setup_shared_channel(&owner, &foreign, 1000);
     assert_ne!(owner.account_id(), foreign.account_id());
     let rooms = owner.app.scoped_rooms();

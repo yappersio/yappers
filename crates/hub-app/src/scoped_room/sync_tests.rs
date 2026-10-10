@@ -1838,6 +1838,10 @@ async fn owner_burst_converges_under_flow_control_pressure() {
 async fn simultaneous_bursts_converge_under_flow_control_pressure() {
     let owner = TestAccount::create("s26-owner-2").await;
     let member = TestAccount::create("s26-member-2").await;
+    // A burst past the rate limit on purpose; the pacing rules have tests of their own.
+    for account in [&owner, &member] {
+        account.app.scoped_room_runtime.index_knobs().pace_freely();
+    }
 
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 

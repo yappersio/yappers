@@ -557,6 +557,17 @@ impl ScopedRoomUseCases {
         }
         let current_membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
+        // P-MODERATION-SCALE: never signed earlier than the lane's last
+        // operation, nor sent when a pacing rule would leave it without
+        // effect.
+        let now_ms = self.lane_time(&context_state, writer, account_id, device, now_ms)?;
+        self.refuse_paced_send(
+            &context_state,
+            channel_id,
+            account_id,
+            current_membership,
+            now_ms,
+        )?;
         // Test round 1, T34: an honest sender refuses a caption the word
         // filter blocks, before anything is signed.
         self.refuse_blocked_text(&context_state, text, now_ms)?;

@@ -176,6 +176,12 @@ mod metrics;
 // and leave, for the desktop's member list.
 mod moderation;
 mod moderation_log;
+#[cfg(test)]
+mod moderation_scale_tests;
+// P-MODERATION-SCALE: slow mode, the new-member wait and the rate limit as an
+// honest client keeps them, and a member's purge and a channel's prune.
+mod pacing;
+mod purge;
 // ADR 0055 plan slice S46g (O3): the channel objects this device holds
 // publications without, by entitlement or loss, and whose objects a peer
 // may be sent.
@@ -355,6 +361,7 @@ pub use moderation::{ScopedSpaceBan, ScopedSpaceModeration};
 pub use moderation_log::{
     ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
 };
+pub use pacing::{ScopedSendPace, ScopedSendPacing, ScopedSendWait};
 pub use pins::MAX_SCOPED_PINNED_MESSAGES;
 pub use projection::{
     MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentState,
@@ -366,6 +373,7 @@ pub use projection::{
     ScopedSpaceMemberPage, ScopedSpaceSummary, ScopedSyncingSpace, ScopedSyncingState,
     ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceParticipant,
 };
+pub use purge::{ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow};
 pub use reactions::{MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_REACTION_CHIPS};
 pub use read_marker::ScopedReadMarkerError;
 pub use roles::ScopedRoleLook;
@@ -1169,6 +1177,19 @@ pub enum ScopedRoomError {
         room_id: RoomId,
         channel_id: RoomChannelId,
         revision_operation_id: RoomOperationId,
+    },
+    /// P-MODERATION-SCALE sections 4 to 6: an honest client refuses a
+    /// message the rate limit, slow mode or the new-member wait would leave
+    /// without effect (`pacing`); the local account may send there again at
+    /// `retry_at_ms`. Checked before anything is signed.
+    #[error(
+        "room {room_id:?} channel {channel_id:?} takes this account's next message at {retry_at_ms} ({pace:?})"
+    )]
+    SendPaced {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        pace: ScopedSendPace,
+        retry_at_ms: u64,
     },
 }
 
@@ -2769,7 +2790,18 @@ impl ScopedRoomUseCases {
         if let Some(current) = index::lane_anchor(store, room_id, lane)? {
             let heads = index::anchor_heads(&current);
             let mut stale = false;
-            for loss in hub_room::lane_losses(state, &lane) {
+            // P-MODERATION-SCALE: a lane anchored before a purge of its own
+            // account is written under it again, so what it writes next is
+            // not covered by it.
+            let purges = state
+                .moderation()
+                .purges_of(lane.account_id)
+                .iter()
+                .map(|purge| purge.operation_id);
+            for loss in hub_room::lane_losses(state, &lane)
+                .into_iter()
+                .chain(purges)
+            {
                 if !governance::anchor_holds(&self.app, room_id, &heads, loss)? {
                     stale = true;
                     break;
@@ -2898,6 +2930,12 @@ impl ScopedRoomUseCases {
         require_text_channel(&context_state, channel_id)?;
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
+        let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
+        // P-MODERATION-SCALE: never signed earlier than the lane's last
+        // operation, nor sent when a pacing rule would leave it without
+        // effect.
+        let now_ms = self.lane_time(&context_state, writer, account_id, device, now_ms)?;
+        self.refuse_paced_send(&context_state, channel_id, account_id, membership, now_ms)?;
         self.anchor_lane(
             device,
             &local_authority,
@@ -2929,7 +2967,6 @@ impl ScopedRoomUseCases {
                 epoch_id,
             })?;
 
-        let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
         let (author_seq, previous) = authoring::next_author_step(
             store,
             writer,
@@ -4279,6 +4316,7 @@ impl ScopedRoomUseCases {
         if fallout_left {
             index::drain(&self.app, room_id)?;
         }
+        purge::continue_moderation_deletion(&self.app, room_id);
         let fresh_own = content
             .iter()
             .map(|operation| operation.unsigned.operation_id)

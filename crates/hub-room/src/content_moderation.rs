@@ -199,6 +199,14 @@ impl SpaceModeration {
             && self.waits.is_empty()
     }
 
+    /// Every account with an effective purge, with its purges, oldest
+    /// first.
+    pub fn purges(&self) -> impl Iterator<Item = (AccountId, &[ModerationPurge])> + '_ {
+        self.purges
+            .iter()
+            .map(|(account_id, purges)| (*account_id, purges.as_slice()))
+    }
+
     /// Every effective purge of `account_id`, oldest first.
     #[must_use]
     pub fn purges_of(&self, account_id: AccountId) -> &[ModerationPurge] {
