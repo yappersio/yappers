@@ -10,7 +10,7 @@
 
 import { PanelRightClose, PanelRightOpen } from "lucide-react";
 import { FloatingFocusManager, FloatingPortal, useFloating } from "@floating-ui/react";
-import { useId, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useStore } from "zustand";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -124,11 +124,27 @@ export function StageFrame({
   const headerRef = useRef<HTMLDivElement | null>(null);
   const span = useSpanningStageHeader(stageHeaderSpans(contextControls, experience), stageRef, headerRef, headerHost);
   const floatingHeader = useFloating({ open: span !== null });
+  const [headerPortalRoot, setHeaderPortalRoot] = useState<HTMLElement | null>(null);
   const spanningHeaderId = useId();
   const stageBodyId = useId();
   const composerRef = useRef(composer);
   composerRef.current = composer;
   useShellArrivalFallback(pathname);
+
+  // This header owns its portal subtree. Release its empty intermediate
+  // Floating UI containers as well when it leaves this shell root.
+  const spanRoot = span?.root;
+  useLayoutEffect(() => {
+    if (spanRoot === undefined) {
+      setHeaderPortalRoot(null);
+      return;
+    }
+    const root = spanRoot.ownerDocument.createElement("div");
+    root.dataset.shellSpanningRoot = "";
+    spanRoot.append(root);
+    setHeaderPortalRoot(root);
+    return () => root.remove();
+  }, [spanRoot]);
 
   useLayoutEffect(() => {
     const stage = stageRef.current;
@@ -207,7 +223,7 @@ export function StageFrame({
         ) : (
           <>
             <span aria-hidden="true" style={{ display: "block", width: 0, height: span.height, flex: "none" }} />
-            <FloatingPortal root={span.root} preserveTabOrder>
+            <FloatingPortal root={headerPortalRoot} preserveTabOrder>
               <FloatingFocusManager
                 context={floatingHeader.context}
                 modal={false}
