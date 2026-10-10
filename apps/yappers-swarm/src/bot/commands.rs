@@ -1,0 +1,1147 @@
+//! The bot's commands: each maps to the `DesktopState` calls the matching
+//! Tauri command (or UI flow) makes, in the same order. See
+//! `docs/operations/bot-swarm.md` for the list.
+
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
+
+use hub_desktop_lib::swarm_hooks::{
+    self, DmAttachmentSelectionRef, ReceivedAttachmentExpectedMetadata,
+    ReceivedAttachmentFetchPurpose, ScopedAttachmentSelectionRef, ScopedChannelAccessChoice,
+};
+use serde_json::{Value, json};
+
+use super::{
+    Bot, CmdError, CmdResult,
+    view::{self, str_field, to_json},
+    watcher,
+};
+use crate::{files, now_ms};
+
+struct Args<'a>(&'a Value);
+
+impl Args<'_> {
+    fn str(&self, key: &str) -> Result<String, CmdError> {
+        self.0
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| CmdError::bad_args(format!("missing string `{key}`")))
+    }
+
+    fn opt_str(&self, key: &str) -> Option<String> {
+        self.0.get(key).and_then(Value::as_str).map(str::to_owned)
+    }
+
+    fn u64_or(&self, key: &str, default: u64) -> u64 {
+        self.0.get(key).and_then(Value::as_u64).unwrap_or(default)
+    }
+
+    fn bool_or(&self, key: &str, default: bool) -> bool {
+        self.0.get(key).and_then(Value::as_bool).unwrap_or(default)
+    }
+
+    fn strings(&self, key: &str) -> Vec<String> {
+        self.0
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
+    let a = Args(&args);
+    match cmd {
+        "ping" => ping(bot),
+        "info" => info(bot).await,
+        "snapshot" => Ok(to_json(&bot.state.snapshot()?)?),
+        "create_account" => create_account(bot, &a).await,
+        "start_pairing" => start_pairing(bot).await,
+        "wait_ready" => wait_ready(bot, &a).await,
+        "approve_pairing" => approve_pairing(bot, &a).await,
+        "set_profile" => set_profile(bot, &a).await,
+        "friend_code" => friend_code(bot, &a).await,
+        "resolve_code" => Ok(to_json(
+            &bot.state.resolve_short_code(a.str("code")?).await?,
+        )?),
+        "request_friend" => request_friend(bot, &a).await,
+        "contacts" => contacts(bot),
+        "accept_friend" => accept_friend(bot, &a).await,
+        "decline_friend" => decline_friend(bot, &a).await,
+        "block" => {
+            bot.state.block_contact(a.str("peer")?).await?;
+            Ok(json!({}))
+        }
+        "unblock" => {
+            bot.state.unblock_contact(a.str("peer")?).await?;
+            Ok(json!({}))
+        }
+        "send_dm" => send_dm(bot, &a).await,
+        "send_dm_files" => send_dm_files(bot, &a).await,
+        "edit_dm" => edit_dm(bot, &a).await,
+        "delete_dm" => delete_dm(bot, &a).await,
+        "react_dm" => react_dm(bot, &a).await,
+        "spaces" => Ok(to_json(&bot.state.scoped_list_spaces().await?)?),
+        "create_space" => create_space(bot, &a).await,
+        "space_channels" => Ok(to_json(
+            &bot.state.scoped_space_channels(a.str("spaceId")?).await?,
+        )?),
+        "invite_link" => Ok(to_json(
+            &bot.state
+                .scoped_create_invite_link(a.str("spaceId")?, a.str("targetAccountId")?)
+                .await?,
+        )?),
+        "redeem_invite" => redeem_invite(bot, &a).await,
+        "join_link" => join_link(bot, &a).await,
+        "redeem_join_link" => redeem_join_link(bot, &a).await,
+        "pending_requests" => Ok(to_json(
+            &bot.state
+                .scoped_pending_join_requests(a.str("spaceId")?)
+                .await?,
+        )?),
+        "approve_request" => Ok(to_json(
+            &bot.state
+                .scoped_approve_join_request(a.str("spaceId")?, a.str("requester")?)
+                .await?,
+        )?),
+        "send_space" => send_space(bot, &a).await,
+        "send_space_files" => send_space_files(bot, &a).await,
+        "edit_space" => edit_space(bot, &a).await,
+        "delete_space" => delete_space(bot, &a).await,
+        "react_space" => react_space(bot, &a).await,
+        "pin_space" => pin_space(bot, &a).await,
+        "define_role" => define_role(bot, &a).await,
+        "assign_role" => Ok(to_json(
+            &bot.state
+                .scoped_assign_role(a.str("spaceId")?, a.str("roleId")?, a.str("accountId")?)
+                .await?,
+        )?),
+        "kick" => Ok(to_json(
+            &bot.state
+                .scoped_kick_member(a.str("spaceId")?, a.str("accountId")?)
+                .await?,
+        )?),
+        "leave" => Ok(to_json(
+            &bot.state.scoped_leave_space(a.str("spaceId")?).await?,
+        )?),
+        "members" => members(bot, &a.str("spaceId")?).await,
+        "voice_join" => voice_join(bot, &a).await,
+        "voice_leave" => Ok(to_json(&bot.state.scoped_voice_leave().await?)?),
+        "voice_flags" => Ok(to_json(
+            &bot.state
+                .scoped_voice_set_flags(a.bool_or("muted", false), a.bool_or("deafened", false))
+                .await?,
+        )?),
+        "voice_state" => Ok(to_json(&bot.state.scoped_voice_state().await?)?),
+        "voice_participants" => Ok(to_json(
+            &bot.state
+                .scoped_voice_participants(a.str("spaceId")?, a.str("channelId")?)
+                .await?,
+        )?),
+        "voice_speaker" => {
+            bot.voice.set_speaker(a.bool_or("on", true));
+            Ok(json!({ "speaker": bot.voice.is_speaker() }))
+        }
+        "voice_noise_suppression" => Ok(to_json(
+            &bot.state
+                .scoped_voice_set_noise_suppression(a.bool_or("enabled", true))
+                .await?,
+        )?),
+        "dump" => dump(bot, &a).await,
+        "fetch_verify" => fetch_verify(bot, &a).await,
+        "seen" => Ok(json!({ "seen": bot.watcher.seen() })),
+        "rescan" => {
+            bot.watcher.mark_all();
+            let found = watcher::scan_round(bot).await;
+            Ok(json!({ "found": found }))
+        }
+        "quit" => {
+            let bot = Arc::clone(bot);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                bot.quit.notify_one();
+            });
+            Ok(json!({}))
+        }
+        _ => Err(CmdError::new("unknown_command", cmd)),
+    }
+}
+
+fn ping(bot: &Bot) -> CmdResult {
+    Ok(json!({ "pid": std::process::id(), "name": bot.name, "revision": bot.state.revision() }))
+}
+
+/// The account and network as the app's snapshot states them.
+pub async fn info(bot: &Bot) -> CmdResult {
+    let snapshot = to_json(&bot.state.snapshot()?)?;
+    let account = &snapshot["account"];
+    Ok(json!({
+        "pid": std::process::id(),
+        "accountState": account["state"],
+        "accountReady": account["state"] == "ready",
+        "accountId": account["accountId"],
+        "deviceId": account["deviceId"],
+        "deviceGeneration": account["deviceGeneration"],
+        "isAdmin": account["isAdmin"],
+        "backupPending": account["backupPending"],
+        "devices": account["devices"]["items"],
+        "pairing": account["pairing"],
+        "network": snapshot["backend"]["network"]["state"],
+        "mailbox": snapshot["backend"]["mailbox"]["state"],
+        "contentStorageDegraded": snapshot["backend"]["contentStorageDegraded"],
+        "revision": snapshot["revision"],
+    }))
+}
+
+/// Onboarding as the UI walks it: create, confirm the backup words, start
+/// the network (as `create_account` and `spawn_network_start` do), then set
+/// the profile name.
+async fn create_account(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let display_name = a.str("displayName")?;
+    let created = to_json(&bot.state.create_account_with_password(None).await?)?;
+    let words: Vec<String> = created["backupWords"]
+        .as_str()
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let verification = created["verificationPositions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .map(|position| {
+            usize::try_from(position)
+                .ok()
+                .and_then(|position| words.get(position).cloned())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>();
+    bot.state.confirm_account_backup(verification).await?;
+    swarm_hooks::network_start(&bot.state).await;
+    let profile = update_profile_with_retry(bot, &display_name).await;
+    let mut info = info(bot).await?;
+    info["profileError"] = profile.err().map_or(Value::Null, |error| json!(error.code));
+    Ok(info)
+}
+
+async fn update_profile_with_retry(bot: &Bot, display_name: &str) -> Result<(), CmdError> {
+    let mut last = None;
+    for attempt in 0..5 {
+        match bot
+            .state
+            .update_profile(
+                display_name.to_owned(),
+                String::new(),
+                String::new(),
+                None,
+                None,
+            )
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(error) => last = Some(CmdError::from(error)),
+        }
+        tokio::time::sleep(Duration::from_millis(500 * (attempt + 1))).await;
+    }
+    Err(last.unwrap_or_else(|| CmdError::new("profile_update_failed", "no attempt")))
+}
+
+async fn set_profile(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    update_profile_with_retry(bot, &a.str("displayName")?).await?;
+    Ok(json!({}))
+}
+
+async fn start_pairing(bot: &Arc<Bot>) -> CmdResult {
+    let snapshot = to_json(&swarm_hooks::start_device_pairing(&bot.state).await?)?;
+    let pairing = &snapshot["account"]["pairing"];
+    let code = pairing
+        .get("pairing_code")
+        .or_else(|| pairing.get("pairingCode"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| CmdError::new("pairing_code_missing", pairing.to_string()))?;
+    Ok(json!({
+        "pairingCode": code,
+        "sessionId": pairing.get("session_id").or_else(|| pairing.get("sessionId")),
+    }))
+}
+
+/// Waits until the account is ready (a joiner's pairing finished).
+async fn wait_ready(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let deadline = now_ms() + a.u64_or("timeoutMs", 120_000);
+    loop {
+        let info = info(bot).await?;
+        if info["accountReady"] == true {
+            return Ok(info);
+        }
+        if now_ms() > deadline {
+            return Err(CmdError::new(
+                "account_not_ready",
+                format!("state {} pairing {}", info["accountState"], info["pairing"]),
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+async fn approve_pairing(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let approved = to_json(&bot.state.approve_pairing(a.str("code")?).await?)?;
+    Ok(json!({
+        "pairedDeviceId": approved["pairedDeviceId"],
+        "pairedDeviceGeneration": approved["pairedDeviceGeneration"],
+    }))
+}
+
+async fn friend_code(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let kind = a.str("kind")?;
+    let code = match kind.as_str() {
+        "short" => to_json(&bot.state.friend_short_code().await?)?["code"].clone(),
+        "permanent" => to_json(&bot.state.permanent_friend_code().await?)?["code"].clone(),
+        "invite" => {
+            let snapshot = to_json(&bot.state.prepare_friend_invite().await?)?;
+            snapshot["account"]["friendInvite"].clone()
+        }
+        other => return Err(CmdError::bad_args(format!("unknown code kind {other}"))),
+    };
+    if !code.is_string() {
+        return Err(CmdError::new("friend_code_missing", kind));
+    }
+    Ok(json!({ "kind": kind, "code": code }))
+}
+
+fn friend_summary(response: &Value) -> Value {
+    json!({
+        "requestId": response["requestId"],
+        "deliveryId": response["deliveryId"],
+        "deliveryPath": response["deliveryPath"],
+        "receiptVerified": response["receiptVerified"],
+        "outboxPending": response["outboxPending"],
+        "networkRefreshFailed": response["networkRefreshFailed"],
+    })
+}
+
+/// A friend request as the UI makes it: a short or permanent code is
+/// resolved and previewed first, then the request names the account the
+/// preview showed; a long invite is requested directly.
+async fn request_friend(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let kind = a.str("kind")?;
+    let code = a.str("code")?;
+    let display_name = a.str("displayName")?;
+    let expected = a.opt_str("expectedAccountId");
+    let response = match kind.as_str() {
+        "short" | "permanent" => {
+            let resolved = to_json(&bot.state.resolve_short_code(code.clone()).await?)?;
+            if resolved["kind"] != "friend" {
+                return Err(CmdError::new("code_wrong_kind", resolved.to_string()));
+            }
+            let account = resolved["accountId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if let Some(expected) = &expected
+                && *expected != account
+            {
+                return Err(CmdError::new(
+                    "code_resolved_to_other_account",
+                    format!("expected {expected}, resolved {account}"),
+                ));
+            }
+            bot.state
+                .request_friend_by_code(code, display_name, account)
+                .await?
+        }
+        "invite" => bot.state.request_friend(code, display_name).await?,
+        other => return Err(CmdError::bad_args(format!("unknown code kind {other}"))),
+    };
+    Ok(friend_summary(&to_json(&response)?))
+}
+
+fn contact_list(bot: &Bot) -> Result<Vec<Value>, CmdError> {
+    let snapshot = to_json(&bot.state.snapshot()?)?;
+    Ok(snapshot["account"]["contacts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default())
+}
+
+fn contacts(bot: &Bot) -> CmdResult {
+    Ok(json!({ "contacts": contact_list(bot)? }))
+}
+
+fn pending_request(bot: &Bot, peer: &str, flag: &str) -> Result<String, CmdError> {
+    let contacts = contact_list(bot)?;
+    let contact = contacts
+        .iter()
+        .find(|contact| str_field(contact, "accountId") == Some(peer));
+    match contact {
+        Some(contact)
+            if contact["state"] == "pending"
+                && contact[flag] == true
+                && contact["requestId"].is_string() =>
+        {
+            Ok(contact["requestId"].as_str().unwrap_or_default().to_owned())
+        }
+        Some(contact) => Err(CmdError::new(
+            "request_not_found",
+            format!(
+                "contact state {} {flag} {}",
+                contact["state"], contact[flag]
+            ),
+        )),
+        None => Err(CmdError::new("request_not_found", "no such contact")),
+    }
+}
+
+async fn accept_friend(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let peer = a.str("peer")?;
+    let request_id = pending_request(bot, &peer, "canAccept")?;
+    let response = bot.state.accept_contact(request_id).await?;
+    Ok(friend_summary(&to_json(&response)?))
+}
+
+async fn decline_friend(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let peer = a.str("peer")?;
+    let request_id = pending_request(bot, &peer, "canIgnore")?;
+    bot.state.ignore_contact(peer, request_id).await?;
+    Ok(json!({}))
+}
+
+fn delivery_summary(response: &Value) -> Value {
+    json!({
+        "deliveryId": response["deliveryId"],
+        "packetId": response["packetId"],
+        "deliveryPath": response["deliveryPath"],
+        "receiptVerified": response["receiptVerified"],
+        "outboxPending": response["outboxPending"],
+        "deliveryStateDegraded": response["deliveryStateDegraded"],
+    })
+}
+
+async fn send_dm(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let response = bot
+        .state
+        .send_direct_message(a.str("peer")?, a.str("text")?, None)
+        .await?;
+    Ok(delivery_summary(&to_json(&response)?))
+}
+
+/// The files of a send: `[{ name, size, seed }]`, written into a fresh
+/// folder and hashed.
+async fn write_files(
+    bot: &Bot,
+    a: &Args<'_>,
+) -> Result<(PathBuf, Vec<PathBuf>, Vec<Value>), CmdError> {
+    let specs =
+        a.0.get("files")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+    if specs.is_empty() {
+        return Err(CmdError::bad_args("no files"));
+    }
+    let folder = bot.work_dir.join("out").join(format!(
+        "{}-{}",
+        now_ms(),
+        crate::prng::fnv1a(a.0.to_string().as_bytes())
+    ));
+    let written = tokio::task::spawn_blocking({
+        let folder = folder.clone();
+        move || -> Result<(Vec<PathBuf>, Vec<Value>), CmdError> {
+            std::fs::create_dir_all(&folder)
+                .map_err(|error| CmdError::new("work_dir", error.to_string()))?;
+            let mut paths = Vec::new();
+            let mut summaries = Vec::new();
+            for spec in specs {
+                let name = spec["name"].as_str().unwrap_or("file.bin").to_owned();
+                let size = spec["size"].as_u64().unwrap_or(1024);
+                let seed = spec["seed"].as_u64().unwrap_or(0);
+                let path = folder.join(&name);
+                let sha256 = files::write_random(&path, seed, size)
+                    .map_err(|error| CmdError::new("work_dir", error.to_string()))?;
+                paths.push(path);
+                summaries.push(json!({ "name": name, "size": size, "sha256": sha256 }));
+            }
+            Ok((paths, summaries))
+        }
+    })
+    .await
+    .map_err(|error| CmdError::new("work_dir", error.to_string()))??;
+    Ok((folder, written.0, written.1))
+}
+
+fn selection_ref(selection: &Value) -> Value {
+    json!({
+        "selectionToken": selection["selectionToken"],
+        "generation": selection["generation"],
+    })
+}
+
+async fn send_dm_files(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let peer = a.str("peer")?;
+    let text = a.str("text")?;
+    let (folder, paths, summaries) = write_files(bot, a).await?;
+    let result = async {
+        let selection = to_json(
+            &bot.state
+                .register_dm_attachment_selection(peer.clone(), paths)?,
+        )?;
+        let selection: DmAttachmentSelectionRef = serde_json::from_value(selection_ref(&selection))
+            .map_err(|error| CmdError::new("selection", error.to_string()))?;
+        let response = bot
+            .state
+            .dm_send_attachments(peer, Some(text), None, selection)
+            .await?;
+        to_json(&response)
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut summary = delivery_summary(&result?);
+    summary["files"] = Value::Array(summaries);
+    Ok(summary)
+}
+
+async fn own_dm(bot: &Bot, peer: &str, nonce: &str) -> Result<Value, CmdError> {
+    let message = view::find_dm(bot, peer, nonce).await?;
+    if message["direction"] != "outgoing" {
+        return Err(CmdError::new("not_own_message", nonce));
+    }
+    Ok(message)
+}
+
+async fn edit_dm(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let peer = a.str("peer")?;
+    let message = own_dm(bot, &peer, &a.str("nonce")?).await?;
+    let delivery = str_field(&message, "deliveryId")
+        .unwrap_or_default()
+        .to_owned();
+    let response = bot
+        .state
+        .edit_direct_message(peer, delivery, a.str("text")?)
+        .await?;
+    Ok(delivery_summary(&to_json(&response)?))
+}
+
+async fn delete_dm(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let peer = a.str("peer")?;
+    let message = own_dm(bot, &peer, &a.str("nonce")?).await?;
+    let delivery = str_field(&message, "deliveryId")
+        .unwrap_or_default()
+        .to_owned();
+    let response = bot.state.delete_direct_message(peer, delivery).await?;
+    Ok(delivery_summary(&to_json(&response)?))
+}
+
+async fn react_dm(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let peer = a.str("peer")?;
+    let message = view::find_dm(bot, &peer, &a.str("nonce")?).await?;
+    let delivery = str_field(&message, "deliveryId")
+        .unwrap_or_default()
+        .to_owned();
+    let response = bot
+        .state
+        .react_to_direct_message(peer, delivery, a.str("emoji")?, a.bool_or("present", true))
+        .await?;
+    Ok(delivery_summary(&to_json(&response)?))
+}
+
+async fn create_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let created = to_json(
+        &bot.state
+            .scoped_create_space_with_default_channels(a.str("name")?)
+            .await?,
+    )?;
+    let space = created["spaceId"].as_str().unwrap_or_default().to_owned();
+    if let Some(policy) = a.opt_str("historyPolicy") {
+        bot.state
+            .scoped_set_history_policy(space.clone(), policy)
+            .await?;
+    }
+    if let Some(policy) = a.opt_str("joinPolicy")
+        && policy != "invite_only"
+    {
+        bot.state
+            .scoped_set_join_policy(space.clone(), policy)
+            .await?;
+    }
+    for name in a.strings("extraChannels") {
+        bot.state
+            .scoped_create_channel(space.clone(), name, ScopedChannelAccessChoice::Open, None)
+            .await?;
+    }
+    for name in a.strings("extraVoiceChannels") {
+        bot.state
+            .scoped_create_voice_channel(space.clone(), name, ScopedChannelAccessChoice::Open, None)
+            .await?;
+    }
+    let channels = view::text_channels(bot, &space).await?;
+    let listed = to_json(&bot.state.scoped_space_channels(space.clone()).await?)?;
+    let voice: Vec<Value> = listed["channels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|channel| channel["channelType"] == "voice")
+        .map(|channel| json!({ "channelId": channel["channelId"], "name": channel["name"] }))
+        .collect();
+    Ok(json!({
+        "spaceId": space,
+        "defaultChannelsError": created["defaultChannelsError"],
+        "channels": channels
+            .into_iter()
+            .map(|(id, name)| json!({ "channelId": id, "name": name }))
+            .collect::<Vec<_>>(),
+        "voiceChannels": voice,
+    }))
+}
+
+/// A joiner's history choice is stored before the join, as the join dialog
+/// stores it (P-RANGED-HISTORY).
+async fn choose_history(bot: &Bot, a: &Args<'_>) -> Result<(), CmdError> {
+    if let (Some(space), Some(history)) = (a.opt_str("spaceId"), a.opt_str("joinHistory")) {
+        bot.state.scoped_choose_join_history(space, history).await?;
+    }
+    Ok(())
+}
+
+async fn redeem_invite(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    choose_history(bot, a).await?;
+    to_json(
+        &bot.state
+            .scoped_redeem_invite_link(a.str("linkText")?)
+            .await?,
+    )
+}
+
+async fn join_link(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let max_uses =
+        a.0.get("maxUses")
+            .and_then(Value::as_u64)
+            .and_then(|uses| u16::try_from(uses).ok());
+    let expires = a.0.get("expiresInMs").and_then(Value::as_u64);
+    to_json(
+        &bot.state
+            .scoped_create_join_link(
+                a.str("spaceId")?,
+                expires,
+                max_uses,
+                a.bool_or("requiresApproval", false),
+            )
+            .await?,
+    )
+}
+
+async fn redeem_join_link(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    choose_history(bot, a).await?;
+    to_json(
+        &bot.state
+            .scoped_redeem_join_link(
+                a.str("linkText")?,
+                a.opt_str("displayName"),
+                a.opt_str("note"),
+            )
+            .await?,
+    )
+}
+
+async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    to_json(
+        &bot.state
+            .scoped_send_text(
+                a.str("spaceId")?,
+                a.str("channelId")?,
+                a.str("text")?,
+                None,
+                Vec::new(),
+            )
+            .await?,
+    )
+}
+
+async fn send_space_files(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let space = a.str("spaceId")?;
+    let channel = a.str("channelId")?;
+    let text = a.str("text")?;
+    let (folder, paths, summaries) = write_files(bot, a).await?;
+    let result = async {
+        let selection = to_json(&bot.state.register_space_attachment_selection(
+            space.clone(),
+            channel.clone(),
+            paths,
+        )?)?;
+        let selection: ScopedAttachmentSelectionRef =
+            serde_json::from_value(selection_ref(&selection))
+                .map_err(|error| CmdError::new("selection", error.to_string()))?;
+        let response = bot
+            .state
+            .scoped_send_attachments(space, channel, Some(text), None, selection)
+            .await?;
+        to_json(&response)
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut sent = result?;
+    sent["files"] = Value::Array(summaries);
+    Ok(sent)
+}
+
+async fn edit_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let space = a.str("spaceId")?;
+    let channel = a.str("channelId")?;
+    let message = view::find_space_message(bot, &space, &channel, &a.str("nonce")?).await?;
+    let operation = str_field(&message, "createOperationId")
+        .unwrap_or_default()
+        .to_owned();
+    to_json(
+        &bot.state
+            .scoped_edit_message(space, channel, operation, a.str("text")?)
+            .await?,
+    )
+}
+
+async fn delete_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let space = a.str("spaceId")?;
+    let channel = a.str("channelId")?;
+    let message = view::find_space_message(bot, &space, &channel, &a.str("nonce")?).await?;
+    let operation = str_field(&message, "createOperationId")
+        .unwrap_or_default()
+        .to_owned();
+    to_json(
+        &bot.state
+            .scoped_delete_message(space, channel, operation)
+            .await?,
+    )
+}
+
+async fn react_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let space = a.str("spaceId")?;
+    let channel = a.str("channelId")?;
+    let message = view::find_space_message(bot, &space, &channel, &a.str("nonce")?).await?;
+    let message_id = str_field(&message, "messageId")
+        .unwrap_or_default()
+        .to_owned();
+    to_json(
+        &bot.state
+            .scoped_set_reaction(
+                space,
+                channel,
+                message_id,
+                a.str("emoji")?,
+                a.bool_or("present", true),
+            )
+            .await?,
+    )
+}
+
+async fn pin_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let space = a.str("spaceId")?;
+    let channel = a.str("channelId")?;
+    let message = view::find_space_message(bot, &space, &channel, &a.str("nonce")?).await?;
+    let message_id = str_field(&message, "messageId")
+        .unwrap_or_default()
+        .to_owned();
+    to_json(
+        &bot.state
+            .scoped_pin_message(space, channel, message_id)
+            .await?,
+    )
+}
+
+async fn define_role(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let mut permissions = a.strings("permissions");
+    permissions.sort();
+    permissions.dedup();
+    to_json(
+        &bot.state
+            .scoped_define_role(
+                a.str("spaceId")?,
+                a.str("name")?,
+                permissions,
+                None,
+                None,
+                false,
+            )
+            .await?,
+    )
+}
+
+async fn members(bot: &Bot, space: &str) -> CmdResult {
+    let mut members = Vec::new();
+    let mut after = None;
+    for _ in 0..100 {
+        let page = to_json(
+            &bot.state
+                .scoped_space_members_page(space.to_owned(), after.clone(), 500)
+                .await?,
+        )?;
+        members.extend(page["members"].as_array().cloned().unwrap_or_default());
+        after = page["next"].as_str().map(str::to_owned);
+        if after.is_none() {
+            break;
+        }
+    }
+    Ok(json!({ "members": members }))
+}
+
+/// Joins a voice channel as the UI's join does, and refuses a join that
+/// left the device in the channel without media (`mediaError`).
+async fn voice_join(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let joined = to_json(
+        &bot.state
+            .scoped_voice_join(a.str("spaceId")?, a.str("channelId")?)
+            .await?,
+    )?;
+    if let Some(error) = joined["mediaError"].as_str() {
+        return Err(CmdError::new("voice_media_error", error));
+    }
+    Ok(joined)
+}
+
+/// Everything this device shows that the verification reads: the account
+/// snapshot, every conversation with `peers` and the contacts, and every
+/// Space with its channels' whole history, members, roles and history
+/// policy. A part that fails carries its error code instead.
+async fn dump(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let started = now_ms();
+    let snapshot = to_json(&bot.state.snapshot()?)?;
+    let own = snapshot["account"]["accountId"].as_str().map(str::to_owned);
+    let mut peers: BTreeSet<String> = a.strings("peers").into_iter().collect();
+    for contact in snapshot["account"]["contacts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(peer) = str_field(contact, "accountId") {
+            peers.insert(peer.to_owned());
+        }
+    }
+    if let Some(own) = &own {
+        peers.remove(own);
+    }
+    let mut dms = Vec::new();
+    for peer in peers {
+        match view::conversation_pages(bot, &peer, 1_000, |_| false).await {
+            Ok((messages, complete)) => {
+                if !messages.is_empty() {
+                    dms.push(json!({ "peer": peer, "messages": messages, "complete": complete }));
+                }
+            }
+            Err(error) => dms.push(json!({ "peer": peer, "error": error.code })),
+        }
+    }
+    let spaces = match bot.state.scoped_list_spaces().await {
+        Ok(spaces) => to_json(&spaces)?,
+        Err(error) => json!({ "error": crate::bot::CmdError::from(error).code }),
+    };
+    let mut details = Vec::new();
+    for space in spaces["spaces"].as_array().into_iter().flatten() {
+        let Some(space_id) = str_field(space, "spaceId") else {
+            continue;
+        };
+        details.push(space_detail(bot, space_id).await);
+    }
+    Ok(json!({
+        "at": now_ms(),
+        "ms": now_ms().saturating_sub(started),
+        "snapshot": snapshot,
+        "dms": dms,
+        "spaces": spaces,
+        "spaceDetails": details,
+    }))
+}
+
+async fn space_detail(bot: &Bot, space: &str) -> Value {
+    let mut detail = json!({ "spaceId": space });
+    match bot.state.scoped_space_channels(space.to_owned()).await {
+        Ok(channels) => {
+            let channels = to_json(&channels).unwrap_or_default();
+            let mut read = Vec::new();
+            for channel in channels["channels"].as_array().into_iter().flatten() {
+                if channel["channelType"] != "text" {
+                    continue;
+                }
+                let Some(channel_id) = str_field(channel, "channelId") else {
+                    continue;
+                };
+                match view::channel_pages(bot, space, channel_id, 1_000, |_| false).await {
+                    Ok((messages, complete)) => read.push(json!({
+                        "channelId": channel_id,
+                        "name": channel["name"],
+                        "messages": messages,
+                        "complete": complete,
+                    })),
+                    Err(error) => {
+                        read.push(json!({ "channelId": channel_id, "error": error.code }))
+                    }
+                }
+            }
+            detail["channels"] = Value::Array(read);
+        }
+        Err(error) => detail["channelsError"] = json!(CmdError::from(error).code),
+    }
+    match members(bot, space).await {
+        Ok(members) => detail["members"] = members["members"].clone(),
+        Err(error) => detail["membersError"] = json!(error.code),
+    }
+    match bot.state.scoped_space_roles(space.to_owned()).await {
+        Ok(roles) => detail["roles"] = to_json(&roles).unwrap_or_default()["roles"].clone(),
+        Err(error) => detail["rolesError"] = json!(CmdError::from(error).code),
+    }
+    match bot.state.scoped_history_policy(space.to_owned()).await {
+        Ok(policy) => {
+            detail["historyPolicy"] = to_json(&policy).unwrap_or_default()["policy"].clone()
+        }
+        Err(error) => detail["historyPolicyError"] = json!(CmdError::from(error).code),
+    }
+    match bot.state.scoped_join_policy(space.to_owned()).await {
+        Ok(policy) => detail["joinPolicy"] = to_json(&policy).unwrap_or_default()["policy"].clone(),
+        Err(error) => detail["joinPolicyError"] = json!(CmdError::from(error).code),
+    }
+    detail
+}
+
+/// Fetches each named file as the viewer's download does, saves it as the
+/// export does, and hashes what was saved: `items` are
+/// `{ key, kind: "dm", peer, nonce, fileName }` or
+/// `{ key, kind: "space", spaceId, channelId, nonce, fileName }`.
+async fn fetch_verify(bot: &Arc<Bot>, a: &Args<'_>) -> CmdResult {
+    let items =
+        a.0.get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+    let mut tasks = tokio::task::JoinSet::new();
+    let slots = Arc::new(tokio::sync::Semaphore::new(3));
+    for (index, item) in items.into_iter().enumerate() {
+        let bot = Arc::clone(bot);
+        let slots = Arc::clone(&slots);
+        tasks.spawn(async move {
+            let _slot = slots.acquire_owned().await;
+            (index, verify_one(&bot, &item).await)
+        });
+    }
+    let mut results = Vec::new();
+    while let Some(joined) = tasks.join_next().await {
+        if let Ok(result) = joined {
+            results.push(result);
+        }
+    }
+    results.sort_by_key(|(index, _)| *index);
+    Ok(json!({ "results": results.into_iter().map(|(_, result)| result).collect::<Vec<_>>() }))
+}
+
+fn expected_metadata(attachment: &Value) -> Result<ReceivedAttachmentExpectedMetadata, CmdError> {
+    serde_json::from_value(json!({
+        "fileName": attachment["fileName"],
+        "mediaType": attachment["mediaType"],
+        "plaintextBytes": attachment["plaintextBytes"],
+    }))
+    .map_err(|error| CmdError::new("attachment_metadata", error.to_string()))
+}
+
+fn is_transient(code: &str) -> bool {
+    code.contains("unreachable")
+        || code.contains("network_unavailable")
+        || code.contains("transfer")
+        || code.contains("no_connected_peer")
+        || code.contains("peers_refused")
+        || code.contains("content_unavailable")
+        || code == "state_unavailable"
+        || code == "attachment_fetch_cancelled"
+}
+
+async fn verify_one(bot: &Bot, item: &Value) -> Value {
+    let started = now_ms();
+    let key = item["key"].clone();
+    let folder = bot.work_dir.join("verify").join(format!(
+        "{}-{}",
+        now_ms(),
+        crate::prng::fnv1a(item.to_string().as_bytes())
+    ));
+    // A fetch the app never answers must not hold the rest: each item has
+    // its own deadline (`timeoutMs`, else 180 s), and its stages are logged.
+    let deadline = Duration::from_millis(item["timeoutMs"].as_u64().unwrap_or(180_000));
+    tracing::info!(target: "swarm", key = %key, "file verify: start");
+    let stage = std::sync::Mutex::new("lookup");
+    let result =
+        match tokio::time::timeout(deadline, verify_inner(bot, item, &folder, &stage)).await {
+            Ok(result) => result,
+            Err(_) => Err(CmdError::new(
+                "fetch_hung",
+                format!(
+                    "no outcome within {} s, stuck in {}",
+                    deadline.as_secs(),
+                    stage.lock().map_or("?", |stage| *stage)
+                ),
+            )),
+        };
+    tracing::info!(
+        target: "swarm",
+        key = %key,
+        ok = result.is_ok(),
+        error = result.as_ref().err().map(|error| error.code.as_str()).unwrap_or(""),
+        ms = now_ms().saturating_sub(started),
+        "file verify: done"
+    );
+    let _ = std::fs::remove_dir_all(&folder);
+    match result {
+        Ok((sha256, size, attempts)) => json!({
+            "key": key,
+            "ok": true,
+            "sha256": sha256,
+            "size": size,
+            "attempts": attempts,
+            "ms": now_ms().saturating_sub(started),
+        }),
+        Err(error) => json!({
+            "key": key,
+            "ok": false,
+            "error": error.code,
+            "detail": error.detail,
+            "ms": now_ms().saturating_sub(started),
+        }),
+    }
+}
+
+async fn verify_inner(
+    bot: &Bot,
+    item: &Value,
+    folder: &std::path::Path,
+    stage: &std::sync::Mutex<&'static str>,
+) -> Result<(String, u64, u32), CmdError> {
+    let set_stage = |name: &'static str| {
+        if let Ok(mut stage) = stage.lock() {
+            *stage = name;
+        }
+    };
+    let a = Args(item);
+    let nonce = a.str("nonce")?;
+    let file_name = a.str("fileName")?;
+    std::fs::create_dir_all(folder)
+        .map_err(|error| CmdError::new("work_dir", error.to_string()))?;
+    let mut attempts = 0;
+    let destination = match a.str("kind")?.as_str() {
+        "dm" => {
+            let peer = a.str("peer")?;
+            let message = view::find_dm(bot, &peer, &nonce).await?;
+            let delivery = str_field(&message, "deliveryId")
+                .unwrap_or_default()
+                .to_owned();
+            let attachment = message["attachments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|attachment| str_field(attachment, "fileName") == Some(file_name.as_str()))
+                .cloned()
+                .ok_or_else(|| CmdError::new("attachment_not_listed", file_name.clone()))?;
+            let content = str_field(&attachment, "contentId")
+                .unwrap_or_default()
+                .to_owned();
+            let metadata = expected_metadata(&attachment)?;
+            tracing::info!(target: "swarm", nonce = %nonce, file = %file_name, "file verify: DM fetch");
+            set_stage("dm_fetch_attachment");
+            loop {
+                attempts += 1;
+                match bot
+                    .state
+                    .dm_fetch_attachment(
+                        peer.clone(),
+                        delivery.clone(),
+                        content.clone(),
+                        ReceivedAttachmentFetchPurpose::Manual,
+                        metadata.clone(),
+                    )
+                    .await
+                {
+                    Ok(_) => break,
+                    Err(error) => {
+                        let error = CmdError::from(error);
+                        if attempts >= 4 || !is_transient(&error.code) {
+                            return Err(error);
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(5 * u64::from(attempts))).await;
+            }
+            set_stage("dm export");
+            tracing::info!(target: "swarm", nonce = %nonce, file = %file_name, "file verify: DM export");
+            let exported = to_json(
+                &swarm_hooks::export_dm_attachment(&bot.state, peer, delivery, content, folder)
+                    .await?,
+            )?;
+            exported["destination"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        }
+        "space" => {
+            let space = a.str("spaceId")?;
+            let channel = a.str("channelId")?;
+            let message = view::find_space_message(bot, &space, &channel, &nonce).await?;
+            let operation = str_field(&message, "createOperationId")
+                .unwrap_or_default()
+                .to_owned();
+            let attachment = message["content"]["attachments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|attachment| str_field(attachment, "fileName") == Some(file_name.as_str()))
+                .cloned()
+                .ok_or_else(|| CmdError::new("attachment_not_listed", file_name.clone()))?;
+            let origin = str_field(&attachment, "originOperationId")
+                .unwrap_or_default()
+                .to_owned();
+            let metadata = expected_metadata(&attachment)?;
+            tracing::info!(target: "swarm", nonce = %nonce, file = %file_name, "file verify: Space fetch");
+            set_stage("scoped_fetch_attachment");
+            loop {
+                attempts += 1;
+                match bot
+                    .state
+                    .scoped_fetch_attachment(
+                        space.clone(),
+                        channel.clone(),
+                        operation.clone(),
+                        origin.clone(),
+                        ReceivedAttachmentFetchPurpose::Manual,
+                        metadata.clone(),
+                    )
+                    .await
+                {
+                    Ok(_) => break,
+                    Err(error) => {
+                        let error = CmdError::from(error);
+                        if attempts >= 4 || !is_transient(&error.code) {
+                            return Err(error);
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(5 * u64::from(attempts))).await;
+            }
+            set_stage("space export");
+            tracing::info!(target: "swarm", nonce = %nonce, file = %file_name, "file verify: Space export");
+            let exported = to_json(
+                &swarm_hooks::export_scoped_attachment(
+                    &bot.state, space, channel, operation, origin, folder,
+                )
+                .await?,
+            )?;
+            exported["destination"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        }
+        other => return Err(CmdError::bad_args(format!("unknown kind {other}"))),
+    };
+    set_stage("hash");
+    let path = PathBuf::from(destination);
+    let (sha256, size) = tokio::task::spawn_blocking(move || files::sha256_file(&path))
+        .await
+        .map_err(|error| CmdError::new("hash", error.to_string()))?
+        .map_err(|error| CmdError::new("hash", error.to_string()))?;
+    Ok((sha256, size, attempts))
+}

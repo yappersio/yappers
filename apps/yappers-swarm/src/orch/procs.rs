@@ -1,0 +1,820 @@
+//! The bot processes: spawning one per device on its own data directory,
+//! the request/response plumbing, kills (hard) and quits (graceful),
+//! restarts on the same data directory, crash supervision, and the OS
+//! process samples. On Windows every bot belongs to a job object that kills
+//! it when the orchestrator ends, however it ends.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+    process::Stdio,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    sync::{mpsc, oneshot, watch},
+};
+
+use crate::{
+    now_ms,
+    protocol::{self, Request, Response},
+};
+
+/// What a bot is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Spawned, not ready yet.
+    Starting,
+    /// Ready for commands.
+    Online,
+    /// Not running (killed, quit, crashed, or never started).
+    Offline,
+}
+
+/// Something a bot told, or that happened to it.
+#[derive(Clone, Debug)]
+pub enum FleetEvent {
+    Ready {
+        device: String,
+        generation: u64,
+        at: u64,
+        info: Value,
+    },
+    Fatal {
+        device: String,
+        at: u64,
+        error: String,
+    },
+    Seen {
+        device: String,
+        nonce: String,
+        at: u64,
+        /// `event` (an invalidation named the conversation or channel) or
+        /// `poll` (the periodic reread).
+        via: String,
+    },
+    Panic {
+        device: String,
+        at: u64,
+        cmd: String,
+        message: String,
+    },
+    Exited {
+        device: String,
+        generation: u64,
+        at: u64,
+        code: Option<i32>,
+        expected: bool,
+    },
+}
+
+/// Why a call did not answer with a result.
+#[derive(Clone, Debug)]
+pub enum CallError {
+    /// The app refused or failed: its own error code.
+    App {
+        code: String,
+        detail: Option<String>,
+    },
+    /// No answer within the timeout.
+    Timeout,
+    /// The process ended while the call was outstanding.
+    Exited,
+    /// The bot was not online within the wait.
+    Offline,
+    Harness(String),
+}
+
+impl CallError {
+    #[must_use]
+    pub fn code(&self) -> String {
+        match self {
+            Self::App { code, .. } => code.clone(),
+            Self::Timeout => "timeout".to_owned(),
+            Self::Exited => "bot_exited".to_owned(),
+            Self::Offline => "bot_offline".to_owned(),
+            Self::Harness(_) => "harness".to_owned(),
+        }
+    }
+
+    #[must_use]
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            Self::App { detail, .. } => detail.clone(),
+            Self::Harness(detail) => Some(detail.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// A result with the bot's own timing.
+#[derive(Clone, Debug)]
+pub struct Answer {
+    pub result: Value,
+    pub started_ms: u64,
+    pub finished_ms: u64,
+}
+
+struct Running {
+    generation: u64,
+    stdin: mpsc::UnboundedSender<String>,
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Response>>>>,
+    kill: mpsc::UnboundedSender<()>,
+}
+
+pub struct BotSlot {
+    pub id: String,
+    pub data_dir: PathBuf,
+    pub work_dir: PathBuf,
+    pub log: PathBuf,
+    pub stderr: PathBuf,
+    running: tokio::sync::Mutex<Option<Running>>,
+    status: watch::Sender<Status>,
+    generation: AtomicU64,
+    pub restarts: AtomicU32,
+    pub fatal_starts: AtomicU32,
+    expected_exit: AtomicBool,
+    next_request: AtomicU64,
+    pid: AtomicU32,
+}
+
+impl BotSlot {
+    #[must_use]
+    pub fn status(&self) -> Status {
+        *self.status.borrow()
+    }
+
+    #[must_use]
+    pub fn is_online(&self) -> bool {
+        self.status() == Status::Online
+    }
+
+    /// The running process id, `0` when none runs.
+    #[must_use]
+    pub fn pid(&self) -> u32 {
+        self.pid.load(Ordering::Acquire)
+    }
+}
+
+/// How bots are started.
+pub struct LaunchConfig {
+    pub bot_exe: PathBuf,
+    pub env: Vec<(String, String)>,
+    pub worker_threads: u32,
+    pub log_filter: String,
+    pub poll_ms: u64,
+}
+
+pub struct Fleet {
+    launch: LaunchConfig,
+    bots: BTreeMap<String, Arc<BotSlot>>,
+    events: mpsc::UnboundedSender<FleetEvent>,
+    job: job::Job,
+    shutting_down: AtomicBool,
+    /// Bots that exited unexpectedly (a crash), for the supervisor to start
+    /// again, as the person would.
+    crashed: mpsc::UnboundedSender<String>,
+}
+
+/// Restarts a crashed bot after a pause, unless it keeps failing to start.
+fn spawn_supervisor(fleet: Arc<Fleet>, mut crashed: mpsc::UnboundedReceiver<String>) {
+    tokio::spawn(async move {
+        while let Some(id) = crashed.recv().await {
+            let Some(slot) = fleet.slot(&id) else {
+                continue;
+            };
+            let fleet = Arc::clone(&fleet);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                if slot.fatal_starts.load(Ordering::Acquire) < 3
+                    && !fleet.shutting_down.load(Ordering::Acquire)
+                {
+                    let _ = fleet.start(&slot).await;
+                }
+            });
+        }
+    });
+}
+
+impl Fleet {
+    pub fn new(
+        launch: LaunchConfig,
+        devices: Vec<(String, PathBuf)>,
+        events: mpsc::UnboundedSender<FleetEvent>,
+    ) -> Result<Arc<Self>, String> {
+        let job = job::Job::new()?;
+        let bots = devices
+            .into_iter()
+            .map(|(id, root)| {
+                let slot = BotSlot {
+                    id: id.clone(),
+                    data_dir: root.join("data"),
+                    work_dir: root.join("work"),
+                    log: root.join("bot.log"),
+                    stderr: root.join("stderr.log"),
+                    running: tokio::sync::Mutex::new(None),
+                    status: watch::channel(Status::Offline).0,
+                    generation: AtomicU64::new(0),
+                    restarts: AtomicU32::new(0),
+                    fatal_starts: AtomicU32::new(0),
+                    expected_exit: AtomicBool::new(false),
+                    next_request: AtomicU64::new(1),
+                    pid: AtomicU32::new(0),
+                };
+                (id, Arc::new(slot))
+            })
+            .collect();
+        let (crashed, crashes) = mpsc::unbounded_channel();
+        let fleet = Arc::new(Self {
+            launch,
+            bots,
+            events,
+            job,
+            shutting_down: AtomicBool::new(false),
+            crashed,
+        });
+        spawn_supervisor(Arc::clone(&fleet), crashes);
+        Ok(fleet)
+    }
+
+    #[must_use]
+    pub fn slot(&self, id: &str) -> Option<Arc<BotSlot>> {
+        self.bots.get(id).cloned()
+    }
+
+    pub fn slots(&self) -> impl Iterator<Item = &Arc<BotSlot>> {
+        self.bots.values()
+    }
+
+    pub fn begin_shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+    }
+
+    /// Spawns `slot`'s bot (a restart reuses its data directory).
+    pub async fn start(self: &Arc<Self>, slot: &Arc<BotSlot>) -> Result<(), String> {
+        let mut running = slot.running.lock().await;
+        if running.is_some() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&slot.data_dir).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&slot.work_dir).map_err(|error| error.to_string())?;
+        let stderr = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&slot.stderr)
+            .map_err(|error| error.to_string())?;
+        let generation = slot.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        if generation > 1 {
+            slot.restarts.fetch_add(1, Ordering::AcqRel);
+        }
+        let mut command = tokio::process::Command::new(&self.launch.bot_exe);
+        command
+            .arg("--name")
+            .arg(&slot.id)
+            .arg("--data-dir")
+            .arg(&slot.data_dir)
+            .arg("--work-dir")
+            .arg(&slot.work_dir)
+            .arg("--log")
+            .arg(&slot.log)
+            .arg("--worker-threads")
+            .arg(self.launch.worker_threads.to_string())
+            .arg("--log-filter")
+            .arg(&self.launch.log_filter)
+            .arg("--poll-ms")
+            .arg(self.launch.poll_ms.to_string())
+            .envs(self.launch.env.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(stderr))
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        {
+            // No console window, and no Ctrl+C from the orchestrator's console:
+            // the orchestrator ends its bots itself (and the job object does
+            // when it cannot).
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+        }
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = command.spawn().map_err(|error| format!("spawn: {error}"))?;
+        self.job.assign(&child);
+        let pid = child.id().unwrap_or(0);
+        slot.pid.store(pid, Ordering::Release);
+        slot.expected_exit.store(false, Ordering::Release);
+        let stdin = child.stdin.take().ok_or("no stdin")?;
+        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Response>>>> = Arc::default();
+        let (line_sender, mut lines) = mpsc::unbounded_channel::<String>();
+        let (kill_sender, mut kill) = mpsc::unbounded_channel::<()>();
+        tokio::spawn(async move {
+            let mut stdin = stdin;
+            while let Some(line) = lines.recv().await {
+                if stdin.write_all(line.as_bytes()).await.is_err()
+                    || stdin.write_all(b"\n").await.is_err()
+                    || stdin.flush().await.is_err()
+                {
+                    break;
+                }
+            }
+        });
+        {
+            let pending = Arc::clone(&pending);
+            let events = self.events.clone();
+            let slot = Arc::clone(slot);
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stdout).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                        continue;
+                    };
+                    if value.get("id").is_some() && value.get("ok").is_some() {
+                        if let Ok(response) = serde_json::from_value::<Response>(value)
+                            && let Some(waiter) = pending
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .remove(&response.id)
+                        {
+                            let _ = waiter.send(response);
+                        }
+                        continue;
+                    }
+                    handle_event(&slot, generation, &value, &events);
+                }
+            });
+        }
+        {
+            let fleet = Arc::clone(self);
+            let slot = Arc::clone(slot);
+            let pending = Arc::clone(&pending);
+            tokio::spawn(async move {
+                let status = tokio::select! {
+                    status = child.wait() => status.ok(),
+                    _ = kill.recv() => {
+                        let _ = child.start_kill();
+                        child.wait().await.ok()
+                    }
+                };
+                fleet
+                    .on_exit(
+                        &slot,
+                        generation,
+                        status.and_then(|status| status.code()),
+                        &pending,
+                    )
+                    .await;
+            });
+        }
+        *running = Some(Running {
+            generation,
+            stdin: line_sender,
+            pending,
+            kill: kill_sender,
+        });
+        slot.status.send_replace(Status::Starting);
+        Ok(())
+    }
+
+    async fn on_exit(
+        &self,
+        slot: &Arc<BotSlot>,
+        generation: u64,
+        code: Option<i32>,
+        pending: &Arc<Mutex<HashMap<u64, oneshot::Sender<Response>>>>,
+    ) {
+        let expected = slot.expected_exit.load(Ordering::Acquire)
+            || self.shutting_down.load(Ordering::Acquire);
+        {
+            let mut running = slot.running.lock().await;
+            if running
+                .as_ref()
+                .is_some_and(|running| running.generation == generation)
+            {
+                *running = None;
+                slot.pid.store(0, Ordering::Release);
+                slot.status.send_replace(Status::Offline);
+            }
+        }
+        pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        let _ = self.events.send(FleetEvent::Exited {
+            device: slot.id.clone(),
+            generation,
+            at: now_ms(),
+            code,
+            expected,
+        });
+        if !expected && !self.shutting_down.load(Ordering::Acquire) {
+            // A crash: the person starts the app again.
+            let _ = self.crashed.send(slot.id.clone());
+        }
+    }
+
+    /// Waits until `slot` is online, up to `wait`.
+    pub async fn wait_online(&self, slot: &BotSlot, wait: Duration) -> bool {
+        let mut status = slot.status.subscribe();
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            if *status.borrow_and_update() == Status::Online {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, status.changed())
+                .await
+                .is_err()
+            {
+                return false;
+            }
+        }
+    }
+
+    /// Sends `cmd` to `slot` and waits for its answer.
+    pub async fn call(
+        &self,
+        slot: &BotSlot,
+        cmd: &str,
+        args: Value,
+        timeout: Duration,
+    ) -> Result<Answer, CallError> {
+        if !slot.is_online() {
+            return Err(CallError::Offline);
+        }
+        let (stdin, pending) = {
+            let running = slot.running.lock().await;
+            let Some(running) = running.as_ref() else {
+                return Err(CallError::Offline);
+            };
+            (running.stdin.clone(), Arc::clone(&running.pending))
+        };
+        let id = slot.next_request.fetch_add(1, Ordering::AcqRel);
+        let (answer, waiter) = oneshot::channel();
+        pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, answer);
+        let line = serde_json::to_string(&Request {
+            id,
+            cmd: cmd.to_owned(),
+            args,
+        })
+        .map_err(|error| CallError::Harness(error.to_string()))?;
+        if stdin.send(line).is_err() {
+            pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&id);
+            return Err(CallError::Exited);
+        }
+        match tokio::time::timeout(timeout, waiter).await {
+            Ok(Ok(response)) => {
+                if response.ok {
+                    Ok(Answer {
+                        result: response.result.unwrap_or(Value::Null),
+                        started_ms: response.started_ms,
+                        finished_ms: response.finished_ms,
+                    })
+                } else {
+                    let error = response.error.unwrap_or(protocol::ErrorBody {
+                        code: "unknown".to_owned(),
+                        detail: None,
+                    });
+                    Err(CallError::App {
+                        code: error.code,
+                        detail: error.detail,
+                    })
+                }
+            }
+            Ok(Err(_)) => Err(CallError::Exited),
+            Err(_) => {
+                pending
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id);
+                Err(CallError::Timeout)
+            }
+        }
+    }
+
+    /// Ends `slot`'s bot at once (TerminateProcess / kill -9).
+    pub async fn kill(&self, slot: &BotSlot) {
+        slot.expected_exit.store(true, Ordering::Release);
+        let kill = slot
+            .running
+            .lock()
+            .await
+            .as_ref()
+            .map(|running| running.kill.clone());
+        if let Some(kill) = kill {
+            let _ = kill.send(());
+            self.wait_offline(slot, Duration::from_secs(20)).await;
+        }
+    }
+
+    /// Asks `slot`'s bot to shut its network down and exit; kills it when it
+    /// has not within `grace`.
+    pub async fn quit(&self, slot: &BotSlot, grace: Duration) {
+        slot.expected_exit.store(true, Ordering::Release);
+        let _ = self
+            .call(slot, "quit", json!({}), Duration::from_secs(5))
+            .await;
+        if !self.wait_offline(slot, grace).await {
+            self.kill(slot).await;
+        }
+    }
+
+    async fn wait_offline(&self, slot: &BotSlot, wait: Duration) -> bool {
+        let mut status = slot.status.subscribe();
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            if *status.borrow_and_update() == Status::Offline {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, status.changed())
+                .await
+                .is_err()
+            {
+                return false;
+            }
+        }
+    }
+
+    /// Ends every bot (at the end of the run, or on Ctrl+C).
+    pub async fn stop_all(&self, graceful: bool) {
+        self.begin_shutdown();
+        let mut tasks = tokio::task::JoinSet::new();
+        for slot in self.bots.values() {
+            let slot = Arc::clone(slot);
+            let fleet_kill = slot
+                .running
+                .lock()
+                .await
+                .as_ref()
+                .map(|running| (running.kill.clone(), running.stdin.clone()));
+            let Some((kill, stdin)) = fleet_kill else {
+                continue;
+            };
+            slot.expected_exit.store(true, Ordering::Release);
+            tasks.spawn(async move {
+                if graceful {
+                    let _ = stdin.send(
+                        serde_json::to_string(&Request {
+                            id: 0,
+                            cmd: "quit".to_owned(),
+                            args: json!({}),
+                        })
+                        .unwrap_or_default(),
+                    );
+                    let mut status = slot.status.subscribe();
+                    let _ = tokio::time::timeout(Duration::from_secs(25), async {
+                        while *status.borrow_and_update() != Status::Offline {
+                            if status.changed().await.is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .await;
+                }
+                let _ = kill.send(());
+            });
+        }
+        while tasks.join_next().await.is_some() {}
+    }
+}
+
+fn handle_event(
+    slot: &Arc<BotSlot>,
+    generation: u64,
+    value: &Value,
+    events: &mpsc::UnboundedSender<FleetEvent>,
+) {
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let at = value
+        .get("at")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(now_ms);
+    match value.get("event").and_then(Value::as_str) {
+        Some(protocol::EVENT_SEEN) => {
+            let _ = events.send(FleetEvent::Seen {
+                device: slot.id.clone(),
+                nonce: text("nonce"),
+                at,
+                via: text("via"),
+            });
+        }
+        Some(protocol::EVENT_READY) => {
+            if slot.generation.load(Ordering::Acquire) == generation {
+                slot.fatal_starts.store(0, Ordering::Release);
+                slot.status.send_replace(Status::Online);
+            }
+            let _ = events.send(FleetEvent::Ready {
+                device: slot.id.clone(),
+                generation,
+                at: now_ms(),
+                info: value.get("info").cloned().unwrap_or(Value::Null),
+            });
+        }
+        Some(protocol::EVENT_FATAL) => {
+            slot.fatal_starts.fetch_add(1, Ordering::AcqRel);
+            let _ = events.send(FleetEvent::Fatal {
+                device: slot.id.clone(),
+                at: now_ms(),
+                error: text("error"),
+            });
+        }
+        Some(protocol::EVENT_PANIC) => {
+            let _ = events.send(FleetEvent::Panic {
+                device: slot.id.clone(),
+                at: now_ms(),
+                cmd: text("cmd"),
+                message: text("message"),
+            });
+        }
+        _ => {}
+    }
+}
+
+/// One OS sample of a process: resident memory, private memory and CPU time.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProcessSample {
+    pub rss_bytes: u64,
+    pub private_bytes: u64,
+    pub cpu_ms: u64,
+}
+
+/// Samples the process `pid`; `None` when it cannot be read.
+#[must_use]
+pub fn sample_process(pid: u32) -> Option<ProcessSample> {
+    job::sample(pid)
+}
+
+#[cfg(windows)]
+mod job {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, FILETIME, HANDLE},
+        System::{
+            JobObjects::{
+                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+                SetInformationJobObject,
+            },
+            ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+            Threading::{
+                GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+            },
+        },
+    };
+
+    use super::ProcessSample;
+
+    /// A job object whose processes end when its last handle closes: with
+    /// the orchestrator.
+    pub struct Job(HANDLE);
+
+    // The handle is only passed to thread-safe kernel calls.
+    unsafe impl Send for Job {}
+    unsafe impl Sync for Job {}
+
+    impl Job {
+        pub fn new() -> Result<Self, String> {
+            // SAFETY: plain kernel object creation; the handle is checked.
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if handle.is_null() {
+                return Err("CreateJobObjectW failed".to_owned());
+            }
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: `limits` is a live, correctly sized structure.
+            let set = unsafe {
+                SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&limits).cast(),
+                    u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+                        .unwrap_or(0),
+                )
+            };
+            if set == 0 {
+                return Err("SetInformationJobObject failed".to_owned());
+            }
+            Ok(Self(handle))
+        }
+
+        pub fn assign(&self, child: &tokio::process::Child) {
+            if let Some(handle) = child.raw_handle() {
+                // SAFETY: both handles are live; failure only loses the guarantee.
+                unsafe {
+                    AssignProcessToJobObject(self.0, handle as HANDLE);
+                }
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: the handle is ours.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    fn filetime_100ns(time: FILETIME) -> u64 {
+        (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+    }
+
+    pub fn sample(pid: u32) -> Option<ProcessSample> {
+        if pid == 0 {
+            return None;
+        }
+        // SAFETY: a query-only handle, closed below.
+        let process =
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid) };
+        if process.is_null() {
+            return None;
+        }
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+            cb: u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>()).unwrap_or(0),
+            ..PROCESS_MEMORY_COUNTERS_EX::default()
+        };
+        let mut creation = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        // SAFETY: the out-pointers are live locals of the right types.
+        let (memory_ok, times_ok) = unsafe {
+            (
+                K32GetProcessMemoryInfo(
+                    process,
+                    std::ptr::from_mut(&mut counters).cast(),
+                    counters.cb,
+                ),
+                GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user),
+            )
+        };
+        // SAFETY: the handle is ours.
+        unsafe {
+            CloseHandle(process);
+        }
+        if memory_ok == 0 || times_ok == 0 {
+            return None;
+        }
+        Some(ProcessSample {
+            rss_bytes: counters.WorkingSetSize as u64,
+            private_bytes: counters.PrivateUsage as u64,
+            cpu_ms: (filetime_100ns(kernel) + filetime_100ns(user)) / 10_000,
+        })
+    }
+}
+
+#[cfg(not(windows))]
+mod job {
+    use super::ProcessSample;
+
+    /// Off Windows the bots end with their stdin (they exit when the
+    /// orchestrator's pipe closes) and with `kill_on_drop`.
+    pub struct Job;
+
+    impl Job {
+        #[allow(clippy::unnecessary_wraps)]
+        pub fn new() -> Result<Self, String> {
+            Ok(Self)
+        }
+
+        pub fn assign(&self, _child: &tokio::process::Child) {}
+    }
+
+    pub fn sample(pid: u32) -> Option<ProcessSample> {
+        // Linux: /proc/<pid>/statm (pages) and /proc/<pid>/stat (ticks).
+        let statm = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok()?;
+        let mut fields = statm.split_whitespace();
+        let _size: u64 = fields.next()?.parse().ok()?;
+        let resident: u64 = fields.next()?.parse().ok()?;
+        let shared: u64 = fields.next()?.parse().ok()?;
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let after = stat.rsplit_once(')')?.1;
+        let parts: Vec<&str> = after.split_whitespace().collect();
+        let utime: u64 = parts.get(11)?.parse().ok()?;
+        let stime: u64 = parts.get(12)?.parse().ok()?;
+        let page = 4096;
+        Some(ProcessSample {
+            rss_bytes: resident * page,
+            private_bytes: resident.saturating_sub(shared) * page,
+            cpu_ms: (utime + stime) * 10,
+        })
+    }
+}

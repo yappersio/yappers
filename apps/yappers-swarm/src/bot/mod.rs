@@ -1,0 +1,355 @@
+//! One headless Yappers device.
+//!
+//! The bot opens the real app core over its own data directory through
+//! `hub-desktop`'s test-only `swarm_hooks` (the same `DesktopState` the
+//! Tauri commands drive), starts the app's background services, and then
+//! serves the JSON-lines protocol of [`crate::protocol`]: each request line
+//! on stdin runs as its own task and is answered on stdout; the
+//! [`watcher`] reports every item marker the device reads for the first
+//! time. Everything else goes to the bot's own log file.
+
+mod commands;
+mod view;
+mod watcher;
+
+use std::{
+    io::{BufRead, Write},
+    path::PathBuf,
+    process::ExitCode,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use clap::Parser;
+use hub_desktop_lib::swarm_hooks::{self, CommandError, DesktopState, DesktopStateError};
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::sync::{Notify, mpsc};
+
+use crate::{now_ms, protocol};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "yappers-bot",
+    about = "One headless Yappers device for the bot swarm"
+)]
+pub struct BotArgs {
+    /// This device's name in the run (log lines and events carry it).
+    #[arg(long)]
+    pub name: String,
+    /// The app's data directory for this device.
+    #[arg(long)]
+    pub data_dir: PathBuf,
+    /// Scratch space for generated attachments and saved files.
+    #[arg(long)]
+    pub work_dir: PathBuf,
+    /// The log file (appended).
+    #[arg(long)]
+    pub log: PathBuf,
+    /// The app's resource directory (where a bundled operator mailbox route
+    /// is found); `HUB_OPERATOR_MAILBOX` takes precedence.
+    #[arg(long)]
+    pub resource_dir: Option<PathBuf>,
+    #[arg(long, default_value_t = 4)]
+    pub worker_threads: usize,
+    #[arg(long, default_value = "info")]
+    pub log_filter: String,
+    /// How often the watcher rereads every conversation and channel even
+    /// without an invalidation.
+    #[arg(long, default_value_t = 15_000)]
+    pub poll_ms: u64,
+}
+
+/// The bot binary's entry point.
+#[must_use]
+pub fn main_entry() -> ExitCode {
+    let args = BotArgs::parse();
+    if let Err(error) = init_logging(&args) {
+        eprintln!("yappers-bot: log file: {error}");
+        return ExitCode::from(2);
+    }
+    install_panic_hook(args.name.clone());
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(args.worker_threads.max(2))
+        .thread_name("bot-worker")
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("yappers-bot: runtime: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let code = runtime.block_on(run(args));
+    runtime.shutdown_timeout(Duration::from_secs(5));
+    code
+}
+
+fn init_logging(args: &BotArgs) -> std::io::Result<()> {
+    if let Some(parent) = args.log.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&args.log)?;
+    let filter = tracing_subscriber::EnvFilter::try_new(&args.log_filter)
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(Mutex::new(file))
+        .with_ansi(false)
+        .with_target(true)
+        .with_thread_ids(true)
+        .try_init();
+    Ok(())
+}
+
+fn install_panic_hook(name: String) {
+    std::panic::set_hook(Box::new(move |info| {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        tracing::error!(target: "swarm", bot = %name, "PANIC: {info}\n{backtrace}");
+        eprintln!("PANIC in bot {name}: {info}\n{backtrace}");
+    }));
+}
+
+/// The stdout side of the protocol: one JSON value per line, flushed at once.
+#[derive(Clone)]
+pub struct Output {
+    stdout: Arc<Mutex<std::io::Stdout>>,
+}
+
+impl Output {
+    fn new() -> Self {
+        Self {
+            stdout: Arc::new(Mutex::new(std::io::stdout())),
+        }
+    }
+
+    pub fn send(&self, value: &impl Serialize) {
+        let Ok(mut line) = serde_json::to_string(value) else {
+            return;
+        };
+        line.push('\n');
+        let mut stdout = self
+            .stdout
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = stdout.write_all(line.as_bytes());
+        let _ = stdout.flush();
+    }
+
+    pub fn event(&self, value: &Value) {
+        self.send(value);
+    }
+}
+
+/// What every command handler reaches.
+pub struct Bot {
+    pub name: String,
+    pub state: Arc<DesktopState>,
+    pub out: Output,
+    pub work_dir: PathBuf,
+    pub watcher: Arc<watcher::Watcher>,
+    pub quit: Notify,
+    /// The synthetic audio device voice media opens on.
+    pub voice: swarm_hooks::SyntheticVoice,
+}
+
+/// A refused or failed command (see [`protocol::ErrorBody`]).
+#[derive(Debug)]
+pub struct CmdError {
+    pub code: String,
+    pub detail: Option<String>,
+}
+
+impl CmdError {
+    pub fn new(code: &str, detail: impl Into<String>) -> Self {
+        Self {
+            code: code.to_owned(),
+            detail: Some(detail.into()),
+        }
+    }
+
+    pub fn bad_args(detail: impl Into<String>) -> Self {
+        Self::new("bad_args", detail)
+    }
+}
+
+impl From<DesktopStateError> for CmdError {
+    fn from(error: DesktopStateError) -> Self {
+        let detail = format!("{error:?}");
+        let command = CommandError::from(error);
+        let code = serde_json::to_value(&command)
+            .ok()
+            .and_then(|value| value.get("code").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_else(|| "unknown".to_owned());
+        Self {
+            code,
+            detail: Some(detail),
+        }
+    }
+}
+
+pub type CmdResult = Result<Value, CmdError>;
+
+async fn run(args: BotArgs) -> ExitCode {
+    let out = Output::new();
+    tracing::info!(target: "swarm", bot = %args.name, pid = std::process::id(), "bot starting");
+    if let Err(error) = std::fs::create_dir_all(&args.work_dir) {
+        out.event(
+            &json!({ "event": protocol::EVENT_FATAL, "error": format!("work dir: {error}") }),
+        );
+        return ExitCode::from(3);
+    }
+    let opened_at = now_ms();
+    let state = match swarm_hooks::open(args.data_dir.clone(), args.resource_dir.clone()).await {
+        Ok(state) => state,
+        Err(error) => {
+            tracing::error!(target: "swarm", %error, "store did not open");
+            out.event(&json!({ "event": protocol::EVENT_FATAL, "error": error }));
+            return ExitCode::from(3);
+        }
+    };
+    let voice = swarm_hooks::SyntheticVoice::install(&state, args.work_dir.join("voice.jsonl"));
+    let invalidations = swarm_hooks::start_services(&state);
+    let bot = Arc::new(Bot {
+        name: args.name.clone(),
+        state,
+        out: out.clone(),
+        work_dir: args.work_dir.clone(),
+        watcher: Arc::new(watcher::Watcher::new(Duration::from_millis(args.poll_ms))),
+        quit: Notify::new(),
+        voice,
+    });
+    watcher::spawn(Arc::clone(&bot), invalidations);
+    let info = commands::info(&bot)
+        .await
+        .unwrap_or_else(|error| json!({ "error": error.code }));
+    tracing::info!(target: "swarm", open_ms = now_ms().saturating_sub(opened_at), "bot ready");
+    out.event(&json!({
+        "event": protocol::EVENT_READY,
+        "pid": std::process::id(),
+        "openMs": now_ms().saturating_sub(opened_at),
+        "info": info,
+    }));
+
+    let (lines, mut requests) = mpsc::unbounded_channel::<String>();
+    std::thread::Builder::new()
+        .name("bot-stdin".to_owned())
+        .spawn(move || {
+            let stdin = std::io::stdin();
+            for line in stdin.lock().lines() {
+                let Ok(line) = line else { break };
+                if lines.send(line).is_err() {
+                    break;
+                }
+            }
+        })
+        .ok();
+    loop {
+        tokio::select! {
+            line = requests.recv() => match line {
+                Some(line) => {
+                    if !line.trim().is_empty() {
+                        spawn_request(Arc::clone(&bot), line);
+                    }
+                }
+                None => {
+                    tracing::info!(target: "swarm", "stdin closed; shutting down");
+                    break;
+                }
+            },
+            () = bot.quit.notified() => {
+                tracing::info!(target: "swarm", "quit requested; shutting down");
+                break;
+            }
+        }
+    }
+    let shutdown =
+        tokio::time::timeout(Duration::from_secs(20), bot.state.shutdown_network()).await;
+    tracing::info!(
+        target: "swarm",
+        clean = shutdown.map(|outcome| outcome.is_clean()).ok(),
+        "network shut down"
+    );
+    ExitCode::SUCCESS
+}
+
+fn spawn_request(bot: Arc<Bot>, line: String) {
+    tokio::spawn(async move {
+        let started_ms = now_ms();
+        let request: protocol::Request = match serde_json::from_str(&line) {
+            Ok(request) => request,
+            Err(error) => {
+                tracing::warn!(target: "swarm", %error, "unparsable request line");
+                return;
+            }
+        };
+        let id = request.id;
+        let cmd = request.cmd.clone();
+        let task = tokio::spawn({
+            let bot = Arc::clone(&bot);
+            async move { commands::dispatch(&bot, &request.cmd, request.args).await }
+        });
+        let result = match task.await {
+            Ok(result) => result,
+            Err(error) => {
+                let message = if error.is_panic() {
+                    let payload = error.into_panic();
+                    payload
+                        .downcast_ref::<&str>()
+                        .map(|text| (*text).to_owned())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "non-string panic".to_owned())
+                } else {
+                    "cancelled".to_owned()
+                };
+                bot.out.event(&json!({
+                    "event": protocol::EVENT_PANIC,
+                    "cmd": cmd,
+                    "message": message,
+                }));
+                Err(CmdError::new("panic", message))
+            }
+        };
+        let finished_ms = now_ms();
+        let response = match result {
+            Ok(value) => {
+                tracing::info!(target: "swarm", id, cmd = %cmd, ms = finished_ms - started_ms, "ok");
+                protocol::Response {
+                    id,
+                    ok: true,
+                    result: Some(value),
+                    error: None,
+                    started_ms,
+                    finished_ms,
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "swarm",
+                    id,
+                    cmd = %cmd,
+                    ms = finished_ms - started_ms,
+                    code = %error.code,
+                    detail = ?error.detail,
+                    "failed"
+                );
+                protocol::Response {
+                    id,
+                    ok: false,
+                    result: None,
+                    error: Some(protocol::ErrorBody {
+                        code: error.code,
+                        detail: error.detail,
+                    }),
+                    started_ms,
+                    finished_ms,
+                }
+            }
+        };
+        bot.out.send(&response);
+    });
+}

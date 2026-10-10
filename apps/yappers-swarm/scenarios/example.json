@@ -1,0 +1,9 @@
+{
+  "seed": 7,
+  "activity": { "duration_s": 1200, "max_concurrent_actions": 16 },
+  "dms": { "messages": 800, "attachment_prob": 0.15 },
+  "spaces": { "count": 6, "messages": 800 },
+  "churn": { "device_share": 0.2, "min_offline_s": 30, "max_offline_s": 120, "kill_share": 0.75 },
+  "convergence": { "timeout_s": 420 },
+  "network": { "mailbox": "production" }
+}

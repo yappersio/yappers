@@ -1,0 +1,922 @@
+//! The orchestrator: plans the seeded scenario, spawns one bot per device,
+//! drives the plan ([`exec`]), waits for convergence, verifies every view
+//! ([`verify`]) and writes `target/swarm/<run-id>/` with the report.
+
+mod exec;
+mod ledger;
+mod plan;
+mod procs;
+mod report;
+mod resources;
+mod verify;
+mod voice;
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+use clap::Parser;
+use serde_json::{Value, json};
+
+use self::{
+    exec::Exec,
+    ledger::{EventLog, Ledger, SharedLedger},
+    procs::{Fleet, LaunchConfig},
+    resources::SharedResources,
+    verify::{AttachmentResults, Finding, Verification},
+};
+use crate::{config::Config, now_ms};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "yappers-swarm",
+    about = "Real-network bot swarm test for Yappers: spawns headless bots, drives a seeded scenario, verifies convergence"
+)]
+pub struct SwarmArgs {
+    /// The small preset: about 5 people on 8 processes, a few minutes.
+    #[arg(long)]
+    pub smoke: bool,
+    /// A JSON file merged over the preset (see docs/operations/bot-swarm.md).
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    /// Overrides the configuration's seed.
+    #[arg(long)]
+    pub seed: Option<u64>,
+    /// Overrides `network.mailbox`: `production`, `local` or `file:<path>`.
+    #[arg(long)]
+    pub mailbox: Option<String>,
+    /// Overrides `network.mode`: `public` or `local_only`.
+    #[arg(long)]
+    pub network: Option<String>,
+    /// Where run directories go; defaults to `target/swarm` beside the binary.
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+    /// The bot binary; defaults to `yappers-bot` beside this one.
+    #[arg(long)]
+    pub bot_exe: Option<PathBuf>,
+    /// Writes the configuration and the plan, then stops.
+    #[arg(long)]
+    pub plan_only: bool,
+}
+
+static START: OnceLock<Instant> = OnceLock::new();
+
+/// Time since the orchestrator started, for progress lines.
+#[must_use]
+pub fn clock() -> String {
+    let elapsed = START.get_or_init(Instant::now).elapsed().as_secs();
+    format!(
+        "{:02}:{:02}:{:02}",
+        elapsed / 3_600,
+        (elapsed / 60) % 60,
+        elapsed % 60
+    )
+}
+
+/// The orchestrator binary's entry point.
+#[must_use]
+pub fn main_entry() -> ExitCode {
+    let _ = START.set(Instant::now());
+    let args = SwarmArgs::parse();
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("yappers-swarm: runtime: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let code = runtime.block_on(run(args));
+    runtime.shutdown_timeout(Duration::from_secs(5));
+    code
+}
+
+/// UTC `YYYYMMDD-HHMMSS` of `ms`.
+fn stamp(ms: u64) -> String {
+    let secs = ms / 1_000;
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let rem = secs % 86_400;
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
+        rem / 3_600,
+        (rem / 60) % 60,
+        rem % 60
+    )
+}
+
+fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn write_json(path: &Path, value: &impl serde::Serialize) {
+    match serde_json::to_vec_pretty(value) {
+        Ok(bytes) => {
+            if let Err(error) = std::fs::write(path, bytes) {
+                eprintln!("yappers-swarm: {}: {error}", path.display());
+            }
+        }
+        Err(error) => eprintln!("yappers-swarm: {}: {error}", path.display()),
+    }
+}
+
+/// What the run keeps for the report, also on Ctrl+C.
+struct Run {
+    config: Config,
+    plan: plan::Plan,
+    run_id: String,
+    run_dir: PathBuf,
+    ledger: SharedLedger,
+    resources: SharedResources,
+    fleet: Arc<Fleet>,
+    log: EventLog,
+    outcome: Mutex<Outcome>,
+}
+
+#[derive(Default)]
+struct Outcome {
+    verification: Verification,
+    converged_after_ms: Option<u64>,
+    rounds: u32,
+    extra: Vec<Finding>,
+}
+
+async fn run(args: SwarmArgs) -> ExitCode {
+    let overrides = match &args.config {
+        Some(path) => match std::fs::read_to_string(path)
+            .map_err(|error| error.to_string())
+            .and_then(|text| {
+                serde_json::from_str::<Value>(&text).map_err(|error| error.to_string())
+            }) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                eprintln!("yappers-swarm: {}: {error}", path.display());
+                return ExitCode::from(2);
+            }
+        },
+        None => None,
+    };
+    let mut config = match Config::load(args.smoke, overrides) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("yappers-swarm: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    if let Some(seed) = args.seed {
+        config.seed = seed;
+    }
+    if let Some(mailbox) = &args.mailbox {
+        config.network.mailbox.clone_from(mailbox);
+    }
+    if let Some(network) = &args.network {
+        config.network.mode.clone_from(network);
+    }
+    let plan = plan::generate(&config);
+    let started = now_ms();
+    let run_id = format!(
+        "{}-{}-s{}",
+        stamp(started),
+        if args.smoke { "smoke" } else { "full" },
+        config.seed
+    );
+    let out = args.out.clone().unwrap_or_else(|| {
+        exe_dir()
+            .parent()
+            .map_or_else(|| PathBuf::from("swarm"), |target| target.join("swarm"))
+    });
+    let run_dir = out.join(&run_id);
+    if let Err(error) = std::fs::create_dir_all(run_dir.join("bots")) {
+        eprintln!("yappers-swarm: {}: {error}", run_dir.display());
+        return ExitCode::from(2);
+    }
+    write_json(&run_dir.join("config.json"), &config);
+    write_json(&run_dir.join("plan.json"), &plan);
+    println!("run {run_id}: {}", run_dir.display());
+    println!(
+        "plan: {} people, {} accounts, {} devices, {} friendships, {} Spaces, {} DMs, {} channel messages, {} churn events",
+        plan.persons.len(),
+        plan.accounts.len(),
+        plan.devices.len(),
+        plan.friendships.len(),
+        plan.spaces.len(),
+        plan.dms.len(),
+        plan.space_msgs.len(),
+        plan.churn.len()
+    );
+    if args.plan_only {
+        return ExitCode::SUCCESS;
+    }
+
+    // The mailbox the bots name.
+    let mut local_mailbox = None;
+    let route_file = match config.network.mailbox.as_str() {
+        "production" => {
+            if config.network.operator_mailbox_file.is_empty() {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../desktop/src-tauri/operator/operator-mailbox.json")
+            } else {
+                PathBuf::from(&config.network.operator_mailbox_file)
+            }
+        }
+        "local" => match start_local_mailbox(&run_dir.join("mailbox"), config.local_only()).await {
+            Ok((service, route)) => {
+                local_mailbox = Some(service);
+                route
+            }
+            Err(error) => {
+                eprintln!("yappers-swarm: local mailbox: {error}");
+                return ExitCode::from(2);
+            }
+        },
+        other => match other.strip_prefix("file:") {
+            Some(path) => PathBuf::from(path),
+            None => {
+                eprintln!("yappers-swarm: unknown network.mailbox `{other}`");
+                return ExitCode::from(2);
+            }
+        },
+    };
+    if !route_file.is_file() {
+        eprintln!(
+            "yappers-swarm: mailbox route file {} not found",
+            route_file.display()
+        );
+        return ExitCode::from(2);
+    }
+    let route_file = route_file.canonicalize().unwrap_or(route_file);
+    println!("mailbox route: {}", route_file.display());
+
+    let bot_exe = args.bot_exe.clone().unwrap_or_else(|| {
+        exe_dir().join(if cfg!(windows) {
+            "yappers-bot.exe"
+        } else {
+            "yappers-bot"
+        })
+    });
+    if !bot_exe.is_file() {
+        eprintln!(
+            "yappers-swarm: bot binary {} not found (cargo build -p yappers-swarm)",
+            bot_exe.display()
+        );
+        return ExitCode::from(2);
+    }
+    let mut env = vec![
+        (
+            "HUB_OPERATOR_MAILBOX".to_owned(),
+            route_file.display().to_string(),
+        ),
+        ("RUST_BACKTRACE".to_owned(), "1".to_owned()),
+    ];
+    if config.local_only() {
+        env.push(("HUB_NETWORK_LOCAL_ONLY".to_owned(), "1".to_owned()));
+    }
+    if config.network.trace_latency {
+        env.push(("HUB_TRACE_LATENCY".to_owned(), "1".to_owned()));
+    }
+    let (events_sender, events) = tokio::sync::mpsc::unbounded_channel();
+    let devices = plan
+        .devices
+        .iter()
+        .map(|device| (device.id.clone(), run_dir.join("bots").join(&device.id)))
+        .collect();
+    let fleet = match Fleet::new(
+        LaunchConfig {
+            bot_exe,
+            env,
+            worker_threads: config.network.bot_worker_threads,
+            log_filter: config.network.bot_log_filter.clone(),
+            poll_ms: 15_000,
+        },
+        devices,
+        events_sender,
+    ) {
+        Ok(fleet) => fleet,
+        Err(error) => {
+            eprintln!("yappers-swarm: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let log = match EventLog::create(&run_dir.join("events.jsonl")) {
+        Ok(log) => log,
+        Err(error) => {
+            eprintln!("yappers-swarm: events.jsonl: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let ledger: SharedLedger = Arc::new(Mutex::new(Ledger {
+        started_at: started,
+        ..Ledger::default()
+    }));
+    ledger::spawn_recorder(Arc::clone(&ledger), events, log.clone());
+    let resources = resources::spawn_sampler(
+        Arc::clone(&fleet),
+        Duration::from_secs(config.resources.sample_interval_s.max(1)),
+        &run_dir.join("resources.csv"),
+    );
+    let run = Arc::new(Run {
+        config: config.clone(),
+        plan: plan.clone(),
+        run_id,
+        run_dir: run_dir.clone(),
+        ledger: Arc::clone(&ledger),
+        resources,
+        fleet: Arc::clone(&fleet),
+        log: log.clone(),
+        outcome: Mutex::new(Outcome::default()),
+    });
+    let exec = Exec::new(config, plan, Arc::clone(&fleet), Arc::clone(&ledger), log);
+    let interrupted = tokio::select! {
+        () = flow(&run, &exec) => false,
+        _ = tokio::signal::ctrl_c() => {
+            println!("[{}] interrupted: ending every bot", clock());
+            true
+        }
+    };
+    if interrupted {
+        fleet.stop_all(false).await;
+    }
+    if let Some(service) = local_mailbox {
+        let _ = tokio::time::timeout(Duration::from_secs(10), service.shutdown()).await;
+    }
+    finish(&run, interrupted)
+}
+
+async fn start_local_mailbox(
+    directory: &Path,
+    local_only: bool,
+) -> Result<(hub_mailbox::MailboxService, PathBuf), String> {
+    std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let mode = if local_only {
+        hub_net::EndpointMode::LocalOnly
+    } else {
+        hub_net::EndpointMode::Public
+    };
+    let config = hub_mailbox::MailboxServiceConfig::load_or_create(Some(directory), mode)
+        .map_err(|error| error.to_string())?;
+    let service = hub_mailbox::MailboxService::start(config)
+        .await
+        .map_err(|error| error.to_string())?;
+    if !local_only {
+        tokio::time::timeout(Duration::from_secs(30), service.wait_until_online())
+            .await
+            .map_err(|_| {
+                "the mailbox endpoint did not reach a relay within 30 seconds".to_owned()
+            })?;
+    }
+    let route = hub_mailbox::MailboxRouteFile::from_endpoint_addr(&service.endpoint_addr());
+    let path = directory.join("route.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&route).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    println!("local mailbox {} ({:?})", service.endpoint_id(), mode);
+    Ok((service, path))
+}
+
+/// The scenario, end to end.
+async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
+    let phase = |name: &str| ledger::lock(&run.ledger).begin_phase(name);
+    phase("startup");
+    exec.start_all().await;
+    if run.fleet.slots().all(|slot| !slot.is_online()) {
+        println!("[{}] no bot came online; stopping", clock());
+        run.outcome
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extra
+            .push(Finding {
+                category: "harness".to_owned(),
+                hard: true,
+                device: None,
+                account: None,
+                item: None,
+                detail: "no bot came online".to_owned(),
+            });
+        run.fleet.stop_all(false).await;
+        return;
+    }
+    phase("accounts");
+    exec.accounts().await;
+    phase("friends");
+    exec.friends_setup().await;
+    phase("spaces");
+    exec.spaces_setup().await;
+    phase("activity");
+    exec.activity().await;
+    phase("quiesce");
+    let online = exec.ensure_all_online().await;
+    println!(
+        "[{}] quiesce: {online}/{} bots online",
+        clock(),
+        run.plan.devices.len()
+    );
+    tokio::time::sleep(Duration::from_secs(run.config.convergence.settle_s)).await;
+    phase("convergence");
+    converge(run, exec).await;
+    let unfinished = exec.stop_probes();
+    if unfinished > 0 {
+        println!(
+            "[{}] {unfinished} propagation probes never saw their change",
+            clock()
+        );
+        run.outcome.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extra.push(Finding {
+            category: "propagation_unfinished".to_owned(),
+            hard: false,
+            device: None,
+            account: None,
+            item: None,
+            detail: format!(
+                "{unfinished} devices never showed a new device, accepted friend or joined Space by the end of convergence"
+            ),
+        });
+    }
+    phase("files");
+    verify_files(run).await;
+    phase("shutdown");
+    run.fleet.stop_all(true).await;
+    ledger::lock(&run.ledger).end_phases();
+}
+
+fn all_account_ids(run: &Run) -> Vec<String> {
+    let ledger = ledger::lock(&run.ledger);
+    ledger
+        .accounts
+        .values()
+        .filter_map(|account| account.account_id.clone())
+        .collect()
+}
+
+/// Every bot's view; `save` writes them to `dumps/`.
+async fn dump_all(run: &Arc<Run>, save: bool) -> BTreeMap<String, Result<Value, String>> {
+    let peers = all_account_ids(run);
+    let slots = Arc::new(tokio::sync::Semaphore::new(8));
+    let mut tasks = tokio::task::JoinSet::new();
+    for device in &run.plan.devices {
+        let run = Arc::clone(run);
+        let peers = peers.clone();
+        let slots = Arc::clone(&slots);
+        let id = device.id.clone();
+        tasks.spawn(async move {
+            let _slot = slots.acquire_owned().await;
+            let slot = run.fleet.slot(&id).expect("plan device");
+            let timeout = Duration::from_secs(run.config.timeouts.dump_s);
+            let mut result = Err("not attempted".to_owned());
+            for attempt in 0..2 {
+                if attempt > 0 {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                if !run.fleet.wait_online(&slot, Duration::from_secs(90)).await {
+                    result = Err("bot offline".to_owned());
+                    continue;
+                }
+                let _ = run.fleet.call(&slot, "rescan", json!({}), timeout).await;
+                match run
+                    .fleet
+                    .call(&slot, "dump", json!({ "peers": peers }), timeout)
+                    .await
+                {
+                    Ok(answer) => {
+                        result = Ok(answer.result);
+                        break;
+                    }
+                    Err(error) => {
+                        result = Err(format!(
+                            "{} {}",
+                            error.code(),
+                            error.detail().unwrap_or_default()
+                        ));
+                    }
+                }
+            }
+            (id, result)
+        });
+    }
+    let mut dumps = BTreeMap::new();
+    while let Some(joined) = tasks.join_next().await {
+        if let Ok((id, result)) = joined {
+            dumps.insert(id, result);
+        }
+    }
+    if save {
+        let directory = run.run_dir.join("dumps");
+        let _ = std::fs::create_dir_all(&directory);
+        for (id, dump) in &dumps {
+            let value = match dump {
+                Ok(value) => value.clone(),
+                Err(error) => json!({ "error": error }),
+            };
+            if let Ok(bytes) = serde_json::to_vec(&value) {
+                let _ = std::fs::write(directory.join(format!("{id}.json")), bytes);
+            }
+        }
+    }
+    dumps
+}
+
+/// Verification rounds until every view matches or the timeout ends.
+async fn converge(run: &Arc<Run>, _exec: &Arc<Exec>) {
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(run.config.convergence.timeout_s);
+    let mut rounds = 0;
+    let mut dumps;
+    let mut verification;
+    loop {
+        rounds += 1;
+        dumps = dump_all(run, false).await;
+        verification = {
+            let ledger = ledger::lock(&run.ledger);
+            verify::verify(&run.config, &run.plan, &ledger, &dumps, None)
+        };
+        let hard = verification.hard_count();
+        println!(
+            "[{}] convergence round {rounds}: {hard} hard findings ({} total) after {}s",
+            clock(),
+            verification.findings.len(),
+            started.elapsed().as_secs()
+        );
+        if hard == 0 {
+            let mut outcome = run
+                .outcome
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            outcome.converged_after_ms =
+                Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+            break;
+        }
+        if Instant::now() + Duration::from_secs(run.config.convergence.poll_s) >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(run.config.convergence.poll_s)).await;
+    }
+    // Keep the views the verdict reads.
+    let directory = run.run_dir.join("dumps");
+    let _ = std::fs::create_dir_all(&directory);
+    for (id, dump) in &dumps {
+        let value = match dump {
+            Ok(value) => value.clone(),
+            Err(error) => json!({ "error": error }),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&value) {
+            let _ = std::fs::write(directory.join(format!("{id}.json")), bytes);
+        }
+    }
+    let mut outcome = run
+        .outcome
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    outcome.rounds = rounds;
+    outcome.verification = verification;
+    drop(outcome);
+    // The dumps stay for the file round's final verification.
+    *DUMPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dumps);
+}
+
+static DUMPS: Mutex<Option<BTreeMap<String, Result<Value, String>>>> = Mutex::new(None);
+
+/// Fetches and hashes every expected file on every device that shows its
+/// message, then verifies once more with the results.
+async fn verify_files(run: &Arc<Run>) {
+    let fetches = {
+        let ledger = ledger::lock(&run.ledger);
+        let outcome = run
+            .outcome
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        verify::attachment_plan(&run.config, &ledger, &outcome.verification)
+    };
+    let total: usize = fetches.values().map(Vec::len).sum();
+    println!(
+        "[{}] fetching {total} files across {} devices",
+        clock(),
+        fetches.len()
+    );
+    let mut results: AttachmentResults = BTreeMap::new();
+    let mut pending = fetches;
+    for round in 0..2 {
+        if pending.is_empty() {
+            break;
+        }
+        if round > 0 {
+            println!(
+                "[{}] retrying {} failed fetches",
+                clock(),
+                pending.values().map(Vec::len).sum::<usize>()
+            );
+            tokio::time::sleep(Duration::from_secs(20)).await;
+        }
+        let slots = Arc::new(tokio::sync::Semaphore::new(6));
+        let mut tasks = tokio::task::JoinSet::new();
+        for (device, list) in std::mem::take(&mut pending) {
+            let run = Arc::clone(run);
+            let slots = Arc::clone(&slots);
+            tasks.spawn(async move {
+                let _slot = slots.acquire_owned().await;
+                fetch_on_device(&run, &device, &list).await
+            });
+        }
+        while let Some(joined) = tasks.join_next().await {
+            let Ok(device_results) = joined else { continue };
+            for (key, outcome) in device_results {
+                if outcome.is_err() && round == 0 {
+                    pending
+                        .entry(key.0.clone())
+                        .or_default()
+                        .push((key.1.clone(), key.2.clone()));
+                }
+                results.insert(key, outcome);
+            }
+        }
+    }
+    let dumps = DUMPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .unwrap_or_default();
+    let verification = {
+        let ledger = ledger::lock(&run.ledger);
+        verify::verify(&run.config, &run.plan, &ledger, &dumps, Some(&results))
+    };
+    let failed = results.values().filter(|outcome| outcome.is_err()).count();
+    println!(
+        "[{}] files: {} fetched, {failed} failed",
+        clock(),
+        results.len() - failed
+    );
+    let serializable: Vec<Value> = results
+        .iter()
+        .map(|((device, nonce, file), outcome)| match outcome {
+            Ok((sha256, size)) => json!({ "device": device, "item": nonce, "file": file, "sha256": sha256, "size": size }),
+            Err(error) => json!({ "device": device, "item": nonce, "file": file, "error": error }),
+        })
+        .collect();
+    write_json(&run.run_dir.join("files.json"), &serializable);
+    run.outcome
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .verification = verification;
+}
+
+async fn fetch_on_device(
+    run: &Arc<Run>,
+    device: &str,
+    list: &[(String, String)],
+) -> Vec<((String, String, String), Result<(String, u64), String>)> {
+    let (items, keys): (Vec<Value>, Vec<(String, String, String)>) = {
+        let ledger = ledger::lock(&run.ledger);
+        let account = ledger
+            .devices
+            .get(device)
+            .map(|record| record.account.clone())
+            .unwrap_or_default();
+        list.iter()
+            .filter_map(|(item_nonce, file)| {
+                let item = ledger.items.get(item_nonce)?;
+                let value = if item.kind == "dm" {
+                    let other = if item.from == account {
+                        item.to.clone().unwrap_or_default()
+                    } else {
+                        item.from.clone()
+                    };
+                    json!({
+                        "key": format!("{item_nonce}/{file}"),
+                        "kind": "dm",
+                        "peer": ledger.account_id(&other),
+                        "nonce": item_nonce,
+                        "fileName": file,
+                    })
+                } else {
+                    let space = ledger
+                        .spaces
+                        .get(item.space.as_deref().unwrap_or_default())?;
+                    json!({
+                        "key": format!("{item_nonce}/{file}"),
+                        "kind": "space",
+                        "spaceId": space.space_id,
+                        "channelId": item.channel,
+                        "nonce": item_nonce,
+                        "fileName": file,
+                    })
+                };
+                Some((value, (device.to_owned(), item_nonce.clone(), file.clone())))
+            })
+            .unzip()
+    };
+    let mut results = Vec::new();
+    let Some(slot) = run.fleet.slot(device) else {
+        return results;
+    };
+    let timeout = Duration::from_secs(run.config.timeouts.attachment_s);
+    for (chunk, chunk_keys) in items.chunks(8).zip(keys.chunks(8)) {
+        if !run.fleet.wait_online(&slot, Duration::from_secs(90)).await {
+            for key in chunk_keys {
+                results.push((key.clone(), Err("bot offline".to_owned())));
+            }
+            continue;
+        }
+        match run
+            .fleet
+            .call(&slot, "fetch_verify", json!({ "items": chunk }), timeout)
+            .await
+        {
+            Ok(answer) => {
+                let answered = answer.result["results"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                for (key, result) in chunk_keys.iter().zip(answered.iter()) {
+                    let outcome = if result["ok"] == true {
+                        Ok((
+                            result["sha256"].as_str().unwrap_or_default().to_owned(),
+                            result["size"].as_u64().unwrap_or(0),
+                        ))
+                    } else {
+                        Err(format!(
+                            "{} {}",
+                            result["error"].as_str().unwrap_or_default(),
+                            result["detail"].as_str().unwrap_or_default()
+                        ))
+                    };
+                    results.push((key.clone(), outcome));
+                }
+            }
+            Err(error) => {
+                for key in chunk_keys {
+                    results.push((key.clone(), Err(format!("fetch_verify: {}", error.code()))));
+                }
+            }
+        }
+    }
+    results
+}
+
+/// Scans the bots' logs for panics the events missed (a panic outside a
+/// command task, or one that killed the process).
+fn log_panics(run: &Run) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let reported: std::collections::BTreeSet<String> = ledger::lock(&run.ledger)
+        .incidents
+        .iter()
+        .filter(|incident| incident.kind == "panic")
+        .map(|incident| incident.device.clone())
+        .collect();
+    for slot in run.fleet.slots() {
+        let Ok(stderr) = std::fs::read_to_string(&slot.stderr) else {
+            continue;
+        };
+        let panics: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.contains("PANIC") || line.contains("panicked at"))
+            .collect();
+        if panics.is_empty() || reported.contains(&slot.id) {
+            continue;
+        }
+        findings.push(Finding {
+            category: "panic_in_log".to_owned(),
+            hard: true,
+            device: Some(slot.id.clone()),
+            account: None,
+            item: None,
+            detail: format!(
+                "{} panic lines; first: {}",
+                panics.len(),
+                panics[0].chars().take(400).collect::<String>()
+            ),
+        });
+    }
+    findings
+}
+
+/// The warning and error lines of every bot log, by pattern, most frequent
+/// first.
+fn log_warnings(run: &Run) -> Vec<report::WarningPattern> {
+    let mut patterns: BTreeMap<String, report::WarningPattern> = BTreeMap::new();
+    for slot in run.fleet.slots() {
+        let Ok(log) = std::fs::read_to_string(&slot.log) else {
+            continue;
+        };
+        for line in log.lines() {
+            let Some(pattern) = report::warning_pattern(line) else {
+                continue;
+            };
+            let entry = patterns
+                .entry(pattern.clone())
+                .or_insert_with(|| report::WarningPattern {
+                    pattern,
+                    count: 0,
+                    devices: Vec::new(),
+                    example: line.chars().take(600).collect(),
+                });
+            entry.count += 1;
+            if !entry.devices.contains(&slot.id) {
+                entry.devices.push(slot.id.clone());
+            }
+        }
+    }
+    let mut patterns: Vec<report::WarningPattern> = patterns.into_values().collect();
+    patterns.sort_by(|left, right| right.count.cmp(&left.count));
+    patterns
+}
+
+fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
+    ledger::lock(&run.ledger).end_phases();
+    let mut resources = run
+        .resources
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    for slot in run.fleet.slots() {
+        resources.entry(slot.id.clone()).or_default().data_dir_bytes =
+            resources::dir_size(&slot.data_dir);
+    }
+    let mut outcome = run
+        .outcome
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut extra = std::mem::take(&mut outcome.extra);
+    extra.extend(log_panics(run));
+    let devices: Vec<String> = run
+        .plan
+        .devices
+        .iter()
+        .map(|device| device.id.clone())
+        .collect();
+    let voice_stats = voice::load_stats(&run.run_dir.join("bots"), &devices);
+    let (voice_report, voice_findings) = {
+        let ledger = ledger::lock(&run.ledger);
+        voice::analyze(&run.config, &ledger, &voice_stats, now_ms())
+    };
+    extra.extend(voice_findings);
+    write_json(&run.run_dir.join("voice.json"), &voice_report);
+    let ledger = ledger::lock(&run.ledger);
+    let (pass, json_report, markdown) = report::build(&report::ReportInput {
+        config: &run.config,
+        plan: &run.plan,
+        ledger: &ledger,
+        verification: &outcome.verification,
+        resources: &resources,
+        converged_after_ms: outcome.converged_after_ms,
+        convergence_rounds: outcome.rounds,
+        run_id: &run.run_id,
+        interrupted,
+        extra_findings: &extra,
+        warnings: &log_warnings(run),
+        voice: &voice_report,
+    });
+    write_json(&run.run_dir.join("ledger.json"), &*ledger);
+    let seen: BTreeMap<String, BTreeMap<String, u64>> =
+        ledger
+            .seen
+            .iter()
+            .fold(BTreeMap::new(), |mut seen, ((device, nonce), at)| {
+                seen.entry(nonce.clone())
+                    .or_default()
+                    .insert(device.clone(), *at);
+                seen
+            });
+    write_json(&run.run_dir.join("seen.json"), &seen);
+    drop(ledger);
+    write_json(&run.run_dir.join("report.json"), &json_report);
+    if let Err(error) = std::fs::write(run.run_dir.join("report.md"), &markdown) {
+        eprintln!("yappers-swarm: report.md: {error}");
+    }
+    run.log
+        .write(&json!({ "at": now_ms(), "event": "done", "pass": pass }));
+    let summary = &json_report["summary"];
+    println!(
+        "[{}] {}: {} hard findings, {} soft; report {}",
+        clock(),
+        summary["verdict"].as_str().unwrap_or_default(),
+        summary["hardFindings"],
+        summary["softFindings"],
+        run.run_dir.join("report.md").display()
+    );
+    if interrupted {
+        ExitCode::from(2)
+    } else if pass {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}

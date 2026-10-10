@@ -1,0 +1,356 @@
+//! Headless access to the desktop core for the bot swarm test harness
+//! (`apps/yappers-swarm`). Compiled only with the `swarm-hooks` feature,
+//! which no product build turns on; nothing here changes how the app behaves.
+//!
+//! A bot drives [`DesktopState`] exactly as the Tauri commands do, only
+//! without a window:
+//!
+//! - [`open`] opens the state the way `startup_recovery` does, on the
+//!   blocking pool through `DesktopState::open_embedded`.
+//! - [`start_services`] starts what `start_services` in `lib.rs` starts for a
+//!   running app: the invalidation loop with its network refresh actor (the
+//!   same batching, through `invalidation.rs`'s own batch type), the network
+//!   start, the content storage start, the content GC loop and the backup
+//!   production. What only feeds the webview stays off: event emits (the
+//!   invalidation events come back on a channel instead), the typing and DM
+//!   history status forwarders, voice, DM call, relay and screen share events,
+//!   the metered-network probe (its conditions stay unknown, which the
+//!   default settings allow) and the deadhand timer (off unless configured).
+//! - [`spawn_network_start`] is `lib.rs`'s `spawn_network_start`, which the
+//!   create, import and pairing commands run once an account is ready.
+//! - [`start_device_pairing`] is `commands::start_device_pairing` with its
+//!   `spawn_joiner_pairing`.
+//! - [`export_dm_attachment`] and [`export_scoped_attachment`] save a
+//!   received file the way the export commands do after their folder picker,
+//!   without the picker's reviewed context (as the tests call them).
+//! - [`SyntheticVoice`] stands in for the audio devices: voice media opens
+//!   on a backend that submits synthetic frames into the real capture path
+//!   and drains the real playback mix (`synthetic_voice.rs`).
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
+
+mod synthetic_voice;
+pub use synthetic_voice::{LOUD_RMS, PERIOD_FRAMES, SyntheticVoice, VOICED_FRAMES};
+
+pub use crate::commands::CommandError;
+pub use crate::state::attachment_safety::{
+    ReceivedAttachmentExpectedMetadata, ReceivedAttachmentFetchPurpose,
+};
+pub use crate::state::{
+    AppSnapshot, DesktopShutdownOutcome, DesktopState, DesktopStateError, DmAttachmentSelectionRef,
+    DmExportAttachmentResponse, FriendRequestSourcesDto, ProfileAvatarInput, ProfileBannerInput,
+    ScopedAttachmentSelectionRef, ScopedChannelAccessChoice, ScopedExportAttachmentResponse,
+};
+
+use crate::invalidation::{
+    AppInvalidatedEvent, INVALIDATION_BATCH_WINDOW, InvalidationBatch, InvalidationScope,
+    MAX_INVALIDATION_BATCH_EVENTS, run_network_refresh,
+};
+use crate::state::{
+    DesktopStartupFailure, JoinerPairingAttemptError, NetworkRefreshBinding, StartedJoinerPairing,
+    encode_id,
+};
+
+/// Opens the desktop state over `data_dir` as the app's startup does; the
+/// error is the startup failure's stable code with the open error's detail.
+pub async fn open(
+    data_dir: PathBuf,
+    resource_dir: Option<PathBuf>,
+) -> Result<Arc<DesktopState>, String> {
+    let opened = tokio::task::spawn_blocking(move || {
+        let runtime = tokio::runtime::Handle::current();
+        runtime
+            .block_on(DesktopState::open_embedded(
+                Some(data_dir.as_path()),
+                resource_dir.as_deref(),
+            ))
+            .map_err(|error| {
+                format!(
+                    "{}: {error:?}",
+                    DesktopStartupFailure::from_open_error(&error).code()
+                )
+            })
+    })
+    .await
+    .map_err(|error| format!("store_open_failed: the open did not finish: {error}"))??;
+    Ok(Arc::new(opened))
+}
+
+/// Starts the app's background services for `state` (see the module doc)
+/// and returns the invalidation events the webview would receive, as JSON in
+/// the `app-state-changed` event's own shape.
+pub fn start_services(state: &Arc<DesktopState>) -> mpsc::UnboundedReceiver<serde_json::Value> {
+    let (sink, events) = mpsc::unbounded_channel();
+    spawn_invalidations(Arc::clone(state), sink);
+    spawn_network_start(Arc::clone(state));
+    spawn_content_storage_start(Arc::clone(state));
+    spawn_content_gc(Arc::clone(state));
+    spawn_backup_production(Arc::clone(state));
+    events
+}
+
+/// `lib.rs`'s `spawn_network_start`: starts the account network and
+/// publishes the friend invite once it runs.
+pub fn spawn_network_start(state: Arc<DesktopState>) {
+    tokio::spawn(async move {
+        network_start(&state).await;
+    });
+}
+
+/// The body of [`spawn_network_start`], awaited.
+pub async fn network_start(state: &DesktopState) -> Option<u64> {
+    let started = state.start_network().await;
+    let _ = state.prepare_friend_invite_if_network_running().await;
+    started
+}
+
+/// `commands::start_device_pairing`: starts a joiner pairing and runs it in
+/// the background; the snapshot it answers carries the pairing code while it
+/// waits. A pairing that installs the account starts the network, as
+/// `spawn_joiner_pairing` does.
+pub async fn start_device_pairing(
+    state: &Arc<DesktopState>,
+) -> Result<AppSnapshot, DesktopStateError> {
+    let StartedJoinerPairing {
+        attempt_id,
+        attempt,
+        cancel,
+        task_registration,
+        snapshot,
+    } = state.prepare_joiner_pairing().await?;
+    let progress_state = Arc::clone(state);
+    let pairing_task = tokio::spawn(async move {
+        attempt
+            .complete(cancel, move |progress| {
+                let _ = progress_state.update_joiner_pairing_progress(attempt_id, progress);
+            })
+            .await
+    });
+    let task_state = Arc::clone(state);
+    let task = tokio::spawn(async move {
+        let result = match pairing_task.await {
+            Ok(result) => result,
+            Err(_) => Err(JoinerPairingAttemptError::TaskFailed),
+        };
+        if let Some(completion) = task_state.finish_joiner_pairing(attempt_id, result).await
+            && completion.account_ready
+        {
+            spawn_network_start(Arc::clone(&task_state));
+        }
+    });
+    if let Err(task) = task_registration.send(task) {
+        task.abort();
+    }
+    Ok(snapshot)
+}
+
+/// Saves a downloaded DM file into `destination_parent`, as
+/// `dm_export_attachment` does once its folder picker answered.
+pub async fn export_dm_attachment(
+    state: &DesktopState,
+    peer_account_id: String,
+    delivery_id: String,
+    content_id: String,
+    destination_parent: &Path,
+) -> Result<DmExportAttachmentResponse, DesktopStateError> {
+    state
+        .dm_export_attachment_with_context(
+            peer_account_id,
+            delivery_id,
+            content_id,
+            destination_parent.to_path_buf(),
+            None,
+        )
+        .await
+}
+
+/// Saves a downloaded Space file into `destination_parent`, as
+/// `scoped_export_attachment` does once its folder picker answered.
+pub async fn export_scoped_attachment(
+    state: &DesktopState,
+    space_id: String,
+    channel_id: String,
+    create_operation_id: String,
+    origin_operation_id: String,
+    destination_parent: &Path,
+) -> Result<ScopedExportAttachmentResponse, DesktopStateError> {
+    state
+        .scoped_export_attachment_with_context(
+            space_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+            destination_parent.to_path_buf(),
+            None,
+        )
+        .await
+}
+
+/// `invalidation::spawn`'s loop, with the event sent to `sink`.
+fn spawn_invalidations(state: Arc<DesktopState>, sink: mpsc::UnboundedSender<serde_json::Value>) {
+    let mut invalidations = state.subscribe_state_invalidations();
+    let network_refresh = spawn_network_refresh(Arc::clone(&state), sink.clone());
+    tokio::spawn(async move {
+        let mut last_sequence = None;
+        let mut pending_full = false;
+        loop {
+            let first = match invalidations.recv().await {
+                Ok(invalidation) => invalidation,
+                Err(RecvError::Lagged(_)) => {
+                    pending_full = true;
+                    continue;
+                }
+                Err(RecvError::Closed) => return,
+            };
+            let mut batch = InvalidationBatch::new(pending_full);
+            pending_full = false;
+            batch.push(first, &mut last_sequence);
+            let deadline = tokio::time::sleep(INVALIDATION_BATCH_WINDOW);
+            tokio::pin!(deadline);
+            while batch.event_count < MAX_INVALIDATION_BATCH_EVENTS {
+                tokio::select! {
+                    () = &mut deadline => break,
+                    received = invalidations.recv() => match received {
+                        Ok(invalidation) => batch.push(invalidation, &mut last_sequence),
+                        Err(RecvError::Lagged(_)) => batch.full = true,
+                        Err(RecvError::Closed) => break,
+                    },
+                }
+            }
+            let Some(account_id) = state.event_account_id() else {
+                continue;
+            };
+            let Some(prepared) = batch.prepare_for(account_id) else {
+                continue;
+            };
+            if prepared.refresh_network
+                && let Some(binding) = state.network_refresh_binding(account_id)
+            {
+                network_refresh.send_replace(Some(binding));
+            }
+            if !prepared.full && prepared.scopes.is_empty() {
+                continue;
+            }
+            let Some(revision) = state
+                .apply_state_invalidation(account_id, prepared.serialize)
+                .await
+            else {
+                continue;
+            };
+            emit(
+                &sink,
+                &AppInvalidatedEvent {
+                    revision,
+                    account_id: Some(encode_id(account_id.as_bytes())),
+                    session_id: state.event_session_id(),
+                    full: prepared.full,
+                    scopes: prepared.scopes,
+                },
+            );
+        }
+    });
+}
+
+/// `invalidation::spawn_network_refresh`, with the event sent to `sink`.
+fn spawn_network_refresh(
+    state: Arc<DesktopState>,
+    sink: mpsc::UnboundedSender<serde_json::Value>,
+) -> watch::Sender<Option<NetworkRefreshBinding>> {
+    let (sender, receiver) = watch::channel::<Option<NetworkRefreshBinding>>(None);
+    tokio::spawn(async move {
+        run_network_refresh(receiver, |binding| {
+            let state = Arc::clone(&state);
+            let sink = sink.clone();
+            async move {
+                let account_id = binding.account_id();
+                let Some(revision) = state
+                    .refresh_network_after_invalidation_for_binding(binding)
+                    .await
+                else {
+                    return;
+                };
+                if !state.network_refresh_binding_is_current(binding) {
+                    return;
+                }
+                emit(
+                    &sink,
+                    &AppInvalidatedEvent {
+                        revision,
+                        account_id: Some(encode_id(account_id.as_bytes())),
+                        session_id: binding.session_id(),
+                        full: false,
+                        scopes: vec![InvalidationScope::Account],
+                    },
+                );
+            }
+        })
+        .await;
+    });
+    sender
+}
+
+fn emit(sink: &mpsc::UnboundedSender<serde_json::Value>, event: &AppInvalidatedEvent) {
+    if let Ok(value) = serde_json::to_value(event) {
+        let _ = sink.send(value);
+    }
+}
+
+/// `lib.rs`'s `spawn_content_storage_start`.
+fn spawn_content_storage_start(state: Arc<DesktopState>) {
+    tokio::spawn(async move {
+        let _ = state.start_content_storage().await;
+    });
+}
+
+/// `lib.rs`'s `spawn_content_gc`: maintenance every 15 minutes.
+fn spawn_content_gc(state: Arc<DesktopState>) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        crate::content_gc_loop(interval, || {
+            let state = Arc::clone(&state);
+            async move { state.run_content_gc_maintenance().await }
+        })
+        .await;
+    });
+}
+
+/// `lib.rs`'s `spawn_backup_production`, with its quiet period and gap.
+fn spawn_backup_production(state: Arc<DesktopState>) {
+    const QUIET: std::time::Duration = std::time::Duration::from_secs(30);
+    const MIN_GAP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+    let mut invalidations = state.subscribe_state_invalidations();
+    let wake = state.backup_production_wake();
+    tokio::spawn(async move {
+        let mut daily = tokio::time::interval(crate::state::BACKUP_PRODUCTION_INTERVAL);
+        daily.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last: Option<tokio::time::Instant> = None;
+        loop {
+            tokio::select! {
+                _ = daily.tick() => {}
+                () = wake.notified() => {}
+                received = invalidations.recv() => match received {
+                    Ok(invalidation) if !invalidation.scopes.as_slice().iter().any(|scope| matches!(
+                        scope,
+                        hub_app::StateInvalidationScope::AccountProjection
+                            | hub_app::StateInvalidationScope::SpaceList
+                    )) => continue,
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return,
+                },
+            }
+            let quiet_until = tokio::time::Instant::now() + QUIET;
+            let not_before = last.map_or(quiet_until, |last| (last + MIN_GAP).max(quiet_until));
+            tokio::time::sleep_until(not_before).await;
+            while invalidations.try_recv().is_ok() {}
+            if state.produce_backup_for_buddies().await {
+                last = Some(tokio::time::Instant::now());
+            }
+        }
+    });
+}

@@ -13,8 +13,8 @@ use crate::latency_trace;
 use crate::state::{DesktopState, NetworkRefreshBinding, encode_id};
 
 pub(crate) const STATE_CHANGED_EVENT: &str = "app-state-changed";
-const INVALIDATION_BATCH_WINDOW: Duration = Duration::from_millis(16);
-const MAX_INVALIDATION_BATCH_EVENTS: usize = 64;
+pub(crate) const INVALIDATION_BATCH_WINDOW: Duration = Duration::from_millis(16);
+pub(crate) const MAX_INVALIDATION_BATCH_EVENTS: usize = 64;
 const MAX_TAURI_INVALIDATION_SCOPES: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -220,8 +220,10 @@ impl<T: Copy> NetworkRefreshRequests<T> {
 /// The production watch actor awaits the active refresh before taking the
 /// newest trailing request. Failure never manufactures another request; the
 /// runtime's bounded retry wake follows the same path as any new dirty hint.
-async fn run_network_refresh<T: Copy, F, Fut>(receiver: watch::Receiver<Option<T>>, mut refresh: F)
-where
+pub(crate) async fn run_network_refresh<T: Copy, F, Fut>(
+    receiver: watch::Receiver<Option<T>>,
+    mut refresh: F,
+) where
     F: FnMut(T) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
@@ -293,21 +295,25 @@ fn emit(app: &AppHandle, event: AppInvalidatedEvent) {
 }
 
 #[derive(Default)]
-struct InvalidationBatch {
-    event_count: usize,
-    full: bool,
+pub(crate) struct InvalidationBatch {
+    pub(crate) event_count: usize,
+    pub(crate) full: bool,
     invalidations: Vec<StateInvalidation>,
 }
 
 impl InvalidationBatch {
-    fn new(full: bool) -> Self {
+    pub(crate) fn new(full: bool) -> Self {
         Self {
             full,
             ..Self::default()
         }
     }
 
-    fn push(&mut self, invalidation: StateInvalidation, last_sequence: &mut Option<u64>) {
+    pub(crate) fn push(
+        &mut self,
+        invalidation: StateInvalidation,
+        last_sequence: &mut Option<u64>,
+    ) {
         if last_sequence.is_some_and(|last| last.checked_add(1) != Some(invalidation.sequence)) {
             self.full = true;
         }
@@ -323,7 +329,7 @@ impl InvalidationBatch {
         (first, last)
     }
 
-    fn prepare_for(self, account_id: AccountId) -> Option<PreparedInvalidation> {
+    pub(crate) fn prepare_for(self, account_id: AccountId) -> Option<PreparedInvalidation> {
         let mut scopes = BTreeSet::new();
         let mut matched = false;
         let mut full = self.full;
@@ -359,17 +365,17 @@ impl InvalidationBatch {
     }
 }
 
-struct PreparedInvalidation {
-    full: bool,
-    refresh_network: bool,
+pub(crate) struct PreparedInvalidation {
+    pub(crate) full: bool,
+    pub(crate) refresh_network: bool,
     /// MC3 F1-b: this batch goes out only after the operations in flight
     /// (`DesktopState::apply_state_invalidation`): it is full, or names a
     /// scope whose frontend reader compares revisions -- the snapshot's
     /// account, or a direct conversation, activity or delivery, whose pages
     /// read their data before their revision. A batch of Space scopes alone
     /// never waits.
-    serialize: bool,
-    scopes: Vec<InvalidationScope>,
+    pub(crate) serialize: bool,
+    pub(crate) scopes: Vec<InvalidationScope>,
 }
 
 /// Whether the frontend reads `scope` only through the scoped Space

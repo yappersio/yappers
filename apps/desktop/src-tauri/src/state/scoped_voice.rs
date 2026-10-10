@@ -236,7 +236,7 @@ impl DesktopVoice {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "swarm-hooks"))]
     fn set_backend(&self, backend: Arc<dyn VoiceAudioBackend>) {
         *self.backend.lock().unwrap_or_else(PoisonError::into_inner) = backend;
     }
@@ -744,6 +744,13 @@ fn scoped_voice_speaker_dto(
 }
 
 impl DesktopState {
+    /// Test-only (the bot swarm's `swarm_hooks`): voice media opens on
+    /// `backend` instead of this machine's audio devices.
+    #[cfg(feature = "swarm-hooks")]
+    pub(crate) fn set_voice_audio_backend(&self, backend: Arc<dyn VoiceAudioBackend>) {
+        self.voice.set_backend(backend);
+    }
+
     #[cfg(any(target_os = "android", test))]
     pub(super) async fn android_space_audio_action(
         &self,

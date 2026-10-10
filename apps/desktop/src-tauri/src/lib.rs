@@ -1,3 +1,6 @@
+// With `swarm-hooks` the test-only `swarm_hooks` module re-exports `DesktopState`, whose public
+// methods name crate-private types; only the harness sees them, through `Serialize`.
+#![cfg_attr(feature = "swarm-hooks", allow(private_interfaces))]
 mod account_backup_commands;
 #[cfg(target_os = "android")]
 mod android_audio;
@@ -66,6 +69,10 @@ mod single_instance;
 mod startup_notice_commands;
 mod startup_recovery;
 mod state;
+/// Headless access for the bot swarm test harness (`apps/yappers-swarm`); test-only.
+#[cfg(feature = "swarm-hooks")]
+#[doc(hidden)]
+pub mod swarm_hooks;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod system_notification;
 mod typing_events;
