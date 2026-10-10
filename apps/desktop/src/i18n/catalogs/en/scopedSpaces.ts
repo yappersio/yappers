@@ -493,6 +493,8 @@ export const scopedSpacesMessages = {
   joinLinkRevokeTitle: "Revoke this link?",
   joinLinkRevokeDetail: "Nobody can join with it after this.",
   joinLinkRevokeConfirm: "Revoke link",
+  joinSurge: (joins: number, until: string): string =>
+    `Possible raid: ${joins} joins in the last hour. Link joins need approval until ${until}.`,
 
   // New member history policy (S35d, owner decision 55).
   historyPolicyHeading: "Message history",
@@ -686,6 +688,8 @@ export const scopedSpacesMessages = {
         return "Update Yappers to manage this Space.";
       case "scoped_send_paced":
         return "You are sending messages too fast. Wait a moment.";
+      case "scoped_newcomer_probation":
+        return "New members can't send links, files or more than 3 mentions in their first day.";
       case "scoped_voice_call_full":
         return "This call is full (75 people).";
       case "scoped_voice_call_full_capacity":

@@ -1277,3 +1277,14 @@
   flex-shrink: 0;
   gap: 6px;
 }
+
+/* 6e E3: a surge of joins through this device's links. */
+.hub-scope-space-join-policy.hub-part-surge {
+  align-self: stretch;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--hub-radius-sm);
+  background: var(--hub-warning-soft);
+  color: var(--hub-warning-ink);
+  font: var(--hub-type-caption);
+}

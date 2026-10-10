@@ -210,7 +210,7 @@ pub use voice_link::{
 };
 pub use work::{
     WorkChallenge, WorkError, WorkEvaluator, WorkParams, friend_request_work_challenge,
-    mailbox_submit_work_challenge, solve_work, verify_work,
+    join_link_work_challenge, mailbox_submit_work_challenge, solve_work, verify_work,
 };
 
 pub const CRATE_ROLE: &str = "keys, signatures, encryption, and vault boundary";

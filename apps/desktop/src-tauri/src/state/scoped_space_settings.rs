@@ -151,6 +151,17 @@ pub struct ScopedJoinLinkResponse {
     link_operation_id: String,
 }
 
+/// 6e E2 and E3: what this device asks of joins through its links now --
+/// the work, in bits, and while surge mode sends them to approval, when it
+/// ends -- and how many it admitted in the last hour.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedJoinGuardResponse {
+    work_bits: u8,
+    surge_until_ms: Option<u64>,
+    recent_joins: u32,
+}
+
 /// 6e E1: a Space's join links, newest first.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -480,7 +491,7 @@ fn scoped_join_link_redemption_error_kind(
             ScopedErrorKind::NetworkUnavailable
         }
         E::InvalidEndpointHint(_) => ScopedErrorKind::InvalidInput,
-        E::IssuerBlocked | E::JoinRefused(_) => ScopedErrorKind::Rejected,
+        E::IssuerBlocked | E::JoinRefused(_) | E::JoinWork(_) => ScopedErrorKind::Rejected,
         E::ClockUnavailable => ScopedErrorKind::Internal,
     }
 }
@@ -1272,6 +1283,28 @@ impl DesktopState {
                 .into_iter()
                 .map(scoped_join_link_summary_dto)
                 .collect(),
+        })
+    }
+
+    /// The join guard of the Space's links on this device (6e E2 and E3),
+    /// for a member holding `invite`.
+    pub async fn scoped_join_guard(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedJoinGuardResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let now = now_ms()?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let status = self
+            .app
+            .scoped_rooms()
+            .join_guard_status(room_id, now)
+            .map_err(map_scoped_join_request_error)?;
+        Ok(ScopedJoinGuardResponse {
+            work_bits: status.work_bits,
+            surge_until_ms: status.surge_until_ms,
+            recent_joins: status.recent_joins,
         })
     }
 

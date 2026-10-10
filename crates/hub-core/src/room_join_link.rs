@@ -18,6 +18,13 @@
 //! without effect and keeps managing the Space. A link's creation founds the
 //! link under its own id, as an invite does, and a revocation names it in its
 //! body; neither writes a subject.
+//!
+//! 6e E2: a link device may ask a join for proof of work first
+//! ([`RoomJoinLinkWorkAsk`], a join-link answer): the difficulty, and a seed
+//! it rotates, which the work binds to with the room, the link and the
+//! requester's account (`hub_crypto::join_link_work_challenge`). The
+//! requester asks again with [`RoomJoinLinkWork`]. Only the link device
+//! checks it, before anything else of the join; no record carries it.
 
 use crate::{
     codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions, private},
@@ -27,6 +34,7 @@ use crate::{
         ROOM_JOIN_LINK_POSSESSION_BYTES, ROOM_JOIN_LINK_REVOKED_ACTION_BYTES,
         SMALL_EXTENSION_BYTES,
     },
+    request_work::{RequestWork, is_published_work_bits},
     wire::{Ed25519PublicKey, Ed25519Signature, RoomScopedSessionTranscriptDigest, WireVersion},
 };
 use serde::{Deserialize, Serialize};
@@ -131,6 +139,40 @@ impl RoomJoinLinkProof {
     #[must_use]
     pub fn is_well_formed(&self) -> bool {
         self.link_operation_id.as_bytes() != &[0; 32] && self.signature.as_bytes() != &[0; 64]
+    }
+}
+
+/// 6e E2: the seed a link device hands out for join work, rotated by it.
+pub type RoomJoinLinkWorkSeed = [u8; 32];
+
+/// 6e E2: what a link device asks of a join before it decides it: work of at
+/// least `bits` leading zero bits, bound to `seed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomJoinLinkWorkAsk {
+    pub bits: u8,
+    pub seed: RoomJoinLinkWorkSeed,
+}
+
+impl RoomJoinLinkWorkAsk {
+    /// A published difficulty (`request_work::is_published_work_bits`) and a nonzero seed.
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        is_published_work_bits(self.bits) && self.seed != [0; 32]
+    }
+}
+
+/// 6e E2: a join request's proof of work, made for the seed its link device
+/// asked it under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomJoinLinkWork {
+    pub seed: RoomJoinLinkWorkSeed,
+    pub work: RequestWork,
+}
+
+impl RoomJoinLinkWork {
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        self.seed != [0; 32]
     }
 }
 

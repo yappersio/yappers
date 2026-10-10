@@ -589,6 +589,16 @@ export function spaceHandlers(context) {
         })),
       };
     },
+    // 6e E2 and E3: the preview's links are calm unless a fixture says otherwise.
+    scoped_join_guard(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "invite");
+      return {
+        workBits: 8,
+        surgeUntilMs: space.joinSurgeUntilMs ?? null,
+        recentJoins: space.joinSurgeUntilMs === undefined ? 0 : 14,
+      };
+    },
     scoped_revoke_join_link(args) {
       const space = context.memberSpace(args.spaceId);
       const links = space.joinLinks ?? [];

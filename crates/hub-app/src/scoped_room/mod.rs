@@ -144,6 +144,8 @@ mod index_tests;
 #[cfg(test)]
 mod introduction_tests;
 mod join;
+// 6e E2 and E3: the work and surge mode of joins through this device's links.
+mod join_guard;
 // ADR 0055 plan slice S25b2, owner decision 23: creating a join link;
 // the session exchange itself lives in `join` and `session_runtime`.
 mod join_link;
@@ -184,6 +186,8 @@ mod moderation_scale_tests;
 // P-MODERATION-SCALE: slow mode, the new-member wait and the rate limit as an
 // honest client keeps them, and a member's purge and a channel's prune.
 mod pacing;
+// 6e E3: what a newcomer on probation may post.
+mod probation;
 mod purge;
 // ADR 0055 plan slice S46g (O3): the channel objects this device holds
 // publications without, by entitlement or loss, and whose objects a peer
@@ -346,11 +350,13 @@ pub use join::{
     SCOPED_JOIN_FRAME_READ_TIMEOUT, SCOPED_JOIN_FRAME_WRITE_TIMEOUT, ScopedJoinError,
     establish_and_join_scoped_session,
 };
+pub use join_guard::{JoinWorkError, ScopedJoinGuardStatus};
 pub use join_link::{ScopedJoinLinkCreateError, ScopedJoinLinkOptions, ScopedJoinLinkSummary};
 pub use join_preview::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,
     ScopedJoinPreviewStatus, ScopedJoinPreviewer,
 };
+pub use probation::ScopedNewcomerRestriction;
 // `pub(crate)`: `crate::account_protocol_server` answers previews on its
 // router and `crate::account_network_runtime` keeps the asking side's
 // answers (test round 1, T8).
@@ -1199,6 +1205,14 @@ pub enum ScopedRoomError {
         channel_id: RoomChannelId,
         pace: ScopedSendPace,
         retry_at_ms: u64,
+    },
+    /// 6e E3: an honest client refuses what newcomer probation forbids
+    /// (`probation`) until `until_ms`. Checked before anything is signed.
+    #[error("room {room_id:?} holds this newcomer's {restriction:?} until {until_ms}")]
+    NewcomerProbation {
+        room_id: RoomId,
+        restriction: ScopedNewcomerRestriction,
+        until_ms: u64,
     },
 }
 
@@ -3002,8 +3016,10 @@ impl ScopedRoomUseCases {
             now_ms,
         )?;
         // Test round 1, T34: an honest sender refuses what the word filter
-        // blocks, before anything is signed.
+        // blocks, before anything is signed; 6e E3: and what newcomer
+        // probation forbids.
         self.refuse_blocked_text(&context_state, text, now_ms)?;
+        self.refuse_newcomer_text(&context_state, account_id, text, now_ms)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
             ScopedRoomError::NoChannelKeyEpoch {
                 room_id,
@@ -3212,6 +3228,7 @@ impl ScopedRoomUseCases {
         )?;
         // Test round 1, T34: an edit is refused as a new message would be.
         self.refuse_blocked_text(&context_state, text, now_ms)?;
+        self.refuse_newcomer_text(&context_state, account_id, text, now_ms)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
             ScopedRoomError::NoChannelKeyEpoch {
                 room_id,

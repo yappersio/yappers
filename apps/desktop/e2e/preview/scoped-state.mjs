@@ -85,6 +85,7 @@ function messageRecord(spaceKey, channelKey, localKey, index, entry) {
     blockedAuthor: extra.blockedAuthor === true,
     replyTo: null,
     review: null,
+    newcomer: extra.newcomer === true,
   };
 }
 

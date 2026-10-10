@@ -396,6 +396,7 @@ pub fn run() {
             scoped_settings_commands::scoped_create_join_link,
             scoped_settings_commands::scoped_join_link_text,
             scoped_settings_commands::scoped_join_links,
+            scoped_settings_commands::scoped_join_guard,
             scoped_settings_commands::scoped_revoke_join_link,
             scoped_settings_commands::scoped_redeem_join_link,
             scoped_settings_commands::scoped_pending_join_requests,

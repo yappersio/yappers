@@ -1,7 +1,7 @@
 import { Copy, Link2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { ScopedJoinLinkSummary } from "../../bridge/scopedJoinBridge";
+import type { ScopedJoinGuardResponse, ScopedJoinLinkSummary } from "../../bridge/scopedJoinBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -14,6 +14,7 @@ import { useCopyAction } from "../shortCodes/ShortCodeCard";
 import type { Remaining } from "./inviteShare";
 import {
   createScopedJoinLinkAction,
+  loadScopedJoinGuardAction,
   loadScopedJoinLinksAction,
   revokeScopedJoinLinkAction,
   scopedJoinLinkTextAction,
@@ -53,9 +54,11 @@ function linkRemaining(expiresAtMs: number, nowMs: number): Remaining {
  * expiry, use limit and, under the Open policy, its own approval switch. The
  * form makes one and shows its text in a copy field; the list shows every
  * unrevoked link with its uses and time left, a copy button for the ones
- * this device holds the key of, and a confirmed revoke. Read from the bridge
- * into local state while settings are open, guarded by a request generation
- * so an answer for an earlier Space never lands.
+ * this device holds the key of, and a confirmed revoke. A surge of joins
+ * through this device's links (6e E3) shows above the list while it sends
+ * them to approval. Read from the bridge into local state while settings
+ * are open, guarded by a request generation so an answer for an earlier
+ * Space never lands.
  */
 export function ScopedJoinLinks({
   spaceId,
@@ -64,11 +67,12 @@ export function ScopedJoinLinks({
   spaceId: string;
   policy: "approval" | "open";
 }) {
-  const { messages } = useI18n();
+  const { messages, localeTag } = useI18n();
   const text = messages.scopedSpaces;
   const admin = messages.spaceAdmin;
   const confirm = useConfirm();
   const [links, setLinks] = useState<ScopedJoinLinkSummary[] | null>(null);
+  const [guard, setGuard] = useState<ScopedJoinGuardResponse | null>(null);
   const [loadErrorCode, setLoadErrorCode] = useState<string | null>(null);
   const [expiry, setExpiry] = useState<number | null>(DEFAULT_LINK_EXPIRY);
   const [maxUses, setMaxUses] = useState<number | null>(null);
@@ -91,11 +95,16 @@ export function ScopedJoinLinks({
         setLoadErrorCode(result.errorCode);
       }
     });
+    void loadScopedJoinGuardAction(spaceId).then((result) => {
+      if (generationRef.current !== generation) return;
+      setGuard(result.ok ? result.guard : null);
+    });
   }, [spaceId]);
 
   useEffect(() => {
     generationRef.current += 1;
     setLinks(null);
+    setGuard(null);
     setLoadErrorCode(null);
     setCreated(null);
     setCreateErrorCode(null);
@@ -145,6 +154,18 @@ export function ScopedJoinLinks({
     <div data-scope="space-join-policy" data-part="link"
       className="hub-has-scope hub-scope-space-join-policy hub-has-part hub-part-link"
     >
+      {guard !== null && guard.surgeUntilMs !== null && (
+        <p data-scope="space-join-policy" data-part="surge" role="status"
+          className="hub-has-scope hub-scope-space-join-policy hub-has-part hub-part-surge"
+        >
+          {text.joinSurge(
+            guard.recentJoins,
+            new Intl.DateTimeFormat(localeTag, { hour: "numeric", minute: "2-digit" }).format(
+              guard.surgeUntilMs,
+            ),
+          )}
+        </p>
+      )}
       <div data-scope="space-join-policy" data-part="link-options"
         className="hub-has-scope hub-scope-space-join-policy hub-has-part hub-part-link-options"
       >

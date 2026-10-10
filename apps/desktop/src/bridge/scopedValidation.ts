@@ -52,6 +52,7 @@ export type ScopedErrorCode =
   | "scoped_voice_call_needs_update"
   | "scoped_update_required"
   | "scoped_send_paced"
+  | "scoped_newcomer_probation"
   | "scoped_internal";
 
 export function record(value: unknown, context: string): Record<string, unknown> {

@@ -192,10 +192,10 @@ pub use scoped_roles::{
 };
 pub use scoped_space_settings::{
     ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse, ScopedDenyJoinRequestResponse,
-    ScopedFetchSpaceAvatarResponse, ScopedHistoryPolicyResponse, ScopedJoinLinkResponse,
-    ScopedJoinLinksResponse, ScopedJoinPolicyResponse, ScopedMessageSearchResponse,
-    ScopedOperationResponse, ScopedPendingJoinRequestsResponse, ScopedRedeemJoinLinkResponse,
-    ScopedSpaceAvatarImageResponse,
+    ScopedFetchSpaceAvatarResponse, ScopedHistoryPolicyResponse, ScopedJoinGuardResponse,
+    ScopedJoinLinkResponse, ScopedJoinLinksResponse, ScopedJoinPolicyResponse,
+    ScopedMessageSearchResponse, ScopedOperationResponse, ScopedPendingJoinRequestsResponse,
+    ScopedRedeemJoinLinkResponse, ScopedSpaceAvatarImageResponse,
 };
 pub(crate) use scoped_spaces::ScopedErrorKind;
 pub use scoped_spaces::{

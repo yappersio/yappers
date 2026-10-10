@@ -5,6 +5,7 @@ import {
   scopedApproveJoinRequest,
   scopedCreateJoinLink,
   scopedDenyJoinRequest,
+  scopedJoinGuard,
   scopedJoinLinks,
   scopedJoinLinkText,
   scopedJoinPolicy,
@@ -99,6 +100,21 @@ describe("scopedCreateJoinLink/scopedJoinLinkText", () => {
   it("rejects a response without the link's id", async () => {
     vi.mocked(invoke).mockResolvedValue({ linkText: JOIN_LINK });
     await expect(scopedJoinLinkText(SPACE_ID, LINK_OPERATION_ID)).rejects.toThrow();
+  });
+});
+
+describe("scopedJoinGuard", () => {
+  it("returns the work asked and the surge", async () => {
+    const guard = { workBits: 9, surgeUntilMs: 1_737_000_000_000, recentJoins: 12 };
+    vi.mocked(invoke).mockResolvedValue(guard);
+    const response = await scopedJoinGuard(SPACE_ID);
+    expect(invoke).toHaveBeenCalledWith("scoped_join_guard", { spaceId: SPACE_ID });
+    expect(response).toEqual(guard);
+  });
+
+  it("rejects a guard with a missing surge", async () => {
+    vi.mocked(invoke).mockResolvedValue({ workBits: 8, recentJoins: 0 });
+    await expect(scopedJoinGuard(SPACE_ID)).rejects.toThrow();
   });
 });
 

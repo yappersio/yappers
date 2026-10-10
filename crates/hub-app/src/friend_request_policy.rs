@@ -39,8 +39,8 @@
 //!
 //! Item 6e's newcomer probation is the same rule as for DMs: a member on probation in a Space
 //! cannot send friend requests to its members who are not already friends, and a request from
-//! one does not count as from a Space we share. No probation state exists yet;
-//! `scoped_room::member_profiles::on_newcomer_probation` is the hook it fills.
+//! one does not count as from a Space we share
+//! (`scoped_room::member_profiles::on_newcomer_probation`).
 
 use std::{
     collections::BTreeMap,

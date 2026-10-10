@@ -29,7 +29,7 @@ use hub_room::{GovernanceJoinLink, GovernanceState};
 
 use super::{
     ScopedInviteTicket, ScopedRoomError, ScopedRoomUseCases, authoring, governance,
-    join_request_relay,
+    join_guard::ScopedJoinGuardStatus, join_request_relay,
 };
 use crate::StateInvalidationScope;
 
@@ -223,7 +223,8 @@ impl ScopedRoomUseCases {
     /// [`RoomScopedJoinPolicy::INVITE_ONLY`] refuses with
     /// [`ScopedJoinRequestError::PolicyDoesNotAcceptRequests`];
     /// [`RoomScopedJoinPolicy::APPROVAL`], or `OPEN` through a link that asks
-    /// for approval, stores the request durably (inserting, or refreshing an
+    /// for approval or while this device's surge mode is on (6e E3,
+    /// `join_guard`), stores the request durably (inserting, or refreshing an
     /// existing row for the same requester -- see
     /// [`hub_store::Store::put_room_scoped_join_request`]), relays it to the
     /// other devices holding `invite` (`join_request_relay`), publishes the
@@ -263,7 +264,14 @@ impl ScopedRoomUseCases {
         self.require_member_capacity(&state)?;
         let approval = match state.join_policy() {
             RoomScopedJoinPolicy::APPROVAL => true,
-            RoomScopedJoinPolicy::OPEN => link.requires_approval,
+            RoomScopedJoinPolicy::OPEN => {
+                link.requires_approval
+                    || self
+                        .app
+                        .scoped_room_runtime
+                        .join_guard()
+                        .in_surge(room_id, now_ms)
+            }
             _ => return Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { room_id }),
         };
         if !approval {
@@ -302,7 +310,9 @@ impl ScopedRoomUseCases {
     /// [`ROOM_JOIN_LINK_INVITE_LIFETIME_MS`] (R-SPACE-2: an abandoned one
     /// expires soon). An open invite to the requester is handed back
     /// instead of minting another. The room's governance refuses an invite
-    /// the link no longer admits, and one this account may not author.
+    /// the link no longer admits, and one this account may not author. A
+    /// minted invite counts toward surge mode (6e E3, `join_guard`); the one
+    /// that turns it on invalidates the Space, whose settings then show it.
     pub(crate) fn admit_through_link(
         &self,
         device: &DeviceKeyBundle,
@@ -317,14 +327,41 @@ impl ScopedRoomUseCases {
         let expires_at_ms = now_ms
             .checked_add(ROOM_JOIN_LINK_INVITE_LIFETIME_MS)
             .ok_or(ScopedRoomError::InviteExpiryOverflow)?;
-        Ok(self.invite_through(
+        let ticket = self.invite_through(
             device,
             room_id,
             requester_account_id,
             Some(link),
             expires_at_ms,
             now_ms,
-        )?)
+        )?;
+        let guard = self.app.scoped_room_runtime.join_guard();
+        if guard.note_link_join(room_id, now_ms) {
+            let local_account_id = self.local_account_id()?;
+            let _ = self.app.publish_state_invalidation(
+                local_account_id,
+                [StateInvalidationScope::Space { room_id }],
+            );
+        }
+        Ok(ticket)
+    }
+
+    /// 6e E2 and E3: the work a join through this device's links pays in
+    /// `room_id` now, and its surge mode (`join_guard`), for a member
+    /// holding `invite`.
+    pub fn join_guard_status(
+        &self,
+        room_id: RoomId,
+        now_ms: u64,
+    ) -> Result<ScopedJoinGuardStatus, ScopedJoinRequestError> {
+        let local_account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        require_invite_permission(&state, room_id, local_account_id)?;
+        Ok(self
+            .app
+            .scoped_room_runtime
+            .join_guard()
+            .status(room_id, now_ms))
     }
 
     /// Every pending request in `room_id` (ADR 0055 plan slice S25b1),

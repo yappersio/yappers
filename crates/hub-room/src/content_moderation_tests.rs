@@ -189,6 +189,25 @@ fn new_member_wait_reads_the_wait_in_force() {
     assert_eq!(new_member_wait_free_at(2_000_000, 10), Some(2_600_000));
 }
 
+/// 6e E3: a newcomer's probation lasts a day from its join, and only while
+/// the Space keeps a new-member wait.
+#[test]
+fn newcomer_probation_lasts_a_day_under_a_wait() {
+    let joined = 2_000_000;
+    assert!(within_newcomer_probation(joined, joined, 10));
+    assert!(within_newcomer_probation(
+        joined + NEWCOMER_PROBATION_MS - 1,
+        joined,
+        10
+    ));
+    assert!(!within_newcomer_probation(
+        joined + NEWCOMER_PROBATION_MS,
+        joined,
+        10
+    ));
+    assert!(!within_newcomer_probation(joined + 1, joined, 0));
+}
+
 /// The moderation built from the same records in two arrival orders is the
 /// same, and so is every verdict read off it.
 #[test]

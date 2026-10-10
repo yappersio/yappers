@@ -7,24 +7,29 @@
 //! random start until one makes the difficulty, about `2^bits` evaluations; a verifier runs
 //! one.
 //!
-//! Two uses, each its own context:
+//! Three uses, each its own context:
 //! - a friend request to a stranger, bound to the sender and the recipient account
 //!   ([`friend_request_work_challenge`]), at the difficulty the recipient published;
 //! - a first-contact mailbox submission, bound to the submitting endpoint, the target inbox
-//!   and the item ([`mailbox_submit_work_challenge`]), at the difficulty the mailbox asked.
+//!   and the item ([`mailbox_submit_work_challenge`]), at the difficulty the mailbox asked;
+//! - a join through a Space's join link (6e E2), bound to the seed the link device handed
+//!   out, the room, the link and the requester's account ([`join_link_work_challenge`]), at
+//!   the difficulty the link device asked.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use hub_core::{
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, MailboxItemId},
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, MailboxItemId, RoomId, RoomOperationId},
     request_work::{MAX_REQUEST_WORK_BITS, REQUEST_WORK_NONCE_BYTES, RequestWork},
+    room_join_link::RoomJoinLinkWorkSeed,
 };
 
 use crate::EntropySource;
 
 const FRIEND_REQUEST_CONTEXT: &str = "hub.friend-request-work.v1";
 const MAILBOX_SUBMIT_CONTEXT: &str = "hub.mailbox-submit-work.v1";
+const JOIN_LINK_CONTEXT: &str = "hub.join-link-work.v1";
 /// How many attempts a solver makes for each one the difficulty takes on average: missing a
 /// solution in `64 * 2^bits` tries happens with odds of about `e^-64`.
 const ATTEMPTS_PER_EXPECTED: u64 = 64;
@@ -74,6 +79,26 @@ pub fn mailbox_submit_work_challenge(
     challenge(
         MAILBOX_SUBMIT_CONTEXT,
         &[sender.as_bytes(), inbox_id.as_bytes(), item_id.as_bytes()],
+    )
+}
+
+/// The challenge of a join of `requester` to `room_id` through the link `link_operation_id`,
+/// under the `seed` its link device asked it with.
+#[must_use]
+pub fn join_link_work_challenge(
+    seed: &RoomJoinLinkWorkSeed,
+    room_id: RoomId,
+    link_operation_id: RoomOperationId,
+    requester: AccountId,
+) -> WorkChallenge {
+    challenge(
+        JOIN_LINK_CONTEXT,
+        &[
+            seed,
+            room_id.as_bytes(),
+            link_operation_id.as_bytes(),
+            requester.as_bytes(),
+        ],
     )
 }
 
@@ -274,6 +299,30 @@ mod tests {
             challenge,
             friend_request_work_challenge(account(1), account(2))
         );
+    }
+
+    #[test]
+    fn a_join_link_challenge_binds_seed_room_link_and_requester() {
+        let room = RoomId::from_bytes([5; 32]);
+        let link = RoomOperationId::from_bytes([6; 32]);
+        let challenge = join_link_work_challenge(&[7; 32], room, link, account(1));
+        let work = solved(&challenge, 8);
+        assert!(verify_work(TINY, &challenge, &work, 8).unwrap());
+        let elsewhere = [
+            join_link_work_challenge(&[8; 32], room, link, account(1)),
+            join_link_work_challenge(&[7; 32], RoomId::from_bytes([9; 32]), link, account(1)),
+            join_link_work_challenge(
+                &[7; 32],
+                room,
+                RoomOperationId::from_bytes([9; 32]),
+                account(1),
+            ),
+            join_link_work_challenge(&[7; 32], room, link, account(2)),
+        ];
+        // One in 256 nonces makes 8 bits by chance; these fixed ones do not.
+        for other in elsewhere {
+            assert!(!verify_work(TINY, &other, &work, 8).unwrap());
+        }
     }
 
     #[test]

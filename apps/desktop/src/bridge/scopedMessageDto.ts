@@ -157,6 +157,12 @@ export interface ScopedMessage {
    * answered (the send queue's own) may leave it out.
    */
   review?: ScopedMessageReview | null;
+  /**
+   * Whether the author was a newcomer on probation when it sent the message (6e E3): its links
+   * show as plain text, its attachments load only when asked, and its mentions notify nobody.
+   * Every parsed message carries it; the send queue's own rows may leave it out.
+   */
+  newcomer?: boolean;
 }
 
 export function parseScopedMessageAttachment(value: unknown): ScopedMessageAttachment {
@@ -337,6 +343,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
       "blockedAuthor",
       "replyTo",
       "review",
+      "newcomer",
     ],
     "Scoped message",
   );
@@ -351,6 +358,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   const reactions = parseScopedReactions(message.reactions);
   assertBoolean(message.pinned, "pinned");
   assertBoolean(message.blockedAuthor, "blockedAuthor");
+  assertBoolean(message.newcomer, "newcomer");
   const replyTo = message.replyTo === null ? null : parseScopedMessageReply(message.replyTo);
   const review = message.review === null ? null : parseScopedMessageReview(message.review);
   return {
@@ -367,6 +375,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     blockedAuthor: message.blockedAuthor,
     replyTo,
     review,
+    newcomer: message.newcomer,
   };
 }
 
