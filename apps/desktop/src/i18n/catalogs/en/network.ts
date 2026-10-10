@@ -94,5 +94,4 @@ export const networkMessages = {
       ? "Your relays aren't answering. Yappers switched to the default relays."
       : `Your relay ${host} isn't answering. Yappers switched to the default relays.`,
   toastRecovered: (host: string) => `Your relay ${host} is answering again. Yappers is using it.`,
-  toastDismiss: "Dismiss",
 } as const;

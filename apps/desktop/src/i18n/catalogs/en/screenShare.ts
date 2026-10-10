@@ -11,9 +11,7 @@ import type { ShareNotice, ViewerNotice } from "../../../bridge/screenShareBridg
 export const screenShareMessages = {
   // The Share screen button and the live section of the voice panel.
   shareScreen: "Share screen",
-  shareScreenHint: "Show your screen or a window to everyone in this call",
   panelLabel: "Screen sharing",
-  liveNow: "You're live",
   qualitySummary: (resolution: string, frameRate: number) => `${resolution} · ${frameRate} fps`,
   stop: "Stop",
   stopLabel: "Stop sharing your screen",
@@ -77,7 +75,6 @@ export const screenShareMessages = {
       : "Next, your system asks which screen to share.",
   includeSound: "Include sound",
   includeSoundHint: "Everything your computer plays, except Yappers's own sounds and voices",
-  soundLabel: "Share the sound your computer plays",
   goLive: "Go live",
   goLiveWorking: "Waiting for your choice…",
   noQualityOffered: "This device can't encode video for sharing.",
@@ -146,13 +143,11 @@ export const screenShareMessages = {
   youAreLive: "You're live",
   watch: "Watch",
   watchLabel: (name: string) => `Watch ${name}'s screen`,
-  watchHint: "Watch this stream",
   isSharing: (name: string) => `${name} is sharing their screen`,
   watchingNow: (name: string) => `Watching ${name}`,
   stopWatching: "Stop watching",
   stopWatchingLabel: (name: string) => `Stop watching ${name}'s screen`,
   openStage: "Open the stream",
-  blockedNoWatch: "You blocked them, so their stream isn't shown.",
 
   // The stream stage.
   stageLabel: (name: string) => `${name}'s screen`,
@@ -167,7 +162,6 @@ export const screenShareMessages = {
   muteStream: "Mute the stream",
   unmuteStream: "Unmute the stream",
   streamVolumeFailed: "The stream volume couldn't be saved.",
-  fullScreenHint: "Double-click or press Esc to leave full screen",
   stripLabel: "In this call",
   dismissEnded: "Close",
   viewerNotice: (notice: ViewerNotice): string => {

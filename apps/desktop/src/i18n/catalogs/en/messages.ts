@@ -197,8 +197,6 @@ export const messagesMessages = {
 
   // The classic view.
   choosePerson: "Pick someone to talk to",
-  choosePersonDetail:
-    "Conversations are with friends you have accepted. Their history lives on your devices.",
   openConversationShort: "Open conversation",
   noAcceptedPeopleTitle: "No friends yet",
   noAcceptedPeople:
@@ -388,7 +386,6 @@ export const messagesMessages = {
     "Their copy and your other devices keep the conversation.",
   clearConfirmWord: "clear",
   clearConfirmPrompt: (word: string) => `Type "${word}" to confirm`,
-  clearConfirmMismatch: "That doesn't match. Type the word exactly, in lowercase.",
   confirmClearThisDevice: "Clear this device's copy",
   blockEllipsis: "Block…",
   blockPerson: "Block",

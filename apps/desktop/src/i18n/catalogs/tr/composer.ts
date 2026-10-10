@@ -78,6 +78,5 @@ export const composerMessages: MessageCatalog["composer"] = {
   emojiVariants: "Varyantlar",
   emojiVariantsTitle: (name) => `${name} varyantlar\u0131`,
   emojiBack: "Emojilere d\u00f6n",
-  emojiInspectHint: "Varyant se\u00e7",
   pickEmoji: (name: string) => `${name} ekle`,
 };
