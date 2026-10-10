@@ -19,13 +19,19 @@ use hub_net::{
 use hub_store::{AccountViewCheckpointStoreError, LocalIdentity, OutboxMailboxCopyState};
 
 use crate::friend_code_resolution::retry_mailbox_transport;
-use crate::{AcceptFriendRequestError, HubApp, LocalDeviceNode, LocalHubCardError, RetryPolicy};
+use crate::{
+    AcceptFriendRequestError, ApplyReceiptError, HubApp, LocalDeviceNode, LocalHubCardError,
+    RetryPolicy,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FriendDeliveryPath {
     DirectReceipt,
     MailboxSubmitted,
     Deferred,
+    /// The recipient's pending-request window is full: it kept nothing, and the request is
+    /// sent again later (R-FRIEND-6).
+    RetryLater,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,15 +257,34 @@ async fn deliver_friend_control(
         && let Ok(receipt) = FriendRequestClient::new()
             .send(endpoint, direct, body, authority_plan)
             .await
-        && app
+    {
+        match app
             .deliveries()
             .apply_receipt_exchange_with_outcome(&receipt, now_ms)
-            .is_ok()
-    {
-        return FriendControlDeliveryState {
-            path: FriendDeliveryPath::DirectReceipt,
-            state_degraded: false,
-        };
+        {
+            Ok(_) => {
+                return FriendControlDeliveryState {
+                    path: FriendDeliveryPath::DirectReceipt,
+                    state_degraded: false,
+                };
+            }
+            Err(ApplyReceiptError::RetryLater) => {
+                // A mailbox copy would meet the same full window; the retry sends it later.
+                let retry_failed = app
+                    .deliveries()
+                    .record_retry(
+                        envelope.delivery_id,
+                        now_ms,
+                        RetryPolicy::default().next_retry_at(now_ms, 0, envelope.delivery_id),
+                    )
+                    .is_err();
+                return FriendControlDeliveryState {
+                    path: FriendDeliveryPath::RetryLater,
+                    state_degraded: retry_failed,
+                };
+            }
+            Err(_) => {}
+        }
     }
 
     let mailbox = routes.mailbox;

@@ -4,6 +4,7 @@ export type FriendRequestOutcomeKind =
   | "direct_verified"
   | "mailbox_submitted"
   | "deferred"
+  | "retry_later"
   | "degraded";
 
 export interface FriendRequestOutcome {

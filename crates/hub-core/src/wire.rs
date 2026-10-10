@@ -768,6 +768,16 @@ macro_rules! open_u16_registry {
 }
 
 open_u16_registry!(
+    /// Delivery receipt status registry (R-FRIEND-6). `RECEIVED` settles the delivery.
+    /// `RETRY_LATER` answers a friend request refused at the receiver's pending-request window:
+    /// the receiver kept nothing of it, and the sender keeps the delivery pending and sends it
+    /// again later. A status this build does not know settles nothing.
+    ReceiptStatus {
+        RECEIVED = 1,
+        RETRY_LATER = 2,
+    }
+);
+open_u16_registry!(
     /// Private account policy registry. Unknown kinds remain source-chain links.
     PrivateRelationshipPolicyCode {
         IGNORE = 1,
@@ -971,10 +981,6 @@ closed_u16_registry!(
         PROTOCOL_ERROR = 4,
         DEVICE_LOST = 5,
     }
-);
-closed_u16_registry!(
-    /// Delivery receipt status registry.
-    ReceiptStatus { RECEIVED = 1 }
 );
 closed_u16_registry!(
     /// Friendship decisions disclosed to the peer.
