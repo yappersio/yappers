@@ -3,8 +3,6 @@ mod account_backup_commands;
 mod android_audio;
 #[cfg(target_os = "android")]
 mod android_vault;
-#[cfg(target_os = "ios")]
-mod ios_audio;
 mod app_health_commands;
 mod app_lock_commands;
 mod attachment_image_preview_commands;
@@ -30,6 +28,8 @@ mod friend_request_settings_commands;
 #[cfg(windows)]
 mod installer_splash;
 mod invalidation;
+#[cfg(target_os = "ios")]
+mod ios_audio;
 #[cfg(any(target_os = "ios", test))]
 mod ios_backup;
 mod latency_trace;

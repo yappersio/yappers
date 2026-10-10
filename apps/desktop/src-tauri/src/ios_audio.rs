@@ -4,8 +4,8 @@ use std::{
     ffi::c_void,
     ptr::NonNull,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
     },
 };
 
