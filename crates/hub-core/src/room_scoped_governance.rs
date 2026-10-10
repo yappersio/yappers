@@ -291,6 +291,13 @@ pub enum SubjectKey {
         channel_id: RoomChannelId,
         target: RoomPermissionOverrideTarget,
     },
+    /// `JOIN_LINK(link id)` (6e E1): a join link, keyed by its
+    /// `JOIN_LINK_CREATED` operation id, which founds it under that id.
+    /// Its revocations write it, and so does each invite minted through a
+    /// link with a use limit, so a later invite's clock shows every use and
+    /// revocation it had seen; an invite through an unlimited link only reads
+    /// it. Tag 24, even: a build that does not know it ignores the record.
+    JoinLink(RoomOperationId),
     /// A subject this build does not know, including unallocated20/22.
     Unknown {
         tag: u16,
@@ -333,7 +340,9 @@ impl SubjectKey {
                 Ok(())
             }
             Self::Member(account_id) => reject_zero_id(account_id.as_bytes()),
-            Self::Invite(invite_operation_id) => reject_zero_id(invite_operation_id.as_bytes()),
+            Self::Invite(invite_operation_id) | Self::JoinLink(invite_operation_id) => {
+                reject_zero_id(invite_operation_id.as_bytes())
+            }
             Self::Role(role_id) => reject_zero_id(role_id.as_bytes()),
             Self::Assign {
                 membership_operation_id,
@@ -417,7 +426,7 @@ impl SubjectKey {
                 reject_zero_id(revision_operation_id.as_bytes())
             }
             Self::Unknown { tag, .. } => {
-                if *tag < KNOWN_SUBJECT_TAGS || matches!(*tag, 21 | 23) {
+                if *tag < KNOWN_SUBJECT_TAGS || matches!(*tag, 21 | 23 | 24) {
                     return Err(RoomScopedGovernanceShapeError::UnknownSubjectTag);
                 }
                 Ok(())
@@ -567,6 +576,10 @@ impl Serialize for SubjectKey {
                 tuple.serialize_element(&23_u16)?;
                 tuple.serialize_element(&RawBody(&bytes))?;
             }
+            Self::JoinLink(link_operation_id) => {
+                tuple.serialize_element(&24_u16)?;
+                tuple.serialize_element(&RawBody(link_operation_id.as_bytes()))?;
+            }
             Self::Unknown { tag, body } => {
                 tuple.serialize_element(tag)?;
                 tuple.serialize_element(&RawBody(body.as_slice()))?;
@@ -712,6 +725,14 @@ impl<'de> Deserialize<'de> for SubjectKey {
                             channel_id: value.0,
                             target: value.1,
                         }
+                    }
+                    24 => {
+                        let body = next!(sequence, BoundedBytes<UNKNOWN_SUBJECT_BODY_BYTES>);
+                        let bytes: [u8; 32] = body
+                            .as_slice()
+                            .try_into()
+                            .map_err(|_| de::Error::custom("join link subject body is not an id"))?;
+                        SubjectKey::JoinLink(RoomOperationId::from_bytes(bytes))
                     }
                     tag => {
                         let body = next!(sequence, BoundedBytes<UNKNOWN_SUBJECT_BODY_BYTES>);

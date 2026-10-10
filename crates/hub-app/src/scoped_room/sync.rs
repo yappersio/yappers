@@ -199,6 +199,10 @@
 //!     session only, as the attachments the peer holds
 //!     ([`attachment_holders::SessionHolders`]); a fetch asks such peers
 //!     first.
+//! 14. **Join requests (6e E1, R-SPACE-3):** when both accounts hold
+//!     `invite`, the session starts with this device's pending join requests
+//!     sent to the peer, and a `JoinRequestRelay` the peer sends is kept
+//!     ([`join_request_relay`]).
 //!
 //! ## Topic pulls
 //!
@@ -609,7 +613,8 @@ pub(crate) use opening::OpeningStatus;
 
 use super::{
     EstablishedScopedSession, ScopedRoomError, admission, attachment_holders, authoring, delivery,
-    gossip, governance, index, member_profiles, mention_notice, objects, registry,
+    gossip, governance, index, join_request_relay, member_profiles, mention_notice, objects,
+    registry,
     repair::{PullClaim, RepairSession},
     space_presence, viewing, voice_presence,
     writer::{SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES, WriterCut},
@@ -1843,6 +1848,7 @@ async fn run_scoped_sync_loop_body(
     // mention notices waiting for this peer.
     viewing.tell(queue);
     mention_notice::session_started(app, room_id, peer_account_id, queue)?;
+    join_request_relay::session_started(app, room_id, peer_account_id, queue);
     // ADR 0055 plan slice S46g: the channel objects this device reads and
     // does not hold, which its history's widening leaves it without.
     want_objects(app, room_id, peer_account_id, &mut peer)?;
@@ -2542,6 +2548,12 @@ async fn handle_inbound_frame(
         }
         // P-ATTACHMENT-SWARM: a holder notice (see the module doc's step
         // 13).
+        // 6e E1: join requests another device holding `invite` relays (see
+        // the module doc's step 14).
+        RoomScopedFrameKind::JoinRequestRelay { topic, entries, .. } => {
+            join_request_relay::received(app, room_id, peer_account_id, topic, entries.into_inner());
+            Ok(LoopControl::Continue)
+        }
         RoomScopedFrameKind::ObjectHave { topic, objects } => {
             holders.received(topic, objects.into_inner());
             Ok(LoopControl::Continue)

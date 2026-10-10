@@ -22,7 +22,7 @@ import { useCopyAction } from "../shortCodes/ShortCodeCard";
 import { expiryTimerDelay, remainingTime } from "./inviteShare";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { useScopedSpaceQuery } from "./scopedSpaceQueryStore";
-import { createScopedJoinLinkAction } from "./scopedSpaceSettingsActions";
+import { inviteDialogJoinLinkAction } from "./scopedSpaceSettingsActions";
 import { useLocalAccountId } from "./useInviteFlow";
 
 /** The QR's size beside the code in the invite dialog. */
@@ -311,7 +311,7 @@ export function SpaceInviteCode({
     if (linkPromise.current !== null) return linkPromise.current;
     const generation = generationRef.current;
     setLink({ phase: "loading" });
-    const promise = createScopedJoinLinkAction(spaceId).then((result) => {
+    const promise = inviteDialogJoinLinkAction(spaceId, Date.now()).then((result) => {
       if (generationRef.current !== generation) return null;
       if (result.ok) {
         setLink({ phase: "ready", text: result.linkText });

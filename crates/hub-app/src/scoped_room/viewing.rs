@@ -225,6 +225,20 @@ impl ScopedViewing {
             .unwrap_or_default()
     }
 
+    /// The writer queues of `room_id`'s live sessions, each with its peer.
+    pub(super) fn session_queues(&self, room_id: RoomId) -> Vec<(AccountId, WriterQueue)> {
+        self.state()
+            .sessions
+            .get(&room_id)
+            .map(|sessions| {
+                sessions
+                    .values()
+                    .filter_map(|session| Some((session.peer, session.queue.upgrade()?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The writer queues of `room_id`'s live sessions with `peer`.
     pub(super) fn peer_queues(&self, room_id: RoomId, peer: AccountId) -> Vec<WriterQueue> {
         self.state()

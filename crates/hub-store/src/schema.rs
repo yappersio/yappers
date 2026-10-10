@@ -535,8 +535,11 @@ pub(crate) const BACKUP_HELD_META: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("backup_held_meta");
 pub(crate) const BACKUP_HOLDER_CHECKS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("backup_holder_checks");
+// Schema 121 (6e E1): this device's own join link keys, each sealed to the device itself.
+pub(crate) const OWN_ROOM_LINK_KEYS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("own_room_link_keys");
 
-pub(crate) const TABLE_NAMES: [&str; 209] = [
+pub(crate) const TABLE_NAMES: [&str; 210] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -746,6 +749,7 @@ pub(crate) const TABLE_NAMES: [&str; 209] = [
     "backup_held_copies",
     "backup_held_meta",
     "backup_holder_checks",
+    "own_room_link_keys",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

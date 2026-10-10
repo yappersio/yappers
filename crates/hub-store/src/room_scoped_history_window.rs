@@ -248,6 +248,8 @@ mod tests {
             schema::BACKUP_HELD_COPIES,
             schema::BACKUP_HELD_META,
             schema::BACKUP_HOLDER_CHECKS,
+            // Schema 121 added the own join link keys.
+            schema::OWN_ROOM_LINK_KEYS,
         ] {
             write.delete_table(table).unwrap();
         }

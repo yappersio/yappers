@@ -1,30 +1,36 @@
 //! Local half of approval joins (ADR 0055 plan slice S25b1, owner decision
-//! 23): setting a Space's join policy, the device-local pending-request
-//! book a connected non-member's request lands in under `APPROVAL`, and the
-//! owner/invite-holder's approve/deny actions over it. Approving reuses
-//! [`ScopedRoomUseCases::invite`] as-is -- an approved requester is simply
-//! handed an ordinary targeted invite, so admission, expiry, cancellation
-//! and the join exchange itself stay exactly [`ScopedRoomUseCases::invite`]'s
-//! own, never a second code path. The session half -- a requester role in
-//! the scoped handshake, the wire request frame, and handing a reconnecting
-//! requester its approved invite -- is S25b2; nothing here opens a network
-//! connection or reads [`hub_store::Store::room_scoped_join_request`] on any
-//! path but a local device's own.
+//! 23; 6e E1): setting a Space's join policy, the pending-request book a
+//! link holder's request lands in under `APPROVAL` or through a link that
+//! asks for approval, and the invite-holder's approve/deny actions over it.
+//! Approving mints an ordinary targeted invite -- through the request's join
+//! link while the link still admits, so the join counts as one of its uses
+//! and names it -- so admission, expiry, cancellation and the join exchange
+//! itself stay exactly an invite's own, never a second code path. Every
+//! device holding `invite` sees the book: a stored request and a denial are
+//! relayed to the others (`join_request_relay`), and a request another
+//! device approved drops from each book as its invite arrives. The session
+//! half -- a requester role in the scoped handshake, the wire request frame,
+//! and handing a reconnecting requester its approved invite -- is S25b2.
 
 use std::{collections::BTreeMap, sync::PoisonError};
 
 use hub_core::{
     ids::{AccountId, RoomId, RoomOperationId},
+    limits::ROOM_JOIN_LINK_INVITE_LIFETIME_MS,
     room_permissions::RoomPermissions,
     room_scoped_control::{
         RoomScopedControlAction, RoomScopedJoinPolicy, RoomSpaceJoinPolicySetAction,
+        default_room_target_invite_expiry,
     },
     wire::WireVersion,
 };
 use hub_crypto::DeviceKeyBundle;
-use hub_room::GovernanceState;
+use hub_room::{GovernanceJoinLink, GovernanceState};
 
-use super::{ScopedInviteTicket, ScopedRoomError, ScopedRoomUseCases, authoring, governance};
+use super::{
+    ScopedInviteTicket, ScopedRoomError, ScopedRoomUseCases, authoring, governance,
+    join_request_relay,
+};
 use crate::StateInvalidationScope;
 
 /// Typed errors for this module's use cases. Mirrors
@@ -80,9 +86,8 @@ pub enum ScopedJoinRequestError {
     /// reads this way).
     #[error("room {room_id:?} join policy does not accept requests")]
     PolicyDoesNotAcceptRequests { room_id: RoomId },
-    /// [`ScopedRoomUseCases::approve_join_request`]'s own refusal when the
-    /// join policy is not `OPEN` and `requester_account_id` has no stored
-    /// request to approve.
+    /// [`ScopedRoomUseCases::approve_join_request`]'s own refusal when
+    /// `requester_account_id` has no stored request to approve.
     #[error("room {room_id:?} has no pending join request from account {account_id:?}")]
     RequestNotFound {
         room_id: RoomId,
@@ -95,11 +100,12 @@ pub enum ScopedJoinRequestError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopedJoinRequestRecorded {
     /// Stored durably; a member holding the invite permission must approve
-    /// or deny it later ([`RoomScopedJoinPolicy::APPROVAL`]).
+    /// or deny it later ([`RoomScopedJoinPolicy::APPROVAL`], or a join link
+    /// that asks for approval).
     Stored,
-    /// Nothing was stored: the caller should approve at once
-    /// ([`RoomScopedJoinPolicy::OPEN`]), by calling
-    /// [`ScopedRoomUseCases::approve_join_request`] itself.
+    /// Nothing was stored: the caller should admit at once
+    /// ([`RoomScopedJoinPolicy::OPEN`] and a link that asks for none), by
+    /// calling [`ScopedRoomUseCases::admit_through_link`] itself.
     ApproveNow,
 }
 
@@ -109,6 +115,8 @@ pub enum ScopedJoinRequestRecorded {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedJoinRequestSummary {
     pub requester_account_id: AccountId,
+    /// 6e E1: the join link the request came through.
+    pub link_operation_id: Option<RoomOperationId>,
     pub display_name: Option<String>,
     /// The requester's optional, self-asserted note to whoever decides.
     pub note: Option<String>,
@@ -198,39 +206,38 @@ impl ScopedRoomUseCases {
         Ok(state.join_policy())
     }
 
-    /// Records a connected non-member's join request (ADR 0055 plan slice
-    /// S25b1, owner decision 23). S25b2's session issuer calls this once it
-    /// has admitted a peer as a requester under the room's current policy;
-    /// nothing here itself talks to the network.
+    /// Records a link holder's join request (ADR 0055 plan slice S25b1,
+    /// owner decision 23; 6e E1), once the session issuer checked that the
+    /// requester holds the key of `link`, which admits now. Nothing here
+    /// itself talks to the network.
     ///
     /// Refuses [`ScopedJoinRequestError::AlreadyMember`] when
     /// `requester_account_id` already holds Space membership, checked before
     /// policy is even read -- a member never needs a join request -- and
     /// [`ScopedRoomError::AccountBanned`] (wrapped in
     /// [`ScopedJoinRequestError::Room`]) while an effective ban holds it
-    /// (ADR 0055 plan slice S31b): a banned account's request is never
-    /// stored or approved, whatever the policy. A deleted Space (ADR 0055
-    /// plan slice S41c) refuses with
-    /// [`ScopedJoinRequestError::PolicyDoesNotAcceptRequests`], so its join
-    /// links answer `POLICY_CLOSED`. Otherwise branches on
+    /// (ADR 0055 plan slice S31b). A deleted Space (ADR 0055 plan slice S41c)
+    /// refuses with [`ScopedJoinRequestError::PolicyDoesNotAcceptRequests`],
+    /// so its join links answer `POLICY_CLOSED`. Otherwise branches on
     /// [`hub_room::GovernanceState::join_policy`]:
     /// [`RoomScopedJoinPolicy::INVITE_ONLY`] refuses with
     /// [`ScopedJoinRequestError::PolicyDoesNotAcceptRequests`];
-    /// [`RoomScopedJoinPolicy::APPROVAL`] stores the request durably
-    /// (inserting, or refreshing an existing row for the same requester --
-    /// see [`hub_store::Store::put_room_scoped_join_request`]), publishes the
+    /// [`RoomScopedJoinPolicy::APPROVAL`], or `OPEN` through a link that asks
+    /// for approval, stores the request durably (inserting, or refreshing an
+    /// existing row for the same requester -- see
+    /// [`hub_store::Store::put_room_scoped_join_request`]), relays it to the
+    /// other devices holding `invite` (`join_request_relay`), publishes the
     /// Space's state invalidation so an approval list open on this device
-    /// reads the book again, and returns
-    /// [`ScopedJoinRequestRecorded::Stored`]; [`RoomScopedJoinPolicy::OPEN`]
-    /// stores nothing and returns [`ScopedJoinRequestRecorded::ApproveNow`],
-    /// so the caller immediately calls [`Self::approve_join_request`]
-    /// instead.
+    /// reads the book again, and returns [`ScopedJoinRequestRecorded::Stored`];
+    /// `OPEN` through a link that asks for none stores nothing and returns
+    /// [`ScopedJoinRequestRecorded::ApproveNow`].
     pub(crate) fn record_join_request(
         &self,
         room_id: RoomId,
         requester_account_id: AccountId,
         display_name: Option<&str>,
         note: Option<&str>,
+        link: &GovernanceJoinLink,
         now_ms: u64,
     ) -> Result<ScopedJoinRequestRecorded, ScopedJoinRequestError> {
         let store = self.app.store();
@@ -254,69 +261,116 @@ impl ScopedRoomUseCases {
             return Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { room_id });
         }
         self.require_member_capacity(&state)?;
-        match state.join_policy() {
-            RoomScopedJoinPolicy::INVITE_ONLY => {
-                Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { room_id })
-            }
-            RoomScopedJoinPolicy::APPROVAL => {
-                store.put_room_scoped_join_request(
-                    room_id,
-                    requester_account_id,
-                    display_name,
-                    note,
-                    now_ms,
-                )?;
-                // A stored request, new or refreshed, is what an approval list
-                // already open on this device shows: the Space scope asks it to
-                // read the book again. Best-effort, like every other publish:
-                // the request is stored whether or not anyone listens.
-                let local_account_id = self.local_account_id()?;
-                let _ = self.app.publish_state_invalidation(
-                    local_account_id,
-                    [StateInvalidationScope::Space { room_id }],
-                );
-                Ok(ScopedJoinRequestRecorded::Stored)
-            }
-            RoomScopedJoinPolicy::OPEN => Ok(ScopedJoinRequestRecorded::ApproveNow),
-            _ => unreachable!("closed join policy"),
+        let approval = match state.join_policy() {
+            RoomScopedJoinPolicy::APPROVAL => true,
+            RoomScopedJoinPolicy::OPEN => link.requires_approval,
+            _ => return Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { room_id }),
+        };
+        if !approval {
+            return Ok(ScopedJoinRequestRecorded::ApproveNow);
         }
+        store.put_room_scoped_join_request(
+            room_id,
+            requester_account_id,
+            display_name,
+            note,
+            Some(link.operation_id),
+            now_ms,
+        )?;
+        if let Some(stored) = store.room_scoped_join_request(room_id, requester_account_id)? {
+            join_request_relay::relay(
+                &self.app,
+                room_id,
+                vec![join_request_relay::relayed(&stored, false)],
+            );
+        }
+        // A stored request, new or refreshed, is what an approval list
+        // already open on this device shows: the Space scope asks it to read
+        // the book again. Best-effort, like every other publish: the request
+        // is stored whether or not anyone listens.
+        let local_account_id = self.local_account_id()?;
+        let _ = self.app.publish_state_invalidation(
+            local_account_id,
+            [StateInvalidationScope::Space { room_id }],
+        );
+        Ok(ScopedJoinRequestRecorded::Stored)
+    }
+
+    /// 6e E1: admits `requester_account_id` through the join link `link` at
+    /// once -- an invite minted through the link, which the requester
+    /// accepts in this same session, so it lives
+    /// [`ROOM_JOIN_LINK_INVITE_LIFETIME_MS`] (R-SPACE-2: an abandoned one
+    /// expires soon). An open invite to the requester is handed back
+    /// instead of minting another. The room's governance refuses an invite
+    /// the link no longer admits, and one this account may not author.
+    pub(crate) fn admit_through_link(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        requester_account_id: AccountId,
+        link: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<ScopedInviteTicket, ScopedJoinRequestError> {
+        if let Some(ticket) = self.open_invite_ticket(room_id, requester_account_id, now_ms)? {
+            return Ok(ticket);
+        }
+        let expires_at_ms = now_ms
+            .checked_add(ROOM_JOIN_LINK_INVITE_LIFETIME_MS)
+            .ok_or(ScopedRoomError::InviteExpiryOverflow)?;
+        Ok(self.invite_through(
+            device,
+            room_id,
+            requester_account_id,
+            Some(link),
+            expires_at_ms,
+            now_ms,
+        )?)
     }
 
     /// Every pending request in `room_id` (ADR 0055 plan slice S25b1),
     /// oldest first. Requires the local account to currently hold
     /// [`RoomPermissions::INVITE`] -- a member who may not invite has no
-    /// standing to see who is asking to join either.
+    /// standing to see who is asking to join either. A request another
+    /// device resolved -- its requester now a member, banned, or holding an
+    /// open invite -- is dropped from the book as it is read.
     pub fn pending_join_requests(
         &self,
         room_id: RoomId,
+        now_ms: u64,
     ) -> Result<Vec<ScopedJoinRequestSummary>, ScopedJoinRequestError> {
         let local_account_id = self.local_account_id()?;
         let store = self.app.store();
         let state = governance::state(&self.app, room_id)?;
         require_invite_permission(&state, room_id, local_account_id)?;
-        let requests = store.room_scoped_join_requests(room_id)?;
-        Ok(requests
-            .into_iter()
-            .map(|request| ScopedJoinRequestSummary {
+        let mut pending = Vec::new();
+        for request in store.room_scoped_join_requests(room_id)? {
+            if join_request_relay::resolved(&state, request.requester_account_id, now_ms) {
+                store.remove_room_scoped_join_request(room_id, request.requester_account_id)?;
+                continue;
+            }
+            pending.push(ScopedJoinRequestSummary {
                 requester_account_id: request.requester_account_id,
+                link_operation_id: request.link_operation_id,
                 display_name: request.display_name,
                 note: request.note,
                 requested_at_ms: request.requested_at_ms,
-            })
-            .collect())
+            });
+        }
+        Ok(pending)
     }
 
     /// Approves `requester_account_id`'s pending request (ADR 0055 plan
-    /// slice S25b1, owner decision 23): authors an ordinary targeted invite
-    /// for it with [`Self::invite`] -- which itself requires
-    /// [`RoomPermissions::INVITE`] through the S3 reducer, so this method
-    /// adds no redundant local permission pre-check -- then removes the
-    /// stored request, if any, and returns the resulting ticket. Under
-    /// [`RoomScopedJoinPolicy::OPEN`] no stored request is required or
-    /// consulted; under any other policy (in practice, only
-    /// [`RoomScopedJoinPolicy::APPROVAL`] ever stores one) a missing
-    /// request is refused with [`ScopedJoinRequestError::RequestNotFound`]
-    /// before anything is authored.
+    /// slice S25b1, owner decision 23; 6e E1): hands back an open invite to
+    /// the requester when one exists -- a second member approving at once
+    /// mints nothing more -- else authors an invite through the request's
+    /// join link while the link admits, so the join counts as one of its
+    /// uses and names it, and a plain invite otherwise: the approval is this
+    /// member's own decision. Either needs [`RoomPermissions::INVITE`]
+    /// through the room's governance, so this method adds no redundant local
+    /// permission pre-check. Removes the stored request and returns the
+    /// ticket. A missing request is refused with
+    /// [`ScopedJoinRequestError::RequestNotFound`] before anything is
+    /// authored.
     pub fn approve_join_request(
         &self,
         device: &DeviceKeyBundle,
@@ -327,27 +381,42 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
         let state = governance::state(&self.app, room_id)?;
         self.require_new_member_capacity(&state, requester_account_id)?;
-        if state.join_policy() != RoomScopedJoinPolicy::OPEN {
-            let existing = store.room_scoped_join_request(room_id, requester_account_id)?;
-            if existing.is_none() {
-                return Err(ScopedJoinRequestError::RequestNotFound {
+        let Some(request) = store.room_scoped_join_request(room_id, requester_account_id)? else {
+            return Err(ScopedJoinRequestError::RequestNotFound {
+                room_id,
+                account_id: requester_account_id,
+            });
+        };
+        let ticket = match self.open_invite_ticket(room_id, requester_account_id, now_ms)? {
+            Some(ticket) => ticket,
+            None => {
+                let link = request
+                    .link_operation_id
+                    .filter(|link| state.join_link_admits(*link, now_ms));
+                let expires_at_ms = default_room_target_invite_expiry(now_ms)
+                    .ok_or(ScopedRoomError::InviteExpiryOverflow)?;
+                self.invite_through(
+                    device,
                     room_id,
-                    account_id: requester_account_id,
-                });
+                    requester_account_id,
+                    link,
+                    expires_at_ms,
+                    now_ms,
+                )?
             }
-        }
-        let ticket = self.invite(device, room_id, requester_account_id, now_ms)?;
+        };
         store.remove_room_scoped_join_request(room_id, requester_account_id)?;
         Ok(ticket)
     }
 
     /// Denies (removes) `requester_account_id`'s pending request (ADR 0055
-    /// plan slice S25b1). Requires the local account to hold
-    /// [`RoomPermissions::INVITE`], the same standing
-    /// [`Self::pending_join_requests`] requires. Returns `false` (never an
-    /// error) when there was no such request -- denying an already-resolved
-    /// or never-made request is idempotent, not a caller mistake worth
-    /// failing on.
+    /// plan slice S25b1) and relays the denial to the other devices holding
+    /// `invite` (6e E1), which drop their copy unless it is newer. Requires
+    /// the local account to hold [`RoomPermissions::INVITE`], the same
+    /// standing [`Self::pending_join_requests`] requires. Returns `false`
+    /// (never an error) when there was no such request -- denying an
+    /// already-resolved or never-made request is idempotent, not a caller
+    /// mistake worth failing on.
     pub fn deny_join_request(
         &self,
         room_id: RoomId,
@@ -357,7 +426,37 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
         let state = governance::state(&self.app, room_id)?;
         require_invite_permission(&state, room_id, local_account_id)?;
-        Ok(store.remove_room_scoped_join_request(room_id, requester_account_id)?)
+        let Some(request) = store.room_scoped_join_request(room_id, requester_account_id)? else {
+            return Ok(false);
+        };
+        let removed = store.remove_room_scoped_join_request(room_id, requester_account_id)?;
+        join_request_relay::relay(
+            &self.app,
+            room_id,
+            vec![join_request_relay::relayed(&request, true)],
+        );
+        Ok(removed)
+    }
+
+    /// The open invite to `requester_account_id` this device holds, as a
+    /// ticket: the lowest by id of those it may join through now.
+    fn open_invite_ticket(
+        &self,
+        room_id: RoomId,
+        requester_account_id: AccountId,
+        now_ms: u64,
+    ) -> Result<Option<ScopedInviteTicket>, ScopedJoinRequestError> {
+        let invite = super::session::active_invite_operation(
+            &self.app,
+            room_id,
+            requester_account_id,
+            now_ms,
+        )?;
+        Ok(invite.map(|invite_operation| ScopedInviteTicket {
+            room_id,
+            invite_operation,
+            issuer_endpoint_hint: None,
+        }))
     }
 }
 
@@ -372,5 +471,20 @@ fn require_invite_permission(
             room_id,
             account_id,
         }),
+    }
+}
+
+/// A join link of no room's record, asking for no approval: what a test of
+/// the request book records a request through.
+#[cfg(test)]
+pub(super) fn test_link() -> GovernanceJoinLink {
+    GovernanceJoinLink {
+        operation_id: RoomOperationId::from_bytes([0x6e; 32]),
+        creator_account_id: AccountId::from_bytes([0x6f; 32]),
+        link_key: hub_core::wire::Ed25519PublicKey::from_bytes([0x70; 32]),
+        created_at_ms: 0,
+        expires_at_ms: None,
+        max_uses: None,
+        requires_approval: false,
     }
 }

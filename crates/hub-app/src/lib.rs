@@ -471,7 +471,7 @@ pub use scoped_room::{
     ScopedConnectedPeerIdentity, ScopedDashboardChannel, ScopedDashboardParticipant,
     ScopedEndpointHint, ScopedEndpointHintError, ScopedImportRejection, ScopedImportReport,
     ScopedInviteRedemptionError, ScopedInviteTicket, ScopedJoinError, ScopedJoinLinkCreateError,
-    ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedJoinRequestError,
+    ScopedJoinLinkOptions, ScopedJoinLinkRedemption, ScopedJoinLinkSummary, ScopedJoinLinkRedemptionError, ScopedJoinRequestError,
     ScopedJoinRequestRecorded, ScopedJoinRequestSummary, ScopedMemberPhoto, ScopedMemberPresence,
     ScopedMessageAroundPage, ScopedMessageAttachmentReference, ScopedMessageContent,
     ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest,

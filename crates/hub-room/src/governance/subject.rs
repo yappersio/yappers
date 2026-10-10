@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | `SPACE_CREATED` | `SPACE` | -- |
 //! | `CHANNEL_CREATED` | `CHANNEL(c)` | -- |
-//! | `TARGET_INVITE_CREATED` | `INVITE(own id)` | `MEMBER(target)`, `SPACE_FIELD(history)` |
+//! | `TARGET_INVITE_CREATED` | `INVITE(own id)`, `JOIN_LINK(link)` (a limited link's) | `MEMBER(target)`, `SPACE_FIELD(history)`, `JOIN_LINK(link)` (an unlimited link's) |
 //! | `TARGET_INVITE_ACCEPTED` | `MEMBER(target)`, `INVITE(invite)` | -- |
 //! | `TARGET_INVITE_CANCELLED` | `INVITE(invite)` | -- |
 //! | `CHANNEL_ACCESS_GRANTED` / `_REVOKED` | `ACCESS(c, grantee)` | -- |
@@ -36,6 +36,13 @@
 //! | `CONTENT_PRUNED` | -- | -- |
 //! | `CHANNEL_SLOW_MODE_SET` | `CHANNEL_FIELD(c, slow mode)` | -- |
 //! | `NEW_MEMBER_WAIT_SET` | `SPACE_FIELD(new-member wait)` | -- |
+//! | `JOIN_LINK_CREATED` | `JOIN_LINK(own id)` | -- |
+//! | `JOIN_LINK_REVOKED` | `JOIN_LINK(link)` | -- |
+//!
+//! An invite minted through a join link (6e E1) writes the link's subject
+//! when the link has a use limit, so a later invite's clock shows every use
+//! it had seen, and only reads it otherwise: an unlimited link's subject
+//! holds its creation and revocations alone, however many join through it.
 //!
 //! A route's incarnation is its `authority[0]`, or the one the transfer
 //! there names when that is the author's ownership (plan slice S38).
@@ -97,6 +104,7 @@ pub(super) enum SubjectId {
     Approval(RoomChannelId, RoomOperationId),
     Everyone,
     Override(RoomChannelId, RoomPermissionOverrideTarget),
+    JoinLink(RoomOperationId),
     Unknown(u16, UnknownSubjectBody),
 }
 
@@ -179,6 +187,7 @@ impl SubjectId {
             SubjectKey::PermissionOverride { channel_id, target } => {
                 Self::Override(channel_id, target)
             }
+            SubjectKey::JoinLink(link) => Self::JoinLink(link),
             SubjectKey::Unknown { tag, body } => Self::Unknown(tag, body),
         }
     }
@@ -258,9 +267,11 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
             _ => Vec::new(),
         },
         Action::GovernanceCheckpoint(checkpoint) => checkpoint.previous.into_iter().collect(),
+        Action::TargetInviteCreated(invite) => invite.ext.link.into_iter().collect(),
+        Action::JoinLinkRevoked(revocation) => vec![revocation.link_operation_id],
         Action::SpaceCreated(_)
         | Action::ChannelCreated(_)
-        | Action::TargetInviteCreated(_)
+        | Action::JoinLinkCreated(_)
         | Action::ChannelKeyEpoch(_)
         | Action::CategoryCreated(_)
         | Action::CategoryUpdated(_)
@@ -299,6 +310,10 @@ pub(super) fn subject_references(action: &DecodedRoomScopedControlAction) -> Vec
         Action::AdminRemoved(removal) => vec![removal.appointment_operation_id],
         Action::ChannelAccessRevoked(revocation) => vec![revocation.grant_operation_id],
         Action::MessageUnpinned(unpin) => vec![unpin.pin_operation_id],
+        // 6e E1: whether a link invite writes its link's subject or only
+        // reads it depends on the link.
+        Action::TargetInviteCreated(invite) => invite.ext.link.into_iter().collect(),
+        Action::JoinLinkRevoked(revocation) => vec![revocation.link_operation_id],
         _ => Vec::new(),
     }
 }
@@ -332,7 +347,15 @@ pub(crate) fn implied_subject_keys<'a>(
     let writes = match action {
         Action::SpaceCreated(_) => vec![SubjectKey::Space],
         Action::ChannelCreated(_) => vec![SubjectKey::Channel(channel?)],
-        Action::TargetInviteCreated(_) => vec![SubjectKey::Invite(operation.unsigned.operation_id)],
+        Action::TargetInviteCreated(invite) => {
+            let mut writes = vec![SubjectKey::Invite(operation.unsigned.operation_id)];
+            if let Some(link) = invite.ext.link
+                && limited_link(named(link)?)
+            {
+                writes.push(SubjectKey::JoinLink(link));
+            }
+            writes
+        }
         Action::TargetInviteAccepted(acceptance) => vec![
             SubjectKey::Member(acceptance.target_account_id),
             SubjectKey::Invite(acceptance.invite_operation_id),
@@ -460,9 +483,23 @@ pub(crate) fn implied_subject_keys<'a>(
         Action::MemberPurged(_) | Action::ContentPruned(_) => Vec::new(),
         Action::ChannelSlowModeSet(_) => vec![field_of(ChannelField::SlowMode)?],
         Action::NewMemberWaitSet(_) => vec![SubjectKey::SpaceField(SpaceField::NewMemberWait)],
+        Action::JoinLinkCreated(_) => vec![SubjectKey::JoinLink(operation.unsigned.operation_id)],
+        Action::JoinLinkRevoked(revocation) => {
+            vec![SubjectKey::JoinLink(revocation.link_operation_id)]
+        }
         Action::Unknown(_) => return None,
     };
     Some(writes)
+}
+
+/// Whether `link`, the action a link invite names (6e E1), is a join link
+/// with a use limit, whose subject the invite writes; any other action makes
+/// the invite only read it, and its rule refuses it.
+pub(crate) fn limited_link(link: &DecodedRoomScopedControlAction) -> bool {
+    matches!(
+        link,
+        DecodedRoomScopedControlAction::JoinLinkCreated(created) if created.max_uses.is_some()
+    )
 }
 
 /// The subjects a stored record's action implies it writes (see
@@ -488,6 +525,9 @@ fn read_allowed(action: &DecodedRoomScopedControlAction, subject: SubjectId) -> 
         }
         (Action::TargetInviteCreated(_), SubjectId::SpaceField(field)) => {
             field == SpaceField::HistoryPolicy.code()
+        }
+        (Action::TargetInviteCreated(invite), SubjectId::JoinLink(link)) => {
+            invite.ext.link == Some(link)
         }
         (Action::Denial(_) | Action::MemberPurged(_), SubjectId::Admin(_)) => true,
         (Action::RoleUpdated(update), SubjectId::Assign(_, role_id)) => update.role_id == role_id,
@@ -672,6 +712,7 @@ pub(super) fn conflict_class(action: &DecodedRoomScopedControlAction) -> u8 {
         | Action::ChannelAccessRevoked(_)
         | Action::MessageUnpinned(_)
         | Action::DeviceRevoked(_)
+        | Action::JoinLinkRevoked(_)
         | Action::SpaceArchived(_)
         | Action::ChannelArchived(_)
         | Action::CategoryArchived(_) => 2,
@@ -687,7 +728,8 @@ pub(super) fn conflict_class(action: &DecodedRoomScopedControlAction) -> u8 {
         | Action::RoleUpdated(_)
         | Action::OwnershipTransferred(_)
         | Action::SpaceEveryonePermissionsSet(_)
-        | Action::ChannelPermissionOverrideSet(_) => 1,
+        | Action::ChannelPermissionOverrideSet(_)
+        | Action::JoinLinkCreated(_) => 1,
         _ => 0,
     }
 }

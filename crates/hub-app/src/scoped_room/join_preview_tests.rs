@@ -115,8 +115,13 @@ fn invite_link(
 fn join_link(owner: &TestAccount, room_id: RoomId) -> String {
     let use_cases = owner.app.scoped_rooms();
     let display_hint = use_cases.link_display_hint(room_id, &answering_secret());
-    ScopedJoinLink::new(room_id, answering_hint())
-        .with_display_hint(display_hint)
+    ScopedJoinLink::new(
+        room_id,
+        hub_core::ids::RoomOperationId::from_bytes([0x6e; 32]),
+        hub_crypto::RoomJoinLinkKey::from_seed(zeroize::Zeroizing::new([0x6e; 32])),
+        answering_hint(),
+    )
+    .with_display_hint(display_hint)
         .and_then(ScopedJoinLink::into_text)
         .expect("a join link")
 }

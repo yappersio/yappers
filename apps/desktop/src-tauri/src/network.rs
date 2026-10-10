@@ -30,8 +30,8 @@ mod scoped_attachment;
 mod short_codes;
 pub use dm_attachment::DesktopDmAttachmentFetchNetworkError;
 pub use scoped::{
-    DesktopScopedEndpointHintNetworkError, DesktopScopedJoinLinkCreateNetworkError,
-    DesktopScopedJoinLinkRedemptionNetworkError, DesktopScopedSpaceAvatarFetchNetworkError,
+    DesktopScopedEndpointHintNetworkError, DesktopScopedJoinLinkRedemptionNetworkError,
+    DesktopScopedSpaceAvatarFetchNetworkError,
 };
 pub use scoped_attachment::DesktopScopedAttachmentFetchNetworkError;
 pub use short_codes::DesktopShortCodeNetworkError;

@@ -602,6 +602,18 @@ pub enum ScopedRejectReason {
     SlowModePermissionDenied,
     #[error("issuer lacks manage_space permission for the new-member wait")]
     NewMemberWaitPermissionDenied,
+    /// 6e E1: a link invite or revocation names no join link of this room
+    /// its record had seen.
+    #[error("the join link the record names is no link its record had seen")]
+    InvalidJoinLinkContext,
+    #[error("the invite was signed at or after its join link's expiry")]
+    JoinLinkExpired,
+    #[error("the invite's join link was revoked before it was signed")]
+    JoinLinkRevoked,
+    #[error("the invite's join link had no use left")]
+    JoinLinkUsedUp,
+    #[error("the join link's creator lost the right to invite before the invite")]
+    JoinLinkCreatorLostRight,
     /// P-FORWARD-COMPAT slice 4: the record's kind, a value or critical field
     /// of it, or a subject it names is unknown to this build, which stores it
     /// without effect.

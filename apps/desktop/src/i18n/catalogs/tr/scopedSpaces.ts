@@ -8,6 +8,7 @@
 // same calls.
 
 import type { ScopedPermission } from "../../../bridge/scopedValidation";
+import type { Remaining } from "../../../features/scopedSpaces/inviteShare";
 import type { MessageCatalog } from "../../types";
 
 import { platformVaultErrorMessage } from "./feedback";
@@ -424,6 +425,45 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joinLinkCreating: "Katılım bağlantısı oluşturuluyor…",
   joinLinkUnavailable:
     "Bağlantı oluşturmadan önce ilkeyi bağlantılara izin verecek şekilde ayarla.",
+  // Kayıt olarak katılım bağlantıları (6e E1): kendi süresi, kullanım sınırı ve onayı.
+  joinLinkExpiryLabel: "Süre",
+  joinLinkExpiry: (lifetimeMs: number | null): string => {
+    if (lifetimeMs === null) return "Süresiz";
+    const hours = lifetimeMs / 3_600_000;
+    if (hours < 1) return `${Math.round(hours * 60)} dakika`;
+    if (hours < 24) return `${hours} saat`;
+    return `${hours / 24} gün`;
+  },
+  joinLinkUsesLabel: "En fazla kullanım",
+  joinLinkUses: (uses: number | null): string =>
+    uses === null ? "Sınırsız" : `${uses} kullanım`,
+  joinLinkApprovalLabel: "Her katılımı onayla",
+  joinLinksHeading: "Etkin bağlantılar",
+  joinLinksLoading: "Bağlantılar yükleniyor…",
+  joinLinkUsed: (uses: number, maxUses: number | null): string =>
+    maxUses === null ? `${uses} kez kullanıldı` : `${uses}/${maxUses} kullanım`,
+  joinLinkLeft: (remaining: Remaining | null): string => {
+    if (remaining === null) return "Süresiz";
+    switch (remaining.unit) {
+      case "expired":
+        return "Süresi doldu";
+      case "minutes":
+        return `${remaining.count} dk kaldı`;
+      case "hours":
+        return `${remaining.count} sa kaldı`;
+      case "days":
+        return `${remaining.count} gün kaldı`;
+    }
+  },
+  joinLinkStopped: "Artık çalışmıyor",
+  joinLinkNeedsApproval: "Onaylı",
+  joinLinkOtherDevice: "Başka bir cihazda oluşturuldu",
+  joinLinkCopyLabel: (index: number): string => `${index}. bağlantıyı kopyala`,
+  joinLinkRevoke: "İptal et",
+  joinLinkRevokeLabel: (index: number): string => `${index}. bağlantıyı iptal et`,
+  joinLinkRevokeTitle: "Bu bağlantı iptal edilsin mi?",
+  joinLinkRevokeDetail: "Bundan sonra kimse bu bağlantıyla katılamaz.",
+  joinLinkRevokeConfirm: "Bağlantıyı iptal et",
 
   // Yeni üyeler için geçmiş ilkesi (S35d, sahip kararı 55).
   historyPolicyHeading: "Mesaj geçmişi",

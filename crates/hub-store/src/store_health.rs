@@ -305,6 +305,9 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     degraded("room_scoped_join_requests", |store| {
         crate::room_scoped_join_request::audit(store.database()).map_err(reason)
     }),
+    degraded("own_room_link_keys", |store| {
+        crate::own_room_link_keys::audit(store.database()).map_err(reason)
+    }),
     degraded("governance", |store| {
         crate::governance::audit(store.database()).map_err(reason)
     }),

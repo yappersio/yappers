@@ -425,6 +425,8 @@ fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_
                 | DecodedRoomScopedControlAction::ContentPruned(_)
                 | DecodedRoomScopedControlAction::ChannelSlowModeSet(_)
                 | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
+                | DecodedRoomScopedControlAction::JoinLinkCreated(_)
+                | DecodedRoomScopedControlAction::JoinLinkRevoked(_)
                 | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
                 | DecodedRoomScopedControlAction::Unknown(_) => {
                     unreachable!("this regression selects only denial vectors")

@@ -3727,6 +3727,13 @@ fn authorize_governance(
             RoomPermissions::MANAGE_SPACE,
             ScopedRejectReason::NewMemberWaitPermissionDenied,
         ),
+        // 6e E1: this fold, the subject model's oracle, judges no join link;
+        // it keeps a link's records without effect, as a build from before
+        // them does, and an invite through a link as a plain invite.
+        DecodedRoomScopedControlAction::JoinLinkCreated(_)
+        | DecodedRoomScopedControlAction::JoinLinkRevoked(_) => {
+            ScopedAuthorization::NoEffect(ScopedRejectReason::UnknownToThisBuild)
+        }
         // P-SPACE-CHECKPOINTS: this fold, the subject model's oracle, does
         // not recompute checkpoints; it keeps one without effect, as a build
         // from before them does.
@@ -8666,6 +8673,8 @@ fn apply_admitted_governance(
         | DecodedRoomScopedControlAction::ContentPruned(_)
         | DecodedRoomScopedControlAction::ChannelSlowModeSet(_)
         | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
+        | DecodedRoomScopedControlAction::JoinLinkCreated(_)
+        | DecodedRoomScopedControlAction::JoinLinkRevoked(_)
         | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
         | DecodedRoomScopedControlAction::Unknown(_) => {}
     }

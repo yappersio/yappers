@@ -2635,11 +2635,22 @@ impl<'a> Ctx<'a> {
         match &record.action {
             Action::SpaceCreated(_) => self.space_created(node),
             Action::ChannelCreated(_) => self.channel_created(node),
-            Action::TargetInviteCreated(_) => self.require(
+            Action::TargetInviteCreated(invite) => {
+                let verdict =
+                    self.require(node, RoomPermissions::INVITE, Reason::InvitePermissionDenied)?;
+                match invite.ext.link {
+                    Some(link) if verdict.is_effective() => self.link_admits(node, link),
+                    _ => Ok(verdict),
+                }
+            }
+            Action::JoinLinkCreated(_) => self.require(
                 node,
                 RoomPermissions::INVITE,
                 Reason::InvitePermissionDenied,
             ),
+            Action::JoinLinkRevoked(revocation) => {
+                self.link_revoked(node, revocation.link_operation_id)
+            }
             Action::TargetInviteAccepted(acceptance) => {
                 self.invite_race(node, acceptance.invite_operation_id)
             }
@@ -2922,6 +2933,95 @@ impl<'a> Ctx<'a> {
             },
         }
         Ok(GovernanceVerdict::Effective)
+    }
+
+    /// The join link `link_id` a link invite names (6e E1): a link of this
+    /// room its record had seen, with effect. `Err` carries the verdict when
+    /// it is none.
+    fn named_link(&self, node: NodeId, link_id: RoomOperationId) -> Judged<NodeId> {
+        let link = self.lookup(link_id).ok_or_else(|| missing(link_id))?;
+        if !matches!(self.record(link).action, Action::JoinLinkCreated(_))
+            || !self.dominates(node, SubjectId::JoinLink(link_id), link)
+        {
+            return Err(reject(ScopedRejectReason::InvalidJoinLinkContext));
+        }
+        self.rests_on(link)?;
+        Ok(link)
+    }
+
+    /// Whether the join link `link_id` admits the invite `node` minted
+    /// through it (6e E1), judged by the invite's own signed time and what it
+    /// had seen, never a clock: the link is effective and the invite had seen
+    /// it, signed before its expiry, had seen no revocation of it with effect
+    /// and fewer than its use limit of other invites through it with effect,
+    /// and the link's creator still held `invite` through what the link names
+    /// at the invite (see [`Ctx::takes_at`]). A revocation or use the invite
+    /// had not seen -- a concurrent one -- never takes its effect, so an
+    /// admitted member is never demoted and concurrent mints may overshoot a
+    /// limit by as many as there are devices minting.
+    fn link_admits(&self, node: NodeId, link_id: RoomOperationId) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let link = self.named_link(node, link_id)?;
+        let Action::JoinLinkCreated(created) = &self.record(link).action else {
+            return Ok(reject(Reason::InvalidJoinLinkContext));
+        };
+        let signed_at = self.record(node).body().created_at_ms;
+        if created
+            .expires_at_ms
+            .is_some_and(|expires_at_ms| signed_at >= expires_at_ms)
+        {
+            return Ok(no_effect(Reason::JoinLinkExpired));
+        }
+        let subject = SubjectId::JoinLink(link_id);
+        let mut uses = 0_usize;
+        for other in self.subject(subject).iter().copied() {
+            if other == node || !self.dominates(node, subject, other) {
+                continue;
+            }
+            let counted = match &self.record(other).action {
+                Action::JoinLinkRevoked(_) | Action::TargetInviteCreated(_) => {
+                    match self.verdict(other) {
+                        GovernanceVerdict::Effective => true,
+                        verdict if verdict.is_admitted() => false,
+                        _ => return Err(dependency()),
+                    }
+                }
+                _ => false,
+            };
+            if !counted {
+                continue;
+            }
+            if matches!(self.record(other).action, Action::JoinLinkRevoked(_)) {
+                return Ok(no_effect(Reason::JoinLinkRevoked));
+            }
+            uses += 1;
+        }
+        if created
+            .max_uses
+            .is_some_and(|max_uses| uses >= usize::from(max_uses))
+        {
+            return Ok(no_effect(Reason::JoinLinkUsedUp));
+        }
+        if !self
+            .standing_at(link, node)?
+            .holds(RoomPermissions::INVITE)
+        {
+            return Ok(no_effect(Reason::JoinLinkCreatorLostRight));
+        }
+        Ok(GovernanceVerdict::Effective)
+    }
+
+    /// A join link's revocation (6e E1): it had seen the link, which has
+    /// effect, and its author is the link's creator, as a member, or holds
+    /// `invite`.
+    fn link_revoked(&self, node: NodeId, link_id: RoomOperationId) -> Judged<GovernanceVerdict> {
+        let link = self.named_link(node, link_id)?;
+        let needed = if self.record(link).author() == self.record(node).author() {
+            RoomPermissions::NONE
+        } else {
+            RoomPermissions::INVITE
+        };
+        self.require(node, needed, ScopedRejectReason::InvitePermissionDenied)
     }
 
     /// Whether a join stands against the denials of its account (today's

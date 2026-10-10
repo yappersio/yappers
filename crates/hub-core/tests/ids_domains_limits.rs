@@ -448,6 +448,11 @@ fn signature_domain_registry_is_exact() {
             b"hub.voice-frame-signature.v1".as_slice(),
             MessageType::LiveAudio,
         ),
+        (
+            SignatureDomain::RoomJoinLinkPossession,
+            b"hub.room-join-link-possession-signature.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
     ];
 
     for (domain, expected_bytes, expected_type) in registry {

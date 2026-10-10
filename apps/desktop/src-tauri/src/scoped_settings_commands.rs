@@ -11,9 +11,9 @@ use crate::commands::CommandError;
 use crate::state::{
     DesktopState, ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse,
     ScopedDenyJoinRequestResponse, ScopedFetchSpaceAvatarResponse, ScopedHistoryPolicyResponse,
-    ScopedJoinLinkResponse, ScopedJoinPolicyResponse, ScopedMessageSearchResponse,
-    ScopedOperationResponse, ScopedPendingJoinRequestsResponse, ScopedRedeemJoinLinkResponse,
-    ScopedSpaceAvatarImageResponse,
+    ScopedJoinLinkResponse, ScopedJoinLinksResponse, ScopedJoinPolicyResponse,
+    ScopedMessageSearchResponse, ScopedOperationResponse, ScopedPendingJoinRequestsResponse,
+    ScopedRedeemJoinLinkResponse, ScopedSpaceAvatarImageResponse,
 };
 
 #[tauri::command]
@@ -235,10 +235,45 @@ pub async fn scoped_set_history_policy(
 #[tauri::command]
 pub async fn scoped_create_join_link(
     space_id: String,
+    expires_in_ms: Option<u64>,
+    max_uses: Option<u16>,
+    requires_approval: bool,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedJoinLinkResponse, CommandError> {
     state
-        .scoped_create_join_link(space_id)
+        .scoped_create_join_link(space_id, expires_in_ms, max_uses, requires_approval)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_join_link_text(
+    space_id: String,
+    link_operation_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedJoinLinkResponse, CommandError> {
+    state
+        .scoped_join_link_text(space_id, link_operation_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_join_links(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedJoinLinksResponse, CommandError> {
+    state.scoped_join_links(space_id).await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_revoke_join_link(
+    space_id: String,
+    link_operation_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_revoke_join_link(space_id, link_operation_id)
         .await
         .map_err(Into::into)
 }

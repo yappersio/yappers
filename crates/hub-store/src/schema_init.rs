@@ -72,7 +72,9 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// Schema 120 (P-ACCOUNT-BACKUP): the backup-file adoption journal, backup trust statements,
 /// copies held for trusted friends with their metadata, and own holders' possession checks,
 /// all empty. The step reads no existing row and grants no trust.
-pub const CURRENT_SCHEMA_VERSION: u64 = 120;
+/// Schema 121 (6e E1): this device's own join link keys, each a link seed sealed to the
+/// device's own key, empty. The step reads no existing row.
+pub const CURRENT_SCHEMA_VERSION: u64 = 121;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -94,7 +96,7 @@ const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
 const PHYSICAL_OWNER_LOCATORS: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("physical_owner_locators");
 
-static MIGRATIONS: [Migration; 45] = [
+static MIGRATIONS: [Migration; 46] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -579,6 +581,15 @@ static MIGRATIONS: [Migration; 45] = [
             Ok(())
         },
     },
+    Migration {
+        from: 120,
+        added_tables: &["own_room_link_keys"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::OWN_ROOM_LINK_KEYS)?;
+            Ok(())
+        },
+    },
 ];
 
 #[cfg(test)]
@@ -692,6 +703,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::BACKUP_HELD_COPIES)?;
     write.open_table(schema::BACKUP_HELD_META)?;
     write.open_table(schema::BACKUP_HOLDER_CHECKS)?;
+    write.open_table(schema::OWN_ROOM_LINK_KEYS)?;
     Ok(())
 }
 
@@ -1186,7 +1198,7 @@ mod schema_114_cleanup_repair_tests {
         );
         initialize(&database).unwrap();
         let after = snapshot(&database);
-        assert_eq!(after.0.len(), 209);
+        assert_eq!(after.0.len(), 210);
         assert_eq!(
             after.1,
             vec![(
@@ -1223,7 +1235,7 @@ mod schema_114_cleanup_repair_tests {
         assert_eq!(snapshot(&database), before);
         initialize(&database).unwrap();
         let after = snapshot(&database);
-        assert_eq!(after.0.len(), 209);
+        assert_eq!(after.0.len(), 210);
         assert_eq!(
             after.1,
             vec![(

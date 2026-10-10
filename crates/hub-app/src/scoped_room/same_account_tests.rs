@@ -1305,7 +1305,13 @@ async fn a_recovered_device_whose_old_device_is_revoked_regains_every_key_from_a
     let network = MemoryNetwork::new();
     let owner_runtime = spawn_runtime(&owner, &network);
     let recovered_runtime = spawn_runtime(&recovered, &network);
-    let link = ScopedJoinLink::new(room_id, loopback_endpoint_hint(owner.endpoint_id()));
+    // A member's own device asks as a member: the link names no record.
+    let link = ScopedJoinLink::new(
+        room_id,
+        hub_core::ids::RoomOperationId::from_bytes([0x6e; 32]),
+        hub_crypto::RoomJoinLinkKey::from_seed(zeroize::Zeroizing::new([0x6e; 32])),
+        loopback_endpoint_hint(owner.endpoint_id()),
+    );
     let redeemed = tokio::time::timeout(
         Duration::from_secs(60),
         recovered_runtime.redeem_join_link(link, None, None),
@@ -2421,7 +2427,13 @@ async fn a_recovered_device_states_its_old_devices_loss_only_once_caught_up() {
     let network = MemoryNetwork::new();
     let owner_runtime = spawn_runtime(&owner, &network);
     let recovered_runtime = spawn_runtime(&recovered, &network);
-    let link = ScopedJoinLink::new(room_id, loopback_endpoint_hint(owner.endpoint_id()));
+    // A member's own device asks as a member: the link names no record.
+    let link = ScopedJoinLink::new(
+        room_id,
+        hub_core::ids::RoomOperationId::from_bytes([0x6e; 32]),
+        hub_crypto::RoomJoinLinkKey::from_seed(zeroize::Zeroizing::new([0x6e; 32])),
+        loopback_endpoint_hint(owner.endpoint_id()),
+    );
     let redeemed = tokio::time::timeout(
         Duration::from_secs(60),
         recovered_runtime.redeem_join_link(link, None, None),

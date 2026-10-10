@@ -1217,3 +1217,63 @@
 .hub-scope-moderation-log.hub-part-verdict {
   color: var(--hub-text-secondary);
 }
+
+/* 6e E1: a Space's join links -- the new link's options and the list of live ones. */
+.hub-scope-space-join-policy.hub-part-link-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-self: stretch;
+}
+
+.hub-scope-space-join-policy.hub-part-link-options > * {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.hub-scope-space-join-policy.hub-part-links {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  gap: 6px;
+}
+
+.hub-scope-space-join-policy.hub-part-links-heading {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+  font-weight: 600;
+}
+
+.hub-scope-space-join-policy.hub-part-link-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hub-scope-space-join-policy.hub-part-link-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.hub-scope-space-join-policy.hub-part-link-detail {
+  flex: 1;
+  min-width: 0;
+  color: var(--hub-text-primary);
+  font: var(--hub-type-caption);
+}
+
+.hub-scope-space-join-policy.hub-part-link-item:not([data-admits]) .hub-part-link-detail {
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-space-join-policy.hub-part-link-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}

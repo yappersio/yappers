@@ -77,7 +77,7 @@ use crate::{
     FUTURE_DATED_MS, Frontier, GovernanceEvaluator, GovernanceInput, GovernanceRefusal,
     GovernanceRejectReason, GovernanceVerdict, GovernanceView, GovernanceWait, REMOVED_CHAIN_BOUND,
     ScopedRejectReason, ScopedSpaceChannel, ScopedSpaceRole,
-    governance::{action_references, implied_subject_keys},
+    governance::{action_references, implied_subject_keys, limited_link},
 };
 
 /// The clock every evaluation here judges future dates against: far past
@@ -549,7 +549,18 @@ fn reads_of(
 ) -> Vec<SubjectKey> {
     let past = &pasts[&operation.unsigned.operation_id];
     match action {
-        Action::TargetInviteCreated(invite) => vec![SubjectKey::Member(invite.target_account_id)],
+        Action::TargetInviteCreated(invite) => {
+            let mut reads = vec![SubjectKey::Member(invite.target_account_id)];
+            // 6e E1: an invite through an unlimited link reads its subject.
+            if let Some(link) = invite.ext.link
+                && !records
+                    .action(link)
+                    .is_some_and(limited_link)
+            {
+                reads.push(SubjectKey::JoinLink(link));
+            }
+            reads
+        }
         Action::Denial(denial) => {
             let membership = denial.grant_operation_id.or_else(|| {
                 records
@@ -6153,6 +6164,8 @@ fn the_3001st_join_has_no_effect_at_the_real_cap() {
 mod member_cap_followup_tests;
 #[path = "member_cap_legacy_tests.rs"]
 mod member_cap_legacy_tests;
+#[path = "join_link_tests.rs"]
+mod join_link_tests;
 
 #[test]
 fn no_checkpoint_member_queries_only_union_changed_account_paths() {

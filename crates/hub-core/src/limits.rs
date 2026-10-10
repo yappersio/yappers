@@ -662,6 +662,36 @@ pub const ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES: usize =
     FRAME_EXTENSION_BYTES + 1 + 2 + 2 + ROOM_SCOPED_JOIN_LINK_NOTE_BYTES;
 /// The same note's character bound, checked with its shape.
 pub const ROOM_SCOPED_JOIN_LINK_NOTE_CHARS: usize = 280;
+/// 6e E1 (R-SPACE-3): the most join requests one `JoinRequestRelay` carries.
+pub const ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES: usize = 16;
+/// One relayed join request at its largest: account (32), a `u64` varint (10), an optional
+/// link id (1 + 32), an optional display name (1 + 1 + 64), an optional note (1 + 2 + 1,024)
+/// and its flag (1) = 1,169.
+pub const ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRY_BYTES: usize = 32
+    + 10
+    + 1
+    + 32
+    + 1
+    + 1
+    + ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES
+    + 1
+    + 2
+    + ROOM_SCOPED_JOIN_LINK_NOTE_BYTES
+    + 1;
+/// Exact maximum canonical `JoinRequestRelay` frame: V1 byte, tag byte, 32-byte topic, the
+/// list's one-byte length and its entries, and the frame's extension region.
+pub const ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_FRAME_BYTES: usize = 1
+    + 1
+    + 32
+    + 1
+    + ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES
+        * ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRY_BYTES
+    + ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES < 1 << 7
+        && ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES,
+    "a full join-request relay must fit one scoped frame"
+);
 
 /// `AuthorityPage` bounds one page of the S11a peer account-authority
 /// exchange (owner decision/gap G11): root-governance envelopes for one
@@ -1501,6 +1531,22 @@ pub const CHANNEL_SLOW_MODE_MAX_SECONDS: u16 = 21_600;
 pub const NEW_MEMBER_WAIT_MAX_MINUTES: u16 = 1_440;
 /// P-MODERATION-SCALE section 3: the most pinned messages one prune keeps.
 pub const ROOM_CONTENT_PRUNE_KEPT: usize = 64;
+/// 6e E1: the most uses a join link may allow; a link without a limit names none.
+pub const ROOM_JOIN_LINK_MAX_USES: u16 = 100;
+/// 6e E1: the most join links a Space keeps active; a device creates no more while that many
+/// admit.
+pub const ROOM_JOIN_LINKS_ACTIVE: usize = 64;
+/// 6e E1 (R-SPACE-2): an invite a link device mints for a requester online now lives 30
+/// minutes -- twice `ALLOWED_CLOCK_SKEW_MS` plus room for the exchange -- so an abandoned
+/// one expires soon. An approved request's invite keeps the default lifetime.
+pub const ROOM_JOIN_LINK_INVITE_LIFETIME_MS: u64 = 30 * 60 * 1_000;
+/// Version byte, a 32-byte key, an optional `u64` varint, an optional `u16` varint, a flag
+/// and the extension region.
+pub const ROOM_JOIN_LINK_CREATED_ACTION_BYTES: usize = 1 + 32 + 11 + 4 + 1 + SMALL_EXTENSION_BYTES;
+/// Version byte, a 32-byte link id and the extension region.
+pub const ROOM_JOIN_LINK_REVOKED_ACTION_BYTES: usize = 1 + 32 + SMALL_EXTENSION_BYTES;
+/// Version byte, room id, link id and session transcript digest.
+pub const ROOM_JOIN_LINK_POSSESSION_BYTES: usize = 1 + 32 + 32 + 32;
 pub const DEFAULT_MAILBOX_COPY_TTL_MS: u64 = 604_800_000;
 pub const PAIRING_SESSION_CONTROL_TTL_MS: u64 = 300_000;
 // Applies only after an authenticated authorization proposal durably stages identity;

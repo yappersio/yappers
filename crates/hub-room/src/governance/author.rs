@@ -90,7 +90,17 @@ fn draft_writes(
     let writes = match draft.action {
         Action::SpaceCreated(_) => vec![SubjectKey::Space],
         Action::ChannelCreated(_) => vec![SubjectKey::Channel(in_channel()?)],
-        Action::TargetInviteCreated(_) | Action::RoleDefined(_) => Vec::new(),
+        Action::RoleDefined(_) | Action::JoinLinkCreated(_) => Vec::new(),
+        // 6e E1: an invite through a limited link writes the link's subject.
+        Action::TargetInviteCreated(invite) => match invite.ext.link {
+            Some(link) if super::subject::limited_link(named(link)?) => {
+                vec![SubjectKey::JoinLink(link)]
+            }
+            _ => Vec::new(),
+        },
+        Action::JoinLinkRevoked(revocation) => {
+            vec![SubjectKey::JoinLink(revocation.link_operation_id)]
+        }
         Action::TargetInviteAccepted(acceptance) => vec![
             SubjectKey::Member(acceptance.target_account_id),
             SubjectKey::Invite(acceptance.invite_operation_id),
@@ -421,7 +431,8 @@ impl GovernanceEvaluator {
 }
 
 /// The subjects `draft`'s kind reads (the `subject` module's convention):
-/// an invite its target's membership and the Space's history policy; a
+/// an invite its target's membership and the Space's history policy, and
+/// an unlimited join link's subject when minted through one; a
 /// denial the Admin class of the incarnation it ends, or of its subject's
 /// current or latest one, and a purge (P-MODERATION-SCALE) that of its
 /// subject's current or latest one; a role update by a member its own assignment of
@@ -434,10 +445,23 @@ fn draft_reads(
     authority: Option<RoomOperationId>,
 ) -> Result<Vec<SubjectKey>, GovernanceDraftError> {
     let reads = match draft.action {
-        Action::TargetInviteCreated(invite) => vec![
-            SubjectKey::Member(invite.target_account_id),
-            SubjectKey::SpaceField(SpaceField::HistoryPolicy),
-        ],
+        Action::TargetInviteCreated(invite) => {
+            let mut reads = vec![
+                SubjectKey::Member(invite.target_account_id),
+                SubjectKey::SpaceField(SpaceField::HistoryPolicy),
+            ];
+            // 6e E1: an invite through an unlimited link reads the link's
+            // subject, its creation and revocations, without writing it.
+            if let Some(link) = invite.ext.link {
+                let node = ctx
+                    .lookup(link)
+                    .ok_or(GovernanceDraftError::UnknownReference)?;
+                if !super::subject::limited_link(&ctx.record(node).action) {
+                    reads.push(SubjectKey::JoinLink(link));
+                }
+            }
+            reads
+        }
         Action::Denial(denial) => {
             let membership = denial
                 .grant_operation_id

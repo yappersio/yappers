@@ -430,6 +430,8 @@ fn join_link_text(room: u8) -> String {
         .with_relay_url("https://relay.example".parse().unwrap());
     ScopedJoinLink::new(
         RoomId::from_bytes([room; 32]),
+        hub_core::ids::RoomOperationId::from_bytes([0x6e; 32]),
+        hub_crypto::RoomJoinLinkKey::from_seed(zeroize::Zeroizing::new([room; 32])),
         ScopedEndpointHint::from_endpoint_addr(&address).expect("a dialable hint"),
     )
     .into_text()

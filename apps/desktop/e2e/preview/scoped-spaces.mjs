@@ -530,12 +530,75 @@ export function spaceHandlers(context) {
       space.joinPolicy = args.policy;
       return operation("join-policy", scope.space(space.spaceId));
     },
+    // 6e E1: a Space's join links, each with its own expiry, use limit and
+    // approval switch. Every preview link reads as the same text: the
+    // preview's redemption only needs the Space it names.
     scoped_create_join_link(args) {
       const space = context.memberSpace(args.spaceId);
       context.requirePermission(space, "invite");
       refuseFullSpace(space);
       if (space.joinPolicy === "invite_only") refuse("scoped_rejected");
-      return { linkText: `${JOIN_LINK_PREFIX}${base64UrlFromHex(space.spaceId)}` };
+      const lifetime = args.expiresInMs ?? null;
+      const uses = args.maxUses ?? null;
+      if ((lifetime !== null && lifetime < 60_000) || (uses !== null && (uses < 1 || uses > 100))) {
+        refuse("scoped_invalid_input");
+      }
+      space.joinLinks ??= [];
+      if (space.joinLinks.length >= 64) refuse("scoped_rejected");
+      const now = Date.now();
+      const link = {
+        linkOperationId: context.nextId("join-link"),
+        creatorAccountId: context.localAccountId(),
+        createdAtMs: now,
+        expiresAtMs: lifetime === null ? null : now + lifetime,
+        maxUses: uses,
+        uses: 0,
+        requiresApproval: args.requiresApproval === true,
+        admits: true,
+        own: true,
+      };
+      space.joinLinks.unshift(link);
+      context.invalidate(scope.space(space.spaceId));
+      return {
+        linkText: `${JOIN_LINK_PREFIX}${base64UrlFromHex(space.spaceId)}`,
+        linkOperationId: link.linkOperationId,
+      };
+    },
+    scoped_join_link_text(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "invite");
+      const link = (space.joinLinks ?? []).find(
+        (candidate) => candidate.linkOperationId === args.linkOperationId && candidate.own,
+      );
+      if (link === undefined) refuse("scoped_not_found");
+      return {
+        linkText: `${JOIN_LINK_PREFIX}${base64UrlFromHex(space.spaceId)}`,
+        linkOperationId: link.linkOperationId,
+      };
+    },
+    scoped_join_links(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "invite");
+      const now = Date.now();
+      return {
+        links: (space.joinLinks ?? []).map((link) => ({
+          ...link,
+          admits:
+            (link.expiresAtMs === null || link.expiresAtMs > now) &&
+            (link.maxUses === null || link.uses < link.maxUses),
+        })),
+      };
+    },
+    scoped_revoke_join_link(args) {
+      const space = context.memberSpace(args.spaceId);
+      const links = space.joinLinks ?? [];
+      const link = links.find((candidate) => candidate.linkOperationId === args.linkOperationId);
+      if (link === undefined) refuse("scoped_not_found");
+      if (link.creatorAccountId !== context.localAccountId()) {
+        context.requirePermission(space, "invite");
+      }
+      space.joinLinks = links.filter((candidate) => candidate !== link);
+      return operation("join-link-revoke", scope.space(space.spaceId));
     },
     scoped_redeem_join_link(args) {
       if (typeof args.linkText === "string" && args.linkText.toUpperCase().includes("PENDINGFULL")) {

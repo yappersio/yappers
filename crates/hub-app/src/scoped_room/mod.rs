@@ -155,6 +155,9 @@ mod join_preview;
 // ADR 0055 plan slice S25b1, owner decision 23: the join policy and the
 // device-local join request book's use cases.
 mod join_request;
+// 6e E1 (R-SPACE-3): the join request book relayed among the devices that
+// may decide it.
+mod join_request_relay;
 #[cfg(test)]
 mod join_request_tests;
 #[cfg(test)]
@@ -343,7 +346,7 @@ pub use join::{
     SCOPED_JOIN_FRAME_READ_TIMEOUT, SCOPED_JOIN_FRAME_WRITE_TIMEOUT, ScopedJoinError,
     establish_and_join_scoped_session,
 };
-pub use join_link::ScopedJoinLinkCreateError;
+pub use join_link::{ScopedJoinLinkCreateError, ScopedJoinLinkOptions, ScopedJoinLinkSummary};
 pub use join_preview::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,
     ScopedJoinPreviewStatus, ScopedJoinPreviewer,
@@ -471,7 +474,7 @@ use hub_core::{
         RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomChannelType, RoomIconId,
         RoomScopedControlAction, RoomScopedGenesisIdBody, RoomSpaceCreatedAction,
         RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
-        RoomTargetInviteCancellationAction, default_room_target_invite_expiry,
+        RoomTargetInviteCancellationAction, RoomTargetInviteExt, default_room_target_invite_expiry,
         derive_room_scoped_room_id,
     },
     room_scoped_governance::GovernanceRecord,
@@ -2294,6 +2297,32 @@ impl ScopedRoomUseCases {
         target_account_id: AccountId,
         now_ms: u64,
     ) -> Result<ScopedInviteTicket, ScopedRoomError> {
+        let expires_at_ms = default_room_target_invite_expiry(now_ms)
+            .ok_or(ScopedRoomError::InviteExpiryOverflow)?;
+        self.invite_through(
+            device,
+            room_id,
+            target_account_id,
+            None,
+            expires_at_ms,
+            now_ms,
+        )
+    }
+
+    /// [`Self::invite`], expiring at `expires_at_ms`, minted through the
+    /// join link `link` when one is given (6e E1): the room's governance
+    /// gives it effect only while the link admits (see
+    /// `hub_room::governance`'s link rule), so a link that admits no more
+    /// refuses the invite as `governance::sign` judges it.
+    pub(super) fn invite_through(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        target_account_id: AccountId,
+        link: Option<RoomOperationId>,
+        expires_at_ms: u64,
+        now_ms: u64,
+    ) -> Result<ScopedInviteTicket, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -2314,14 +2343,15 @@ impl ScopedRoomUseCases {
         let mut entropy = OsEntropy;
         let mut invite_nonce = [0_u8; 32];
         entropy.fill(&mut invite_nonce)?;
-        let expires_at_ms = default_room_target_invite_expiry(now_ms)
-            .ok_or(ScopedRoomError::InviteExpiryOverflow)?;
         let action = RoomTargetInviteAction {
             version: WireVersion::new(),
             target_account_id,
             invite_nonce,
             expires_at_ms,
-            ext: Default::default(),
+            ext: RoomTargetInviteExt {
+                link,
+                ..RoomTargetInviteExt::default()
+            },
         };
         let control = RoomScopedControlAction::target_invite_created(&action)?;
         let signed = governance::sign(
