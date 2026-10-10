@@ -40,7 +40,7 @@ export function IOSQrScanButton({ kind, targetKey, disabled = false, onValue }: 
       const reply = await requestAndroidNative<ScanReply>("qr.scan", { operationId, title, cancel: messages.common.cancel });
       if (pending.current !== operationId || current.current.targetKey !== owner || current.current.disabled) return;
       if (reply.error) {
-        setError(reply.error === "qr_permission_denied" ? text.scanPermissionDenied : reply.error === "qr_timeout" ? text.scanTimeout : text.scanUnavailable);
+        setError(reply.error === "qr_permission_denied" ? text.iosScanPermissionDenied : reply.error === "qr_timeout" ? text.scanTimeout : text.scanUnavailable);
       } else if (!reply.cancelled) {
         const value = typeof reply.text === "string" ? classifyScannedQr(reply.text, kind) : null;
         if (value === null) setError(text.scanUnsupported);

@@ -61,7 +61,7 @@ export function BackupReveal({
   phrase: readonly string[];
   onWrittenDown(): void;
 }) {
-  const { messages, locale } = useI18n();
+  const { messages } = useI18n();
   const ios = isIosRuntime();
   const copy = messages.onboarding;
   const [hidden, setHidden] = useState(false);
@@ -81,7 +81,7 @@ export function BackupReveal({
             pressed={hidden}
             onClick={() => setHidden((current) => !current)}
           >
-            {ios ? (locale === "tr" ? "Gizle" : "Hide") : copy.hideWords}
+            {ios ? copy.hideWordsShort : copy.hideWords}
           </HubButton>
           <RecoveryWordsButtons actions={recovery} />
           <HubButton variant="primary" size="lg" onClick={onWrittenDown}>

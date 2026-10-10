@@ -7,31 +7,11 @@ import { MobileSettingsGroup } from "../../mobile/MobileSettingsGroup";
 import { HubButton } from "../ui/primitive/HubButton";
 import { HubSwitch } from "../ui/primitive/HubSwitch";
 
-const iosCopy = {
-  en: {
-    settings: "Open iOS notification settings",
-    blocked: "System notifications are blocked. Allow them here or in iOS settings.",
-    failed: "Notification settings couldn't be read. Try iOS settings.",
-    limited: "Notification sounds are off in iOS settings.",
-    delivery: "Yappers shows notifications while the app runs. Delivery can stop when iOS suspends or closes it; there are no push notifications.",
-    sound: "Notification sounds use iOS sound settings. The app sound preview below is separate; zero volume also silences system notifications.",
-  },
-  tr: {
-    settings: "iOS bildirim ayarlarını aç",
-    blocked: "Sistem bildirimleri engellenmiş. Buradan veya iOS ayarlarından izin verebilirsiniz.",
-    failed: "Bildirim ayarları okunamadı. iOS ayarlarını deneyin.",
-    limited: "Bildirim sesleri iOS ayarlarında kapalı.",
-    delivery: "Yappers, uygulama çalışırken bildirim gösterir. iOS uygulamayı askıya aldığında veya kapattığında bildirimler durabilir; push bildirimi gelmez.",
-    sound: "Bildirim sesleri iOS ses ayarlarını kullanır. Aşağıdaki uygulama ses önizlemesi ayrıdır; sıfır ses düzeyi sistem bildirimlerini de susturur.",
-  },
-};
-
 export function IOSNotificationSettings({ preferences, onUpdate }: {
   preferences: NotificationPreferences; onUpdate(patch: NotificationSettingsPatch): void;
 }) {
-  const { locale, messages } = useI18n();
+  const { messages } = useI18n();
   const text = messages.notifications;
-  const copy = iosCopy[locale];
   const status = useSyncExternalStore(followNativeNotificationStatus, nativeNotificationStatus, () => null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -61,11 +41,11 @@ export function IOSNotificationSettings({ preferences, onUpdate }: {
     <HubSwitch label={text.mobileEnable} checked={preferences.desktop} onCheckedChange={(desktop) => onUpdate({ desktop })} />
     <HubSwitch label={text.showContent} description={text.showContentDescription} checked={preferences.showContent}
       disabled={!preferences.desktop} onCheckedChange={(showContent) => onUpdate({ showContent })} />
-    <p role="status" data-type="caption">{failed ? copy.failed : status === null ? text.mobilePermissionLoading :
-      status.enabled ? (status.audibleChannelEnabled ? text.mobilePermissionAllowed : copy.limited) : copy.blocked}</p>
+    <p role="status" data-type="caption">{failed ? text.iosPermissionFailed : status === null ? text.mobilePermissionLoading :
+      status.enabled ? (status.audibleChannelEnabled ? text.mobilePermissionAllowed : text.iosSoundLimited) : text.iosPermissionBlocked}</p>
     {status?.canRequest && <HubButton busy={busy} onClick={() => void enable()}>{text.mobilePermissionRequest}</HubButton>}
-    <HubButton variant="secondary" onClick={() => void openNativeNotificationSettings().catch(() => { if (alive.current) setFailed(true); })}>{copy.settings}</HubButton>
-    <p data-type="caption">{copy.delivery}</p>
-    <p data-type="caption">{copy.sound}</p>
+    <HubButton variant="secondary" onClick={() => void openNativeNotificationSettings().catch(() => { if (alive.current) setFailed(true); })}>{text.iosOpenSystemSettings}</HubButton>
+    <p data-type="caption">{text.iosDeliveryScope}</p>
+    <p data-type="caption">{text.iosSoundScope}</p>
   </MobileSettingsGroup>;
 }
