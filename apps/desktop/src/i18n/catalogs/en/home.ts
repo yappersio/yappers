@@ -28,8 +28,6 @@ export const homeMessages = {
     }
   },
   devicesTitle: "Your devices",
-  devicesCount: (count: number) => `${count} ${count === 1 ? "device" : "devices"}`,
-  pairDeviceHint: "Use Yappers on another computer too: pair it with this one.",
   allDevices: "All devices",
   voicePeople: "In the room",
   voicePeopleMore: (count: number) => `+${count}`,
@@ -87,8 +85,6 @@ export const homeMessages = {
         return "Network runtime is stopped";
     }
   },
-  networkMeaning:
-    "Runtime state does not prove peer availability or delivery completion.",
   attention: "Needs attention",
   attentionEmpty: "Nothing needs you.",
   reviewAction: "Review",

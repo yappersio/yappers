@@ -2065,6 +2065,7 @@ impl<'app> DeliveryRetry<'app> {
             ApplyReceiptError::Store(OutboxStoreError::ReceiptMismatch) => {
                 (false, LocalDiagnosticOutcome::Rejected, Some(62))
             }
+            ApplyReceiptError::RetryLater => (false, LocalDiagnosticOutcome::RateLimited, Some(64)),
             ApplyReceiptError::Store(_) => {
                 (false, LocalDiagnosticOutcome::RetryScheduled, Some(63))
             }

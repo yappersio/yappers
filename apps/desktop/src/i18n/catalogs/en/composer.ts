@@ -84,6 +84,5 @@ export const composerMessages = {
   emojiVariants: "Variants",
   emojiVariantsTitle: (name: string) => `Variants of ${name}`,
   emojiBack: "Back to emoji",
-  emojiInspectHint: "Choose a variant",
   pickEmoji: (name: string) => `Add ${name}`,
 } as const;

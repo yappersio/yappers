@@ -390,6 +390,7 @@ const fn delivery_path(path: FriendDeliveryPath) -> &'static str {
         FriendDeliveryPath::DirectReceipt => "direct_receipt",
         FriendDeliveryPath::MailboxSubmitted => "mailbox_submitted",
         FriendDeliveryPath::Deferred => "deferred",
+        FriendDeliveryPath::RetryLater => "retry_later",
     }
 }
 

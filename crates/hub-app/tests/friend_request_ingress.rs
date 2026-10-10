@@ -58,7 +58,7 @@ use hub_core::{
     },
     wire::{
         ActivityDirection, ContentType, DeviceOperationKind, DocumentKind, FriendSubmissionSecret,
-        PacketKind, PayloadClass, RelationshipEventKind, WireVersion,
+        PacketKind, PayloadClass, ReceiptStatus, RelationshipEventKind, WireVersion,
     },
 };
 use hub_crypto::{
@@ -2778,6 +2778,166 @@ fn eleven_hundred_strangers_use_only_the_bounded_eviction_burst_and_live_pending
             .unwrap()
             .peer_reservation_count,
         128
+    );
+}
+
+/// R-FRIEND-6: once the pending window is full and the eviction burst spent, a stranger's
+/// request is answered `RETRY_LATER` under the receiver's signature and leaves nothing behind.
+/// A blocked sender meets the full window the same way, and is answered `RECEIVED` once a slot
+/// is free, as before. The refused request is admitted when it comes again after a slot frees.
+#[test]
+fn request_refused_at_the_full_pending_window_is_told_to_retry_later() {
+    use hub_core::wire::ContactState;
+
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
+    let receiver_manifest = receiver.proof.manifest.clone();
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 43);
+    let device = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(43)).unwrap());
+    let ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&app),
+        Arc::clone(&device),
+        receiver.proof_bytes(),
+        fixed_time,
+    )
+    .unwrap();
+    let account = receiver.root.account_id();
+    let stranger = |marker: u64| {
+        let mnemonic = AccountMnemonic::generate(&mut StrangerEntropy(marker)).unwrap();
+        let sender = AccountFixture::new(&mnemonic.expose_words(), ((marker - 1) % 200 + 1) as u8);
+        assert_ne!(sender.root.account_id(), account);
+        let body = request_body_with_delivery_id_at(
+            &sender,
+            &receiver,
+            DeliveryId::from_bytes(u128::from(marker).to_le_bytes()),
+            1_000,
+        );
+        (sender, body)
+    };
+    // 128 fill the window and 32 more spend the eviction burst.
+    for marker in 1..=160_u64 {
+        let (_, body) = stranger(marker);
+        let receipt = ingress
+            .receive_from_mailbox_test(FriendControlBody::Request(body))
+            .unwrap();
+        assert_eq!(receipt.receipt.unsigned.status, ReceiptStatus::RECEIVED);
+    }
+    let full = app.rebuild_account_view(account).unwrap();
+
+    let (refused_sender, refused) = stranger(161);
+    let answer = ingress
+        .receive_from_mailbox_test(FriendControlBody::Request(refused.clone()))
+        .unwrap();
+    assert_eq!(answer.receipt.unsigned.status, ReceiptStatus::RETRY_LATER);
+    assert_eq!(answer.receipt.unsigned.packet_id, refused.packet.packet_id);
+    verify_receipt_for_manifest(&answer.receipt, &receiver_manifest).unwrap();
+    assert_eq!(
+        app.store()
+            .inbox()
+            .lookup_receipt(refused.packet.packet_id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(app.rebuild_account_view(account).unwrap(), full);
+
+    // The sender settles nothing on that answer: its request stays pending for a later retry.
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 19);
+    let sender_dir = tempfile::tempdir().unwrap();
+    let sender_app = Arc::new(HubApp::open(Some(sender_dir.path())).unwrap());
+    install_local_account(&sender_app, &sender);
+    let sender_proof = sender.proof_bytes();
+    let sender_card = sender.card();
+    let authored = sender_app
+        .friend_authoring()
+        .request(
+            Arc::new(sender.device),
+            sender_proof,
+            &sender_card,
+            &receiver.card(),
+            FriendDisplayName::new("Sender".to_owned()).unwrap(),
+            None,
+            1_000,
+            &mut PatternEntropy(140),
+        )
+        .unwrap();
+    let delivery_id = authored.delivery.envelope.delivery_id;
+    let answer = ingress
+        .receive_from_mailbox_test(FriendControlBody::Request(authored.request))
+        .unwrap();
+    assert_eq!(answer.receipt.unsigned.status, ReceiptStatus::RETRY_LATER);
+    assert!(matches!(
+        sender_app
+            .deliveries()
+            .apply_test_receipt_exchange(&answer, 2_100),
+        Err(hub_app::ApplyReceiptError::RetryLater)
+    ));
+    assert_eq!(
+        sender_app
+            .store()
+            .outbox()
+            .status(delivery_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        hub_store::OutboxState::Pending
+    );
+    assert_eq!(app.rebuild_account_view(account).unwrap(), full);
+
+    let (blocked, first_blocked) = stranger(5_000);
+    app.friend_private_decisions()
+        .block(&device, blocked.root.account_id(), 2_000)
+        .unwrap();
+    let full = app.rebuild_account_view(account).unwrap();
+    let answer = ingress
+        .receive_from_mailbox_test(FriendControlBody::Request(first_blocked))
+        .unwrap();
+    assert_eq!(answer.receipt.unsigned.status, ReceiptStatus::RETRY_LATER);
+    assert_eq!(app.rebuild_account_view(account).unwrap(), full);
+
+    let oldest = app
+        .store()
+        .relationships()
+        .oldest_pending_inbound(account, None, 1)
+        .unwrap()
+        .entries[0]
+        .peer_account;
+    app.friend_private_decisions()
+        .ignore(
+            &device,
+            oldest,
+            FriendRequestId::from_bytes([41; 16]),
+            2_001,
+        )
+        .unwrap();
+    let freed = app.rebuild_account_view(account).unwrap();
+    let again_blocked = request_body_with_delivery_id_at(
+        &blocked,
+        &receiver,
+        DeliveryId::from_bytes(5_001_u128.to_le_bytes()),
+        1_000,
+    );
+    let answer = ingress
+        .receive_from_mailbox_test(FriendControlBody::Request(again_blocked))
+        .unwrap();
+    assert_eq!(answer.receipt.unsigned.status, ReceiptStatus::RECEIVED);
+    assert_eq!(app.rebuild_account_view(account).unwrap(), freed);
+
+    let answer = ingress
+        .receive_from_mailbox_test(FriendControlBody::Request(refused))
+        .unwrap();
+    assert_eq!(answer.receipt.unsigned.status, ReceiptStatus::RECEIVED);
+    let view = app.rebuild_account_view(account).unwrap();
+    assert!(
+        view.snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .any(
+                |contact| contact.peer_account == refused_sender.root.account_id()
+                    && contact.state == ContactState::PENDING
+            )
     );
 }
 

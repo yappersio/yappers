@@ -50,7 +50,6 @@ export const notificationsMessages = {
   uiVolume: "Interface volume",
   clickSounds: "Play click sounds on buttons",
   clickSoundsDescription: "A soft tap when you press a button. Needs interface sounds.",
-  doNotDisturbGroup: "Do Not Disturb",
   doNotDisturb: "Do Not Disturb",
   doNotDisturbDescription:
     "Silences every notification and notification sound on this device. Interface sounds stay on. Unread counts and the badge on the app icon still update.",
