@@ -582,7 +582,7 @@ enum MailboxSnapshot {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
+#[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase")]
 // One snapshot is built per IPC answer and serialized at once; boxing the ready
 // variant would only add churn at its 37 use sites.
 #[allow(clippy::large_enum_variant)]
