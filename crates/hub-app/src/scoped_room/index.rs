@@ -1940,6 +1940,10 @@ pub(super) struct IndexBatch<'a> {
     /// P2.1: what this batch did to each channel's unread counters (see the
     /// module doc's "Unread counters"), settled before it commits.
     counters: BTreeMap<RoomChannelId, CounterChange>,
+    /// RH: the floors a matched history page's seeds give the chains they
+    /// seed, by chain key, read before the store's own floors for this batch
+    /// alone; `None` holds the chain from its start.
+    history_floors: BTreeMap<[u8; LANE_CHAIN_KEY_BYTES], Option<hub_store::RoomScopedLaneFloor>>,
 }
 
 /// What one batch did to a channel's unread counters.
@@ -2065,7 +2069,42 @@ impl<'a> IndexBatch<'a> {
             read_markers: BTreeMap::new(),
             own_read_candidates: BTreeSet::new(),
             counters: BTreeMap::new(),
+            history_floors: BTreeMap::new(),
         }
+    }
+
+    /// RH: judges the chains a matched history page seeds as held from the
+    /// floors its seeds make (`floors`, by chain key): a chain held nothing
+    /// of from its seed, and a chain held from a higher floor from the
+    /// lowest operation of the page's run below it. The page's commit sets
+    /// the same floors in the store.
+    pub(super) fn seed_history_floors(
+        &mut self,
+        floors: BTreeMap<[u8; LANE_CHAIN_KEY_BYTES], Option<hub_store::RoomScopedLaneFloor>>,
+    ) {
+        self.history_floors = floors;
+    }
+
+    /// RH: whether this batch recorded `seed`, a matched history page's
+    /// seed, as its chain's anchor, so every position it holds above is
+    /// judged under the anchor a device holding the whole chain judges it
+    /// under. A chain's start needs none: it is held the same way anywhere.
+    pub(super) fn seed_anchored(
+        &self,
+        seed: &SignedRoomScopedOperation,
+    ) -> Result<bool, ScopedRoomError> {
+        let body = &seed.unsigned.id_body;
+        if body.author_seq == 1 {
+            return Ok(true);
+        }
+        let key = chain_positions_key(
+            derive_room_scope_id(&body.scope)?,
+            body.author_device_id,
+            body.author_device_generation,
+            body.author_seq,
+            seed.unsigned.operation_id,
+        );
+        Ok(self.rows.get(Table::LaneAnchors, &key)?.is_some())
     }
 
     /// The room's governance as this batch's content is judged by
@@ -2597,11 +2636,19 @@ impl<'a> IndexBatch<'a> {
         let body = &operation.unsigned.id_body;
         let lane_scope = derive_room_scope_id(&body.scope)?;
         let store = self.app.store();
-        let floor = store.room_scoped_lane_floor(
+        let chain_key = lane_chain_key(
             lane_scope,
             body.author_device_id,
             body.author_device_generation,
-        )?;
+        );
+        let floor = match self.history_floors.get(&chain_key) {
+            Some(floor) => *floor,
+            None => store.room_scoped_lane_floor(
+                lane_scope,
+                body.author_device_id,
+                body.author_device_generation,
+            )?,
+        };
         if let Some(floor) = floor
             && body.author_seq < floor.seq
             && (body.author_seq.saturating_add(1) != floor.seq
@@ -2632,7 +2679,11 @@ impl<'a> IndexBatch<'a> {
                     match floored {
                         Some(floored) => floored,
                         None => {
-                            let lane_floored = store.room_scoped_lane_floored(lane_scope)?;
+                            let seeded = self.history_floors.iter().any(|(key, floor)| {
+                                floor.is_some() && key[..32] == *lane_scope.as_bytes()
+                            });
+                            let lane_floored =
+                                seeded || store.room_scoped_lane_floored(lane_scope)?;
                             floored = Some(lane_floored);
                             lane_floored
                         }
@@ -5970,21 +6021,27 @@ pub(super) fn require_content(
 
 /// Whether `lane`'s chain holds an `OPENED` (design section 3.6): one point read.
 /// The anchor `lane`'s operations are written under from its last recorded
-/// `ANCHORED` on (P-SPACE-AUTHZ), `None` before its first.
+/// `ANCHORED` on (P-SPACE-AUTHZ), with when that operation was created;
+/// `None` before its first. One read of the chain's last anchor row.
 pub(super) fn lane_anchor(
     store: &Store,
     room_id: RoomId,
     lane: LaneChainId,
-) -> Result<Option<RoomScopedAnchor>, ScopedRoomError> {
+) -> Result<Option<(RoomScopedAnchor, u64)>, ScopedRoomError> {
     let chain = IndexChain::of(room_id, lane)?;
     let (start, end) = chain.positions(0, u64::MAX);
-    let last = store
-        .room_scoped_index_range(Table::LaneAnchors, &start, &end, usize::MAX)?
-        .into_iter()
-        .last();
-    Ok(last
-        .map(|(_, value)| decode_canonical_body::<RoomScopedAnchor>(&value))
-        .transpose()?)
+    let Some((key, value)) = store
+        .room_scoped_index_range_reverse(Table::LaneAnchors, &start, &end, 1)?
+        .pop()
+    else {
+        return Ok(None);
+    };
+    let (_, operation_id) = position_of(&key)?;
+    let created_at_ms = history_position_time(store, operation_id)?.ok_or_else(corrupt)?;
+    Ok(Some((
+        decode_canonical_body::<RoomScopedAnchor>(&value)?,
+        created_at_ms,
+    )))
 }
 
 pub(super) fn lane_open(
@@ -6229,41 +6286,218 @@ pub(super) struct IndexedAttachment {
     pub(super) membership_operation_id: RoomOperationId,
 }
 
-/// Every (account, membership incarnation) whose writer lane in
-/// `channel_id` holds an operation this device stores (ADR 0055 plan slice
-/// S46f, `room_scoped_lanes`): the lanes a loss's record in the channel
-/// states, read without folding any of their content. One range read of the
-/// channel's lane rows.
-pub(super) fn history_channel_lanes(
+/// RH: one writer-lane chain of a channel as ranged history walks it: its
+/// lane, by account and membership incarnation, and its device chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct HistoryChain {
+    pub(super) account_id: AccountId,
+    pub(super) membership: RoomOperationId,
+    pub(super) lane_scope: RoomScopeId,
+    pub(super) device_id: DeviceId,
+    pub(super) device_generation: u32,
+}
+
+impl HistoryChain {
+    /// The chain the stored writer-lane operation at `place` lies in.
+    pub(super) fn of(place: &ContentPlace) -> Self {
+        Self {
+            account_id: place.account_id,
+            membership: place.membership,
+            lane_scope: place.lane_scope,
+            device_id: place.device_id,
+            device_generation: place.device_generation,
+        }
+    }
+
+    fn position_key(&self, seq: u64, operation_id: RoomOperationId) -> [u8; 108] {
+        chain_positions_key(
+            self.lane_scope,
+            self.device_id,
+            self.device_generation,
+            seq,
+            operation_id,
+        )
+    }
+}
+
+/// Ranged history's walks spend one of `work` per index row they read and
+/// stop when none is left, so one request reads a bounded number of rows.
+fn spend(work: &mut usize) -> Result<(), ScopedRoomError> {
+    *work = work
+        .checked_sub(1)
+        .ok_or(ScopedRoomError::ActionAdmissionUnavailable)?;
+    Ok(())
+}
+
+/// The first chain of `channel_id` this device stores an operation of after
+/// `after_chain`, in ranged history's walk order: lanes by account and
+/// incarnation, then each lane's chains by device and generation; `None`
+/// past the last. One bounded row read per lane or chain it passes, never a
+/// scan of the channel's lanes.
+pub(super) fn history_next_chain(
     store: &Store,
     room_id: RoomId,
     channel_id: RoomChannelId,
-    limit: usize,
-) -> Result<Vec<(AccountId, RoomOperationId)>, ScopedRoomError> {
-    require_scope_permission_fresh(store, room_id, channel_id)?;
+    after_chain: Option<HistoryChain>,
+    work: &mut usize,
+) -> Result<Option<HistoryChain>, ScopedRoomError> {
     let topic = channel_topic(room_id, channel_id)?;
-    let rows = store.room_scoped_index_prefix_bounded(
-        Table::Lanes,
-        topic.as_bytes(),
-        limit,
-        hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES,
-    )?;
-    let mut lanes = Vec::new();
-    for (key, value) in rows {
+    let budget = hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES;
+    let mut lane = after_chain.map(|chain| (chain.account_id, chain.membership, chain.lane_scope));
+    let mut from = after_chain.map(|chain| {
+        after(&lane_chain_key(
+            chain.lane_scope,
+            chain.device_id,
+            chain.device_generation,
+        ))
+    });
+    loop {
+        if let (Some((account_id, membership, lane_scope)), Some(start)) = (lane, from.as_ref()) {
+            let end = lane_chain_key(lane_scope, DeviceId::from_bytes(MAX_ID), u32::MAX);
+            spend(work)?;
+            let row = store
+                .room_scoped_index_range_bounded(Table::Chains, start, &end, 1, budget)?
+                .into_iter()
+                .next();
+            if let Some((key, value)) = row {
+                let (chain, state) = ChainState::decode(&key, &value)?;
+                if state.tip.is_some() {
+                    return Ok(Some(HistoryChain {
+                        account_id,
+                        membership,
+                        lane_scope,
+                        device_id: chain.lane.device_id,
+                        device_generation: chain.lane.device_generation,
+                    }));
+                }
+                from = Some(after(&key));
+                continue;
+            }
+        }
+        let start = match lane {
+            Some((account_id, membership, _)) => after(&lanes_key(topic, account_id, membership)),
+            None => lanes_key(
+                topic,
+                AccountId::from_bytes(ZERO_ID),
+                RoomOperationId::from_bytes(ZERO_ID),
+            )
+            .to_vec(),
+        };
+        let end = lanes_key(
+            topic,
+            AccountId::from_bytes(MAX_ID),
+            RoomOperationId::from_bytes(MAX_ID),
+        );
+        spend(work)?;
+        let Some((key, value)) = store
+            .room_scoped_index_range_bounded(Table::Lanes, &start, &end, 1, budget)?
+            .into_iter()
+            .next()
+        else {
+            return Ok(None);
+        };
         let mut input = RowReader(&key);
         input.id()?;
-        let account = AccountId::from_bytes(input.id()?);
+        let account_id = AccountId::from_bytes(input.id()?);
         let membership = RoomOperationId::from_bytes(input.id()?);
         input.finish()?;
-        let expected = derive_room_scope_id(&super::authoring::writer_scope(
-            room_id, channel_id, account, membership,
+        let lane_scope = derive_room_scope_id(&super::authoring::writer_scope(
+            room_id, channel_id, account_id, membership,
         ))?;
-        if value.as_slice() != expected.as_bytes().as_slice() {
+        if value.as_slice() != lane_scope.as_bytes().as_slice() {
             return Err(corrupt());
         }
-        lanes.push((account, membership));
+        lane = Some((account_id, membership, lane_scope));
+        from = Some(lane_chain_key(lane_scope, DeviceId::from_bytes(ZERO_ID), 0).to_vec());
     }
-    Ok(lanes)
+}
+
+/// Where ranged history serves `chain` from for a window starting at
+/// `since_ms` (P-RANGED-HISTORY, the join history window): its highest
+/// recorded anchor created at or before `since_ms`, else its lowest held
+/// position -- its start, or its floor when that is anchored. An anchored
+/// position carries the governance every later one is judged under until
+/// the next anchor, so a device holding the chain from there judges each of
+/// those positions as a device holding the whole chain does. `None` for a
+/// chain held from an unanchored floor, which seeds no other device.
+pub(super) fn history_seed(
+    store: &Store,
+    chain: &HistoryChain,
+    since_ms: u64,
+    work: &mut usize,
+) -> Result<Option<(u64, RoomOperationId)>, ScopedRoomError> {
+    let start = chain.position_key(0, RoomOperationId::from_bytes(ZERO_ID));
+    let mut ceiling = chain
+        .position_key(u64::MAX, RoomOperationId::from_bytes(MAX_ID))
+        .to_vec();
+    loop {
+        spend(work)?;
+        let Some((key, _)) = store
+            .room_scoped_index_range_reverse(Table::LaneAnchors, &start, &ceiling, 1)?
+            .pop()
+        else {
+            break;
+        };
+        let (seq, operation_id) = position_of(&key)?;
+        let created = history_position_time(store, operation_id)?.ok_or_else(corrupt)?;
+        if created <= since_ms {
+            return Ok(Some((seq, operation_id)));
+        }
+        ceiling = before(&key);
+    }
+    spend(work)?;
+    match store.room_scoped_lane_floor(
+        chain.lane_scope,
+        chain.device_id,
+        chain.device_generation,
+    )? {
+        Some(floor) => {
+            let anchored = store
+                .room_scoped_index_get(
+                    Table::LaneAnchors,
+                    &chain.position_key(floor.seq, floor.operation_id),
+                )?
+                .is_some();
+            Ok(anchored.then_some((floor.seq, floor.operation_id)))
+        }
+        None => {
+            let end = chain.position_key(1, RoomOperationId::from_bytes(MAX_ID));
+            store
+                .room_scoped_index_range(Table::ChainPositions, &start, &end, 1)?
+                .first()
+                .map(|(key, _)| position_of(key))
+                .transpose()
+        }
+    }
+}
+
+/// The stored position of `chain` after `(seq, operation_id)` on its link:
+/// the operation there naming it as previous; `None` at the chain's tip.
+pub(super) fn history_successor(
+    store: &Store,
+    chain: &HistoryChain,
+    seq: u64,
+    operation_id: RoomOperationId,
+    work: &mut usize,
+) -> Result<Option<(u64, RoomOperationId)>, ScopedRoomError> {
+    spend(work)?;
+    let next = seq.checked_add(1).ok_or_else(corrupt)?;
+    let start = chain.position_key(next, RoomOperationId::from_bytes(ZERO_ID));
+    let end = chain.position_key(next, RoomOperationId::from_bytes(MAX_ID));
+    for (key, value) in store.room_scoped_index_range(Table::ChainPositions, &start, &end, 8)? {
+        let (_, previous) = decode_position(&value)?;
+        if previous == Some(operation_id) {
+            return Ok(Some(position_of(&key)?));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `operation` carries an anchor (P-SPACE-AUTHZ): an `ANCHORED`, or
+/// an `OPENED` naming one -- what a ranged history seed above its chain's
+/// start must be.
+pub(super) fn carries_anchor(operation: &SignedRoomScopedOperation) -> bool {
+    anchor_of(operation).is_some()
 }
 
 pub(super) fn channel_lanes(
@@ -6572,39 +6806,6 @@ pub(super) struct LaneChainTip {
     pub(super) device_generation: u32,
     pub(super) seq: u64,
     pub(super) operation_id: RoomOperationId,
-}
-
-/// Every chain of the writer lane `lane_scope` this device stores an
-/// operation of, with its tip: one range read of the lane's chain states.
-pub(super) fn history_lane_chain_tips(
-    store: &Store,
-    lane_scope: RoomScopeId,
-    limit: usize,
-) -> Result<Vec<LaneChainTip>, ScopedRoomError> {
-    let rows = store.room_scoped_index_prefix_bounded(
-        Table::Chains,
-        lane_scope.as_bytes(),
-        limit,
-        hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES,
-    )?;
-    // Empty/no-tip metadata also consumes the lookahead budget: do not scan
-    // arbitrarily many rows looking for a chain that happens to hold data.
-    if rows.len() == limit {
-        return Err(ScopedRoomError::ActionAdmissionUnavailable);
-    }
-    let mut tips = Vec::new();
-    for (key, value) in rows {
-        let (chain, state) = ChainState::decode(&key, &value)?;
-        if let Some((seq, operation_id)) = state.tip {
-            tips.push(LaneChainTip {
-                device_id: chain.lane.device_id,
-                device_generation: chain.lane.device_generation,
-                seq,
-                operation_id,
-            });
-        }
-    }
-    Ok(tips)
 }
 
 pub(super) fn lane_chain_tips(
@@ -8313,71 +8514,4 @@ mod anchor_overlay_tests {
         );
         assert!(rows.last(Table::LaneAnchors, &[5], &[4]).unwrap().is_none());
     }
-}
-
-/// A cold first-floor jump cannot replace unknown lane authorization
-/// history. Only an actual indexed signed anchor reached by exact signed
-/// predecessor links is ready; named governance controls can be fetched
-/// through ordinary WantOps before retrying this check.
-pub(super) fn history_floor_source_ready(
-    app: &HubApp,
-    room: RoomId,
-    boundary: &hub_room::VerifiedRoomScopedOperation,
-    authority: &hub_room::AcceptedRoomAccountAuthority,
-) -> Result<bool, ScopedRoomError> {
-    let original = boundary.operation();
-    let body = &original.unsigned.id_body;
-    if body.scope.kind != RoomScopeKind::WRITER_LANE || body.scope.room_id != room {
-        return Ok(false);
-    }
-    if body.author_seq == 1 {
-        return Ok(true);
-    }
-    let scope = derive_room_scope_id(&body.scope)?;
-    let mut expected_seq = body.author_seq;
-    let mut cursor = body.previous_operation_id;
-    for _ in 0..64 {
-        let Some(id) = cursor else { return Ok(false) };
-        let Some(operation) = app.store().room_scoped_durable_operation(scope, id)? else {
-            return Ok(false);
-        };
-        let parent = &operation.unsigned.id_body;
-        if parent.scope != body.scope
-            || parent.author_account_id != body.author_account_id
-            || parent.author_device_id != body.author_device_id
-            || parent.author_device_generation != body.author_device_generation
-            || parent.author_seq.checked_add(1) != Some(expected_seq)
-        {
-            return Ok(false);
-        }
-        let record = hub_core::room_scoped_support::RoomScopedSupportOperation {
-            version: hub_core::wire::WireVersion::new(),
-            scope: parent.scope,
-            operation_id: id,
-        };
-        if hub_room::verify_scoped_support_signature(&record, &operation, authority).is_err() {
-            return Ok(false);
-        }
-        if let Some(anchor) = anchor_of(&operation) {
-            let key = hub_store::chain_positions_key(
-                scope,
-                parent.author_device_id,
-                parent.author_device_generation,
-                parent.author_seq,
-                id,
-            );
-            let actual = app
-                .store()
-                .room_scoped_index_get(Table::LaneAnchors, &key)?;
-            if actual.as_deref() == Some(encode_canonical_body(&anchor)?.as_slice()) {
-                return Ok(true);
-            }
-        }
-        if content_place(app.store(), id)?.is_none() {
-            return Ok(false);
-        }
-        expected_seq = parent.author_seq;
-        cursor = parent.previous_operation_id;
-    }
-    Ok(false)
 }

@@ -549,6 +549,45 @@ fn content_order(
     )
 }
 
+/// RH: `operations`, a matched history page's verified batch, with the
+/// operations lying below their chain's floor -- a downward run -- kept in
+/// their places but highest position first, so the store lowers each floor
+/// one position at a time, every step by its successor's link
+/// (`hub_store`'s floor extension).
+fn downward_runs_first_highest(
+    store: &hub_store::Store,
+    mut operations: Vec<VerifiedRoomScopedOperation>,
+) -> Result<Vec<VerifiedRoomScopedOperation>, ScopedRoomError> {
+    let mut floors = BTreeMap::new();
+    let mut slots = Vec::new();
+    for (slot, token) in operations.iter().enumerate() {
+        let body = &token.operation().unsigned.id_body;
+        if body.scope.kind != RoomScopeKind::WRITER_LANE {
+            continue;
+        }
+        let scope = derive_room_scope_id(&body.scope)?;
+        let chain = (scope, body.author_device_id, body.author_device_generation);
+        let floor = match floors.entry(chain) {
+            btree_map::Entry::Occupied(entry) => *entry.get(),
+            btree_map::Entry::Vacant(entry) => *entry.insert(store.room_scoped_lane_floor(
+                scope,
+                body.author_device_id,
+                body.author_device_generation,
+            )?),
+        };
+        if floor.is_some_and(|floor| body.author_seq < floor.seq) {
+            slots.push(slot);
+        }
+    }
+    let mut run: Vec<VerifiedRoomScopedOperation> =
+        slots.iter().map(|slot| operations[*slot].clone()).collect();
+    run.sort_by_key(|token| std::cmp::Reverse(token.operation().unsigned.id_body.author_seq));
+    for (slot, token) in slots.into_iter().zip(run) {
+        operations[slot] = token;
+    }
+    Ok(operations)
+}
+
 /// Narrows one [`ScopedAdmissionRejectReason`] down to the S3 reducer's own
 /// [`ScopedRejectReason`], for [`super::ScopedImportReport`]'s source-compatible
 /// return type. `Integrity`, `Signature`, `InvalidHeader`, `Governance`,
@@ -1158,6 +1197,31 @@ impl ScopedRoomUseCases {
                 return Err(ScopedRoomError::Pending { missing: 1 });
             }
         }
+        // RH: the floors a matched history page's seeds give the chains they
+        // seed, which the content index judges the page's runs against.
+        let mut history_floors = BTreeMap::new();
+        if let Some(context) = &history {
+            for operation in submissions
+                .iter()
+                .flat_map(|submission| &submission.operations)
+            {
+                if context
+                    .seeds
+                    .iter()
+                    .any(|seed| seed.operation_id == operation.unsigned.operation_id)
+                {
+                    let body = &operation.unsigned.id_body;
+                    history_floors.insert(
+                        hub_store::lane_chain_key(
+                            derive_room_scope_id(&body.scope)?,
+                            body.author_device_id,
+                            body.author_device_generation,
+                        ),
+                        hub_store::RoomScopedLaneFloor::at(operation),
+                    );
+                }
+            }
+        }
         #[cfg(test)]
         let _gather_timer = super::metrics::Timer::start(super::metrics::Phase::GatherCandidates);
 
@@ -1663,6 +1727,7 @@ impl ScopedRoomUseCases {
         // and again while any is stored, so a batch in any order stores what
         // it can.
         let mut index_batch = index::IndexBatch::new(&self.app, room_id);
+        index_batch.seed_history_floors(history_floors);
         index_batch.plan_governance(&changed_epochs, &stored_governance)?;
         #[cfg(test)]
         let _index_timer = super::metrics::Timer::start(super::metrics::Phase::IndexContent);
@@ -1940,6 +2005,17 @@ impl ScopedRoomUseCases {
         }
         #[cfg(test)]
         drop(_objectless_timer);
+        // RH: a seed whose anchor this batch did not record leaves the
+        // positions above it judged under no anchor, unlike on a device that
+        // holds the whole chain: its page does not land.
+        let mut seeds_anchored = true;
+        if let Some(context) = &history {
+            for seed in &context.seeds {
+                if let Some(operation) = admitted_ops.get(&seed.operation_id) {
+                    seeds_anchored &= index_batch.seed_anchored(operation)?;
+                }
+            }
+        }
         #[cfg(test)]
         let _fallout_timer = super::metrics::Timer::start(super::metrics::Phase::IndexFallout);
         let index::IndexFinish {
@@ -1986,22 +2062,61 @@ impl ScopedRoomUseCases {
                 return Err(ScopedRoomError::Pending { missing: 1 });
             }
         }
-        let history_complete = history.as_ref().filter(|context| {
-            context
-                .required_operations
+        // RH: a matched page lands when none of its operations waits. One
+        // its content rules reject -- a verdict on its signed bytes, which
+        // ordinary sync reaches as well -- is left out of the commit, and so
+        // is its seed; any other rejection, or a wait, holds the page back.
+        let history_complete = history.as_ref().and_then(|context| {
+            let required: BTreeSet<RoomOperationId> =
+                context.required_operations.iter().copied().collect();
+            let mut verdicts = BTreeSet::new();
+            for rejected in &report.rejected {
+                if !required.contains(&rejected.operation_id) {
+                    continue;
+                }
+                if !matches!(
+                    rejected.reason,
+                    ScopedAdmissionRejectReason::Authorization(_)
+                        | ScopedAdmissionRejectReason::RefusedAboveCut
+                        | ScopedAdmissionRejectReason::HostileChainCapacity
+                ) {
+                    return None;
+                }
+                verdicts.insert(rejected.operation_id);
+            }
+            let admitted: BTreeSet<RoomOperationId> = report
+                .admitted
                 .iter()
-                .all(|id| report.admitted.contains(id))
-                && !report
+                .copied()
+                .filter(|id| required.contains(id))
+                .collect();
+            if admitted.len() + verdicts.len() != required.len()
+                || report
                     .pending
                     .iter()
-                    .any(|pending| context.required_operations.contains(&pending.operation_id))
-                && !report
-                    .rejected
-                    .iter()
-                    .any(|rejected| context.required_operations.contains(&rejected.operation_id))
+                    .any(|pending| required.contains(&pending.operation_id))
+            {
+                return None;
+            }
+            let mut landing = context.clone();
+            landing
+                .required_operations
+                .retain(|id| admitted.contains(id));
+            landing
+                .required_scopes
+                .retain(|id, _| admitted.contains(id));
+            landing
+                .seeds
+                .retain(|seed| admitted.contains(&seed.operation_id));
+            Some(landing)
         });
-        let mut history_floor_tokens = Vec::new();
-        if let Some(context) = history_complete {
+        // RH: a matched page lands whole or not at all -- its seeds' floors
+        // hold only with every operation above them -- and waits otherwise.
+        if history.is_some() && (history_complete.is_none() || !seeds_anchored) {
+            return Err(ScopedRoomError::Pending { missing: 1 });
+        }
+        let mut history_seed_tokens = Vec::new();
+        if let Some(context) = &history_complete {
             let mut checked_authors = BTreeMap::new();
             for operation in &newly_admitted {
                 if !context
@@ -2025,72 +2140,13 @@ impl ScopedRoomUseCases {
                     return Err(ScopedRoomError::Pending { missing: 1 });
                 }
             }
-            let mut boundaries = BTreeMap::new();
-            for operation in &newly_admitted {
-                if !context
-                    .required_operations
-                    .contains(&operation.unsigned.operation_id)
-                {
-                    continue;
-                }
-                let body = &operation.unsigned.id_body;
-                let scope = derive_room_scope_id(&body.scope)?;
-                let chain = hub_store::RoomScopedAuthorChain {
-                    room_id,
-                    scope_id: scope,
-                    author_account_id: body.author_account_id,
-                    author_device_id: body.author_device_id,
-                    author_device_generation: body.author_device_generation,
-                };
-                let lowest = boundaries.entry(chain).or_insert(operation);
-                if body.author_seq < lowest.unsigned.id_body.author_seq {
-                    *lowest = operation;
-                }
-            }
-            for (chain, operation) in boundaries {
-                if operation.unsigned.id_body.author_seq > 1
-                    && store.room_scoped_author_chain_tip(&chain)?.is_none()
-                    && store
-                        .room_scoped_lane_floor(
-                            chain.scope_id,
-                            chain.author_device_id,
-                            chain.author_device_generation,
-                        )?
-                        .is_none()
-                {
-                    let token = tokens
-                        .get(&operation.unsigned.operation_id)
-                        .ok_or(ScopedRoomError::Pending { missing: 1 })?;
-                    let authority = self.resolve_authority(room_id, chain.author_account_id)?;
-                    if !index::history_floor_source_ready(&self.app, room_id, token, &authority)? {
-                        return Err(ScopedRoomError::Pending { missing: 1 });
-                    }
-                }
-            }
-            for advertised in &context.final_floors {
-                if let Some(token) = tokens.get(&advertised.operation_id) {
-                    history_floor_tokens.push(token.clone());
-                    continue;
-                }
-                let Some(place) = index::content_place(store, advertised.operation_id)? else {
-                    return Err(ScopedRoomError::Pending { missing: 1 });
-                };
-                let Some(operation) = store
-                    .room_scoped_durable_operation(place.lane_scope, advertised.operation_id)?
-                else {
-                    return Err(ScopedRoomError::Pending { missing: 1 });
-                };
-                let authority =
-                    self.resolve_authority(room_id, operation.unsigned.id_body.author_account_id)?;
-                let record = RoomScopedSupportOperation {
-                    version: WireVersion::new(),
-                    scope: operation.unsigned.id_body.scope,
-                    operation_id: operation.unsigned.operation_id,
-                };
-                let token =
-                    hub_room::verify_scoped_support_signature(&record, &operation, &authority)?
-                        .into_owned_token();
-                history_floor_tokens.push(token);
+            for seed in &context.seeds {
+                history_seed_tokens.push(
+                    tokens
+                        .get(&seed.operation_id)
+                        .cloned()
+                        .ok_or(ScopedRoomError::Pending { missing: 1 })?,
+                );
             }
         }
         let committed = if newly_admitted.is_empty()
@@ -2121,8 +2177,8 @@ impl ScopedRoomUseCases {
                 verified,
                 objects_to_commit,
                 index_rows,
-                history_complete,
-                &history_floor_tokens,
+                history_complete.as_ref(),
+                &history_seed_tokens,
             )?;
             #[cfg(feature = "scale-lab")]
             if let Some(device) = local_account_id {
@@ -2426,9 +2482,25 @@ impl ScopedRoomUseCases {
                 )
             },
         );
+        // RH: what a chain held nothing of in a channel still backfilling
+        // drops waits for its seed rather than a repair from its start.
+        let book = runtime.history_backfill();
         for (origin, operations) in dropped_by_origin {
-            let (far, overflowed): (Vec<_>, Vec<_>) =
-                operations.into_iter().partition(|(far, _)| *far);
+            let (far, overflowed): (Vec<_>, Vec<_>) = operations
+                .into_iter()
+                .filter(|(_, operation)| {
+                    let body = &operation.unsigned.id_body;
+                    !book
+                        .holds_cold(
+                            &self.app,
+                            room_id,
+                            &body.scope,
+                            body.author_device_id,
+                            body.author_device_generation,
+                        )
+                        .unwrap_or(false)
+                })
+                .partition(|(far, _)| *far);
             let far: Vec<SignedRoomScopedOperation> =
                 far.into_iter().map(|(_, operation)| operation).collect();
             let overflowed: Vec<SignedRoomScopedOperation> = overflowed
@@ -2601,7 +2673,7 @@ impl ScopedRoomUseCases {
         objects: Vec<RoomScopedAdmissionObject>,
         index: RoomScopedIndexDelta,
         history: Option<&hub_store::RoomScopedHistoryAdmissionContext>,
-        floor_tokens: &[VerifiedRoomScopedOperation],
+        seed_tokens: &[VerifiedRoomScopedOperation],
     ) -> Result<u64, ScopedRoomError> {
         #[cfg(test)]
         self.app.scoped_room_runtime.index_knobs().note_admission(
@@ -2609,13 +2681,18 @@ impl ScopedRoomUseCases {
             objects.len(),
             &index,
         );
+        let store = self.app.store();
+        let operations = if history.is_some() {
+            downward_runs_first_highest(store, operations)?
+        } else {
+            operations
+        };
         let batch = RoomScopedAdmissionBatch {
             room_id,
             operations: BoundedVec::new(operations)?,
             objects: BoundedVec::new(objects)?,
             index,
         };
-        let store = self.app.store();
         let limit = super::authoring::SCOPED_ROOM_WORK_LIMIT;
         // ADR 0055 plan slice P1: operations that arrived from peers are
         // committed without waiting for the disk; the joiner's acceptance
@@ -2635,7 +2712,7 @@ impl ScopedRoomUseCases {
         };
         let mut occupancy = membership.map(|_| self.app.action_slots.space_commit(local));
         let outcome = if let Some(context) = history {
-            match store.commit_room_scoped_history_admission(&batch, context, floor_tokens, limit) {
+            match store.commit_room_scoped_history_admission(&batch, context, seed_tokens, limit) {
                 Ok(outcome) => outcome,
                 Err(hub_store::RoomScopedAdmissionError::StaleHistoryContext) => {
                     return Err(ScopedRoomError::Pending { missing: 1 });

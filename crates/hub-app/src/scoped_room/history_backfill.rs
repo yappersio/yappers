@@ -1,14 +1,47 @@
-//! Matched ranged-history ownership. Activation stays off until source-proof
-//! and compatibility gates pass; the ordinary sync path remains available.
+//! Matched ranged history (P-RANGED-HISTORY, the join history window): a
+//! device that joined a Space with a window of 7 or 30 days holds each
+//! channel's writer chains from a seed at or below the window's start
+//! instead of from their first operation.
+//!
+//! ## Seeds
+//!
+//! A chain's seed is an operation carrying an anchor (an `ANCHORED`, or an
+//! `OPENED` naming one), or the chain's first: every position above it is
+//! judged under the anchor in force there, exactly as on a device holding the
+//! whole chain, so verdicts never depend on how much history a device holds.
+//! Writers anchor again at least daily, so a seed lies at most about a day
+//! below the window's start. A seed's floor comes from its signed body alone:
+//! no unsigned tuple a peer sends ever makes one.
+//!
+//! ## Pages
+//!
+//! One request per Space is outstanding at a time (this module's [`Book`]),
+//! bound by a nonce to the window and cursor it was asked under. A page
+//! carries runs of whole chain links: the run its cursor stopped in, then
+//! runs of at most eight more chains, each starting at its seed and named in
+//! the page's `floors`. The page is checked whole ([`validate_page`]) and
+//! lands whole or not at all: a cold chain's floor, a downward run below a
+//! floor, the operations above and the cursor commit together. What this
+//! device cannot link (a run starting above its tip, or below its floor
+//! without reaching it) is left to ordinary repair or to a later page.
+//!
+//! ## Lanes and ordinary sync
+//!
+//! While a windowed Space's channel backfills, ordinary pulls ask its topic
+//! for governance and objects only, and a gap of a chain this device holds
+//! nothing of waits for its seed instead of being repaired from the chain's
+//! start ([`Book::lane_source`]). When no session can serve pages, the
+//! channel falls back to ordinary full-history pulls.
 use super::{
-    ScopedRoomError, authoring, governance, objects,
+    ScopedRoomError, authoring, governance, index, objects,
     sync::{ScopedSyncError, WriterQueue},
 };
 use crate::HubApp;
 use hub_core::{
     codec::encode_canonical_body,
-    ids::{AccountId, RoomChannelId, RoomId, RoomScopeId},
-    room_scope::{RoomScopeKind, derive_room_scope_id},
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomScopeId},
+    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
         RoomScopedFrame, RoomScopedFrameKind, RoomScopedHistoryExt, RoomScopedHistoryPage,
         RoomScopedHistoryPull,
@@ -24,7 +57,7 @@ use std::{
 };
 use tokio::time::Instant;
 
-pub(super) const ACTIVATED: bool = false;
+pub(super) const ACTIVATED: bool = true;
 fn history_readable(
     state: &hub_room::GovernanceState,
     account: AccountId,
@@ -47,6 +80,12 @@ const PAGE_OPS: u16 = hub_core::limits::ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS 
 const _: () =
     assert!(hub_core::limits::ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS <= u16::MAX as usize);
 const MAX_TOPICS: usize = 64;
+/// How long a page that cannot land yet waits for its sources before it is
+/// tried again, and how long it may keep failing before its session is
+/// given up for ranged history and another one, or the full-history
+/// fallback, takes over.
+const PARK_RETRY: Duration = Duration::from_secs(30);
+const PARK_GIVE_UP: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Capability {
@@ -67,6 +106,8 @@ pub(super) struct Outstanding {
     pub(super) max_ops: u16,
     retry_due: Instant,
     attempts: u8,
+    /// When its page first failed to land, while it keeps failing.
+    parked_since: Option<Instant>,
 }
 struct Topic {
     channel: RoomChannelId,
@@ -76,7 +117,6 @@ struct Topic {
 struct Room {
     sessions: BTreeMap<u64, (AccountId, Capability)>,
     topics: BTreeMap<RoomScopeId, Topic>,
-    ranged: BTreeSet<RoomScopeId>,
     selected: Option<Outstanding>,
     held: Option<RoomScopedHistoryPage>,
     debt: u64,
@@ -84,8 +124,12 @@ struct Room {
     live_until: Option<Instant>,
     serial: u64,
     fallback: BTreeSet<RoomScopeId>,
+    /// Topics handed to ordinary full-history pulls once no session could
+    /// serve them pages, until the window changes.
+    fell_back: BTreeSet<RoomScopeId>,
     blocked: BTreeSet<u64>,
-    waiting_source: Option<(u64, u64)>,
+    /// A parked page's source fence, and when it is tried again regardless.
+    waiting_source: Option<((u64, u64), Instant)>,
     index_wait: BTreeMap<u64, RoomChannelId>,
 }
 impl Room {
@@ -93,7 +137,6 @@ impl Room {
         Self {
             sessions: BTreeMap::new(),
             topics: BTreeMap::new(),
-            ranged: BTreeSet::new(),
             selected: None,
             held: None,
             debt: 0,
@@ -101,6 +144,7 @@ impl Room {
             live_until: None,
             serial: 0,
             fallback: BTreeSet::new(),
+            fell_back: BTreeSet::new(),
             blocked: BTreeSet::new(),
             waiting_source: None,
             index_wait: BTreeMap::new(),
@@ -128,6 +172,17 @@ impl Room {
                 .all(|(_, capability)| *capability == Capability::Unavailable)
     }
 }
+
+/// Where a channel's writer lanes come from on this device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LaneSource {
+    /// Ordinary sync, from each chain's start: a Space without a window, or
+    /// a channel no session can serve pages of.
+    Ordinary,
+    /// Ranged history; `outstanding` while the channel's backfill runs.
+    Ranged { outstanding: bool },
+}
+
 #[derive(Default)]
 pub(super) struct Book {
     rooms: Mutex<BTreeMap<RoomId, Room>>,
@@ -172,6 +227,7 @@ impl Book {
             {
                 room.selected = None;
                 room.held = None;
+                room.waiting_source = None;
             }
             if room.all_unavailable() {
                 room.fallback.extend(room.topics.keys().copied());
@@ -180,9 +236,8 @@ impl Book {
         drop(rooms);
         self.wake(room).notify_waiters();
     }
-    /// Selects `channel` for ranged history. Only tests select while
-    /// [`ACTIVATED`] is off: no production path asks for a range yet.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Selects `channel` for ranged history, first by `priority`, then by
+    /// when it was selected; `false` when [`MAX_TOPICS`] others wait.
     pub(super) fn select(
         &self,
         room: RoomId,
@@ -202,7 +257,6 @@ impl Book {
             .serial
             .checked_add(1)
             .expect("history topic serial exhausted");
-        room.ranged.insert(topic);
         room.topics.insert(
             topic,
             Topic {
@@ -215,14 +269,91 @@ impl Book {
         self.wake(room_id).notify_waiters();
         Ok(true)
     }
+    /// Where `topic`'s writer lanes come from on this device. A channel of a
+    /// windowed Space whose backfill is not done is selected here, when
+    /// first asked about, unless no session can serve its pages.
+    pub(super) fn lane_source(
+        &self,
+        app: &HubApp,
+        room_id: RoomId,
+        topic: RoomScopeId,
+    ) -> Result<LaneSource, ScopedSyncError> {
+        {
+            let rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(room) = rooms.get(&room_id) {
+                if room.all_unavailable() || room.fell_back.contains(&topic) {
+                    return Ok(LaneSource::Ordinary);
+                }
+                if room.topics.contains_key(&topic) {
+                    return Ok(LaneSource::Ranged { outstanding: true });
+                }
+            }
+        }
+        let store = app.store();
+        if !store
+            .room_scoped_history_window(room_id)
+            .map_err(ScopedRoomError::from)?
+            .windowed()
+        {
+            return Ok(LaneSource::Ordinary);
+        }
+        let Some(channel) = store
+            .room_scoped_known_scope(room_id, topic)
+            .map_err(ScopedRoomError::from)?
+            .filter(|scope| scope.kind == RoomScopeKind::CHANNEL_AUTHORITY)
+            .and_then(|scope| scope.channel_id)
+        else {
+            return Ok(LaneSource::Ordinary);
+        };
+        if store
+            .room_scoped_backfill_cursor(room_id, channel)
+            .map_err(ScopedRoomError::from)?
+            .is_some_and(|cursor| cursor.done)
+        {
+            return Ok(LaneSource::Ranged { outstanding: false });
+        }
+        // A channel past the selection bound still waits for its turn.
+        let _selected = self.select(room_id, channel, 1)?;
+        Ok(LaneSource::Ranged { outstanding: true })
+    }
+    /// Whether a lane gap at a chain of `scope` (`device`, `generation`)
+    /// waits for its channel's backfill rather than an ordinary repair: the
+    /// backfill runs and this device holds nothing of the chain, which a
+    /// repair would ask for from its start, past the window.
+    pub(super) fn holds_cold(
+        &self,
+        app: &HubApp,
+        room_id: RoomId,
+        scope: &RoomScopeIdBody,
+        device: DeviceId,
+        generation: u32,
+    ) -> Result<bool, ScopedSyncError> {
+        if scope.kind != RoomScopeKind::WRITER_LANE {
+            return Ok(false);
+        }
+        let Some(channel) = scope.channel_id else {
+            return Ok(false);
+        };
+        let topic = derive_room_scope_id(&authoring::channel_scope(room_id, channel))?;
+        if self.lane_source(app, room_id, topic)? != (LaneSource::Ranged { outstanding: true }) {
+            return Ok(false);
+        }
+        let lane = derive_room_scope_id(scope)?;
+        let store = app.store();
+        Ok(store
+            .room_scoped_lane_floor(lane, device, generation)
+            .map_err(ScopedRoomError::from)?
+            .is_none()
+            && index::lane_chain_tip(store, lane, device, generation)?.is_none())
+    }
     pub(super) fn cancel(&self, room: RoomId) {
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(room) = rooms.get_mut(&room) {
             room.selected = None;
             room.held = None;
             room.topics.clear();
-            room.ranged.clear();
             room.fallback.clear();
+            room.fell_back.clear();
             room.waiting_source = None;
             room.blocked.clear();
             room.index_wait.clear();
@@ -251,10 +382,8 @@ impl Book {
                 .as_ref()
                 .is_some_and(|selected| selected.session == id)
         {
-            if room.waiting_source.is_some() {
-                return None;
-            }
-            return Some(room.live_until.map_or(now, |live| live.max(now)));
+            let ready = room.waiting_source.map_or(now, |(_, retry)| retry.max(now));
+            return Some(room.live_until.map_or(ready, |live| live.max(ready)));
         }
         if let Some(selected) = &room.selected {
             return (selected.session == id).then(|| {
@@ -407,6 +536,7 @@ impl Book {
             max_ops: PAGE_OPS,
             retry_due: now + Duration::from_secs(15),
             attempts: 1,
+            parked_since: None,
         };
         let frame = RoomScopedFrame {
             version: WireVersion::new(),
@@ -483,7 +613,9 @@ impl Book {
     ) -> Option<(Outstanding, RoomScopedHistoryPage)> {
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         let room = rooms.get_mut(&room_id)?;
-        if room.live_until.is_some_and(|live| live > now) {
+        if room.live_until.is_some_and(|live| live > now)
+            || room.waiting_source.is_some_and(|(_, retry)| retry > now)
+        {
             return None;
         }
         let selected = room.selected.as_ref()?;
@@ -511,12 +643,16 @@ impl Book {
         drop(rooms);
         self.wake(room_id).notify_waiters();
     }
+    /// Holds `page`, which cannot land yet, until its sources move or
+    /// [`PARK_RETRY`] passes. A page that kept failing for [`PARK_GIVE_UP`]
+    /// gives its session up for ranged history instead.
     pub(super) fn park(
         &self,
         app: &HubApp,
         room_id: RoomId,
         request: &Outstanding,
         page: RoomScopedHistoryPage,
+        now: Instant,
     ) -> Result<(), ScopedSyncError> {
         let revision = app
             .store()
@@ -528,13 +664,23 @@ impl Book {
             .journal
             .revision();
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(room) = rooms.get_mut(&room_id) {
-            if room.selected.as_ref().is_some_and(|selected| {
+        let mut give_up = false;
+        if let Some(room) = rooms.get_mut(&room_id)
+            && let Some(selected) = room.selected.as_mut().filter(|selected| {
                 selected.session == request.session && selected.nonce == request.nonce
-            }) {
+            })
+        {
+            let since = *selected.parked_since.get_or_insert(now);
+            if now.saturating_duration_since(since) >= PARK_GIVE_UP {
+                give_up = true;
+            } else {
                 room.held = Some(page);
-                room.waiting_source = Some((revision, authority));
+                room.waiting_source = Some(((revision, authority), now + PARK_RETRY));
             }
+        }
+        drop(rooms);
+        if give_up {
+            self.unsupported(room_id, request.session);
         }
         Ok(())
     }
@@ -557,7 +703,7 @@ impl Book {
         if let Some(room) = rooms.get_mut(&room_id) {
             if room
                 .waiting_source
-                .is_some_and(|fence| fence != (revision, authority))
+                .is_some_and(|(fence, _)| fence != (revision, authority))
             {
                 room.waiting_source = None;
                 changed = true;
@@ -620,6 +766,25 @@ impl Book {
             self.wake(room_id).notify_waiters();
         }
     }
+    /// Whether `room_id` has no ranged history to drive: nothing selected,
+    /// asked for or handed to the fallback.
+    pub(super) fn idle(&self, room_id: RoomId) -> bool {
+        self.rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&room_id)
+            .is_none_or(|room| {
+                room.topics.is_empty() && room.selected.is_none() && room.fallback.is_empty()
+            })
+    }
+    /// Whether session `id`'s request waits for room in its writer queue.
+    pub(super) fn waits_for_capacity(&self, room_id: RoomId, id: u64) -> bool {
+        self.rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&room_id)
+            .is_some_and(|room| room.blocked.contains(&id))
+    }
     pub(super) fn unblocked(&self, room_id: RoomId, id: u64) {
         if let Some(room) = self
             .rooms
@@ -643,6 +808,7 @@ impl Book {
             {
                 room.selected = None;
                 room.held = None;
+                room.waiting_source = None;
             }
             if room.all_unavailable() {
                 room.fallback.extend(room.topics.keys().copied());
@@ -664,54 +830,64 @@ impl Book {
             .collect::<Vec<_>>();
         for topic in &topics {
             room.topics.remove(topic);
+            room.fell_back.insert(*topic);
         }
         topics
     }
-    pub(super) fn ranged_topic(&self, room_id: RoomId, topic: RoomScopeId) -> bool {
-        self.rooms
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&room_id)
-            .is_some_and(|room| {
-                room.ranged.contains(&topic)
-                    && room
-                        .sessions
-                        .values()
-                        .any(|(_, capability)| *capability != Capability::Unavailable)
-            })
-    }
+}
+
+/// A matched page as this device admits it: the runs it can link, and the
+/// commit context binding them to the request's window and cursor.
+pub(super) struct AdmissiblePage {
+    pub(super) operations: Vec<SignedRoomScopedOperation>,
+    pub(super) context: hub_store::RoomScopedHistoryAdmissionContext,
+}
+
+/// One chain's run in a page: positions `first..=last` of the page's
+/// operations, each linking to the one before.
+struct Run {
+    scope: RoomScopeId,
+    device: DeviceId,
+    generation: u32,
+    first: usize,
+    last: usize,
+    seed: Option<hub_core::room_scoped_session::RoomScopedHistoryFloor>,
 }
 
 /// Request matching has no effect on signature, author, anchor or object
 /// entitlement admission. Validate the current selector before that path.
+///
+/// A page is a sequence of runs, one per chain, each of whole links. Every
+/// run starts at its chain's seed, which carries an anchor or is the chain's
+/// first and is named in the page's floors, except a first run going on from
+/// the request's cursor. Of the runs, this device admits those it can link
+/// (see the module doc); the rest wait for ordinary repair.
 pub(super) fn validate_page(
     app: &HubApp,
     room: RoomId,
     request: &Outstanding,
     page: &RoomScopedHistoryPage,
-    now_ms: u64,
-) -> Result<hub_store::RoomScopedHistoryAdmissionContext, ScopedSyncError> {
+) -> Result<AdmissiblePage, ScopedSyncError> {
     if request.topic != page.topic
         || page.ext.request_nonce != Some(request.nonce)
         || page.operations.len() > usize::from(request.max_ops)
     {
         return Err(ScopedSyncError::Protocol("stale or unmatched history page"));
     }
-    if app
-        .store()
+    let store = app.store();
+    if store
         .room_scoped_history_window(room)
         .map_err(ScopedRoomError::from)?
         != request.window
-        || app
-            .store()
+        || store
             .room_scoped_backfill_cursor(room, request.channel)
             .map_err(ScopedRoomError::from)?
             != request.cursor
     {
         return Err(ScopedRoomError::Pending { missing: 1 }.into());
     }
-    super::index::require_scope_permission_fresh(app.store(), room, request.channel)?;
-    let local = app.scoped_room_runtime.local_account_id(app.store())?;
+    super::index::require_scope_permission_fresh(store, room, request.channel)?;
+    let local = app.scoped_room_runtime.local_account_id(store)?;
     let state = governance::state(app, room)?;
     if !history_readable(&state, local, request.channel)
         || !history_readable(&state, request.peer, request.channel)
@@ -724,14 +900,72 @@ pub(super) fn validate_page(
     if from > request.since {
         return Err(ScopedRoomError::Pending { missing: 1 }.into());
     }
-    let mut previous = request.cursor.and_then(|cursor| cursor.before);
+    let operations = page.operations.as_slice();
+    let mut runs: Vec<Run> = Vec::new();
     let mut seen = BTreeSet::new();
     let mut chains = BTreeSet::new();
-    for operation in page.operations.as_slice() {
+    for (position, operation) in operations.iter().enumerate() {
         operation
             .validate_integrity()
             .map_err(|_| ScopedSyncError::Protocol("history ORIGINAL integrity failure"))?;
         let body = &operation.unsigned.id_body;
+        if body.scope.room_id != room
+            || body.scope.kind != RoomScopeKind::WRITER_LANE
+            || body.scope.channel_id != Some(request.channel)
+            || body.scope.subject_account_id != Some(body.author_account_id)
+            || !seen.insert(operation.unsigned.operation_id)
+        {
+            return Err(ScopedSyncError::Protocol(
+                "history page scope violation or repeat",
+            ));
+        }
+        let scope = derive_room_scope_id(&body.scope)?;
+        if let Some(stored) = store
+            .room_scoped_durable_operation(scope, operation.unsigned.operation_id)
+            .map_err(ScopedRoomError::from)?
+            && stored != *operation
+        {
+            return Err(ScopedSyncError::Protocol(
+                "history duplicate differs from signed ORIGINAL",
+            ));
+        }
+        let chain = (scope, body.author_device_id, body.author_device_generation);
+        match runs.last_mut() {
+            Some(run) if (run.scope, run.device, run.generation) == chain => {
+                let before = &operations[run.last];
+                if before.unsigned.id_body.author_seq.checked_add(1) != Some(body.author_seq)
+                    || body.previous_operation_id != Some(before.unsigned.operation_id)
+                {
+                    return Err(ScopedSyncError::Protocol(
+                        "history run breaks its chain's link",
+                    ));
+                }
+                run.last = position;
+            }
+            _ => {
+                if !chains.insert(chain) {
+                    return Err(ScopedSyncError::Protocol("history page returns to a chain"));
+                }
+                runs.push(Run {
+                    scope,
+                    device: body.author_device_id,
+                    generation: body.author_device_generation,
+                    first: position,
+                    last: position,
+                    seed: None,
+                });
+            }
+        }
+    }
+    for floor in page.floors.as_slice() {
+        let run = runs
+            .iter_mut()
+            .find(|run| operations[run.first].unsigned.operation_id == floor.operation_id)
+            .ok_or(ScopedSyncError::Protocol(
+                "history floor names no run's first operation",
+            ))?;
+        let seed = &operations[run.first];
+        let body = &seed.unsigned.id_body;
         let chain = hub_core::room_scoped_governance::derive_room_scoped_chain_ref(
             &hub_core::room_scoped_governance::RoomScopedChainRefIdBody {
                 version: WireVersion::new(),
@@ -741,55 +975,82 @@ pub(super) fn validate_page(
                 device_generation: body.author_device_generation,
             },
         )?;
-        chains.insert(chain);
-        if chains.len() > 8 {
+        if chain != floor.chain
+            || body.author_seq != floor.seq
+            || (body.author_seq != 1 && !index::carries_anchor(seed))
+            || run.seed.replace(*floor).is_some()
+        {
             return Err(ScopedSyncError::Protocol(
-                "history page exceeds existing chain/floor contract",
+                "history seed is not its run's anchored first operation",
             ));
         }
-        let position = (
-            body.created_at_ms.min(now_ms),
+    }
+    let cursor = request.cursor.and_then(|cursor| cursor.before);
+    for (position, run) in runs.iter().enumerate() {
+        let first = &operations[run.first].unsigned.id_body;
+        let continues = position == 0
+            && first.previous_operation_id.is_some_and(|previous| {
+                cursor == Some((first.author_seq.saturating_sub(1), previous))
+            });
+        if run.seed.is_none() && !continues {
+            return Err(ScopedSyncError::Protocol(
+                "history run neither seeded nor continued",
+            ));
+        }
+    }
+    let last = operations.last().map(|operation| {
+        (
+            operation.unsigned.id_body.author_seq,
             operation.unsigned.operation_id,
-        );
-        if body.scope.room_id != room
-            || body.scope.kind != RoomScopeKind::WRITER_LANE
-            || body.scope.channel_id != Some(request.channel)
-            || body.scope.subject_account_id != Some(body.author_account_id)
-            || position.0 < request.since
-            || previous.is_some_and(|before| position >= before)
-            || !seen.insert(operation.unsigned.operation_id)
-        {
-            return Err(ScopedSyncError::Protocol(
-                "history page order/window/scope violation",
-            ));
-        }
-        let scope = derive_room_scope_id(&body.scope)?;
-        if let Some(stored) = app
-            .store()
-            .room_scoped_durable_operation(scope, operation.unsigned.operation_id)
-            .map_err(ScopedRoomError::from)?
-        {
-            if stored != *operation {
-                return Err(ScopedSyncError::Protocol(
-                    "history duplicate differs from signed ORIGINAL",
-                ));
+        )
+    });
+    if page.next.is_some() && page.next != last {
+        return Err(ScopedSyncError::Protocol(
+            "history continuation does not name the page's last position",
+        ));
+    }
+    // Which runs this device can link, and the seeds that move its floors.
+    let mut admitted = Vec::new();
+    let mut seeds = Vec::new();
+    for run in &runs {
+        let floor = store
+            .room_scoped_lane_floor(run.scope, run.device, run.generation)
+            .map_err(ScopedRoomError::from)?;
+        let tip = index::lane_chain_tip(store, run.scope, run.device, run.generation)?;
+        let first = operations[run.first].unsigned.id_body.author_seq;
+        let (links, seeded) = match (tip, floor) {
+            (_, Some(floor)) if first < floor.seq => {
+                // A downward run lands only reaching the floor's own link.
+                let below = floor.seq - 1 - first;
+                let reaches = usize::try_from(below)
+                    .ok()
+                    .and_then(|below| run.first.checked_add(below))
+                    .filter(|position| *position <= run.last)
+                    .is_some_and(|position| {
+                        operations[position].unsigned.operation_id == floor.previous
+                    });
+                (reaches && run.seed.is_some(), true)
             }
+            (Some((tip, _)), _) => (first <= tip.saturating_add(1), false),
+            (None, None) => (run.seed.is_some(), true),
+            (None, Some(_)) => (false, false),
+        };
+        if !links {
+            continue;
         }
-        previous = Some(position);
-    }
-    if page.next.is_some() && (page.operations.is_empty() || page.next != previous) {
-        return Err(ScopedSyncError::Protocol(
-            "history continuation does not advance exactly",
-        ));
-    }
-    if page.next.is_some() && !page.floors.is_empty() {
-        return Err(ScopedSyncError::Protocol(
-            "nonterminal history page claims final floors",
-        ));
+        admitted.extend_from_slice(&operations[run.first..=run.last]);
+        if seeded && let Some(seed) = run.seed {
+            seeds.push(seed);
+        }
     }
     let mut entitlement = objects::ObjectEntitlement::new(local);
     let mut allowed = BTreeMap::new();
-    for operation in page.operations.as_slice() {
+    let mut required = BTreeSet::new();
+    let admitted_ids: BTreeSet<_> = admitted
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    for operation in operations {
         if operation.unsigned.id_body.operation_kind
             == hub_core::room_operation::RoomOperationKind::MESSAGE
         {
@@ -800,6 +1061,9 @@ pub(super) fn validate_page(
                 let digest = hub_core::channel_object::derive_channel_object_commitment_digest(
                     &publication.commitment,
                 )?;
+                if admitted_ids.contains(&operation.unsigned.operation_id) {
+                    required.insert(digest);
+                }
                 allowed.insert(digest, publication.commitment);
             }
         }
@@ -814,17 +1078,16 @@ pub(super) fn validate_page(
             ));
         }
     }
-    for digest in allowed.keys() {
+    for digest in &required {
         if !supplied.contains(digest)
-            && !app
-                .store()
+            && !store
                 .room_scoped_object_exists(*digest)
                 .map_err(ScopedRoomError::from)?
         {
             return Err(ScopedRoomError::Pending { missing: 1 }.into());
         }
     }
-    Ok(hub_store::RoomScopedHistoryAdmissionContext {
+    let context = hub_store::RoomScopedHistoryAdmissionContext {
         room,
         channel: request.channel,
         window: request.window,
@@ -833,26 +1096,24 @@ pub(super) fn validate_page(
             before: page.next,
             done: page.next.is_none(),
         },
-        expected_room_revision: app
-            .store()
+        expected_room_revision: store
             .room_scoped_revision(room)
             .map_err(ScopedRoomError::from)?,
-        requested_since: request.since,
-        required_operations: page
-            .operations
-            .as_slice()
+        required_operations: admitted
             .iter()
             .map(|operation| operation.unsigned.operation_id)
             .collect(),
-        required_scopes: page
-            .operations
-            .as_slice()
+        required_scopes: admitted
             .iter()
             .map(|operation| {
                 derive_room_scope_id(&operation.unsigned.id_body.scope)
                     .map(|scope| (operation.unsigned.operation_id, scope))
             })
             .collect::<Result<_, _>>()?,
-        final_floors: page.floors.as_slice().to_vec(),
+        seeds,
+    };
+    Ok(AdmissiblePage {
+        operations: admitted,
+        context,
     })
 }
