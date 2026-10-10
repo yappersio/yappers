@@ -23,6 +23,9 @@
 //! - [`export_dm_attachment`] and [`export_scoped_attachment`] save a
 //!   received file the way the export commands do after their folder picker,
 //!   without the picker's reviewed context (as the tests call them).
+//! - [`SyntheticVoice`] stands in for the audio devices: voice media opens
+//!   on a backend that submits synthetic frames into the real capture path
+//!   and drains the real playback mix (`synthetic_voice.rs`).
 
 use std::{
     path::{Path, PathBuf},
@@ -30,6 +33,9 @@ use std::{
 };
 
 use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
+
+mod synthetic_voice;
+pub use synthetic_voice::{LOUD_RMS, PERIOD_FRAMES, SyntheticVoice, VOICED_FRAMES};
 
 pub use crate::commands::CommandError;
 pub use crate::state::attachment_safety::{
