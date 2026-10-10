@@ -334,6 +334,38 @@ async fn links_preview_over_the_network_and_answers_are_kept_a_while() {
     assert_eq!(hinted.as_deref(), Some("Book club"));
 }
 
+/// D7: the link's device runs a build without join previews, so the preview
+/// protocol is refused in the handshake (`PeerLacksProtocol`); the preview
+/// says it needs to update, and that answer is kept like any other.
+#[tokio::test(start_paused = true)]
+async fn a_device_without_join_previews_needs_to_update() {
+    struct LacksPreviews;
+    impl ScopedDialer for LacksPreviews {
+        fn dial<'a>(
+            &'a self,
+            remote: IrohEndpointAddr,
+            alpn: &'a [u8],
+        ) -> hub_net::ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
+            Box::pin(async move {
+                Err(ScopedLinkError::PeerLacksProtocol(
+                    hub_net::PeerLacksProtocol::new(remote.id, alpn),
+                ))
+            })
+        }
+    }
+
+    let now = test_now_ms();
+    let owner = TestAccount::create("d7-preview-owner");
+    let invitee = TestAccount::create("d7-preview-invitee");
+    let room_id = book_club(&owner, now);
+    let join_text = join_link(&owner, room_id);
+    let cache = ScopedJoinPreviewCache::default();
+    let preview = preview_over(&invitee, &LacksPreviews, None, &cache, &join_text).await;
+    assert_eq!(preview.status, ScopedJoinPreviewStatus::NeedsUpdate);
+    let hinted = preview.link.and_then(|link| link.hinted_name);
+    assert_eq!(hinted.as_deref(), Some("Book club"));
+}
+
 /// A Space code previews as the link it stands for.
 #[tokio::test(start_paused = true)]
 async fn a_space_code_previews_as_its_link() {

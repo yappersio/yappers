@@ -10,7 +10,7 @@ use super::{
     RoutePublicationRuntime, RoutePublicationRuntimeConfig, RoutePublicationTrigger,
     RuntimeCommand,
     scheduler::{
-        FailedAttempts, StartupReplyGate, earliest_deadline, publication_due,
+        FailedAttempts, StartupReplyGate, consume_due, earliest_deadline, publication_due,
         record_prepare_failure, retry_delay_ms,
     },
 };
@@ -196,4 +196,19 @@ fn publication_shutdown_bounded_and_restart_rederives_latest() {
         RoutePublicationRuntimeConfig::default().shutdown_deadline,
         Duration::from_secs(3)
     );
+}
+
+#[test]
+fn a_fired_retry_deadline_is_consumed_so_a_failed_prepare_cannot_spin() {
+    let now = Instant::now();
+    let mut prepare = Some(now + Duration::from_secs(5));
+    let mut publish = Some(now - Duration::from_millis(1));
+    consume_due(&mut prepare, now);
+    consume_due(&mut publish, now);
+    assert_eq!(prepare, Some(now + Duration::from_secs(5)));
+    assert_eq!(publish, None);
+    // With the publish retry consumed, the next wake is the prepare retry,
+    // not an already-past deadline that would fire again at once.
+    assert_eq!(earliest_deadline(prepare, publish), prepare);
+    assert!(publication_due(None, None, publish, now));
 }

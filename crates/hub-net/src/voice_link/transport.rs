@@ -113,11 +113,8 @@ impl VoiceLinkDialer for IrohVoiceLinkDialer {
         remote: IrohEndpointAddr,
     ) -> ScopedLinkFuture<'_, Result<Arc<dyn VoiceLinkTransport>, ScopedLinkError>> {
         Box::pin(async move {
-            let connection = self
-                .endpoint
-                .connect(remote, VOICE_LINK_ALPN)
-                .await
-                .map_err(ScopedLinkError::Connect)?;
+            let connection =
+                crate::peer_protocol::connect_alpn(&self.endpoint, remote, VOICE_LINK_ALPN).await?;
             allow_video_streams(&connection);
             Ok(Arc::new(IrohVoiceLink::new(connection)) as Arc<dyn VoiceLinkTransport>)
         })
@@ -145,6 +142,8 @@ impl IrohVoiceLinkAcceptHandler {
 
 impl ProtocolHandler for IrohVoiceLinkAcceptHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        // D7: dialing in on this ALPN proves the peer speaks it now.
+        crate::peer_protocol::note_peer_speaks_protocol(connection.remote_id(), VOICE_LINK_ALPN);
         allow_video_streams(&connection);
         let link: Arc<dyn VoiceLinkTransport> = Arc::new(IrohVoiceLink::new(connection.clone()));
         if self.sender.send(link).is_err() {

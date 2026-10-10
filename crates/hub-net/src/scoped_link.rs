@@ -106,9 +106,22 @@ pub enum ScopedLinkError {
     /// Establishing the underlying Iroh connection failed.
     #[error("iroh connect failed: {0}")]
     Connect(#[from] ConnectError),
+    /// The remote's build does not speak the dialed ALPN (D7); remembered,
+    /// so a retry answers this again without dialing.
+    #[error(transparent)]
+    PeerLacksProtocol(#[from] crate::PeerLacksProtocol),
     /// The underlying Iroh connection failed after it was established.
     #[error("iroh connection failed: {0}")]
     Connection(#[from] ConnectionError),
+}
+
+impl From<crate::AlpnConnectError> for ScopedLinkError {
+    fn from(error: crate::AlpnConnectError) -> Self {
+        match error {
+            crate::AlpnConnectError::PeerLacksProtocol(refusal) => Self::PeerLacksProtocol(refusal),
+            crate::AlpnConnectError::Connect(error) => Self::Connect(error),
+        }
+    }
 }
 
 /// One established scoped-protocol transport connection.
@@ -199,11 +212,8 @@ impl ScopedDialer for IrohScopedDialer {
         alpn: &'a [u8],
     ) -> ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
         Box::pin(async move {
-            let connection = self
-                .endpoint
-                .connect(remote, alpn)
-                .await
-                .map_err(ScopedLinkError::Connect)?;
+            let connection =
+                crate::peer_protocol::connect_alpn(&self.endpoint, remote, alpn).await?;
             Ok(Arc::new(IrohScopedLink { connection }) as Arc<dyn ScopedLink>)
         })
     }
@@ -287,6 +297,8 @@ impl IrohScopedAcceptHandler {
 
 impl ProtocolHandler for IrohScopedAcceptHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        // D7: dialing in on this ALPN proves the peer speaks it now.
+        crate::peer_protocol::note_peer_speaks_protocol(connection.remote_id(), connection.alpn());
         let link: Arc<dyn ScopedLink> = Arc::new(IrohScopedLink {
             connection: connection.clone(),
         });

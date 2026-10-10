@@ -391,6 +391,38 @@ async fn an_offline_callee_is_unavailable_at_once_and_never_rings_later() {
     );
 }
 
+/// D7: a callee device whose build lacks the call protocol refuses the dial
+/// in the handshake. With no device rung, the call is unavailable and says
+/// the callee needs to update, an offline device beside it or not.
+#[tokio::test]
+async fn a_callee_without_the_call_protocol_is_unavailable_and_needs_to_update() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    let _bob_phone = device(&network, 2, 22);
+    network.lack_call_protocol(device_id(21));
+    network.go_offline(device_id(22));
+
+    let (alice_media, alice_io) = live_audio_media_channel();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    let record = records_until(&alice, 1).await[0];
+    assert_eq!(record.outcome, DmCallOutcome::Unavailable);
+    assert_eq!(record.end_reason, Some(DmCallEndReason::PeerNeedsUpdate));
+    view_until(&alice, idle).await;
+    assert!(alice_media.is_stopped());
+    assert!(bob.app.dm_calls().current().is_none());
+
+    // An offline callee alone stays plainly unavailable.
+    let carol = device(&network, 3, 31);
+    network.go_offline(device_id(31));
+    let (_media, io) = live_audio_media_channel();
+    alice.app.dm_calls().start(account(3), io).unwrap();
+    let record = records_until(&alice, 2).await[1];
+    assert_eq!(record.outcome, DmCallOutcome::Unavailable);
+    assert_eq!(record.end_reason, None);
+    drop(carol);
+}
+
 #[tokio::test]
 async fn a_callee_in_a_call_answers_a_new_ring_busy_and_stays_in_its_call() {
     let network = Arc::new(MemoryNetwork::default());

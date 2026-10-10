@@ -1758,7 +1758,7 @@ impl HubDialer {
         let permit = self.runtime.try_acquire_connection()?;
         let connection = timeout(
             self.runtime.limits().post_alpn_accept_timeout,
-            endpoint.connect(destination, self.protocol.alpn()),
+            crate::peer_protocol::connect_alpn(endpoint, destination, self.protocol.alpn()),
         )
         .await
         .map_err(|_| HubConnectError::Timeout)??;
@@ -1795,6 +1795,30 @@ pub enum HubConnectError {
     Timeout,
     #[error("Iroh connection failed: {0}")]
     Connect(#[from] iroh::endpoint::ConnectError),
+    /// The peer does not speak this protocol yet (D7): not a network error,
+    /// and remembered, so a retry answers this again without dialing.
+    #[error(transparent)]
+    PeerLacksProtocol(#[from] crate::PeerLacksProtocol),
+}
+
+impl HubConnectError {
+    /// The peer's build lacks the dialed protocol (D7).
+    #[must_use]
+    pub const fn peer_lacks_protocol(&self) -> Option<&crate::PeerLacksProtocol> {
+        match self {
+            Self::PeerLacksProtocol(refusal) => Some(refusal),
+            _ => None,
+        }
+    }
+}
+
+impl From<crate::AlpnConnectError> for HubConnectError {
+    fn from(error: crate::AlpnConnectError) -> Self {
+        match error {
+            crate::AlpnConnectError::PeerLacksProtocol(refusal) => Self::PeerLacksProtocol(refusal),
+            crate::AlpnConnectError::Connect(error) => Self::Connect(error),
+        }
+    }
 }
 
 /// Restricted connection surface given to Hub protocol handlers.

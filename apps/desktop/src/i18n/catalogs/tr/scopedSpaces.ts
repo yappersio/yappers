@@ -673,6 +673,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Space üyeleri bu dosyayı şu an sağlayamıyor.";
       case "scoped_attachment_transfers_failed":
         return "Dosya indirmesi kesildi.";
+      case "peer_needs_update":
+        return "Karşı taraf bunun için Yappers'ı güncellemeli.";
       case "scoped_storage_unavailable":
         return "Yerel depolama şu anda bu cihazda kullanılamıyor.";
       case "scoped_audio_unavailable":

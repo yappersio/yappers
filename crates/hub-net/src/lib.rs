@@ -13,6 +13,7 @@ pub mod endpoint;
 pub mod frame_io;
 pub mod live_audio;
 mod mailbox_probe;
+pub mod peer_protocol;
 pub mod protocols;
 mod recovery_paged_io;
 pub mod relays;
@@ -74,6 +75,10 @@ pub use frame_io::{
     write_frame_until, write_wire_body,
 };
 pub use mailbox_probe::{MailboxProbeError, probe_mailbox};
+pub use peer_protocol::{
+    AlpnConnectError, PEER_LACKS_PROTOCOL_CAPACITY, PEER_LACKS_PROTOCOL_TTL, PeerLacksProtocol,
+    connect_alpn, note_peer_speaks_protocol, peer_lacks_protocol,
+};
 pub use protocols::{
     ConnectionPool, DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler,
     DeviceCatalogService, DeviceCatalogServiceError, FetchedRecoveryClosure, FriendControlBody,
@@ -98,8 +103,8 @@ pub use protocols::{
     PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
     PeerGovernanceServiceError, PreparedFriendReceipt, PreparedHubCardGovernanceBootstrapResponse,
     PreparedManifestRefreshResponse, PreparedPairingBootstrap, PreparedPairingRecovery,
-    PreparedPairingResponse, RecoveryReadError, UnverifiedMailboxFetchFrame,
-    UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
+    PreparedPairingResponse, RecoveryReadError, RecoveryReadPageSource, RecoveryReadPages,
+    UnverifiedMailboxFetchFrame, UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
     reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes,
     reserve_fetch_response_components,
 };

@@ -28,9 +28,10 @@ pub use mailbox::{
     MailboxFetchFrame, MailboxFetchFrames, MailboxFetchItemBody, MailboxFetchResponseFrames,
     MailboxItemFrame, MailboxPeer, MailboxProtocolHandler, MailboxProtocolRequest,
     MailboxProtocolResponse, MailboxProtocolService, MailboxProtocolServiceError,
-    RecoveryReadError, UnverifiedMailboxFetchFrame, UnverifiedMailboxFetchResult,
-    UnverifiedMailboxResolveResult, reserve_fetch_complete_response_bytes,
-    reserve_fetch_response_bytes, reserve_fetch_response_components,
+    RecoveryReadError, RecoveryReadPageSource, RecoveryReadPages, UnverifiedMailboxFetchFrame,
+    UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
+    reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes,
+    reserve_fetch_response_components,
 };
 pub use manifest_refresh::{
     HubCardGovernanceBootstrapResponse, HubCardGovernanceBootstrapResponseBuildError,

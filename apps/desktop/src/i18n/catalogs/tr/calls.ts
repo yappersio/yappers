@@ -6,6 +6,7 @@ export const callsMessages: MessageCatalog["calls"] = {
     contact_ended: "Arkadaşlık artık etkin olmadığı için görüşme sona erdi.",
     authority_changed: "Görüşmenin yetkileri değiştiği için görüşme sona erdi.",
   },
+  peerNeedsUpdate: (name: string) => `${name} bunun için Yappers'ı güncellemeli.`,
   startCall: (name: string) => `${name} ile sesli görüşme başlat`,
   callingThem: (name: string) => `${name} aranıyor…`,
   theyAreCalling: (name: string) => `${name} seni arıyor`,

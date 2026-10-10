@@ -44,6 +44,7 @@ export const SCOPED_JOIN_PREVIEW_STATUSES = [
   "notForYou",
   "invalid",
   "unreachable",
+  "needsUpdate",
 ] as const;
 
 export type ScopedJoinPreviewStatus = (typeof SCOPED_JOIN_PREVIEW_STATUSES)[number];

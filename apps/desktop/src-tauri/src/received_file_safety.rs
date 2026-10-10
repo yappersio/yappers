@@ -119,22 +119,221 @@ pub(crate) fn export_error(
 
 #[cfg(target_os = "windows")]
 fn protect_platform(staging: &Path, destination: &Path) -> io::Result<()> {
-    // Attachment Services is apartment-threaded. A Tokio blocking worker can
-    // already be MTA and cannot switch apartments; never reuse that context.
-    std::thread::scope(|scope| {
-        scope
-            .spawn(move || {
-                protect_windows_file_with(
-                    staging,
-                    destination,
-                    windows_named_streams_supported,
-                    windows_write_origin_zone,
-                    protect_windows_in_sta,
-                )
-            })
-            .join()
-            .map_err(|_| io::Error::other("attachment protection thread failed"))?
-    })
+    protect_windows_file_with(
+        staging,
+        destination,
+        windows_named_streams_supported,
+        windows_write_origin_zone,
+        save_on_attachment_sta,
+    )
+}
+
+/// How long a caller waits for the shared STA, queueing included. Generous
+/// enough for an antivirus scan of a large file; past it the file is not
+/// published, and the worker drops the late reply.
+#[cfg(target_os = "windows")]
+const ATTACHMENT_STA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The one process-wide Attachment Services apartment. A per-file apartment
+/// let deferred shell/antivirus work queued during Save call into a torn-down
+/// apartment in combase, so the apartment now lives as long as the process.
+#[cfg(target_os = "windows")]
+enum AttachmentSta {
+    /// Not started yet; one failed start earns exactly one retry.
+    Unstarted {
+        failed_once: bool,
+    },
+    Running(AttachmentStaHandle),
+    /// Init failed twice, or the worker stopped: every request fails closed.
+    Dead,
+}
+
+#[cfg(target_os = "windows")]
+static ATTACHMENT_STA: Mutex<AttachmentSta> =
+    Mutex::new(AttachmentSta::Unstarted { failed_once: false });
+
+/// The threads that served Attachment Services requests, for the tests.
+#[cfg(all(test, target_os = "windows"))]
+static ATTACHMENT_STA_THREADS: Mutex<Vec<std::thread::ThreadId>> = Mutex::new(Vec::new());
+
+#[cfg(target_os = "windows")]
+#[derive(Clone)]
+struct AttachmentStaHandle {
+    requests: std::sync::mpsc::Sender<AttachmentStaRequest>,
+    wake: WakeEvent,
+}
+
+#[cfg(target_os = "windows")]
+struct AttachmentStaRequest {
+    staging: PathBuf,
+    destination: PathBuf,
+    /// Capacity one: the worker's reply never blocks, even after a timeout.
+    reply: std::sync::mpsc::SyncSender<io::Result<()>>,
+}
+
+/// An auto-reset event, created once and never closed while the worker runs.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy)]
+struct WakeEvent(windows::Win32::Foundation::HANDLE);
+
+// SAFETY: a kernel event handle may be signalled and waited on from any thread.
+#[cfg(target_os = "windows")]
+unsafe impl Send for WakeEvent {}
+#[cfg(target_os = "windows")]
+unsafe impl Sync for WakeEvent {}
+
+#[cfg(target_os = "windows")]
+fn os_error(error: windows::core::Error) -> io::Error {
+    io::Error::other(error.to_string())
+}
+
+/// Hands one Save to the shared STA and waits, bounded, for its verdict.
+/// Attachment Services is apartment-threaded, and a Tokio blocking worker can
+/// already be MTA; the caller's own apartment is never used.
+#[cfg(target_os = "windows")]
+fn save_on_attachment_sta(staging: &Path, destination: &Path) -> io::Result<()> {
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+    use windows::Win32::System::Threading::SetEvent;
+
+    let worker = attachment_sta()?;
+    let (reply, response) = sync_channel(1);
+    let request = AttachmentStaRequest {
+        staging: staging.to_path_buf(),
+        destination: destination.to_path_buf(),
+        reply,
+    };
+    if worker.requests.send(request).is_err() {
+        return Err(retire_attachment_sta());
+    }
+    // Queue first, then signal: a wake can never precede its request.
+    unsafe { SetEvent(worker.wake.0) }.map_err(os_error)?;
+    match response.recv_timeout(ATTACHMENT_STA_TIMEOUT) {
+        Ok(result) => result,
+        Err(RecvTimeoutError::Timeout) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "attachment protection timed out",
+        )),
+        // Only a worker that unwound drops a reply unanswered.
+        Err(RecvTimeoutError::Disconnected) => Err(retire_attachment_sta()),
+    }
+}
+
+/// The running worker, started on first use. A failed start is retried once,
+/// on the next request; after that, or once the worker stops, never again.
+#[cfg(target_os = "windows")]
+fn attachment_sta() -> io::Result<AttachmentStaHandle> {
+    let mut state = ATTACHMENT_STA
+        .lock()
+        .map_err(|_| io::Error::other("attachment protection worker unavailable"))?;
+    let failed_once = match &*state {
+        AttachmentSta::Running(worker) => return Ok(worker.clone()),
+        AttachmentSta::Dead => {
+            return Err(io::Error::other("attachment protection worker unavailable"));
+        }
+        AttachmentSta::Unstarted { failed_once } => *failed_once,
+    };
+    match start_attachment_sta() {
+        Ok(worker) => {
+            *state = AttachmentSta::Running(worker.clone());
+            Ok(worker)
+        }
+        Err(error) => {
+            *state = if failed_once {
+                AttachmentSta::Dead
+            } else {
+                AttachmentSta::Unstarted { failed_once: true }
+            };
+            Err(error)
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn retire_attachment_sta() -> io::Error {
+    *ATTACHMENT_STA
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = AttachmentSta::Dead;
+    io::Error::other("attachment protection worker stopped")
+}
+
+#[cfg(target_os = "windows")]
+fn start_attachment_sta() -> io::Result<AttachmentStaHandle> {
+    use windows::{
+        Win32::{Foundation::CloseHandle, System::Threading::CreateEventW},
+        core::PCWSTR,
+    };
+    // Auto-reset: one signal wakes the worker once, and it then drains every
+    // queued request before it waits again.
+    let event = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }.map_err(os_error)?;
+    let wake = WakeEvent(event);
+    let (requests, queue) = std::sync::mpsc::channel();
+    let (ready, started) = std::sync::mpsc::sync_channel(1);
+    let init = std::thread::Builder::new()
+        .name("yappers-attachment-sta".into())
+        .spawn(move || run_attachment_sta(queue, wake, ready))
+        .and_then(|_| {
+            started
+                .recv()
+                .unwrap_or_else(|_| Err(io::Error::other("attachment protection worker failed")))
+        });
+    match init {
+        Ok(()) => Ok(AttachmentStaHandle { requests, wake }),
+        Err(error) => {
+            // The worker never waits on the event after a failed start.
+            let _ = unsafe { CloseHandle(event) };
+            Err(error)
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn run_attachment_sta(
+    queue: std::sync::mpsc::Receiver<AttachmentStaRequest>,
+    wake: WakeEvent,
+    ready: std::sync::mpsc::SyncSender<io::Result<()>>,
+) {
+    use windows::Win32::System::{
+        Com::{
+            COINIT_APARTMENTTHREADED, COWAIT_DISPATCH_WINDOW_MESSAGES, CoInitializeEx,
+            CoWaitForMultipleHandles,
+        },
+        Threading::INFINITE,
+    };
+    // Deliberately never balanced by CoUninitialize: deferred shell or
+    // antivirus work queued during a Save may run at any later time, so this
+    // apartment stays alive for the whole process.
+    let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+        .ok()
+        .map_err(os_error);
+    let initialized = init.is_ok();
+    if ready.send(init).is_err() || !initialized {
+        return;
+    }
+    // COM's own STA wait: while blocked on the wake event it runs the COM
+    // modal loop, which always dispatches incoming COM calls in an STA; the
+    // flag adds ordinary window messages. Callbacks into this apartment are
+    // thus served between requests, as an STA requires, with no polling.
+    let flags = COWAIT_DISPATCH_WINDOW_MESSAGES.0 as u32;
+    loop {
+        while let Ok(request) = queue.try_recv() {
+            #[cfg(test)]
+            if let Ok(mut threads) = ATTACHMENT_STA_THREADS.lock() {
+                let current = std::thread::current().id();
+                if !threads.contains(&current) {
+                    threads.push(current);
+                }
+            }
+            let result = save_with_attachment_services(&request.staging, &request.destination);
+            // A caller that timed out has dropped its receiver: drop the reply.
+            let _ = request.reply.try_send(result);
+        }
+        // A wait failure stops the worker; its dropped queue fails every
+        // later request closed instead of respawning.
+        let woke = unsafe { CoWaitForMultipleHandles(flags, INFINITE, &[wake.0]) };
+        if woke.is_err() {
+            return;
+        }
+    }
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -229,16 +428,14 @@ fn windows_write_origin_zone(staging: &Path) -> io::Result<()> {
     )
 }
 
+/// Runs only on the shared STA worker, whose apartment is already initialized.
 #[cfg(target_os = "windows")]
-fn protect_windows_in_sta(staging: &Path, destination: &Path) -> io::Result<()> {
+fn save_with_attachment_services(staging: &Path, destination: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::{
         Win32::{
             Foundation::HMODULE,
-            System::Com::{
-                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-                CoUninitialize,
-            },
+            System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
             System::LibraryLoader::{
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN,
                 GetModuleHandleExW,
@@ -248,13 +445,6 @@ fn protect_windows_in_sta(staging: &Path, destination: &Path) -> io::Result<()> 
         core::{GUID, Interface, PCWSTR},
     };
 
-    struct Apartment;
-    impl Drop for Apartment {
-        fn drop(&mut self) {
-            // Balanced only for a successful initialization on this thread.
-            unsafe { CoUninitialize() };
-        }
-    }
     let wide = |value: &std::ffi::OsStr| -> io::Result<Vec<u16>> {
         let mut value: Vec<u16> = value.encode_wide().collect();
         if value.contains(&0) {
@@ -272,18 +462,13 @@ fn protect_windows_in_sta(staging: &Path, destination: &Path) -> io::Result<()> 
     })?)?;
     let source = wide(std::ffi::OsStr::new(RECEIVED_SOURCE))?;
     let title = wide(std::ffi::OsStr::new("Yappers"))?;
-    let os_error = |error: windows::core::Error| io::Error::other(error.to_string());
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
-        .ok()
-        .map_err(os_error)?;
-    let _apartment = Apartment;
     // Each NUL-terminated buffer outlives its synchronous COM calls. Save runs
     // registered attachment policy/antivirus; Execute is deliberately never called.
     unsafe {
         let attachment: IAttachmentExecute =
             CoCreateInstance(&AttachmentServices, None, CLSCTX_INPROC_SERVER).map_err(os_error)?;
-        // Shell work may outlive this STA. Pin the actual server code before
-        // releasing it; FROM_ADDRESS treats this pointer as code, not a string.
+        // Deferred shell work may outlive this object. Pin the actual server
+        // code before releasing it; FROM_ADDRESS treats this pointer as code.
         let server_method = Interface::vtable(&attachment).Save;
         let mut module = HMODULE::default();
         GetModuleHandleExW(
@@ -368,8 +553,8 @@ mod tests {
             std::fs::rename(&staged, &destination).unwrap();
             saved.push((destination, contents));
         }
-        // Keep this process alive after both short STA apartments tear down.
-        // A delayed shell callback must not jump into an unloaded module.
+        // Keep this process alive after both Saves return. A delayed shell or
+        // antivirus callback must not reach an unloaded module or apartment.
         std::thread::sleep(std::time::Duration::from_secs(10));
         for (destination, contents) in saved {
             assert_eq!(std::fs::read(&destination).unwrap(), contents.as_bytes());
@@ -435,6 +620,46 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    #[test]
+    fn concurrent_protections_are_served_by_one_long_lived_sta_thread() {
+        let directory = tempfile::tempdir().unwrap();
+        let callers: Vec<_> = (0..8)
+            .map(|caller| {
+                let root = directory.path().to_path_buf();
+                std::thread::spawn(move || {
+                    for index in 0..4 {
+                        let staged = root.join(format!(".concurrent-{caller}-{index}.tmp"));
+                        let destination = root.join(format!("concurrent-{caller}-{index}.txt"));
+                        let contents = format!("concurrent fixture {caller} {index}\n");
+                        std::fs::write(&staged, contents.as_bytes()).unwrap();
+                        protect_received_file(&staged, &destination).unwrap();
+                        std::fs::rename(&staged, &destination).unwrap();
+                        assert_eq!(std::fs::read(&destination).unwrap(), contents.as_bytes());
+                    }
+                    std::thread::current().id()
+                })
+            })
+            .collect();
+        let callers: Vec<_> = callers
+            .into_iter()
+            .map(|caller| caller.join().unwrap())
+            .collect();
+        let served = ATTACHMENT_STA_THREADS.lock().unwrap().clone();
+        assert_eq!(served.len(), 1, "every Save runs on the one shared STA");
+        assert!(!callers.contains(&served[0]));
+        for caller in 0..8 {
+            for index in 0..4 {
+                let zone = std::fs::read_to_string(
+                    directory
+                        .path()
+                        .join(format!("concurrent-{caller}-{index}.txt:Zone.Identifier")),
+                )
+                .unwrap();
+                assert!(zone.contains("ZoneId=3"));
+            }
+        }
     }
 }
 

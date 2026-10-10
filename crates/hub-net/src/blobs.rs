@@ -241,8 +241,7 @@ impl FilesystemBlobStore {
         hash: CiphertextBlobHash,
     ) -> Result<StoredCiphertextBlob, BlobStoreError> {
         let _operation = self.operations.read().await;
-        let connection = endpoint
-            .connect(provider, iroh_blobs::ALPN)
+        let connection = crate::peer_protocol::connect_alpn(endpoint, provider, iroh_blobs::ALPN)
             .await
             .map_err(|error| BlobStoreError::upstream("connect provider", error))?;
         let hash = Hash::from_bytes(hash.into_bytes());

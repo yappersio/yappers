@@ -487,6 +487,9 @@ fn scoped_join_link_redemption_error_kind(
     match error {
         E::SpaceLimitReached { .. } => ScopedErrorKind::SpaceLimitReached,
         E::ActionAdmissionUnavailable => ScopedErrorKind::ActionChanged,
+        E::DialFailed(hub_net::ScopedLinkError::PeerLacksProtocol(_)) => {
+            ScopedErrorKind::PeerNeedsUpdate
+        }
         E::DialFailed(_) | E::HandshakeFailed(_) | E::TimedOut | E::RuntimeShuttingDown => {
             ScopedErrorKind::NetworkUnavailable
         }

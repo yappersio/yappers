@@ -45,6 +45,7 @@ export type ScopedErrorCode =
   | "scoped_attachment_no_connected_peer"
   | "scoped_attachment_peers_refused"
   | "scoped_attachment_transfers_failed"
+  | "peer_needs_update"
   | "scoped_word_filter_blocked"
   | "scoped_change_too_large"
   | "scoped_voice_call_full"

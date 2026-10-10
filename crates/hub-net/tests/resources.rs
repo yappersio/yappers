@@ -295,3 +295,69 @@ async fn outbound_dialer_holds_connection_permits() {
     client.close().await;
     router.shutdown().await.expect("router shutdown");
 }
+
+/// D7: a peer that does not serve an ALPN refuses it in the handshake
+/// (`no_application_protocol`, 0x178); the dialer classifies that as
+/// `PeerLacksProtocol`, apart from network errors, and answers a second dial
+/// from memory without dialing.
+#[tokio::test]
+async fn dialer_classifies_and_remembers_a_peer_that_lacks_the_protocol() {
+    let server = EndpointConfig::new(SecretKey::from_bytes(&[0xd7; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .expect("bind server");
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::FriendRequest, HoldConnection)
+        .expect("register handler")
+        .spawn()
+        .expect("spawn router");
+    let server_id = router.endpoint().id();
+    let client = EndpointConfig::new(SecretKey::from_bytes(&[0xd8; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .expect("bind client");
+    let lacking = HubProtocol::DeviceCatalog;
+    assert!(!hub_net::peer_lacks_protocol(server_id, lacking.alpn()));
+
+    let error = timeout(
+        Duration::from_secs(10),
+        HubDialer::new(lacking).connect(&client, router.endpoint().addr()),
+    )
+    .await
+    .expect("refusal arrives before the deadline")
+    .expect_err("the server does not serve the protocol");
+    let refusal = error
+        .peer_lacks_protocol()
+        .unwrap_or_else(|| panic!("classified as a missing protocol, got {error:?}"));
+    assert_eq!(refusal.remote(), server_id);
+    assert_eq!(refusal.alpn(), lacking.alpn());
+    assert!(hub_net::peer_lacks_protocol(server_id, lacking.alpn()));
+    // Only that (peer, ALPN) pair: the protocol the peer serves still dials.
+    assert!(!hub_net::peer_lacks_protocol(
+        server_id,
+        HubProtocol::FriendRequest.alpn()
+    ));
+    let served = HubDialer::new(HubProtocol::FriendRequest)
+        .connect(&client, router.endpoint().addr())
+        .await
+        .expect("the served protocol connects");
+    served.close(0u8.into(), b"test complete");
+    drop(served);
+
+    // With the server gone, a real dial could only time out or fail as a
+    // network error; the remembered refusal answers at once.
+    router.shutdown().await.expect("router shutdown");
+    let remembered = timeout(
+        Duration::from_secs(1),
+        HubDialer::new(lacking).connect(&client, router.endpoint().addr()),
+    )
+    .await
+    .expect("answered without dialing")
+    .expect_err("still remembered");
+    assert!(remembered.peer_lacks_protocol().is_some(), "{remembered:?}");
+
+    // An inbound connection on that protocol proves the peer has it now.
+    hub_net::note_peer_speaks_protocol(server_id, lacking.alpn());
+    assert!(!hub_net::peer_lacks_protocol(server_id, lacking.alpn()));
+    client.close().await;
+}

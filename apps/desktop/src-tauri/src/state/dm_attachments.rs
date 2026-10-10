@@ -97,6 +97,9 @@ pub(crate) enum DmAttachmentErrorKind {
     SenderDeviceGone,
     /// The sender's device was reached but the transfer failed.
     TransferFailed,
+    /// The sender's device runs a build without the file protocol (D7): the
+    /// sender needs to update.
+    PeerNeedsUpdate,
     /// The account network is not running.
     NetworkUnavailable,
     /// Content storage is unavailable, full or failing.
@@ -122,6 +125,7 @@ impl DmAttachmentErrorKind {
             Self::SenderUnreachable => "dm_attachment_sender_unreachable",
             Self::SenderDeviceGone => "dm_attachment_sender_device_gone",
             Self::TransferFailed => "dm_attachment_transfer_failed",
+            Self::PeerNeedsUpdate => "peer_needs_update",
             Self::NetworkUnavailable => "dm_attachment_network_unavailable",
             Self::StorageUnavailable => "dm_attachment_storage_unavailable",
             Self::Corrupt => "dm_attachment_corrupt",
@@ -456,6 +460,7 @@ fn dm_fetch_error_kind(error: &DesktopDmAttachmentFetchNetworkError) -> DmAttach
                 DmAttachmentErrorKind::SenderUnreachable
             }
             F::ProviderDeviceGone => DmAttachmentErrorKind::SenderDeviceGone,
+            F::ProviderNeedsUpdate => DmAttachmentErrorKind::PeerNeedsUpdate,
             F::Transfer(_) => DmAttachmentErrorKind::TransferFailed,
             F::HubCard(_) => DmAttachmentErrorKind::Internal,
             F::Intent(hub_app::AttachmentFetchIntentError::AutomaticSizeLimit) => {

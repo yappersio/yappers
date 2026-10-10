@@ -62,7 +62,7 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
     IrohEndpoint, IrohEndpointAddr,
-    live_audio::{CallSignal, LiveAudioClient, LiveAudioSession},
+    live_audio::{CallSignal, LiveAudioClient, LiveAudioConnectError, LiveAudioSession},
 };
 use tokio::{
     sync::{broadcast, mpsc, watch},
@@ -108,6 +108,19 @@ pub enum DmCallEndReason {
     BlockedLocally,
     ContactEnded,
     AuthorityChanged,
+    /// Outgoing: no callee device could be dialed, and one refused the call
+    /// protocol in the handshake (D7, `PeerLacksProtocol`): the callee needs
+    /// to update. The outcome stays [`DmCallOutcome::Unavailable`].
+    PeerNeedsUpdate,
+}
+
+/// Why one callee device was not rung.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RingDialFailure {
+    /// Not reached, not in time, or the ring was refused.
+    Unreachable,
+    /// The device's build does not speak the call protocol (D7).
+    PeerLacksProtocol,
 }
 
 /// Where this device's DM calls dial a callee device, by its endpoint id.
@@ -287,15 +300,15 @@ impl DmCallTransport {
         }
     }
 
-    /// Dials `target` for call `call_id` and rings it; `None` when it
-    /// cannot be reached or refuses the handshake.
+    /// Dials `target` for call `call_id` and rings it; fails when it
+    /// cannot be reached, refuses the handshake or lacks the protocol.
     async fn dial(
         self: Arc<Self>,
         app: Arc<HubApp>,
         call_id: DmCallId,
         peer_account_id: AccountId,
         target: RingTarget,
-    ) -> Option<RingSession> {
+    ) -> Result<RingSession, RingDialFailure> {
         match (&*self, target) {
             (Self::Live(live), RingTarget::Live(entry)) => {
                 live.dial(app, call_id, peer_account_id, entry).await
@@ -305,7 +318,7 @@ impl DmCallTransport {
                 memory.dial(call_id, device_id)
             }
             #[cfg(test)]
-            _ => None,
+            _ => Err(RingDialFailure::Unreachable),
         }
     }
 }
@@ -317,7 +330,7 @@ impl LiveTransport {
         call_id: DmCallId,
         peer_account_id: AccountId,
         entry: ActiveDeviceEntry,
-    ) -> Option<RingSession> {
+    ) -> Result<RingSession, RingDialFailure> {
         let prepared = match prepare_ring(
             app,
             &self.endpoint,
@@ -332,10 +345,11 @@ impl LiveTransport {
             Ok(prepared) => prepared,
             Err(error) => {
                 tracing::debug!(?error, "dm call: a ring was not prepared");
-                return None;
+                return Err(RingDialFailure::Unreachable);
             }
         };
-        let destination = (self.addresses)(entry.iroh_endpoint_id)?;
+        let destination =
+            (self.addresses)(entry.iroh_endpoint_id).ok_or(RingDialFailure::Unreachable)?;
         let client =
             LiveAudioClient::new(prepared.local_endpoint_id, Arc::new(prepared.authorization));
         match timeout(
@@ -344,14 +358,20 @@ impl LiveTransport {
         )
         .await
         {
-            Ok(Ok(session)) => Some(RingSession::Live(session)),
+            Ok(Ok(session)) => Ok(RingSession::Live(session)),
+            Ok(Err(LiveAudioConnectError::Connect(error)))
+                if error.peer_lacks_protocol().is_some() =>
+            {
+                tracing::debug!(?error, "dm call: a callee device lacks the call protocol");
+                Err(RingDialFailure::PeerLacksProtocol)
+            }
             Ok(Err(error)) => {
                 tracing::debug!(?error, "dm call: a callee device was not reached");
-                None
+                Err(RingDialFailure::Unreachable)
             }
             Err(_) => {
                 tracing::debug!("dm call: dialing a callee device timed out");
-                None
+                Err(RingDialFailure::Unreachable)
             }
         }
     }
@@ -624,7 +644,9 @@ impl DmCallUseCases {
                     DmCallEndReason::BlockedLocally | DmCallEndReason::ContactEnded => {
                         DmCallError::NotAContact
                     }
-                    DmCallEndReason::AuthorityChanged => DmCallError::Unavailable,
+                    DmCallEndReason::AuthorityChanged | DmCallEndReason::PeerNeedsUpdate => {
+                        DmCallError::Unavailable
+                    }
                 },
             )?;
         }
@@ -935,9 +957,11 @@ struct Call {
     /// Outgoing: the dials still running, stopped when the call ends so
     /// none keeps the endpoint.
     dials: Vec<JoinHandle<()>>,
-    /// Outgoing: whether a callee device rang, and whether one was busy.
+    /// Outgoing: whether a callee device rang, whether one was busy, and
+    /// whether one lacks the call protocol (D7).
     rang: bool,
     busy: bool,
+    peer_lacks_protocol: bool,
     authority: Option<(AccountId, Arc<DeviceKeyBundle>)>,
     invalidations: broadcast::Receiver<StateInvalidation>,
     invalidations_open: bool,
@@ -973,6 +997,7 @@ impl Call {
             dials: Vec::new(),
             rang: false,
             busy: false,
+            peer_lacks_protocol: false,
             authority,
             invalidations,
             invalidations_open: true,
@@ -1062,9 +1087,10 @@ impl Call {
         }
         self.lost_ring_authority |= !invalid.is_empty();
     }
-    fn dial_finished(&mut self, session: Option<RingSession>) {
+    fn dial_finished(&mut self, session: Result<RingSession, RingDialFailure>) {
         self.pending_dials -= 1;
-        if let Some(session) = session {
+        self.peer_lacks_protocol |= matches!(session, Err(RingDialFailure::PeerLacksProtocol));
+        if let Ok(session) = session {
             if session
                 .authority()
                 .is_some_and(|authority| authority.revalidate().is_err())
@@ -1181,6 +1207,10 @@ impl Call {
                 } else if self.rang {
                     DmCallOutcome::NoAnswer
                 } else {
+                    if self.peer_lacks_protocol {
+                        self.end_reason
+                            .get_or_insert(DmCallEndReason::PeerNeedsUpdate);
+                    }
                     DmCallOutcome::Unavailable
                 };
             }
@@ -1193,7 +1223,7 @@ impl Call {
                 }
                 session = dialed.recv(), if self.pending_dials > 0 => {
                     if let Err(outcome)=self.recheck(None){break outcome;}
-                    self.dial_finished(session.flatten());
+                    self.dial_finished(session.unwrap_or(Err(RingDialFailure::Unreachable)));
                 }
                 Some((link, event)) = self.events.recv() => {
                     if let Err(outcome)=self.recheck(None){break outcome;}

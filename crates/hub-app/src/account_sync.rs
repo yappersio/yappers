@@ -951,6 +951,11 @@ impl AccountSyncUseCases {
                 fetched.account_id(),
                 [crate::StateInvalidationScope::NetworkRoutes],
             );
+            // D7: every requirement dials this same device on the same protocol, which it
+            // lacks; the rest of the pass would only be answered the same from memory.
+            if detail == "refresh_peer_lacks_protocol" {
+                break;
+            }
         }
         Ok((refreshed, failure))
     }
@@ -1298,6 +1303,11 @@ pub(crate) fn peer_governance_failure_detail(error: &PeerGovernanceError) -> &'s
             | Refresh::Canonical
             | Refresh::Corrupt => "refresh_store",
         },
+        PeerGovernanceError::Network(hub_net::PeerGovernanceClientError::Connect(error))
+            if error.peer_lacks_protocol().is_some() =>
+        {
+            "refresh_peer_lacks_protocol"
+        }
         PeerGovernanceError::Network(_) => "refresh_network",
         PeerGovernanceError::Entropy(_) => "refresh_entropy",
         PeerGovernanceError::CompleteGovernance(_) => "refresh_complete_governance",

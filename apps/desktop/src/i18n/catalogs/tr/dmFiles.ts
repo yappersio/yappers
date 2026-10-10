@@ -30,6 +30,8 @@ export const dmFilesMessages: MessageCatalog["dmFiles"] = {
         return "Dosya kaldırılmış gönderen cihazdan indirilemez.";
       case "dm_attachment_transfer_failed":
         return "İndirme yarıda kesildi.";
+      case "peer_needs_update":
+        return "Gönderen bunun için Yappers'ı güncellemeli.";
       case "dm_attachment_network_unavailable":
         return "Bu cihazda ağ şu an kullanılamıyor.";
       case "dm_attachment_storage_unavailable":

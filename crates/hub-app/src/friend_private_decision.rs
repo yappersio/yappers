@@ -375,13 +375,13 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 &proof,
             ) {
                 Ok(_) => {
-                    let rebuilt = self.app.prepare_rebuilt_account_view(account)?;
+                    // One rebuild both publishes the view and shows the retirement.
+                    let rebuilt = self.app.rebuild_account_view_preparation(account)?;
                     if rebuilt.checkpoint.retirements().get(&peer)
                         != Some(&operation.unsigned.operation_id)
                     {
                         return Err(FriendPrivateDecisionError::OperationRejected);
                     }
-                    self.app.rebuild_account_view(account)?;
                     self.app.notify_peer_account_state_changed(account, peer);
                     return Ok(Some(operation.unsigned.operation_id));
                 }

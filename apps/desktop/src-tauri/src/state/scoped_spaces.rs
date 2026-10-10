@@ -67,6 +67,9 @@ pub(crate) enum ScopedErrorKind {
     AttachmentNoConnectedPeer,
     AttachmentPeersRefused,
     AttachmentTransfersFailed,
+    /// The peer a dial reached runs a build without the protocol (D7,
+    /// `PeerLacksProtocol`): the other side needs to update.
+    PeerNeedsUpdate,
     /// A reply named a message this device holds in another channel, or
     /// holds as no message at all (test round 1, T20).
     ReplyTargetOutsideChannel,
@@ -117,6 +120,7 @@ impl ScopedErrorKind {
             Self::AttachmentNoConnectedPeer => "scoped_attachment_no_connected_peer",
             Self::AttachmentPeersRefused => "scoped_attachment_peers_refused",
             Self::AttachmentTransfersFailed => "scoped_attachment_transfers_failed",
+            Self::PeerNeedsUpdate => "peer_needs_update",
             Self::ReplyTargetOutsideChannel => "scoped_reply_target_outside_channel",
             Self::WordFilterBlocked => "scoped_word_filter_blocked",
             Self::ChangeTooLarge => "scoped_change_too_large",
@@ -1009,6 +1013,9 @@ fn scoped_invite_redemption_error_kind(error: &ScopedInviteRedemptionError) -> S
     match error {
         E::SpaceLimitReached { .. } => ScopedErrorKind::SpaceLimitReached,
         E::ActionAdmissionUnavailable => ScopedErrorKind::ActionChanged,
+        E::DialFailed(hub_net::ScopedLinkError::PeerLacksProtocol(_)) => {
+            ScopedErrorKind::PeerNeedsUpdate
+        }
         E::NoEndpointHint
         | E::DialFailed(_)
         | E::HandshakeFailed(_)

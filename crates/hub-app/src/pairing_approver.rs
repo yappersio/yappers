@@ -204,15 +204,18 @@ fn wall_time_ms() -> Result<u64, PairingApproverError> {
 }
 
 fn retryable_bootstrap_error(error: &PairingApprovalError) -> bool {
-    matches!(
-        error,
+    match error {
+        // D7: the device lacks the protocol; a retry is answered the same from memory.
+        PairingApprovalError::Network(PairingClientError::Connect(error)) => {
+            error.peer_lacks_protocol().is_none()
+        }
         PairingApprovalError::Network(
-            PairingClientError::Connect(_)
-                | PairingClientError::Stream(_)
-                | PairingClientError::Frame(_)
-                | PairingClientError::Timeout
-        )
-    )
+            PairingClientError::Stream(_)
+            | PairingClientError::Frame(_)
+            | PairingClientError::Timeout,
+        ) => true,
+        _ => false,
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

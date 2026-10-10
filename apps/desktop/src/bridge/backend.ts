@@ -225,7 +225,7 @@ export interface PacketDeliveryResponse {
 }
 
 export type ActivityDeliveryReason = "queued" | "confirmation_pending" | "confirmation_unverified" |
-  "peer_unreachable" | "local_failure" | "delivery_stopped" | "local_receipt_missing" |
+  "peer_unreachable" | "peer_needs_update" | "local_failure" | "delivery_stopped" | "local_receipt_missing" |
   "local_delivery_missing" | "cancelled" | "expired" | "none";
 export interface ActivityDeliveryIssue {
   reason: ActivityDeliveryReason;
@@ -240,7 +240,8 @@ export interface DeliveryRetryOutcome {
   attemptedAtMs: number | null;
   completedAtMs: number;
   reason: ActivityDeliveryReason;
-  failureStage: "route_authority" | "connect" | "stream" | "frame" | "resource" | "timeout" | "receipt_settlement" | null;
+  failureStage: "route_authority" | "peer_lacks_protocol" | "connect" | "stream" | "frame" | "resource" | "timeout" |
+    "receipt_settlement" | null;
   failureCode: number | null;
 }
 export interface ActivityItemSnapshot {

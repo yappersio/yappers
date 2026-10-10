@@ -85,6 +85,7 @@ export function inviteCardLines(
     case "notForYou":
     case "invalid":
     case "unreachable":
+    case "needsUpdate":
       lines.push(text.details[facts.tone]);
       break;
   }
@@ -95,7 +96,8 @@ export function inviteCardLines(
           facts.tone === "revoked" ||
           facts.tone === "notForYou" ||
           facts.tone === "invalid" ||
-          facts.tone === "unreachable"
+          facts.tone === "unreachable" ||
+          facts.tone === "needsUpdate"
         ? text.states[facts.tone]
         : null;
   return { title, lines, status };
