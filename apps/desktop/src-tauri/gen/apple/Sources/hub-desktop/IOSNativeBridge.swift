@@ -44,14 +44,15 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
     let controller = view.configuration.userContentController
     controller.add(bridge, name: "hubNative")
     #if DEBUG
-    let devOrigin = " || (location.protocol === 'http:' && location.hostname === 'localhost' && location.port === '1420')"
+    let devOrigin = " || (pageURL.protocol === 'http:' && pageURL.hostname === 'localhost' && pageURL.port === '1420')"
     #else
     let devOrigin = ""
     #endif
     let source = """
       (() => {
-        if (location.username !== '' || location.password !== '' ||
-            !((location.protocol === 'tauri:' && location.hostname === 'localhost' && location.port === '')\(devOrigin))) return;
+        const pageURL = new URL(location.href);
+        if (pageURL.username !== '' || pageURL.password !== '' ||
+            !((pageURL.protocol === 'tauri:' && pageURL.hostname === 'localhost' && pageURL.port === '')\(devOrigin))) return;
         if (window.HubNative) return;
         const native = { onmessage: null, postMessage(message) {
           window.webkit.messageHandlers.hubNative.postMessage(message);
