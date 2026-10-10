@@ -90,6 +90,9 @@ pub(crate) enum ScopedErrorKind {
     /// The message would break the rate limit, slow mode or the new-member
     /// wait (P-MODERATION-SCALE): `scoped_send_pacing` says until when.
     SendPaced,
+    /// The message carries a link, attachments or too many mentions while
+    /// its author is a newcomer on probation (6e E3).
+    NewcomerProbation,
     Internal,
 }
 
@@ -122,6 +125,7 @@ impl ScopedErrorKind {
             Self::VoiceCallNeedsUpdate => "scoped_voice_call_needs_update",
             Self::UpdateRequired => "scoped_update_required",
             Self::SendPaced => "scoped_send_paced",
+            Self::NewcomerProbation => "scoped_newcomer_probation",
             Self::Internal => "scoped_internal",
         }
     }
@@ -380,7 +384,10 @@ pub(super) struct ScopedSpaceMemberDto {
 /// is the message it answers (test round 1, T20), `null` for one that
 /// answers nothing. `review` is why the message waits for review (test round
 /// 1, T34), `null` for one that does not: only its author and members who
-/// hold `moderate_messages` are shown such a message.
+/// hold `moderate_messages` are shown such a message. `newcomer` is whether
+/// the author was a newcomer on probation when it sent it (6e E3): its links
+/// show as plain text, its attachments are fetched only when asked, and its
+/// mentions notify nobody.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ScopedMessageDto {
@@ -397,6 +404,7 @@ pub(super) struct ScopedMessageDto {
     blocked_author: bool,
     reply_to: Option<ScopedMessageReplyDto>,
     review: Option<ScopedMessageReviewDto>,
+    newcomer: bool,
 }
 
 /// Why a message waits for review (test round 1, T34):
@@ -605,6 +613,7 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
         blocked_author: view.blocked_author,
         reply_to: view.reply_to.map(scoped_message_reply_dto),
         review: view.review.map(scoped_message_review_dto),
+        newcomer: view.newcomer,
     }
 }
 
@@ -887,6 +896,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
         E::WordFilterBlocked { .. } => ScopedErrorKind::WordFilterBlocked,
         E::SendPaced { .. } => ScopedErrorKind::SendPaced,
+        E::NewcomerProbation { .. } => ScopedErrorKind::NewcomerProbation,
         E::VoiceCallFull { reason, .. } => voice_call_full_kind(*reason),
         E::KeyBundle(_) => ScopedErrorKind::Internal,
         // The Space holds a record this build cannot apply; the summary carries
@@ -2337,6 +2347,7 @@ mod tests {
                 "delivery",
                 "edited",
                 "messageId",
+                "newcomer",
                 "pinned",
                 "reactions",
                 "replyTo",
@@ -2633,6 +2644,7 @@ mod tests {
                 blocked_author: false,
                 reply_to: None,
                 review: None,
+                newcomer: false,
             }
         }
 
@@ -2672,6 +2684,7 @@ mod tests {
             blocked_author,
             reply_to: None,
             review: None,
+            newcomer: false,
         };
 
         let blocked = serde_json::to_value(scoped_message_dto(view(true))).unwrap();
@@ -2692,6 +2705,7 @@ mod tests {
                 "delivery",
                 "edited",
                 "messageId",
+                "newcomer",
                 "pinned",
                 "reactions",
                 "replyTo",
@@ -2723,6 +2737,7 @@ mod tests {
             blocked_author: false,
             reply_to: None,
             review,
+            newcomer: false,
         };
 
         let held = serde_json::to_value(scoped_message_dto(view(Some(ScopedMessageReview {
@@ -2769,6 +2784,7 @@ mod tests {
                 state,
             }),
             review: None,
+            newcomer: false,
         };
         let reply_of = |state| {
             serde_json::to_value(scoped_message_dto(view(state))).unwrap()["replyTo"].clone()

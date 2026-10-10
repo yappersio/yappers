@@ -364,6 +364,24 @@ pub fn within_new_member_wait(created_at_ms: u64, joined_at_ms: u64, minutes: u1
     new_member_wait_free_at(joined_at_ms, minutes).is_some_and(|free_at| created_at_ms < free_at)
 }
 
+/// 6e E3: how long a newcomer stays on probation after its join, in a Space
+/// with a new-member wait in force: no links, attachments or more than
+/// [`NEWCOMER_MENTIONS`] mentions in its messages, and no friend requests
+/// to members who are not friends. Not a verdict: content is encrypted, so
+/// the honest composer refuses what probation forbids and every reader
+/// shows a newcomer's message accordingly.
+pub const NEWCOMER_PROBATION_MS: u64 = 24 * 60 * 60 * 1_000;
+/// 6e E3: the most mentions a message of a newcomer on probation carries.
+pub const NEWCOMER_MENTIONS: usize = 3;
+
+/// Whether `at_ms` lies within the probation of a member who joined at
+/// `joined_at_ms`, while a new-member wait of `wait_minutes` is in force:
+/// a Space without the wait keeps no probation.
+#[must_use]
+pub fn within_newcomer_probation(at_ms: u64, joined_at_ms: u64, wait_minutes: u16) -> bool {
+    wait_minutes > 0 && at_ms < joined_at_ms.saturating_add(NEWCOMER_PROBATION_MS)
+}
+
 #[cfg(test)]
 #[path = "content_moderation_tests.rs"]
 mod tests;

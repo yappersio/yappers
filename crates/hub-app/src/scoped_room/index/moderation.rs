@@ -31,7 +31,7 @@ use hub_core::{
 };
 use hub_room::{
     MODERATION_EXEMPT, ModerationCover, lane_holds_at, over_rate_limit, within_new_member_wait,
-    within_slow_mode,
+    within_newcomer_probation, within_slow_mode,
 };
 use hub_store::message_payload_refs_key;
 
@@ -245,6 +245,32 @@ impl IndexBatch<'_> {
         Ok(self
             .content(previous)?
             .map(|previous| previous.created_at_ms))
+    }
+
+    /// 6e E3: whether the create stored as `row` was signed while its author
+    /// was a newcomer on probation (`super::super::probation`): within a day
+    /// of its incarnation's join, under the new-member wait in force at its
+    /// signed time, and not exempt where its lane rests -- judged at the
+    /// create's own position, never by current state.
+    pub(super) fn newcomer_at(&mut self, row: &ContentRow) -> Result<bool, ScopedRoomError> {
+        if self.rows.mirror.is_some() {
+            return Ok(false);
+        }
+        let state = self.state()?;
+        let lane = &row.chain.lane;
+        let minutes = state
+            .moderation()
+            .new_member_wait_minutes_at(row.created_at_ms);
+        let within = state
+            .joined_at(lane.membership)
+            .is_some_and(|joined_at_ms| {
+                within_newcomer_probation(row.created_at_ms, joined_at_ms, minutes)
+            });
+        if !within {
+            return Ok(false);
+        }
+        let anchor = self.anchor_at(row)?;
+        Ok(!self.exempt_at(row, anchor.as_ref(), &state)?)
     }
 
     /// Why the listed create `operation_id`, stored as `row`, has no effect

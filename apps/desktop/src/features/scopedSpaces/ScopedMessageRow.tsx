@@ -131,6 +131,7 @@ export function ScopedMessageRow({
   const body = useMessageBody(
     message.content.kind === "available" ? message.content.text : null,
     localAccountId,
+    message.newcomer === true,
   );
   const reply =
     message.replyTo !== null && live ? (
@@ -388,6 +389,7 @@ export function ScopedMessageRow({
         createOperationId={message.createOperationId}
         attachment={attachment}
         received={!own}
+        automatic={message.newcomer !== true}
         senderName={scopedAuthor(message.authorAccountId, naming).name}
       />
     ),

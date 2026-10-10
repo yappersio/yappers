@@ -7732,6 +7732,9 @@ pub(super) struct ResolvedMessage {
     /// resolve it.
     pub(super) current: Option<SignedRoomScopedOperation>,
     pub(super) deleted: bool,
+    /// 6e E3: whether its author was a newcomer on probation when it signed
+    /// the create ([`IndexBatch::newcomer_at`]).
+    pub(super) newcomer: bool,
 }
 
 impl ScopedRoomUseCases {
@@ -7778,11 +7781,13 @@ impl ScopedRoomUseCases {
         if listed.moderated {
             return Ok(None);
         }
+        let newcomer = batch.newcomer_at(&create_row)?;
         if !listed.shown {
             return Ok(Some(ResolvedMessage {
                 create,
                 current: None,
                 deleted: listed.deleted,
+                newcomer,
             }));
         }
         let message = batch.message(create_operation_id, &create_row)?;
@@ -7794,6 +7799,7 @@ impl ScopedRoomUseCases {
             create,
             current,
             deleted: listed.deleted,
+            newcomer,
         }))
     }
 

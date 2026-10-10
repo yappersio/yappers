@@ -612,6 +612,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// Test round 1, T34: the word filter's compiled matchers and what each
     /// message revision matched; see [`Self::word_filters`].
     word_filters: super::word_filter::ScopedWordFilters,
+    /// 6e E2 and E3: the work and surge mode of the joins through this
+    /// device's links; see [`Self::join_guard`].
+    join_guard: super::join_guard::JoinGuard,
     /// SR-A1: each room's repairs and topic pulls across its sessions; see
     /// [`Self::repairs`].
     repairs: super::repair::Repairs,
@@ -1768,6 +1771,11 @@ impl ScopedRoomRuntime {
     /// (`super::word_filter`).
     pub(super) const fn word_filters(&self) -> &super::word_filter::ScopedWordFilters {
         &self.word_filters
+    }
+
+    /// 6e E2 and E3: this app's join guard (`super::join_guard`).
+    pub(super) const fn join_guard(&self) -> &super::join_guard::JoinGuard {
+        &self.join_guard
     }
 
     /// SR-A1: every room's single-flight repairs and topic pulls

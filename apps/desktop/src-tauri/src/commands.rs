@@ -1868,6 +1868,7 @@ mod tests {
             ScopedErrorKind::VoiceCallNeedsUpdate.code(),
             ScopedErrorKind::UpdateRequired.code(),
             ScopedErrorKind::SendPaced.code(),
+            ScopedErrorKind::NewcomerProbation.code(),
             ScopedErrorKind::Internal.code(),
         ];
         for code in codes {

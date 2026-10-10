@@ -210,7 +210,7 @@ impl AccountShortCodeClient {
         if !self
             .app
             .scoped_rooms()
-            .may_request_member(room_id, account_id)?
+            .may_request_member(room_id, account_id, now_ms)?
         {
             return Err(AccountShortCodeError::NewcomerProbation);
         }

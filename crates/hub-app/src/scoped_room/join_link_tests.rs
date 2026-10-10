@@ -32,7 +32,9 @@ use crate::{HubApp, InitialVaultProtector, ScopedInviteTicket, ScopedJoinLink};
 use super::{
     ScopedJoinLinkOptions, ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError,
     ScopedMessageContent, ScopedMessagePageRequest, ScopedRoomSessionRuntime, ScopedSessionError,
-    authoring, governance, join::ScopedJoinError,
+    authoring, governance,
+    join::ScopedJoinError,
+    join_guard::{CALM_JOIN_WORK_BITS, SURGE_MS, SURGE_SHORT_JOINS},
 };
 
 const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
@@ -766,6 +768,81 @@ async fn a_link_asking_for_approval_queues_under_an_open_policy() {
         .expect("the redemption succeeds");
     assert_eq!(outcome, ScopedJoinLinkRedemption::RequestPending(room_id));
     wait_for(|| has_pending(&owner, room_id)).await;
+
+    let _ = owner_runtime.shutdown().await;
+    let _ = requester_runtime.shutdown().await;
+}
+
+/// 6e E2: a join through a link pays the work its link device asks: the
+/// requester's first ask is answered with the work, the next carries it,
+/// and the link device checked it once before it admitted the join.
+#[tokio::test(start_paused = true)]
+async fn a_link_join_pays_the_work_its_link_device_asks() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("6e-owner-work").await;
+    let requester = TestAccount::create("6e-requester-work").await;
+    let (room_id, _, link) =
+        owner_creates_space_with_history_and_join_link(&owner, RoomScopedJoinPolicy::OPEN, base);
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let requester_runtime = spawn_runtime(&requester, &network);
+    let outcome = requester_runtime
+        .redeem_join_link(link, None, None)
+        .await
+        .expect("the redemption succeeds");
+    assert_eq!(outcome, ScopedJoinLinkRedemption::Joined(room_id));
+    let guard = owner.app.scoped_room_runtime.join_guard();
+    assert_eq!(guard.verifications(), 1);
+    let status = owner
+        .app
+        .scoped_rooms()
+        .join_guard_status(room_id, test_now_ms())
+        .expect("the owner reads the join guard");
+    assert_eq!(status.work_bits, CALM_JOIN_WORK_BITS);
+    assert_eq!(status.recent_joins, 1);
+    assert_eq!(status.surge_until_ms, None);
+
+    let _ = owner_runtime.shutdown().await;
+    let _ = requester_runtime.shutdown().await;
+}
+
+/// 6e E3: past the surge trigger, a join through a link of an `OPEN` Space
+/// waits for approval like a request, and the Space's settings read the
+/// surge until it ends.
+#[tokio::test(start_paused = true)]
+async fn a_surge_sends_open_link_joins_to_approval() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("6e-owner-surge").await;
+    let requester = TestAccount::create("6e-requester-surge").await;
+    let (room_id, _, link) =
+        owner_creates_space_with_history_and_join_link(&owner, RoomScopedJoinPolicy::OPEN, base);
+    let now = test_now_ms();
+    let guard = owner.app.scoped_room_runtime.join_guard();
+    let turned_on = (0..=SURGE_SHORT_JOINS).any(|_| guard.note_link_join(room_id, now));
+    assert!(turned_on);
+    let status = owner
+        .app
+        .scoped_rooms()
+        .join_guard_status(room_id, now)
+        .expect("the owner reads the join guard");
+    assert_eq!(status.surge_until_ms, Some(now + SURGE_MS));
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let requester_runtime = spawn_runtime(&requester, &network);
+    let outcome = requester_runtime
+        .redeem_join_link(link, Some("Ada".to_owned()), None)
+        .await
+        .expect("the redemption succeeds");
+    assert_eq!(outcome, ScopedJoinLinkRedemption::RequestPending(room_id));
+    wait_for(|| has_pending(&owner, room_id)).await;
+    let after = owner
+        .app
+        .scoped_rooms()
+        .join_guard_status(room_id, now + SURGE_MS)
+        .expect("the owner reads the join guard");
+    assert_eq!(after.surge_until_ms, None);
 
     let _ = owner_runtime.shutdown().await;
     let _ = requester_runtime.shutdown().await;

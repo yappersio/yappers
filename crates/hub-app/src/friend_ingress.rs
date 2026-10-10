@@ -385,7 +385,7 @@ impl FriendRequestIngress {
             && self
                 .app
                 .scoped_rooms()
-                .shares_space_with(local_account, peer_account);
+                .shares_space_with(local_account, peer_account, now_ms);
         match sources.verdict(shares_space, required) {
             SourceVerdict::Admit => true,
             SourceVerdict::Refuse => false,

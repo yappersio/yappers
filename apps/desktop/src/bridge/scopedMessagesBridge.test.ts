@@ -32,6 +32,7 @@ const message = {
   reactions: [],
   pinned: false,
   blockedAuthor: false,
+  newcomer: false,
   replyTo: null,
   review: null,
 };

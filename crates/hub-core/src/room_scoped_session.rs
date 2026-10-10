@@ -109,7 +109,7 @@ use crate::{
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
     presence_state::SignedPresenceState,
-    room_join_link::RoomJoinLinkProof,
+    room_join_link::{RoomJoinLinkProof, RoomJoinLinkWork, RoomJoinLinkWorkAsk},
     room_member_profile_card::RoomMemberProfileCard,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
@@ -178,6 +178,9 @@ extensions! {
         /// 6e E1: the requester's proof that it holds the key of the link it dialed through,
         /// critical: a device that cannot check it must not treat the request as a link join.
         5 => proof: RoomJoinLinkProof,
+        /// 6e E2: the proof of work the link device asked for, ignorable: a device that asks
+        /// none has no use for it.
+        6 => work: RoomJoinLinkWork,
     }
 }
 
@@ -1023,6 +1026,9 @@ pub enum RoomScopedJoinLinkResult {
     /// reconnecting later (owner decision 23: nothing is pushed to it).
     RequestStored,
     Refused(RoomScopedJoinLinkRefusal),
+    /// 6e E2: the request must carry proof of work of this difficulty, bound
+    /// to this seed; the requester asks again, in a new session, with it.
+    WorkRequired(RoomJoinLinkWorkAsk),
 }
 
 impl RoomScopedJoinLinkResult {
@@ -1031,7 +1037,10 @@ impl RoomScopedJoinLinkResult {
             Self::InviteIssued(operation) => operation
                 .validate_integrity()
                 .map_err(|_| RoomScopedSessionShapeError::InvalidJoinLinkInvite),
-            Self::RequestStored | Self::Refused(_) => Ok(()),
+            Self::WorkRequired(ask) if !ask.is_well_formed() => {
+                Err(RoomScopedSessionShapeError::InvalidSelector)
+            }
+            Self::RequestStored | Self::Refused(_) | Self::WorkRequired(_) => Ok(()),
         }
     }
 }
@@ -1051,6 +1060,10 @@ impl Serialize for RoomScopedJoinLinkResult {
             Self::Refused(refusal) => {
                 tuple.serialize_element(&3_u16)?;
                 tuple.serialize_element(refusal)?;
+            }
+            Self::WorkRequired(ask) => {
+                tuple.serialize_element(&4_u16)?;
+                tuple.serialize_element(ask)?;
             }
         }
         tuple.end()
@@ -1090,6 +1103,12 @@ impl<'de> Deserialize<'de> for RoomScopedJoinLinkResult {
                             .next_element()?
                             .ok_or_else(|| de::Error::invalid_length(1, &self))?;
                         Ok(RoomScopedJoinLinkResult::Refused(refusal))
+                    }
+                    4 => {
+                        let ask = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        Ok(RoomScopedJoinLinkResult::WorkRequired(ask))
                     }
                     _ => Err(de::Error::custom("unknown scoped join-link result tag")),
                 }
@@ -2246,7 +2265,9 @@ impl RoomScopedFrameKind {
                 {
                     return Err(RoomScopedSessionShapeError::InvalidJoinLinkNote);
                 }
-                if ext.proof.is_some_and(|proof| !proof.is_well_formed()) {
+                if ext.proof.is_some_and(|proof| !proof.is_well_formed())
+                    || ext.work.is_some_and(|work| !work.is_well_formed())
+                {
                     return Err(RoomScopedSessionShapeError::InvalidSelector);
                 }
                 Ok(())

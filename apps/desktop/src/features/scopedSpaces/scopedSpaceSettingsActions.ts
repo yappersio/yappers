@@ -15,10 +15,12 @@ import {
   scopedApproveJoinRequest,
   scopedCreateJoinLink,
   scopedDenyJoinRequest,
+  scopedJoinGuard,
   scopedJoinLinks,
   scopedJoinLinkText,
   scopedRevokeJoinLink,
   scopedSetJoinPolicy,
+  type ScopedJoinGuardResponse,
   type ScopedJoinLinkOptions,
   type ScopedJoinLinkSummary,
   type ScopedJoinPolicy,
@@ -101,6 +103,16 @@ export async function loadScopedJoinLinksAction(
   try {
     const { links } = await scopedJoinLinks(spaceId);
     return { ok: true, links };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+export async function loadScopedJoinGuardAction(
+  spaceId: string,
+): Promise<{ ok: true; guard: ScopedJoinGuardResponse } | { ok: false; errorCode: string }> {
+  try {
+    return { ok: true, guard: await scopedJoinGuard(spaceId) };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };
   }

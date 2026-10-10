@@ -5,7 +5,9 @@
 // `scoped_join_policy`, `scoped_set_join_policy`, `scoped_create_join_link`,
 // `scoped_join_link_text`, `scoped_join_links`, `scoped_revoke_join_link`
 // (6e E1: links are governance records with their own expiry, use limit and
-// approval switch), `scoped_redeem_join_link`, `scoped_pending_join_requests`,
+// approval switch), `scoped_join_guard` (6e E2 and E3: the work a link join
+// pays and the surge mode that sends them to approval),
+// `scoped_redeem_join_link`, `scoped_pending_join_requests`,
 // `scoped_approve_join_request`, `scoped_deny_join_request`. Categories/
 // search and the Space avatar from that same Rust file are their own
 // sibling bridge modules
@@ -81,6 +83,16 @@ export interface ScopedJoinLinkSummary {
 
 export interface ScopedJoinLinksResponse {
   links: ScopedJoinLinkSummary[];
+}
+
+/** What this device asks of joins through its links now (`ScopedJoinGuardResponse`). */
+export interface ScopedJoinGuardResponse {
+  /** The proof of work a link join pays, in bits. */
+  workBits: number;
+  /** While surge mode sends link joins to approval, when it ends. */
+  surgeUntilMs: number | null;
+  /** Link joins this device admitted in the last hour. */
+  recentJoins: number;
 }
 
 /** Mirrors `ScopedJoinLinkRedemption`'s own two outcomes. */
@@ -175,6 +187,19 @@ function parseScopedJoinLinkSummary(value: unknown): ScopedJoinLinkSummary {
     requiresApproval: summary.requiresApproval,
     admits: summary.admits,
     own: summary.own,
+  };
+}
+
+function parseScopedJoinGuardResponse(value: unknown): ScopedJoinGuardResponse {
+  const response = record(value, "Scoped join guard response");
+  exactKeys(response, ["workBits", "surgeUntilMs", "recentJoins"], "Scoped join guard response");
+  assertSafeCount(response.workBits, "Scoped join guard workBits", 255);
+  assertOptionalCount(response.surgeUntilMs, "Scoped join guard surgeUntilMs");
+  assertSafeCount(response.recentJoins, "Scoped join guard recentJoins", U32_MAX);
+  return {
+    workBits: response.workBits,
+    surgeUntilMs: response.surgeUntilMs,
+    recentJoins: response.recentJoins,
   };
 }
 
@@ -296,6 +321,11 @@ export async function scopedJoinLinkText(
 export async function scopedJoinLinks(spaceId: string): Promise<ScopedJoinLinksResponse> {
   assertScopedId(spaceId, "spaceId");
   return invoke<unknown>("scoped_join_links", { spaceId }).then(parseScopedJoinLinksResponse);
+}
+
+export async function scopedJoinGuard(spaceId: string): Promise<ScopedJoinGuardResponse> {
+  assertScopedId(spaceId, "spaceId");
+  return invoke<unknown>("scoped_join_guard", { spaceId }).then(parseScopedJoinGuardResponse);
 }
 
 export async function scopedRevokeJoinLink(

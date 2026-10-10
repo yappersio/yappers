@@ -891,6 +891,11 @@ pub struct ScopedMessageView {
     /// `moderate_messages`, until it is approved or gone. Its text is
     /// masked by the Space's word filter either way.
     pub review: Option<ScopedMessageReview>,
+    /// 6e E3: whether the author was a newcomer on probation when it sent
+    /// the message (`super::probation`): a reader shows its links as plain
+    /// text, fetches its attachments only when asked, and notifies nobody
+    /// of its mentions.
+    pub newcomer: bool,
 }
 
 /// The message a reply answers (test round 1, T20): the target's create
@@ -1972,6 +1977,7 @@ impl ScopedRoomUseCases {
                 blocked_author,
                 reply_to: None,
                 review: None,
+                newcomer: message.newcomer,
             });
         }
         let Some(current) = &message.current else {
@@ -1989,6 +1995,7 @@ impl ScopedRoomUseCases {
                 blocked_author,
                 reply_to: None,
                 review: None,
+                newcomer: message.newcomer,
             });
         };
         let edited = current.unsigned.operation_id != create_operation_id;
@@ -2038,6 +2045,7 @@ impl ScopedRoomUseCases {
                 state: ScopedReplyState::Missing,
             }),
             review,
+            newcomer: message.newcomer,
         })
     }
 

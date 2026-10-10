@@ -7,7 +7,9 @@
 //  - `body`: the text as React nodes, given what follows its last line;
 //  - `embeds`: the cards and embeds, or nothing;
 //  - `mentionsReader`: the text mentions the reader by a name the reader has.
-// Everything is memoised on the text, so a row re-renders without reading its message again.
+// Everything is memoised on the text, so a row re-renders without reading its message again. A
+// `plain` text (a newcomer's on probation, 6e E3) is drawn as it is: no links, cards or embeds,
+// and no mention of the reader.
 
 import { useMemo, type ReactNode } from "react";
 
@@ -31,12 +33,22 @@ export interface MessageBodyParts {
   mentionsReader: boolean;
 }
 
-/** `text` is the message's text (null for a message that has none); `accountId` is the reader's. */
-export function useMessageBody(text: string | null, accountId: string): MessageBodyParts {
+/**
+ * `text` is the message's text (null for a message that has none); `accountId` is the reader's;
+ * `plain` draws the text with no markup (see the module doc).
+ */
+export function useMessageBody(
+  text: string | null,
+  accountId: string,
+  plain = false,
+): MessageBodyParts {
   const openLink = useLinkOpener(accountId);
   const { directory, selfNames } = useMentionEnvironment();
   const previews = usePreviewsEnabled();
-  const document = useMemo(() => (text === null ? [] : messageMarkup.parse(text)), [text]);
+  const document = useMemo(
+    () => (text === null || plain ? [] : messageMarkup.parse(text)),
+    [plain, text],
+  );
   const alone = useMemo(() => isOnlyAtom(document, SPACE_LINK_TAG), [document]);
   const invites = useMemo(() => inviteCardLinks(document), [document]);
   const plans = useMemo(
@@ -44,12 +56,21 @@ export function useMessageBody(text: string | null, accountId: string): MessageB
     [document, previews],
   );
   const mentionsReader = useMemo(
-    () => text !== null && selfNames.length > 0 && mentionsAny(text, selfNames),
-    [selfNames, text],
+    () => !plain && text !== null && selfNames.length > 0 && mentionsAny(text, selfNames),
+    [plain, selfNames, text],
   );
 
   const body = useMemo(() => {
-    if (text === null || alone) return undefined;
+    if (text === null) return undefined;
+    if (plain) {
+      return (trailing: ReactNode) => (
+        <>
+          {text}
+          {trailing}
+        </>
+      );
+    }
+    if (alone) return undefined;
     const mentions = directory.longest === 0 ? null : directory;
     return (trailing: ReactNode) => (
       <MessageMarkup
@@ -60,7 +81,7 @@ export function useMessageBody(text: string | null, accountId: string): MessageB
         trailing={trailing}
       />
     );
-  }, [alone, directory, document, openLink, text]);
+  }, [alone, directory, document, openLink, plain, text]);
 
   const embeds = useMemo(
     () =>

@@ -126,7 +126,7 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, ShortCode, verify_room_member_profile_card};
 use hub_net::FilesystemBlobStore;
-use hub_room::GovernanceState;
+use hub_room::{GovernanceState, within_newcomer_probation};
 use hub_store::{
     MAX_PHYSICAL_BLOB_OWNERS, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind,
     RoomScopedMemberName, RoomScopedMemberProfilePut,
@@ -136,23 +136,37 @@ use tokio::{io::AsyncReadExt, time::Instant};
 use crate::{HubApp, StateInvalidationScope};
 
 use super::{
-    ScopedRoomError, ScopedRoomUseCases, authoring, gossip, governance,
+    ScopedRoomError, ScopedRoomUseCases, authoring, gossip, governance, index,
     sync::{ScopedSyncError, WriterQueue},
     voice_presence::presence_now_ms,
 };
 
-/// Backlog item 7h, the hook item 6e's newcomer probation fills: whether
-/// `account_id` is a newcomer on probation in the Space `state` governs. No
-/// probation state exists yet, so no member is; while one is, it sends no
-/// friend request from the Space to a member who is not a friend
-/// ([`ScopedRoomUseCases::may_request_member`]), and a request from it
+/// Backlog item 7h and 6e E3: whether `account_id` is a newcomer on
+/// probation in the Space `state` governs at `now_ms`: a member who joined
+/// less than a day ago (`hub_room::NEWCOMER_PROBATION_MS`, from its
+/// incarnation's join time) in a Space with a new-member wait in force,
+/// unless it holds a permission that exempts it from the wait. While it is,
+/// it sends no friend request from the Space to a member who is not a
+/// friend ([`ScopedRoomUseCases::may_request_member`]), a request from it
 /// does not count as from a Space shared with the recipient
-/// ([`ScopedRoomUseCases::shares_space_with`]).
-pub(crate) const fn on_newcomer_probation(
-    _state: &GovernanceState,
-    _account_id: AccountId,
+/// ([`ScopedRoomUseCases::shares_space_with`]), and its messages carry no
+/// links, attachments or mass mentions (`super::probation`).
+pub(crate) fn on_newcomer_probation(
+    state: &GovernanceState,
+    account_id: AccountId,
+    now_ms: u64,
 ) -> bool {
-    false
+    !index::pacing_exempt(state, account_id)
+        && state
+            .membership(account_id)
+            .and_then(|membership| state.joined_at(membership))
+            .is_some_and(|joined_at_ms| {
+                within_newcomer_probation(
+                    now_ms,
+                    joined_at_ms,
+                    state.moderation().new_member_wait_minutes_at(now_ms),
+                )
+            })
 }
 
 /// How many sessions of a Space one card request goes to (see the module
@@ -627,7 +641,7 @@ impl ScopedRoomUseCases {
     /// it one from a Space we share. A Space whose governance cannot be read
     /// counts as not shared. It reads each known Space's governance, so a
     /// caller asks only when the answer can change its verdict.
-    pub(crate) fn shares_space_with(&self, local: AccountId, peer: AccountId) -> bool {
+    pub(crate) fn shares_space_with(&self, local: AccountId, peer: AccountId, now_ms: u64) -> bool {
         let Ok(room_ids) = self.app.store().room_scoped_known_rooms() else {
             return false;
         };
@@ -635,7 +649,7 @@ impl ScopedRoomUseCases {
             governance::state(&self.app, room_id).is_ok_and(|state| {
                 state.is_member(local)
                     && state.is_member(peer)
-                    && !on_newcomer_probation(&state, peer)
+                    && !on_newcomer_probation(&state, peer, now_ms)
             })
         })
     }
@@ -649,10 +663,11 @@ impl ScopedRoomUseCases {
         &self,
         room_id: RoomId,
         account_id: AccountId,
+        now_ms: u64,
     ) -> Result<bool, ScopedRoomError> {
         let local_account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
-        if !on_newcomer_probation(&state, local_account_id) {
+        if !on_newcomer_probation(&state, local_account_id, now_ms) {
             return Ok(true);
         }
         Ok(self

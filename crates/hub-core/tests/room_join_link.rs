@@ -1,6 +1,7 @@
 //! 6e E1: the join link kinds' codes and golden bytes, the invite's link
 //! field, the possession body, the join request's proof field and the
-//! join-request relay frame.
+//! join-request relay frame; 6e E2: the work a link device asks and the
+//! request's work field.
 
 use hub_core::{
     bounded::{BoundedString, BoundedVec},
@@ -13,6 +14,7 @@ use hub_core::{
         ROOM_JOIN_LINK_MAX_USES, ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES,
         ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_FRAME_BYTES,
     },
+    request_work::RequestWork,
     room_join_link::*,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
@@ -20,7 +22,8 @@ use hub_core::{
         RoomTargetInviteAction, RoomTargetInviteExt,
     },
     room_scoped_session::{
-        JoinLinkRequestExt, RoomScopedFrame, RoomScopedFrameKind, RoomScopedRelayedJoinRequest,
+        JoinLinkRequestExt, RoomScopedFrame, RoomScopedFrameKind, RoomScopedJoinLinkResult,
+        RoomScopedRelayedJoinRequest,
     },
     wire::{Ed25519PublicKey, Ed25519Signature, RoomScopedSessionTranscriptDigest, WireVersion},
 };
@@ -270,6 +273,67 @@ fn a_join_link_request_carries_its_proof_in_field_five() {
         },
     };
     assert!(encode_canonical_body(&unsigned).is_err());
+}
+
+#[test]
+fn join_work_travels_as_an_answer_and_in_field_six() {
+    let work = RoomJoinLinkWork {
+        seed: [3; 32],
+        work: RequestWork { nonce: [4; 16] },
+    };
+    let request = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::JoinLinkRequest {
+            display_name: None,
+            ext: JoinLinkRequestExt {
+                work: Some(work),
+                ..JoinLinkRequestExt::default()
+            },
+        },
+    };
+    let encoded = encode_canonical_body(&request).unwrap();
+    // Tag 14, no name, then the region: one entry, field 6, 48 bytes.
+    let mut golden = vec![1, 14, 0, 50, 6, 48];
+    golden.extend([3; 32]);
+    golden.extend([4; 16]);
+    assert_eq!(encoded, golden);
+    assert_eq!(
+        decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+        request
+    );
+    let unseeded = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::JoinLinkRequest {
+            display_name: None,
+            ext: JoinLinkRequestExt {
+                work: Some(RoomJoinLinkWork {
+                    seed: [0; 32],
+                    ..work
+                }),
+                ..JoinLinkRequestExt::default()
+            },
+        },
+    };
+    assert!(encode_canonical_body(&unseeded).is_err());
+
+    let answer = |bits: u8, seed: [u8; 32]| RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::JoinLinkResponse {
+            result: RoomScopedJoinLinkResult::WorkRequired(RoomJoinLinkWorkAsk { bits, seed }),
+        },
+    };
+    let asked = answer(9, [5; 32]);
+    let encoded = encode_canonical_body(&asked).unwrap();
+    // Result tag 4, then the difficulty and the seed.
+    assert_eq!(&encoded[2..4], &[4, 9]);
+    assert_eq!(&encoded[4..], &[5; 32]);
+    assert_eq!(
+        decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+        asked
+    );
+    for (bits, seed) in [(0, [5; 32]), (21, [5; 32]), (9, [0; 32])] {
+        assert!(encode_canonical_body(&answer(bits, seed)).is_err());
+    }
 }
 
 #[test]

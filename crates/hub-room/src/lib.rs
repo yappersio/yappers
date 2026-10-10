@@ -16,8 +16,9 @@ mod staging_document;
 pub use account_authority::{AcceptedRoomAccountAuthority, RoomAccountAuthorityError};
 pub use content_moderation::{
     MODERATION_EXEMPT, ModerationCover, ModerationPrune, ModerationPurge, ModerationRecord,
-    ModerationSetting, SpaceModeration, new_member_wait_free_at, over_rate_limit,
-    rate_limit_free_at, slow_mode_free_at, within_new_member_wait, within_slow_mode,
+    ModerationSetting, NEWCOMER_MENTIONS, NEWCOMER_PROBATION_MS, SpaceModeration,
+    new_member_wait_free_at, over_rate_limit, rate_limit_free_at, slow_mode_free_at,
+    within_new_member_wait, within_newcomer_probation, within_slow_mode,
 };
 pub use governance::{
     BundleEpochStanding, CheckpointDigest, FUTURE_DATED_MS, Frontier, GovernanceDenial,

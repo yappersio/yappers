@@ -11,9 +11,10 @@ use crate::commands::CommandError;
 use crate::state::{
     DesktopState, ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse,
     ScopedDenyJoinRequestResponse, ScopedFetchSpaceAvatarResponse, ScopedHistoryPolicyResponse,
-    ScopedJoinLinkResponse, ScopedJoinLinksResponse, ScopedJoinPolicyResponse,
-    ScopedMessageSearchResponse, ScopedOperationResponse, ScopedPendingJoinRequestsResponse,
-    ScopedRedeemJoinLinkResponse, ScopedSpaceAvatarImageResponse,
+    ScopedJoinGuardResponse, ScopedJoinLinkResponse, ScopedJoinLinksResponse,
+    ScopedJoinPolicyResponse, ScopedMessageSearchResponse, ScopedOperationResponse,
+    ScopedPendingJoinRequestsResponse, ScopedRedeemJoinLinkResponse,
+    ScopedSpaceAvatarImageResponse,
 };
 
 #[tauri::command]
@@ -278,6 +279,14 @@ pub async fn scoped_join_links(
     state: State<'_, DesktopState>,
 ) -> Result<ScopedJoinLinksResponse, CommandError> {
     state.scoped_join_links(space_id).await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_join_guard(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedJoinGuardResponse, CommandError> {
+    state.scoped_join_guard(space_id).await.map_err(Into::into)
 }
 
 #[tauri::command]

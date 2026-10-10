@@ -186,7 +186,9 @@ use hub_core::{
     ids::{AccountId, RoomId, RoomOperationId, RoomScopeId},
     limits::ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
     message::MessageType,
-    room_join_link::{RoomJoinLinkPossession, RoomJoinLinkProof},
+    room_join_link::{
+        RoomJoinLinkPossession, RoomJoinLinkProof, RoomJoinLinkWork, RoomJoinLinkWorkAsk,
+    },
     room_scope::derive_room_scope_id,
     room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::SignedRoomScopedOperation,
@@ -209,8 +211,17 @@ use crate::HubApp;
 use super::{
     EstablishedScopedSession, ScopedInviteTicket, ScopedJoinRequestError,
     ScopedJoinRequestRecorded, ScopedRoomError, ScopedSessionVisibility, ScopedSyncHandle,
-    admission, authoring, governance, session, sync,
+    admission, authoring, governance,
+    join_guard::{JoinGuard, WorkCheck},
+    session, sync,
 };
+
+/// 6e E2: how long a link device asks a requester over its verification
+/// rate to wait before it asks again.
+const JOIN_WORK_BUSY_RETRY_AFTER_MS: u32 = 5_000;
+/// How long a link device waits for the requester to close after it ended
+/// a join-link session (see `linger`).
+const JOIN_LINK_LINGER: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Bound on reading each join-phase frame. Matches the handshake's own
 /// [`super::SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT`]: the join exchange is
@@ -293,6 +304,12 @@ pub enum ScopedJoinError {
     /// 6e E1: the proof of a join link's key could not be signed.
     #[error(transparent)]
     Crypto(#[from] hub_crypto::CryptoError),
+    /// 6e E2: the link device asks the join for proof of work first.
+    #[error("the link device asks {} bits of work first", .0.bits)]
+    WorkRequired(RoomJoinLinkWorkAsk),
+    /// 6e E2: this device could not make or check a join's work.
+    #[error("the join work is unavailable")]
+    WorkUnavailable,
 }
 
 /// Runs the S11b2 join exchange (if `session`'s visibility or a ticket calls
@@ -1171,7 +1188,10 @@ struct LinkPeer {
 /// refused here, closing the session `UNAUTHORIZED`. A request without a
 /// proof, or through a link that admits nobody now (revoked, expired, used
 /// up, or its creator lost `invite`), is answered `POLICY_CLOSED`. Then the
-/// request is stored, admitted at once or refused -- see
+/// request must carry the proof of work this device asks (6e E2,
+/// `join_guard`): one without it, or too little, is answered
+/// `WorkRequired`, and one past the verification rate is closed `BUSY`.
+/// Then the request is stored, admitted at once or refused -- see
 /// `join_request::ScopedRoomUseCases::record_join_request`'s own doc for
 /// exactly how each outcome is decided. `Stored`/`Refused` reply and end the
 /// session cleanly (`LinkIssuerOutcome::Ended`, a normal `DONE` close, never
@@ -1227,11 +1247,11 @@ async fn run_link_issuer_join(
     // 6e E1: an address-only request, of a build from before join links,
     // names no link.
     let Some(proof) = ext.proof else {
-        return refuse_join_link(send, RoomScopedJoinLinkRefusal::POLICY_CLOSED).await;
+        return refuse_join_link(send, recv, RoomScopedJoinLinkRefusal::POLICY_CLOSED).await;
     };
     let state = governance::state(app, room_id)?;
     let Some(join_link) = state.join_link(proof.link_operation_id).cloned() else {
-        return refuse_join_link(send, RoomScopedJoinLinkRefusal::POLICY_CLOSED).await;
+        return refuse_join_link(send, recv, RoomScopedJoinLinkRefusal::POLICY_CLOSED).await;
     };
     let possession = RoomJoinLinkPossession {
         version: WireVersion::new(),
@@ -1243,9 +1263,59 @@ async fn run_link_issuer_join(
         return Err(abort(send, ScopedJoinError::Unauthorized).await);
     }
     if !state.join_link_admits(join_link.operation_id, now_ms) {
-        return refuse_join_link(send, RoomScopedJoinLinkRefusal::POLICY_CLOSED).await;
+        return refuse_join_link(send, recv, RoomScopedJoinLinkRefusal::POLICY_CLOSED).await;
     }
     drop(state);
+    let guard = app.scoped_room_runtime.join_guard();
+    let check = guard
+        .check(
+            room_id,
+            join_link.operation_id,
+            peer_account_id,
+            ext.work,
+            now_ms,
+        )
+        .map_err(|_| ScopedJoinError::WorkUnavailable)?;
+    match check {
+        WorkCheck::Ask(ask) => return ask_join_work(send, recv, ask).await,
+        WorkCheck::Busy => {
+            write_close_retry(
+                send,
+                RoomScopedCloseCode::BUSY,
+                JOIN_WORK_BUSY_RETRY_AFTER_MS,
+            )
+            .await?;
+            linger(recv).await;
+            return Ok(LinkIssuerOutcome::Ended);
+        }
+        WorkCheck::Verify {
+            challenge,
+            work,
+            bits,
+        } => {
+            let verified = tokio::task::spawn_blocking(move || {
+                hub_crypto::verify_work(JoinGuard::params(), &challenge, &work, bits)
+            })
+            .await
+            .map_err(|_| ScopedJoinError::WorkUnavailable)?
+            .map_err(|_| ScopedJoinError::WorkUnavailable)?;
+            if !verified {
+                let fresh = guard
+                    .check(
+                        room_id,
+                        join_link.operation_id,
+                        peer_account_id,
+                        None,
+                        now_ms,
+                    )
+                    .map_err(|_| ScopedJoinError::WorkUnavailable)?;
+                if let WorkCheck::Ask(ask) = fresh {
+                    return ask_join_work(send, recv, ask).await;
+                }
+                return Err(abort(send, ScopedJoinError::WorkUnavailable).await);
+            }
+        }
+    }
 
     let use_cases = app.scoped_rooms();
     let recorded = use_cases.record_join_request(
@@ -1259,7 +1329,7 @@ async fn run_link_issuer_join(
     let ticket = match recorded {
         Ok(ScopedJoinRequestRecorded::Stored) => {
             reply_join_link(send, RoomScopedJoinLinkResult::RequestStored).await?;
-            end_join_link_session(send).await?;
+            end_join_link_session(send, recv).await?;
             return Ok(LinkIssuerOutcome::Ended);
         }
         Ok(ScopedJoinRequestRecorded::ApproveNow) => use_cases.admit_through_link(
@@ -1275,7 +1345,7 @@ async fn run_link_issuer_join(
         Ok(ticket) => ticket,
         Err(error) => {
             return match join_link_refusal(&error) {
-                Some(refusal) => refuse_join_link(send, refusal).await,
+                Some(refusal) => refuse_join_link(send, recv, refusal).await,
                 None => Err(error.into()),
             };
         }
@@ -1360,13 +1430,26 @@ fn join_link_refusal(error: &ScopedJoinRequestError) -> Option<RoomScopedJoinLin
     }
 }
 
+/// Answers a join-link request with the work it must pay first (6e E2) and
+/// ends the session cleanly; the requester asks again with the work.
+async fn ask_join_work(
+    send: &mut ScopedSendStream,
+    recv: &mut ScopedRecvStream,
+    ask: RoomJoinLinkWorkAsk,
+) -> Result<LinkIssuerOutcome, ScopedJoinError> {
+    reply_join_link(send, RoomScopedJoinLinkResult::WorkRequired(ask)).await?;
+    end_join_link_session(send, recv).await?;
+    Ok(LinkIssuerOutcome::Ended)
+}
+
 /// Answers a join-link request `refusal` and ends the session cleanly.
 async fn refuse_join_link(
     send: &mut ScopedSendStream,
+    recv: &mut ScopedRecvStream,
     refusal: RoomScopedJoinLinkRefusal,
 ) -> Result<LinkIssuerOutcome, ScopedJoinError> {
     reply_join_link(send, RoomScopedJoinLinkResult::Refused(refusal)).await?;
-    end_join_link_session(send).await?;
+    end_join_link_session(send, recv).await?;
     Ok(LinkIssuerOutcome::Ended)
 }
 
@@ -1388,14 +1471,31 @@ async fn reply_join_link(
 /// Ends a join-link session cleanly: a normal `DONE` close, never an error
 /// close code -- `RequestStored`/`Refused` are themselves the answer, already
 /// sent as the preceding `JoinLinkResponse`, so there is nothing left for
-/// this session to do (ADR 0055 plan slice S25b2, owner decision 23).
-async fn end_join_link_session(send: &mut ScopedSendStream) -> Result<(), ScopedJoinError> {
+/// this session to do (ADR 0055 plan slice S25b2, owner decision 23) -- then
+/// lingers while the requester reads it.
+async fn end_join_link_session(
+    send: &mut ScopedSendStream,
+    recv: &mut ScopedRecvStream,
+) -> Result<(), ScopedJoinError> {
     write_close(
         send,
         RoomScopedCloseCode::DONE,
         SCOPED_JOIN_FRAME_WRITE_TIMEOUT,
     )
-    .await
+    .await?;
+    linger(recv).await;
+    Ok(())
+}
+
+/// Waits, bounded by [`JOIN_LINK_LINGER`], while the requester reads what
+/// this side wrote last and closes: the link closes once this session's
+/// task ends, which would cut off frames still in flight.
+async fn linger(recv: &mut ScopedRecvStream) {
+    let _ = tokio::time::timeout(
+        JOIN_LINK_LINGER,
+        tokio::io::copy(recv, &mut tokio::io::sink()),
+    )
+    .await;
 }
 
 /// What [`establish_and_redeem_join_link`] leaves behind: joined and syncing
@@ -1446,8 +1546,7 @@ pub(super) async fn establish_and_redeem_join_link(
 
     let (mut send, mut recv) = sync::establish_sync_stream(&link, &session).await?;
 
-    let outcome =
-        run_link_requester_join(&mut send, &mut recv, ask.display_name, ask.note, proof).await?;
+    let outcome = run_link_requester_join(&mut send, &mut recv, ask, proof).await?;
     match outcome {
         LinkRequesterOutcome::InviteIssued(operation) => {
             let ticket = verify_issued_invite(&app, &mut send, room_id, operation).await?;
@@ -1482,31 +1581,35 @@ enum LinkRequesterOutcome {
 }
 
 /// What a link holder asks with (6e E1): the join link it holds -- its
-/// record's id and its key -- and its own name and note for whoever decides.
+/// record's id and its key -- its own name and note for whoever decides,
+/// and the work its link device asked of an earlier try (6e E2), if any.
 pub(super) struct ScopedLinkAsk {
     pub(super) link_operation_id: RoomOperationId,
     pub(super) link_key: RoomJoinLinkKey,
     pub(super) display_name: Option<String>,
     pub(super) note: Option<String>,
+    pub(super) work: Option<RoomJoinLinkWork>,
 }
 
 /// The link-holder (requester) side: sends `JoinLinkRequest` carrying
-/// `proof` and reads the answer. `display_name` is validated (bounded, then
-/// the frame's own `validate_shape` on write additionally requires it
-/// nonempty with no control characters) before anything is sent. `note` is
-/// trimmed and an empty one sent as none; the rest is held to the same frame
-/// shape.
+/// `proof` and the ask's work and reads the answer. `display_name` is
+/// validated (bounded, then the frame's own `validate_shape` on write
+/// additionally requires it nonempty with no control characters) before
+/// anything is sent. `note` is trimmed and an empty one sent as none; the
+/// rest is held to the same frame shape. A `WorkRequired` answer ends in
+/// [`ScopedJoinError::WorkRequired`], for the caller to solve and ask again.
 async fn run_link_requester_join(
     send: &mut ScopedSendStream,
     recv: &mut ScopedRecvStream,
-    display_name: Option<String>,
-    note: Option<String>,
+    ask: ScopedLinkAsk,
     proof: RoomJoinLinkProof,
 ) -> Result<LinkRequesterOutcome, ScopedJoinError> {
-    let display_name = display_name
+    let display_name = ask
+        .display_name
         .map(RoomScopedJoinLinkDisplayName::new)
         .transpose()?;
-    let note = note
+    let note = ask
+        .note
         .map(|note| note.trim().to_owned())
         .filter(|note| !note.is_empty())
         .map(RoomScopedJoinLinkNote::new)
@@ -1520,6 +1623,7 @@ async fn run_link_requester_join(
                 ext: JoinLinkRequestExt {
                     note,
                     proof: Some(proof),
+                    work: ask.work,
                     ..JoinLinkRequestExt::default()
                 },
             },
@@ -1544,6 +1648,9 @@ async fn run_link_requester_join(
             RoomScopedFrameKind::JoinLinkResponse {
                 result: RoomScopedJoinLinkResult::Refused(code),
             } => Err(ScopedJoinError::LinkRefused(code)),
+            RoomScopedFrameKind::JoinLinkResponse {
+                result: RoomScopedJoinLinkResult::WorkRequired(ask),
+            } => Err(ScopedJoinError::WorkRequired(ask)),
             RoomScopedFrameKind::JoinAlreadyMember => Ok(LinkRequesterOutcome::AlreadyMember),
             RoomScopedFrameKind::Close {
                 code,
@@ -1620,6 +1727,22 @@ async fn write_frame(
     let body = encode_canonical_body(frame)?;
     hub_net::write_frame_generic(send, MessageType::RoomScoped, &body, deadline).await?;
     Ok(())
+}
+
+/// Closes with `code`, asking the peer to wait `retry_after_ms` first.
+async fn write_close_retry(
+    send: &mut ScopedSendStream,
+    code: RoomScopedCloseCode,
+    retry_after_ms: u32,
+) -> Result<(), ScopedJoinError> {
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::Close {
+            code,
+            retry_after_ms: Some(retry_after_ms),
+        },
+    };
+    write_frame(send, &frame, SCOPED_JOIN_FRAME_WRITE_TIMEOUT).await
 }
 
 async fn write_close(

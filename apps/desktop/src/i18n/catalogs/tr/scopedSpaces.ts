@@ -495,6 +495,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joinLinkRevokeTitle: "Bu bağlantı iptal edilsin mi?",
   joinLinkRevokeDetail: "Bundan sonra kimse bu bağlantıyla katılamaz.",
   joinLinkRevokeConfirm: "Bağlantıyı iptal et",
+  joinSurge: (joins: number, until: string): string =>
+    `Olası baskın: son bir saatte ${joins} katılım. Bağlantıyla katılımlar ${until} saatine kadar onay bekliyor.`,
 
   // Yeni üyeler için geçmiş ilkesi (S35d, sahip kararı 55).
   historyPolicyHeading: "Mesaj geçmişi",
@@ -685,6 +687,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Bu Space'i yönetmek için Yappers'ı güncelle.";
       case "scoped_send_paced":
         return "Çok hızlı mesaj gönderiyorsun. Biraz bekle.";
+      case "scoped_newcomer_probation":
+        return "Yeni üyeler ilk günlerinde bağlantı, dosya veya 3'ten fazla bahsetme gönderemez.";
       case "scoped_voice_call_full":
         return "Bu görüşme dolu (75 kişi).";
       case "scoped_voice_call_full_capacity":

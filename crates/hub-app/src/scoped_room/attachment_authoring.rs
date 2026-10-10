@@ -569,8 +569,10 @@ impl ScopedRoomUseCases {
             now_ms,
         )?;
         // Test round 1, T34: an honest sender refuses a caption the word
-        // filter blocks, before anything is signed.
+        // filter blocks, before anything is signed; 6e E3: and attachments
+        // from a newcomer on probation.
         self.refuse_blocked_text(&context_state, text, now_ms)?;
+        self.refuse_newcomer_attachments(&context_state, account_id, now_ms)?;
         let current_epoch = context_state.channel_key_epoch(channel_id).ok_or(
             ScopedRoomError::NoChannelKeyEpoch {
                 room_id,

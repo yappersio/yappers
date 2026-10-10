@@ -354,6 +354,7 @@ use super::{
         ScopedJoinLinkAnswer, ScopedJoinLinkRequesterOutcome, ScopedLinkAsk,
         establish_and_answer_join_link, establish_and_redeem_join_link, serve_removal_notice,
     },
+    join_guard::{JoinWorkError, solve_join_work},
     scoped_session_initiate,
     space_directory::{self, DirectoryRecordKey},
     spawn_scoped_sync,
@@ -443,6 +444,9 @@ const COMMAND_CHANNEL_CAPACITY: usize = 8;
 /// to the handshake's own Hello lifetime (`session.rs`'s
 /// `SCOPED_SESSION_HELLO_TTL_MS`, also 20 s).
 const SCOPED_SESSION_ESTABLISH_DEADLINE: Duration = Duration::from_secs(20);
+/// 6e E2: the most sessions one join-link redemption opens: the first, and
+/// one more for each `WorkRequired` answer, whose work it solves between.
+const JOIN_LINK_WORK_TRIES: usize = 3;
 /// ADR 0055 plan slice S37d: how long a session with a sibling may run in a
 /// Space that still needs sync before it counts as no progress and ends
 /// ([`stop_unproductive_sibling_sessions`]), its pair's backoff going on.
@@ -1024,6 +1028,10 @@ pub enum ScopedJoinLinkRedemptionError {
     /// within [`SCOPED_SESSION_ESTABLISH_DEADLINE`].
     #[error("redeeming the join link exceeded its establishment deadline")]
     TimedOut,
+    /// 6e E2: the work the link device asked could not be made, or it asked
+    /// more than any join pays.
+    #[error(transparent)]
+    JoinWork(#[from] JoinWorkError),
     /// The local system clock is unavailable or out of range (see
     /// [`current_time_ms`]'s own doc).
     #[error("the local system clock is unavailable")]
@@ -5538,6 +5546,10 @@ async fn join_link_redemption_attempt_outcome(
 /// defensive checks) -- a join link is meaningful purely by the *device* it
 /// names, so whichever account answers there is exactly who this attempt
 /// asks to join.
+///
+/// 6e E2: a link device that answers `WorkRequired` is asked again, in a
+/// new session, with the work solved -- outside the deadline, which bounds
+/// each session alone -- at most [`JOIN_LINK_WORK_TRIES`] times in all.
 async fn run_join_link_redemption_attempt(
     app: Arc<HubApp>,
     dialer: Arc<dyn ScopedDialer>,
@@ -5547,12 +5559,51 @@ async fn run_join_link_redemption_attempt(
     note: Option<String>,
 ) -> Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError> {
     let remote = join_link.issuer_endpoint_hint().endpoint_addr()?;
-    tokio::time::timeout(
-        SCOPED_SESSION_ESTABLISH_DEADLINE,
-        redeem_join_link_over_dial(&app, &dialer, device, join_link, display_name, note, remote),
-    )
-    .await
-    .map_err(|_elapsed| ScopedJoinLinkRedemptionError::TimedOut)?
+    let mut work = None;
+    for _ in 0..JOIN_LINK_WORK_TRIES {
+        let ask = ScopedLinkAsk {
+            link_operation_id: join_link.link_operation_id(),
+            link_key: join_link.link_key().clone(),
+            display_name: display_name.clone(),
+            note: note.clone(),
+            work,
+        };
+        let attempt = tokio::time::timeout(
+            SCOPED_SESSION_ESTABLISH_DEADLINE,
+            redeem_join_link_over_dial(
+                &app,
+                &dialer,
+                Arc::clone(&device),
+                join_link.room_id(),
+                ask,
+                remote.clone(),
+            ),
+        )
+        .await
+        .map_err(|_elapsed| ScopedJoinLinkRedemptionError::TimedOut)?;
+        let asked = match attempt {
+            Err(ScopedJoinLinkRedemptionError::JoinRefused(ScopedJoinError::WorkRequired(
+                asked,
+            ))) => asked,
+            other => return other,
+        };
+        let requester = app
+            .scoped_rooms()
+            .local_account_id()
+            .map_err(|_| ScopedJoinLinkRedemptionError::ActionAdmissionUnavailable)?;
+        work = Some(
+            solve_join_work(
+                join_link.room_id(),
+                join_link.link_operation_id(),
+                requester,
+                asked,
+            )
+            .await?,
+        );
+    }
+    Err(ScopedJoinLinkRedemptionError::JoinWork(
+        JoinWorkError::Unavailable,
+    ))
 }
 
 /// The dial, handshake and join-link-exchange sequence
@@ -5564,14 +5615,12 @@ async fn redeem_join_link_over_dial(
     app: &Arc<HubApp>,
     dialer: &Arc<dyn ScopedDialer>,
     device: Arc<DeviceKeyBundle>,
-    join_link: ScopedJoinLink,
-    display_name: Option<String>,
-    note: Option<String>,
+    room_id: RoomId,
+    ask: ScopedLinkAsk,
     remote: IrohEndpointAddr,
 ) -> Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError> {
     let link = dialer.dial(remote, ALPN_ROOM_SCOPED_SESSION).await?;
     let now_ms = current_time_ms().ok_or(ScopedJoinLinkRedemptionError::ClockUnavailable)?;
-    let room_id = join_link.room_id();
     let session = scoped_session_initiate(app, Arc::clone(&link), room_id, &device, now_ms).await?;
     let peer_account_id = session.peer_account_id;
     // Plan slice S40: no join exchange with a device of a blocked account.
@@ -5579,12 +5628,6 @@ async fn redeem_join_link_over_dial(
         link.close(u32::from(RoomScopedCloseCode::UNAUTHORIZED.code()), b"");
         return Err(ScopedJoinLinkRedemptionError::IssuerBlocked);
     }
-    let ask = ScopedLinkAsk {
-        link_operation_id: join_link.link_operation_id(),
-        link_key: join_link.link_key().clone(),
-        display_name,
-        note,
-    };
     let outcome =
         establish_and_redeem_join_link(Arc::clone(app), link, session, device, ask, now_ms).await?;
     Ok(JoinLinkRedemptionOutcome {

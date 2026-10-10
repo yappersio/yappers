@@ -94,6 +94,7 @@ export function ScopedMessageAttachmentView({
   attachment,
   senderName,
   received = true,
+  automatic = true,
 }: {
   accountId: string;
   spaceId: string;
@@ -103,6 +104,8 @@ export function ScopedMessageAttachmentView({
   senderName?: string;
   /** An author account different from the reader identifies a received file. */
   received?: boolean;
+  /** Whether the file may load on its own; a newcomer's on probation loads only when asked (6e E3). */
+  automatic?: boolean;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.scopedSpaces;
@@ -217,7 +220,7 @@ export function ScopedMessageAttachmentView({
 
   return (
     <InlineAttachmentMedia identity={`${accountId}:${spaceId}:${channelId}:${createOperationId}:${attachment.originOperationId}`}
-      source={viewerSource} available={attachment.state === "available"} downloadable={attachment.state === "not_downloaded"}
+      source={viewerSource} available={attachment.state === "available"} downloadable={automatic && attachment.state === "not_downloaded"}
       download={download} onOpen={() => setViewer("open")}
       thumbnail={(live, reducedMotion) => loadStoredAttachmentImage(attachment, { kind: "spaceChannel", spaceId, channelId,
         createOperationId, originOperationId: attachment.originOperationId }, live, reducedMotion, 1024)}>

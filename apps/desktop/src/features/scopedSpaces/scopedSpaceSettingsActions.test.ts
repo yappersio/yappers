@@ -26,6 +26,7 @@ vi.mock("../../bridge/scopedJoinBridge", () => ({
   scopedJoinPolicy: vi.fn(),
   scopedSetJoinPolicy: vi.fn(),
   scopedCreateJoinLink: vi.fn(),
+  scopedJoinGuard: vi.fn(),
   scopedJoinLinks: vi.fn(),
   scopedJoinLinkText: vi.fn(),
   scopedRevokeJoinLink: vi.fn(),

@@ -53,6 +53,7 @@ const HELD_MESSAGE = {
   reactions: [],
   pinned: false,
   blockedAuthor: false,
+  newcomer: false,
   replyTo: null,
   review: {
     revisionOperationId: REVISION_ID,
