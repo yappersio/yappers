@@ -113,8 +113,8 @@ async function checkpoint(final = false) {
   const listeners = await listenerInventory(client);
   await client.send('HeapProfiler.collectGarbage');
   await client.send('HeapProfiler.collectGarbage');
-  const [metrics, dom] = await Promise.all([
-    client.send('Performance.getMetrics'), client.send('Memory.getDOMCounters'),
+  const [metrics, dom, processes] = await Promise.all([
+    client.send('Performance.getMetrics'), client.send('Memory.getDOMCounters'), processMemory(profile),
   ]);
   const index = rows.length;
   const sampleOut = phase === 'warmup' ? path.join(out, 'warmup') : out;
@@ -126,7 +126,7 @@ async function checkpoint(final = false) {
     await writeFile(path.join(sampleOut, `checkpoint-${index}.native.json`), JSON.stringify(allocation));
     nativeAllocationBytes = allocation.profile.samples.reduce((sum, sample) => sum + sample.total, 0);
   }
-  const [inventory, processes, targets] = await Promise.all([
+  const [inventory, targets] = await Promise.all([
     page.evaluate(() => ({ ...window.__HUB_PREVIEW__.memoryInventory(),
       resources: window.__HUB_MEMORY_RESOURCES__.read(), renderedElements: document.querySelectorAll('*').length,
       portalContainers: document.querySelectorAll('[data-floating-ui-portal]').length,
@@ -134,7 +134,7 @@ async function checkpoint(final = false) {
         .filter(node => node.childElementCount === 0).length,
       currentLook: [...document.documentElement.classList].find(value => value.startsWith('hub-look-')),
       animations: document.getAnimations().length, measures: performance.getEntriesByType('measure').length,
-    })), processMemory(profile), client.send('Target.getTargets'),
+    })), client.send('Target.getTargets'),
   ]);
   let nativeDump = null;
   if (memoryInfra.requested && memoryInfra.available && filename) {
@@ -160,7 +160,7 @@ async function checkpoint(final = false) {
       networkRecording,
       phase, nativeSampling, memoryInfra,
       checkpoint: 'Neutral pointer/blur, Home / Sky light, look/fonts ready, 2 s then no active decode/bitmap for 1 s; deferred idle observed',
-      metricOrder: 'Heap/native counters immediately after double GC; full ownership snapshot next',
+      metricOrder: 'Heap/native counters and renderer process memory after double GC, before full ownership snapshot/trace',
       snapshotPolicy: 'Every checkpoint counted; full graph saved at N=0,10,20,... and final',
       instrumentation: 'Numeric/weak page counters; all listener remote handles released before snapshot',
       concurrentOwnQA: false }, rows,

@@ -13,7 +13,10 @@ export async function captureNativeMemoryDump(client, filename) {
   complete.catch(() => undefined);
   client.on('Tracing.dataCollected', collect);
   try {
-    await client.send('Tracing.start', { categories: 'disabled-by-default-memory-infra', transferMode: 'ReportEvents' });
+    await client.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: {
+      includedCategories: ['disabled-by-default-memory-infra'], excludedCategories: ['*'],
+      traceBufferSizeInKb: 8192, recordMode: 'recordUntilFull',
+    } });
     started = true;
     const dump = await client.send('Tracing.requestMemoryDump', { deterministic: false, levelOfDetail: 'detailed' });
     await client.send('Tracing.end'); started = false;
