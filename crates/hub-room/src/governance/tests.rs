@@ -5024,6 +5024,120 @@ fn denial_scope_cut_comes_from_the_frontier() {
     assert!(!fold.is_effective(concurrent));
 }
 
+/// [`cast`] with MEMBER holding 70 devices, more chains than a cutoff list
+/// can name (R-SPACE-7): its two, then 68 more from index 5 on.
+fn crowded_cast() -> Vec<Author> {
+    let mut cast = cast();
+    cast.extend((101..=168).map(|seed| Author {
+        key: DeviceKeyBundle::generate(1, &mut Entropy(seed)).unwrap(),
+        account: MEMBER,
+        manifest: super::MEMBER_MANIFEST,
+    }));
+    cast
+}
+
+/// R-SPACE-7: every one of MEMBER's 70 devices of [`crowded_cast`] writes in
+/// the Space, one after the other, then the owner states `kind` against MEMBER listing none of
+/// its Space chains, as `denial.rs` authors it. Returns the story, the
+/// denial and what each device wrote before it.
+fn crowded_denial<'a>(
+    cast: &'a [Author],
+    seed: u64,
+    kind: RoomScopedDenialKind,
+    with_membership: bool,
+) -> (Story<'a>, RoomOperationId, Vec<RoomOperationId>) {
+    let mut story = Story::new(cast, seed, member_bits());
+    let (member, third) = join_both(&mut story);
+    let devices = story.builder.devices_of(MEMBER);
+    assert_eq!(devices.len(), 70);
+    // Each device names the last one's write, so the last write's past holds
+    // them all within the causal-parent bound.
+    let mut before: Vec<RoomOperationId> = Vec::new();
+    for (index, device) in devices.iter().enumerate() {
+        let target = AccountId::from_bytes([u8::try_from(index).unwrap() + 30; 32]);
+        let parents = before.last().map_or(vec![member, third], |last| vec![*last]);
+        before.push(story.invite(*device, target, parents));
+    }
+    story.tick();
+    let action = RoomScopedDenialAction {
+        version: WireVersion::new(),
+        kind,
+        subject_account_id: MEMBER,
+        grant_operation_id: with_membership.then_some(member),
+        cutoffs: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::denial(&action).unwrap();
+    let denial = story.space_record(0, &control, vec![before[69]]);
+    (story, denial, before)
+}
+
+/// R-SPACE-7 (P-SPACE-AUTHZ slice AZ0): an account with 70 live Space
+/// chains is kicked. The kick stands, cuts every chain at its top in the
+/// kick's frontier, keeps what each device wrote before it, and whatever
+/// any device writes after it or concurrently with it has no effect.
+#[test]
+fn account_with_seventy_chains_can_be_kicked() {
+    let cast = crowded_cast();
+    let (mut story, kick, before) =
+        crowded_denial(&cast, 74, RoomScopedDenialKind::GRANT_REVOKED, true);
+    let devices = story.builder.devices_of(MEMBER);
+    let after: Vec<RoomOperationId> = devices
+        .iter()
+        .map(|device| story.invite(*device, THIRD, vec![kick]))
+        .collect();
+    let concurrent = story.invite(devices[69], THIRD, vec![before[69]]);
+
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.membership(MEMBER), None);
+    for kept in &before {
+        assert_eq!(verdict(&evaluator, *kept), GovernanceVerdict::Effective);
+    }
+    for later in &after {
+        assert_eq!(
+            verdict(&evaluator, *later),
+            no_effect(ScopedRejectReason::AfterDenialCutoff)
+        );
+    }
+    assert!(!verdict(&evaluator, concurrent).is_effective());
+    let state = evaluator.state();
+    let cutoffs = &state.denial(kick).expect("the kick has effect").cutoffs;
+    for device in &devices {
+        let key = &cast[*device].key;
+        let top = if *device == 2 { 2 } else { 1 };
+        assert_eq!(cutoffs.cutoff(None, key.device_id(), key.generation()), top);
+    }
+}
+
+/// R-SPACE-7: an account with 70 live Space chains is banned. The ban
+/// stands and ends the membership, nothing any device writes after it has
+/// effect, and a fresh invite cannot bring the account back.
+#[test]
+fn account_with_seventy_chains_can_be_banned() {
+    let cast = crowded_cast();
+    let (mut story, ban, before) =
+        crowded_denial(&cast, 75, RoomScopedDenialKind::ACCOUNT_BANNED, false);
+    let devices = story.builder.devices_of(MEMBER);
+    let after: Vec<RoomOperationId> = devices
+        .iter()
+        .map(|device| story.invite(*device, THIRD, vec![ban]))
+        .collect();
+    let rejoin_invite = story.invite(0, MEMBER, vec![ban]);
+    let rejoin = story.accept(devices[69], rejoin_invite, vec![rejoin_invite]);
+
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, ban), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.membership(MEMBER), None);
+    for kept in &before {
+        assert_eq!(verdict(&evaluator, *kept), GovernanceVerdict::Effective);
+    }
+    for later in &after {
+        assert!(!verdict(&evaluator, *later).is_effective());
+    }
+    assert!(!verdict(&evaluator, rejoin).is_effective());
+}
+
 /// Members read and write channels, nothing more: what a role gives beyond
 /// it is what a loss of the role takes (P-SPACE-AUTHZ tests).
 fn plain_member_bits() -> RoomPermissions {
