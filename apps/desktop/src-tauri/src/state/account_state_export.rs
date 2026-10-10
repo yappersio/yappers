@@ -240,25 +240,24 @@ impl DesktopState {
                     ("mailbox-settings", "mailbox-settings.json"),
                 ] {
                     use std::io::Read as _;
-                    let value = match std::fs::File::open(
-                        self.app.store().data_dir().join(file_name),
-                    ) {
-                        Ok(file) => {
-                            let mut bytes = Vec::new();
-                            file.take(512 * 1024 + 1)
-                                .read_to_end(&mut bytes)
-                                .map_err(|_| error("account_export_preferences_unavailable"))?;
-                            if bytes.len() > 512 * 1024 {
-                                return Err(error("account_export_preferences_invalid"));
+                    let value =
+                        match std::fs::File::open(self.app.store().data_dir().join(file_name)) {
+                            Ok(file) => {
+                                let mut bytes = Vec::new();
+                                file.take(512 * 1024 + 1)
+                                    .read_to_end(&mut bytes)
+                                    .map_err(|_| error("account_export_preferences_unavailable"))?;
+                                if bytes.len() > 512 * 1024 {
+                                    return Err(error("account_export_preferences_invalid"));
+                                }
+                                let value: serde_json::Value = serde_json::from_slice(&bytes)
+                                    .map_err(|_| error("account_export_preferences_unavailable"))?;
+                                serde_json::to_string(&value)
+                                    .map_err(|_| error("account_export_preferences_unavailable"))?
                             }
-                            let value: serde_json::Value = serde_json::from_slice(&bytes)
-                                .map_err(|_| error("account_export_preferences_unavailable"))?;
-                            serde_json::to_string(&value)
-                                .map_err(|_| error("account_export_preferences_unavailable"))?
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "null".to_owned(),
-                        Err(_) => return Err(error("account_export_preferences_unavailable")),
-                    };
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "null".to_owned(),
+                            Err(_) => return Err(error("account_export_preferences_unavailable")),
+                        };
                     documents.insert(key.to_owned(), value);
                 }
                 let policy = self
