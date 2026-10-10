@@ -48,6 +48,19 @@ pub(crate) enum BackupExchangeError {
     State,
     #[error("no device of the backup buddy answered")]
     Unreachable,
+    /// Every device of the buddy that was dialed runs a build without backup
+    /// buddies (D7, `PeerLacksProtocol`): it needs to update.
+    #[error("the backup buddy needs to update")]
+    PeerLacksProtocol,
+}
+
+impl BackupExchangeError {
+    const fn is_peer_lacks_protocol(&self) -> bool {
+        matches!(
+            self,
+            Self::Connect(hub_net::HubConnectError::PeerLacksProtocol(_))
+        )
+    }
 }
 
 /// What one meeting with a buddy established.
@@ -255,12 +268,18 @@ pub(super) async fn meet(
             .map_err(|_| BackupExchangeError::State)?;
     let providers = crate::profile_photo::participants(app, local, local_endpoint, peer, None)
         .map_err(|_| BackupExchangeError::Unauthorized)?;
+    // Whether every device dialed refused the protocol: the buddy needs to update.
+    let mut lacks_protocol = None;
     for provider in providers {
         let Ok(address) = crate::profile_photo::provider_address(app, local, peer, provider) else {
             continue;
         };
         let attempt = meet_device(app, endpoint, address, local, peer, &own, own_copy.as_ref());
-        if let Ok(outcome) = attempt.await {
+        let attempt = attempt.await;
+        if let Err(error) = &attempt {
+            *lacks_protocol.get_or_insert(true) &= error.is_peer_lacks_protocol();
+        }
+        if let Ok(outcome) = attempt {
             if outcome == MeetOutcome::Verified
                 && let Some((held, _)) = &own_copy
             {
@@ -277,7 +296,11 @@ pub(super) async fn meet(
             return Ok(outcome);
         }
     }
-    Err(BackupExchangeError::Unreachable)
+    Err(if lacks_protocol == Some(true) {
+        BackupExchangeError::PeerLacksProtocol
+    } else {
+        BackupExchangeError::Unreachable
+    })
 }
 
 async fn meet_device(

@@ -10,6 +10,8 @@
 //                the invitation cannot be used: the state, and nothing to press
 //   unreachable  nobody could be asked (offline, or the inviter's device is away), or the
 //                lookup was refused outright: the state, and Try again
+//   needsUpdate  the link's device runs a build without previews: the state, and nothing to
+//                press; the refusal is remembered, so asking again would answer the same
 //   plain        previews are off: the card says only what kind of link it is, and Join goes
 //                to the join screen, which does the asking
 
@@ -31,7 +33,8 @@ export type InviteCardTone =
   | "revoked"
   | "notForYou"
   | "invalid"
-  | "unreachable";
+  | "unreachable"
+  | "needsUpdate";
 
 export type InviteCardAction = "join" | "open" | "retry";
 
@@ -95,6 +98,7 @@ export function inviteCardFacts(state: InviteCardState): InviteCardFacts {
         case "revoked":
         case "notForYou":
         case "invalid":
+        case "needsUpdate":
           return { ...shown, tone: preview.status, action: null };
       }
     }

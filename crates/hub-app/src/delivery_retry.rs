@@ -166,6 +166,10 @@ pub enum ExactDeliveryLane {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ExactDeliveryFailureStage {
     RouteAuthority,
+    /// The peer's build does not speak the dialed protocol (D7): it needs to
+    /// update; the dial is not made again while that is remembered. Ordered
+    /// before `Connect`, so a definite answer outranks a network failure.
+    PeerLacksProtocol,
     Connect,
     Stream,
     Frame,
@@ -535,6 +539,7 @@ fn classify_connect_error(error: &HubConnectError) -> (ExactDeliveryFailureStage
         HubConnectError::Resource(error) => classify_resource_error(error),
         HubConnectError::Timeout => (ExactDeliveryFailureStage::Timeout, 11),
         HubConnectError::Connect(_) => (ExactDeliveryFailureStage::Connect, 10),
+        HubConnectError::PeerLacksProtocol(_) => (ExactDeliveryFailureStage::PeerLacksProtocol, 12),
     }
 }
 

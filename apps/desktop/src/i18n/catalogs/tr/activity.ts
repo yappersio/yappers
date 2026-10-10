@@ -47,6 +47,7 @@ export const activityMessages: MessageCatalog["activity"] = {
       case "confirmation_pending": return "Kişinin cihazının iletimi doğrulaması bekleniyor.";
       case "confirmation_unverified": return "Gelen yanıt iletimi doğrulamadı.";
       case "peer_unreachable": return "Kişinin cihazıyla bağlantı tamamlanamadı.";
+      case "peer_needs_update": return "Kişi bunun için Yappers'ı güncellemeli.";
       case "local_failure": return "Bu denemede iletim tamamlanamadı.";
       case "delivery_stopped": return "Otomatik iletim denemeleri durdu. Gerekirse tekrar göndermek için konuşmayı açın.";
       case "local_receipt_missing": return "Bu cihazda iletim kaydı var, ancak yerel alındı ayrıntıları yok. Kayıt, özgün içeriği içermiyor.";

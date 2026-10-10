@@ -317,6 +317,14 @@ describe("a call that ended", () => {
     expect(h.store.getState().state.call?.callId).toBe("e".repeat(32));
     expect(h.logStore.getState().peers[PEER]?.[0]).not.toHaveProperty("reason");
   });
+  it("names the callee who needs to update when no device could take the call", async () => {
+    const h = harness(); h.owner.start("acc-1"); await h.settle();
+    await loadDmCallLog(h.logStore, PEER); h.handlers.changed?.(state({}));
+    h.handlers.ended?.({ ...ended("unavailable", "outgoing"), reason: "peer_needs_update" });
+    expect(h.notices).toHaveLength(1);
+    expect(h.notices[0]!.title).toBe("Aiko needs to update Yappers for this.");
+    expect(h.logStore.getState().peers[PEER]?.[0]?.outcome).toBe("unavailable");
+  });
   it("rejects an untracked reason after same-account ABA and an untracked busy event", async () => {
     const h = harness(); h.owner.start("acc-1"); await h.settle(); h.handlers.changed?.(state({}));
     const oldEnded = h.handlers.ended!;

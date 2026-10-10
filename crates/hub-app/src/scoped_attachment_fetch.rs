@@ -346,6 +346,11 @@ pub enum ScopedAttachmentTransferError {
     /// transport failure occurred.
     #[error("connecting to the provider's endpoint over iroh-blobs failed")]
     Connect,
+    /// The provider's build does not speak [`iroh_blobs::ALPN`] (D7,
+    /// `PeerLacksProtocol`): it needs to update. Remembered, so this holder
+    /// is not dialed again for it until the refusal expires.
+    #[error("the provider's endpoint does not speak iroh-blobs; it needs to update")]
+    PeerLacksProtocol,
     #[error(transparent)]
     Blob(#[from] BlobStoreError),
     /// The holder took longer than its deadline for one range
@@ -1313,10 +1318,14 @@ async fn attempt_scoped_attachment_range(
     range: PreparedSpaceBlobRange,
 ) -> Result<(), ScopedAttachmentTransferError> {
     let remote = endpoint_addr_from_device_route(provider_endpoint_id, None)?;
-    let connection = endpoint
-        .connect(remote, iroh_blobs::ALPN)
+    let connection = hub_net::connect_alpn(endpoint, remote, iroh_blobs::ALPN)
         .await
-        .map_err(|_connect_error| ScopedAttachmentTransferError::Connect)?;
+        .map_err(|error| match error {
+            hub_net::AlpnConnectError::PeerLacksProtocol(_) => {
+                ScopedAttachmentTransferError::PeerLacksProtocol
+            }
+            hub_net::AlpnConnectError::Connect(_) => ScopedAttachmentTransferError::Connect,
+        })?;
     Ok(blobs.execute_space_blob_range(connection, range).await?)
 }
 

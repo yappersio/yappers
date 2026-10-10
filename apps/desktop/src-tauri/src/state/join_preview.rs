@@ -155,6 +155,7 @@ fn scoped_join_preview_response(preview: ScopedJoinPreview) -> ScopedJoinPreview
         ScopedJoinPreviewStatus::NotForYou => ("notForYou", None),
         ScopedJoinPreviewStatus::Invalid => ("invalid", None),
         ScopedJoinPreviewStatus::Unreachable => ("unreachable", None),
+        ScopedJoinPreviewStatus::NeedsUpdate => ("needsUpdate", None),
     };
     let link = preview.link;
     ScopedJoinPreviewResponse {
@@ -259,6 +260,7 @@ mod tests {
             (ScopedJoinPreviewStatus::Revoked, "revoked"),
             (ScopedJoinPreviewStatus::NotForYou, "notForYou"),
             (ScopedJoinPreviewStatus::Unreachable, "unreachable"),
+            (ScopedJoinPreviewStatus::NeedsUpdate, "needsUpdate"),
             (
                 ScopedJoinPreviewStatus::AlreadyMember(None),
                 "alreadyMember",

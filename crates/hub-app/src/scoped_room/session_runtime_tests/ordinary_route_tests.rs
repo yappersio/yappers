@@ -143,6 +143,7 @@ async fn ordinary_attempt(
         None,
     )
     .await
+    .ok()
 }
 
 #[tokio::test(start_paused = true)]
@@ -206,6 +207,62 @@ async fn ordinary_member_without_a_current_card_keeps_endpoint_only_discovery() 
         *attempts.lock().unwrap(),
         vec![endpoint_addr_from_id(member.endpoint_id()).unwrap()]
     );
+}
+
+/// Refuses every dial: as a build without the session protocol does in the
+/// handshake (D7), or as an unreachable peer.
+struct RefusingDialer {
+    lacks_protocol: bool,
+}
+
+impl ScopedDialer for RefusingDialer {
+    fn dial<'a>(
+        &'a self,
+        remote: IrohEndpointAddr,
+        alpn: &'a [u8],
+    ) -> ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
+        let error = if self.lacks_protocol {
+            ScopedLinkError::PeerLacksProtocol(hub_net::PeerLacksProtocol::new(remote.id, alpn))
+        } else {
+            ScopedLinkError::Unreachable
+        };
+        Box::pin(async move { Err(error) })
+    }
+}
+
+/// D7: a member whose every endpoint refuses the session protocol is told
+/// apart from an unreachable one, so the scheduler waits out the remembered
+/// refusal instead of redialing it on the backoff.
+#[tokio::test(start_paused = true)]
+async fn ordinary_member_lacking_the_session_protocol_is_told_apart_from_unreachable() {
+    let owner = TestAccount::create("d7-session-owner").await;
+    let member = TestAccount::create("d7-session-member").await;
+    let (room_id, _) = join_space(&owner, &member, test_now_ms());
+    for (lacks_protocol, expected) in [
+        (
+            true,
+            session_runtime::OutboundAttemptFailure::PeerLacksProtocol,
+        ),
+        (false, session_runtime::OutboundAttemptFailure::Other),
+    ] {
+        let attempt = session_runtime::run_outbound_attempt(
+            Arc::clone(&owner.app),
+            Arc::new(RefusingDialer { lacks_protocol }) as Arc<dyn ScopedDialer>,
+            Arc::clone(&owner.device),
+            owner.account_id(),
+            (
+                room_id,
+                session_runtime::SessionPeer::Member(member.account_id()),
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(
+            attempt.err(),
+            Some(expected),
+            "lacks protocol: {lacks_protocol}"
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]

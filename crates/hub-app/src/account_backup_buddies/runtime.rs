@@ -12,7 +12,7 @@ use hub_core::ids::AccountId;
 use hub_net::IrohEndpoint;
 use tokio::time::Instant;
 
-use super::protocol::{MeetOutcome, meet};
+use super::protocol::{BackupExchangeError, MeetOutcome, meet};
 use crate::HubApp;
 
 const TICK: Duration = Duration::from_secs(10 * 60);
@@ -121,6 +121,12 @@ async fn meet_due(
             Ok(Ok(MeetOutcome::Verified | MeetOutcome::Exchanged)) => Due {
                 at: Instant::now() + VERIFIED_FOR,
                 failures: 0,
+            },
+            // A buddy whose build lacks the protocol is met again once the
+            // remembered refusal expires (D7).
+            Ok(Err(BackupExchangeError::PeerLacksProtocol)) => Due {
+                at: Instant::now() + hub_net::PEER_LACKS_PROTOCOL_TTL,
+                failures: schedule.get(&buddy.account).map_or(0, |due| due.failures),
             },
             // A refusal or an unreachable buddy is retried later, never in a tight loop.
             Ok(Ok(MeetOutcome::Refused) | Err(_)) | Err(_) => {

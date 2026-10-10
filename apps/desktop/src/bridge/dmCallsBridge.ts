@@ -157,7 +157,8 @@ export interface DmCallOwner {
   localDeviceGeneration: number;
   callSession: string;
 }
-export const DM_CALL_END_REASONS = ["blocked_locally", "contact_ended", "authority_changed"] as const;
+/** `peer_needs_update`: no device of the callee could be rung, and one runs a build without calls. */
+export const DM_CALL_END_REASONS = ["blocked_locally", "contact_ended", "authority_changed", "peer_needs_update"] as const;
 export type DmCallEndReason = (typeof DM_CALL_END_REASONS)[number];
 export interface DmCallEnded { owner: DmCallOwner; entry: DmCallLogEntry; reason: DmCallEndReason | null }
 export interface DmCallInitiation { owner: DmCallOwner; callId: string }

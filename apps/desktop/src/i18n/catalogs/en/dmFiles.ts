@@ -33,6 +33,8 @@ export const dmFilesMessages = {
         return "This file cannot be downloaded from the removed sending device.";
       case "dm_attachment_transfer_failed":
         return "The download was interrupted.";
+      case "peer_needs_update":
+        return "The sender needs to update Yappers for this.";
       case "dm_attachment_network_unavailable":
         return "The network is unavailable on this device right now.";
       case "dm_attachment_storage_unavailable":

@@ -46,8 +46,8 @@ use std::{
 
 use hub_app::{
     ScopedAttachmentExportOutcome, ScopedAttachmentFetchError, ScopedAttachmentState,
-    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageSent,
-    ScopedOutgoingAttachment,
+    ScopedAttachmentTransferError, ScopedMessageAttachmentReference, ScopedMessageContent,
+    ScopedMessageSent, ScopedOutgoingAttachment,
 };
 use hub_core::ids::{RoomChannelId, RoomId, RoomOperationId};
 use hub_crypto::DeviceKeyBundle;
@@ -236,6 +236,9 @@ fn scoped_attachment_fetch_error_kind(error: &ScopedAttachmentFetchError) -> Sco
         E::ContentUnavailable => ScopedErrorKind::AttachmentContentUnavailable,
         E::NoConnectedPeer => ScopedErrorKind::AttachmentNoConnectedPeer,
         E::EveryPeerRefused(_) => ScopedErrorKind::AttachmentPeersRefused,
+        E::EveryTransferFailed(ScopedAttachmentTransferError::PeerLacksProtocol) => {
+            ScopedErrorKind::PeerNeedsUpdate
+        }
         E::EveryTransferFailed(_) => ScopedErrorKind::AttachmentTransfersFailed,
         E::MessageNotFound | E::AttachmentNotReferenced => ScopedErrorKind::NotFound,
         E::MessageDeleted
@@ -1480,7 +1483,7 @@ mod tests {
 
     #[test]
     fn attachment_fetch_failures_have_distinct_actionable_codes() {
-        use hub_app::{ScopedAttachmentPermitRequestError, ScopedAttachmentTransferError};
+        use hub_app::ScopedAttachmentPermitRequestError;
 
         let cases = [
             (
@@ -1502,6 +1505,12 @@ mod tests {
                     ScopedAttachmentTransferError::Connect,
                 ),
                 "scoped_attachment_transfers_failed",
+            ),
+            (
+                ScopedAttachmentFetchError::EveryTransferFailed(
+                    ScopedAttachmentTransferError::PeerLacksProtocol,
+                ),
+                "peer_needs_update",
             ),
         ];
         let mut codes = std::collections::HashSet::new();

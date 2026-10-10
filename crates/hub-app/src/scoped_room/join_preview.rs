@@ -165,6 +165,10 @@ pub enum ScopedJoinPreviewStatus {
     Invalid,
     /// Nobody answered, or the answering device is busy.
     Unreachable,
+    /// The link's device runs a build without join previews: it refused the
+    /// preview protocol in the handshake (D7, `PeerLacksProtocol`) and needs
+    /// to update. Remembered, so it is not asked again until that expires.
+    NeedsUpdate,
 }
 
 /// What a link joins.
@@ -409,14 +413,21 @@ async fn remote_preview(
         Ok(remote) => {
             let exchange = request_preview(network.dialer, remote, &request);
             match tokio::time::timeout(PREVIEW_EXCHANGE_DEADLINE, exchange).await {
-                Ok(result) => result.map_err(|error| error.to_string()),
+                Ok(Err(PreviewExchangeError::Link(ScopedLinkError::PeerLacksProtocol(
+                    refusal,
+                )))) => {
+                    tracing::debug!(%refusal, "scoped join preview: the link's device needs to update");
+                    Ok(None)
+                }
+                Ok(result) => result.map(Some).map_err(|error| error.to_string()),
                 Err(_elapsed) => Err("timed out".to_owned()),
             }
         }
         Err(error) => Err(error.to_string()),
     };
     let status = match asked {
-        Ok(response) => remote_status(response),
+        Ok(Some(response)) => remote_status(response),
+        Ok(None) => ScopedJoinPreviewStatus::NeedsUpdate,
         Err(error) => {
             tracing::debug!(%error, "scoped join preview: the link's device did not answer");
             ScopedJoinPreviewStatus::Unreachable

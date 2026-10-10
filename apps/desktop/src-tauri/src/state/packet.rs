@@ -702,6 +702,7 @@ fn retry_outcome_snapshot(
     let failure_stage = failure.map(|failure| match failure.stage {
         hub_app::ExactDeliveryFailureStage::RouteAuthority => "route_authority",
         hub_app::ExactDeliveryFailureStage::Connect => "connect",
+        hub_app::ExactDeliveryFailureStage::PeerLacksProtocol => "peer_lacks_protocol",
         hub_app::ExactDeliveryFailureStage::Stream => "stream",
         hub_app::ExactDeliveryFailureStage::Frame => "frame",
         hub_app::ExactDeliveryFailureStage::Resource => "resource",
@@ -710,6 +711,7 @@ fn retry_outcome_snapshot(
     });
     let reason = match failure_stage {
         Some("receipt_settlement") => "confirmation_unverified",
+        Some("peer_lacks_protocol") => "peer_needs_update",
         Some("connect" | "stream" | "timeout") => "peer_unreachable",
         Some(_) => "local_failure",
         None if report.failed_routes > 0 => "local_failure",

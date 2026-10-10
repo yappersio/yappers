@@ -52,6 +52,7 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
       notForYou: "Sana ait değil",
       invalid: "Geçersiz",
       unreachable: "Ulaşılamıyor",
+      needsUpdate: "Güncelleme gerekli",
     },
     details: {
       expired: "Bu davetin süresi dolmuş.",
@@ -59,6 +60,7 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
       notForYou: "Bu davet başka biri için hazırlanmış.",
       invalid: "Bu geçerli bir davet bağlantısı değil.",
       unreachable: "Denetlemek için kimseye ulaşılamadı.",
+      needsUpdate: "Paylaşan cihaz bunun için Yappers'ı güncellemeli.",
     },
   },
 

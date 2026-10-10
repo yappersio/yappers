@@ -701,6 +701,9 @@ export const scopedSpacesMessages = {
         return "Space members could not provide this file right now.";
       case "scoped_attachment_transfers_failed":
         return "The file download was interrupted.";
+      // A dial the other side refused: its build lacks the protocol (P-FORWARD-COMPAT D7).
+      case "peer_needs_update":
+        return "The other side needs to update Yappers for this.";
       case "scoped_storage_unavailable":
         return "Local storage is unavailable on this device right now.";
       case "scoped_audio_unavailable":

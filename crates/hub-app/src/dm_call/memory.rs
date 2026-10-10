@@ -10,7 +10,7 @@ use hub_net::live_audio::CallSignal;
 use tokio::sync::mpsc;
 
 use super::{
-    DmCallTransport, RingTarget,
+    DmCallTransport, RingDialFailure, RingTarget,
     link::{LinkCommand, LinkEvent, LinkEvents, LinkId, RingSession},
 };
 use crate::HubApp;
@@ -54,6 +54,8 @@ struct MemoryDevice {
     device_id: DeviceId,
     app: Weak<HubApp>,
     online: bool,
+    /// The device runs a build without the call protocol (D7).
+    lacks_call_protocol: bool,
 }
 
 impl MemoryNetwork {
@@ -71,6 +73,7 @@ impl MemoryNetwork {
             device_id,
             app: Arc::downgrade(app),
             online: true,
+            lacks_call_protocol: false,
         });
         app.dm_calls()
             .attach(DmCallTransport::Memory(MemoryTransport {
@@ -86,6 +89,16 @@ impl MemoryNetwork {
         for device in self.devices().iter_mut() {
             if device.device_id == device_id {
                 device.online = false;
+            }
+        }
+    }
+
+    /// Makes `device_id` refuse the call protocol, as a build without it
+    /// does in the handshake (D7).
+    pub(crate) fn lack_call_protocol(&self, device_id: DeviceId) {
+        for device in self.devices().iter_mut() {
+            if device.device_id == device_id {
+                device.lacks_call_protocol = true;
             }
         }
     }
@@ -124,16 +137,25 @@ impl MemoryTransport {
 
     /// Rings `device_id`: its application gets the other side of a fresh
     /// ring, `None` while it is offline.
-    pub(super) fn dial(&self, call_id: AudioSessionId, device_id: DeviceId) -> Option<RingSession> {
-        let app = self
-            .network
-            .devices()
-            .iter()
-            .find(|device| device.device_id == device_id && device.online)
-            .and_then(|device| device.app.upgrade())?;
+    pub(super) fn dial(
+        &self,
+        call_id: AudioSessionId,
+        device_id: DeviceId,
+    ) -> Result<RingSession, RingDialFailure> {
+        let app = {
+            let devices = self.network.devices();
+            let device = devices
+                .iter()
+                .find(|device| device.device_id == device_id && device.online)
+                .ok_or(RingDialFailure::Unreachable)?;
+            if device.lacks_call_protocol {
+                return Err(RingDialFailure::PeerLacksProtocol);
+            }
+            device.app.upgrade().ok_or(RingDialFailure::Unreachable)?
+        };
         let (caller, callee) = MemoryRing::pair();
         super::incoming_ring(&app, RingSession::Memory(callee), self.account_id, call_id);
-        Some(RingSession::Memory(caller))
+        Ok(RingSession::Memory(caller))
     }
 }
 

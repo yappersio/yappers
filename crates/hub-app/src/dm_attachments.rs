@@ -202,6 +202,10 @@ pub enum DirectMessageAttachmentFetchError {
     /// within 15 seconds.
     #[error("the sender's device cannot be reached")]
     ProviderUnreachable,
+    /// The sender's device runs a build that does not speak the file
+    /// protocol (D7, `PeerLacksProtocol`): it needs to update.
+    #[error("the sender's device needs to update to provide the file")]
+    ProviderNeedsUpdate,
     /// The sender's device was reached, but the transfer failed: refused
     /// (the sender no longer holds the file) or cut off.
     #[error("the transfer from the sender's device failed: {0}")]
@@ -447,11 +451,18 @@ pub(crate) async fn fetch_direct_message_attachment(
         SpaceBlobFetchPreparation::Remote(prepared) => {
             let connection = tokio::time::timeout(
                 PROVIDER_CONNECT_TIMEOUT,
-                endpoint.connect(provider.clone(), iroh_blobs::ALPN),
+                hub_net::connect_alpn(endpoint, provider.clone(), iroh_blobs::ALPN),
             )
             .await
             .map_err(|_| DirectMessageAttachmentFetchError::ProviderUnreachable)?
-            .map_err(|_| DirectMessageAttachmentFetchError::ProviderUnreachable)?;
+            .map_err(|error| match error {
+                hub_net::AlpnConnectError::PeerLacksProtocol(_) => {
+                    DirectMessageAttachmentFetchError::ProviderNeedsUpdate
+                }
+                hub_net::AlpnConnectError::Connect(_) => {
+                    DirectMessageAttachmentFetchError::ProviderUnreachable
+                }
+            })?;
             blobs
                 .execute_space_blob_fetch(connection, prepared)
                 .await

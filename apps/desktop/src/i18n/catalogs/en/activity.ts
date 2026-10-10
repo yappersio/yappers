@@ -46,6 +46,7 @@ export const activityMessages = {
       case "confirmation_pending": return "Waiting for the contact's device to confirm delivery.";
       case "confirmation_unverified": return "The reply did not confirm delivery.";
       case "peer_unreachable": return "A connection to the contact's device could not be completed.";
+      case "peer_needs_update": return "The contact needs to update Yappers for this.";
       case "local_failure": return "This attempt could not complete delivery.";
       case "delivery_stopped": return "Automatic delivery attempts have stopped. Open the conversation to resend if needed.";
       case "local_receipt_missing": return "This device has a delivery record but no local receipt details. The record does not include the original content.";

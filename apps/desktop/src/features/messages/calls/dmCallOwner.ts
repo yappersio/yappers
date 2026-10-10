@@ -84,6 +84,10 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
 
   function handleEnded({ entry, reason }: DmCallEnded) {
     recordDmCallEnded(deps.logStore, entry);
+    if (reason === "peer_needs_update") {
+      deps.notify({ tone: "warning", title: deps.messages().calls.peerNeedsUpdate(deps.peerName(entry.peerAccountId)), dedupeKey: `dm-call:${entry.callId}` });
+      return;
+    }
     if (reason !== null) {
       deps.notify({ tone: "warning", title: deps.messages().calls.authorizationEnded[reason], dedupeKey: `dm-call:${entry.callId}` });
       return;

@@ -119,7 +119,7 @@ describe("the card for each answer", () => {
   });
 
   it("offers nothing to press for an invitation that cannot be used", () => {
-    for (const status of ["expired", "revoked", "notForYou", "invalid"] as const) {
+    for (const status of ["expired", "revoked", "notForYou", "invalid", "needsUpdate"] as const) {
       expect(inviteCardFacts(answer(status)), status).toMatchObject({ tone: status, action: null });
     }
   });

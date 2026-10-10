@@ -90,6 +90,15 @@ impl PeerState {
         }
         self.failures = self.failures.saturating_add(1);
         self.pending = true;
+        if code == PEER_NEEDS_UPDATE {
+            // D7: the device's build lacks DM history. Asked again once the remembered
+            // refusal expires, or at its next account exchange, which a dial answered from
+            // memory costs nothing.
+            self.due = Instant::now() + hub_net::PEER_LACKS_PROTOCOL_TTL;
+            self.status.syncing = false;
+            self.status.error = Some(code);
+            return;
+        }
         let base = retry_delay(self.failures);
         let sample = u32::from_le_bytes(
             self.status.device_id.as_bytes()[..4]
@@ -150,6 +159,9 @@ impl PeerState {
     }
 }
 
+/// The failure code of a device whose build lacks DM history (D7).
+const PEER_NEEDS_UPDATE: &str = "peer_needs_update";
+
 fn retry_delay(failures: u8) -> Duration {
     capped_doubling(
         u32::from(failures),
@@ -161,7 +173,10 @@ fn retry_delay(failures: u8) -> Duration {
 
 fn failure_code(error: &DmHistoryError) -> &'static str {
     match error {
-        DmHistoryError::Connect(_) => "peer_unavailable_or_needs_update",
+        DmHistoryError::Connect(error) if error.peer_lacks_protocol().is_some() => {
+            PEER_NEEDS_UPDATE
+        }
+        DmHistoryError::Connect(_) => "peer_unavailable",
         DmHistoryError::Busy => "peer_busy",
         DmHistoryError::Cancelled => "session_cancelled",
         DmHistoryError::Identity | DmHistoryError::Authority(_) => "authority_changed",

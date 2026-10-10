@@ -490,6 +490,7 @@ fn ended_dto(record: DmCallRecord) -> DmCallEndedDto {
             DmCallEndReason::BlockedLocally => "blocked_locally",
             DmCallEndReason::ContactEnded => "contact_ended",
             DmCallEndReason::AuthorityChanged => "authority_changed",
+            DmCallEndReason::PeerNeedsUpdate => "peer_needs_update",
         }),
     }
 }

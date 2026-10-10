@@ -98,9 +98,13 @@ async fn bind_probe_endpoint(
 
 /// A failed resolve as the probe reports it: no connection, or none in time,
 /// is a route that does not answer; a connection that answers otherwise than
-/// a mailbox does is no mailbox.
+/// a mailbox does is no mailbox, as is an endpoint that refuses the mailbox
+/// protocol in the handshake (D7: no mailbox, or one too old to serve it).
 fn classify(error: MailboxClientError) -> MailboxProbeError {
     match error {
+        MailboxClientError::Connect(crate::HubConnectError::PeerLacksProtocol(_)) => {
+            MailboxProbeError::NotAMailbox(error)
+        }
         MailboxClientError::Connect(_) | MailboxClientError::Timeout => {
             MailboxProbeError::Unreachable
         }
@@ -138,6 +142,19 @@ mod tests {
         assert!(matches!(
             classify(MailboxClientError::InvalidResponse),
             MailboxProbeError::NotAMailbox(MailboxClientError::InvalidResponse)
+        ));
+        // D7: an endpoint that refuses the mailbox protocol answered.
+        let refusal = crate::PeerLacksProtocol::new(
+            iroh::SecretKey::from_bytes(&[0xd7; 32]).public(),
+            crate::HubProtocol::Mailbox.alpn(),
+        );
+        assert!(matches!(
+            classify(MailboxClientError::Connect(
+                HubConnectError::PeerLacksProtocol(refusal)
+            )),
+            MailboxProbeError::NotAMailbox(MailboxClientError::Connect(
+                HubConnectError::PeerLacksProtocol(_)
+            ))
         ));
     }
 }

@@ -13,6 +13,8 @@ export const callsMessages = {
     contact_ended: "The call ended because this friendship is no longer active.",
     authority_changed: "The call ended because its authorization changed.",
   },
+  // No device of the callee could be rung, and one runs a build without calls.
+  peerNeedsUpdate: (name: string) => `${name} needs to update Yappers for this.`,
   // The call button in the conversation header.
   startCall: (name: string) => `Start a voice call with ${name}`,
   callingThem: (name: string) => `Calling ${name}…`,

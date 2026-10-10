@@ -150,9 +150,13 @@
 //!   the peer's clean close [`PEER_DONE_RETRY`], so a rotation is not undone
 //!   at once; a `BUSY` refusal its own `retry_after_ms`; `UNAUTHORIZED`
 //!   [`UNAUTHORIZED_RETRY`]; a protocol violation [`PROTOCOL_RETRY`]; a
-//!   transport failure none. A peer's `BUSY` close arrives after the S11a
-//!   handshake succeeded, so the session was installed, and its task ends
-//!   almost at once with [`super::ScopedSyncError::ClosedByPeer`] (see
+//!   transport failure none; and a dial that every endpoint of the peer
+//!   refused in the handshake (P-FORWARD-COMPAT D7, `PeerLacksProtocol`)
+//!   `hub_net::PEER_LACKS_PROTOCOL_TTL`, as long as the refusal is
+//!   remembered, so it is never redialed on the backoff. A peer's `BUSY`
+//!   close arrives after the S11a handshake succeeded, so the session was
+//!   installed, and its task ends almost at once with
+//!   [`super::ScopedSyncError::ClosedByPeer`] (see
 //!   [`super::sync`]'s own "Inbound admission control"), which
 //!   [`reap_finished_sessions`] reads. Every end but a transport failure
 //!   also takes the pair out of the recently-sessioned members
@@ -2167,6 +2171,11 @@ impl Drop for InboundSlot {
 /// attempt kind.
 enum OutboundAttemptOutcome {
     Ordinary(Option<ScopedSyncHandle>),
+    /// An ordinary attempt where every endpoint of the peer refused the
+    /// session protocol in the handshake (P-FORWARD-COMPAT D7,
+    /// `PeerLacksProtocol`): its build needs to update, so the pair waits
+    /// out the remembered refusal ([`hub_net::PEER_LACKS_PROTOCOL_TTL`]).
+    OrdinaryPeerLacksProtocol,
     Redemption(Result<ScopedSyncHandle, ScopedInviteRedemptionError>),
     /// ADR 0055 plan slice S25b2: a caller-driven `redeem_join_link`
     /// attempt. Spawned onto this same `outbound_attempts` `JoinSet`, but
@@ -3060,13 +3069,21 @@ async fn run(
                                     bootstrap_failures.remove(&room_id);
                                 }
                             }
-                            Some(OutboundAttemptOutcome::Ordinary(None)) => {
+                            Some(
+                                failed @ (OutboundAttemptOutcome::Ordinary(None)
+                                | OutboundAttemptOutcome::OrdinaryPeerLacksProtocol),
+                            ) => {
                                 if visit_attempt { priorities.note_visit_end(key.0, false, Instant::now()); }
                                 #[cfg(any(test, feature = "scale-lab"))]
                                 super::metrics::record_session_event(
                                     super::metrics::SessionEvent::DialFailed,
                                 );
-                                schedule_retry(&mut retries, key, Instant::now(), None);
+                                let floor = matches!(
+                                    failed,
+                                    OutboundAttemptOutcome::OrdinaryPeerLacksProtocol
+                                )
+                                .then_some(hub_net::PEER_LACKS_PROTOCOL_TTL);
+                                schedule_retry(&mut retries, key, Instant::now(), floor);
                                 if bootstrapping.contains(&key.0) {
                                     *bootstrap_failures.entry(key.0).or_insert(0) += 1;
                                 }
@@ -5140,13 +5157,21 @@ fn full_jitter(ceiling: Duration) -> Duration {
     Duration::from_millis(u64::from_le_bytes(bytes) % ceiling_ms.saturating_add(1))
 }
 
+/// Why an ordinary outbound attempt established nothing: every endpoint of
+/// the peer refused the session protocol (D7), or anything else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OutboundAttemptFailure {
+    PeerLacksProtocol,
+    Other,
+}
+
 /// One outbound attempt: resolve the peer's endpoints, dial and handshake
 /// (bounded by [`SCOPED_SESSION_ESTABLISH_DEADLINE`]), then hand the
-/// established session to [`spawn_scoped_sync`]. Returns `None` -- never an
-/// error the caller must inspect further -- for every failure mode alike (no
+/// established session to [`spawn_scoped_sync`]. Fails with
+/// [`OutboundAttemptFailure::Other`] for every failure mode alike (no
 /// endpoint known yet, dial failure, handshake failure, the deadline): every
 /// one of them is equally "try again later", per the module doc's own
-/// reasoning.
+/// reasoning -- all but the one below.
 ///
 /// ADR 0055 plan slice S37d: a member's active devices are tried in a fresh
 /// random order, each until one answers, so every device of the account is
@@ -5156,6 +5181,12 @@ fn full_jitter(ceiling: Duration) -> Duration {
 /// device's endpoint; `hint` is the endpoint a directory record names for a
 /// Space being fetched, dialed as it is -- the handshake still has to
 /// authenticate the peer the attempt names.
+///
+/// P-FORWARD-COMPAT D7: an attempt where every endpoint of the peer refused
+/// the session protocol in the handshake fails as
+/// [`OutboundAttemptFailure::PeerLacksProtocol`], the one failure the
+/// scheduler does not retry on its backoff; every other is
+/// [`OutboundAttemptFailure::Other`].
 pub(super) async fn run_outbound_attempt(
     app: Arc<HubApp>,
     dialer: Arc<dyn ScopedDialer>,
@@ -5163,7 +5194,7 @@ pub(super) async fn run_outbound_attempt(
     local_account_id: AccountId,
     key: SessionKey,
     hint: Option<IrohEndpointId>,
-) -> Option<ScopedSyncHandle> {
+) -> Result<ScopedSyncHandle, OutboundAttemptFailure> {
     let (room_id, peer) = key;
     let use_cases = app.scoped_rooms();
     let resolved = match (hint, peer) {
@@ -5194,7 +5225,7 @@ pub(super) async fn run_outbound_attempt(
                 ?error,
                 "scoped session runtime: reading a peer's endpoints failed"
             );
-            return None;
+            return Err(OutboundAttemptFailure::Other);
         }
     };
     if endpoint_ids.is_empty() {
@@ -5204,11 +5235,13 @@ pub(super) async fn run_outbound_attempt(
             ?peer,
             "scoped session runtime: no endpoint known for the peer yet"
         );
-        return None;
+        return Err(OutboundAttemptFailure::Other);
     }
 
     let dial_each = async {
         let last = endpoint_ids.len().saturating_sub(1);
+        // Whether every endpoint dialed refused the session protocol.
+        let mut lacks_protocol = None;
         for (index, endpoint_id) in endpoint_ids.into_iter().enumerate() {
             let remote = match (hint, peer) {
                 (None, SessionPeer::Member(peer_account_id)) => ordinary_member_destination(
@@ -5231,6 +5264,7 @@ pub(super) async fn run_outbound_attempt(
                         ?error,
                         "scoped session runtime: a peer's endpoint route is unusable"
                     );
+                    lacks_protocol = Some(false);
                     continue;
                 }
             };
@@ -5241,28 +5275,36 @@ pub(super) async fn run_outbound_attempt(
             let established = if index < last {
                 tokio::time::timeout(ENDPOINT_DIAL_CAP, dial)
                     .await
-                    .ok()
-                    .flatten()
+                    .unwrap_or(Err(OutboundAttemptFailure::Other))
             } else {
                 dial.await
             };
-            if established.is_some() {
-                return established;
+            match established {
+                Ok(established) => return Ok(established),
+                Err(failure) => {
+                    *lacks_protocol.get_or_insert(true) &=
+                        failure == OutboundAttemptFailure::PeerLacksProtocol;
+                }
             }
         }
-        None
+        Err(if lacks_protocol == Some(true) {
+            OutboundAttemptFailure::PeerLacksProtocol
+        } else {
+            OutboundAttemptFailure::Other
+        })
     };
     let outcome = tokio::time::timeout(SCOPED_SESSION_ESTABLISH_DEADLINE, dial_each).await;
     match outcome {
-        Ok(Some((link, session))) => Some(spawn_scoped_sync(app, link, session, device)),
-        Ok(None) => {
+        Ok(Ok((link, session))) => Ok(spawn_scoped_sync(app, link, session, device)),
+        Ok(Err(failure)) => {
             tracing::debug!(
                 account = ?local_account_id,
                 room = ?room_id,
                 ?peer,
+                ?failure,
                 "scoped session runtime: dial or handshake did not establish a session"
             );
-            None
+            Err(failure)
         }
         Err(_elapsed) => {
             tracing::debug!(
@@ -5271,7 +5313,7 @@ pub(super) async fn run_outbound_attempt(
                 ?peer,
                 "scoped session runtime: dial and handshake exceeded the establishment deadline"
             );
-            None
+            Err(OutboundAttemptFailure::Other)
         }
     }
 }
@@ -5361,30 +5403,34 @@ async fn dial_and_handshake(
     local_account_id: AccountId,
     key: SessionKey,
     remote: IrohEndpointAddr,
-) -> Option<(Arc<dyn ScopedLink>, EstablishedScopedSession)> {
-    let link = dialer.dial(remote, ALPN_ROOM_SCOPED_SESSION).await.ok()?;
-    let now_ms = current_time_ms()?;
+) -> Result<(Arc<dyn ScopedLink>, EstablishedScopedSession), OutboundAttemptFailure> {
+    let link = match dialer.dial(remote, ALPN_ROOM_SCOPED_SESSION).await {
+        Ok(link) => link,
+        Err(ScopedLinkError::PeerLacksProtocol(_)) => {
+            return Err(OutboundAttemptFailure::PeerLacksProtocol);
+        }
+        Err(_) => return Err(OutboundAttemptFailure::Other),
+    };
+    let now_ms = current_time_ms().ok_or(OutboundAttemptFailure::Other)?;
     let session = scoped_session_initiate(app, Arc::clone(&link), key.0, device, now_ms)
         .await
-        .ok()?;
+        .map_err(|_| OutboundAttemptFailure::Other)?;
     let answered = SessionPeer::of(
         session.peer_account_id,
         session.peer_device_id,
         local_account_id,
     );
     if answered != key.1 {
-        return None;
+        return Err(OutboundAttemptFailure::Other);
     }
-    Some((link, session))
+    Ok((link, session))
 }
 
-/// Runs [`run_outbound_attempt`] and folds its result into the
-/// [`OutboundAttemptOutcome`] both it and [`redemption_attempt_outcome`]
-/// feed into the shared `outbound_attempts` [`JoinSet`] -- see that type's
-/// own doc. A thin wrapper rather than changing `run_outbound_attempt`'s
-/// own return type: that function is `reconcile_targets`' own established,
-/// separately-reasoned-about attempt shape, and nothing about it needs to
-/// know its result is about to be wrapped.
+/// Runs [`run_outbound_attempt`] and folds its result -- a peer whose every
+/// endpoint lacks the session protocol (D7) told apart -- into the
+/// [`OutboundAttemptOutcome`] both it and
+/// [`redemption_attempt_outcome`] feed into the shared `outbound_attempts`
+/// [`JoinSet`] -- see that type's own doc.
 async fn ordinary_attempt_outcome(
     app: Arc<HubApp>,
     dialer: Arc<dyn ScopedDialer>,
@@ -5394,13 +5440,19 @@ async fn ordinary_attempt_outcome(
     hint: Option<IrohEndpointId>,
     #[cfg(test)] pause: Option<OutboundInstallPause>,
 ) -> OutboundAttemptOutcome {
-    let handle = run_outbound_attempt(app, dialer, device, local_account_id, key, hint).await;
+    let attempt = run_outbound_attempt(app, dialer, device, local_account_id, key, hint).await;
     #[cfg(test)]
-    if let Some(pause) = pause.filter(|_| handle.is_some()) {
+    if let Some(pause) = pause.filter(|_| attempt.is_ok()) {
         pause.created.notify_one();
         pause.release.notified().await;
     }
-    OutboundAttemptOutcome::Ordinary(handle)
+    match attempt {
+        Ok(handle) => OutboundAttemptOutcome::Ordinary(Some(handle)),
+        Err(OutboundAttemptFailure::PeerLacksProtocol) => {
+            OutboundAttemptOutcome::OrdinaryPeerLacksProtocol
+        }
+        Err(OutboundAttemptFailure::Other) => OutboundAttemptOutcome::Ordinary(None),
+    }
 }
 
 /// Runs [`run_redemption_attempt`] and folds its result into the same

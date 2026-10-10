@@ -55,6 +55,7 @@ export const messageBodyMessages = {
       notForYou: "Not for you",
       invalid: "Invalid",
       unreachable: "Unreachable",
+      needsUpdate: "Needs an update",
     },
     details: {
       expired: "This invitation has run out.",
@@ -62,6 +63,7 @@ export const messageBodyMessages = {
       notForYou: "It was made for someone else.",
       invalid: "This isn't a working invitation link.",
       unreachable: "Nobody could be reached to check it.",
+      needsUpdate: "The device that shared it needs to update Yappers for this.",
     },
   },
 

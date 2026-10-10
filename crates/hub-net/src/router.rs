@@ -572,6 +572,11 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
     }
 
     async fn accept(&self, connection: Connection) -> Result<(), iroh::protocol::AcceptError> {
+        // D7: dialing in on this protocol proves the peer speaks it now.
+        crate::peer_protocol::note_peer_speaks_protocol(
+            connection.remote_id(),
+            self.protocol.alpn(),
+        );
         let direct_ip = crate::resources::selected_transport(&connection).direct_ip;
         if let Some(ip) = direct_ip {
             let known = self

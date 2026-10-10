@@ -8,8 +8,8 @@
 // the cursor at the head) are not history to wait for, and a peer that has not answered yet has
 // no head to be short of. A peer whose last attempt failed (`error`) is not worked on right now
 // -- the backend retries it with a growing delay -- so it is not "syncing" either; a code like
-// `peer_unavailable_or_needs_update` is nothing the reader can act on. The progress is the pulled
-// share of what the working peers' logs hold.
+// `peer_unavailable` or `peer_needs_update` is nothing the reader can act on. The progress is the
+// pulled share of what the working peers' logs hold.
 
 import type { DmHistorySyncStatus } from "../../bridge/dmHistorySyncBridge";
 

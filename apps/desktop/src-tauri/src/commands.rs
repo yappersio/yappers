@@ -440,6 +440,7 @@ fn exact_delivery_failure_stage(stage: hub_app::ExactDeliveryFailureStage) -> &'
     match stage {
         hub_app::ExactDeliveryFailureStage::RouteAuthority => "route_authority",
         hub_app::ExactDeliveryFailureStage::Connect => "connect",
+        hub_app::ExactDeliveryFailureStage::PeerLacksProtocol => "peer_lacks_protocol",
         hub_app::ExactDeliveryFailureStage::Stream => "stream",
         hub_app::ExactDeliveryFailureStage::Frame => "frame",
         hub_app::ExactDeliveryFailureStage::Resource => "resource",

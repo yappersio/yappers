@@ -144,7 +144,7 @@ use hub_core::{
 };
 use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{
-    AuthenticatedTransportPeer, HubTransportPath, endpoint_addr_from_device_route,
+    AuthenticatedTransportPeer, HubTransportPath, ScopedLinkError, endpoint_addr_from_device_route,
     voice_link::{
         VoiceLink, VoiceLinkAuthority, VoiceLinkCapacity, VoiceLinkDialer, VoiceLinkError,
         VoiceLinkParticipant, VoiceLinkTransport, accept_voice_link, dial_voice_link,
@@ -1022,12 +1022,19 @@ enum DialFailure {
     Busy {
         retry_after: Duration,
     },
+    /// The peer device's build does not speak the voice link protocol (D7):
+    /// it is not dialed again while the refusal is remembered.
+    PeerLacksProtocol,
     Failed,
 }
 
 impl DialFailure {
     fn of(error: &VoiceLinkError) -> Self {
         match error {
+            VoiceLinkError::Link(ScopedLinkError::PeerLacksProtocol(refusal)) => {
+                tracing::debug!(%refusal, "scoped voice links: a peer device needs to update");
+                Self::PeerLacksProtocol
+            }
             VoiceLinkError::ClosedByPeer {
                 reason,
                 retry_after_ms: Some(retry_after_ms),
@@ -1540,6 +1547,15 @@ impl LinkManager {
                     peer.state = PeerState::Waiting {
                         at: Instant::now() + retry_after,
                         reason: Some(ScopedVoiceLinkRetry::Busy),
+                    };
+                }
+                Flow::Continue
+            }
+            Err(DialFailure::PeerLacksProtocol) => {
+                if let Some(peer) = self.peers.get_mut(&key) {
+                    peer.state = PeerState::Waiting {
+                        at: Instant::now() + hub_net::PEER_LACKS_PROTOCOL_TTL,
+                        reason: Some(ScopedVoiceLinkRetry::Failed),
                     };
                 }
                 Flow::Continue
