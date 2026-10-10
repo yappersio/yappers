@@ -206,6 +206,14 @@ pub struct DocumentPeerCommit {
     pub peer_states: Vec<PeerSyncStateSnapshot>,
 }
 
+/// An appended document commit: the payload itself is neither copied out nor
+/// returned, only its bounded summary and the committed peer state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentPeerAppend {
+    pub document: DocumentSummary,
+    pub peer_state: PeerSyncStateSnapshot,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelationshipDocumentPeerLoad {
     pub document: Option<RelationshipDocumentSnapshot>,
@@ -480,6 +488,115 @@ impl<'store> DocumentRepository<'store> {
                 expected_authority,
             },
         )
+    }
+
+    /// Appends bytes to the exact summarized payload and merges one peer state
+    /// in one transaction. The payload stays one opaque byte sequence (for
+    /// Automerge, a document chunk followed by change chunks), so callers send
+    /// a delta instead of re-encoding history; they compact by replacing it.
+    pub fn compare_and_append_with_peer_state(
+        &self,
+        expected: &DocumentSummary,
+        expected_authority: &PeerCommitAuthority,
+        heads: &[DocumentHead],
+        appended: &[u8],
+        peer_update: &PeerSyncStateUpdate,
+    ) -> Result<DocumentPeerAppend, DocumentStoreError> {
+        let descriptor = &expected.descriptor;
+        validate_descriptor(descriptor)?;
+        validate_heads(heads)?;
+        validate_peer_updates(
+            descriptor.account_id,
+            descriptor.document_id,
+            std::slice::from_ref(peer_update),
+        )?;
+        let byte_len = expected
+            .byte_len
+            .checked_add(appended.len())
+            .filter(|len| *len <= MAX_DOCUMENT_BYTES)
+            .ok_or(DocumentStoreError::DocumentTooLarge)?;
+        let key = document_key(descriptor.account_id, descriptor.document_id);
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        durable_write(&mut write)?;
+        enforce_governance_frontier(
+            &write,
+            descriptor.account_id,
+            &expected_authority.governance_frontier,
+        )?;
+        let (revision, payload) = {
+            let table = write
+                .open_table(schema::DOCUMENTS)
+                .map_err(StoreError::from)?;
+            let row = table
+                .get(key.as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(DocumentStoreError::DocumentNotFound)?;
+            let metadata = decode_stored_document_metadata(
+                descriptor.account_id,
+                descriptor.document_id,
+                row.value(),
+            )?;
+            if metadata.revision != expected.revision {
+                return Err(DocumentStoreError::DocumentConflict {
+                    expected: Some(expected.revision),
+                    actual: Some(metadata.revision),
+                });
+            }
+            let stored = &row.value()[metadata.payload_offset..];
+            if metadata.descriptor.account.as_ref() != Some(&descriptor.id_body)
+                || metadata.heads != expected.heads
+                || stored.len() != expected.byte_len
+            {
+                return Err(DocumentStoreError::DescriptorConflict);
+            }
+            let mut payload = Vec::with_capacity(byte_len);
+            payload.extend_from_slice(stored);
+            payload.extend_from_slice(appended);
+            let revision = metadata
+                .revision
+                .checked_add(1)
+                .ok_or(DocumentStoreError::RevisionExhausted)?;
+            (revision, payload)
+        };
+        let peer_states = prepare_merged_peer_update(
+            &write,
+            descriptor.account_id,
+            descriptor.document_id,
+            peer_update,
+        )?;
+        let peer_state = peer_states
+            .iter()
+            .find(|state| state.key == peer_update.key)
+            .cloned()
+            .ok_or(DocumentStoreError::PeerSyncScopeMismatch)?;
+        remove_peer_states(&write, descriptor.account_id, descriptor.document_id)?;
+        let encoded = encode_document(descriptor, revision, heads, &payload)?;
+        account_state::upsert_in_write(
+            &write,
+            descriptor.account_id,
+            key.as_slice(),
+            encoded.as_slice(),
+        )?;
+        write
+            .open_table(schema::CHECKPOINTS)
+            .map_err(StoreError::from)?
+            .remove(key.as_slice())
+            .map_err(StoreError::from)?;
+        persist_peer_states(&write, &peer_states)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(DocumentPeerAppend {
+            document: DocumentSummary {
+                descriptor: descriptor.clone(),
+                revision,
+                heads: heads.to_vec(),
+                byte_len,
+            },
+            peer_state,
+        })
     }
 
     pub fn commit_peer_state_only(

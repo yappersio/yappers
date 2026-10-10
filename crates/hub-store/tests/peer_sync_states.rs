@@ -6,9 +6,9 @@ use hub_core::{
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::{
-    CheckpointKind, DocumentDescriptor, DocumentStoreError, MAX_PEER_SYNC_STATE_BYTES,
-    MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerCommitAuthority, PeerSyncKey, PeerSyncStateUpdate,
-    Store,
+    CheckpointKind, DocumentDescriptor, DocumentStoreError, DocumentSummary, MAX_DOCUMENT_BYTES,
+    MAX_PEER_SYNC_STATE_BYTES, MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerCommitAuthority, PeerSyncKey,
+    PeerSyncStateUpdate, Store,
 };
 use redb::{ReadableTable, TableDefinition};
 
@@ -396,6 +396,122 @@ fn peer_state_only_commit_preserves_document_revision_and_checkpoint() {
             .checkpoint(descriptor.account_id, descriptor.document_id)
             .unwrap(),
         Some(checkpoint)
+    );
+}
+
+#[test]
+fn append_commit_extends_only_the_exact_summarized_payload() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let (descriptor, key, authority) = authorized_document(&store);
+    let initial = store
+        .documents()
+        .compare_and_replace_with_peer_states(
+            &descriptor,
+            None,
+            &[[1; 32]],
+            b"document",
+            &[update(key, None, b"first state")],
+        )
+        .unwrap();
+    store
+        .documents()
+        .replace_checkpoint(
+            descriptor.account_id,
+            descriptor.document_id,
+            None,
+            initial.document.revision,
+            &initial.document.heads,
+            CheckpointKind::AutomergeSave,
+            b"checkpoint",
+        )
+        .unwrap();
+    let summary = DocumentSummary {
+        descriptor: descriptor.clone(),
+        revision: initial.document.revision,
+        heads: initial.document.heads.clone(),
+        byte_len: initial.document.bytes.len(),
+    };
+    let append = |expected: &DocumentSummary, authority: &PeerCommitAuthority, appended: &[u8]| {
+        store.documents().compare_and_append_with_peer_state(
+            expected,
+            authority,
+            &[[2; 32]],
+            appended,
+            &update(key, Some(1), b"next state"),
+        )
+    };
+
+    let mut other_length = summary.clone();
+    other_length.byte_len += 1;
+    assert!(matches!(
+        append(&other_length, &authority, b"+delta"),
+        Err(DocumentStoreError::DescriptorConflict)
+    ));
+    let mut other_heads = summary.clone();
+    other_heads.heads = vec![[3; 32]];
+    assert!(matches!(
+        append(&other_heads, &authority, b"+delta"),
+        Err(DocumentStoreError::DescriptorConflict)
+    ));
+    let mut other_revision = summary.clone();
+    other_revision.revision += 1;
+    assert!(matches!(
+        append(&other_revision, &authority, b"+delta"),
+        Err(DocumentStoreError::DocumentConflict { .. })
+    ));
+    let stale_authority =
+        PeerCommitAuthority::new(vec![GovernanceOpId::from_bytes([1; 32])]).unwrap();
+    assert!(matches!(
+        append(&summary, &stale_authority, b"+delta"),
+        Err(DocumentStoreError::GovernanceFrontierConflict { .. })
+    ));
+    assert!(matches!(
+        append(&summary, &authority, &vec![0; MAX_DOCUMENT_BYTES]),
+        Err(DocumentStoreError::DocumentTooLarge)
+    ));
+    assert_eq!(
+        store
+            .documents()
+            .get(descriptor.account_id, descriptor.document_id)
+            .unwrap(),
+        Some(initial.document.clone())
+    );
+
+    let appended = append(&summary, &authority, b"+delta").unwrap();
+    assert_eq!(
+        appended.document,
+        DocumentSummary {
+            descriptor: descriptor.clone(),
+            revision: initial.document.revision + 1,
+            heads: vec![[2; 32]],
+            byte_len: b"document+delta".len(),
+        }
+    );
+    assert_eq!(appended.peer_state.revision, 2);
+    assert_eq!(appended.peer_state.bytes, b"next state");
+    assert_eq!(
+        store
+            .documents()
+            .checkpoint(descriptor.account_id, descriptor.document_id)
+            .unwrap(),
+        None
+    );
+    drop(store);
+
+    // The startup audit accepts the appended row and reads it back exactly.
+    let store = Store::open(Some(temp.path())).unwrap();
+    let stored = store
+        .documents()
+        .get(descriptor.account_id, descriptor.document_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.bytes, b"document+delta");
+    assert_eq!(stored.revision, appended.document.revision);
+    assert_eq!(stored.heads, appended.document.heads);
+    assert_eq!(
+        store.documents().peer_sync_state(key).unwrap(),
+        Some(appended.peer_state)
     );
 }
 
