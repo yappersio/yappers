@@ -182,7 +182,6 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         PayloadClass::CONTENT_REF => 2,
         PayloadClass::SESSION_CONTROL => 3,
     ]);
-    assert_registry!(ReceiptStatus, [ReceiptStatus::RECEIVED => 1]);
     assert_registry!(FriendDecisionKind, [
         FriendDecisionKind::ACCEPTED => 1,
         FriendDecisionKind::WITHDRAWN => 2,
@@ -305,6 +304,30 @@ fn private_relationship_policy_registry_is_open_and_preserves_existing_codes() {
         assert_eq!(kind.code(), u16::from(code));
         assert!(!kind.is_known());
         assert_eq!(postcard::to_allocvec(&kind).unwrap(), [code]);
+    }
+}
+
+#[test]
+fn receipt_status_registry_is_open_and_preserves_received() {
+    // R-FRIEND-6 opens this registry: a status a newer build adds decodes and settles nothing.
+    for (status, code) in [
+        (ReceiptStatus::RECEIVED, 1),
+        (ReceiptStatus::RETRY_LATER, 2),
+    ] {
+        assert_eq!(status.code(), code);
+        assert!(status.is_known());
+        let bytes = postcard::to_allocvec(&status).unwrap();
+        assert_eq!(bytes, [code as u8]);
+        assert_eq!(
+            postcard::from_bytes::<ReceiptStatus>(&bytes).unwrap(),
+            status
+        );
+    }
+    for code in [0_u8, 3, 127] {
+        let status: ReceiptStatus = postcard::from_bytes(&[code]).unwrap();
+        assert_eq!(status.code(), u16::from(code));
+        assert!(!status.is_known());
+        assert_eq!(postcard::to_allocvec(&status).unwrap(), [code]);
     }
 }
 

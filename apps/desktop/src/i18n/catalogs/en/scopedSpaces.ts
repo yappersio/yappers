@@ -43,7 +43,6 @@ export const scopedSpacesMessages = {
     "Create a Space to start chatting with people you invite.",
   railErrorTitle: "Spaces unavailable",
   ownerBadge: "Owner",
-  selectSpacePrompt: "Select a Space to see its channels.",
 
   dashboardTitle: "Your Spaces",
   dashboardSort: "Sort Spaces",
@@ -73,8 +72,6 @@ export const scopedSpacesMessages = {
   dashboardVoicePeople:(count:number,formatted:string)=>`${formatted} ${count===1?"person":"people"}`,
   dashboardVoiceEmpty:"No one here",
   dashboardPeopleMore: (count: string) => `and ${count} more`,
-  dashboardCreateDescription: "Start a Space for your people.",
-  dashboardJoinDescription: "Use an invite code or link.",
 
   createSpace: "Create Space",
   createSpaceDialogTitle: "Create a Space",
@@ -132,7 +129,6 @@ export const scopedSpacesMessages = {
   deleteMessage: "Delete message",
   saveEdit: "Save",
   cancelEdit: "Cancel edit",
-  editSaving: "Saving…",
   deleting: "Deleting…",
 
   composerPlaceholder: (channelName: string) => `Message #${channelName}`,
@@ -174,7 +170,6 @@ export const scopedSpacesMessages = {
   memberPanelLoading: "Loading members…",
   memberPanelErrorTitle: "Members unavailable",
   memberPanelEmpty: "No members yet.",
-  localAccountBadge: "This device",
   closePanel: "Close panel",
 
   // Kick, ban, unban and leave (S36a).
@@ -183,12 +178,10 @@ export const scopedSpacesMessages = {
   removeMemberTitle: (name: string) => `Remove ${name} from this Space?`,
   removeMemberDetail:
     "They lose access to this Space's channels. A new invite lets them join again.",
-  removingMember: "Removing…",
   banMember: "Ban",
   banMemberTitle: (name: string) => `Ban ${name}?`,
   banMemberDetail:
     "They lose access to this Space's channels and can't join again until they're unbanned.",
-  banningMember: "Banning…",
   leaveSpace: "Leave Space",
   leaveSpaceTitle: "Leave this Space?",
   leaveSpaceDetail: "You lose access to its channels. Only a new invite lets you join again.",
@@ -196,7 +189,6 @@ export const scopedSpacesMessages = {
   memberGone: (name: string) => `${name} is no longer in this Space.`,
   leavingSpace: "Leaving…",
   bannedHeading: "Banned",
-  bannedEmpty: "No one is banned.",
   unbanMember: "Unban",
   unbanMemberLabel: (name: string) => `Unban ${name}`,
   spaceDepartedNotice: (name: string) => `You're no longer a member of ${name}.`,
@@ -266,12 +258,10 @@ export const scopedSpacesMessages = {
   makeAdminTitle: (name: string) => `Make ${name} an Admin?`,
   makeAdminDetail:
     "Admins hold every permission in this Space. Only you can remove them as Admins.",
-  makingAdmin: "Making Admin…",
   removeAdmin: "Remove Admin",
   removeAdminTitle: (name: string) => `Remove ${name} as an Admin?`,
   removeAdminDetail:
     "They keep only the permissions their roles and this Space's defaults give them.",
-  removingAdmin: "Removing…",
   // P-SPACE-AUTHZ section 4: a role manager cuts what a member still does with what a change took.
   cutUse: "Cut use of the last role change",
   cutUseTitle: (name: string) => `Cut ${name}'s use of the last role change?`,
@@ -300,12 +290,10 @@ export const scopedSpacesMessages = {
   transferRejected: "Only the owner can transfer this Space, and only to another member.",
   transferNotMember: (name: string) => `${name} is no longer a member of this Space.`,
   transferStale: "Ownership of this Space changed meanwhile.",
-  rolesHeading: "Roles",
   rolesLoading: "Loading roles…",
   rolesEmpty: "No roles yet.",
   createRole: "Create role",
   createRoleTitle: "Create a role",
-  editRole: "Edit",
   editRoleLabel: (name: string) => `Edit ${name}`,
   editRoleTitle: (name: string) => `Edit ${name}`,
   deleteRole: "Delete",
@@ -399,7 +387,6 @@ export const scopedSpacesMessages = {
   revokeAccessTitle: (name: string) => `Remove access for ${name}?`,
   revokeAccessDetail:
     "They stop reading this channel unless another grant, a role, or being the owner or an Admin still lets them.",
-  revokingAccess: "Removing…",
   addAccessHeading: "Add access",
   addAccessGranteeLabel: "Member or role",
   addAccessGranteePlaceholder: "Choose who…",
@@ -467,7 +454,6 @@ export const scopedSpacesMessages = {
   historyPolicyLabel: "New members see earlier messages",
   historyPolicyHint: "Off, new members see only messages sent after they join or are added.",
 
-  joinRequestsHeading: "Pending requests",
   joinRequestsLoading: "Loading requests…",
   joinRequestsErrorTitle: "Requests unavailable",
   joinRequestsEmpty: "No pending requests.",
@@ -479,10 +465,8 @@ export const scopedSpacesMessages = {
   spaceAvatarLabel: (name: string) => `${name} icon`,
   setAvatar: "Set icon",
   removeAvatar: "Remove icon",
-  confirmRemoveAvatar: "Confirm remove",
 
   // Categories and channel ordering (S7b2c, brief item 5).
-  categoriesHeading: "Categories",
   manageCategories: "Manage categories",
   manageCategoriesTitle: "Manage categories",
   newCategoryNameLabel: "New category name",
@@ -490,7 +474,6 @@ export const scopedSpacesMessages = {
   createCategory: "Create category",
   categoriesEmpty: "No categories yet.",
   categoryChannelCount: (count: number) => (count === 1 ? "1 channel" : `${count} channels`),
-  renameCategory: "Rename",
   renameCategoryLabel: (name: string) => `Rename ${name}`,
   archiveCategory: "Archive",
   moveChannelUp: "Move channel up",
@@ -503,7 +486,6 @@ export const scopedSpacesMessages = {
 
   // The Spaces route rebuilt on the shell (plan 7.9, design-system 10.2 and 10.8).
   noSpacesNavNote: "Spaces you create or join appear in the switcher.",
-  pickSpaceTitle: "Pick a Space",
   pickChannelTitle: "Pick a channel",
   noChannelsTitle: "No channels yet",
   channelMissingTitle: "This channel isn't here",
@@ -522,7 +504,6 @@ export const scopedSpacesMessages = {
   privateLabel: "Private",
   readOnlyLabel: "Read only",
   timelineDegradedTitle: "Couldn't refresh this channel",
-  channelStartText: (channelName: string) => `This is the start of #${channelName}.`,
   channelStartLine: "This is the start of the channel.",
   channelE2eeNote: "End-to-end encrypted; history lives on members' devices.",
   authorYou: "You",
@@ -543,7 +524,6 @@ export const scopedSpacesMessages = {
   reactionsLabel: "Reactions",
   addReaction: "Add reaction",
   reactionPickerLabel: "Pick a reaction",
-  reactWith: (emoji: string) => `React with ${emoji}`,
   reactionChipLabel: (emoji: string, count: number, mine: boolean) =>
     `${emoji} ${count === 1 ? "1 reaction" : `${count} reactions`}${mine ? ", including yours" : ""}`,
   reactorsLoading: "Loading who reacted…",

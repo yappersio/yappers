@@ -99,7 +99,6 @@ export const onboardingMessages = {
     "Display names are not globally unique and may be visible before friendship. About and status are shared with accepted contacts. Status is not live presence.",
   skipProfile: "Skip for now",
   saveProfile: "Save profile",
-  savingProfile: "Saving profile",
   // Finalization and the handoff (10.13.7).
   finalizationTitle: "Your Yappers is ready",
   finalizationDetail: "Checked from this device\u2019s current state.",

@@ -202,7 +202,7 @@ export interface FriendControlResponse {
   requestId: string;
   deliveryId: string;
   packetId: string;
-  deliveryPath: "direct_receipt" | "mailbox_submitted" | "deferred";
+  deliveryPath: "direct_receipt" | "mailbox_submitted" | "deferred" | "retry_later";
   receiptVerified: boolean;
   outboxPending: boolean;
   localFriendInvitePrepared: boolean;

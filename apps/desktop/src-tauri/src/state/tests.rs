@@ -2105,13 +2105,14 @@ async fn reconciling_a_running_network_never_shows_it_as_starting() {
     assert_eq!(state.revision(), revision_before);
     assert_eq!(state.network_condition(), ready);
 
-    // The refresh after an invalidation publishes its one revision and
-    // changes nothing else.
+    // A refresh after an invalidation whose route report did not change
+    // publishes no revision (87a4ac22a) and never shows the network starting.
     let account_id = state.event_account_id().unwrap();
     assert_eq!(
         state.refresh_network_after_invalidation(account_id).await,
-        Some(revision_before + 1)
+        None
     );
+    assert_eq!(state.revision(), revision_before);
     assert_eq!(state.network_condition(), ready);
 
     state.shutdown_network().await;

@@ -94,5 +94,4 @@ export const networkMessages: MessageCatalog["network"] = {
       : `${host} sunucun yanıt vermiyor. Yappers varsayılan sunuculara geçti.`,
   toastRecovered: (host: string) =>
     `${host} sunucun yeniden yanıt veriyor. Yappers artık onu kullanıyor.`,
-  toastDismiss: "Kapat",
 };
