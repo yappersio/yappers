@@ -76,6 +76,7 @@ export const peopleMessages = {
       | "direct_verified"
       | "mailbox_submitted"
       | "deferred"
+      | "retry_later"
       | "degraded",
   ): string => {
     switch (kind) {
@@ -85,6 +86,8 @@ export const peopleMessages = {
         return "Request submitted to mailbox";
       case "deferred":
         return "Request queued for retry";
+      case "retry_later":
+        return "They can't take requests right now";
       case "degraded":
         return "Request outcome needs attention";
     }
@@ -94,6 +97,7 @@ export const peopleMessages = {
       | "direct_verified"
       | "mailbox_submitted"
       | "deferred"
+      | "retry_later"
       | "degraded",
   ): string => {
     switch (kind) {
@@ -103,6 +107,8 @@ export const peopleMessages = {
         return "Submitted and queued for retrieval. Recipient delivery is not verified.";
       case "deferred":
         return "Local retry responsibility remains active.";
+      case "retry_later":
+        return "Their request list is full. Yappers sends yours again later.";
       case "degraded":
         return "The attempt returned with degraded or incomplete state.";
     }
@@ -152,6 +158,8 @@ export const peopleMessages = {
         return "Friend invite is invalid.";
       case "friend_network_unavailable":
         return "Connection is not ready.";
+      case "friend_request_retry_later":
+        return "Their request list is full. Yappers sends yours again later.";
       case "friend_limit_reached":
         return "Friend limit reached (3,000). Remove a friend to add another.";
       case "friend_invite_service_unreachable":

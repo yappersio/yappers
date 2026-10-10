@@ -68,6 +68,7 @@ pub(super) enum FriendDeliveryPathSnapshot {
     DirectReceipt,
     MailboxSubmitted,
     Deferred,
+    RetryLater,
 }
 
 #[cfg(test)]
@@ -518,6 +519,7 @@ impl From<FriendDeliveryPath> for FriendDeliveryPathSnapshot {
             FriendDeliveryPath::DirectReceipt => Self::DirectReceipt,
             FriendDeliveryPath::MailboxSubmitted => Self::MailboxSubmitted,
             FriendDeliveryPath::Deferred => Self::Deferred,
+            FriendDeliveryPath::RetryLater => Self::RetryLater,
         }
     }
 }

@@ -123,6 +123,17 @@ enum IngressAdmission {
     RefusedAtLimit,
 }
 
+/// Whether a received packet may open a new relationship.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NewRelationshipAdmission {
+    Admit,
+    /// Refused and answered as received, so a block is never revealed.
+    Refuse,
+    /// A request refused at the full pending window, answered `RETRY_LATER` (R-FRIEND-6). A
+    /// blocked sender meets the full window the same way, so the answer reveals no block.
+    RetryLater,
+}
+
 impl std::fmt::Debug for FriendRequestIngress {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -268,57 +279,67 @@ impl FriendRequestIngress {
 
     /// A blocked account cannot open a new relationship. Existing reservations retain
     /// their store admission rules. Until CF2 retirement reclaims reservations, a full pending
-    /// window refuses new reservations instead of burning the lifetime peer budget.
+    /// window refuses new reservations instead of burning the lifetime peer budget. A request
+    /// (`is_request`) refused there is told to retry later; a decision is refused.
     fn admits_new_relationship(
         &self,
         local_account: hub_core::ids::AccountId,
         peer_account: hub_core::ids::AccountId,
         now_ms: u64,
-        allow_eviction: bool,
-    ) -> Result<bool, FriendIngressError> {
-        if self
+        is_request: bool,
+    ) -> Result<NewRelationshipAdmission, FriendIngressError> {
+        let blocked = self
             .app
             .account_block(local_account, peer_account)
             .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?
-            .is_some()
-        {
-            return Ok(false);
-        }
+            .is_some();
         let (view, _) = self
             .app
             .action_projection(local_account)
             .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
         let contacts = view.checkpoint().snapshot.id_body.contacts.as_slice();
-        if contacts
-            .binary_search_by_key(&peer_account, |contact| contact.peer_account)
-            .ok()
-            .is_some_and(|index| {
-                matches!(
-                    contacts[index].state,
-                    hub_core::wire::ContactState::PENDING | hub_core::wire::ContactState::ACCEPTED
-                )
-            })
+        if !blocked
+            && contacts
+                .binary_search_by_key(&peer_account, |contact| contact.peer_account)
+                .ok()
+                .is_some_and(|index| {
+                    matches!(
+                        contacts[index].state,
+                        hub_core::wire::ContactState::PENDING
+                            | hub_core::wire::ContactState::ACCEPTED
+                    )
+                })
         {
-            return Ok(true);
+            return Ok(NewRelationshipAdmission::Admit);
         }
-        if view.pending_inbound_slots() < MAX_PENDING_INBOUND_REQUESTS {
-            return Ok(true);
+        let window_full = view.pending_inbound_slots() >= MAX_PENDING_INBOUND_REQUESTS;
+        if !is_request || !window_full {
+            return Ok(if blocked || window_full {
+                NewRelationshipAdmission::Refuse
+            } else {
+                NewRelationshipAdmission::Admit
+            });
         }
-        if !allow_eviction {
-            return Ok(false);
+        if blocked {
+            return Ok(NewRelationshipAdmission::RetryLater);
         }
-        match self.app.friend_private_decisions().evict_oldest_pending(
+        let evicted = match self.app.friend_private_decisions().evict_oldest_pending(
             &self.recipient,
             peer_account,
             now_ms,
         ) {
-            Ok(true) => Ok(!self.pending_inbound_window_full(local_account)?),
-            Ok(false) => Ok(false),
+            Ok(evicted) => evicted,
             Err(error) => {
                 tracing::debug!(?error, "pending inbound replacement deferred");
-                Ok(false)
+                false
             }
-        }
+        };
+        let admitted = evicted && !self.pending_inbound_window_full(local_account)?;
+        Ok(if admitted {
+            NewRelationshipAdmission::Admit
+        } else {
+            NewRelationshipAdmission::RetryLater
+        })
     }
 
     fn pending_inbound_window_full(
@@ -471,7 +492,7 @@ impl FriendRequestIngress {
             historical_governance,
         )?;
 
-        let admit_new_relationship = self.admits_new_relationship(
+        let admission = self.admits_new_relationship(
             envelope.to_account,
             envelope.from_account,
             now_ms,
@@ -501,7 +522,7 @@ impl FriendRequestIngress {
                 &plaintext,
                 &staging,
                 &lane,
-                admit_new_relationship,
+                admission == NewRelationshipAdmission::Admit,
                 |context| {
                     let receipt = self.recipient.sign_receipt(ReceiptUnsigned {
                         version: WireVersion::new(),
@@ -527,9 +548,16 @@ impl FriendRequestIngress {
                 Some(&growth),
             )?;
         if received.staging == Some(RelationshipStagingDisposition::Muted) {
-            // R-SYNC-2: acknowledged so the sender stops, and nothing of it kept.
+            // R-SYNC-2: acknowledged so the sender stops, and nothing of it kept. A request
+            // refused at the full pending window is told to come again (R-FRIEND-6); the
+            // stored receipt went with the rest, so the answer is signed afresh.
+            let receipt = if admission == NewRelationshipAdmission::RetryLater {
+                self.retry_later_receipt(received.inbox.receipt)?
+            } else {
+                received.inbox.receipt
+            };
             return self
-                .prepare_durable_receipt(received.inbox.receipt)
+                .prepare_durable_receipt(receipt)
                 .map(|receipt| (receipt, IngressAdmission::RefusedAtLimit));
         }
         let _imported_return_hub_card =
@@ -566,6 +594,23 @@ impl FriendRequestIngress {
         }
         self.prepare_durable_receipt(received.inbox.receipt)
             .map(|receipt| (receipt, IngressAdmission::Admitted))
+    }
+
+    /// `receipt` restated as `RETRY_LATER` under this device's signature.
+    fn retry_later_receipt(
+        &self,
+        receipt: hub_core::receipt::Receipt,
+    ) -> Result<hub_core::receipt::Receipt, FriendIngressError> {
+        let receipt = self
+            .recipient
+            .sign_receipt(ReceiptUnsigned {
+                status: ReceiptStatus::RETRY_LATER,
+                ..receipt.unsigned
+            })
+            .map_err(|_| FriendIngressError::InvalidReceiptCarrier)?;
+        verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
+            .map_err(|_| FriendIngressError::InvalidReceiptCarrier)?;
+        Ok(receipt)
     }
 
     fn prepare_durable_receipt(

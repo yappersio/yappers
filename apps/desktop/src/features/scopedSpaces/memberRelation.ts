@@ -108,7 +108,9 @@ export async function runBlockMember(
  * Sends a friend request to a Space member through the friend code on its
  * card, as `displayName` (the reader's profile name; none refuses it as
  * `profile_required_for_friend_request`), and hands the fresh snapshot on.
- * Resolves to the refusal's error code, else null.
+ * Resolves to the refusal's error code, else null. A request the member's
+ * full request list turned away for now resolves to
+ * `friend_request_retry_later`: it is sent again later (R-FRIEND-6).
  */
 export async function runMemberFriendRequest(
   spaceId: string,
@@ -120,7 +122,7 @@ export async function runMemberFriendRequest(
   try {
     const response = await requestFriendFromSpace(spaceId, accountId, displayName);
     onSnapshot(response.snapshot);
-    return null;
+    return response.deliveryPath === "retry_later" ? "friend_request_retry_later" : null;
   } catch (error) {
     return commandErrorCode(error);
   }

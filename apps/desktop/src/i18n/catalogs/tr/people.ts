@@ -71,7 +71,7 @@ export const peopleMessages: MessageCatalog["people"] = {
     "Ağ hizmeti hazır olmasa bile deneme kuyruğa alınabilir.",
   requestFailed: "Arkadaşlık isteği denemesi başarısız oldu",
   requestOutcomeTitle: (
-    kind: "direct_verified" | "mailbox_submitted" | "deferred" | "degraded",
+    kind: "direct_verified" | "mailbox_submitted" | "deferred" | "retry_later" | "degraded",
   ): string => {
     switch (kind) {
       case "direct_verified":
@@ -80,12 +80,14 @@ export const peopleMessages: MessageCatalog["people"] = {
         return "İstek posta kutusuna gönderildi";
       case "deferred":
         return "İstek tekrar deneme için kuyruğa alındı";
+      case "retry_later":
+        return "Şu an istek alamıyor";
       case "degraded":
         return "İstek sonucu ilgi bekliyor";
     }
   },
   requestOutcomeDetail: (
-    kind: "direct_verified" | "mailbox_submitted" | "deferred" | "degraded",
+    kind: "direct_verified" | "mailbox_submitted" | "deferred" | "retry_later" | "degraded",
   ): string => {
     switch (kind) {
       case "direct_verified":
@@ -94,6 +96,8 @@ export const peopleMessages: MessageCatalog["people"] = {
         return "Gönderildi ve teslim alma için kuyruğa alındı. Alıcıya iletim doğrulanmadı.";
       case "deferred":
         return "Yerel tekrar deneme sorumluluğu etkin kalmaya devam ediyor.";
+      case "retry_later":
+        return "İstek listesi dolu. Yappers isteğini daha sonra yeniden gönderecek.";
       case "degraded":
         return "Deneme, bozulmuş veya eksik bir durumla sonuçlandı.";
     }
@@ -143,6 +147,8 @@ export const peopleMessages: MessageCatalog["people"] = {
         return "Arkadaş daveti geçersiz.";
       case "friend_network_unavailable":
         return "Bağlantı hazır değil.";
+      case "friend_request_retry_later":
+        return "İstek listesi dolu. Yappers isteğini daha sonra yeniden gönderecek.";
       case "friend_limit_reached":
         return "Arkadaş sınırına ulaştın (3.000). Yeni biri eklemek için bir arkadaşını çıkar.";
       case "friend_invite_service_unreachable":
