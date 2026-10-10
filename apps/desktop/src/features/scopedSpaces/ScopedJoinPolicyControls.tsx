@@ -1,15 +1,13 @@
-import { Link2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { scopedJoinPolicy, type ScopedJoinPolicy } from "../../bridge/scopedJoinBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubChoiceCards } from "../../shared/ui/primitive/HubChoiceCards";
-import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 
-import { createScopedJoinLinkAction, setScopedJoinPolicyAction } from "./scopedSpaceSettingsActions";
+import { ScopedJoinLinks } from "./ScopedJoinLinks";
+import { setScopedJoinPolicyAction } from "./scopedSpaceSettingsActions";
 
 const SCOPED_JOIN_POLICIES: readonly ScopedJoinPolicy[] = ["invite_only", "approval", "open"];
 
@@ -17,8 +15,8 @@ const SCOPED_JOIN_POLICIES: readonly ScopedJoinPolicy[] = ["invite_only", "appro
  * Who can join (design-system 10.5, ADR 0055 plan slice S7b2c, owner
  * decision 23): the policy as choice cards (Invite only, Ask to join, Open)
  * with what each means, saved on choice with its error in the reserved
- * line; for Ask to join and Open, Create join link (busy) and the link in a
- * copy field. The policy is read straight from the bridge into local state
+ * line; for Ask to join and Open, the Space's join links
+ * (`ScopedJoinLinks`). The policy is read straight from the bridge into local state
  * (one scalar, read only while settings are open, with no invalidation
  * scope of its own), guarded by a request generation so an answer for an
  * earlier Space never lands. The invite dialog words its own code for the
@@ -32,9 +30,6 @@ export function ScopedJoinPolicyControls({ spaceId }: { spaceId: string }) {
   const [loadErrorCode, setLoadErrorCode] = useState<string | null>(null);
   const [savingTo, setSavingTo] = useState<ScopedJoinPolicy | null>(null);
   const [saveErrorCode, setSaveErrorCode] = useState<string | null>(null);
-  const [joinLink, setJoinLink] = useState<string | null>(null);
-  const [creatingLink, setCreatingLink] = useState(false);
-  const [linkErrorCode, setLinkErrorCode] = useState<string | null>(null);
   const generationRef = useRef(0);
 
   useEffect(() => {
@@ -42,7 +37,6 @@ export function ScopedJoinPolicyControls({ spaceId }: { spaceId: string }) {
     generationRef.current = generation;
     setPolicy(null);
     setLoadErrorCode(null);
-    setJoinLink(null);
     void scopedJoinPolicy(spaceId).then(
       (response) => {
         if (generationRef.current !== generation) return;
@@ -68,22 +62,6 @@ export function ScopedJoinPolicyControls({ spaceId }: { spaceId: string }) {
       return;
     }
     setPolicy(next);
-    setJoinLink(null);
-  }
-
-  async function createLink() {
-    if (creatingLink) return;
-    const generation = generationRef.current;
-    setCreatingLink(true);
-    setLinkErrorCode(null);
-    const result = await createScopedJoinLinkAction(spaceId);
-    if (generationRef.current !== generation) return;
-    setCreatingLink(false);
-    if (!result.ok) {
-      setLinkErrorCode(result.errorCode);
-      return;
-    }
-    setJoinLink(result.linkText);
   }
 
   if (loadErrorCode !== null) {
@@ -104,32 +82,6 @@ export function ScopedJoinPolicyControls({ spaceId }: { spaceId: string }) {
       </div>
     );
   }
-  const link = (
-    <div data-scope="space-join-policy" data-part="link"
-      className="hub-has-scope hub-scope-space-join-policy hub-has-part hub-part-link"
-    >
-      {joinLink === null ? (
-        <HubButton type="button" variant="secondary" size="sm" busy={creatingLink} onClick={() => void createLink()}>
-          <Link2 aria-hidden="true" size={14} />
-          {creatingLink ? text.joinLinkCreating : text.joinLinkCreate}
-        </HubButton>
-      ) : (
-        <HubCopyField
-          value={joinLink}
-          label={admin.joinLinkLabel}
-          copyLabel={text.copyLink}
-          copiedLabel={text.copied}
-          failedLabel={text.copyFailed}
-        />
-      )}
-      <p data-scope="space-join-policy" data-part="message" role={linkErrorCode !== null ? "alert" : undefined}
-        className="hub-has-scope hub-scope-space-join-policy hub-has-part hub-part-message"
-      >
-        {linkErrorCode !== null ? text.errorMessage(linkErrorCode) : null}
-      </p>
-    </div>
-  );
-
   return (
     <div data-scope="space-join-policy" data-part="root"
       className="hub-has-scope hub-scope-space-join-policy hub-has-part hub-part-root"
@@ -159,7 +111,7 @@ export function ScopedJoinPolicyControls({ spaceId }: { spaceId: string }) {
           {text.joinLinkUnavailable}
         </p>
       ) : (
-        link
+        <ScopedJoinLinks spaceId={spaceId} policy={policy} />
       )}
     </div>
   );

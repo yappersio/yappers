@@ -960,13 +960,13 @@ fn map_scoped_invite_link_error(error: ScopedInviteLinkError) -> DesktopStateErr
 }
 
 /// This device's own dialable address could not be resolved for an invite
-/// link it is about to share (ADR 0055 plan slice S17b): no network
+/// or join link it is about to share (ADR 0055 plan slice S17b): no network
 /// configured, a supervisor that cannot start, or a running endpoint that
 /// reports no address a link could carry (or more than one can hold). Every
 /// case is `NetworkUnavailable` -- this device has nothing an invitee could
 /// dial, which bringing its network up fixes and no change of input would --
 /// the bucket the desktop already gives every other scoped network failure.
-fn map_scoped_endpoint_hint_network_error(
+pub(super) fn map_scoped_endpoint_hint_network_error(
     error: DesktopScopedEndpointHintNetworkError,
 ) -> DesktopStateError {
     use DesktopScopedEndpointHintNetworkError as E;
@@ -1574,7 +1574,7 @@ impl DesktopState {
         }
         let mut network = self.network.lock().await;
         let (issuer_endpoint_hint, display_hint) = network
-            .scoped_invite_link_hints(Arc::clone(&self.app), room_id)
+            .scoped_link_hints(Arc::clone(&self.app), room_id)
             .await
             .map_err(map_scoped_endpoint_hint_network_error)?;
         drop(network);
@@ -2534,7 +2534,7 @@ mod tests {
             .await
             .unwrap();
         let join = state
-            .scoped_create_join_link(space_id.clone())
+            .scoped_create_join_link(space_id.clone(), None, None, false)
             .await
             .unwrap();
         let join = serde_json::to_value(join).unwrap();

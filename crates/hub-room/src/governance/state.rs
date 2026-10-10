@@ -34,6 +34,10 @@
 //! and the new-member wait -- are kept whole, every effective one, as
 //! [`SpaceModeration`]; the content rules read them with each incarnation's
 //! join time.
+//!
+//! The join links (6e E1) are kept one per link: its creation, and how many
+//! effective revocations and effective invites name it, each record giving
+//! its own count, so a join through a link touches only that link.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -53,6 +57,7 @@ use hub_core::{
         RoomChannelType, RoomScopedDenialKind, RoomScopedJoinPolicy, RoomWordFilterEntry,
         RoomWordFilterSetAction, derive_space_key_line_id,
     },
+    wire::Ed25519PublicKey,
 };
 
 use crate::SpaceModeration;
@@ -111,6 +116,19 @@ pub struct GovernanceDeviceLoss {
 pub struct GovernanceLossRecord {
     pub record_operation_ids: BTreeSet<RoomOperationId>,
     pub cutoffs: ScopedChainCutoffs,
+}
+
+/// One effective join link (6e E1): its creation's id and author, the key a
+/// requester proves, when it was signed, and its policy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GovernanceJoinLink {
+    pub operation_id: RoomOperationId,
+    pub creator_account_id: AccountId,
+    pub link_key: Ed25519PublicKey,
+    pub created_at_ms: u64,
+    pub expires_at_ms: Option<u64>,
+    pub max_uses: Option<u16>,
+    pub requires_approval: bool,
 }
 
 /// One effective record of the Space's word filter (test round 1, T34): its
@@ -263,6 +281,12 @@ pub struct GovernanceState {
     word_filter_versions: Arc<Vec<GovernanceWordFilterVersion>>,
     /// Every effective moderation record (P-MODERATION-SCALE).
     moderation: Arc<SpaceModeration>,
+    /// Every effective join link (6e E1), by its creation's id.
+    join_links: Sharded<RoomOperationId, GovernanceJoinLink>,
+    /// Each join link to how many effective revocations name it.
+    join_link_revocations: Sharded<RoomOperationId, u32>,
+    /// Each join link to how many effective invites were minted through it.
+    join_link_uses: Sharded<RoomOperationId, u32>,
     /// Each effective acceptance to when its incarnation joined: the later
     /// of its own and its invite's signed times.
     joined_at: Sharded<RoomOperationId, u64>,
@@ -327,6 +351,9 @@ impl GovernanceState {
             approvals: Sharded::default(),
             word_filter_versions: Arc::new(Vec::new()),
             moderation: Arc::new(SpaceModeration::default()),
+            join_links: Sharded::default(),
+            join_link_revocations: Sharded::default(),
+            join_link_uses: Sharded::default(),
             joined_at: Sharded::default(),
             live_grants: Sharded::default(),
             member_grants: Sharded::default(),
@@ -395,6 +422,9 @@ impl GovernanceState {
             approvals,
             word_filter_versions,
             moderation,
+            join_links,
+            join_link_revocations,
+            join_link_uses,
             joined_at,
             live_grants,
             member_grants,
@@ -435,6 +465,7 @@ mod row {
     pub(super) const CATEGORY: u8 = 17;
     pub(super) const ROUTE: u8 = 18;
     pub(super) const EVERYONE: u8 = 19;
+    pub(super) const JOIN_LINK: u8 = 20;
     // A channel checkpoint's rows (slice SC5).
     pub(super) const CHANNEL: u8 = 32;
     pub(super) const PLACEMENT: u8 = 33;
@@ -627,6 +658,20 @@ impl GovernanceState {
                     .id(account.as_bytes())
                     .id(route.membership_operation_id.as_bytes())
                     .id(route.operation_id.as_bytes()),
+            );
+        }
+        // 6e E1: each link's creation, policy and what has named it.
+        for (link_id, link) in self.join_links.iter() {
+            push(
+                CheckpointEntry::new(row::JOIN_LINK)
+                    .id(link_id.as_bytes())
+                    .id(link.creator_account_id.as_bytes())
+                    .id(link.link_key.as_bytes())
+                    .u64(link.expires_at_ms.unwrap_or(0))
+                    .u32(u32::from(link.max_uses.unwrap_or(0)))
+                    .flag(link.requires_approval)
+                    .flag(self.join_link_revoked(*link_id))
+                    .u32(self.join_link_uses(*link_id)),
             );
         }
         rows
@@ -1970,6 +2015,58 @@ impl GovernanceState {
     #[must_use]
     pub fn moderation(&self) -> &SpaceModeration {
         &self.moderation
+    }
+
+    /// The effective join link `link_operation_id` creates (6e E1).
+    #[must_use]
+    pub fn join_link(&self, link_operation_id: RoomOperationId) -> Option<&GovernanceJoinLink> {
+        self.join_links.get(&link_operation_id)
+    }
+
+    /// Every effective join link, ascending by id, revoked, expired or used up
+    /// included.
+    pub fn join_links(&self) -> impl Iterator<Item = &GovernanceJoinLink> + '_ {
+        self.join_links.iter().map(|(_, link)| link)
+    }
+
+    /// Whether an effective revocation names the join link.
+    #[must_use]
+    pub fn join_link_revoked(&self, link_operation_id: RoomOperationId) -> bool {
+        self.join_link_revocations
+            .get(&link_operation_id)
+            .is_some_and(|revocations| *revocations > 0)
+    }
+
+    /// How many effective invites were minted through the join link.
+    #[must_use]
+    pub fn join_link_uses(&self, link_operation_id: RoomOperationId) -> u32 {
+        self.join_link_uses
+            .get(&link_operation_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Whether the join link would admit one more join now, by what this
+    /// device holds: unrevoked, unexpired at `now_ms`, a use left, and its
+    /// creator a current member holding `invite`. The verdict of an invite
+    /// minted through it decides for every device; this only keeps a device
+    /// from minting one that would have none.
+    #[must_use]
+    pub fn join_link_admits(&self, link_operation_id: RoomOperationId, now_ms: u64) -> bool {
+        let Some(link) = self.join_link(link_operation_id) else {
+            return false;
+        };
+        let used_up = link
+            .max_uses
+            .is_some_and(|max_uses| self.join_link_uses(link_operation_id) >= u32::from(max_uses));
+        !self.join_link_revoked(link_operation_id)
+            && link
+                .expires_at_ms
+                .is_none_or(|expires_at_ms| now_ms < expires_at_ms)
+            && !used_up
+            && self
+                .permission_of(link.creator_account_id)
+                .is_some_and(|permissions| permissions.contains(RoomPermissions::INVITE))
     }
 
     /// When the incarnation `membership` joined, the later of its

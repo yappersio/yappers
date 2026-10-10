@@ -583,7 +583,14 @@ fn a_deleted_space_shows_as_deleted_to_a_member_and_leaves_its_owners_list() {
         Err(ScopedRoomError::SpaceArchived { .. })
     ));
     assert!(matches!(
-        owner_rooms.record_join_request(room_id, stranger, None, None, 1_250),
+        owner_rooms.record_join_request(
+            room_id,
+            stranger,
+            None,
+            None,
+            &super::join_request::test_link(),
+            1_250
+        ),
         Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { .. })
     ));
 

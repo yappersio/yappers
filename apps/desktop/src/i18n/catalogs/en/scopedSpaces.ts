@@ -31,6 +31,7 @@
 // keep the shared actionable copy from `feedback.ts`.
 
 import type { ScopedPermission } from "../../../bridge/scopedValidation";
+import type { Remaining } from "../../../features/scopedSpaces/inviteShare";
 
 import { platformVaultErrorMessage } from "./feedback";
 import { shortCodeErrorMessage } from "./shortCodes";
@@ -451,6 +452,47 @@ export const scopedSpacesMessages = {
   joinLinkCreate: "Create join link",
   joinLinkCreating: "Creating join link…",
   joinLinkUnavailable: "Set the policy to allow links before creating one.",
+  // Join links as records (6e E1): their own expiry, use limit and approval.
+  joinLinkExpiryLabel: "Expires after",
+  joinLinkExpiry: (lifetimeMs: number | null): string => {
+    if (lifetimeMs === null) return "Never";
+    const hours = lifetimeMs / 3_600_000;
+    if (hours < 1) return `${Math.round(hours * 60)} minutes`;
+    if (hours < 24) return hours === 1 ? "1 hour" : `${hours} hours`;
+    return hours === 24 ? "1 day" : `${hours / 24} days`;
+  },
+  joinLinkUsesLabel: "Max uses",
+  joinLinkUses: (uses: number | null): string =>
+    uses === null ? "No limit" : uses === 1 ? "1 use" : `${uses} uses`,
+  joinLinkApprovalLabel: "Approve each join",
+  joinLinksHeading: "Active links",
+  joinLinksLoading: "Loading links…",
+  joinLinkUsed: (uses: number, maxUses: number | null): string =>
+    maxUses === null
+      ? `Used ${uses} ${uses === 1 ? "time" : "times"}`
+      : `${uses} of ${maxUses} uses`,
+  joinLinkLeft: (remaining: Remaining | null): string => {
+    if (remaining === null) return "No expiry";
+    switch (remaining.unit) {
+      case "expired":
+        return "Expired";
+      case "minutes":
+        return `${remaining.count} min left`;
+      case "hours":
+        return `${remaining.count} h left`;
+      case "days":
+        return `${remaining.count} ${remaining.count === 1 ? "day" : "days"} left`;
+    }
+  },
+  joinLinkStopped: "No longer works",
+  joinLinkNeedsApproval: "Approval",
+  joinLinkOtherDevice: "Made on another device",
+  joinLinkCopyLabel: (index: number): string => `Copy link ${index}`,
+  joinLinkRevoke: "Revoke",
+  joinLinkRevokeLabel: (index: number): string => `Revoke link ${index}`,
+  joinLinkRevokeTitle: "Revoke this link?",
+  joinLinkRevokeDetail: "Nobody can join with it after this.",
+  joinLinkRevokeConfirm: "Revoke link",
 
   // New member history policy (S35d, owner decision 55).
   historyPolicyHeading: "Message history",

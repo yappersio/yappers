@@ -608,6 +608,7 @@ fn frame_touches(frame: &RoomScopedFrame, topics: &BTreeSet<RoomScopeId>) -> boo
         | RoomScopedFrameKind::MentionNotice { topic, .. }
         | RoomScopedFrameKind::ObjectHave { topic, .. }
         | RoomScopedFrameKind::CheckpointAttestations { topic, .. }
+        | RoomScopedFrameKind::JoinRequestRelay { topic, .. }
         | RoomScopedFrameKind::TopicPullEnd { topic, .. } => topics.contains(topic),
         RoomScopedFrameKind::TopicPull(pull) => topics.contains(&pull.topic),
         RoomScopedFrameKind::HistoryPull(pull) => topics.contains(&pull.topic),

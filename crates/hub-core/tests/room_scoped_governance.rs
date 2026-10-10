@@ -328,19 +328,19 @@ fn governance_header_rejects_oversize() {
 /// followed by its body as one length-prefixed byte string, which decodes
 /// as `Unknown`, re-encodes byte for byte and is kept within its bound; a
 /// known tag cut short is still malformed. P-ROLE-PERMISSIONS-2 allocated
-/// tags 21 (Everyone) and 23 (channel permission override) in that same
-/// opaque framing, so the unknown tag here is 24.
+/// tags 21 (Everyone) and 23 (channel permission override) and 6e E1 tag 24
+/// (join link) in that same opaque framing, so the unknown tag here is 26.
 #[test]
 fn subject_key_reads_an_unknown_tag_as_opaque() {
-    // varint(24), then a three-byte body.
-    let unknown = vec![0x18, 0x03, 0xaa, 0xbb, 0xcc];
+    // varint(26), then a three-byte body.
+    let unknown = vec![0x1a, 0x03, 0xaa, 0xbb, 0xcc];
     let key = decode_canonical_body::<SubjectKey>(&unknown).unwrap();
     let SubjectKey::Unknown { tag, body } = key else {
         panic!("an unknown tag decodes as unknown: {key:?}");
     };
-    assert_eq!(tag, 24);
+    assert_eq!(tag, 26);
     assert_eq!(body.as_slice(), &[0xaa, 0xbb, 0xcc]);
-    assert_eq!(key.unknown_code(), Some(24));
+    assert_eq!(key.unknown_code(), Some(26));
     assert_eq!(encode_canonical_body(&key).unwrap(), unknown);
 
     let mut oversize = vec![0x14, u8::try_from(UNKNOWN_SUBJECT_BODY_BYTES + 1).unwrap()];
@@ -354,6 +354,31 @@ fn subject_key_reads_an_unknown_tag_as_opaque() {
     let forged = SubjectKey::Unknown {
         tag: 3,
         body: UnknownSubjectBody::new(&[0; 32]).unwrap(),
+    };
+    assert!(encode_canonical_body(&forged).is_err());
+}
+
+/// 6e E1: a join link's subject is tag 24 in the opaque framing, its body
+/// the link's 32-byte id; even, so a build that does not know it reads an
+/// ignorable unknown subject.
+#[test]
+fn a_join_link_subject_is_tag_24_with_its_link_id() {
+    let link = RoomOperationId::from_bytes([0x5a; 32]);
+    let key = SubjectKey::JoinLink(link);
+    let mut golden = vec![0x18, 0x20];
+    golden.extend([0x5a; 32]);
+    assert_eq!(encode_canonical_body(&key).unwrap(), golden);
+    assert_eq!(decode_canonical_body::<SubjectKey>(&golden).unwrap(), key);
+    assert_eq!(key.unknown_code(), None);
+    assert!(!UnknownGovernancePart::Subject(24).is_critical());
+    // A body of another length is malformed, and a zero id is refused.
+    assert!(decode_canonical_body::<SubjectKey>(&[0x18, 0x01, 0x00]).is_err());
+    assert!(
+        encode_canonical_body(&SubjectKey::JoinLink(RoomOperationId::from_bytes([0; 32]))).is_err()
+    );
+    let forged = SubjectKey::Unknown {
+        tag: 24,
+        body: UnknownSubjectBody::new(&[0x5a; 32]).unwrap(),
     };
     assert!(encode_canonical_body(&forged).is_err());
 }

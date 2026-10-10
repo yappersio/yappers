@@ -117,6 +117,8 @@ pub enum SignatureDomain {
     CheckpointAttestation,
     VideoFrame,
     VoiceFrame,
+    /// 6e E1: a join link key's signature over one session's possession body.
+    RoomJoinLinkPossession,
 }
 
 impl SignatureDomain {
@@ -224,6 +226,7 @@ impl SignatureDomain {
             Self::CheckpointAttestation => b"hub.checkpoint-attestation-signature.v1",
             Self::VideoFrame => b"hub.video-frame-signature.v1",
             Self::VoiceFrame => b"hub.voice-frame-signature.v1",
+            Self::RoomJoinLinkPossession => b"hub.room-join-link-possession-signature.v1",
         }
     }
 
@@ -274,7 +277,8 @@ impl SignatureDomain {
             | Self::VoiceState
             | Self::PresenceState
             | Self::TypingSignal
-            | Self::CheckpointAttestation => MessageType::RoomScoped,
+            | Self::CheckpointAttestation
+            | Self::RoomJoinLinkPossession => MessageType::RoomScoped,
             Self::RoomJoinRequesterSessionProof
             | Self::RoomJoinProviderSessionProof
             | Self::RoomJoinRequesterSubmitProof => MessageType::RoomJoin,

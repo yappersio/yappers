@@ -1035,7 +1035,7 @@ async fn banned_account_is_refused_an_invite_a_join_request_and_an_acceptance() 
         owner
             .app
             .scoped_rooms()
-            .record_join_request(room_id, dave_account, None, None, 1_040),
+            .record_join_request(room_id, dave_account, None, None, &super::join_request::test_link(), 1_040),
         Err(ScopedJoinRequestError::Room(ScopedRoomError::AccountBanned { account_id, .. }))
             if account_id == dave_account
     ));

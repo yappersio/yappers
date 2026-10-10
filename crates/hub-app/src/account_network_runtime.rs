@@ -956,33 +956,6 @@ impl AccountNetworkRuntime {
         AccountScopedSessions::new(ScopedRoomSessionClient::clone(&self.scoped_room_sessions))
     }
 
-    /// ADR 0055 plan slice S25b2, owner decision 23: builds a
-    /// [`crate::ScopedJoinLink`] naming `room_id` and this runtime's own
-    /// endpoint -- since ADR 0055 plan slice S17b its full dialable address
-    /// ([`Self::scoped_endpoint_hint`]), refused with
-    /// [`crate::ScopedJoinLinkCreateError::EndpointHint`] when it has none;
-    /// see [`crate::scoped_room::ScopedRoomUseCases::create_join_link`]'s
-    /// own doc for exactly which local standing this refuses without. Not
-    /// forwarded through `scoped_room_sessions`: unlike redeeming a link,
-    /// building one touches no session state, only this account's own
-    /// already-admitted local Space state and its own endpoint. Test round
-    /// 1, T8: the link carries the Space's name, signed by this runtime's
-    /// endpoint key ([`Self::scoped_link_display_hint`]).
-    pub fn create_scoped_join_link(
-        &self,
-        room_id: hub_core::ids::RoomId,
-    ) -> Result<crate::ScopedJoinLink, crate::ScopedJoinLinkCreateError> {
-        let issuer_endpoint_hint = self.scoped_endpoint_hint()?;
-        let link = self
-            .app
-            .scoped_rooms()
-            .create_join_link(room_id, issuer_endpoint_hint)?;
-        // The hint is signed by the key of the endpoint the link names, so
-        // it always verifies; a link without it still joins.
-        let display_hint = self.scoped_link_display_hint(room_id);
-        Ok(link.clone().with_display_hint(display_hint).unwrap_or(link))
-    }
-
     /// Test round 1, T8: the Space-name display hint a link to `room_id`
     /// this runtime's endpoint names carries, signed by that endpoint's key;
     /// `None` when this device holds no name for the Space.

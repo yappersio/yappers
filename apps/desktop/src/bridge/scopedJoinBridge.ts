@@ -1,10 +1,11 @@
 // Scoped-protocol bridge: join policy, approval join links and pending join
-// requests (ADR 0055 plan slice S7b2a). Mirrors seven of the sixteen
-// `scoped_*` Tauri commands registered from
-// `src-tauri/src/scoped_settings_commands.rs` whose own state methods live
-// in `src-tauri/src/state/scoped_space_settings.rs` (S7b1b):
+// requests (ADR 0055 plan slice S7b2a). Mirrors the join commands registered
+// from `src-tauri/src/scoped_settings_commands.rs` whose own state methods
+// live in `src-tauri/src/state/scoped_space_settings.rs` (S7b1b):
 // `scoped_join_policy`, `scoped_set_join_policy`, `scoped_create_join_link`,
-// `scoped_redeem_join_link`, `scoped_pending_join_requests`,
+// `scoped_join_link_text`, `scoped_join_links`, `scoped_revoke_join_link`
+// (6e E1: links are governance records with their own expiry, use limit and
+// approval switch), `scoped_redeem_join_link`, `scoped_pending_join_requests`,
 // `scoped_approve_join_request`, `scoped_deny_join_request`. Categories/
 // search and the Space avatar from that same Rust file are their own
 // sibling bridge modules
@@ -24,6 +25,7 @@ import {
   array,
   assertBoolean,
   assertClosedValue,
+  assertOptionalScopedId,
   assertOptionalString,
   assertPrefixedLinkText,
   assertSafeCount,
@@ -32,12 +34,14 @@ import {
   parseScopedOperationResponse,
   record,
   type ScopedOperationResponse,
+  U16_MAX,
+  U32_MAX,
 } from "./scopedValidation";
 
 /** `hub_app::SCOPED_JOIN_LINK_PREFIX` (`crates/hub-app/src/scoped_join_link.rs`). */
 const SCOPED_JOIN_LINK_PREFIX = "hubjoin1:";
-/** `hub_app::scoped_join_link::SCOPED_JOIN_LINK_VISIBLE_CHARS`: the link carries its device's addresses (ADR 0055 plan slice S17b) and a signed Space name (test round 1, T8). */
-const SCOPED_JOIN_LINK_MAX_CHARS = 5_856;
+/** `hub_app::scoped_join_link::SCOPED_JOIN_LINK_VISIBLE_CHARS`: the link carries its record id and key (6e E1), its device's addresses (ADR 0055 plan slice S17b) and a signed Space name (test round 1, T8). */
+const SCOPED_JOIN_LINK_MAX_CHARS = 5_941;
 
 /** `join_policy_wire_string`/`parse_join_policy_wire_string` in `state/scoped_space_settings.rs`: the only three values `RoomScopedJoinPolicy` can ever hold on the wire. */
 export type ScopedJoinPolicy = "invite_only" | "approval" | "open";
@@ -50,6 +54,33 @@ export interface ScopedJoinPolicyResponse {
 
 export interface ScopedJoinLinkResponse {
   linkText: string;
+  linkOperationId: string;
+}
+
+/** A new link's options; `null` means no expiry / no use limit. */
+export interface ScopedJoinLinkOptions {
+  expiresInMs: number | null;
+  maxUses: number | null;
+  requiresApproval: boolean;
+}
+
+/** One unrevoked link of a Space (`ScopedJoinLinkSummaryDto`). */
+export interface ScopedJoinLinkSummary {
+  linkOperationId: string;
+  creatorAccountId: string;
+  createdAtMs: number;
+  expiresAtMs: number | null;
+  maxUses: number | null;
+  uses: number;
+  requiresApproval: boolean;
+  /** Whether it admits one more join now. */
+  admits: boolean;
+  /** Whether this device holds its key, and so can show its text. */
+  own: boolean;
+}
+
+export interface ScopedJoinLinksResponse {
+  links: ScopedJoinLinkSummary[];
 }
 
 /** Mirrors `ScopedJoinLinkRedemption`'s own two outcomes. */
@@ -59,6 +90,8 @@ export type ScopedRedeemJoinLinkResponse =
 
 export interface ScopedJoinRequestSummary {
   requesterAccountId: string;
+  /** The link the request came through, if any. */
+  linkOperationId: string | null;
   displayName: string | null;
   /** The requester's optional note to whoever decides. */
   note: string | null;
@@ -92,9 +125,64 @@ function parseScopedJoinPolicyResponse(value: unknown): ScopedJoinPolicyResponse
 
 function parseScopedJoinLinkResponse(value: unknown): ScopedJoinLinkResponse {
   const response = record(value, "Scoped join link response");
-  exactKeys(response, ["linkText"], "Scoped join link response");
+  exactKeys(response, ["linkText", "linkOperationId"], "Scoped join link response");
   assertScopedJoinLinkText(response.linkText, "linkText");
-  return { linkText: response.linkText };
+  assertScopedId(response.linkOperationId, "linkOperationId");
+  return { linkText: response.linkText, linkOperationId: response.linkOperationId };
+}
+
+function assertOptionalCount(
+  value: unknown,
+  field: string,
+  maxValue?: number,
+): asserts value is number | null {
+  if (value !== null) assertSafeCount(value, field, maxValue);
+}
+
+function parseScopedJoinLinkSummary(value: unknown): ScopedJoinLinkSummary {
+  const summary = record(value, "Scoped join link summary");
+  exactKeys(
+    summary,
+    [
+      "linkOperationId",
+      "creatorAccountId",
+      "createdAtMs",
+      "expiresAtMs",
+      "maxUses",
+      "uses",
+      "requiresApproval",
+      "admits",
+      "own",
+    ],
+    "Scoped join link summary",
+  );
+  assertScopedId(summary.linkOperationId, "linkOperationId");
+  assertScopedId(summary.creatorAccountId, "creatorAccountId");
+  assertSafeCount(summary.createdAtMs, "Scoped join link summary createdAtMs");
+  assertOptionalCount(summary.expiresAtMs, "Scoped join link summary expiresAtMs");
+  assertOptionalCount(summary.maxUses, "Scoped join link summary maxUses", U16_MAX);
+  assertSafeCount(summary.uses, "Scoped join link summary uses", U32_MAX);
+  assertBoolean(summary.requiresApproval, "Scoped join link summary requiresApproval");
+  assertBoolean(summary.admits, "Scoped join link summary admits");
+  assertBoolean(summary.own, "Scoped join link summary own");
+  return {
+    linkOperationId: summary.linkOperationId,
+    creatorAccountId: summary.creatorAccountId,
+    createdAtMs: summary.createdAtMs,
+    expiresAtMs: summary.expiresAtMs,
+    maxUses: summary.maxUses,
+    uses: summary.uses,
+    requiresApproval: summary.requiresApproval,
+    admits: summary.admits,
+    own: summary.own,
+  };
+}
+
+function parseScopedJoinLinksResponse(value: unknown): ScopedJoinLinksResponse {
+  const response = record(value, "Scoped join links response");
+  exactKeys(response, ["links"], "Scoped join links response");
+  const links = array(response.links, "Scoped join links links").map(parseScopedJoinLinkSummary);
+  return { links };
 }
 
 const SCOPED_REDEEM_JOIN_LINK_OUTCOMES = ["joined", "requestPending"] as const;
@@ -123,15 +211,17 @@ function parseScopedJoinRequestSummary(value: unknown): ScopedJoinRequestSummary
   const summary = record(value, "Scoped join request summary");
   exactKeys(
     summary,
-    ["requesterAccountId", "displayName", "note", "requestedAtMs"],
+    ["requesterAccountId", "linkOperationId", "displayName", "note", "requestedAtMs"],
     "Scoped join request summary",
   );
   assertScopedId(summary.requesterAccountId, "requesterAccountId");
+  assertOptionalScopedId(summary.linkOperationId, "linkOperationId");
   assertOptionalString(summary.displayName, "Scoped join request summary displayName");
   assertOptionalString(summary.note, "Scoped join request summary note");
   assertSafeCount(summary.requestedAtMs, "Scoped join request summary requestedAtMs");
   return {
     requesterAccountId: summary.requesterAccountId,
+    linkOperationId: summary.linkOperationId,
     displayName: summary.displayName,
     note: summary.note,
     requestedAtMs: summary.requestedAtMs,
@@ -178,10 +268,44 @@ export async function scopedSetJoinPolicy(
   );
 }
 
-export async function scopedCreateJoinLink(spaceId: string): Promise<ScopedJoinLinkResponse> {
+export async function scopedCreateJoinLink(
+  spaceId: string,
+  options: ScopedJoinLinkOptions,
+): Promise<ScopedJoinLinkResponse> {
   assertScopedId(spaceId, "spaceId");
-  return invoke<unknown>("scoped_create_join_link", { spaceId }).then(
+  return invoke<unknown>("scoped_create_join_link", {
+    spaceId,
+    expiresInMs: options.expiresInMs,
+    maxUses: options.maxUses,
+    requiresApproval: options.requiresApproval,
+  }).then(parseScopedJoinLinkResponse);
+}
+
+/** The text of a link this device created and still holds the key of. */
+export async function scopedJoinLinkText(
+  spaceId: string,
+  linkOperationId: string,
+): Promise<ScopedJoinLinkResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(linkOperationId, "linkOperationId");
+  return invoke<unknown>("scoped_join_link_text", { spaceId, linkOperationId }).then(
     parseScopedJoinLinkResponse,
+  );
+}
+
+export async function scopedJoinLinks(spaceId: string): Promise<ScopedJoinLinksResponse> {
+  assertScopedId(spaceId, "spaceId");
+  return invoke<unknown>("scoped_join_links", { spaceId }).then(parseScopedJoinLinksResponse);
+}
+
+export async function scopedRevokeJoinLink(
+  spaceId: string,
+  linkOperationId: string,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(linkOperationId, "linkOperationId");
+  return invoke<unknown>("scoped_revoke_join_link", { spaceId, linkOperationId }).then(
+    parseScopedOperationResponse,
   );
 }
 

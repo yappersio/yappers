@@ -70,6 +70,7 @@ import {
   scopedApproveJoinRequest,
   scopedCreateJoinLink,
   scopedDenyJoinRequest,
+  scopedJoinLinks,
   scopedJoinPolicy,
   scopedPendingJoinRequests,
   scopedRedeemJoinLink,
@@ -667,7 +668,12 @@ describe("preview scoped backend writes", () => {
       joined.spaceId,
     );
     await scopedSetJoinPolicy(ISTANBUL, "approval");
-    const { linkText } = await scopedCreateJoinLink(ISTANBUL);
+    const { linkText } = await scopedCreateJoinLink(ISTANBUL, {
+      expiresInMs: null,
+      maxUses: 5,
+      requiresApproval: false,
+    });
+    expect((await scopedJoinLinks(ISTANBUL)).links[0]).toMatchObject({ maxUses: 5, own: true });
     await expect(scopedRedeemJoinLink(linkText, "Deniz", null)).resolves.toEqual({
       outcome: "joined",
       spaceId: ISTANBUL,

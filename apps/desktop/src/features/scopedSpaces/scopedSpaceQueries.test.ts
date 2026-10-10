@@ -375,6 +375,7 @@ describe("fetchScopedJoinRequests", () => {
     const store = createScopedSpaceQueryStore();
     const request = {
       requesterAccountId: "f".repeat(64),
+      linkOperationId: null,
       displayName: null,
       note: null,
       requestedAtMs: 1_737_000_000_000,

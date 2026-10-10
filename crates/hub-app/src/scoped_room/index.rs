@@ -1699,8 +1699,9 @@ impl<'a> Rows<'a> {
 /// Whether a governance operation changes nothing a content judgment reads
 /// (design section 5.1 "Skipping"): names and topics, categories and placements,
 /// the avatar, pins, the history policy, mailbox routes and new invites, the
-/// word filter and its approvals (test round 1, T34), and the moderation
-/// records (P-MODERATION-SCALE), which only the read side applies.
+/// word filter and its approvals (test round 1, T34), the moderation
+/// records (P-MODERATION-SCALE), which only the read side applies, and join
+/// links (6e E1).
 fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
     matches!(
         decode_room_scoped_control_action(operation),
@@ -1723,6 +1724,8 @@ fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::ContentPruned(_)
             | DecodedRoomScopedControlAction::ChannelSlowModeSet(_)
             | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
+            | DecodedRoomScopedControlAction::JoinLinkCreated(_)
+            | DecodedRoomScopedControlAction::JoinLinkRevoked(_)
             | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
             | DecodedRoomScopedControlAction::Unknown(_))
     )

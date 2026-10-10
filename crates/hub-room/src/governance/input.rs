@@ -19,7 +19,7 @@ use hub_core::{
 use super::{GovernanceInput, GovernanceRefusal};
 
 /// The subject a record of `kind` founds under its own id, which its header
-/// leaves out: an invite's and a role's.
+/// leaves out: an invite's, a role's and a join link's.
 pub(super) fn own_subject(
     kind: RoomScopedControlKind,
     operation_id: RoomOperationId,
@@ -28,6 +28,8 @@ pub(super) fn own_subject(
         Some(SubjectKey::Invite(operation_id))
     } else if kind == RoomScopedControlKind::ROLE_DEFINED {
         Some(SubjectKey::Role(operation_id))
+    } else if kind == RoomScopedControlKind::JOIN_LINK_CREATED {
+        Some(SubjectKey::JoinLink(operation_id))
     } else {
         None
     }

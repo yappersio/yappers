@@ -94,20 +94,22 @@ use crate::{
         ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES,
         ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS, ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND,
         ROOM_SCOPED_SESSION_HEADS_PER_PAGE, ROOM_SCOPED_SESSION_HELLO_BYTES,
-        ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS, ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES,
-        ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS,
-        ROOM_SCOPED_SESSION_NOT_HELD_CHAINS, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES,
-        ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS, ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS,
-        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
-        ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS, ROOM_SCOPED_SESSION_PRESENCE_STATES,
-        ROOM_SCOPED_SESSION_PROOF_BYTES, ROOM_SCOPED_SESSION_REQUESTED_SCOPES,
-        ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS, ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW,
-        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_VIEWERS,
-        ROOM_SCOPED_SESSION_VOICE_STATES, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES, ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS,
+        ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES, ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED,
+        ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS, ROOM_SCOPED_SESSION_NOT_HELD_CHAINS,
+        ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS,
+        ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
+        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS,
+        ROOM_SCOPED_SESSION_PRESENCE_STATES, ROOM_SCOPED_SESSION_PROOF_BYTES,
+        ROOM_SCOPED_SESSION_REQUESTED_SCOPES, ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS,
+        ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW, ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES,
+        ROOM_SCOPED_SESSION_VIEWERS, ROOM_SCOPED_SESSION_VOICE_STATES,
+        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
     presence_state::SignedPresenceState,
+    room_join_link::RoomJoinLinkProof,
     room_member_profile_card::RoomMemberProfileCard,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
@@ -173,8 +175,33 @@ extensions! {
     pub struct JoinLinkRequestExt {
         /// The requester's note, ignorable: an older issuer shows the request without it.
         2 => note: RoomScopedJoinLinkNote,
+        /// 6e E1: the requester's proof that it holds the key of the link it dialed through,
+        /// critical: a device that cannot check it must not treat the request as a link join.
+        5 => proof: RoomJoinLinkProof,
     }
 }
+
+/// 6e E1 (R-SPACE-3): one join request a device holding `invite` stored,
+/// relayed to the other devices that may decide it -- see
+/// [`RoomScopedFrameKind::JoinRequestRelay`]. `link_operation_id` names the
+/// join link the request came through, which the device that stored it
+/// checked the requester holds. `denied` relays a denial: a receiver drops
+/// its own copy of the request, unless it holds a newer one. The name and
+/// note are the requester's own unverified claim.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedRelayedJoinRequest {
+    pub requester_account_id: AccountId,
+    pub requested_at_ms: u64,
+    pub link_operation_id: Option<RoomOperationId>,
+    pub display_name: Option<RoomScopedJoinLinkDisplayName>,
+    pub note: Option<RoomScopedJoinLinkNote>,
+    pub denied: bool,
+}
+
+/// The requests one [`RoomScopedFrameKind::JoinRequestRelay`] carries,
+/// strictly ascending by account.
+pub type RoomScopedRelayedJoinRequests =
+    BoundedVec<RoomScopedRelayedJoinRequest, ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES>;
 
 /// P-RANGED-HISTORY D3: one writer-lane chain the responder of a `WantOps`
 /// holds only from a floor above what was asked: nothing of the chain below
@@ -1834,6 +1861,18 @@ pub enum RoomScopedFrameKind {
     CheckpointPages(RoomScopedCheckpointPages),
     HistoryPull(RoomScopedHistoryPull),
     HistoryPage(RoomScopedHistoryPage),
+    /// 6e E1 (R-SPACE-3): join requests the sender, a device holding
+    /// `invite`, stored or denied, 1 to 16 strictly ascending by account, on
+    /// the Space's governance topic. A notice, sent only to session peers whose
+    /// account holds `invite` too and never forwarded: it speaks for the
+    /// session's own peer alone, and a relayed request grants nothing -- an
+    /// approval is an ordinary invite only its target may accept. `ext` ends
+    /// the frame.
+    JoinRequestRelay {
+        topic: RoomScopeId,
+        entries: RoomScopedRelayedJoinRequests,
+        ext: OpaqueExtensions,
+    },
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a frame as `CanonicalWireError::Unknown` without
     /// reading past the tag, so no decoded frame carries it and no build
@@ -2207,6 +2246,9 @@ impl RoomScopedFrameKind {
                 {
                     return Err(RoomScopedSessionShapeError::InvalidJoinLinkNote);
                 }
+                if ext.proof.is_some_and(|proof| !proof.is_well_formed()) {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
                 Ok(())
             }
             Self::JoinLinkResponse { result } => result.validate_shape(),
@@ -2483,6 +2525,43 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
+            Self::JoinRequestRelay { topic, entries, .. } => {
+                validate_gossip_topic(topic)?;
+                let entries = entries.as_slice();
+                if entries.is_empty() {
+                    return Err(RoomScopedSessionShapeError::EmptySelector);
+                }
+                if entries
+                    .windows(2)
+                    .any(|pair| pair[0].requester_account_id >= pair[1].requester_account_id)
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                for entry in entries {
+                    if all_zero(entry.requester_account_id.as_bytes())
+                        || entry
+                            .link_operation_id
+                            .is_some_and(|link| all_zero(link.as_bytes()))
+                    {
+                        return Err(RoomScopedSessionShapeError::InvalidSelector);
+                    }
+                    if let Some(display_name) = &entry.display_name {
+                        let display_name = display_name.as_str();
+                        if display_name.is_empty()
+                            || display_name.trim() != display_name
+                            || display_name.chars().any(char::is_control)
+                        {
+                            return Err(RoomScopedSessionShapeError::InvalidJoinLinkDisplayName);
+                        }
+                    }
+                    if let Some(note) = &entry.note
+                        && !is_join_link_note(note.as_str())
+                    {
+                        return Err(RoomScopedSessionShapeError::InvalidJoinLinkNote);
+                    }
+                }
+                Ok(())
+            }
             Self::Unknown { tag } => Err(RoomScopedSessionShapeError::UnknownFrameKind(*tag)),
         }
     }
@@ -2496,6 +2575,7 @@ impl RoomScopedFrameKind {
             Self::CheckpointPages(response) => Some(&response.ext),
             Self::HistoryPull(pull) => Some(&pull.ext),
             Self::HistoryPage(page) => Some(&page.ext),
+            Self::JoinRequestRelay { ext, .. } => Some(ext),
             _ => None,
         }
     }
@@ -2953,6 +3033,17 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(page)?;
                 tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::JoinRequestRelay {
+                topic,
+                entries,
+                ext,
+            } => {
+                tuple.serialize_element(&56_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(entries)?;
+                tuple.serialize_element(ext)?;
                 tuple.serialize_element(&())?;
             }
             Self::Unknown { tag } => {
@@ -3812,6 +3903,25 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                                 .ok_or_else(|| de::Error::invalid_length(index, &self))?;
                         }
                         RoomScopedFrameKind::HistoryPage(page)
+                    }
+                    56 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let entries = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        let ext = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::JoinRequestRelay {
+                            topic,
+                            entries,
+                            ext,
+                        }
                     }
                     // Not this build's to read past: the frame stops here,
                     // and the codec reports it unknown.

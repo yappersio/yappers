@@ -1,6 +1,7 @@
 //! Access, invitation and denial controls carried by scoped signed operations.
 //! These checks bind canonical shape and partition, not effective authority.
 
+pub use crate::room_join_link::{RoomJoinLinkCreatedAction, RoomJoinLinkRevokedAction};
 pub use crate::room_moderation_controls::{
     RoomChannelSlowModeSetAction, RoomContentPrunedAction, RoomMemberPurgedAction,
     RoomNewMemberWaitSetAction,
@@ -202,7 +203,11 @@ open_kind!(
     // stores it without effect and keeps its full history.
     GOVERNANCE_CHECKPOINT = 40,
     SPACE_EVERYONE_PERMISSIONS_SET = 41,
+    // 6e E1: a join link's creation and its revocation, in SPACE_GOVERNANCE.
+    // Even codes: an older build stores them without effect.
+    JOIN_LINK_CREATED = 42,
     CHANNEL_PERMISSION_OVERRIDE_SET = 43,
+    JOIN_LINK_REVOKED = 44,
     // P-MODERATION-SCALE: a member's purge and the new-member wait in
     // SPACE_GOVERNANCE, a prune and slow mode in the channel's own
     // CHANNEL_AUTHORITY scope. Odd codes: they change what content counts.
@@ -549,6 +554,16 @@ pub struct RoomChannelAccessRevokedAction {
     pub ext: OpaqueExtensions,
 }
 
+extensions! {
+    /// A [`RoomTargetInviteAction`]'s extension region.
+    pub struct RoomTargetInviteExt {
+        /// 6e E1: the join link this invite was minted through, critical: the invite has
+        /// effect only while the link admits, which a build that does not know the field
+        /// cannot judge.
+        3 => link: RoomOperationId,
+    }
+}
+
 /// The enclosing scoped operation supplies room, issuer and permission proof.
 /// Its signed created_at_ms is the invitation's issued_at_ms.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -557,7 +572,7 @@ pub struct RoomTargetInviteAction {
     pub target_account_id: AccountId,
     pub invite_nonce: [u8; 32],
     pub expires_at_ms: u64,
-    pub ext: OpaqueExtensions,
+    pub ext: RoomTargetInviteExt,
 }
 
 impl RoomTargetInviteAction {
@@ -568,6 +583,13 @@ impl RoomTargetInviteAction {
         }
         if self.expires_at_ms == 0 {
             return Err(RoomScopedControlShapeError::InvalidInviteExpiry);
+        }
+        if self
+            .ext
+            .link
+            .is_some_and(|link| link.as_bytes() == &[0; 32])
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
         }
         Ok(())
     }
@@ -1816,6 +1838,8 @@ pub enum DecodedRoomScopedControlAction {
     ContentPruned(RoomContentPrunedAction),
     ChannelSlowModeSet(RoomChannelSlowModeSetAction),
     NewMemberWaitSet(RoomNewMemberWaitSetAction),
+    JoinLinkCreated(RoomJoinLinkCreatedAction),
+    JoinLinkRevoked(RoomJoinLinkRevokedAction),
     /// A record this build cannot apply (P-FORWARD-COMPAT slice 4): only
     /// [`decode_room_scoped_control_action`] reports it, through
     /// [`crate::room_scoped_governance::GovernanceRecord::decode_action`],
@@ -1970,6 +1994,12 @@ impl RoomScopedControlAction {
         body: &RoomNewMemberWaitSetAction,
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::NEW_MEMBER_WAIT_SET, body)
+    }
+    pub fn join_link_created(body: &RoomJoinLinkCreatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::JOIN_LINK_CREATED, body)
+    }
+    pub fn join_link_revoked(body: &RoomJoinLinkRevokedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::JOIN_LINK_REVOKED, body)
     }
     pub fn target_invite_accepted(
         body: &RoomTargetInviteAcceptanceAction,
@@ -2281,6 +2311,10 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::NewMemberWaitSet)
             }
+            RoomScopedControlKind::JOIN_LINK_CREATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::JoinLinkCreated),
+            RoomScopedControlKind::JOIN_LINK_REVOKED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::JoinLinkRevoked),
             kind => Err(CanonicalWireError::Unknown(UnknownPart::Kind(kind.code()))),
         }
     }
@@ -2411,6 +2445,10 @@ pub fn decode_room_scoped_control_action(
         | DecodedRoomScopedControlAction::NewMemberWaitSet(_) => public,
         DecodedRoomScopedControlAction::ContentPruned(_)
         | DecodedRoomScopedControlAction::ChannelSlowModeSet(_) => channel,
+        // 6e E1: a join link admits to the whole Space, so its records are
+        // Space-wide governance, as invites are.
+        DecodedRoomScopedControlAction::JoinLinkCreated(_)
+        | DecodedRoomScopedControlAction::JoinLinkRevoked(_) => public,
         // P-SPACE-CHECKPOINTS: a checkpoint covers the scope it is written
         // in, the Space's or, since slice SC5, after its genesis a channel's
         // own, which only its readers receive.
@@ -2424,6 +2462,14 @@ pub fn decode_room_scoped_control_action(
     }
     if let DecodedRoomScopedControlAction::TargetInviteCreated(invite) = &decoded
         && operation.created_at_ms >= invite.expires_at_ms
+    {
+        return Err(RoomScopedControlDecodeError::InvalidInviteWindow);
+    }
+    // 6e E1: a link that expires as it is created admits nobody.
+    if let DecodedRoomScopedControlAction::JoinLinkCreated(link) = &decoded
+        && link
+            .expires_at_ms
+            .is_some_and(|expires_at_ms| operation.created_at_ms >= expires_at_ms)
     {
         return Err(RoomScopedControlDecodeError::InvalidInviteWindow);
     }
