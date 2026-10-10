@@ -2,7 +2,7 @@
 //! not fabricated grants or downloads. No mirror producer is started.
 use super::*;
 use crate::{attachment_refs_key, schema};
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableDatabase;
 
 fn topic(byte: u8) -> RoomScopeId {
     RoomScopeId::from_bytes([byte; 32])

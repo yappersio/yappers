@@ -171,7 +171,6 @@ impl crate::HubApp {
                 crate::StateInvalidationScope::NetworkRoutes,
             ],
         );
-        self.notify_legacy_account_state_changed(local);
     }
 
     /// The supplied checkpoint has already passed its durable publication transaction.

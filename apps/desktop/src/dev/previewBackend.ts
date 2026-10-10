@@ -1,10 +1,10 @@
-// Dev-only preview entry (`npm run dev:preview`): before the app mounts,
+// Explicit preview-mode entry: before the app mounts,
 // installs the mocked Tauri backend from `e2e/preview` for the scenario the
 // URL names, applies the requested look and locale, and opens the product
 // route the URL or the scenario names once the account is active. `main.tsx`
-// imports this module dynamically and only when `import.meta.env.DEV` and
-// the preview mode's `VITE_HUB_PREVIEW` flag are both set, so a production
-// build never contains it.
+// imports this module only when the preview mode's `VITE_HUB_PREVIEW` flag
+// is set. Normal releases omit it; production memory builds use the same
+// mocks with production React and no HMR/profiler instrumentation.
 //
 // The URL contract itself (every `?param=`) lives in the pure, tested
 // `previewUrl.ts`; this module is the one place that acts on it.
@@ -29,6 +29,7 @@ import { installPreviewControls } from "./previewControls";
 import { seedPreviewFullQuality, seedPreviewLook } from "./previewLook";
 import { seedMockupLocalState } from "./previewMockupSeed";
 import { parsePreviewUrl } from "./previewUrl";
+import { installReactTimingRetention } from "./reactTimingRetention";
 
 /**
  * The account activation navigates the product router to `/home` with the
@@ -118,6 +119,7 @@ async function runCatalogueSteps(
 
 /** Installs the preview; returns whether `main.tsx` should still mount the desktop app itself. */
 export function installPreview(root: HTMLElement): boolean {
+  if (import.meta.env.DEV) installReactTimingRetention();
   const params = parsePreviewUrl(window.location.search);
 
   if (params.locale !== null) writeLocalePreference(params.locale);

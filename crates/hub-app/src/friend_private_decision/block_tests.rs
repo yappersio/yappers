@@ -629,12 +629,6 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
     let packet = ended.decision.packet.packet_id;
     let decision = FriendControlBody::Decision(ended.decision);
     let authority = finalized_authority(decision.authority(), &ended.authority_plan);
-    let checkpoint = alice
-        .app
-        .store()
-        .account_views()
-        .load_current_checkpoint(alice.account_id)
-        .unwrap();
     let mut notices = alice.app.subscribe_state_invalidations();
     crate::friend_ingress::fail_next_live_publication(packet);
     let receipt = ingress

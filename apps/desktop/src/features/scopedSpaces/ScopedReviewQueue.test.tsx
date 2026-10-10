@@ -70,7 +70,7 @@ describe("the review queue before and beside its rows", () => {
 
   it("says the read failed in words, with a retry, beside the Refresh button", () => {
     const html = render({ phase: "error", errorCode: "scoped_storage_unavailable" });
-    expect(html).toContain("Hub could not read the held messages");
+    expect(html).toContain("Yappers could not read the held messages");
     expect(html).toContain("Local storage is unavailable");
     expect(byRole(html, "button", "Retry")).not.toBeNull();
     expect(byRole(html, "button", "Refresh")).not.toBeNull();

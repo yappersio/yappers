@@ -13,11 +13,17 @@ const PENDING_NOTICE_LIFETIME: Duration = Duration::from_secs(30);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SessionBudgetFallback {
     None,
+    #[cfg(any(test, feature = "scale-lab"))]
     CatalogUnavailable,
+    #[cfg(any(test, feature = "scale-lab"))]
     CatalogCapacity,
+    #[cfg(any(test, feature = "scale-lab"))]
     ProtectedCoverRotating,
+    #[cfg(any(test, feature = "scale-lab"))]
     CatalogPending,
+    #[cfg(any(test, feature = "scale-lab"))]
     TransientAdmission,
+    #[cfg(any(test, feature = "scale-lab"))]
     ActiveServiceOverflow,
     HeadlessCompatibility,
     BudgetComputationFailed,
@@ -55,12 +61,18 @@ pub(crate) struct SessionBudgetSnapshot {
     pub room_priority: Option<RoomPriorityInput>,
     pub legacy_rooms: usize,
     pub catalog_pending_sessions: usize,
+    #[cfg_attr(test, allow(dead_code))] // Read by the scale-lab diagnostic consumer.
     pub catalog_capacity_sessions: usize,
+    #[cfg_attr(test, allow(dead_code))] // Read by the scale-lab diagnostic consumer.
     pub visits_live: usize,
+    #[cfg_attr(test, allow(dead_code))] // Read by the scale-lab diagnostic consumer.
     pub failed_visits: u64,
     pub completed_visits: u64,
+    #[cfg_attr(test, allow(dead_code))] // Read by the scale-lab diagnostic consumer.
     pub protected_rotating: bool,
+    #[cfg_attr(test, allow(dead_code))] // Read by the scale-lab diagnostic consumer.
     pub overdue_visits: usize,
+    #[cfg_attr(test, allow(dead_code))] // Read by the scale-lab diagnostic consumer.
     pub oldest_visit_overdue_ms: u64,
 }
 #[derive(Default)]

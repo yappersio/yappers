@@ -14,8 +14,8 @@ export const shellMessages = {
     settings: "Settings",
   },
   regions: {
-    banner: "Hub",
-    sysnav: "Hub",
+    banner: "Yappers",
+    sysnav: "Yappers",
     switcher: "Spaces",
   },
   sysnav: {
@@ -26,7 +26,7 @@ export const shellMessages = {
     settings: "Settings",
   },
   search: {
-    label: "Search Hub",
+    label: "Search Yappers",
     placeholder: "Search or jump to",
     placeholderSearch: "Search",
     placeholderJump: "Jump to\u2026",
@@ -172,7 +172,7 @@ export const shellMessages = {
       previousRegion: "Previous region",
       newestToast: "Newest notification",
       settings: "Settings",
-      lock: "Lock Hub",
+      lock: "Lock Yappers",
       shortcuts: "Keyboard shortcuts",
       windowMenu: "Window menu",
       contextMenu: "Menu of the focused item",

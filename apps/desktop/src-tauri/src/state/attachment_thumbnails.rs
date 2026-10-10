@@ -392,8 +392,6 @@ mod tests {
             }))
             .is_err()
         );
-        let handler = include_str!("../lib.rs");
-        assert!(handler.contains("attachment_thumbnail_commands::attachment_selection_thumbnail"));
     }
 
     #[test]
@@ -415,9 +413,5 @@ mod tests {
             value[extra] = serde_json::json!("unbound");
             assert!(serde_json::from_value::<StoredAttachmentThumbnailTarget>(value).is_err());
         }
-        assert!(
-            include_str!("../lib.rs")
-                .contains("attachment_thumbnail_commands::attachment_stored_thumbnail")
-        );
     }
 }

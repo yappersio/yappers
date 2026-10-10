@@ -220,7 +220,7 @@ describe("turning a trigger on", () => {
 });
 
 describe("the panic shortcut", () => {
-  it("refuses a shortcut Hub cannot take before anything changes, and asks nothing", async () => {
+  it("refuses a shortcut Yappers cannot take before anything changes, and asks nothing", async () => {
     const probeShortcut = vi.fn(async () => false);
     const { flow, deps, confirms } = setup({}, { probeShortcut });
     expect(await flow.submit(panicOn())).toEqual({ kind: "invalid", problem: "shortcut_unavailable" });

@@ -21,47 +21,47 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
   settings: {
     groupTitle: "Panik ve ölü adam anahtarı",
     groupDescription:
-      "Hub'ı açmadan, Hub'ın bu cihazda sakladığı her şeyi sil: bir kısayolla, ikinci bir parolayla ya da uzun süre uzak kaldığında. Her tetikleyici uygulama parolanı ister.",
-    unreadableTitle: "Hub bu ayarları okuyamadı",
+      "Yappers'ı açmadan, Yappers'ın bu cihazda sakladığı her şeyi sil: bir kısayolla, ikinci bir parolayla ya da uzun süre uzak kaldığında. Her tetikleyici uygulama parolanı ister.",
+    unreadableTitle: "Yappers bu ayarları okuyamadı",
     unreadable: "Hiçbir şey değişmedi. Biraz sonra tekrar dene.",
     needsPasswordTitle: "Önce bir uygulama parolası belirle",
     needsPassword:
       "Bu tetikleyiciler bir uygulama parolası ister (yukarıda). Parolayı kaldırırsan hepsi kapanır.",
     wipeTitle: "Silme geri alınamaz",
-    wipe: "Bu cihazdaki hesap anahtarlarını, mesajları, Space geçmişlerini, dosyaları, önbellekleri, ayarları ve günlükleri siler, süren aramaları ve aktarımları sonlandırır ve Hub'ı yeni kurulmuş gibi yeniden başlatır. Başkalarında kalan kopyalar durur ve diğer cihazların haberdar edilmez: sonradan bunlardan birinde Ayarlar > Cihazlar'dan bu cihazı kaldır. Sonrasında hesabı yalnızca kurtarma kelimelerin ya da hesabının başka bir cihazı geri getirir.",
+    wipe: "Bu cihazdaki hesap anahtarlarını, mesajları, Space geçmişlerini, dosyaları, önbellekleri, ayarları ve günlükleri siler, süren aramaları ve aktarımları sonlandırır ve Yappers'ı yeni kurulmuş gibi yeniden başlatır. Başkalarında kalan kopyalar durur ve diğer cihazların haberdar edilmez: sonradan bunlardan birinde Ayarlar > Cihazlar'dan bu cihazı kaldır. Sonrasında hesabı yalnızca kurtarma kelimelerin ya da hesabının başka bir cihazı geri getirir.",
     diskNote:
-      "Hub'ın dosyaları diskte şifreli değildir; bu yüzden katı hâl sürücüde silinen veriler, sürücü o alanı yeniden kullanana kadar adli inceleme araçlarıyla okunabilir kalabilir. Bu ayarlar bu cihaza aittir; diğer cihazlarının kendi ayarları vardır.",
+      "Yappers'ın dosyaları diskte şifreli değildir; bu yüzden katı hâl sürücüde silinen veriler, sürücü o alanı yeniden kullanana kadar adli inceleme araçlarıyla okunabilir kalabilir. Bu ayarlar bu cihaza aittir; diğer cihazlarının kendi ayarları vardır.",
 
     panicTitle: "Panik kısayolu",
     panicDescription:
-      "Herhangi bir yerde, Hub tepsideyken bile bir tuş bileşimine bas. Hub uygulama parolanı ister ve doğruysa bu cihazdaki her şeyi siler.",
+      "Herhangi bir yerde, Yappers tepsideyken bile bir tuş bileşimine bas. Yappers uygulama parolanı ister ve doğruysa bu cihazdaki her şeyi siler.",
     panicSwitch: "Bu cihazı bir kısayolla sil",
     shortcutLabel: "Kısayol",
     shortcutChange: "Kısayolu değiştir",
     shortcutWorks: "Her uygulamada çalışır.",
     shortcutUnavailable:
-      "Hub bu kısayolu alamadı, bu yüzden şu an hiçbir şey yapmıyor. Başka bir uygulama kullanıyor olabilir: başka bir tane seç.",
+      "Yappers bu kısayolu alamadı, bu yüzden şu an hiçbir şey yapmıyor. Başka bir uygulama kullanıyor olabilir: başka bir tane seç.",
     shortcutStarting: "Kısayol hazırlanıyor…",
 
     duressTitle: "Baskı parolası",
     duressDescription:
-      "İkinci bir parola. Hub'ın uygulama parolanı istediği yerde (açılışta ya da kilit ekranında) girilirse bu cihazı tek söz etmeden siler ve Hub sıfırdan kurulmuş gibi açılır. Hub bunu gerçek parolayı denetlediği gibi denetler; ikisini hiçbir şey ayırt ettirmez.",
+      "İkinci bir parola. Yappers'ın uygulama parolanı istediği yerde (açılışta ya da kilit ekranında) girilirse bu cihazı tek söz etmeden siler ve Yappers sıfırdan kurulmuş gibi açılır. Yappers bunu gerçek parolayı denetlediği gibi denetler; ikisini hiçbir şey ayırt ettirmez.",
     duressSwitch: "Bu cihazı ikinci bir parolayla sil",
     duressLabel: "Baskı parolası",
-    duressIsSet: "Belirlendi. Hub onu bir daha göstermez.",
+    duressIsSet: "Belirlendi. Yappers onu bir daha göstermez.",
     duressChange: "Baskı parolasını değiştir",
 
     inactivityTitle: "Uzun süre uzak kalınca sil",
     inactivityDescription:
-      "Hub bu süre boyunca kilidi açılmadan kalırsa bu cihazdaki her şeyi siler: bir sonraki açılışta, herhangi bir şey istemeden önce, ya da tepsideki kilitliyken.",
+      "Yappers bu süre boyunca kilidi açılmadan kalırsa bu cihazdaki her şeyi siler: bir sonraki açılışta, herhangi bir şey istemeden önce, ya da tepsideki kilitliyken.",
     inactivitySwitch: "Bu cihazı uzun süre kullanılmayınca sil",
     inactivityLabel: "Şu süre sonra sil",
     inactivityChange: "Süreyi değiştir",
     inactivityOption: (count: number): string => `${count} gün`,
     inactivityDue: (when: string): string =>
-      `Hub'ın kilidini o zamana kadar açmazsan ${when} tarihinde siler.`,
+      `Yappers'ın kilidini o zamana kadar açmazsan ${when} tarihinde siler.`,
     inactivityClock:
-      "Süre, Hub'ın kilidinin son açıldığı andan sayılır. Bilgisayarın saatini geriye almak bunu etkisiz kılabilir.",
+      "Süre, Yappers'ın kilidinin son açıldığı andan sayılır. Bilgisayarın saatini geriye almak bunu etkisiz kılabilir.",
 
     done: (trigger: TriggerName, mode: "on" | "change" | "off"): string => {
       switch (mode) {
@@ -93,16 +93,16 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
     lead: (trigger: TriggerName, mode: "on" | "change" | "off"): string => {
       if (mode === "off") {
         return trigger === "duress"
-          ? "Hub baskı parolasını unutur. Bundan sonra o parola yanlış parola sayılır."
-          : `Hub ${OBJECT[trigger]} kullanmayı bırakır. Bu cihazdaki hiçbir şey silinmez.`;
+          ? "Yappers baskı parolasını unutur. Bundan sonra o parola yanlış parola sayılır."
+          : `Yappers ${OBJECT[trigger]} kullanmayı bırakır. Bu cihazdaki hiçbir şey silinmez.`;
       }
       switch (trigger) {
         case "panic":
           return "Silme istemini açacak tuşları seç. Bunlara basınca uygulama parolan istenir ve doğruysa bu cihazdaki her şey silinir.";
         case "duress":
-          return "İkinci bir parola seç. Hub'ın uygulama parolanı istediği yerde bunu girmek, bu cihazı tek söz etmeden siler.";
+          return "İkinci bir parola seç. Yappers'ın uygulama parolanı istediği yerde bunu girmek, bu cihazı tek söz etmeden siler.";
         case "inactivity":
-          return "Hub'ın kilidi ne kadar açılmadan kalırsa bu cihazı sileceğini seç.";
+          return "Yappers'ın kilidi ne kadar açılmadan kalırsa bu cihazı sileceğini seç.";
       }
     },
     submit: (mode: "on" | "change" | "off"): string => {
@@ -135,9 +135,9 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
     proofUseDevice: "Bunun yerine başka bir cihaz kullan",
     proofUseWords: "Bunun yerine kurtarma kelimelerini gir",
     proofDeviceLead:
-      "Hub hesabının başka bir cihazının kurulu olduğunu denetler. Silmeden sonra ondan eşleştirerek hesabı geri getirebilirsin.",
+      "Yappers hesabının başka bir cihazının kurulu olduğunu denetler. Silmeden sonra ondan eşleştirerek hesabı geri getirebilirsin.",
     proofNoWordsLead:
-      "Bu cihazda kurtarma kelimelerin yok; bu yüzden Hub hesabının başka bir cihazının kurulu olduğunu denetler. Silmeden sonra ondan eşleştirerek hesabı geri getirebilirsin.",
+      "Bu cihazda kurtarma kelimelerin yok; bu yüzden Yappers hesabının başka bir cihazının kurulu olduğunu denetler. Silmeden sonra ondan eşleştirerek hesabı geri getirebilirsin.",
   },
 
   confirm: {
@@ -146,16 +146,16 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
     description: (trigger: TriggerName, mode: "on" | "change" | "off"): string => {
       if (mode === "off") {
         return trigger === "duress"
-          ? "Hub baskı parolasını unutur ve o parola yanlış parola sayılır. İstediğin zaman yenisini belirleyebilirsin."
-          : `Hub ${OBJECT[trigger]} kullanmayı bırakır. Bu cihazdaki hiçbir şey silinmez. İstediğin zaman tekrar açabilirsin.`;
+          ? "Yappers baskı parolasını unutur ve o parola yanlış parola sayılır. İstediğin zaman yenisini belirleyebilirsin."
+          : `Yappers ${OBJECT[trigger]} kullanmayı bırakır. Bu cihazdaki hiçbir şey silinmez. İstediğin zaman tekrar açabilirsin.`;
       }
       switch (trigger) {
         case "panic":
           return "Bundan sonra kısayola basıp uygulama parolanı girmek bu cihazı siler: hesap anahtarlarını, mesajlarını, dosyalarını ve ayarlarını. Bu geri alınamaz ve süren arama ya da aktarımı sonlandırır. Hesabı yalnızca kurtarma kelimelerin ya da başka bir cihaz geri getirir.";
         case "duress":
-          return "Bundan sonra Hub'ın uygulama parolanı istediği yerde baskı parolasını girmek bu cihazı tek söz etmeden siler: hesap anahtarlarını, mesajlarını, dosyalarını ve ayarlarını. Bu geri alınamaz. Hesabı yalnızca kurtarma kelimelerin ya da başka bir cihaz geri getirir.";
+          return "Bundan sonra Yappers'ın uygulama parolanı istediği yerde baskı parolasını girmek bu cihazı tek söz etmeden siler: hesap anahtarlarını, mesajlarını, dosyalarını ve ayarlarını. Bu geri alınamaz. Hesabı yalnızca kurtarma kelimelerin ya da başka bir cihaz geri getirir.";
         case "inactivity":
-          return "Bundan sonra Hub seçilen süre boyunca kilidi açılmadan kalırsa bu cihazı siler: hesap anahtarlarını, mesajlarını, dosyalarını ve ayarlarını. Bu geri alınamaz. Hesabı yalnızca kurtarma kelimelerin ya da başka bir cihaz geri getirir.";
+          return "Bundan sonra Yappers seçilen süre boyunca kilidi açılmadan kalırsa bu cihazı siler: hesap anahtarlarını, mesajlarını, dosyalarını ve ayarlarını. Bu geri alınamaz. Hesabı yalnızca kurtarma kelimelerin ya da başka bir cihaz geri getirir.";
       }
     },
     action: (mode: "on" | "change" | "off"): string => (mode === "on" ? "Aç" : "Kapat"),
@@ -164,14 +164,14 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
 
   panic: {
     title: "Bu cihazdaki veriler silinsin mi?",
-    lead: "Bu bilgisayardaki hesap anahtarlarını, mesajları, dosyaları ve ayarları siler ve Hub'ı yeni kurulmuş gibi yeniden başlatır. Süren bir arama ya da dosya aktarımı sona erer. Geri alınamaz. Devam etmek için uygulama parolanı gir.",
+    lead: "Bu bilgisayardaki hesap anahtarlarını, mesajları, dosyaları ve ayarları siler ve Yappers'ı yeni kurulmuş gibi yeniden başlatır. Süren bir arama ya da dosya aktarımı sona erer. Geri alınamaz. Devam etmek için uygulama parolanı gir.",
     passwordLabel: "Uygulama parolası",
     wipe: "Bu cihazdaki verileri sil",
     cancel: "Vazgeç",
-    wiping: "Bu cihaz siliniyor. Hub birazdan yeniden başlar.",
+    wiping: "Bu cihaz siliniyor. Yappers birazdan yeniden başlar.",
     turnedOff: "Panik kısayolu kapatıldı. Hiçbir şey silinmedi.",
     shortcutFailed: (keys: string): string =>
-      `Hub ${keys} panik kısayolunu alamadı. Başka bir uygulama kullanıyor olabilir.`,
+      `Yappers ${keys} panik kısayolunu alamadı. Başka bir uygulama kullanıyor olabilir.`,
   },
 
   problem: (problem: string): string => {
@@ -193,17 +193,17 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
       case "shortcut_voice":
         return "Bas-konuş zaten bu tuş bileşimini kullanıyor. Başka bir tane seç.";
       case "shortcut_unavailable":
-        return "Hub bu kısayolu alamadı. Başka bir uygulama kullanıyor olabilir: başka bir tane seç.";
+        return "Yappers bu kısayolu alamadı. Başka bir uygulama kullanıyor olabilir: başka bir tane seç.";
       case "period_unchanged":
         return "Süre zaten bu.";
       case "proof_incomplete":
         return "Üç kelimeyi de gir.";
       case "locked":
-        return "Hub kilitli. Kilidini aç, sonra tekrar dene.";
+        return "Yappers kilitli. Kilidini aç, sonra tekrar dene.";
       case "stale":
         return "Bu sırada bu ayarlar değişti. Hiçbir şey değişmedi.";
       default:
-        return "Hub bunu yapamadı. Hiçbir şey değişmedi.";
+        return "Yappers bunu yapamadı. Hiçbir şey değişmedi.";
     }
   },
 
@@ -226,13 +226,13 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
       case "deadhand_panic_off":
         return "Panik kısayolu kapalı. Hiçbir şey silinmedi.";
       case "deadhand_wiping":
-        return "Bir silme zaten sürüyor. Hub birazdan yeniden başlar.";
+        return "Bir silme zaten sürüyor. Yappers birazdan yeniden başlar.";
       case "deadhand_failed":
-        return "Hub bunu yapamadı. Hiçbir şey değişmedi.";
+        return "Yappers bunu yapamadı. Hiçbir şey değişmedi.";
       case "deadhand_wipe_unfinished":
-        return "Hub bir silmeyi bitiremedi. Bitene kadar hiçbir şey açılmaz: tekrar denemek için Hub'ı yeniden başlat.";
+        return "Yappers bir silmeyi bitiremedi. Bitene kadar hiçbir şey açılmaz: tekrar denemek için Yappers'ı yeniden başlat.";
       default:
-        return "Hub bunu yapamadı. Hiçbir şey değişmedi.";
+        return "Yappers bunu yapamadı. Hiçbir şey değişmedi.";
     }
   },
 };

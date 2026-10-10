@@ -25,7 +25,7 @@ export const photosMessages: MessageCatalog["photos"] = {
       case "file_too_big":
         return "Bu resim açılamayacak kadar büyük (32 MB'ı aşıyor). Daha küçük bir resim seç.";
       case "not_an_image":
-        return "Bu dosya Hub'ın açabileceği bir resim değil. PNG, JPEG, WebP, GIF veya BMP seç.";
+        return "Bu dosya Yappers'ın açabileceği bir resim değil. PNG, JPEG, WebP, GIF veya BMP seç.";
       case "too_many_pixels":
         return "Bu resim açılamayacak kadar büyük (100 megapikseli aşıyor). Daha küçük bir resim seç.";
       case "too_small":

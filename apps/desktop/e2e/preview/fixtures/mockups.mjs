@@ -464,7 +464,7 @@ const NIGHT_SPACES = [
   // night mockup line ~1031: `unread: true` -- this Space's own switcher dot
   // (P5/Night visual review); "-14" lands spaceId("night-hubdev-14") on
   // NIGHT_LINES[2] (violet, SPACES.hubdev's own line colour).
-  nightMinimalSpace("night-hubdev-14", "Hub Dev", "night-lucas-2", 2),
+  nightMinimalSpace("night-hubdev-14", "Yappers Dev", "night-lucas-2", 2),
   // SPACES.owls: mira opens its chat ("The last train is always..."). "-3"
   // lands spaceId("night-owls-3") on NIGHT_LINES[3] (pink, SPACES.owls's own
   // line colour) -- no unread dot: the mockup does not mark `owls.unread`.

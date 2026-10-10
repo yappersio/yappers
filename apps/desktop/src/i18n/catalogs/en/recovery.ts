@@ -2,9 +2,9 @@
 export const recoveryMessages = {
   startupSchemaTitle: "This version can\u2019t open your data",
   startupStoreTitle: "Local data could not be read",
-  startupBackendTitle: "Hub\u2019s service is not responding",
+  startupBackendTitle: "Yappers\u2019s service is not responding",
   // A start whose local data did not open (R-DESK-3): a title and a line per failure code.
-  startupIoTitle: "Hub can\u2019t reach its data folder",
+  startupIoTitle: "Yappers can\u2019t reach its data folder",
   startupIoDetail:
     "Check that the disk has free space and that no other program, such as antivirus, is blocking the folder.",
   startupCorruptTitle: "Your local data is damaged",
@@ -13,13 +13,13 @@ export const recoveryMessages = {
   startupPairingTitle: "Device pairing couldn\u2019t resume",
   startupPairingDetail:
     "An unfinished device pairing couldn\u2019t be read. Try again, or save the logs.",
-  startupOpenTitle: "Hub couldn\u2019t open your data",
+  startupOpenTitle: "Yappers couldn\u2019t open your data",
   startupOpenDetail:
     "Try again. If it keeps failing, start fresh and restore your account with your recovery words.",
   freshStart: "Move data aside and start fresh",
   freshStartTitle: "Move your data aside?",
   freshStartDetail:
-    "Hub keeps the data folder under a new name and restarts empty. Then restore your account with your recovery words, or pair this device again.",
+    "Yappers keeps the data folder under a new name and restarts empty. Then restore your account with your recovery words, or pair this device again.",
   freshStartConfirm: "Move and restart",
   freshStartWord: "start fresh",
   freshStartTypePrompt: (word: string) => `Type ${word} to continue.`,
@@ -32,7 +32,7 @@ export const recoveryMessages = {
     }
   },
   accountRequired: "This device needs recovery",
-  accountDetail: "Hub cannot authorize normal account actions from this device\u2019s current state.",
+  accountDetail: "Yappers cannot authorize normal account actions from this device\u2019s current state.",
   normalActionsBlocked:
     "Messages, Spaces and device changes stay unavailable until the account reports ready.",
   refresh: "Refresh",
@@ -97,5 +97,5 @@ export const recoveryMessages = {
     }
   },
   wordsFileHeader:
-    "Hub recovery words. Keep this file safe and never share it: anyone who has these words can take over your account.",
+    "Yappers recovery words. Keep this file safe and never share it: anyone who has these words can take over your account.",
 } as const;

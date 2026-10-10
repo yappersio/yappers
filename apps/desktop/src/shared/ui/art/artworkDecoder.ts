@@ -81,7 +81,7 @@ export function createArtworkDecoder<Key, Source extends ArtworkRasterSource = I
         if (!active) return;
         active = false;
         if ("close" in loaded) loaded.close();
-        else loaded.removeAttribute("src");
+        else loaded.src = "";
       },
     };
   }
@@ -160,11 +160,12 @@ export async function decodeArtworkSource(url: string): Promise<OwnedArtworkSour
       release() {
         if (!active) return;
         active = false;
-        image.removeAttribute("src");
+        // An absent src keeps Blink's viewport listener alive; an empty src cancels it.
+        image.src = "";
       },
     };
   } catch (error) {
-    image.removeAttribute("src");
+    image.src = "";
     throw error;
   }
 }

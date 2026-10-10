@@ -1,4 +1,4 @@
 interface ImportMetaEnv {
-  /** `"1"` in the dev-only preview mode (`vite --mode preview`, `.env.preview`); unset everywhere else. */
+  /** `"1"` in explicit preview mode (serve or build); unset in normal releases. */
   readonly VITE_HUB_PREVIEW?: string;
 }

@@ -52,9 +52,9 @@ describe("showSystemNotification", () => {
 
   it("passes no target for a notification that opens nothing", async () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
-    await showSystemNotification({ title: "Hub", body: "New activity", target: null });
+    await showSystemNotification({ title: "Yappers", body: "New activity", target: null });
     expect(invoke).toHaveBeenCalledWith("show_system_notification", {
-      title: "Hub",
+      title: "Yappers",
       body: "New activity",
       target: null,
     });

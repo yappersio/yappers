@@ -157,12 +157,14 @@ async fn sibling_root_signed_revoke_is_fresh_exact_local_status_and_one_notice_w
         state.network_diagnostic_condition().1,
         Some("device_revoked")
     );
-    assert!(
+    let revision = state.revision();
+    assert_eq!(
         state
             .refresh_network_after_invalidation(context.identity.account_id())
-            .await
-            .is_some()
+            .await,
+        None
     );
+    assert_eq!(state.revision(), revision);
     assert!(events.try_recv().is_err());
     assert!(state.current_device_revocation().await.unwrap().revoked);
 }

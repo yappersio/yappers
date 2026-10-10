@@ -9,6 +9,9 @@ import { enCatalog } from "../i18n/catalogs/en";
 import { trCatalog } from "../i18n/catalogs/tr";
 import { readLocalePreference, resolveLocalePreference } from "../i18n/localePreference";
 import { productRouter } from "../app/router/router";
+import { scopedSpaceQueryStore } from "../features/scopedSpaces/scopedSpaceQueryStore";
+import { loadOlderScopedChannelMessages, loadScopedChannelMessages } from "../features/scopedSpaces/scopedChannelMessagesQuery";
+import { artworkSources } from "../shared/ui/art/artworkDecoder";
 import { productLocationState, readProductLocationAccount } from "../app/router/routeDescriptors";
 import { skyTextureKey, type SkyTextureKind } from "../shared/experiences/sky/portal/layers";
 import { appliedAppearanceStore } from "../shared/theme/applyAppearance";
@@ -68,6 +71,10 @@ export interface PreviewControls {
   thaw(): void;
   setLook(look: string): Promise<void>;
   navigate(path: string): void;
+  /** Production-build soak setup uses product queries, without importing source URLs. */
+  loadSoakMessages(spaceId: string, channelId: string): Promise<number>;
+  memoryInventory(): { production: boolean; mode: string; queryEntries: number;
+    textureBytes: number; artworkEntries: number; artworkBytes: number };
   /**
    * Resolves once every Sky portal texture (`sky-veil`, `sky-rim`, `sky-rays`,
    * `sky-glow`) for the active look and device pixel ratio is resident in the
@@ -363,6 +370,21 @@ export function installPreviewControls(base: {
     thaw,
     setLook: switchPreviewLook,
     navigate,
+    async loadSoakMessages(spaceId, channelId) {
+      const key = `messages:${spaceId}:${channelId}`;
+      await loadScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId);
+      for (let page = 0; page < 20; page++) {
+        const entry = scopedSpaceQueryStore.getState().entries[key];
+        if (entry?.kind !== "messages") throw new Error("Soak message query is missing");
+        if (entry.nextCursor === null) return entry.messages.length;
+        await loadOlderScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId);
+      }
+      throw new Error("Soak pagination exceeded its bound");
+    },
+    memoryInventory: () => ({ production: import.meta.env.PROD, mode: import.meta.env.MODE,
+      queryEntries: Object.keys(scopedSpaceQueryStore.getState().entries).length,
+      textureBytes: textures.bytes(), artworkEntries: artworkSources.size(),
+      artworkBytes: artworkSources.bytes() }),
     whenSkyTexturesBaked,
   };
 }

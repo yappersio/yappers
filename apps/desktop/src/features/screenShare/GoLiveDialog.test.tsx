@@ -118,15 +118,15 @@ describe("GoLiveDialogView", () => {
     const html = render({ denied: true });
     const alert = byRole(html, "alert");
     expect(alert?.attrs["data-part"]).toBe("denied");
-    expect(words(html)).toContain("Allow Hub in System Settings > Privacy > Screen Recording.");
+    expect(words(html)).toContain("Allow Yappers in System Settings > Privacy > Screen Recording.");
     expect(byRole(html, "button", "Open Settings")).not.toBeNull();
     const tr = render({ denied: true, locale: "tr" });
-    expect(words(tr)).toContain("Sistem Ayarları > Gizlilik > Ekran Kaydı'nda Hub'a izin ver.");
+    expect(words(tr)).toContain("Sistem Ayarları > Gizlilik > Ekran Kaydı'nda Yappers'a izin ver.");
     expect(byRole(tr, "button", "Ayarları aç")).not.toBeNull();
     expect(byRole(render(), "button", "Open Settings")).toBeNull();
   });
 
-  it("is a Hub dialog named Go live that renders nothing while closed", () => {
+  it("is a Yappers dialog named Go live that renders nothing while closed", () => {
     expect(byRole(render(), "dialog", "Go live")).not.toBeNull();
     expect(byRole(render({ open: false }), "dialog")).toBeNull();
   });
@@ -194,7 +194,7 @@ describe("GoLiveDialogView", () => {
     expect(byRole(on, "switch", "Include sound")).not.toBeNull();
     expect(isChecked(on, "Include sound")).toBe(true);
     expect(describedBy(on, "switch", "Include sound")).toBe(
-      "Everything your computer plays, except Hub's own sounds and voices",
+      "Everything your computer plays, except Yappers's own sounds and voices",
     );
     const off = render({ soundAvailable: true, choice: { ...CHOICE, sound: false } });
     expect(isChecked(off, "Include sound")).toBe(false);

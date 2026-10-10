@@ -57,7 +57,7 @@ describe("scanSourceForNativeControls", () => {
     ]);
   });
 
-  it("never flags a bare confirm call: Hub's own confirmation service is reasonably named confirm", () => {
+  it("never flags a bare confirm call: Yappers's own confirmation service is reasonably named confirm", () => {
     const source = [
       "async function confirmLater() {}",
       "onClick={() => void confirm()}",
@@ -66,7 +66,7 @@ describe("scanSourceForNativeControls", () => {
     expect(scanSourceForNativeControls(source, "f.tsx")).toEqual([]);
   });
 
-  it("flags a bare alert or prompt call, which has no Hub namesake", () => {
+  it("flags a bare alert or prompt call, which has no Yappers namesake", () => {
     const hits = scanSourceForNativeControls(['alert("x");', 'const v = prompt("x");'].join("\n"), "f.tsx");
     expect(hits.map((hit) => [hit.rule, hit.line])).toEqual([
       ["native-confirm", 1],
@@ -133,7 +133,7 @@ describe("scanSourceForNativeControls", () => {
     expect(hits.map((hit) => hit.rule)).toEqual(["native-select"]);
   });
 
-  it("never flags the checkbox/radio/text/textarea inputs Hub's own primitives render", () => {
+  it("never flags the checkbox/radio/text/textarea inputs Yappers's own primitives render", () => {
     const source = [
       '<input type="checkbox" className="hub-visually-hidden" />',
       '<input type="radio" name="g" />',

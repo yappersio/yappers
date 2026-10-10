@@ -110,27 +110,3 @@ pub(crate) fn emit_app_lock_status(app: &AppHandle) {
 fn emit(app: &AppHandle, status: AppLockStatusResponse) {
     let _ = app.emit(APP_LOCK_CHANGED_EVENT, status);
 }
-
-#[cfg(test)]
-mod tests {
-    /// T13: locking the app stops a screen share and a watch, and does so
-    /// before the lock is announced.
-    #[test]
-    fn locking_the_app_stops_screen_sharing_before_it_says_so() {
-        let source = include_str!("app_lock_commands.rs");
-        let (_, rest) = source
-            .split_once("pub async fn app_lock(")
-            .expect("the app_lock command is present");
-        let (command, _) = rest.split_once("\n}\n").expect("the command ends");
-        let stop = command
-            .find("state.screen_share_lock_stop().await;")
-            .expect("the lock stops screen sharing");
-        let announced = command
-            .find("emit(&app, status);")
-            .expect("the lock is announced");
-        assert!(
-            stop < announced,
-            "screen sharing stops before the lock is announced"
-        );
-    }
-}

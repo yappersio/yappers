@@ -505,7 +505,7 @@ async function auditKeyboard(page, client, outDir, caseName) {
   return problems;
 }
 
-/** Presses Hub's own accelerators in the page body and a text field, failing if a browser surface would have appeared for real (section 6.5 `--browser-keys`). Hub intercepts these in `beforeunload`/`keydown` at the document level in the real app; this only checks nothing throws and the composer still holds focus. */
+/** Presses Yappers's own accelerators in the page body and a text field, failing if a browser surface would have appeared for real (section 6.5 `--browser-keys`). Yappers intercepts these in `beforeunload`/`keydown` at the document level in the real app; this only checks nothing throws and the composer still holds focus. */
 async function auditBrowserKeys(page) {
   const combos = ["Control+f", "Control+k", "F3", "F5", "Control+p", "Control+plus", "Control+minus"];
   const problems = [];

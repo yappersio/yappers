@@ -2473,13 +2473,14 @@ async fn run(
             for room in priorities.visit_rooms(&app, &sessions, Instant::now()) {
                 room_work.mark(room);
             }
+            #[cfg(any(test, feature = "scale-lab"))]
             let dirty_count = room_work.dirty_len();
-            let (selected, audited) = room_work.take_pass(std::mem::take(&mut audit_due));
+            let (selected, _audited) = room_work.take_pass(std::mem::take(&mut audit_due));
             #[cfg(any(test, feature = "scale-lab"))]
             {
-                super::metrics::record_reconcile_work(dirty_count, audited);
+                super::metrics::record_reconcile_work(dirty_count, _audited);
                 reconcile_work.0 += dirty_count as u64;
-                reconcile_work.1 += audited as u64;
+                reconcile_work.1 += _audited as u64;
             }
             let mut active_sessions = take_selected_sessions(&mut sessions, &selected);
             let local_changed =
@@ -4440,96 +4441,6 @@ fn removed_member_sessions(
         .copied()
         .collect())
 }
-
-/// Every `(room, peer)` pair that should start a fresh outbound attempt
-/// this pass: a current member pairing with no active session, no attempt
-/// already in flight, and no still-cooling-down retry, now additionally
-/// bounded per room to at most `outbound_target_per_room` (ADR 0055 plan
-/// slice S27, owner decision 24) -- counting, for that bound, only this
-/// device's own outbound member sessions for the room (`outbound_sessions`)
-/// and its member attempts already in `in_flight` for it. Inbound sessions
-/// never count toward it (ADR 0055 plan slice S27c): a device whose inbound
-/// sessions filled its target used to stop dialing, so devices that only
-/// accepted clustered, and the twenty-member test's session graph settled
-/// into components the owner could not reach. Every device dialing its own
-/// random targets keeps the graph connected, while decision 24's inbound
-/// cap still bounds what any one device serves. A room with fewer eligible
-/// candidates than its own remaining budget simply returns all of them,
-/// exactly this function's pre-S27 behaviour; see the module doc's own
-/// reasoning for why the underlying per-pair filters alone already cover
-/// "on startup", "after a new room/channel is authored" and "when a peer's
-/// endpoint becomes known".
-///
-/// Candidate order within a room, once its remaining budget is known:
-/// members `recent` already records an instant for, newest first (owner
-/// decision 24: "preferring members it recently completed a session with"),
-/// then every other eligible member in a fresh random order drawn this pass
-/// ([`shuffle_randomly`]) -- never a stable order a peer could anticipate,
-/// and never the same losing candidates starved pass after pass. Only the
-/// first `remaining` of that ordered list are returned; the rest are simply
-/// not dialed this pass; nothing already established is ever touched here.
-///
-/// Before that fill, [`PrivateChannelCover::dials`] picks the candidates
-/// that bring every private channel this device reads back to its cover
-/// (ADR 0055 plan slice M11f), counting the room's live sessions and dials
-/// in flight: they come first in the room's targets and count toward its
-/// outbound target, which they alone may exceed. `run`'s cap on the room's
-/// sessions still applies to them, and a candidate is one as above, so a
-/// peer that refused `BUSY` or is waiting out a retry is not dialed early.
-///
-/// ADR 0055 plan slices S37c and S37d (see the module doc's "Own devices
-/// and the Space directory"): a Space `directory` hides is skipped and
-/// listed in the plan; every other Space the local account is a member of,
-/// or that needs sync, keeps one outbound session with a sibling
-/// ([`sibling_dial`]) outside the outbound target; and every Space that
-/// needs sync, held here or not, is dialed at the members its directory
-/// record hints at, their endpoints into the plan's hints, once every
-/// sibling was tried and nothing in it is live.
-///
-/// Plan slice S40: no account of `blocked`, the local account's blocks, is
-/// ever a candidate or a hinted dial.
-#[allow(clippy::too_many_arguments)]
-#[cfg(test)]
-fn reconcile_targets(
-    app: &Arc<HubApp>,
-    local_account_id: AccountId,
-    local_device: (DeviceId, u32),
-    blocked: &BTreeSet<AccountId>,
-    directory: Option<&SpaceDirectoryReduction>,
-    sessions: &BTreeSet<SessionKey>,
-    outbound_sessions: &BTreeSet<SessionKey>,
-    in_flight: &BTreeSet<SessionKey>,
-    retries: &impl RetryStore,
-    recent: &BTreeMap<SessionKey, Instant>,
-    outbound_target_per_room: usize,
-    now: Instant,
-    selected: &BTreeSet<RoomId>,
-    outbound_counts: &BTreeMap<RoomId, usize>,
-    covers: &mut CoverCache,
-    #[cfg(test)] candidate_start: Option<AccountId>,
-) -> PassPlan {
-    reconcile_targets_with_budget(
-        app,
-        local_account_id,
-        local_device,
-        blocked,
-        directory,
-        sessions,
-        outbound_sessions,
-        in_flight,
-        retries,
-        recent,
-        outbound_target_per_room,
-        None,
-        now,
-        selected,
-        outbound_counts,
-        covers,
-        #[cfg(test)]
-        candidate_start,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 fn reconcile_targets_with_budget(
     app: &Arc<HubApp>,

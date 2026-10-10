@@ -14,11 +14,11 @@ export const wordFilterMessages = {
   section: {
     filterTitle: "Word filter",
     filterLead:
-      "Choose words this Space masks, holds for review or blocks. Every member's Hub applies the same list.",
+      "Choose words this Space masks, holds for review or blocks. Every member's Yappers applies the same list.",
     honesty:
-      "Hub keeps held messages from showing, but a modified app can still read one on its own device: every member holds the channel's keys.",
+      "Yappers keeps held messages from showing, but a modified app can still read one on its own device: every member holds the channel's keys.",
     loading: "Loading the word filter",
-    loadFailedTitle: "Hub could not read the word filter",
+    loadFailedTitle: "Yappers could not read the word filter",
     noPermission: "Changing the word filter needs the Moderate messages permission.",
 
     addLabel: "Add words",
@@ -35,7 +35,7 @@ export const wordFilterMessages = {
     actionHints: {
       mask: "Shows *** instead of the word, in every message.",
       hold: "Hides the message from everyone but its author and moderators until one approves it.",
-      block: "Holds it too, and the sender's Hub refuses to send it, naming the word.",
+      block: "Holds it too, and the sender's Yappers refuses to send it, naming the word.",
     },
     entryProblem: (problem: string, label = ""): string => {
       switch (problem) {
@@ -68,7 +68,7 @@ export const wordFilterMessages = {
 
     presetsTitle: "Built-in lists",
     presetsLead:
-      "Common profanity lists that come with Hub. Their words are not shown, and they take the same actions.",
+      "Common profanity lists that come with Yappers. Their words are not shown, and they take the same actions.",
     presetNames: { english: "English list", turkish: "Turkish list" },
     presetOff: "Off",
 
@@ -86,7 +86,7 @@ export const wordFilterMessages = {
     revert: "Undo changes",
     saved: "Word filter saved.",
     nothingChanged: "Nothing changed.",
-    saveFailed: "Hub could not save the word filter.",
+    saveFailed: "Yappers could not save the word filter.",
     changedElsewhereTitle: "The word filter changed elsewhere",
     changedElsewhere:
       "Another moderator saved a change while you were editing. Reload to see it; your unsaved changes are lost.",
@@ -109,7 +109,7 @@ export const wordFilterMessages = {
       "Messages that matched a Hold or Block word wait here, hidden from everyone but their author and moderators. Approve one to show it to everyone, or delete it.",
     queueEmpty: "Nothing is waiting for review.",
     queueLoading: "Loading held messages",
-    queueFailedTitle: "Hub could not read the held messages",
+    queueFailedTitle: "Yappers could not read the held messages",
     queueRefresh: "Refresh",
     queueTruncated: "Showing the newest 200.",
     queueChannel: (name: string): string => `#${name}`,
@@ -122,8 +122,8 @@ export const wordFilterMessages = {
     deleteHeld: "Delete",
     deleteLabel: (author: string): string => `Delete the message from ${author}`,
     approveGone: "That message no longer waits for review.",
-    approveFailed: "Hub could not approve the message.",
-    deleteFailed: "Hub could not delete the message.",
+    approveFailed: "Yappers could not approve the message.",
+    deleteFailed: "Yappers could not delete the message.",
     deleteConfirmTitle: "Delete this held message?",
     deleteConfirmDetail:
       "It is deleted for everyone, its author included. This can't be undone.",

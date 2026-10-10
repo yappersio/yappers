@@ -48,7 +48,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
     "Hesabın cihaz listesini henüz yüklemedi. Tekrar dene.",
   onlyThisDeviceTitle: "Şimdilik sadece bu cihaz",
   onlyThisDeviceDescription:
-    "Hub'ı bilgisayarların arasında senkronize etmek için başka bir cihaz eşleştir.",
+    "Yappers'ı bilgisayarların arasında senkronize etmek için başka bir cihaz eşleştir.",
   activeCount: (count: number) => `${count} oturum açık`,
   inactiveCount: (count: number) => `${count} pasif`,
   conflictCount: (count: number) => `${count} ilgi bekliyor`,

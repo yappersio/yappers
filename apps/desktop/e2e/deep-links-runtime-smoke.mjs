@@ -268,7 +268,7 @@ async function attachToPort(port, label) {
 }
 
 async function prepareReadyAccount(page) {
-  await page.getByRole("heading", { name: "Your Hub account" }).waitFor();
+  await page.getByRole("heading", { name: "Your Yappers account" }).waitFor();
   await page.getByRole("button", { name: "Create new account" }).click();
   await page.getByRole("heading", { name: "Back up your seed words" }).waitFor();
   const seedWords = await page.locator(".seed-grid li strong").allTextContents();
@@ -286,7 +286,7 @@ async function prepareReadyAccount(page) {
   await page.getByRole("button", { name: "Verify and continue" }).click();
   await page.getByRole("heading", { name: "Set up your profile" }).waitFor();
   await page.getByRole("button", { name: "Skip for now" }).click();
-  await page.getByRole("button", { name: "Enter Hub", exact: true }).click();
+  await page.getByRole("button", { name: "Enter Yappers", exact: true }).click();
   await page.getByRole("link", { name: "People", exact: true }).waitFor();
   await page.getByRole("link", { name: "People", exact: true }).click();
   await page.getByRole("heading", { name: "People", exact: true }).waitFor();
@@ -345,10 +345,10 @@ function assertExactProtocolRegistration() {
 async function assertNoExistingHubInstall() {
   const result = spawnSync(
     "reg.exe",
-    ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Hub"],
+    ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Yappers"],
     { stdio: "ignore", windowsHide: true },
   );
-  assert.notEqual(result.status, 0, "existing Hub installation found; refusing to replace it");
+  assert.notEqual(result.status, 0, "existing Yappers installation found; refusing to replace it");
 }
 
 async function assertNoHubProcesses() {

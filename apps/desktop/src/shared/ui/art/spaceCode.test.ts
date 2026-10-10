@@ -178,11 +178,11 @@ describe("Space codes (design-system 11.3)", () => {
       [
         { id: "t", name: "Tokyo Crew" },
         { id: "i", name: "Istanbul" },
-        { id: "h", name: "Hub Dev" },
+        { id: "h", name: "Yappers Dev" },
       ],
       { ...NO_MEMORY, length: 2 },
     );
-    expect([...codes.values()]).toEqual(["TC", "IS", "HD"]);
+    expect([...codes.values()]).toEqual(["TC", "IS", "YD"]);
     const crowded = spaceCodes(
       Array.from({ length: 40 }, (_, index) => ({ id: `c${index}`, name: "Tokyo" })),
       { ...NO_MEMORY, length: 2 },

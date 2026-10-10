@@ -398,7 +398,7 @@ describe("diagnosticsReport", () => {
   it("lists the build, the network and the sync state as plain text", () => {
     const report = diagnosticsReport(snapshot());
     expect(report.split("\n").slice(0, 4)).toEqual([
-      "Hub diagnostics",
+      "Yappers diagnostics",
       "Read at 2026-09-29T12:34:56.000Z",
       "",
       "App",

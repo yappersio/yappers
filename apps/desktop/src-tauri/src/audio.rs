@@ -16,7 +16,10 @@ use crate::voice_audio::{
 struct AndroidIdle {
     started: std::time::Instant,
     policy: crate::voice_idle::VoiceIdlePolicy,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))] // Android idle-mute delivery state.
     session: u64,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    // Android native voice activity meter.
     last_voice_counter: u64,
 }
 

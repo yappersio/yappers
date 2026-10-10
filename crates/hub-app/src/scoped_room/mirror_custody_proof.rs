@@ -76,6 +76,7 @@ pub(super) struct LocalCompleteCachedMirror {
 }
 impl ScopedRoomUseCases {
     /// Blocking/off-owner work only. Binding is an untrusted discovery hint.
+    #[allow(dead_code)] // Inactive single-epoch mirror custody foundation, covered by proof tests.
     pub(super) fn prove_readable_cached_mirror(
         &self,
         repository: &CachedMirrorRepository,
@@ -521,6 +522,7 @@ impl ReadableCachedMirror {
 }
 impl LocalCompleteCachedMirror {
     /// Owns actual LocalComplete TempTag until the final same-writer outcome.
+    #[allow(dead_code)] // Inactive mirror promotion foundation; runtime uses the policy-bound path.
     pub(super) fn promote(
         self,
         app: &Arc<crate::HubApp>,

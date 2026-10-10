@@ -68,7 +68,7 @@ function comboboxText(html: string, name: string): string {
 }
 
 describe("ScopedVoiceSettingsControls", () => {
-  it("shows the selected input device and the system default output in Hub's own selects", () => {
+  it("shows the selected input device and the system default output in Yappers's own selects", () => {
     const html = render();
     expect(html).not.toContain("<select");
     expect(comboboxText(html, "Input device")).toContain("Desk microphone (default)");
@@ -86,14 +86,14 @@ describe("ScopedVoiceSettingsControls", () => {
     expect(isChecked(activity, "Push to talk")).toBe(false);
     expect(hasPart(activity, "voice-settings", "key-row")).toBe(true);
     expect(activity).toContain("Choose Push to talk to use a key.");
-    const switchNode = byRole(activity, "switch", "Also while Hub isn't focused");
+    const switchNode = byRole(activity, "switch", "Also while Yappers isn't focused");
     expect(switchNode).not.toBeNull();
     expect(switchNode !== null && "disabled" in switchNode.attrs).toBe(true);
 
     const ptt = render({ pushToTalk: true });
     expect(isChecked(ptt, "Push to talk")).toBe(true);
     expect(ptt).toContain("Press the button, then the key to hold while you talk.");
-    const enabledSwitch = byRole(ptt, "switch", "Also while Hub isn't focused");
+    const enabledSwitch = byRole(ptt, "switch", "Also while Yappers isn't focused");
     expect(enabledSwitch !== null && "disabled" in enabledSwitch.attrs).toBe(false);
   });
 

@@ -29,7 +29,7 @@ export const homeMessages = {
   },
   devicesTitle: "Your devices",
   devicesCount: (count: number) => `${count} ${count === 1 ? "device" : "devices"}`,
-  pairDeviceHint: "Use Hub on another computer too: pair it with this one.",
+  pairDeviceHint: "Use Yappers on another computer too: pair it with this one.",
   allDevices: "All devices",
   voicePeople: "In the room",
   voicePeopleMore: (count: number) => `+${count}`,

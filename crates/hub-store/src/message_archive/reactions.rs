@@ -55,7 +55,7 @@ enum StoredReactionBinding {
 }
 
 #[derive(Clone)]
-pub(super) struct PreparedReaction {
+pub(crate) struct PreparedReaction {
     account: AccountId,
     peer: AccountId,
     reactor: AccountId,

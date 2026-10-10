@@ -82,7 +82,6 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PairingRecovery => "pairing_recovery_required",
             DesktopStateError::FriendInviteTooLong => "friend_invite_too_long",
             DesktopStateError::InvalidFriendInvite => "invalid_friend_invite",
-            DesktopStateError::LegacyFriendCodeUnsupported => "legacy_friend_code_unsupported",
             DesktopStateError::DisplayNameTooLong => "display_name_too_long",
             DesktopStateError::InvalidDisplayName => "invalid_display_name",
             DesktopStateError::FriendNetworkUnavailable => "friend_network_unavailable",

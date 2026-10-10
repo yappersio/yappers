@@ -419,7 +419,7 @@ async function renderScenario({ browser, scenario, actualPath }) {
 
 async function arrangeOnboardingWelcome(page) {
   await page
-    .getByRole("heading", { name: "Your Hub account", exact: true })
+    .getByRole("heading", { name: "Your Yappers account", exact: true })
     .waitFor();
 }
 
@@ -1413,7 +1413,7 @@ async function inspectPage(page, scenario) {
     `${scenario.id} overflowed horizontally: ${result.documentWidth}/${result.viewportWidth}`,
   );
   assert.equal(
-    /Hub could not be opened|Diagnostic code:/u.test(inspectedText),
+    /Yappers could not be opened|Diagnostic code:/u.test(inspectedText),
     false,
     `${scenario.id} rendered an error surface`,
   );

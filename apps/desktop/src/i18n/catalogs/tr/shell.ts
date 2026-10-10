@@ -13,8 +13,8 @@ export const shellMessages: MessageCatalog["shell"] = {
     settings: "Ayarlar",
   },
   regions: {
-    banner: "Hub",
-    sysnav: "Hub",
+    banner: "Yappers",
+    sysnav: "Yappers",
     switcher: "Space'ler",
   },
   sysnav: {
@@ -24,7 +24,7 @@ export const shellMessages: MessageCatalog["shell"] = {
     settings: "Ayarlar",
   },
   search: {
-    label: "Hub'da ara",
+    label: "Yappers'da ara",
     placeholder: "Ara veya git",
     placeholderSearch: "Ara",
     placeholderJump: "Git…",
@@ -169,7 +169,7 @@ export const shellMessages: MessageCatalog["shell"] = {
       previousRegion: "Önceki bölge",
       newestToast: "En yeni bildirim",
       settings: "Ayarlar",
-      lock: "Hub'ı kilitle",
+      lock: "Yappers'ı kilitle",
       shortcuts: "Klavye kısayolları",
       windowMenu: "Pencere menüsü",
       contextMenu: "Odaktaki ögenin menüsü",

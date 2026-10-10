@@ -225,7 +225,6 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
             &[RelationshipDocumentRecord::relationship_event(&second).unwrap()],
         )
         .unwrap();
-    let mut account_changes = fixture.app_a.subscribe_account_state_changes();
     let mut invalidations = fixture.app_a.subscribe_state_invalidations();
 
     let router = HubRouterBuilder::new(fixture.endpoint_b)
@@ -263,12 +262,10 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
         report.applied_document,
         Some(DeviceSyncAppliedDocument::Relationship)
     );
-    let change = timeout(TEST_TIMEOUT, account_changes.recv())
+    let invalidation = timeout(TEST_TIMEOUT, invalidations.recv())
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(change.account_id(), account_id);
-    let invalidation = invalidations.try_recv().unwrap();
     assert_eq!(invalidation.account_id, account_id);
     assert_eq!(
         invalidation.scopes.as_ref(),
@@ -374,10 +371,6 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
     let peer_state_after_replay = peer_state(&fixture.app_a, relationship_peer_key)
         .expect("relationship replay advances peer state");
     assert!(peer_state_after_replay.revision > peer_state_before_replay.revision);
-    assert!(matches!(
-        account_changes.try_recv(),
-        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-    ));
     assert!(matches!(
         invalidations.try_recv(),
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)

@@ -173,7 +173,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
       case "device_unavailable":
         return "Mikrofonun veya hoparlörün kullanılamıyor. Başka bir cihaz seç.";
       case "permission_denied":
-        return "Hub'ın mikrofonunu kullanma izni yok. Sistemin gizlilik ayarlarından mikrofon erişimine izin ver, sonra yeniden dene.";
+        return "Yappers'ın mikrofonunu kullanma izni yok. Sistemin gizlilik ayarlarından mikrofon erişimine izin ver, sonra yeniden dene.";
       case "device_busy":
         return "Ses cihazını başka bir uygulama kullanıyor. O uygulamayı kapat veya başka bir cihaz seç.";
       case "audio_failed":
@@ -204,11 +204,11 @@ export const voiceMessages: MessageCatalog["voice"] = {
   recordKey: "Bir tuş seç",
   recordingKey: "Bir tuşa bas… (Esc iptal eder)",
   clearKey: "Temizle",
-  globalShortcut: "Hub odakta değilken de",
+  globalShortcut: "Yappers odakta değilken de",
   globalShortcutHint: "Bu tuş kullanımdayken diğer uygulamalar onu almaz.",
   globalShortcutActive: "Bir ses kanalındayken her uygulamada çalışır.",
   globalShortcutFailed: (key: string) =>
-    `${key} tüm uygulamalar için kaydedilemedi; bas-konuş yalnızca Hub odaktayken çalışıyor. Yeniden denemek için başka bir tuş seç.`,
+    `${key} tüm uygulamalar için kaydedilemedi; bas-konuş yalnızca Yappers odaktayken çalışıyor. Yeniden denemek için başka bir tuş seç.`,
   modifierCtrl: "Ctrl",
   modifierAlt: "Alt",
   modifierShift: "Shift",

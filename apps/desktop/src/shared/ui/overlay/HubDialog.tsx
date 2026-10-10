@@ -14,7 +14,7 @@ import { anatomyProps } from "../anatomy";
 // toasts raised while this is the top live dialog land in it and move to the
 // toast deck when the dialog closes.
 
-import { FloatingPortal } from "@floating-ui/react";
+import { createPortal } from "react-dom";
 import { ArrowLeft, Info, OctagonAlert, TriangleAlert } from "lucide-react";
 import { isMobileRuntime } from "../../platform/mobileRuntime";
 import { CloseIcon, SuccessIcon } from "../icons/HubIcons";
@@ -133,6 +133,11 @@ function PortaledDialog(
   const outer = useModalDepth();
   // The depth is fixed for one opening: one above the enclosing dialog or the stack's top modal.
   const [depth] = useState<1 | 2>(() => (Math.max(outer, layerStack.modalDepth()) >= 1 ? 2 : 1));
+  // A direct portal attaches/focuses its frame before the parent's layout
+  // effects register the layer. Remember the opener for this opening first.
+  const [opener] = useState(() =>
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
   const lockedRef = useRef(dismissLocked);
   lockedRef.current = dismissLocked;
   const onCloseRef = useRef(onClose);
@@ -151,6 +156,7 @@ function PortaledDialog(
     kind: "dialog",
     alert: props.role === "alertdialog",
     modal: true,
+    opener,
     closing,
     element: () => frameRef.current,
     locked: () => lockedRef.current,
@@ -189,15 +195,16 @@ function PortaledDialog(
   );
 
   const root = resolveLayerRoot({ modalDepth: 0, roots: null }, depth === 2 ? "modal-2" : "modal-1");
-  return (
-    <FloatingPortal root={root} preserveTabOrder={false}>
-      <ModalLayerScope depth={depth}>
-        <div ref={attachFrame} data-scope="dialog" data-part="root" data-depth={depth} inert={closing || undefined} className="hub-has-scope hub-scope-dialog hub-has-part hub-part-root">
-          <div data-scope="dialog" data-part="backdrop" data-status={status} data-depth={depth} aria-hidden="true" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-backdrop" />
-          <DialogSurface {...props} depth={depth} />
-        </div>
-      </ModalLayerScope>
-    </FloatingPortal>
+  // The layer stack owns modal focus and the existing root; no extra floating
+  // container is needed (or left behind) for each dialog opening.
+  return root === null ? null : createPortal(
+    <ModalLayerScope depth={depth}>
+      <div ref={attachFrame} data-scope="dialog" data-part="root" data-depth={depth} inert={closing || undefined} className="hub-has-scope hub-scope-dialog hub-has-part hub-part-root">
+        <div data-scope="dialog" data-part="backdrop" data-status={status} data-depth={depth} aria-hidden="true" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-backdrop" />
+        <DialogSurface {...props} depth={depth} />
+      </div>
+    </ModalLayerScope>,
+    root,
   );
 }
 

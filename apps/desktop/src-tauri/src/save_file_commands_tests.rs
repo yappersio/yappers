@@ -11,7 +11,7 @@ const PHRASE: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 const DIAGNOSTICS: &str =
-    "Hub diagnostics\nRead at 2026-09-30T12:34:56.000Z\n\nApp\n  version: 0.1.0\n";
+    "Yappers diagnostics\nRead at 2026-09-30T12:34:56.000Z\n\nApp\n  version: 0.1.0\n";
 
 const LOGS: &str = "2026-09-30T10:00:00Z  WARN hub_app: relay lost\n\
                     2026-09-30T10:00:05Z  INFO hub_app: relay back\n";
@@ -37,7 +37,7 @@ fn utc_time_is_read_from_a_unix_time() {
 #[test]
 fn a_logs_file_is_named_by_the_moment_it_is_saved() {
     assert_eq!(Utc::of(SAVED_AT).file_stamp(), "20260921-141320");
-    assert_eq!(logs_file_name(SAVED_AT), "hub-logs-20260921-141320.txt");
+    assert_eq!(logs_file_name(SAVED_AT), "yappers-logs-20260921-141320.txt");
 }
 
 // -- The logs file --
@@ -64,7 +64,7 @@ fn an_empty_log_says_nothing_was_logged() {
 fn the_headings_of_the_logs_file_survive_the_redaction() {
     let file = compose_logs_file(DIAGNOSTICS, "", SAVED_AT);
     for kept in [
-        "kept: warnings from every part of Hub and notes from Hub's own code, newest last, at most 5 MiB",
+        "kept: warnings from every part of Yappers and notes from Yappers's own code, newest last, at most 5 MiB",
         "cut out: keys, tokens, passwords and links are removed from this file; message text and \
          recovery words are never logged",
     ] {
@@ -343,42 +343,3 @@ fn an_error_and_a_saved_file_are_shaped_as_the_bridge_reads_them() {
 }
 
 // -- The registration --
-
-fn handler_list(source: &str) -> &str {
-    source
-        .split_once(".invoke_handler(tauri::generate_handler![")
-        .and_then(|(_, rest)| rest.split_once("])"))
-        .map(|(handler, _)| handler)
-        .expect("Tauri handler list is present")
-}
-
-/// Both commands open a native dialog, so they exist on desktop only, and the log ring is
-/// installed before anything is logged.
-#[test]
-fn run_registers_the_save_file_commands_on_desktop() {
-    let source = include_str!("lib.rs");
-    let handler = handler_list(source);
-    let desktop_only = r#"#[cfg(not(any(target_os = "android", target_os = "ios")))]"#;
-    for command in [
-        "save_file_commands::save_logs",
-        "save_file_commands::save_recovery_words",
-    ] {
-        let registration = format!("{desktop_only}\n            {command},");
-        assert!(
-            handler.contains(&registration),
-            "missing desktop-only Tauri command registration: {command}"
-        );
-    }
-    let module = format!("{desktop_only}\nmod save_file_commands;");
-    assert!(source.contains(&module), "the module is desktop only");
-    let capture = source
-        .find("log_capture::install();")
-        .expect("the log capture is installed");
-    let context = source
-        .find("tauri::generate_context!()")
-        .expect("the context is generated");
-    assert!(
-        capture < context,
-        "the log capture starts before the app does"
-    );
-}

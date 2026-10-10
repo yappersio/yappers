@@ -238,8 +238,8 @@ describe("a click on the notification the desktop showed", () => {
     await harness.settle();
     expect(sent).toHaveLength(1);
     expect(sent[0]).toEqual({
-      title: "Hub",
-      body: "You have new activity. Unlock Hub to see it.",
+      title: "Yappers",
+      body: "You have new activity. Unlock Yappers to see it.",
       target: null,
     });
     stop();

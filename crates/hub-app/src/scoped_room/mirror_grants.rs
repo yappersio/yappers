@@ -32,6 +32,7 @@ pub(super) struct PreparedMirrorEpochGrants {
     actor: governance::MirrorActorRead,
     source: MirrorCustodySourceSnapshot,
     setting_epoch: u64,
+    #[allow(dead_code)] // Inactive single-epoch grants; the runtime consumes the multi-epoch path.
     epoch: ScopedChannelKeyEpoch,
     epochs: Vec<ScopedChannelKeyEpoch>,
     wait_owner: bool,
@@ -57,6 +58,7 @@ impl ScopedRoomUseCases {
     /// Consumes/releases the owner BEFORE paging, decoding, authority or key work.
     /// Requires an already witnessed warm actor. Existing cold preparation is
     /// deliberately not called here; no unbounded grant scan or product count cap.
+    #[allow(dead_code)] // Inactive single-epoch mirror grant preparation, retained with its tests.
     pub(super) fn prepare_mirror_epoch_grants(
         &self,
         held: governance::RoomLock<'_>,
@@ -254,6 +256,7 @@ impl ScopedRoomUseCases {
     /// ALL authority inputs were captured before this first signature/key open.
     /// Registry-only peer authority is unavailable because Store cannot CAS it.
     /// Feeds EXACT prepared grants: no index scan, cache shortcut or owner hold.
+    #[allow(dead_code)] // Inactive single-epoch mirror key opening, retained with its tests.
     pub(super) fn open_prepared_mirror_epoch_key(
         &self,
         device: &DeviceKeyBundle,

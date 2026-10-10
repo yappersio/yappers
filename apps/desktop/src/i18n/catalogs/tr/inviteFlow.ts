@@ -178,8 +178,8 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
     copiedWithoutLink: "Tam bağlantı şu an hazırlanamadığı için onsuz kopyalandı.",
     invitation: (spaceName: string, code: string, joinLabel: string, link: string | null): string =>
       [
-        `${spaceName} Space'ine Hub'da katıl!`,
-        `Hub'ı aç, “${joinLabel}” seçeneğini seç ve şu kodu yaz: ${code}`,
+        `${spaceName} Space'ine Yappers'da katıl!`,
+        `Yappers'ı aç, “${joinLabel}” seçeneğini seç ve şu kodu yaz: ${code}`,
         ...(link === null ? [] : ["Bağlantıyı mı tercih edersin? Aynı yere şunu yapıştır:", link]),
       ].join("\n"),
     showLink: "Tam bağlantıyı göster",
@@ -242,8 +242,8 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
     copyLabelSomeone: "Tek kişilik kodu kopyala",
     codeInvitation: (spaceName: string, code: string, joinLabel: string): string =>
       [
-        `${spaceName} Space'ine Hub'da katıl! Bu kod sadece senin için yapıldı.`,
-        `Hub'ı aç, “${joinLabel}” seçeneğini seç ve şunu yaz: ${code}`,
+        `${spaceName} Space'ine Yappers'da katıl! Bu kod sadece senin için yapıldı.`,
+        `Yappers'ı aç, “${joinLabel}” seçeneğini seç ve şunu yaz: ${code}`,
       ].join("\n"),
     revoke: "İptal et",
     revokeLabel: (name: string) => `${name} için daveti iptal et`,

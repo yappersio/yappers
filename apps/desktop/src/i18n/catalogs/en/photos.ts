@@ -27,7 +27,7 @@ export const photosMessages = {
       case "file_too_big":
         return "That picture is too large to open (over 32 MB). Choose a smaller one.";
       case "not_an_image":
-        return "That file is not a picture Hub can open. Choose a PNG, JPEG, WebP, GIF or BMP image.";
+        return "That file is not a picture Yappers can open. Choose a PNG, JPEG, WebP, GIF or BMP image.";
       case "too_many_pixels":
         return "That picture is too large to open (over 100 megapixels). Choose a smaller one.";
       case "too_small":

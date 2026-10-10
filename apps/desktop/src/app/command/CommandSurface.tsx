@@ -83,9 +83,9 @@ import type {
 /** Rows that act in place: the palette returns focus to its opener after them. */
 const IN_PLACE: ReadonlySet<CommandIntent["kind"]> = new Set(["leave-voice", "toggle-mute", "switch-experience"]);
 
-let origin: HTMLElement | null = null;
+let origin: WeakRef<HTMLElement> | null = null;
 /** What had focus when the palette opened. */
-let opener: HTMLElement | null = null;
+let opener: WeakRef<HTMLElement> | null = null;
 
 /**
  * Opens the palette, or closes it when it is open. `from` is the control it
@@ -96,8 +96,9 @@ export function toggleCommandPalette(from: HTMLElement | null): boolean {
   const state = utilityStore.getState();
   if (state.command.status === "open") return state.closeCommand(state.command.sessionId);
   if (layerStack.modalDepth() > 0) return false;
-  origin = from;
-  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  // Remember focus/morph targets without retaining their detached route trees after closing.
+  origin = from === null ? null : new WeakRef(from);
+  opener = document.activeElement instanceof HTMLElement ? new WeakRef(document.activeElement) : null;
   return state.openCommand({ kind: "command", target: { scope: "global" }, origin: "command-shortcut" });
 }
 
@@ -275,7 +276,7 @@ export function CommandSurface() {
     toggleMute: () => void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "mute"),
     switchExperience: (experience) => window.setTimeout(() => switchExperience(experience), PALETTE_EXIT_MS),
     openShortcuts: () => {
-      const returnTo = opener;
+      const returnTo = opener?.deref() ?? null;
       window.setTimeout(() => openShortcutsDialog(returnTo), PALETTE_EXIT_MS);
     },
   };
@@ -413,7 +414,7 @@ export function CommandSurface() {
       size="md"
       closeLabel={messages.common.close}
       initialFocus={inputRef}
-      morphFrom={open ? origin : null}
+      morphFrom={open ? origin?.deref() ?? null : null}
       returnFocus={returnFocus}
       footer={footer}
       contentProps={{ "data-command-palette": "" }}

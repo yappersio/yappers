@@ -354,7 +354,7 @@ describe("ScopedCreateChannelDialogView", () => {
 });
 
 describe("ScopedCreateChannelDialog", () => {
-  it("is a Hub dialog, never a native one, and renders nothing while closed", () => {
+  it("is a Yappers dialog, never a native one, and renders nothing while closed", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <I18nProvider initialPreference="en" systemLanguages={["en"]}>

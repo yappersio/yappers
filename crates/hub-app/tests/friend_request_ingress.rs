@@ -960,7 +960,7 @@ async fn friend_request_ingress_persists_receipt_and_replays_it() {
     let temp = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
     install_local_account(&app, &receiver);
-    let mut account_changes = app.subscribe_account_state_changes();
+    let mut account_changes = app.subscribe_state_invalidations();
     let ingress = FriendRequestIngress::with_clock(
         Arc::clone(&app),
         Arc::new(receiver.device),
@@ -973,9 +973,13 @@ async fn friend_request_ingress_persists_receipt_and_replays_it() {
     let first = ingress
         .receive_test(peer, FriendControlBody::Request(body.clone()))
         .unwrap();
-    assert_eq!(
-        account_changes.recv().await.unwrap().account_id(),
-        receiver_account
+    let change = account_changes.recv().await.unwrap();
+    assert_eq!(change.account_id, receiver_account);
+    assert!(
+        change
+            .scopes
+            .as_ref()
+            .contains(&hub_app::StateInvalidationScope::AccountProjection)
     );
     let second = ingress
         .receive_test(peer, FriendControlBody::Request(body))
@@ -1039,7 +1043,7 @@ fn mailbox_friend_request_ingress_verifies_and_persists_without_direct_peer() {
     let temp = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
     install_local_account(&app, &receiver);
-    let mut account_changes = app.subscribe_account_state_changes();
+    let mut account_changes = app.subscribe_state_invalidations();
     let ingress = FriendRequestIngress::with_clock(
         Arc::clone(&app),
         Arc::new(receiver.device),
@@ -1051,9 +1055,13 @@ fn mailbox_friend_request_ingress_verifies_and_persists_without_direct_peer() {
     let receipt = ingress
         .receive_from_mailbox_test(FriendControlBody::Request(body))
         .unwrap();
-    assert_eq!(
-        account_changes.try_recv().unwrap().account_id(),
-        receiver.root.account_id()
+    let change = account_changes.try_recv().unwrap();
+    assert_eq!(change.account_id, receiver.root.account_id());
+    assert!(
+        change
+            .scopes
+            .as_ref()
+            .contains(&hub_app::StateInvalidationScope::AccountProjection)
     );
 
     verify_receipt_for_manifest(&receipt.receipt, &receiver_manifest).unwrap();

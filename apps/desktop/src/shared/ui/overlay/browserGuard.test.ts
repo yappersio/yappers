@@ -48,7 +48,7 @@ const ALWAYS = [
 /** Reload and DevTools: prevented in production builds only. */
 const PRODUCTION_ONLY = ["F5", "Ctrl+F5", "Ctrl+r", "Ctrl+Shift+R", "F12", "Ctrl+Shift+I", "Ctrl+Shift+J", "Ctrl+Shift+C"];
 
-/** Editing and Hub's own shortcuts: never touched. */
+/** Editing and Yappers's own shortcuts: never touched. */
 const UNTOUCHED = [
   "Ctrl+a",
   "Ctrl+c",

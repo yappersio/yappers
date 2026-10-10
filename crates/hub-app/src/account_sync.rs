@@ -334,13 +334,7 @@ impl AccountSyncUseCases {
             Err(error) => return Err(error),
         };
         let background_plan = if coordinate_background {
-            self.classify_background_sync(
-                identity.device_id(),
-                identity.device_generation(),
-                peer_device_id,
-                peer_device_generation,
-                &fetched,
-            )?
+            self.classify_background_sync(&fetched)?
         } else {
             BackgroundSyncPlan::Full
         };
@@ -357,8 +351,6 @@ impl AccountSyncUseCases {
                 let _ = self
                     .app
                     .publish_state_invalidation(identity.account_id(), scopes);
-                self.app
-                    .notify_legacy_account_state_changed(identity.account_id());
             }
             return Ok(AccountSyncReport {
                 account_id: identity.account_id(),
@@ -531,8 +523,6 @@ impl AccountSyncUseCases {
             let _ = self
                 .app
                 .publish_state_invalidation(identity.account_id(), scopes);
-            self.app
-                .notify_legacy_account_state_changed(identity.account_id());
         }
         // P-ACCOUNT-LOG AL5: a sibling may have brought activity to cover, or the checkpoint
         // that lets this store prune its own; a failure leaves it for the next pass.
@@ -581,10 +571,6 @@ impl AccountSyncUseCases {
 
     fn classify_background_sync(
         &self,
-        local_device_id: DeviceId,
-        local_device_generation: u32,
-        peer_device_id: DeviceId,
-        peer_device_generation: u32,
         fetched: &FetchedDeviceCatalog,
     ) -> Result<BackgroundSyncPlan, AccountSyncError> {
         let Some(checkpoint) = self
@@ -600,15 +586,11 @@ impl AccountSyncUseCases {
         let governance_delta = local_governance.as_slice() != fetched.peer_governance_summaries();
         let document_delta =
             catalog_document_delta(checkpoint.frontier.documents.as_slice(), fetched.entries())?;
-        let plan = background_sync_plan(
-            local_device_id,
-            local_device_generation,
-            peer_device_id,
-            peer_device_generation,
-            governance_delta,
-            document_delta,
-            true,
-        );
+        let plan = if governance_delta || document_delta {
+            BackgroundSyncPlan::Full
+        } else {
+            BackgroundSyncPlan::DeferToPeer
+        };
         if plan == BackgroundSyncPlan::DeferToPeer
             && self
                 .app
@@ -1313,22 +1295,6 @@ fn observed_now_ms() -> Result<u64, AccountSyncError> {
     .map_err(|_| AccountSyncError::ClockUnavailable)
 }
 
-fn background_sync_plan(
-    _local_device_id: DeviceId,
-    _local_device_generation: u32,
-    _peer_device_id: DeviceId,
-    _peer_device_generation: u32,
-    governance_delta: bool,
-    document_delta: bool,
-    checkpoint_current: bool,
-) -> BackgroundSyncPlan {
-    if governance_delta || document_delta || !checkpoint_current {
-        BackgroundSyncPlan::Full
-    } else {
-        BackgroundSyncPlan::DeferToPeer
-    }
-}
-
 fn catalog_document_delta(
     local: &[hub_core::account_view::AccountDocumentFrontier],
     remote: &[CatalogEntry],
@@ -1410,60 +1376,11 @@ mod background_tests {
         device_sync::SyncHeads,
         document::SyncDocumentDescriptor,
         governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
-        ids::{AccountId, DeviceId},
+        ids::AccountId,
         wire::{DocumentKind, WireVersion},
     };
 
-    use super::{
-        BackgroundSyncPlan, background_sync_plan, catalog_document_delta, route_authority_changed,
-    };
-
-    fn plan(
-        local: u8,
-        peer: u8,
-        governance_delta: bool,
-        document_delta: bool,
-        checkpoint_current: bool,
-    ) -> BackgroundSyncPlan {
-        background_sync_plan(
-            DeviceId::from_bytes([local; 32]),
-            1,
-            DeviceId::from_bytes([peer; 32]),
-            1,
-            governance_delta,
-            document_delta,
-            checkpoint_current,
-        )
-    }
-
-    #[test]
-    fn background_plan_is_full_for_any_delta_or_noncurrent_checkpoint_in_both_orders() {
-        for local_first in [true, false] {
-            let (local, peer) = if local_first { (1, 2) } else { (2, 1) };
-            for governance_delta in [false, true] {
-                for document_delta in [false, true] {
-                    for checkpoint_current in [false, true] {
-                        let expected = if governance_delta || document_delta || !checkpoint_current
-                        {
-                            BackgroundSyncPlan::Full
-                        } else {
-                            BackgroundSyncPlan::DeferToPeer
-                        };
-                        assert_eq!(
-                            plan(
-                                local,
-                                peer,
-                                governance_delta,
-                                document_delta,
-                                checkpoint_current,
-                            ),
-                            expected,
-                        );
-                    }
-                }
-            }
-        }
-    }
+    use super::{catalog_document_delta, route_authority_changed};
 
     #[test]
     fn authority_only_refresh_invalidates_network_routes() {

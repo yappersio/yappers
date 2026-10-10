@@ -155,7 +155,7 @@ describe("approvalNotice", () => {
     const notice = approvalNotice({ ok: false, errorCode: "scoped_rejected" }, CREATE_ID, en, errors, retry);
     expect(notice).toMatchObject({
       tone: "danger",
-      title: "Hub could not approve the message.",
+      title: "Yappers could not approve the message.",
       description: "The Space rejected this action.",
       dedupeKey: `held-approve:${CREATE_ID}`,
     });
@@ -180,7 +180,7 @@ describe("approvalNotice", () => {
       trCatalog.scopedSpaces,
       () => undefined,
     );
-    expect(notice.title).toBe("Hub mesaj\u0131 onaylayamad\u0131.");
+    expect(notice.title).toBe("Yappers mesaj\u0131 onaylayamad\u0131.");
     expect(approvalNotice({ ok: true }, CREATE_ID, tr, trCatalog.scopedSpaces, () => undefined).title).toBe(
       "Mesaj onayland\u0131.",
     );

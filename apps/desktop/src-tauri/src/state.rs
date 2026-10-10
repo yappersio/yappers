@@ -68,8 +68,8 @@ pub(crate) use joiner_pairing::{
 use joiner_pairing::{JoinerPairingSnapshot, JoinerPairingState};
 mod dm_history_status;
 mod dm_typing;
+pub use dm_typing::DmTypingResponse;
 pub(crate) use dm_typing::spawn_typing_forwarder;
-pub use dm_typing::{DmTypingChangedResponse, DmTypingResponse};
 mod message;
 pub use dm_history_status::DmHistorySyncStatusResponse;
 pub(crate) use dm_history_status::spawn_status_forwarder;
@@ -705,7 +705,6 @@ pub enum DesktopStateError {
     PairingRecovery,
     FriendInviteTooLong,
     InvalidFriendInvite,
-    LegacyFriendCodeUnsupported,
     DisplayNameTooLong,
     InvalidDisplayName,
     FriendNetworkUnavailable,
@@ -1238,6 +1237,22 @@ impl DesktopState {
     }
     pub async fn network_route_report(&self) -> Option<hub_app::AccountNetworkRouteReport> {
         self.network.lock().await.route_report()
+    }
+
+    /// Fixed route counters plus bounded child health; never walks contacts or Space members.
+    async fn network_refresh_digest(
+        &self,
+    ) -> (
+        NetworkCondition,
+        Option<hub_app::AccountNetworkRouteReport>,
+        Vec<hub_app::AccountNetworkDegradation>,
+    ) {
+        let network = self.network.lock().await;
+        (
+            self.network_condition(),
+            network.route_report(),
+            network.degraded_subsystems(),
+        )
     }
 
     pub async fn account_sync_diagnostic(&self) -> Option<hub_app::AccountSyncRuntimeSnapshot> {
@@ -2988,6 +3003,7 @@ impl DesktopState {
         if !self.network_refresh_binding_is_current(binding) {
             return None;
         }
+        let before = self.network_refresh_digest().await;
         let context = match self
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await
@@ -3011,7 +3027,11 @@ impl DesktopState {
                 if !self.network_refresh_binding_is_current(binding) {
                     return None;
                 }
-                return Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1);
+                let changed = before != self.network_refresh_digest().await;
+                if !self.network_refresh_binding_is_current(binding) {
+                    return None;
+                }
+                return changed.then(|| self.revision.fetch_add(1, Ordering::AcqRel) + 1);
             }
         };
         if context.identity.account_id() != invalidated_account_id
@@ -3090,7 +3110,11 @@ impl DesktopState {
             return None;
         }
         self.publish_device_revocation(context);
-        Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
+        let changed = before != self.network_refresh_digest().await;
+        if !self.network_refresh_binding_is_current(binding) {
+            return None;
+        }
+        changed.then(|| self.revision.fetch_add(1, Ordering::AcqRel) + 1)
     }
     /// Whether an invalidation of `account_id`'s state still concerns this
     /// state: it is not shutting down, and `account_id` is its own.
@@ -4148,6 +4172,53 @@ mod route_refresh_binding_tests {
     }
 
     #[tokio::test]
+    async fn unchanged_route_refresh_does_not_publish_a_snapshot_revision() {
+        let (_directory, state, binding) = ready().await;
+        state
+            .refresh_network_after_invalidation_for_binding(binding)
+            .await;
+        let before = state.revision();
+        let digest = state.network_refresh_digest().await;
+        assert_eq!(
+            state
+                .refresh_network_after_invalidation_for_binding(binding)
+                .await,
+            None
+        );
+        assert_eq!(state.revision(), before);
+        assert_eq!(state.network_refresh_digest().await, digest);
+    }
+
+    #[tokio::test]
+    async fn changed_network_health_still_publishes_the_current_report() {
+        let (_directory, state, binding) = ready().await;
+        state
+            .refresh_network_after_invalidation_for_binding(binding)
+            .await;
+        state.set_network_condition_for_generation(
+            binding.network_generation,
+            NetworkCondition::healthy(NetworkStatus::Ready),
+        );
+        let before = state.revision();
+        let revision = state
+            .refresh_network_after_invalidation_for_binding(binding)
+            .await
+            .unwrap();
+        assert!(revision > before);
+        assert_eq!(
+            state.network_condition().status,
+            NetworkStatus::Unconfigured
+        );
+        assert_eq!(
+            state
+                .refresh_network_after_invalidation_for_binding(binding)
+                .await,
+            None
+        );
+        assert_eq!(state.revision(), revision);
+    }
+
+    #[tokio::test]
     async fn queued_route_refresh_never_rebinds_same_account_to_new_generation() {
         let (_directory, state, binding) = ready().await;
         state.begin_network_generation();
@@ -4161,11 +4232,20 @@ mod route_refresh_binding_tests {
         assert_eq!(state.revision(), before);
         let current = state.network_refresh_binding(binding.account_id()).unwrap();
         assert_ne!(binding.network_generation, current.network_generation);
+        // Make the accepted current binding produce an observable health change.
+        state.set_network_condition_for_generation(
+            current.network_generation,
+            NetworkCondition::healthy(NetworkStatus::Ready),
+        );
         assert!(
             state
                 .refresh_network_after_invalidation_for_binding(current)
                 .await
                 .is_some()
+        );
+        assert_eq!(
+            state.network_condition().status,
+            NetworkStatus::Unconfigured
         );
     }
 

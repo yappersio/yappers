@@ -11,7 +11,7 @@ beforeEach(() => {
   vi.mocked(invoke).mockReset();
 });
 
-const REPORT = "Hub diagnostics\nRead at 2026-09-30T12:34:56.000Z\n";
+const REPORT = "Yappers diagnostics\nRead at 2026-09-30T12:34:56.000Z\n";
 /** A made-up phrase: nothing here belongs to an account. */
 const WORDS = "one two three four five six seven eight nine ten eleven twelve";
 

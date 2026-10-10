@@ -133,13 +133,13 @@ describe("NetworkSettingsView", () => {
     expect(html).toContain("Using the default relays.");
   });
 
-  it("says the default relays are Hub's own first, then n0's", () => {
+  it("says the default relays are Yappers's own first, then n0's", () => {
     const html = render();
     expect(option(html, "default")).toContain(
-      "Hub&#x27;s relay (relay.example.net) first, then n0&#x27;s public relays",
+      "Yappers&#x27;s relay (relay.example.net) first, then n0&#x27;s public relays",
     );
     expect(option(render({ locale: "tr" }), "default")).toContain(
-      "Önce Hub&#x27;ın sunucusu (relay.example.net)",
+      "Önce Yappers&#x27;ın sunucusu (relay.example.net)",
     );
   });
 
@@ -229,7 +229,7 @@ describe("NetworkSettingsView", () => {
     [
       { kind: "fallen_back", home: "https://default.example.org/", seq: 1 },
       true,
-      "Your relay isn&#x27;t answering, so Hub is using the default relays.",
+      "Your relay isn&#x27;t answering, so Yappers is using the default relays.",
     ],
     [{ kind: "off", home: null, seq: 1 }, true, "Relays are off while the network isn&#x27;t running."],
     [{ kind: "off", home: null, seq: 1 }, false, "Relays are off on the local network."],

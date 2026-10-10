@@ -113,9 +113,9 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
   healthStoppedNone: "Yok",
   healthNoticeDamagedTitle: "Bazı yerel veriler hasarlı",
   healthNoticeDamaged:
-    "Hub'ın bazı bölümleri çalışmayabilir. Hesabını kurtarma kelimeleriyle geri yüklemek bunu düzeltir.",
+    "Yappers'ın bazı bölümleri çalışmayabilir. Hesabını kurtarma kelimeleriyle geri yüklemek bunu düzeltir.",
   healthNoticeFullTitle: "Depolama dolu",
   healthNoticeFull: "Yeni dosyalar saklanabilsin diye biraz yer aç.",
   healthNoticeStoppedTitle: "Bir arka plan hizmeti durdu",
-  healthNoticeStopped: "Hub yeniden başlayana kadar mesajlar gecikebilir.",
+  healthNoticeStopped: "Yappers yeniden başlayana kadar mesajlar gecikebilir.",
 };

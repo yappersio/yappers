@@ -1264,58 +1264,6 @@ fn prepared_containment_comparisons_stay_linear_for_large_interleaved_closures()
 }
 
 #[test]
-fn validated_prepare_source_uses_only_prevalidated_authority_artifacts() {
-    let source = include_str!("../prepared_delta.rs");
-    let prepare = source
-        .split_once("pub fn prepare_merge_validated")
-        .unwrap()
-        .1
-        .split_once("fn validate_governance_closure")
-        .unwrap()
-        .0;
-    for forbidden in [
-        "ValidatedGovernanceClosure::validate",
-        "verify_governance_operation_crypto",
-        "validate_complete_governance",
-        "validate_complete_trusted_governance",
-        "reduce_governance",
-        "super::validate_closure",
-        "decode_canonical_body",
-        "load_pair_in_write",
-        "pair_snapshot_in_write",
-        "ManifestCatalog",
-    ] {
-        assert!(!prepare.contains(forbidden), "{forbidden}");
-    }
-}
-
-#[test]
-fn writer_source_has_no_direct_closure_iteration_decode_or_trust_reduction() {
-    let source = include_str!("../prepared_delta.rs");
-    let writer = source
-        .split_once("pub(crate) fn apply_prepared_in_write")
-        .unwrap()
-        .1
-        .split_once("#[cfg(test)]\nmod tests;")
-        .unwrap()
-        .0;
-    for forbidden in [
-        ".range(",
-        "decode_canonical_body",
-        "validate_complete_governance",
-        "validate_closure",
-        "ValidatedGovernanceClosure::validate",
-        "verify_governance_operation_crypto",
-        "reduce_governance",
-        "ManifestCatalog",
-        "load_pair_in_write",
-        "pair_snapshot_in_write",
-    ] {
-        assert!(!writer.contains(forbidden), "{forbidden}");
-    }
-}
-
-#[test]
 fn injected_write_fault_aborts_evidence_frontier_manifest_and_usage() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();

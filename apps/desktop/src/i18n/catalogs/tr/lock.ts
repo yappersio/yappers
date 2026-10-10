@@ -24,16 +24,16 @@ function nameList(names: readonly string[]): string {
 }
 
 export const lockMessages: MessageCatalog["lock"] = {
-  lockedTitle: "Hub kilitli",
+  lockedTitle: "Yappers kilitli",
   startupTitle: "Tekrar hoş geldin",
-  lockedLead: "Kilidi açmak için parolanı gir. Hub arka planda çalışmaya devam eder.",
-  startupLead: "Hub'ı başlatmak için parolanı gir. Sen girene kadar hiçbir şey bağlanmaz.",
+  lockedLead: "Kilidi açmak için parolanı gir. Yappers arka planda çalışmaya devam eder.",
+  startupLead: "Yappers'ı başlatmak için parolanı gir. Sen girene kadar hiçbir şey bağlanmaz.",
   unnamedAccount: "Hesabın",
   passwordLabel: "Parola",
   unlock: "Kilidi aç",
   capsLock: "Caps Lock açık",
   waitOver: "Şimdi tekrar deneyebilirsin.",
-  unreadableTitle: "Hub uygulama kilidini denetleyemedi",
+  unreadableTitle: "Yappers uygulama kilidini denetleyemedi",
   unreadableLead: "Denetleyene kadar hiçbir şey gösterilmez. Verilerin değişmedi.",
 
   refusal: (code: string): string => {
@@ -49,7 +49,7 @@ export const lockMessages: MessageCatalog["lock"] = {
       case "app_password_too_long":
         return "Bu parola çok uzun. En fazla 1.024 bayt (yaklaşık 1.000 karakter) kullan.";
       case "app_locked":
-        return "Hub bu sırada kilitlendi. Kilidini aç, sonra tekrar dene.";
+        return "Yappers bu sırada kilitlendi. Kilidini aç, sonra tekrar dene.";
       case "app_password_not_set":
         return "Bu cihazda uygulama parolası ayarlanmamış.";
       case "app_password_no_account":
@@ -63,17 +63,17 @@ export const lockMessages: MessageCatalog["lock"] = {
       case "app_password_restore_pending":
         return "Hesabın hâlâ geri yükleniyor. Bitince tekrar dene.";
       case "app_password_same_as_duress":
-        return "Bu parola Hub'da başka bir amaç için zaten kullanılıyor. Farklı bir parola seç.";
+        return "Bu parola Yappers'da başka bir amaç için zaten kullanılıyor. Farklı bir parola seç.";
       case "backend_unavailable":
-        return "Hub'ın hizmeti yanıt vermiyor. Biraz sonra tekrar dene.";
+        return "Yappers'ın hizmeti yanıt vermiyor. Biraz sonra tekrar dene.";
       default:
-        return "Hub bunu yapamadı. Hiçbir şey değişmedi.";
+        return "Yappers bunu yapamadı. Hiçbir şey değişmedi.";
     }
   },
   retryIn: (minutes: number, seconds: number) => `${wait(minutes, seconds)} sonra tekrar dene.`,
 
-  lockNow: "Hub'ı kilitle",
-  lockFailed: "Hub kilitlenemedi. Tekrar dene.",
+  lockNow: "Yappers'ı kilitle",
+  lockFailed: "Yappers kilitlenemedi. Tekrar dene.",
 
   incomingCall: "Gelen arama",
   answerNeedsPassword: "Yanıtlamak için parolanı gir.",
@@ -108,38 +108,38 @@ export const lockMessages: MessageCatalog["lock"] = {
     },
     forgotTitle: "Sıfırlama yok",
     forgot:
-      "Bu parolayı unutursan bu cihazın anahtarlarına dönmenin tek yolu hesabını kurtarma kelimelerinden geri yüklemektir. Hub parolayı sıfırlayamaz.",
+      "Bu parolayı unutursan bu cihazın anahtarlarına dönmenin tek yolu hesabını kurtarma kelimelerinden geri yüklemektir. Yappers parolayı sıfırlayamaz.",
     deviceOnly:
       "Bu parola yalnızca bu cihazı korur. Diğer cihazlarının kendi parolası vardır.",
   },
 
   settings: {
     groupTitle: "Uygulama parolası",
-    groupDescriptionOffMobile: "Hub başlarken parola iste. Bu cihazı kilitlemek için Şimdi kilitle'yi kullan.",
-    groupDescriptionOnMobile: "Hub başlarken parolayı ister. İstediğin zaman Şimdi kilitle'yi kullanabilirsin.",
-    protectsMobile: "Kilit, bu cihazı kullanan diğer kişileri Hub'dan uzak tutar. Yeniden başlattıktan sonra parolayı girene kadar cihaz anahtarları mühürlü kalır. Ele geçirilmiş bir cihazı korumaz.",
-    removeDescriptionMobile: "Hub artık parola istemez. Bu cihazın anahtarları cihazın güvenli depolamasına döner.",
-    removeConfirmDescriptionMobile: "Hub başlarken ya da kilitlenirken artık parola istemez. Bu cihazı kullanan herkes Hub'ı açabilir. Daha sonra yeni bir parola belirleyebilirsin.",
-    idleDescriptionMobile: "Hub'da bu kadar süre etkileşim olmazsa kilitle. Bu cihazda saklanır.",
+    groupDescriptionOffMobile: "Yappers başlarken parola iste. Bu cihazı kilitlemek için Şimdi kilitle'yi kullan.",
+    groupDescriptionOnMobile: "Yappers başlarken parolayı ister. İstediğin zaman Şimdi kilitle'yi kullanabilirsin.",
+    protectsMobile: "Kilit, bu cihazı kullanan diğer kişileri Yappers'dan uzak tutar. Yeniden başlattıktan sonra parolayı girene kadar cihaz anahtarları mühürlü kalır. Ele geçirilmiş bir cihazı korumaz.",
+    removeDescriptionMobile: "Yappers artık parola istemez. Bu cihazın anahtarları cihazın güvenli depolamasına döner.",
+    removeConfirmDescriptionMobile: "Yappers başlarken ya da kilitlenirken artık parola istemez. Bu cihazı kullanan herkes Yappers'ı açabilir. Daha sonra yeni bir parola belirleyebilirsin.",
+    idleDescriptionMobile: "Yappers'da bu kadar süre etkileşim olmazsa kilitle. Bu cihazda saklanır.",
     groupDescriptionOff:
-      "Hub başlarken parola iste ve Hub'ı kilit düğmesiyle ya da Ctrl+L ile kilitle.",
+      "Yappers başlarken parola iste ve Yappers'ı kilit düğmesiyle ya da Ctrl+L ile kilitle.",
     groupDescriptionOn:
-      "Hub başlarken parolayı ister. İstediğin zaman kilit düğmesiyle ya da Ctrl+L ile kilitleyebilirsin.",
+      "Yappers başlarken parolayı ister. İstediğin zaman kilit düğmesiyle ya da Ctrl+L ile kilitleyebilirsin.",
     protects:
-      "Kilit, bilgisayarının başındaki kişileri Hub'dan uzak tutar ve parola girilene kadar bu cihazın anahtarlarını mühürlü tutar. Bu bilgisayarın hesabında oturum açıp doğru araçlara sahip birini durdurmaz.",
+      "Kilit, bilgisayarının başındaki kişileri Yappers'dan uzak tutar ve parola girilene kadar bu cihazın anahtarlarını mühürlü tutar. Bu bilgisayarın hesabında oturum açıp doğru araçlara sahip birini durdurmaz.",
     setAction: "Parola belirle",
-    setDone: "Uygulama parolası belirlendi. Hub başlarken parolayı ister.",
+    setDone: "Uygulama parolası belirlendi. Yappers başlarken parolayı ister.",
     changeTitle: "Parolayı değiştir",
     changeAction: "Parolayı değiştir",
     changeDone: "Parola değiştirildi.",
     removeTitle: "Parolayı kaldır",
     removeDescription:
-      "Hub artık parola istemez. Bu cihazın anahtarları bu bilgisayarın güvenli depolamasına döner.",
+      "Yappers artık parola istemez. Bu cihazın anahtarları bu bilgisayarın güvenli depolamasına döner.",
     removeAction: "Parolayı kaldır",
     removeDone: "Uygulama parolası kaldırıldı.",
     removeConfirmTitle: "Uygulama parolası kaldırılsın mı?",
     removeConfirmDescription:
-      "Hub başlarken ya da kilitlenirken artık parola istemez ve bu bilgisayarı kullanan herkes Hub'ı açabilir. İstediğin zaman yeni bir parola belirleyebilirsin.",
+      "Yappers başlarken ya da kilitlenirken artık parola istemez ve bu bilgisayarı kullanan herkes Yappers'ı açabilir. İstediğin zaman yeni bir parola belirleyebilirsin.",
     removeConfirmAction: "Parolayı kaldır",
     removeConfirmDeadhand: (triggers: readonly ("panic" | "duress" | "inactivity")[]): string =>
       `Bunlar da kapanır: ${nameList(triggers.map((trigger) => TRIGGER_NAMES[trigger]))}. Hepsi parola ister.`,
@@ -148,18 +148,18 @@ export const lockMessages: MessageCatalog["lock"] = {
     lockNowAction: "Şimdi kilitle",
     idleLabel: "Kendiliğinden kilitle",
     idleDescription:
-      "Hub'da bu kadar süre fare ya da klavye kullanılmazsa. Bu cihazda saklanır.",
+      "Yappers'da bu kadar süre fare ya da klavye kullanılmazsa. Bu cihazda saklanır.",
     idleOption: (minutes: number): string => {
       if (minutes === 0) return "Asla";
       if (minutes === 60) return "1 saat sonra";
       return `${minutes} dakika sonra`;
     },
-    idleSaveFailed: "Bu seçim kaydedilemedi. Hub yeniden başlayana kadar geçerli.",
+    idleSaveFailed: "Bu seçim kaydedilemedi. Yappers yeniden başlayana kadar geçerli.",
   },
 
   onboarding: {
     title: "Bu uygulamayı bir parolayla koru",
-    lead: "İsteğe bağlı. Hub başlarken ve sen kilitlediğinde parolayı ister; sen girene kadar bu cihazın anahtarlarını mühürlü tutar.",
+    lead: "İsteğe bağlı. Yappers başlarken ve sen kilitlediğinde parolayı ister; sen girene kadar bu cihazın anahtarlarını mühürlü tutar.",
     laterNote: "Sonra Ayarlar > Gizlilik'ten belirleyebilir, değiştirebilir ya da kaldırabilirsin.",
     skip: "Şimdilik geç",
     emptyHint: "Bir parola gir ya da Şimdilik geç'i seç.",

@@ -15,11 +15,11 @@ export const networkMessages = {
   description:
     "Relays carry your connections when your devices can't reach others directly.",
   explanation:
-    "Others still reach you whichever relays they use. If your relay stops answering, Hub switches to the default relays and back by itself.",
+    "Others still reach you whichever relays they use. If your relay stops answering, Yappers switches to the default relays and back by itself.",
   choicesLabel: "Choose your relays",
   defaultRelays: "Default relays",
   defaultRelaysHint: (host: string) =>
-    `Hub's relay (${host}) first, then n0's public relays as a fallback. Nothing to set up.`,
+    `Yappers's relay (${host}) first, then n0's public relays as a fallback. Nothing to set up.`,
   ownRelays: "Your own relays",
   ownRelaysHint: "Up to three relays you run yourself.",
   statusOff: "Relays are off while the network isn't running.",
@@ -28,7 +28,7 @@ export const networkMessages = {
   statusConnecting: "Connecting to your relay...",
   statusFallbackConnecting: "Connecting to the default relays...",
   statusCustom: (host: string) => `Using your relay (${host}).`,
-  statusFallenBack: "Your relay isn't answering, so Hub is using the default relays.",
+  statusFallenBack: "Your relay isn't answering, so Yappers is using the default relays.",
   statusApplying: "Applying...",
   urlLabel: (position: number) => `Relay ${position}`,
   urlPlaceholder: "https://relay.example.org",
@@ -40,7 +40,7 @@ export const networkMessages = {
   testFailed: (error: RelayTestError): string => {
     switch (error) {
       case "invalid_url":
-        return "This isn't a relay address Hub can use.";
+        return "This isn't a relay address Yappers can use.";
       case "unreachable":
         return "The relay didn't answer.";
       case "unavailable":
@@ -64,7 +64,7 @@ export const networkMessages = {
       case "empty":
         return "Add at least one relay.";
       case "too_many":
-        return "Hub takes up to three relays.";
+        return "Yappers takes up to three relays.";
     }
   },
   refusal: (code: string): string => {
@@ -83,7 +83,7 @@ export const networkMessages = {
   loadError: "Network settings couldn't be loaded.",
   restartTitle: "Restart the network connection?",
   restartDescription:
-    "Applying this restarts Hub's connection for a moment. Voice calls and file transfers in progress are interrupted.",
+    "Applying this restarts Yappers's connection for a moment. Voice calls and file transfers in progress are interrupted.",
   restartInCallDescription:
     "You're in a call, and applying this disconnects it. File transfers in progress are interrupted too.",
   restartConfirm: "Apply and restart",
@@ -91,8 +91,8 @@ export const networkMessages = {
     "The settings changed while you were deciding, so nothing was applied. Check them and apply again.",
   toastFellBack: (host: string | null): string =>
     host === null
-      ? "Your relays aren't answering. Hub switched to the default relays."
-      : `Your relay ${host} isn't answering. Hub switched to the default relays.`,
-  toastRecovered: (host: string) => `Your relay ${host} is answering again. Hub is using it.`,
+      ? "Your relays aren't answering. Yappers switched to the default relays."
+      : `Your relay ${host} isn't answering. Yappers switched to the default relays.`,
+  toastRecovered: (host: string) => `Your relay ${host} is answering again. Yappers is using it.`,
   toastDismiss: "Dismiss",
 } as const;

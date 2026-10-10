@@ -43,8 +43,8 @@ describe("startup store notice delivery lifetime",()=>{
     await session.deliver(()=>true,publish);expect(publish).not.toHaveBeenCalled();expect(ack).not.toHaveBeenCalled();
   });
   it("EN/TR describe the actual selected and untouched locations without a merge/sync promise",()=>{
-    expect(en.startupStoreConflictTitle).toBe("Hub data was found in two locations.");
-    expect(tr.startupStoreConflictTitle).toBe("Hub verisi iki konumda bulundu.");
+    expect(en.startupStoreConflictTitle).toBe("Yappers data was found in two locations.");
+    expect(tr.startupStoreConflictTitle).toBe("Yappers verisi iki konumda bulundu.");
     expect(en.startupStoreConflictDetail("/new","/old")).toBe("Using /new. /old was left unchanged.");
     expect(tr.startupStoreConflictDetail("/new","/old")).toBe("/new kullanılıyor. /old değiştirilmedi.");
   });

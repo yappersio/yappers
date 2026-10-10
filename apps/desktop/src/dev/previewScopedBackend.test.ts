@@ -213,7 +213,7 @@ describe("preview scoped backend reads", () => {
     expect(spaces.map((space) => space.name)).toEqual([
       "Tokyo Crew",
       "Istanbul",
-      "Hub Dev",
+      "Yappers Dev",
       "Night Owls",
       "Film Club",
     ]);
@@ -655,7 +655,7 @@ describe("preview scoped backend writes", () => {
     moderation = await scopedSpaceModeration(ISTANBUL);
     expect(moderation.canLeave).toBe(false);
     await scopedLeaveSpace(previewIds.space("hub-dev"));
-    expect((await scopedListSpaces()).spaces.map((space) => space.name)).not.toContain("Hub Dev");
+    expect((await scopedListSpaces()).spaces.map((space) => space.name)).not.toContain("Yappers Dev");
   });
 
   it("runs invites, join links, join requests, policies and the avatar", async () => {
@@ -1400,7 +1400,7 @@ describe("preview mockup experiences", () => {
     );
   });
 
-  it("gives night's Hub Dev and Film Club an unread switcher dot, like the mockup's own `unread: true` (P5/Night visual review)", async () => {
+  it("gives night's Yappers Dev and Film Club an unread switcher dot, like the mockup's own `unread: true` (P5/Night visual review)", async () => {
     installScenario("mockup-night");
     const hubDev = await scopedSpaceChannels(previewIds.space("night-hubdev-14"));
     const filmClub = await scopedSpaceChannels(previewIds.space("night-film-2"));
@@ -1439,7 +1439,7 @@ describe("night's own line colours (P5/Night visual review)", () => {
   // hashes the *derived* spaceId, not the fixture key, so this is a
   // regression check on the specific keys `fixtures/mockups.mjs` search-picked
   // to land there, not a fact about `lineColor` itself.
-  it("lands Hub Dev, Night Owls and Film Club on their own mockup line colour", () => {
+  it("lands Yappers Dev, Night Owls and Film Club on their own mockup line colour", () => {
     const generated = (spaceId: string) => ({ kind: "generated" as const, seed: spaceId, variant: 0 as const });
     expect(lineColor(previewIds.space("night-hubdev-14"), generated("night-hubdev-14"))).toBe("#AFA3FF");
     expect(lineColor(previewIds.space("night-owls-3"), generated("night-owls-3"))).toBe("#FF8FB8");

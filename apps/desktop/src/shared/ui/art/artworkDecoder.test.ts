@@ -168,15 +168,16 @@ describe("owned native HTML source leases", () => {
   function installImages(decode: (index: number) => Promise<void> = async () => undefined) {
     const images: FakeImage[] = [];
     class FakeImage {
-      src = "";
+      private source = "";
+      get src() { return this.source; }
+      set src(value: string) { this.source = value; if (value === "") this.clear(value); }
       decoding = "";
       readonly naturalWidth = 2944;
       readonly naturalHeight = 1648;
-      readonly remove = vi.fn();
+      readonly clear = vi.fn();
       readonly index: number;
       constructor() { this.index = images.length; images.push(this); }
       decode() { return decode(this.index); }
-      removeAttribute(name: string) { this.remove(name); this.src = ""; }
     }
     vi.stubGlobal("Image", FakeImage);
     return images;
@@ -189,7 +190,7 @@ describe("owned native HTML source leases", () => {
     const work = decodeArtworkSource("catalog.avif");
     expect(images[0].src).toBe("catalog.avif");
     expect(images[0].decoding).toBe("async");
-    expect(images[0].remove).not.toHaveBeenCalled();
+    expect(images[0].clear).not.toHaveBeenCalled();
     decoded.resolve();
     const owner = await work;
     expect(owner.source).toBe(images[0]);
@@ -198,7 +199,7 @@ describe("owned native HTML source leases", () => {
     expect(snapshot).not.toHaveBeenCalled();
     expect(images[0].src).toBe("catalog.avif");
     owner.release(); owner.release();
-    expect(images[0].remove).toHaveBeenCalledExactlyOnceWith("src");
+    expect(images[0].clear).toHaveBeenCalledExactlyOnceWith("");
     expect(images[0].src).toBe("");
   });
 
@@ -208,7 +209,7 @@ describe("owned native HTML source leases", () => {
     const snapshot = vi.fn(); vi.stubGlobal("createImageBitmap", snapshot);
     await expect(decodeArtworkSource("invalid.avif")).rejects.toBe(failure);
     expect(snapshot).not.toHaveBeenCalled();
-    expect(images[0].remove).toHaveBeenCalledExactlyOnceWith("src");
+    expect(images[0].clear).toHaveBeenCalledExactlyOnceWith("");
     expect(images[0].src).toBe("");
   });
 
@@ -232,12 +233,12 @@ describe("owned native HTML source leases", () => {
       return owned;
     });
     await snapshotStarted.promise; lease.release();
-    expect(images[0].remove).not.toHaveBeenCalled();
+    expect(images[0].clear).not.toHaveBeenCalled();
     snapshot.resolve(resized); await encodeStarted.promise;
-    expect(images[0].remove).not.toHaveBeenCalled();
+    expect(images[0].clear).not.toHaveBeenCalled();
     encode.resolve(); await expect(work).resolves.toBe(resized);
     expect(make).toHaveBeenCalledTimes(1);
-    expect(images[0].remove).toHaveBeenCalledExactlyOnceWith("src");
+    expect(images[0].clear).toHaveBeenCalledExactlyOnceWith("");
     expect(resized.close).not.toHaveBeenCalled();
     resized.close();
   });
@@ -249,9 +250,9 @@ describe("owned native HTML source leases", () => {
     const decoder = createArtworkDecoder(decodeArtworkSource);
     const work = decoder.withArtwork("catalog.avif", (image) => createImageBitmap(image));
     const rejected = expect(work).rejects.toBe(failure);
-    await started.promise; expect(images[0].remove).not.toHaveBeenCalled();
+    await started.promise; expect(images[0].clear).not.toHaveBeenCalled();
     pending.reject(failure); await rejected;
-    expect(images[0].remove).toHaveBeenCalledExactlyOnceWith("src");
+    expect(images[0].clear).toHaveBeenCalledExactlyOnceWith("");
   });
 
   it("shares one native source and protects an already-started borrow after both sibling leases release", async () => {
@@ -265,9 +266,9 @@ describe("owned native HTML source leases", () => {
     await started.promise;
     expect(await b.ready).toBe(images[0]); expect(images).toHaveLength(1);
     a.release(); b.release(); b.release();
-    expect(images[0].remove).not.toHaveBeenCalled();
+    expect(images[0].clear).not.toHaveBeenCalled();
     pending.resolve(); await work;
-    expect(images[0].remove).toHaveBeenCalledExactlyOnceWith("src");
+    expect(images[0].clear).toHaveBeenCalledExactlyOnceWith("");
   });
 
   it("cleans a cancelled late decode without removing a newer same-URL generation", async () => {
@@ -279,12 +280,12 @@ describe("owned native HTML source leases", () => {
     const fresh = decoder.acquire("same.avif");
     expect(await fresh.ready).toBe(images[1]);
     oldDecode.resolve(); expect(await old.ready).toBe(images[0]);
-    expect(images[0].remove).toHaveBeenCalledExactlyOnceWith("src");
-    expect(images[1].src).toBe("same.avif"); expect(images[1].remove).not.toHaveBeenCalled();
+    expect(images[0].clear).toHaveBeenCalledExactlyOnceWith("");
+    expect(images[1].src).toBe("same.avif"); expect(images[1].clear).not.toHaveBeenCalled();
     const sibling = decoder.acquire("same.avif");
     expect(await sibling.ready).toBe(images[1]); expect(images).toHaveLength(2);
-    fresh.release(); expect(images[1].remove).not.toHaveBeenCalled();
-    sibling.release(); expect(images[1].remove).toHaveBeenCalledExactlyOnceWith("src");
+    fresh.release(); expect(images[1].clear).not.toHaveBeenCalled();
+    sibling.release(); expect(images[1].clear).toHaveBeenCalledExactlyOnceWith("");
   });
 
   it("keeps a newer same-URL entry when a cancelled old native decode rejects", async () => {
@@ -295,11 +296,11 @@ describe("owned native HTML source leases", () => {
     await Promise.resolve(); old.release();
     const fresh = decoder.acquire("same.avif"); await fresh.ready;
     oldDecode.reject(failure); await expect(old.ready).rejects.toBe(failure);
-    expect(images[0].remove).toHaveBeenCalledExactlyOnceWith("src");
+    expect(images[0].clear).toHaveBeenCalledExactlyOnceWith("");
     const sibling = decoder.acquire("same.avif");
     expect(await sibling.ready).toBe(images[1]); expect(images).toHaveLength(2);
     fresh.release(); sibling.release();
-    expect(images[1].remove).toHaveBeenCalledExactlyOnceWith("src");
+    expect(images[1].clear).toHaveBeenCalledExactlyOnceWith("");
   });
 
   it("requires activity checking after fulfilled readiness and refuses a cancelled callback", async () => {
@@ -315,7 +316,7 @@ describe("owned native HTML source leases", () => {
     const use = vi.fn();
     await expect(lease.borrow(use)).rejects.toBeInstanceOf(InactiveArtworkSourceLeaseError);
     expect(use).not.toHaveBeenCalled();
-    expect(images[0].remove).toHaveBeenCalledExactlyOnceWith("src");
+    expect(images[0].clear).toHaveBeenCalledExactlyOnceWith("");
   });
 
   it("preserves an explicit owner's receiver and original synchronous consumer exception", async () => {

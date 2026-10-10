@@ -29,16 +29,16 @@ function nameList(names: readonly string[]): string {
 
 export const lockMessages = {
   // The lock screen and the startup prompt.
-  lockedTitle: "Hub is locked",
+  lockedTitle: "Yappers is locked",
   startupTitle: "Welcome back",
-  lockedLead: "Enter your password to unlock Hub. It keeps running in the background.",
-  startupLead: "Enter your password to start Hub. Nothing connects until you do.",
+  lockedLead: "Enter your password to unlock Yappers. It keeps running in the background.",
+  startupLead: "Enter your password to start Yappers. Nothing connects until you do.",
   unnamedAccount: "Your account",
   passwordLabel: "Password",
   unlock: "Unlock",
   capsLock: "Caps Lock is on",
   waitOver: "You can try again now.",
-  unreadableTitle: "Hub could not check the app lock",
+  unreadableTitle: "Yappers could not check the app lock",
   unreadableLead: "Nothing is shown until it can. Your data is unchanged.",
 
   // What a refused entry or command says; a wrong or backed-off entry adds the wait.
@@ -55,7 +55,7 @@ export const lockMessages = {
       case "app_password_too_long":
         return "That password is too long. Use at most 1,024 bytes (about 1,000 characters).";
       case "app_locked":
-        return "Hub locked meanwhile. Unlock it, then try again.";
+        return "Yappers locked meanwhile. Unlock it, then try again.";
       case "app_password_not_set":
         return "No app password is set on this device.";
       case "app_password_no_account":
@@ -69,18 +69,18 @@ export const lockMessages = {
       case "app_password_restore_pending":
         return "Your account is still being restored. Try again once it finishes.";
       case "app_password_same_as_duress":
-        return "That password is already used for something else in Hub. Choose a different one.";
+        return "That password is already used for something else in Yappers. Choose a different one.";
       case "backend_unavailable":
-        return "Hub's service is not responding. Try again in a moment.";
+        return "Yappers's service is not responding. Try again in a moment.";
       default:
-        return "Hub could not do that. Nothing was changed.";
+        return "Yappers could not do that. Nothing was changed.";
     }
   },
   retryIn: (minutes: number, seconds: number) => `Try again in ${wait(minutes, seconds)}.`,
 
   // The lock button and its key.
-  lockNow: "Lock Hub",
-  lockFailed: "Hub could not be locked. Try again.",
+  lockNow: "Lock Yappers",
+  lockFailed: "Yappers could not be locked. Try again.",
 
   // What a locked app still shows of a call: never who is calling, or where.
   incomingCall: "Incoming call",
@@ -118,38 +118,38 @@ export const lockMessages = {
     },
     forgotTitle: "There is no reset",
     forgot:
-      "If you forget this password, the only way back into this device's keys is to restore your account from its recovery words. Hub cannot reset it.",
+      "If you forget this password, the only way back into this device's keys is to restore your account from its recovery words. Yappers cannot reset it.",
     deviceOnly: "This password protects this device only. Your other devices keep their own.",
   },
 
   // Settings > Privacy > App password.
   settings: {
     groupTitle: "App password",
-    groupDescriptionOffMobile: "Ask for a password when Hub starts. Use Lock now to lock this device.",
-    groupDescriptionOnMobile: "Hub asks for the password when it starts. Use Lock now at any time.",
-    protectsMobile: "The lock keeps other people using this device out of Hub. Device keys remain sealed until you enter the password after a restart. It does not protect a compromised device.",
-    removeDescriptionMobile: "Hub stops asking for a password. This device's keys return to its secure storage.",
-    removeConfirmDescriptionMobile: "Hub will stop asking for a password when it starts or locks. Anyone using this device can open Hub. You can set a new password later.",
-    idleDescriptionMobile: "Lock after this long without interacting with Hub. Kept on this device.",
+    groupDescriptionOffMobile: "Ask for a password when Yappers starts. Use Lock now to lock this device.",
+    groupDescriptionOnMobile: "Yappers asks for the password when it starts. Use Lock now at any time.",
+    protectsMobile: "The lock keeps other people using this device out of Yappers. Device keys remain sealed until you enter the password after a restart. It does not protect a compromised device.",
+    removeDescriptionMobile: "Yappers stops asking for a password. This device's keys return to its secure storage.",
+    removeConfirmDescriptionMobile: "Yappers will stop asking for a password when it starts or locks. Anyone using this device can open Yappers. You can set a new password later.",
+    idleDescriptionMobile: "Lock after this long without interacting with Yappers. Kept on this device.",
     groupDescriptionOff:
-      "Ask for a password when Hub starts, and lock Hub with the lock button or Ctrl+L.",
+      "Ask for a password when Yappers starts, and lock Yappers with the lock button or Ctrl+L.",
     groupDescriptionOn:
-      "Hub asks for the password when it starts. Lock it any time with the lock button or Ctrl+L.",
+      "Yappers asks for the password when it starts. Lock it any time with the lock button or Ctrl+L.",
     protects:
-      "The lock keeps people at your computer out of Hub and seals this device's keys until the password is entered. It does not stop someone who signs in to this computer's account and has the right tools.",
+      "The lock keeps people at your computer out of Yappers and seals this device's keys until the password is entered. It does not stop someone who signs in to this computer's account and has the right tools.",
     setAction: "Set password",
-    setDone: "The app password is set. Hub asks for it when it starts.",
+    setDone: "The app password is set. Yappers asks for it when it starts.",
     changeTitle: "Change password",
     changeAction: "Change password",
     changeDone: "The password was changed.",
     removeTitle: "Remove password",
     removeDescription:
-      "Hub stops asking for a password. This device's keys go back to this computer's secure storage.",
+      "Yappers stops asking for a password. This device's keys go back to this computer's secure storage.",
     removeAction: "Remove password",
     removeDone: "The app password was removed.",
     removeConfirmTitle: "Remove the app password?",
     removeConfirmDescription:
-      "Hub will no longer ask for a password when it starts or locks, and anyone using this computer can open it. You can set a new password at any time.",
+      "Yappers will no longer ask for a password when it starts or locks, and anyone using this computer can open it. You can set a new password at any time.",
     removeConfirmAction: "Remove password",
     removeConfirmDeadhand: (triggers: readonly ("panic" | "duress" | "inactivity")[]): string =>
       `It also turns off ${nameList(triggers.map((trigger) => TRIGGER_NAMES[trigger]))}, which need the password.`,
@@ -158,19 +158,19 @@ export const lockMessages = {
     lockNowAction: "Lock now",
     idleLabel: "Lock automatically",
     idleDescription:
-      "After this long without using the mouse or keyboard in Hub. Kept on this device.",
+      "After this long without using the mouse or keyboard in Yappers. Kept on this device.",
     idleOption: (minutes: number): string => {
       if (minutes === 0) return "Never";
       if (minutes === 60) return "After 1 hour";
       return minutes === 1 ? "After 1 minute" : `After ${minutes} minutes`;
     },
-    idleSaveFailed: "That choice could not be saved. It applies until Hub restarts.",
+    idleSaveFailed: "That choice could not be saved. It applies until Yappers restarts.",
   },
 
   // Onboarding's optional password step (create and import).
   onboarding: {
     title: "Protect this app with a password",
-    lead: "Optional. Hub asks for the password when it starts and whenever you lock it, and keeps this device's keys sealed until you enter it.",
+    lead: "Optional. Yappers asks for the password when it starts and whenever you lock it, and keeps this device's keys sealed until you enter it.",
     laterNote: "You can set, change or remove it later in Settings > Privacy.",
     skip: "Skip for now",
     emptyHint: "Enter a password, or choose Skip for now.",

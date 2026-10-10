@@ -123,6 +123,12 @@ export function installTauriMock(initial) {
   let nextEvent = 1;
   const listeners = new Map();
   const listenerEvents = new Map();
+  function unregisterListener(eventId) {
+    const callbackId = listeners.get(eventId);
+    if (callbackId !== undefined) delete callbacks[callbackId];
+    listeners.delete(eventId);
+    listenerEvents.delete(eventId);
+  }
   let failCommand = null;
   let failCode = "mock_command_failed";
   let startupErrorCode = initial.initialStartupErrorCode ?? null;
@@ -343,8 +349,7 @@ export function installTauriMock(initial) {
           return eventId;
         }
         case "plugin:event|unlisten":
-          listeners.delete(args.eventId);
-          listenerEvents.delete(args.eventId);
+          unregisterListener(args.eventId);
           return null;
         case "app_password_status":
           // Test round 1, T30: a device without an app password, so nothing is locked and the
@@ -916,8 +921,7 @@ export function installTauriMock(initial) {
   };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
     unregisterListener(_event, eventId) {
-      listeners.delete(eventId);
-      listenerEvents.delete(eventId);
+      unregisterListener(eventId);
     },
   };
   window.__HUB_TEST__ = {
@@ -952,6 +956,8 @@ export function installTauriMock(initial) {
     contentPolicyCalls: () => structuredClone(contentPolicyCalls),
     listenerEventNames: () => [...listenerEvents.values()],
     resources: () => ({
+      callbacks: Object.keys(callbacks).length,
+      nativeEventListeners: listeners.size,
       timeouts: activeTimeouts.size,
       intervals: activeIntervals.size,
       windowKeydown: listenerRecords.filter(

@@ -12,7 +12,7 @@ export const LOCAL_KEY = "deniz";
 const PEOPLE = {
   deniz: {
     displayName: "Deniz",
-    about: "Building Hub. Tea over coffee.",
+    about: "Building Yappers. Tea over coffee.",
     status: "Online",
     friend: null,
   },

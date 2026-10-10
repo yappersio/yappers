@@ -155,7 +155,7 @@ export const callsMessages = {
   // The system notification for a ring (the name is left out when message content is hidden).
   notificationTitle: (name: string) => `Incoming call from ${name}`,
   notificationTitleHidden: "Incoming call",
-  notificationBody: "Open Hub to answer or decline.",
+  notificationBody: "Open Yappers to answer or decline.",
 
   errorMessage: (code: string): string => {
     switch (code) {
@@ -165,7 +165,7 @@ export const callsMessages = {
         return "You can only call people you're friends with.";
       case "dm_call_network_unavailable":
       case "friend_network_unavailable":
-        return "Calls need a connection, and Hub isn't connected right now.";
+        return "Calls need a connection, and Yappers isn't connected right now.";
       case "dm_call_unavailable":
         return "Calls aren't available right now. Try again in a moment.";
       case "dm_call_state_changed":

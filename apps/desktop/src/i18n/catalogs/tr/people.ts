@@ -147,14 +147,12 @@ export const peopleMessages: MessageCatalog["people"] = {
     switch (code) {
       case "invalid_friend_invite":
         return "Arkadaş daveti geçersiz.";
-      case "legacy_friend_code_unsupported":
-        return "Bu eski kısa arkadaş kodu artık desteklenmiyor. Yeni bir arkadaş daveti iste.";
       case "friend_network_unavailable":
         return "Bağlantı hazır değil.";
       case "friend_limit_reached":
         return "Arkadaş sınırına ulaştın (3.000). Yeni biri eklemek için bir arkadaşını çıkar.";
       case "friend_invite_service_unreachable":
-        return "Kişisel posta kutuna ulaşılamadı. Hub'ı açık tut ve tekrar dene.";
+        return "Kişisel posta kutuna ulaşılamadı. Yappers'ı açık tut ve tekrar dene.";
       case "friend_invite_registration_rejected":
         return "Kişisel posta kutun kaydı reddetti. Kendini toparladıktan sonra tekrar dene.";
       case "friend_invite_preparation_failed":

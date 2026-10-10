@@ -46,7 +46,7 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
 
   // The picker (design-system 10.12.3 and 10.13.1).
   pickerTitle: "Deneyimini seç",
-  pickerSubtitle: "Aynı Hub'ı görmenin altı yolu. Bunu istediğin zaman Ayarlar'dan değiştirebilirsin.",
+  pickerSubtitle: "Aynı Yappers'ı görmenin altı yolu. Bunu istediğin zaman Ayarlar'dan değiştirebilirsin.",
   experienceGroupLabel: "Deneyim",
   schemeTagBoth: "Açık · Koyu",
   schemeTagDarkOnly: "Hep koyu",
@@ -62,8 +62,8 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   schemeFollowsDevice: "Cihazının açık ve koyu moduyla değişir",
   pairingLine: (day: string, night: string) => `Gündüz ${day}, gece ${night}`,
   dayNightSwitch: "Gece farklı bir görünüm kullan",
-  dayNightDescription: "Hub, Windows'un açık ve koyu modunu izler.",
-  dayNightDeviceDescription: "Hub, cihazının açık ve koyu modunu izler.",
+  dayNightDescription: "Yappers, Windows'un açık ve koyu modunu izler.",
+  dayNightDeviceDescription: "Yappers, cihazının açık ve koyu modunu izler.",
   dayLookLabel: "Gündüz",
   nightLookLabel: "Gece",
   lookPlaceholder: "Bir görünüm seçin",
@@ -72,7 +72,7 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
 
   // The Appearance settings section (design-system 10.12.3).
   title: "Görünüm",
-  description: "Hub'ın bu cihazda nasıl göründüğü.",
+  description: "Yappers'ın bu cihazda nasıl göründüğü.",
   onlyThisDevice: "Yalnızca bu cihazda",
   autoTunedNote: "Bu cihazın grafik donanımına göre seçildi",
   keepChanges: "Değişiklikleri koru",
@@ -80,7 +80,7 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   previewPending: "Değişiklikleri önizliyorsun.",
   saveFailed: "Görünüm bu cihaza kaydedilemedi.",
   loadFailed: "Görünüm yüklenemedi.",
-  loadFailedDetail: "Yeniden dene. Sorun sürerse Hub'ı yeniden yükle.",
+  loadFailedDetail: "Yeniden dene. Sorun sürerse Yappers'ı yeniden yükle.",
   reload: "Yeniden yükle",
   homePlaceLabel: "Ana yer",
   homePlaceDescription: "Ana Sayfa, Kişiler, Etkinlik, Cihazlar ve Ayarlar'ın arkasındaki yer.",
@@ -93,8 +93,8 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   materialTinted: "Renkli",
   materialSolid: "Düz",
   motionLabel: "Hareket",
-  motionDescription: "Hub'ın ne kadar hareket ettiği. Sistem, Windows animasyon ayarlarını izler.",
-  motionDeviceDescription: "Hub'ın ne kadar hareket ettiği. Sistem, cihazının azaltılmış hareket ayarını izler.",
+  motionDescription: "Yappers'ın ne kadar hareket ettiği. Sistem, Windows animasyon ayarlarını izler.",
+  motionDeviceDescription: "Yappers'ın ne kadar hareket ettiği. Sistem, cihazının azaltılmış hareket ayarını izler.",
   motionSystem: "Sistem",
   motionFull: "Tam",
   motionReduced: "Azaltılmış",

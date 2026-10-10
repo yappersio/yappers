@@ -78,7 +78,7 @@ describe("turning a trigger on: the recovery check", () => {
   it("lets the person swap the words for another device, and back", () => {
     const device = render({ form: { ...FORM, proofMode: "device" } });
     expect(device).not.toContain("Word 2");
-    expect(device).toContain("Hub checks that another device of your account is set up");
+    expect(device).toContain("Yappers checks that another device of your account is set up");
     expect(byRole(device, "button", "Enter recovery words instead")).not.toBeNull();
   });
 

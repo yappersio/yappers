@@ -18,7 +18,7 @@ import {
 
 const SAVED: ProfileSnapshot = {
   displayName: "Deniz",
-  about: "Building Hub.",
+  about: "Building Yappers.",
   status: null,
   hasAvatar: false,
   revision: 3,
@@ -73,7 +73,7 @@ describe("saving a photo apart from the form's text", () => {
     const draft = analyzeProfileDraft("Half typed", "unsaved", "Away");
     expect(planProfilePhotoSave(SAVED, draft)).toEqual({
       kind: "save",
-      text: { displayName: "Deniz", about: "Building Hub.", status: "" },
+      text: { displayName: "Deniz", about: "Building Yappers.", status: "" },
     });
   });
 
