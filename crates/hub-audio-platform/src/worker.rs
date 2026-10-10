@@ -88,11 +88,6 @@ impl DesktopAudioCaptureFrame {
         self.capture_timestamp_us
     }
 
-    #[must_use]
-    pub const fn is_discontinuous(&self) -> bool {
-        self.discontinuous
-    }
-
     pub fn into_parts(self) -> (Vec<i16>, u64, bool) {
         (self.pcm, self.capture_timestamp_us, self.discontinuous)
     }
