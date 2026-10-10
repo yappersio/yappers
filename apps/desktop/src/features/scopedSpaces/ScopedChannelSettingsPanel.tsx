@@ -6,6 +6,7 @@ import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 
 import { ScopedChannelAccessSection } from "./ScopedChannelAccessSection";
 import { ScopedChannelIconSection } from "./ScopedChannelIconSection";
+import { ScopedChannelPermissionsSection } from "./ScopedChannelPermissionsSection";
 import { ScopedSlowModeSetting } from "./ScopedPacingSettings";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
@@ -13,8 +14,10 @@ import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
  * The open channel's settings in the context column (design-system 10.6,
  * ADR 0055 plan slice S36c), for an account holding `manage_channels`: the
  * header "#name settings" with close, then the Icon section (test round 1,
- * T19), slow mode (P-MODERATION-SCALE) and the Access section. The route keys it by channel, so nothing
- * picked or pending for one channel carries over to the next.
+ * T19), slow mode (P-MODERATION-SCALE), the Access section and, for an account
+ * that also holds `manage_roles` (`canEditPermissions`), the Permissions section
+ * (7f). The route keys it by channel, so nothing picked or pending for one
+ * channel carries over to the next.
  */
 export function ScopedChannelSettingsPanel({
   spaceId,
@@ -22,6 +25,8 @@ export function ScopedChannelSettingsPanel({
   channelName,
   channelIcon,
   accessEntry,
+  permissionsEntry,
+  canEditPermissions,
   membersEntry,
   rolesEntry,
   onClose,
@@ -32,6 +37,10 @@ export function ScopedChannelSettingsPanel({
   /** The channel's icon (a library id) now, or `null`. */
   channelIcon: string | null;
   accessEntry: ScopedQueryEntry | null;
+  /** What the account may do in the channel, with the channel's permission rules. */
+  permissionsEntry: ScopedQueryEntry | null;
+  /** The account may write the channel's permission rules (`manage_roles`). */
+  canEditPermissions: boolean;
   membersEntry: ScopedQueryEntry | null;
   rolesEntry: ScopedQueryEntry | null;
   onClose(): void;
@@ -72,6 +81,14 @@ export function ScopedChannelSettingsPanel({
           members={members}
           roles={roles}
         />
+        {canEditPermissions && (
+          <ScopedChannelPermissionsSection
+            spaceId={spaceId}
+            channelId={channelId}
+            entry={permissionsEntry}
+            roles={roles}
+          />
+        )}
       </div>
     </section>
   );

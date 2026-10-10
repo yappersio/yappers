@@ -49,6 +49,8 @@ export interface ScopedChannelTimelineProps {
   members: readonly ScopedSpaceMember[] | null;
   roles: readonly ScopedRoleSummary[] | null;
   canDeleteOthers: boolean;
+  /** The reader holds `pin_messages` in this channel. */
+  canPin: boolean;
   /** The reader holds `add_reactions`. */
   canReact: boolean;
   /** The store's page list, newest first. */
@@ -97,6 +99,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   members,
   roles,
   canDeleteOthers,
+  canPin,
   canReact,
   messages: pages,
   pending,
@@ -204,6 +207,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
                 editing={message.messageId === editingId}
                 highlighted={info.highlightedKey === message.messageId}
                 canDeleteOthers={canDeleteOthers}
+                canPin={canPin}
                 canReact={canReact}
                 naming={naming}
                 onEdit={onEdit}
@@ -216,6 +220,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
     },
     [
       canDeleteOthers,
+      canPin,
       canReact,
       channelId,
       channelName,
