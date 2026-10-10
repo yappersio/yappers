@@ -78,6 +78,9 @@ async function cycle(look) {
   await navigate('/home');
 }
 async function checkpoint(final = false) {
+  // A checkpoint has a neutral pointer/focus state, so hover prefetch is not sampled as steady state.
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
   await navigate('/home');
   await page.evaluate(() => window.__HUB_PREVIEW__.setLook('sky-light'));
   await page.evaluate(() => document.fonts.ready);

@@ -71,7 +71,8 @@ function ownedBy(element: Element, name: RegionName): boolean {
   return focusRegionOf(element) === name;
 }
 
-const lastFocused = new Map<RegionName, HTMLElement>();
+// Region history must not own a removed route's DOM subtree.
+const lastFocused = new Map<RegionName, WeakRef<HTMLElement>>();
 
 /** Whether Tab can reach `element` (its tab index is not negative). */
 function inTabOrder(element: HTMLElement): boolean {
@@ -82,7 +83,7 @@ function inTabOrder(element: HTMLElement): boolean {
 }
 
 function focusInto(element: HTMLElement, name: RegionName): void {
-  const remembered = lastFocused.get(name);
+  const remembered = lastFocused.get(name)?.deref();
   if (
     remembered !== undefined &&
     remembered.isConnected &&
@@ -128,7 +129,7 @@ export function trackRegionFocus(doc: Document): () => void {
   const onFocusIn = (event: FocusEvent) => {
     if (!(event.target instanceof HTMLElement) || !inTabOrder(event.target)) return;
     const name = focusRegionOf(event.target);
-    if (name !== null) lastFocused.set(name, event.target);
+    if (name !== null) lastFocused.set(name, new WeakRef(event.target));
   };
   doc.addEventListener("focusin", onFocusIn);
   return () => {
