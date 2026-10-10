@@ -1,0 +1,567 @@
+//! The scenario configuration. Every field has a default (the full run); a
+//! JSON file given with `--config` is merged over the preset field by field,
+//! so it names only what it changes. `--smoke` starts from [`Config::smoke`].
+//! The effective configuration is written to the run directory.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// The seed of the action plan: the same seed and configuration give the
+    /// same plan (`plan.json`).
+    pub seed: u64,
+    pub people: PeopleConfig,
+    pub friends: FriendsConfig,
+    pub dms: DmConfig,
+    pub spaces: SpaceConfig,
+    pub activity: ActivityConfig,
+    pub churn: ChurnConfig,
+    pub convergence: ConvergenceConfig,
+    pub timeouts: TimeoutConfig,
+    pub network: NetworkConfig,
+    pub verify: VerifyConfig,
+    pub resources: ResourceConfig,
+    pub voice: VoiceConfig,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PeopleConfig {
+    /// People with one account on several devices, paired through the real
+    /// pairing flow.
+    pub multi_device: u32,
+    /// Devices each multi-device person has (2 or 3).
+    pub devices_per_multi: u32,
+    /// People with two accounts, each on its own device.
+    pub two_accounts: u32,
+    /// People with one account on one device.
+    pub single: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FriendsConfig {
+    /// Mean friends per account in the random graph.
+    pub per_account: f64,
+    /// Chance that a two-account person's accounts befriend each other.
+    pub alt_pair_prob: f64,
+    /// How requests are made: shares of short codes (over pkarr), permanent
+    /// `hubcode1:` codes and long friend invites. Normalized.
+    pub short_code_share: f64,
+    pub permanent_code_share: f64,
+    pub invite_share: f64,
+    /// Share of friendships formed during the activity window instead of
+    /// before it (their requests can meet an offline device).
+    pub late_share: f64,
+    /// Requests the target declines (ignores).
+    pub declines: u32,
+    /// One friend blocks another mid-run, unblocks, and they befriend again.
+    pub block_unblock: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DmConfig {
+    /// DMs sent during the activity window, over all friend pairs.
+    pub messages: u32,
+    pub attachment_prob: f64,
+    /// Chance an attachment DM carries a second file.
+    pub second_file_prob: f64,
+    pub attachment_min_bytes: u64,
+    pub attachment_max_bytes: u64,
+    /// Exponent of the log-uniform size draw; larger skews toward small.
+    pub attachment_size_skew: f64,
+    pub edit_prob: f64,
+    pub delete_prob: f64,
+    pub react_prob: f64,
+    /// Chance that a multi-device sender edits from another of its devices
+    /// than the one that sent.
+    pub cross_device_edit_prob: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpaceConfig {
+    pub count: u32,
+    /// Extra text channels beyond the default ones, drawn in this range.
+    pub extra_channels_min: u32,
+    pub extra_channels_max: u32,
+    /// Share of all accounts that join each Space (besides its owner).
+    pub member_share: f64,
+    /// Share of Spaces whose history policy is `from_grant` (the rest
+    /// `all_retained`).
+    pub from_grant_share: f64,
+    /// Share of members who join during the activity window.
+    pub late_join_share: f64,
+    /// Share of members who join through a join link (the rest through a
+    /// friend's targeted invite); of those, the share whose link asks for
+    /// approval.
+    pub link_join_share: f64,
+    pub approval_link_share: f64,
+    /// Channel messages sent during the activity window, over all Spaces.
+    pub messages: u32,
+    pub attachment_prob: f64,
+    pub edit_prob: f64,
+    pub delete_prob: f64,
+    pub react_prob: f64,
+    pub pins_per_space: u32,
+    /// Spaces where the owner defines a role and assigns it to a member.
+    pub role_changes: u32,
+    pub kicks: u32,
+    pub leaves: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ActivityConfig {
+    /// Length of the activity window (DMs, channel traffic, late joins, the
+    /// block, churn).
+    pub duration_s: u64,
+    /// Actions running at once across all bots.
+    pub max_concurrent_actions: u32,
+    /// Bots spawned at once at startup.
+    pub spawn_parallelism: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChurnConfig {
+    pub enabled: bool,
+    /// Share of devices that go offline at some point of the activity window.
+    pub device_share: f64,
+    /// Offline periods per churned device.
+    pub cycles: u32,
+    pub min_offline_s: u64,
+    pub max_offline_s: u64,
+    /// Share of offline periods that start with a hard kill (TerminateProcess,
+    /// kill -9); the rest quit gracefully (network shutdown, then exit).
+    pub kill_share: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConvergenceConfig {
+    /// How long every device may take to show what it should once traffic
+    /// stopped and every bot is back online.
+    pub timeout_s: u64,
+    /// Pause between verification rounds while waiting.
+    pub poll_s: u64,
+    /// Settle time after the activity window before the first round.
+    pub settle_s: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TimeoutConfig {
+    /// Any command without a longer timeout below.
+    pub command_s: u64,
+    /// Sends and fetches that carry files.
+    pub attachment_s: u64,
+    /// A bot's start until its `ready` event.
+    pub startup_s: u64,
+    /// A joiner's pairing until its account is ready.
+    pub pairing_s: u64,
+    /// A friend request until the target device lists it.
+    pub request_arrival_s: u64,
+    /// The health probe after a command timed out; a bot that misses it too
+    /// is killed and restarted as hung.
+    pub ping_s: u64,
+    /// A full view dump.
+    pub dump_s: u64,
+    /// How long a failing action is retried before it counts as failed.
+    pub action_retry_s: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NetworkConfig {
+    /// `public` (the app's production relays, pkarr and discovery) or
+    /// `local_only` (loopback only; short codes are then not used).
+    pub mode: String,
+    /// The operator mailbox the bots name: `production` (the route file the
+    /// app bundles, `operator_mailbox_file`), `local` (a hub-mailbox service
+    /// this orchestrator runs in process for the run), or `file:<path>` (any
+    /// route file `hub-mailbox --write-client-config` wrote).
+    pub mailbox: String,
+    /// The bundled production route file; empty means the repository's
+    /// `apps/desktop/src-tauri/operator/operator-mailbox.json`.
+    pub operator_mailbox_file: String,
+    /// Tokio worker threads per bot.
+    pub bot_worker_threads: u32,
+    /// The bots' tracing filter (`RUST_LOG` syntax).
+    pub bot_log_filter: String,
+    /// Sets `HUB_TRACE_LATENCY` for the bots (latency trace lines in their logs).
+    pub trace_latency: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VerifyConfig {
+    /// Share of the (attachment, device) pairs that fetch and hash the file;
+    /// 1 fetches every expected file on every device.
+    pub attachment_share: f64,
+    /// An action that still failed after its retries fails the run.
+    pub fail_on_action_errors: bool,
+    /// Grace around a member's join for `from_grant` Spaces: a message this
+    /// close to the join is neither expected nor forbidden.
+    pub join_grace_ms: u64,
+}
+
+/// Voice in the activity window: per voice Space, one designated speaker per
+/// voice channel in use sends a synthetic burst signal for the whole voice
+/// window; listener devices join, stay, mute and unmute, switch channels and
+/// leave at random.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VoiceConfig {
+    pub enabled: bool,
+    /// Spaces with voice traffic.
+    pub spaces: u32,
+    /// A second voice channel per voice Space, which listeners switch to.
+    pub second_channel: bool,
+    /// The voice window within the activity window, as shares of it.
+    pub start_share: f64,
+    pub end_share: f64,
+    /// Listener sessions planned per voice channel.
+    pub sessions_per_channel: u32,
+    pub stay_min_s: u64,
+    pub stay_max_s: u64,
+    /// Sessions that join and leave within a few seconds.
+    pub quick_share: f64,
+    /// Sessions that move to the other voice channel halfway.
+    pub switch_share: f64,
+    /// Sessions that mute and unmute once.
+    pub mute_share: f64,
+    /// Keep the app's default AI noise suppression on the speakers.
+    pub speaker_noise_suppression: bool,
+    /// Not counted after a listener or the speaker joins.
+    pub join_grace_ms: u64,
+    /// Windows shorter than this (after the grace) are not scored.
+    pub min_window_s: u64,
+    /// A window on a direct path losing more than this fails the run.
+    pub max_loss_pct_direct: f64,
+    /// The same on a relayed path; it fails the run only with
+    /// `fail_on_relay_loss`.
+    pub max_loss_pct_relay: f64,
+    pub fail_on_relay_loss: bool,
+    /// How long after a join or leave every device must list the channel's
+    /// participants correctly.
+    pub membership_converge_s: u64,
+    /// The same for an observer that was down (churned) within
+    /// `membership_converge_s` of the change: it missed the live state and
+    /// may show a leaver until the state expires (the app's 75 s voice state
+    /// expiry, plus a census interval).
+    pub missed_change_s: u64,
+    /// How often member devices are asked who is in each voice channel.
+    pub census_interval_s: u64,
+    /// Devices asked per Space each census round.
+    pub census_observers: u32,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            spaces: 2,
+            second_channel: true,
+            start_share: 0.15,
+            end_share: 0.85,
+            sessions_per_channel: 8,
+            stay_min_s: 30,
+            stay_max_s: 120,
+            quick_share: 0.2,
+            switch_share: 0.2,
+            mute_share: 0.4,
+            speaker_noise_suppression: true,
+            join_grace_ms: 3_000,
+            min_window_s: 10,
+            max_loss_pct_direct: 5.0,
+            max_loss_pct_relay: 10.0,
+            fail_on_relay_loss: false,
+            membership_converge_s: 20,
+            missed_change_s: 85,
+            census_interval_s: 5,
+            census_observers: 8,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ResourceConfig {
+    pub sample_interval_s: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            seed: 1,
+            people: PeopleConfig::default(),
+            friends: FriendsConfig::default(),
+            dms: DmConfig::default(),
+            spaces: SpaceConfig::default(),
+            activity: ActivityConfig::default(),
+            churn: ChurnConfig::default(),
+            convergence: ConvergenceConfig::default(),
+            timeouts: TimeoutConfig::default(),
+            network: NetworkConfig::default(),
+            verify: VerifyConfig::default(),
+            resources: ResourceConfig::default(),
+            voice: VoiceConfig::default(),
+        }
+    }
+}
+
+impl Default for PeopleConfig {
+    fn default() -> Self {
+        Self {
+            multi_device: 8,
+            devices_per_multi: 3,
+            two_accounts: 6,
+            single: 20,
+        }
+    }
+}
+
+impl Default for FriendsConfig {
+    fn default() -> Self {
+        Self {
+            per_account: 5.0,
+            alt_pair_prob: 0.7,
+            short_code_share: 0.4,
+            permanent_code_share: 0.3,
+            invite_share: 0.3,
+            late_share: 0.2,
+            declines: 3,
+            block_unblock: true,
+        }
+    }
+}
+
+impl Default for DmConfig {
+    fn default() -> Self {
+        Self {
+            messages: 600,
+            attachment_prob: 0.15,
+            second_file_prob: 0.2,
+            attachment_min_bytes: 10 * 1024,
+            attachment_max_bytes: 20 * 1024 * 1024,
+            attachment_size_skew: 3.0,
+            edit_prob: 0.1,
+            delete_prob: 0.05,
+            react_prob: 0.2,
+            cross_device_edit_prob: 0.5,
+        }
+    }
+}
+
+impl Default for SpaceConfig {
+    fn default() -> Self {
+        Self {
+            count: 6,
+            extra_channels_min: 0,
+            extra_channels_max: 2,
+            member_share: 0.45,
+            from_grant_share: 0.5,
+            late_join_share: 0.3,
+            link_join_share: 0.4,
+            approval_link_share: 0.3,
+            messages: 600,
+            attachment_prob: 0.1,
+            edit_prob: 0.08,
+            delete_prob: 0.04,
+            react_prob: 0.2,
+            pins_per_space: 1,
+            role_changes: 2,
+            kicks: 1,
+            leaves: 1,
+        }
+    }
+}
+
+impl Default for ActivityConfig {
+    fn default() -> Self {
+        Self {
+            duration_s: 900,
+            max_concurrent_actions: 16,
+            spawn_parallelism: 6,
+        }
+    }
+}
+
+impl Default for ChurnConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            device_share: 0.2,
+            cycles: 1,
+            min_offline_s: 30,
+            max_offline_s: 120,
+            kill_share: 0.75,
+        }
+    }
+}
+
+impl Default for ConvergenceConfig {
+    fn default() -> Self {
+        Self {
+            timeout_s: 300,
+            poll_s: 20,
+            settle_s: 10,
+        }
+    }
+}
+
+impl Default for TimeoutConfig {
+    fn default() -> Self {
+        Self {
+            command_s: 120,
+            attachment_s: 600,
+            startup_s: 120,
+            pairing_s: 240,
+            request_arrival_s: 240,
+            ping_s: 20,
+            dump_s: 300,
+            action_retry_s: 240,
+        }
+    }
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            mode: "public".to_owned(),
+            mailbox: "production".to_owned(),
+            operator_mailbox_file: String::new(),
+            bot_worker_threads: 4,
+            // The app's own "Save logs" filter, plus the latency trace and
+            // the harness's lines.
+            bot_log_filter: "warn,hub_app=info,hub_desktop_lib=info,hub_latency=info,swarm=info"
+                .to_owned(),
+            trace_latency: false,
+        }
+    }
+}
+
+impl Default for VerifyConfig {
+    fn default() -> Self {
+        Self {
+            attachment_share: 1.0,
+            fail_on_action_errors: true,
+            join_grace_ms: 3_000,
+        }
+    }
+}
+
+impl Default for ResourceConfig {
+    fn default() -> Self {
+        Self {
+            sample_interval_s: 5,
+        }
+    }
+}
+
+impl Config {
+    /// About 5 people on 8 processes, done in a few minutes.
+    #[must_use]
+    pub fn smoke() -> Self {
+        let mut config = Self {
+            people: PeopleConfig {
+                multi_device: 1,
+                devices_per_multi: 3,
+                two_accounts: 1,
+                single: 3,
+            },
+            ..Self::default()
+        };
+        config.friends.per_account = 3.0;
+        config.friends.declines = 1;
+        config.friends.late_share = 0.2;
+        config.dms.messages = 40;
+        config.dms.attachment_prob = 0.25;
+        config.dms.attachment_max_bytes = 4 * 1024 * 1024;
+        config.spaces.count = 2;
+        config.spaces.member_share = 0.7;
+        config.spaces.messages = 40;
+        config.spaces.attachment_prob = 0.2;
+        config.spaces.role_changes = 1;
+        config.activity.duration_s = 150;
+        config.activity.max_concurrent_actions = 8;
+        config.churn.device_share = 0.25;
+        config.churn.min_offline_s = 30;
+        config.churn.max_offline_s = 60;
+        config.convergence.timeout_s = 240;
+        config.convergence.poll_s = 15;
+        // One voice channel, its speaker and two listeners for about a minute.
+        config.voice.spaces = 1;
+        config.voice.second_channel = false;
+        config.voice.start_share = 0.2;
+        config.voice.end_share = 0.65;
+        config.voice.sessions_per_channel = 2;
+        config.voice.stay_min_s = 40;
+        config.voice.stay_max_s = 55;
+        config.voice.quick_share = 0.0;
+        config.voice.switch_share = 0.0;
+        config.voice.mute_share = 0.5;
+        config
+    }
+
+    /// The preset (`smoke` or the default), with `overrides` merged over it.
+    pub fn load(smoke: bool, overrides: Option<Value>) -> Result<Self, String> {
+        let base = if smoke {
+            Self::smoke()
+        } else {
+            Self::default()
+        };
+        let Some(overrides) = overrides else {
+            return Ok(base);
+        };
+        let mut merged = serde_json::to_value(&base).map_err(|error| error.to_string())?;
+        merge(&mut merged, overrides);
+        serde_json::from_value(merged).map_err(|error| format!("invalid configuration: {error}"))
+    }
+
+    #[must_use]
+    pub fn local_only(&self) -> bool {
+        self.network.mode == "local_only"
+    }
+}
+
+fn merge(base: &mut Value, overrides: Value) {
+    match (base, overrides) {
+        (Value::Object(base), Value::Object(overrides)) => {
+            for (key, value) in overrides {
+                match base.get_mut(&key) {
+                    Some(slot) => merge(slot, value),
+                    None => {
+                        base.insert(key, value);
+                    }
+                }
+            }
+        }
+        (slot, value) => *slot = value,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overrides_merge_field_by_field() {
+        let config = Config::load(
+            true,
+            Some(serde_json::json!({ "seed": 9, "churn": { "enabled": false } })),
+        )
+        .unwrap();
+        assert_eq!(config.seed, 9);
+        assert!(!config.churn.enabled);
+        assert_eq!(
+            config.churn.min_offline_s,
+            Config::smoke().churn.min_offline_s
+        );
+        assert!(Config::load(false, Some(serde_json::json!({ "nope": 1 }))).is_err());
+    }
+}

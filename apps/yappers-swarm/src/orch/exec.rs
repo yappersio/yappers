@@ -1,0 +1,2769 @@
+//! Drives the plan against the bots: accounts and pairing, the friend graph,
+//! Spaces and their joins, then the timed activity window (DMs, channel
+//! traffic, edits, deletes, reactions, pins, late friendships and joins, a
+//! role change, a kick, a leave, the block and unblock, churn). Every action
+//! goes to an online device of the acting account, is retried the way a
+//! person would retry (never a send whose outcome is unknown), and lands in
+//! the ledger with what the app answered.
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+use tokio::{sync::Semaphore, time::Instant};
+
+use super::{
+    ledger::{
+        self, AccountRecord, ActionRecord, BlockRecord, ChangeRecord, ChurnRecord, EventLog,
+        FileRecord, FriendRecord, ItemRecord, MemberRecord, PairingRecord, ProcessIncident,
+        PropagationRecord, SharedLedger, SpaceRecord, VoiceCensus, VoiceSegment,
+    },
+    plan::{
+        Plan, PlanAccount, PlanBlock, PlanChurn, PlanDm, PlanEdit, PlanFile, PlanFriendship,
+        PlanMember, PlanReaction, PlanSpace, PlanSpaceMsg, PlanVoice, PlanVoiceSession,
+        PlanVoiceSpeaker,
+    },
+    procs::{Answer, BotSlot, CallError, Fleet},
+};
+use crate::{config::Config, now_ms};
+
+/// How an action may be retried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retry {
+    /// One attempt; only a bot that was offline before anything was sent is
+    /// waited for.
+    Never,
+    /// One attempt whose refusal is an expected outcome (a member without
+    /// `invite` asked first, the blocked account's probe): a failure is
+    /// recorded but does not count as a failed action.
+    Optional,
+    /// A send: retried only when the app refused it before sending, or the
+    /// bot was offline; never after a timeout or a crash mid-call, whose
+    /// outcome is unknown.
+    Safe,
+    /// Idempotent or harmless to repeat: retried on everything but a
+    /// permanent refusal, within the retry budget.
+    Always,
+}
+
+pub struct Act<'a> {
+    pub kind: &'a str,
+    pub key: &'a str,
+    pub account: &'a str,
+    pub pref: u32,
+    /// A specific device instead of any device of `account`.
+    pub device: Option<&'a str>,
+    pub cmd: &'a str,
+    pub args: Value,
+    pub timeout: Duration,
+    pub retry: Retry,
+}
+
+/// What an action ended with.
+pub struct Done {
+    pub device: String,
+    pub answer: Answer,
+    pub attempts: u32,
+}
+
+pub struct Failed {
+    pub error: CallError,
+    pub attempts: u32,
+    /// The outcome is unknown (timeout or crash mid-call).
+    pub ambiguous: bool,
+    pub device: Option<String>,
+}
+
+fn permanent(code: &str) -> bool {
+    matches!(
+        code,
+        "bad_args"
+            | "unknown_command"
+            | "code_wrong_kind"
+            | "code_resolved_to_other_account"
+            | "not_own_message"
+            | "account_exists"
+            | "panic"
+            | "contact_not_blocked"
+            | "contact_not_friend"
+            | "friend_limit_reached"
+            | "packet_payload_too_large"
+            | "scoped_invalid_input"
+            | "pairing_device_limit"
+    ) || code.starts_with("invalid_")
+        || code.ends_with("_too_long")
+}
+
+fn transient_before_send(code: &str) -> bool {
+    code.contains("network_unavailable")
+        || code.contains("unreachable")
+        || code.contains("device_unlock")
+        || code == "state_unavailable"
+        || code == "bot_offline"
+        || code == "scoped_not_member"
+        || code == "scoped_action_changed"
+        || code == "scoped_send_paced"
+        || code == "scoped_storage_unavailable"
+}
+
+pub struct Exec {
+    pub config: Config,
+    pub plan: Plan,
+    pub fleet: Arc<Fleet>,
+    pub ledger: SharedLedger,
+    pub log: EventLog,
+    slots: Semaphore,
+    t0: OnceLock<Instant>,
+    join_links: tokio::sync::Mutex<HashMap<(String, bool), (String, String)>>,
+    me: Weak<Exec>,
+    probes: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+/// What a propagation probe waits for a device to show.
+#[derive(Clone, Debug)]
+enum Shows {
+    Devices(BTreeSet<String>),
+    Friend(String),
+    Space(String),
+}
+
+impl Exec {
+    pub fn new(
+        config: Config,
+        plan: Plan,
+        fleet: Arc<Fleet>,
+        ledger: SharedLedger,
+        log: EventLog,
+    ) -> Arc<Self> {
+        {
+            let mut ledger = ledger::lock(&ledger);
+            for device in &plan.devices {
+                ledger.devices.entry(device.id.clone()).or_default().account =
+                    device.account.clone();
+            }
+            for account in &plan.accounts {
+                ledger.accounts.insert(
+                    account.id.clone(),
+                    AccountRecord {
+                        display_name: account.display_name.clone(),
+                        ..AccountRecord::default()
+                    },
+                );
+            }
+            for space in &plan.spaces {
+                ledger.spaces.insert(
+                    space.id.clone(),
+                    SpaceRecord {
+                        plan_id: space.id.clone(),
+                        owner: space.owner.clone(),
+                        history: space.history.clone(),
+                        join_policy: space.join_policy.clone(),
+                        channels: vec![None; space.text_channel_count()],
+                        ..SpaceRecord::default()
+                    },
+                );
+            }
+        }
+        let permits = usize::try_from(config.activity.max_concurrent_actions.max(1)).unwrap_or(8);
+        Arc::new_cyclic(|me| Self {
+            config,
+            plan,
+            fleet,
+            ledger,
+            log,
+            slots: Semaphore::new(permits),
+            t0: OnceLock::new(),
+            join_links: tokio::sync::Mutex::new(HashMap::new()),
+            me: me.clone(),
+            probes: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Watches `devices` until each shows `shows` (every 2 s, up to 10
+    /// minutes) and records when, measured from `from_at`.
+    fn probe(
+        &self,
+        kind: &str,
+        path: &str,
+        devices: Vec<String>,
+        subject: &str,
+        from_at: u64,
+        shows: Shows,
+    ) {
+        let Some(exec) = self.me.upgrade() else {
+            return;
+        };
+        for device in devices {
+            let exec = Arc::clone(&exec);
+            let kind = kind.to_owned();
+            let path = path.to_owned();
+            let subject = subject.to_owned();
+            let shows = shows.clone();
+            let handle = tokio::spawn(async move {
+                let deadline = Instant::now() + Duration::from_secs(600);
+                let mut shown_at = None;
+                while Instant::now() < deadline {
+                    if let Some(slot) = exec.fleet.slot(&device)
+                        && slot.is_online()
+                    {
+                        let (cmd, args) = match &shows {
+                            Shows::Devices(_) => ("info", json!({})),
+                            Shows::Friend(_) => ("contacts", json!({})),
+                            Shows::Space(_) => ("spaces", json!({})),
+                        };
+                        if let Ok(answer) = exec
+                            .fleet
+                            .call(&slot, cmd, args, Duration::from_secs(30))
+                            .await
+                        {
+                            let shown = match &shows {
+                                Shows::Devices(expected) => {
+                                    let listed: BTreeSet<String> = answer.result["devices"]
+                                        .as_array()
+                                        .into_iter()
+                                        .flatten()
+                                        .filter(|item| item["status"] == "active")
+                                        .filter_map(|item| {
+                                            item["deviceId"].as_str().map(str::to_owned)
+                                        })
+                                        .collect();
+                                    listed == *expected
+                                }
+                                Shows::Friend(peer) => answer.result["contacts"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .any(|contact| {
+                                        contact["accountId"] == peer.as_str()
+                                            && contact["state"] == "accepted"
+                                    }),
+                                Shows::Space(space) => answer.result["spaces"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .any(|listed| {
+                                        listed["spaceId"] == space.as_str()
+                                            && listed["isMember"] == true
+                                    }),
+                            };
+                            if shown {
+                                shown_at = Some(answer.finished_ms);
+                                break;
+                            }
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                ledger::lock(&exec.ledger)
+                    .propagation
+                    .push(PropagationRecord {
+                        kind,
+                        path,
+                        device,
+                        subject,
+                        from_at,
+                        shown_at,
+                    });
+            });
+            self.probes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(handle);
+        }
+    }
+
+    /// Ends the probes still waiting (they record nothing); answers how many.
+    pub fn stop_probes(&self) -> usize {
+        let probes =
+            std::mem::take(&mut *self.probes.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut running = 0;
+        for probe in probes {
+            if !probe.is_finished() {
+                running += 1;
+                probe.abort();
+            }
+        }
+        running
+    }
+
+    fn secs(seconds: u64) -> Duration {
+        Duration::from_secs(seconds)
+    }
+
+    fn command_timeout(&self) -> Duration {
+        Self::secs(self.config.timeouts.command_s)
+    }
+
+    fn account(&self, id: &str) -> &PlanAccount {
+        self.plan
+            .accounts
+            .iter()
+            .find(|account| account.id == id)
+            .expect("plan account")
+    }
+
+    fn real_account(&self, id: &str) -> Option<String> {
+        ledger::lock(&self.ledger).account_id(id)
+    }
+
+    fn progress(&self, message: &str) {
+        let line = format!("[{}] {message}", crate::orch::clock());
+        println!("{line}");
+        self.log
+            .write(&json!({ "at": now_ms(), "event": "progress", "message": message }));
+    }
+
+    /// An online device of `account`, `pref` first, waiting up to `wait`.
+    async fn pick_device(&self, account: &str, pref: u32, wait: Duration) -> Option<Arc<BotSlot>> {
+        let devices = &self.account(account).devices;
+        let count = devices.len();
+        let deadline = Instant::now() + wait;
+        loop {
+            for offset in 0..count {
+                let id = &devices[(pref as usize + offset) % count];
+                if let Some(slot) = self.fleet.slot(id)
+                    && slot.is_online()
+                {
+                    return Some(slot);
+                }
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    /// The device of `account` (`pref` first) whose app already shows what a
+    /// send needs -- the friend as accepted, or the Space as joined -- as a
+    /// person sends from a device that lists the conversation. Answers the
+    /// device (none when none did within `wait`), the wait, and whether the
+    /// preferred device was the one.
+    async fn qualified_device(
+        &self,
+        account: &str,
+        pref: u32,
+        wait: Duration,
+        probe: Probe<'_>,
+    ) -> (Option<String>, u64, bool) {
+        let started = Instant::now();
+        let devices = &self.account(account).devices;
+        let count = devices.len();
+        let preferred = &devices[pref as usize % count];
+        loop {
+            for offset in 0..count {
+                let id = &devices[(pref as usize + offset) % count];
+                let Some(slot) = self.fleet.slot(id) else {
+                    continue;
+                };
+                if !slot.is_online() {
+                    continue;
+                }
+                let (cmd, args) = match probe {
+                    Probe::Friend(_) => ("contacts", json!({})),
+                    Probe::Space(_) => ("spaces", json!({})),
+                };
+                let Ok(answer) = self
+                    .fleet
+                    .call(&slot, cmd, args, self.command_timeout())
+                    .await
+                else {
+                    continue;
+                };
+                let shows = match probe {
+                    Probe::Friend(peer) => answer.result["contacts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|contact| {
+                            contact["accountId"] == peer && contact["state"] == "accepted"
+                        }),
+                    Probe::Space(space) => answer.result["spaces"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|listed| listed["spaceId"] == space && listed["isMember"] == true),
+                };
+                if shows {
+                    let waited = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    return (Some(id.clone()), waited, id == preferred);
+                }
+            }
+            if started.elapsed() >= wait {
+                return (
+                    None,
+                    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    false,
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(1_000)).await;
+        }
+    }
+
+    /// Runs one action with its retries and records it.
+    pub async fn act(&self, act: Act<'_>) -> Result<Done, Failed> {
+        let started_at = now_ms();
+        let budget = Self::secs(self.config.timeouts.action_retry_s);
+        let deadline = Instant::now() + budget;
+        let mut attempts = 0_u32;
+        let mut retried = Vec::new();
+        let outcome = loop {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            let slot = match act.device {
+                Some(device) => {
+                    let slot = self.fleet.slot(device).expect("plan device");
+                    self.fleet.wait_online(&slot, wait).await.then_some(slot)
+                }
+                // A person who keeps failing on one device tries another
+                // one after two attempts.
+                None => {
+                    self.pick_device(act.account, act.pref + attempts / 2, wait)
+                        .await
+                }
+            };
+            let Some(slot) = slot else {
+                break Err(Failed {
+                    error: CallError::Offline,
+                    attempts,
+                    ambiguous: false,
+                    device: None,
+                });
+            };
+            attempts += 1;
+            let result = {
+                let _permit = self.slots.acquire().await;
+                self.fleet
+                    .call(&slot, act.cmd, act.args.clone(), act.timeout)
+                    .await
+            };
+            match result {
+                Ok(answer) => {
+                    break Ok(Done {
+                        device: slot.id.clone(),
+                        answer,
+                        attempts,
+                    });
+                }
+                Err(error) => {
+                    let code = error.code();
+                    let ambiguous = matches!(error, CallError::Timeout | CallError::Exited);
+                    if matches!(error, CallError::Timeout) {
+                        self.check_hung(&slot, act.cmd).await;
+                    }
+                    let retry = match act.retry {
+                        Retry::Never | Retry::Optional => matches!(error, CallError::Offline),
+                        Retry::Safe => {
+                            !ambiguous
+                                && (matches!(error, CallError::Offline)
+                                    || transient_before_send(&code))
+                        }
+                        Retry::Always => !permanent(&code),
+                    };
+                    if !retry || Instant::now() >= deadline {
+                        break Err(Failed {
+                            error,
+                            attempts,
+                            ambiguous: ambiguous && act.retry != Retry::Always,
+                            device: Some(slot.id.clone()),
+                        });
+                    }
+                    retried.push(code);
+                    let pause = Duration::from_millis(1_000 * u64::from(attempts.min(10)));
+                    tokio::time::sleep(
+                        pause.min(deadline.saturating_duration_since(Instant::now())),
+                    )
+                    .await;
+                }
+            }
+        };
+        let record = ActionRecord {
+            kind: act.kind.to_owned(),
+            key: act.key.to_owned(),
+            device: match &outcome {
+                Ok(done) => Some(done.device.clone()),
+                Err(failed) => failed.device.clone(),
+            },
+            started_at,
+            finished_at: now_ms(),
+            attempts,
+            ok: outcome.is_ok(),
+            error: outcome.as_ref().err().map(|failed| failed.error.code()),
+            detail: outcome
+                .as_ref()
+                .err()
+                .and_then(|failed| failed.error.detail()),
+            retried,
+            optional: act.retry == Retry::Optional,
+        };
+        self.log
+            .write(&json!({ "at": record.finished_at, "event": "action", "action": record }));
+        ledger::lock(&self.ledger).actions.push(record);
+        outcome
+    }
+
+    /// A bot that missed a command's timeout and then a ping is hung: it is
+    /// killed and started again, and recorded.
+    async fn check_hung(&self, slot: &Arc<BotSlot>, cmd: &str) {
+        let ping = self
+            .fleet
+            .call(
+                slot,
+                "ping",
+                json!({}),
+                Self::secs(self.config.timeouts.ping_s),
+            )
+            .await;
+        if ping.is_ok() {
+            return;
+        }
+        self.progress(&format!("{} is hung after `{cmd}`; restarting it", slot.id));
+        ledger::lock(&self.ledger).incidents.push(ProcessIncident {
+            device: slot.id.clone(),
+            kind: "hung".to_owned(),
+            at: now_ms(),
+            detail: format!("no answer to `{cmd}` nor to a ping"),
+        });
+        self.fleet.kill(slot).await;
+        let _ = self.fleet.start(slot).await;
+        self.fleet
+            .wait_online(slot, Self::secs(self.config.timeouts.startup_s))
+            .await;
+    }
+
+    // -- Startup ------------------------------------------------------------
+
+    pub async fn start_all(self: &Arc<Self>) {
+        self.progress(&format!("starting {} bots", self.plan.devices.len()));
+        let parallel = usize::try_from(self.config.activity.spawn_parallelism.max(1)).unwrap_or(4);
+        let startup = Self::secs(self.config.timeouts.startup_s);
+        for chunk in self.plan.devices.chunks(parallel) {
+            let mut tasks = tokio::task::JoinSet::new();
+            for device in chunk {
+                let exec = Arc::clone(self);
+                let id = device.id.clone();
+                tasks.spawn(async move {
+                    let slot = exec.fleet.slot(&id).expect("plan device");
+                    if let Err(error) = exec.fleet.start(&slot).await {
+                        exec.progress(&format!("{id} did not spawn: {error}"));
+                        return;
+                    }
+                    if !exec.fleet.wait_online(&slot, startup).await {
+                        exec.progress(&format!("{id} was not ready within {}s", startup.as_secs()));
+                    }
+                });
+            }
+            while tasks.join_next().await.is_some() {}
+        }
+        let online = self.fleet.slots().filter(|slot| slot.is_online()).count();
+        self.progress(&format!("{online}/{} bots online", self.plan.devices.len()));
+    }
+
+    // -- Accounts and pairing ----------------------------------------------
+
+    pub async fn accounts(self: &Arc<Self>) {
+        self.progress("creating accounts and pairing devices");
+        let mut tasks = tokio::task::JoinSet::new();
+        for account in self.plan.accounts.clone() {
+            let exec = Arc::clone(self);
+            tasks.spawn(async move { exec.account_setup(&account).await });
+        }
+        while tasks.join_next().await.is_some() {}
+        let ready = ledger::lock(&self.ledger)
+            .accounts
+            .values()
+            .filter(|account| account.account_id.is_some())
+            .count();
+        self.progress(&format!(
+            "{ready}/{} accounts ready",
+            self.plan.accounts.len()
+        ));
+    }
+
+    async fn account_setup(&self, account: &PlanAccount) {
+        let primary = &account.devices[0];
+        let created = self
+            .act(Act {
+                kind: "create_account",
+                key: &account.id,
+                account: &account.id,
+                pref: 0,
+                device: Some(primary),
+                cmd: "create_account",
+                args: json!({ "displayName": account.display_name }),
+                timeout: Self::secs(self.config.timeouts.pairing_s),
+                retry: Retry::Never,
+            })
+            .await;
+        let Ok(created) = created else {
+            return;
+        };
+        let account_id = created.answer.result["accountId"]
+            .as_str()
+            .map(str::to_owned);
+        {
+            let mut ledger = ledger::lock(&self.ledger);
+            if let Some(record) = ledger.accounts.get_mut(&account.id) {
+                record.account_id.clone_from(&account_id);
+                record.created_at = Some(created.answer.finished_ms);
+            }
+            if let Some(record) = ledger.devices.get_mut(primary) {
+                record.device_id = created.answer.result["deviceId"]
+                    .as_str()
+                    .map(str::to_owned);
+            }
+        }
+        for joiner in &account.devices[1..] {
+            self.pair(account, primary, joiner, account_id.as_deref())
+                .await;
+        }
+        if account.devices.len() > 1 {
+            let expected = ledger::lock(&self.ledger).device_ids_of(&account.id);
+            if expected.len() == account.devices.len() {
+                self.probe(
+                    "device_list",
+                    "sibling",
+                    account.devices.clone(),
+                    &account.id,
+                    now_ms(),
+                    Shows::Devices(expected),
+                );
+            }
+        }
+    }
+
+    async fn pair(
+        &self,
+        account: &PlanAccount,
+        primary: &str,
+        joiner: &str,
+        account_id: Option<&str>,
+    ) {
+        let pairing_timeout = Self::secs(self.config.timeouts.pairing_s);
+        let started_at = now_ms();
+        let mut error = None;
+        for attempt in 0..3 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            let code = self
+                .act(Act {
+                    kind: "start_pairing",
+                    key: joiner,
+                    account: &account.id,
+                    pref: 0,
+                    device: Some(joiner),
+                    cmd: "start_pairing",
+                    args: json!({}),
+                    timeout: self.command_timeout(),
+                    retry: Retry::Never,
+                })
+                .await;
+            let code = match code {
+                Ok(done) => done.answer.result["pairingCode"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                Err(failed) => {
+                    error = Some(failed.error.code());
+                    continue;
+                }
+            };
+            let approved = self
+                .act(Act {
+                    kind: "approve_pairing",
+                    key: joiner,
+                    account: &account.id,
+                    pref: 0,
+                    device: Some(primary),
+                    cmd: "approve_pairing",
+                    args: json!({ "code": code }),
+                    timeout: pairing_timeout,
+                    retry: Retry::Never,
+                })
+                .await;
+            if let Err(failed) = approved {
+                error = Some(failed.error.code());
+                continue;
+            }
+            let ready = self
+                .act(Act {
+                    kind: "pairing_ready",
+                    key: joiner,
+                    account: &account.id,
+                    pref: 0,
+                    device: Some(joiner),
+                    cmd: "wait_ready",
+                    args: json!({ "timeoutMs": pairing_timeout.as_millis() as u64 }),
+                    timeout: pairing_timeout + Duration::from_secs(10),
+                    retry: Retry::Never,
+                })
+                .await;
+            match ready {
+                Ok(done) => {
+                    let joined = done.answer.result["accountId"].as_str();
+                    if joined != account_id {
+                        error = Some(format!(
+                            "paired into another account: {joined:?} != {account_id:?}"
+                        ));
+                    } else {
+                        error = None;
+                    }
+                    let mut ledger = ledger::lock(&self.ledger);
+                    if let Some(record) = ledger.devices.get_mut(joiner) {
+                        record.device_id =
+                            done.answer.result["deviceId"].as_str().map(str::to_owned);
+                    }
+                    ledger.pairings.push(PairingRecord {
+                        account: account.id.clone(),
+                        device: joiner.to_owned(),
+                        started_at,
+                        ready_at: Some(done.answer.finished_ms),
+                        error: error.clone(),
+                    });
+                    return;
+                }
+                Err(failed) => error = Some(failed.error.code()),
+            }
+        }
+        ledger::lock(&self.ledger).pairings.push(PairingRecord {
+            account: account.id.clone(),
+            device: joiner.to_owned(),
+            started_at,
+            ready_at: None,
+            error,
+        });
+    }
+
+    // -- Friends -------------------------------------------------------------
+
+    pub async fn friends_setup(self: &Arc<Self>) {
+        self.progress("forming the friend graph");
+        let mut tasks = tokio::task::JoinSet::new();
+        let setup: Vec<PlanFriendship> = self
+            .plan
+            .friendships
+            .iter()
+            .filter(|friendship| friendship.at_ms.is_none())
+            .cloned()
+            .collect();
+        for friendship in setup {
+            let exec = Arc::clone(self);
+            tasks.spawn(async move { exec.befriend(&friendship, "befriend").await });
+        }
+        for decline in self.plan.declines.clone() {
+            let exec = Arc::clone(self);
+            tasks.spawn(async move { exec.befriend(&decline, "decline").await });
+        }
+        while tasks.join_next().await.is_some() {}
+        let ledger = ledger::lock(&self.ledger);
+        let accepted = ledger
+            .friends
+            .iter()
+            .filter(|f| f.outcome == "accepted")
+            .count();
+        let declined = ledger
+            .friends
+            .iter()
+            .filter(|f| f.outcome == "declined")
+            .count();
+        let failed = ledger
+            .friends
+            .iter()
+            .filter(|f| f.outcome == "failed")
+            .count();
+        drop(ledger);
+        self.progress(&format!(
+            "friends: {accepted} accepted, {declined} declined, {failed} failed"
+        ));
+    }
+
+    /// A friend request carried out of band the way a person would: the
+    /// target shows a code (short, permanent or long invite), the requester
+    /// resolves and requests, the target's device lists the request, and the
+    /// target accepts (or declines).
+    pub async fn befriend(&self, friendship: &PlanFriendship, purpose: &str) {
+        let mut record = FriendRecord {
+            plan_id: friendship.id.clone(),
+            requester: friendship.requester.clone(),
+            target: friendship.target.clone(),
+            method: friendship.method.clone(),
+            purpose: purpose.to_owned(),
+            outcome: "failed".to_owned(),
+            ..FriendRecord::default()
+        };
+        let result = self.befriend_inner(friendship, purpose, &mut record).await;
+        if let Err(error) = result {
+            record.error = Some(error);
+        }
+        self.log
+            .write(&json!({ "at": now_ms(), "event": "friend", "record": record }));
+        ledger::lock(&self.ledger).friends.push(record);
+    }
+
+    async fn befriend_inner(
+        &self,
+        friendship: &PlanFriendship,
+        purpose: &str,
+        record: &mut FriendRecord,
+    ) -> Result<(), String> {
+        let (Some(requester_id), Some(target_id)) = (
+            self.real_account(&friendship.requester),
+            self.real_account(&friendship.target),
+        ) else {
+            return Err("account_missing".to_owned());
+        };
+        let code = self
+            .act(Act {
+                kind: "friend_code",
+                key: &friendship.id,
+                account: &friendship.target,
+                pref: 0,
+                device: None,
+                cmd: "friend_code",
+                args: json!({ "kind": friendship.method }),
+                timeout: self.command_timeout(),
+                retry: Retry::Always,
+            })
+            .await
+            .map_err(|failed| format!("friend_code: {}", failed.error.code()))?;
+        record.code_at = Some(code.answer.finished_ms);
+        let code = code.answer.result["code"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let display_name = self.account(&friendship.requester).display_name.clone();
+        let requested = self
+            .act(Act {
+                kind: "request_friend",
+                key: &friendship.id,
+                account: &friendship.requester,
+                pref: 0,
+                device: None,
+                cmd: "request_friend",
+                args: json!({
+                    "kind": friendship.method,
+                    "code": code,
+                    "displayName": display_name,
+                    "expectedAccountId": target_id,
+                }),
+                timeout: self.command_timeout(),
+                retry: Retry::Always,
+            })
+            .await
+            .map_err(|failed| format!("request_friend: {}", failed.error.code()))?;
+        record.requested_at = Some(requested.answer.finished_ms);
+        record.delivery_path = requested.answer.result["deliveryPath"]
+            .as_str()
+            .map(str::to_owned);
+        // The target lists the request.
+        let deadline = Instant::now() + Self::secs(self.config.timeouts.request_arrival_s);
+        let target_devices = self.account(&friendship.target).devices.clone();
+        let arrived = loop {
+            let mut found = None;
+            for device in &target_devices {
+                let Some(slot) = self.fleet.slot(device) else {
+                    continue;
+                };
+                if !slot.is_online() {
+                    continue;
+                }
+                if let Ok(answer) = self
+                    .fleet
+                    .call(&slot, "contacts", json!({}), self.command_timeout())
+                    .await
+                    && answer.result["contacts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|contact| {
+                            contact["accountId"] == requester_id.as_str()
+                                && contact["state"] == "pending"
+                                && contact["canAccept"] == true
+                        })
+                {
+                    found = Some((device.clone(), answer.finished_ms));
+                    break;
+                }
+            }
+            if found.is_some() || Instant::now() >= deadline {
+                break found;
+            }
+            tokio::time::sleep(Duration::from_millis(1_000)).await;
+        };
+        let Some((device, at)) = arrived else {
+            return Err("request_never_arrived".to_owned());
+        };
+        record.arrived_at = Some(at);
+        record.arrived_on = Some(device.clone());
+        let decision = if purpose == "decline" {
+            "decline_friend"
+        } else {
+            "accept_friend"
+        };
+        let decided = self
+            .act(Act {
+                kind: decision,
+                key: &friendship.id,
+                account: &friendship.target,
+                pref: 0,
+                device: Some(&device),
+                cmd: decision,
+                args: json!({ "peer": requester_id }),
+                timeout: self.command_timeout(),
+                retry: Retry::Always,
+            })
+            .await;
+        let decided = match decided {
+            Ok(done) => done,
+            Err(_) => self
+                .act(Act {
+                    kind: decision,
+                    key: &friendship.id,
+                    account: &friendship.target,
+                    pref: 0,
+                    device: None,
+                    cmd: decision,
+                    args: json!({ "peer": requester_id }),
+                    timeout: self.command_timeout(),
+                    retry: Retry::Always,
+                })
+                .await
+                .map_err(|failed| format!("{decision}: {}", failed.error.code()))?,
+        };
+        record.decided_at = Some(decided.answer.finished_ms);
+        record.outcome = if purpose == "decline" {
+            "declined".to_owned()
+        } else {
+            "accepted".to_owned()
+        };
+        if purpose != "decline" {
+            let siblings: Vec<String> = self
+                .account(&friendship.target)
+                .devices
+                .iter()
+                .filter(|device| **device != decided.device)
+                .cloned()
+                .collect();
+            let subject = format!("{} accepts {}", friendship.target, friendship.requester);
+            self.probe(
+                "friend_accept",
+                "sibling",
+                siblings,
+                &subject,
+                decided.answer.finished_ms,
+                Shows::Friend(requester_id),
+            );
+            self.probe(
+                "friend_accept",
+                "peer",
+                self.account(&friendship.requester).devices.clone(),
+                &subject,
+                decided.answer.finished_ms,
+                Shows::Friend(target_id),
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether `a` and `b` are friends now as far as the ledger knows.
+    fn friends_now(&self, a: &str, b: &str) -> bool {
+        let ledger = ledger::lock(&self.ledger);
+        let accepted = ledger.friends.iter().rev().find(|record| {
+            record.outcome == "accepted"
+                && ((record.requester == a && record.target == b)
+                    || (record.requester == b && record.target == a))
+        });
+        let Some(accepted) = accepted else {
+            return false;
+        };
+        match &ledger.block {
+            Some(block)
+                if (block.blocker == a && block.blocked == b)
+                    || (block.blocker == b && block.blocked == a) =>
+            {
+                match block.blocked_at {
+                    Some(blocked_at) => accepted.decided_at.is_some_and(|at| at > blocked_at),
+                    None => true,
+                }
+            }
+            _ => true,
+        }
+    }
+
+    // -- Spaces --------------------------------------------------------------
+
+    pub async fn spaces_setup(self: &Arc<Self>) {
+        self.progress("creating Spaces and their first members");
+        let mut tasks = tokio::task::JoinSet::new();
+        for space in self.plan.spaces.clone() {
+            let exec = Arc::clone(self);
+            tasks.spawn(async move {
+                if !exec.create_space(&space).await {
+                    return;
+                }
+                for member in space.members.iter().filter(|member| member.at_ms.is_none()) {
+                    exec.join(&space, member).await;
+                }
+            });
+        }
+        while tasks.join_next().await.is_some() {}
+        let ledger = ledger::lock(&self.ledger);
+        let joined: usize = ledger
+            .spaces
+            .values()
+            .map(|space| {
+                space
+                    .members
+                    .values()
+                    .filter(|member| member.joined_at.is_some())
+                    .count()
+            })
+            .sum();
+        drop(ledger);
+        self.progress(&format!("Spaces ready; {joined} members joined"));
+    }
+
+    async fn create_space(&self, space: &PlanSpace) -> bool {
+        let created = self
+            .act(Act {
+                kind: "create_space",
+                key: &space.id,
+                account: &space.owner,
+                pref: 0,
+                device: None,
+                cmd: "create_space",
+                args: json!({
+                    "name": space.name,
+                    "historyPolicy": space.history,
+                    "joinPolicy": space.join_policy,
+                    "extraChannels": space.extra_channels,
+                    "extraVoiceChannels": space.extra_voice_channels,
+                }),
+                timeout: self.command_timeout(),
+                retry: Retry::Never,
+            })
+            .await;
+        let mut ledger = ledger::lock(&self.ledger);
+        let record = ledger.spaces.get_mut(&space.id).expect("space record");
+        match created {
+            Ok(done) => {
+                record.space_id = done.answer.result["spaceId"].as_str().map(str::to_owned);
+                record.created_at = Some(done.answer.finished_ms);
+                record.history_set = true;
+                let channels = done.answer.result["channels"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let names: Vec<String> = std::iter::once("general-chat".to_owned())
+                    .chain(space.extra_channels.iter().cloned())
+                    .collect();
+                record.channels = names
+                    .iter()
+                    .map(|name| {
+                        channels
+                            .iter()
+                            .find(|channel| channel["name"] == name.as_str())
+                            .and_then(|channel| channel["channelId"].as_str().map(str::to_owned))
+                    })
+                    .collect();
+                record.voice_channels = done.answer.result["voiceChannels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|channel| {
+                        Some((
+                            channel["name"].as_str()?.to_owned(),
+                            channel["channelId"].as_str()?.to_owned(),
+                        ))
+                    })
+                    .collect();
+                record.space_id.is_some()
+            }
+            Err(failed) => {
+                record.error = Some(failed.error.code());
+                false
+            }
+        }
+    }
+
+    fn space_id(&self, space: &str) -> Option<String> {
+        ledger::lock(&self.ledger)
+            .spaces
+            .get(space)
+            .and_then(|record| record.space_id.clone())
+    }
+
+    fn is_member_now(&self, space: &PlanSpace, account: &str) -> bool {
+        let ledger = ledger::lock(&self.ledger);
+        let Some(record) = ledger.spaces.get(&space.id) else {
+            return false;
+        };
+        if record.removed.contains_key(account) {
+            return false;
+        }
+        if space.owner == account {
+            return record.space_id.is_some();
+        }
+        record
+            .members
+            .get(account)
+            .is_some_and(|member| member.joined_at.is_some())
+    }
+
+    /// The join link of `space` (one per kind), made once by an owner device,
+    /// which then hosts the joins through it.
+    async fn join_link(
+        &self,
+        space: &PlanSpace,
+        approval: bool,
+    ) -> Result<(String, String), String> {
+        let key = (space.id.clone(), approval);
+        let mut links = self.join_links.lock().await;
+        if let Some(link) = links.get(&key) {
+            return Ok(link.clone());
+        }
+        let space_id = self.space_id(&space.id).ok_or("space_missing")?;
+        let made = self
+            .act(Act {
+                kind: "join_link",
+                key: &space.id,
+                account: &space.owner,
+                pref: 0,
+                device: None,
+                cmd: "join_link",
+                args: json!({ "spaceId": space_id, "requiresApproval": approval }),
+                timeout: self.command_timeout(),
+                retry: Retry::Always,
+            })
+            .await
+            .map_err(|failed| format!("join_link: {}", failed.error.code()))?;
+        let link = (
+            made.answer.result["linkText"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            made.device,
+        );
+        links.insert(key, link.clone());
+        Ok(link)
+    }
+
+    pub async fn join(&self, space: &PlanSpace, member: &PlanMember) {
+        let started_at = now_ms();
+        {
+            let mut ledger = ledger::lock(&self.ledger);
+            let record = ledger.spaces.get_mut(&space.id).expect("space record");
+            record.members.insert(
+                member.account.clone(),
+                MemberRecord {
+                    account: member.account.clone(),
+                    via: member.via.clone(),
+                    started_at: Some(started_at),
+                    ..MemberRecord::default()
+                },
+            );
+        }
+        let result = self.join_inner(space, member).await;
+        let mut ledger = ledger::lock(&self.ledger);
+        let record = ledger
+            .spaces
+            .get_mut(&space.id)
+            .and_then(|record| record.members.get_mut(&member.account))
+            .expect("member record");
+        match result {
+            Ok((joined_at, approval, device)) => {
+                record.joined_at = Some(joined_at);
+                record.approval_requested = approval;
+                drop(ledger);
+                if let Some(space_id) = self.space_id(&space.id) {
+                    let siblings: Vec<String> = self
+                        .account(&member.account)
+                        .devices
+                        .iter()
+                        .filter(|sibling| **sibling != device)
+                        .cloned()
+                        .collect();
+                    self.probe(
+                        "space_join",
+                        "sibling",
+                        siblings,
+                        &format!("{} joins {}", member.account, space.id),
+                        joined_at,
+                        Shows::Space(space_id),
+                    );
+                }
+            }
+            Err(error) => record.error = Some(error),
+        }
+    }
+
+    async fn join_inner(
+        &self,
+        space: &PlanSpace,
+        member: &PlanMember,
+    ) -> Result<(u64, bool, String), String> {
+        let space_id = self.space_id(&space.id).ok_or("space_missing")?;
+        let member_id = self
+            .real_account(&member.account)
+            .ok_or("account_missing")?;
+        if member.via == "invite" {
+            // The friend who is a member invites; one who may not (members
+            // hold no `invite` by default) asks the owner, as a person would.
+            let mut inviters = Vec::new();
+            if member.inviter != space.owner && self.is_member_now(space, &member.inviter) {
+                inviters.push(member.inviter.clone());
+            }
+            inviters.push(space.owner.clone());
+            let mut link = None;
+            let mut last_error = String::new();
+            for (index, inviter) in inviters.iter().enumerate() {
+                let last = index + 1 == inviters.len();
+                match self
+                    .act(Act {
+                        kind: "invite_link",
+                        key: &space.id,
+                        account: inviter,
+                        pref: 0,
+                        device: None,
+                        cmd: "invite_link",
+                        args: json!({ "spaceId": space_id, "targetAccountId": member_id }),
+                        timeout: self.command_timeout(),
+                        retry: if last { Retry::Always } else { Retry::Optional },
+                    })
+                    .await
+                {
+                    Ok(done) => {
+                        link = Some(done);
+                        break;
+                    }
+                    Err(failed) => last_error = failed.error.code(),
+                }
+            }
+            let link = link.ok_or_else(|| format!("invite_link: {last_error}"))?;
+            let link_text = link.answer.result["linkText"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let redeemed = self
+                .act(Act {
+                    kind: "redeem_invite",
+                    key: &space.id,
+                    account: &member.account,
+                    pref: 0,
+                    device: None,
+                    cmd: "redeem_invite",
+                    args: json!({
+                        "linkText": link_text,
+                        "spaceId": space_id,
+                        "joinHistory": member.join_history,
+                    }),
+                    timeout: self.command_timeout(),
+                    retry: Retry::Always,
+                })
+                .await
+                .map_err(|failed| format!("redeem_invite: {}", failed.error.code()))?;
+            return Ok((redeemed.answer.finished_ms, false, redeemed.device));
+        }
+        let approval = member.via == "approval_link";
+        let (link_text, host) = self.join_link(space, approval).await?;
+        let display_name = self.account(&member.account).display_name.clone();
+        let host_slot = self.fleet.slot(&host).ok_or("host_missing")?;
+        let deadline = Instant::now() + Self::secs(self.config.timeouts.action_retry_s * 2);
+        let mut approved = false;
+        let mut requested = false;
+        loop {
+            // The link's own device answers its redemptions.
+            self.fleet
+                .wait_online(&host_slot, Self::secs(self.config.churn.max_offline_s + 60))
+                .await;
+            let redeemed = self
+                .act(Act {
+                    kind: "redeem_join_link",
+                    key: &space.id,
+                    account: &member.account,
+                    pref: 0,
+                    device: None,
+                    cmd: "redeem_join_link",
+                    args: json!({
+                        "linkText": link_text,
+                        "spaceId": space_id,
+                        "displayName": display_name,
+                        "joinHistory": member.join_history,
+                    }),
+                    timeout: self.command_timeout(),
+                    retry: Retry::Always,
+                })
+                .await
+                .map_err(|failed| format!("redeem_join_link: {}", failed.error.code()))?;
+            match redeemed.answer.result["outcome"].as_str() {
+                Some("joined") => {
+                    return Ok((redeemed.answer.finished_ms, requested, redeemed.device));
+                }
+                Some("requestPending") => requested = true,
+                other => return Err(format!("redeem_join_link answered {other:?}")),
+            }
+            if Instant::now() >= deadline {
+                return Err("join_request_never_admitted".to_owned());
+            }
+            if !approved {
+                approved = self
+                    .approve_request(space, &space_id, &member_id, &host)
+                    .await?;
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+    }
+
+    /// Finds `requester`'s pending request on an owner device (the link's
+    /// host first) and approves it.
+    async fn approve_request(
+        &self,
+        space: &PlanSpace,
+        space_id: &str,
+        requester: &str,
+        host: &str,
+    ) -> Result<bool, String> {
+        let deadline = Instant::now() + Self::secs(self.config.timeouts.request_arrival_s);
+        let owner_devices = self.account(&space.owner).devices.clone();
+        loop {
+            let mut devices = vec![host.to_owned()];
+            devices.extend(
+                owner_devices
+                    .iter()
+                    .filter(|device| *device != host)
+                    .cloned(),
+            );
+            for device in devices {
+                let Some(slot) = self.fleet.slot(&device) else {
+                    continue;
+                };
+                if !slot.is_online() {
+                    continue;
+                }
+                let Ok(pending) = self
+                    .fleet
+                    .call(
+                        &slot,
+                        "pending_requests",
+                        json!({ "spaceId": space_id }),
+                        self.command_timeout(),
+                    )
+                    .await
+                else {
+                    continue;
+                };
+                let listed = pending.result["requests"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|request| request["requesterAccountId"] == requester);
+                if !listed {
+                    continue;
+                }
+                let approved = self
+                    .act(Act {
+                        kind: "approve_request",
+                        key: &space.id,
+                        account: &space.owner,
+                        pref: 0,
+                        device: Some(&device),
+                        cmd: "approve_request",
+                        args: json!({ "spaceId": space_id, "requester": requester }),
+                        timeout: self.command_timeout(),
+                        retry: Retry::Always,
+                    })
+                    .await;
+                if approved.is_ok() {
+                    return Ok(true);
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err("join_request_never_listed".to_owned());
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    // -- The activity window --------------------------------------------------
+
+    fn t0(&self) -> Instant {
+        *self.t0.get().expect("activity started")
+    }
+
+    async fn at(&self, offset_ms: u64) {
+        tokio::time::sleep_until(self.t0() + Duration::from_millis(offset_ms)).await;
+    }
+
+    pub async fn activity(self: &Arc<Self>) {
+        let _ = self.t0.set(Instant::now());
+        ledger::lock(&self.ledger).activity_start = Some(now_ms());
+        self.progress(&format!(
+            "activity window: {} DMs, {} channel messages, {} churn events over {}s",
+            self.plan.dms.len(),
+            self.plan.space_msgs.len(),
+            self.plan.churn.len(),
+            self.plan.activity_ms / 1_000
+        ));
+        let mut tasks = tokio::task::JoinSet::new();
+        for dm in self.plan.dms.clone() {
+            let exec = Arc::clone(self);
+            tasks.spawn(async move { exec.run_dm(&dm).await });
+        }
+        for message in self.plan.space_msgs.clone() {
+            let exec = Arc::clone(self);
+            tasks.spawn(async move { exec.run_space_message(&message).await });
+        }
+        for friendship in self
+            .plan
+            .friendships
+            .iter()
+            .filter(|f| f.at_ms.is_some())
+            .cloned()
+        {
+            let exec = Arc::clone(self);
+            tasks.spawn(async move {
+                exec.at(friendship.at_ms.unwrap_or(0)).await;
+                exec.befriend(&friendship, "befriend").await;
+            });
+        }
+        for space in self.plan.spaces.clone() {
+            for member in space
+                .members
+                .iter()
+                .filter(|member| member.at_ms.is_some())
+                .cloned()
+            {
+                let exec = Arc::clone(self);
+                let space = space.clone();
+                tasks.spawn(async move {
+                    exec.at(member.at_ms.unwrap_or(0)).await;
+                    exec.join(&space, &member).await;
+                });
+            }
+            let exec = Arc::clone(self);
+            tasks.spawn(async move { exec.run_space_governance(&space).await });
+        }
+        if let Some(block) = self.plan.block.clone() {
+            let exec = Arc::clone(self);
+            tasks.spawn(async move { exec.run_block(&block).await });
+        }
+        for churn in self.plan.churn.clone() {
+            let exec = Arc::clone(self);
+            tasks.spawn(async move { exec.run_churn(&churn).await });
+        }
+        for voice in self.plan.voice.clone() {
+            for speaker in voice.speakers.clone() {
+                let exec = Arc::clone(self);
+                let voice = voice.clone();
+                tasks.spawn(async move { exec.run_voice_speaker(&voice, &speaker).await });
+            }
+            for session in voice.sessions.clone() {
+                let exec = Arc::clone(self);
+                let voice = voice.clone();
+                tasks.spawn(async move { exec.run_voice_session(&voice, &session).await });
+            }
+            let exec = Arc::clone(self);
+            tasks.spawn(async move { exec.run_voice_census(&voice).await });
+        }
+        let total = tasks.len();
+        let reporter = {
+            let exec = Arc::clone(self);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    let ledger = ledger::lock(&exec.ledger);
+                    let sent = ledger
+                        .items
+                        .values()
+                        .filter(|item| item.outcome == "ok")
+                        .count();
+                    let failed = ledger
+                        .items
+                        .values()
+                        .filter(|item| item.outcome == "failed")
+                        .count();
+                    let offline = exec.fleet.slots().filter(|slot| !slot.is_online()).count();
+                    let seen = ledger.seen_events;
+                    drop(ledger);
+                    exec.progress(&format!(
+                        "activity: {sent} items sent, {failed} failed, {offline} bots offline, {seen} seen events"
+                    ));
+                }
+            })
+        };
+        let hard_deadline =
+            self.t0() + Duration::from_millis(self.plan.activity_ms) + Duration::from_secs(900);
+        let mut finished = 0;
+        loop {
+            match tokio::time::timeout_at(hard_deadline, tasks.join_next()).await {
+                Ok(Some(_)) => finished += 1,
+                Ok(None) => break,
+                Err(_) => {
+                    self.progress(&format!(
+                        "activity overran by 15 minutes; abandoning {} of {total} tasks",
+                        total - finished
+                    ));
+                    tasks.abort_all();
+                    break;
+                }
+            }
+        }
+        reporter.abort();
+        self.progress("activity window done");
+    }
+
+    async fn wait_until(&self, wait: Duration, check: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + wait;
+        loop {
+            if check() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    fn file_args(files: &[PlanFile]) -> Value {
+        Value::Array(
+            files
+                .iter()
+                .map(|file| json!({ "name": file.name, "size": file.size, "seed": file.seed }))
+                .collect(),
+        )
+    }
+
+    /// The files of a send, with the SHA-256 the orchestrator computes
+    /// itself from each file's seed; a bot that wrote other bytes is a
+    /// harness fault, logged.
+    fn file_records(&self, answer: Option<&Answer>, files: &[PlanFile]) -> Vec<FileRecord> {
+        let reported = answer
+            .and_then(|answer| answer.result["files"].as_array().cloned())
+            .unwrap_or_default();
+        files
+            .iter()
+            .map(|file| {
+                let sha256 = crate::files::random_sha256(file.seed, file.size);
+                let written = reported
+                    .iter()
+                    .find(|entry| entry["name"] == file.name.as_str())
+                    .and_then(|entry| entry["sha256"].as_str());
+                if written.is_some_and(|written| written != sha256) {
+                    self.progress(&format!(
+                        "harness fault: {} was written with another hash",
+                        file.name
+                    ));
+                }
+                FileRecord {
+                    name: file.name.clone(),
+                    size: file.size,
+                    sha256,
+                }
+            })
+            .collect()
+    }
+
+    fn record_item(&self, item: ItemRecord) {
+        self.log.write(
+            &json!({ "at": now_ms(), "event": "item", "key": item.key, "outcome": item.outcome }),
+        );
+        ledger::lock(&self.ledger)
+            .items
+            .insert(item.nonce.clone(), item);
+    }
+
+    fn record_change(&self, nonce: &str, change: ChangeRecord) {
+        if let Some(item) = ledger::lock(&self.ledger).items.get_mut(nonce) {
+            item.changes.push(change);
+        }
+    }
+
+    async fn run_dm(&self, dm: &PlanDm) {
+        self.at(dm.at_ms).await;
+        let mut item = ItemRecord {
+            key: dm.key.clone(),
+            nonce: dm.nonce.clone(),
+            kind: "dm".to_owned(),
+            from: dm.from.clone(),
+            to: Some(dm.to.clone()),
+            text: dm.text.clone(),
+            outcome: "skipped".to_owned(),
+            ..ItemRecord::default()
+        };
+        let friends = self
+            .wait_until(Duration::from_secs(90), || {
+                self.friends_now(&dm.from, &dm.to)
+            })
+            .await;
+        let Some(peer) = self.real_account(&dm.to) else {
+            item.error = Some("account_missing".to_owned());
+            self.record_item(item);
+            return;
+        };
+        if !friends {
+            item.error = Some("not_friends".to_owned());
+            self.record_item(item);
+            return;
+        }
+        let (cmd, args, timeout) = if dm.files.is_empty() {
+            (
+                "send_dm",
+                json!({ "peer": peer, "text": dm.text }),
+                self.command_timeout(),
+            )
+        } else {
+            (
+                "send_dm_files",
+                json!({ "peer": peer, "text": dm.text, "files": Self::file_args(&dm.files) }),
+                Self::secs(self.config.timeouts.attachment_s),
+            )
+        };
+        let (device, waited, preferred) = self
+            .qualified_device(
+                &dm.from,
+                dm.device_pref,
+                Duration::from_secs(60),
+                Probe::Friend(&peer),
+            )
+            .await;
+        item.qualify_wait_ms = Some(waited);
+        if device.is_none() {
+            item.note = Some("no device of the sender listed the friend within 60s".to_owned());
+        } else if !preferred {
+            item.note = Some("the preferred device did not list the friend yet".to_owned());
+        }
+        let sent = self
+            .act(Act {
+                kind: cmd,
+                key: &dm.key,
+                account: &dm.from,
+                pref: dm.device_pref,
+                device: device.as_deref(),
+                cmd,
+                args,
+                timeout,
+                retry: Retry::Safe,
+            })
+            .await;
+        match sent {
+            Ok(done) => {
+                item.outcome = "ok".to_owned();
+                item.device = Some(done.device.clone());
+                item.sent_at = Some(done.answer.started_ms);
+                item.done_at = Some(done.answer.finished_ms);
+                item.attempts = done.attempts;
+                item.delivery_path = done.answer.result["deliveryPath"]
+                    .as_str()
+                    .map(str::to_owned);
+                item.files = self.file_records(Some(&done.answer), &dm.files);
+            }
+            Err(failed) => {
+                item.outcome = if failed.ambiguous {
+                    "ambiguous"
+                } else {
+                    "failed"
+                }
+                .to_owned();
+                item.device = failed.device.clone();
+                item.sent_at = Some(now_ms());
+                item.attempts = failed.attempts;
+                item.error = Some(failed.error.code());
+                item.files = self.file_records(None, &dm.files);
+            }
+        }
+        let sent_ok = item.outcome == "ok" || item.outcome == "ambiguous";
+        self.record_item(item);
+        if !sent_ok {
+            return;
+        }
+        let mut followups: Vec<(u64, Followup)> = Vec::new();
+        if let Some(edit) = &dm.edit {
+            followups.push((edit.at_ms, Followup::Edit(edit.clone())));
+        }
+        if let Some(at) = dm.delete_at_ms {
+            followups.push((at, Followup::Delete));
+        }
+        for reaction in &dm.reactions {
+            followups.push((reaction.at_ms, Followup::React(reaction.clone())));
+        }
+        followups.sort_by_key(|(at, _)| *at);
+        for (at, followup) in followups {
+            self.at(at).await;
+            self.dm_followup(dm, &peer, followup).await;
+        }
+    }
+
+    async fn dm_followup(&self, dm: &PlanDm, recipient_id: &str, followup: Followup) {
+        let (kind, by, pref, cmd, args, emoji, nonce, text) = match &followup {
+            Followup::Edit(edit) => (
+                "edit",
+                dm.from.clone(),
+                edit.device_pref,
+                "edit_dm",
+                json!({ "peer": recipient_id, "nonce": dm.nonce, "text": edit.text }),
+                None,
+                Some(edit.nonce.clone()),
+                Some(edit.text.clone()),
+            ),
+            Followup::Delete => (
+                "delete",
+                dm.from.clone(),
+                dm.device_pref,
+                "delete_dm",
+                json!({ "peer": recipient_id, "nonce": dm.nonce }),
+                None,
+                None,
+                None,
+            ),
+            Followup::React(reaction) => {
+                let peer = if reaction.by == dm.from {
+                    recipient_id.to_owned()
+                } else {
+                    self.real_account(&dm.from).unwrap_or_default()
+                };
+                (
+                    "react",
+                    reaction.by.clone(),
+                    reaction.device_pref,
+                    "react_dm",
+                    json!({ "peer": peer, "nonce": dm.nonce, "emoji": reaction.emoji, "present": true }),
+                    Some(reaction.emoji.clone()),
+                    None,
+                    None,
+                )
+            }
+            Followup::Pin => return,
+        };
+        let started = now_ms();
+        let result = self
+            .act(Act {
+                kind: &format!("dm_{kind}"),
+                key: &dm.key,
+                account: &by,
+                pref,
+                device: None,
+                cmd,
+                args,
+                timeout: self.command_timeout(),
+                retry: Retry::Always,
+            })
+            .await;
+        self.record_change(
+            &dm.nonce,
+            change_record(kind, &by, started, emoji, nonce, text, result),
+        );
+    }
+
+    async fn run_space_message(&self, message: &PlanSpaceMsg) {
+        self.at(message.at_ms).await;
+        let space = self
+            .plan
+            .spaces
+            .iter()
+            .find(|space| space.id == message.space)
+            .expect("plan space")
+            .clone();
+        let mut item = ItemRecord {
+            key: message.key.clone(),
+            nonce: message.nonce.clone(),
+            kind: "space".to_owned(),
+            from: message.author.clone(),
+            space: Some(message.space.clone()),
+            text: message.text.clone(),
+            outcome: "skipped".to_owned(),
+            ..ItemRecord::default()
+        };
+        let member = self
+            .wait_until(Duration::from_secs(90), || {
+                self.is_member_now(&space, &message.author)
+            })
+            .await;
+        let (space_id, channel_id) = {
+            let ledger = ledger::lock(&self.ledger);
+            let record = ledger.spaces.get(&message.space);
+            (
+                record.and_then(|record| record.space_id.clone()),
+                record.and_then(|record| {
+                    record
+                        .channels
+                        .get(message.channel as usize)
+                        .cloned()
+                        .flatten()
+                }),
+            )
+        };
+        item.channel.clone_from(&channel_id);
+        let (Some(space_id), Some(channel_id)) = (space_id, channel_id) else {
+            item.error = Some("space_or_channel_missing".to_owned());
+            self.record_item(item);
+            return;
+        };
+        if !member {
+            item.error = Some("author_not_member".to_owned());
+            self.record_item(item);
+            return;
+        }
+        let (cmd, args, timeout) = if message.files.is_empty() {
+            (
+                "send_space",
+                json!({ "spaceId": space_id, "channelId": channel_id, "text": message.text }),
+                self.command_timeout(),
+            )
+        } else {
+            (
+                "send_space_files",
+                json!({
+                    "spaceId": space_id,
+                    "channelId": channel_id,
+                    "text": message.text,
+                    "files": Self::file_args(&message.files),
+                }),
+                Self::secs(self.config.timeouts.attachment_s),
+            )
+        };
+        let (device, waited, preferred) = self
+            .qualified_device(
+                &message.author,
+                message.device_pref,
+                Duration::from_secs(60),
+                Probe::Space(&space_id),
+            )
+            .await;
+        item.qualify_wait_ms = Some(waited);
+        if device.is_none() {
+            item.note =
+                Some("no device of the author listed the Space as joined within 60s".to_owned());
+        } else if !preferred {
+            item.note =
+                Some("the preferred device did not list the Space as joined yet".to_owned());
+        }
+        let sent = self
+            .act(Act {
+                kind: cmd,
+                key: &message.key,
+                account: &message.author,
+                pref: message.device_pref,
+                device: device.as_deref(),
+                cmd,
+                args,
+                timeout,
+                retry: Retry::Safe,
+            })
+            .await;
+        match sent {
+            Ok(done) => {
+                item.outcome = "ok".to_owned();
+                item.device = Some(done.device.clone());
+                item.sent_at = Some(done.answer.started_ms);
+                item.done_at = Some(done.answer.finished_ms);
+                item.attempts = done.attempts;
+                item.files = self.file_records(Some(&done.answer), &message.files);
+            }
+            Err(failed) => {
+                item.outcome = if failed.ambiguous {
+                    "ambiguous"
+                } else {
+                    "failed"
+                }
+                .to_owned();
+                item.device = failed.device.clone();
+                item.sent_at = Some(now_ms());
+                item.attempts = failed.attempts;
+                item.error = Some(failed.error.code());
+                item.files = self.file_records(None, &message.files);
+            }
+        }
+        let sent_ok = item.outcome == "ok" || item.outcome == "ambiguous";
+        self.record_item(item);
+        if !sent_ok {
+            return;
+        }
+        let mut followups: Vec<(u64, Followup)> = Vec::new();
+        if let Some(edit) = &message.edit {
+            followups.push((edit.at_ms, Followup::Edit(edit.clone())));
+        }
+        if let Some(at) = message.delete_at_ms {
+            followups.push((at, Followup::Delete));
+        }
+        for reaction in &message.reactions {
+            followups.push((reaction.at_ms, Followup::React(reaction.clone())));
+        }
+        for pin in space.pins.iter().filter(|pin| pin.message == message.key) {
+            followups.push((pin.at_ms, Followup::Pin));
+        }
+        followups.sort_by_key(|(at, _)| *at);
+        for (at, followup) in followups {
+            self.at(at).await;
+            self.space_followup(&space, message, &space_id, &channel_id, followup)
+                .await;
+        }
+    }
+
+    async fn space_followup(
+        &self,
+        space: &PlanSpace,
+        message: &PlanSpaceMsg,
+        space_id: &str,
+        channel_id: &str,
+        followup: Followup,
+    ) {
+        let base = json!({ "spaceId": space_id, "channelId": channel_id, "nonce": message.nonce });
+        let with = |extra: Value| {
+            let mut args = base.clone();
+            if let (Some(args), Some(extra)) = (args.as_object_mut(), extra.as_object()) {
+                for (key, value) in extra {
+                    args.insert(key.clone(), value.clone());
+                }
+            }
+            args
+        };
+        let (kind, by, pref, cmd, args, emoji, nonce, text) = match &followup {
+            Followup::Edit(edit) => (
+                "edit",
+                message.author.clone(),
+                edit.device_pref,
+                "edit_space",
+                with(json!({ "text": edit.text })),
+                None,
+                Some(edit.nonce.clone()),
+                Some(edit.text.clone()),
+            ),
+            Followup::Delete => (
+                "delete",
+                message.author.clone(),
+                message.device_pref,
+                "delete_space",
+                base.clone(),
+                None,
+                None,
+                None,
+            ),
+            Followup::React(reaction) => (
+                "react",
+                reaction.by.clone(),
+                reaction.device_pref,
+                "react_space",
+                with(json!({ "emoji": reaction.emoji, "present": true })),
+                Some(reaction.emoji.clone()),
+                None,
+                None,
+            ),
+            Followup::Pin => (
+                "pin",
+                space.owner.clone(),
+                0,
+                "pin_space",
+                base.clone(),
+                None,
+                None,
+                None,
+            ),
+        };
+        if !self.is_member_now(space, &by) {
+            self.record_change(
+                &message.nonce,
+                ChangeRecord {
+                    kind: kind.to_owned(),
+                    by,
+                    outcome: "skipped".to_owned(),
+                    error: Some("not_member".to_owned()),
+                    ..ChangeRecord::default()
+                },
+            );
+            return;
+        }
+        let started = now_ms();
+        let result = self
+            .act(Act {
+                kind: &format!("space_{kind}"),
+                key: &message.key,
+                account: &by,
+                pref,
+                device: None,
+                cmd,
+                args,
+                timeout: self.command_timeout(),
+                retry: Retry::Always,
+            })
+            .await;
+        self.record_change(
+            &message.nonce,
+            change_record(kind, &by, started, emoji, nonce, text, result),
+        );
+    }
+
+    /// The role change, the kick and the leave of one Space, at their times.
+    async fn run_space_governance(&self, space: &PlanSpace) {
+        let mut events: Vec<(u64, u8)> = Vec::new();
+        for (index, role) in space.roles.iter().enumerate() {
+            events.push((role.at_ms, u8::try_from(index).unwrap_or(0)));
+        }
+        if let Some(kick) = &space.kick {
+            events.push((kick.at_ms, 200));
+        }
+        if let Some(leave) = &space.leave {
+            events.push((leave.at_ms, 201));
+        }
+        events.sort_unstable();
+        for (at, which) in events {
+            self.at(at).await;
+            let Some(space_id) = self.space_id(&space.id) else {
+                return;
+            };
+            match which {
+                200 | 201 => {
+                    let removal = if which == 200 {
+                        space.kick.as_ref()
+                    } else {
+                        space.leave.as_ref()
+                    };
+                    let Some(removal) = removal else { continue };
+                    if !self.is_member_now(space, &removal.account) {
+                        continue;
+                    }
+                    let Some(target) = self.real_account(&removal.account) else {
+                        continue;
+                    };
+                    let (kind, actor, cmd, args) = if which == 200 {
+                        (
+                            "kick",
+                            space.owner.clone(),
+                            "kick",
+                            json!({ "spaceId": space_id, "accountId": target }),
+                        )
+                    } else {
+                        (
+                            "leave",
+                            removal.account.clone(),
+                            "leave",
+                            json!({ "spaceId": space_id }),
+                        )
+                    };
+                    let done = self
+                        .act(Act {
+                            kind,
+                            key: &space.id,
+                            account: &actor,
+                            pref: 0,
+                            device: None,
+                            cmd,
+                            args,
+                            timeout: self.command_timeout(),
+                            retry: Retry::Always,
+                        })
+                        .await;
+                    if let Ok(done) = done {
+                        ledger::lock(&self.ledger)
+                            .spaces
+                            .get_mut(&space.id)
+                            .expect("space record")
+                            .removed
+                            .insert(
+                                removal.account.clone(),
+                                (kind.to_owned(), done.answer.started_ms),
+                            );
+                    }
+                }
+                index => {
+                    let Some(role) = space.roles.get(index as usize) else {
+                        continue;
+                    };
+                    if !self.is_member_now(space, &role.target) {
+                        continue;
+                    }
+                    let Some(target) = self.real_account(&role.target) else {
+                        continue;
+                    };
+                    let defined = self
+                        .act(Act {
+                            kind: "define_role",
+                            key: &space.id,
+                            account: &space.owner,
+                            pref: 0,
+                            device: None,
+                            cmd: "define_role",
+                            args: json!({ "spaceId": space_id, "name": role.name, "permissions": role.permissions }),
+                            timeout: self.command_timeout(),
+                            retry: Retry::Never,
+                        })
+                        .await;
+                    let Ok(defined) = defined else { continue };
+                    let role_id = defined.answer.result["roleId"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                    let assigned = self
+                        .act(Act {
+                            kind: "assign_role",
+                            key: &space.id,
+                            account: &space.owner,
+                            pref: 0,
+                            device: Some(&defined.device),
+                            cmd: "assign_role",
+                            args: json!({ "spaceId": space_id, "roleId": role_id, "accountId": target }),
+                            timeout: self.command_timeout(),
+                            retry: Retry::Always,
+                        })
+                        .await;
+                    if let Ok(assigned) = assigned {
+                        ledger::lock(&self.ledger)
+                            .spaces
+                            .get_mut(&space.id)
+                            .expect("space record")
+                            .roles
+                            .push((role_id, role.target.clone(), assigned.answer.finished_ms));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The block: the blocker blocks, the blocked one tries a DM (which must
+    /// not reach the blocker), the blocker unblocks, and they befriend again.
+    async fn run_block(&self, block: &PlanBlock) {
+        self.at(block.at_ms).await;
+        let mut record = BlockRecord {
+            blocker: block.blocker.clone(),
+            blocked: block.blocked.clone(),
+            ..BlockRecord::default()
+        };
+        let (Some(blocker_id), Some(blocked_id)) = (
+            self.real_account(&block.blocker),
+            self.real_account(&block.blocked),
+        ) else {
+            record.error = Some("account_missing".to_owned());
+            ledger::lock(&self.ledger).block = Some(record);
+            return;
+        };
+        let blocked = self
+            .act(Act {
+                kind: "block",
+                key: "block",
+                account: &block.blocker,
+                pref: 0,
+                device: None,
+                cmd: "block",
+                args: json!({ "peer": blocked_id }),
+                timeout: self.command_timeout(),
+                retry: Retry::Always,
+            })
+            .await;
+        match blocked {
+            Ok(done) => record.blocked_at = Some(done.answer.started_ms),
+            Err(failed) => {
+                record.error = Some(format!("block: {}", failed.error.code()));
+                ledger::lock(&self.ledger).block = Some(record);
+                return;
+            }
+        }
+        ledger::lock(&self.ledger).block = Some(record.clone());
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let text = format!(
+            "{} probe while blocked",
+            crate::nonce::item_marker(&block.probe_nonce)
+        );
+        let mut probe = ItemRecord {
+            key: block.probe_key.clone(),
+            nonce: block.probe_nonce.clone(),
+            kind: "dm".to_owned(),
+            from: block.blocked.clone(),
+            to: Some(block.blocker.clone()),
+            text: text.clone(),
+            forbidden_for_recipient: true,
+            ..ItemRecord::default()
+        };
+        let sent = self
+            .act(Act {
+                kind: "send_dm_blocked",
+                key: &block.probe_key,
+                account: &block.blocked,
+                pref: 0,
+                device: None,
+                cmd: "send_dm",
+                args: json!({ "peer": blocker_id, "text": text }),
+                timeout: self.command_timeout(),
+                retry: Retry::Optional,
+            })
+            .await;
+        match sent {
+            Ok(done) => {
+                probe.outcome = "ok".to_owned();
+                probe.device = Some(done.device);
+                probe.sent_at = Some(done.answer.started_ms);
+                probe.delivery_path = done.answer.result["deliveryPath"]
+                    .as_str()
+                    .map(str::to_owned);
+            }
+            Err(failed) => {
+                probe.outcome = "expected_refusal".to_owned();
+                probe.error = Some(failed.error.code());
+            }
+        }
+        self.record_item(probe);
+        self.at(block.at_ms + block.unblock_after_ms).await;
+        let unblocked = self
+            .act(Act {
+                kind: "unblock",
+                key: "block",
+                account: &block.blocker,
+                pref: 0,
+                device: None,
+                cmd: "unblock",
+                args: json!({ "peer": blocked_id }),
+                timeout: self.command_timeout(),
+                retry: Retry::Always,
+            })
+            .await;
+        match unblocked {
+            Ok(done) => record.unblocked_at = Some(done.answer.started_ms),
+            Err(failed) => {
+                record.error = Some(format!("unblock: {}", failed.error.code()));
+                ledger::lock(&self.ledger).block = Some(record);
+                return;
+            }
+        }
+        ledger::lock(&self.ledger).block = Some(record.clone());
+        let refriend = PlanFriendship {
+            id: "refriend".to_owned(),
+            requester: block.blocker.clone(),
+            target: block.blocked.clone(),
+            method: block.refriend_method.clone(),
+            at_ms: None,
+        };
+        self.befriend(&refriend, "refriend").await;
+        let refriended = ledger::lock(&self.ledger)
+            .friends
+            .iter()
+            .rev()
+            .find(|friend| friend.purpose == "refriend")
+            .and_then(|friend| friend.decided_at);
+        record.refriended_at = refriended;
+        ledger::lock(&self.ledger).block = Some(record);
+    }
+
+    async fn run_churn(&self, churn: &PlanChurn) {
+        self.at(churn.at_ms).await;
+        let mut record = ChurnRecord {
+            device: churn.device.clone(),
+            mode: churn.mode.clone(),
+            planned_at_ms: churn.at_ms,
+            ..ChurnRecord::default()
+        };
+        let Some(slot) = self.fleet.slot(&churn.device) else {
+            return;
+        };
+        if !slot.is_online() {
+            record.skipped = Some("not_online".to_owned());
+            ledger::lock(&self.ledger).churn.push(record);
+            return;
+        }
+        record.down_at = Some(now_ms());
+        self.log.write(&json!({ "at": now_ms(), "event": "churn_down", "device": churn.device, "mode": churn.mode }));
+        if churn.mode == "kill" {
+            self.fleet.kill(&slot).await;
+        } else {
+            self.fleet.quit(&slot, Duration::from_secs(30)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(churn.down_ms)).await;
+        record.restart_at = Some(now_ms());
+        if let Err(error) = self.fleet.start(&slot).await {
+            record.skipped = Some(format!("restart failed: {error}"));
+        } else if self
+            .fleet
+            .wait_online(&slot, Self::secs(self.config.timeouts.startup_s))
+            .await
+        {
+            record.ready_at = Some(now_ms());
+        }
+        self.log.write(&json!({ "at": now_ms(), "event": "churn_up", "device": churn.device, "ready": record.ready_at.is_some() }));
+        ledger::lock(&self.ledger).churn.push(record);
+    }
+
+    // -- Voice ----------------------------------------------------------------
+
+    fn voice_channel_id(&self, space: &str, channel: &str) -> Option<(String, String)> {
+        let ledger = ledger::lock(&self.ledger);
+        let record = ledger.spaces.get(space)?;
+        Some((
+            record.space_id.clone()?,
+            record.voice_channels.get(channel)?.clone(),
+        ))
+    }
+
+    /// Joins `device` to `channel` and records the segment; answers its
+    /// index in the ledger.
+    #[allow(clippy::too_many_arguments)]
+    async fn voice_enter(
+        &self,
+        voice: &PlanVoice,
+        session: &str,
+        role: &str,
+        account: &str,
+        device: &str,
+        channel: &str,
+        by_switch: bool,
+    ) -> Option<usize> {
+        let (space_id, channel_id) = self.voice_channel_id(&voice.space, channel)?;
+        // A person joins voice from a device that shows the Space: wait (up
+        // to two minutes) until this one lists it as joined.
+        let wait_started = Instant::now();
+        let mut space_listed_after_ms = by_switch.then_some(0);
+        if !by_switch && let Some(slot) = self.fleet.slot(device) {
+            let deadline = wait_started + Duration::from_secs(120);
+            while Instant::now() < deadline {
+                if let Ok(answer) = self
+                    .fleet
+                    .call(&slot, "spaces", json!({}), self.command_timeout())
+                    .await
+                    && answer.result["spaces"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|listed| {
+                            listed["spaceId"] == space_id.as_str() && listed["isMember"] == true
+                        })
+                {
+                    space_listed_after_ms =
+                        Some(u64::try_from(wait_started.elapsed().as_millis()).unwrap_or(u64::MAX));
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+        let device_id = ledger::lock(&self.ledger)
+            .devices
+            .get(device)
+            .and_then(|record| record.device_id.clone());
+        let index = {
+            let mut ledger = ledger::lock(&self.ledger);
+            ledger.voice.push(VoiceSegment {
+                session: session.to_owned(),
+                role: role.to_owned(),
+                account: account.to_owned(),
+                device: device.to_owned(),
+                device_id,
+                space: voice.space.clone(),
+                channel: channel.to_owned(),
+                channel_id: Some(channel_id.clone()),
+                join_started_at: now_ms(),
+                by_switch,
+                space_listed_after_ms,
+                ended_by: "open".to_owned(),
+                ..VoiceSegment::default()
+            });
+            ledger.voice.len() - 1
+        };
+        let joined = self
+            .act(Act {
+                kind: if by_switch {
+                    "voice_switch"
+                } else {
+                    "voice_join"
+                },
+                key: session,
+                account,
+                pref: 0,
+                device: Some(device),
+                cmd: "voice_join",
+                args: json!({ "spaceId": space_id, "channelId": channel_id }),
+                timeout: self.command_timeout(),
+                // A device that never listed the Space is tried anyway (to
+                // see what the app does), but its refusal is the soft
+                // `voice_space_not_listed`, not a failed action.
+                retry: if space_listed_after_ms.is_some() {
+                    Retry::Never
+                } else {
+                    Retry::Optional
+                },
+            })
+            .await;
+        let mut ledger = ledger::lock(&self.ledger);
+        let segment = &mut ledger.voice[index];
+        match joined {
+            Ok(done) => {
+                segment.joined_at = Some(done.answer.finished_ms);
+                Some(index)
+            }
+            Err(failed) => {
+                segment.join_error = Some(format!(
+                    "{} {}",
+                    failed.error.code(),
+                    failed.error.detail().unwrap_or_default()
+                ));
+                None
+            }
+        }
+    }
+
+    /// Ends segment `index`: by leaving (`leave`), or by the switch that
+    /// already moved it (`switch`, at `at`).
+    async fn voice_exit(&self, index: usize, account: &str, device: &str, session: &str, by: &str) {
+        if by == "switch" {
+            let mut ledger = ledger::lock(&self.ledger);
+            let segment = &mut ledger.voice[index];
+            segment.left_at = Some(now_ms());
+            segment.ended_by = "switch".to_owned();
+            return;
+        }
+        let left = self
+            .act(Act {
+                kind: "voice_leave",
+                key: session,
+                account,
+                pref: 0,
+                device: Some(device),
+                cmd: "voice_leave",
+                args: json!({}),
+                timeout: self.command_timeout(),
+                retry: Retry::Never,
+            })
+            .await;
+        let mut ledger = ledger::lock(&self.ledger);
+        let segment = &mut ledger.voice[index];
+        match left {
+            Ok(done) => {
+                segment.left_at = Some(done.answer.started_ms);
+                segment.ended_by = "leave".to_owned();
+            }
+            Err(failed) => {
+                segment.leave_error = Some(failed.error.code());
+                segment.left_at = Some(now_ms());
+                segment.ended_by = "leave".to_owned();
+            }
+        }
+    }
+
+    /// A channel's speaker: in the channel for the whole voice window,
+    /// sending the synthetic burst signal.
+    async fn run_voice_speaker(&self, voice: &PlanVoice, speaker: &PlanVoiceSpeaker) {
+        self.at(voice.start_ms).await;
+        let channel = voice.channels[speaker.channel as usize].clone();
+        let session = format!("{}-speaker-{}", voice.space, speaker.channel);
+        let Some(slot) = self.fleet.slot(&speaker.device) else {
+            return;
+        };
+        let _ = self
+            .fleet
+            .call(
+                &slot,
+                "voice_speaker",
+                json!({ "on": true }),
+                self.command_timeout(),
+            )
+            .await;
+        if !self.config.voice.speaker_noise_suppression {
+            let _ = self
+                .fleet
+                .call(
+                    &slot,
+                    "voice_noise_suppression",
+                    json!({ "enabled": false }),
+                    self.command_timeout(),
+                )
+                .await;
+        }
+        let entered = self
+            .voice_enter(
+                voice,
+                &session,
+                "speaker",
+                &speaker.account,
+                &speaker.device,
+                &channel,
+                false,
+            )
+            .await;
+        self.at(voice.end_ms).await;
+        if let Some(index) = entered {
+            self.voice_exit(index, &speaker.account, &speaker.device, &session, "leave")
+                .await;
+        }
+        let _ = self
+            .fleet
+            .call(
+                &slot,
+                "voice_speaker",
+                json!({ "on": false }),
+                self.command_timeout(),
+            )
+            .await;
+    }
+
+    /// A listener session: join, mute and unmute, maybe switch, leave.
+    async fn run_voice_session(&self, voice: &PlanVoice, session: &PlanVoiceSession) {
+        self.at(session.join_ms).await;
+        let mut channel = session.channel;
+        let Some(mut index) = self
+            .voice_enter(
+                voice,
+                &session.id,
+                "listener",
+                &session.account,
+                &session.device,
+                &voice.channels[channel as usize],
+                false,
+            )
+            .await
+        else {
+            return;
+        };
+        let mut events: Vec<(u64, Option<bool>)> = session
+            .mutes
+            .iter()
+            .map(|(at, muted)| (*at, Some(*muted)))
+            .collect();
+        if let Some(switch) = &session.switch {
+            events.push((switch.at_ms, None));
+        }
+        events.sort_by_key(|(at, _)| *at);
+        for (at, event) in events {
+            self.at(at).await;
+            match event {
+                Some(muted) => {
+                    let flagged = self
+                        .act(Act {
+                            kind: "voice_flags",
+                            key: &session.id,
+                            account: &session.account,
+                            pref: 0,
+                            device: Some(&session.device),
+                            cmd: "voice_flags",
+                            args: json!({ "muted": muted, "deafened": false }),
+                            timeout: self.command_timeout(),
+                            retry: Retry::Never,
+                        })
+                        .await;
+                    if let Ok(done) = flagged {
+                        ledger::lock(&self.ledger).voice[index]
+                            .flags
+                            .push((done.answer.finished_ms, muted));
+                    }
+                }
+                None => {
+                    let to = session.switch.as_ref().map_or(channel, |switch| switch.to);
+                    self.voice_exit(
+                        index,
+                        &session.account,
+                        &session.device,
+                        &session.id,
+                        "switch",
+                    )
+                    .await;
+                    channel = to;
+                    match self
+                        .voice_enter(
+                            voice,
+                            &session.id,
+                            "listener",
+                            &session.account,
+                            &session.device,
+                            &voice.channels[channel as usize],
+                            true,
+                        )
+                        .await
+                    {
+                        Some(next) => index = next,
+                        None => return,
+                    }
+                }
+            }
+        }
+        self.at(session.leave_ms).await;
+        self.voice_exit(
+            index,
+            &session.account,
+            &session.device,
+            &session.id,
+            "leave",
+        )
+        .await;
+    }
+
+    /// Asks member devices who is in each voice channel, every
+    /// `census_interval_s`, from the voice window's start until the changes
+    /// after its end had time to converge.
+    async fn run_voice_census(&self, voice: &PlanVoice) {
+        self.at(voice.start_ms).await;
+        let config = &self.config.voice;
+        let stop = self.t0()
+            + Duration::from_millis(voice.end_ms)
+            + Duration::from_secs(
+                config.membership_converge_s.max(config.missed_change_s)
+                    + config.census_interval_s * 2,
+            );
+        let observers: Vec<String> = {
+            let ledger = ledger::lock(&self.ledger);
+            let space = ledger.spaces.get(&voice.space);
+            let removed: BTreeSet<String> = space
+                .map(|space| space.removed.keys().cloned().collect())
+                .unwrap_or_default();
+            let mut accounts: Vec<String> = space
+                .map(|space| {
+                    std::iter::once(space.owner.clone())
+                        .chain(
+                            space
+                                .members
+                                .iter()
+                                .filter(|(_, member)| member.joined_at.is_some())
+                                .map(|(account, _)| account.clone()),
+                        )
+                        .collect()
+                })
+                .unwrap_or_default();
+            accounts.retain(|account| !removed.contains(account));
+            accounts
+                .iter()
+                .flat_map(|account| self.account(account).devices.clone())
+                .collect()
+        };
+        let channels: Vec<(String, String, String)> = voice
+            .channels
+            .iter()
+            .filter_map(|name| {
+                let (space_id, channel_id) = self.voice_channel_id(&voice.space, name)?;
+                Some((name.clone(), space_id, channel_id))
+            })
+            .collect();
+        if observers.is_empty() || channels.is_empty() {
+            return;
+        }
+        let per_round = (config.census_observers as usize).clamp(1, observers.len());
+        let mut round = 0_usize;
+        while Instant::now() < stop {
+            for offset in 0..per_round {
+                let observer = &observers[(round * per_round + offset) % observers.len()];
+                let Some(slot) = self.fleet.slot(observer) else {
+                    continue;
+                };
+                if !slot.is_online() {
+                    continue;
+                }
+                for (name, space_id, channel_id) in &channels {
+                    let answer = self
+                        .fleet
+                        .call(
+                            &slot,
+                            "voice_participants",
+                            json!({ "spaceId": space_id, "channelId": channel_id }),
+                            Duration::from_secs(20),
+                        )
+                        .await;
+                    let mut census = VoiceCensus {
+                        at: now_ms(),
+                        observer: observer.clone(),
+                        space: voice.space.clone(),
+                        channel: name.clone(),
+                        ..VoiceCensus::default()
+                    };
+                    match answer {
+                        Ok(answer) => {
+                            census.at = answer.finished_ms;
+                            for participant in answer.result["participants"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                            {
+                                let Some(device) = participant["deviceId"].as_str() else {
+                                    continue;
+                                };
+                                census.devices.push(device.to_owned());
+                                let link = &participant["link"];
+                                let state = match link["state"].as_str() {
+                                    Some("connected") => format!(
+                                        "connected:{}",
+                                        link["path"].as_str().unwrap_or("unknown")
+                                    ),
+                                    Some(other) => other.to_owned(),
+                                    None => "none".to_owned(),
+                                };
+                                census.links.insert(device.to_owned(), state);
+                            }
+                        }
+                        Err(error) => census.error = Some(error.code()),
+                    }
+                    ledger::lock(&self.ledger).voice_census.push(census);
+                }
+            }
+            round += 1;
+            tokio::time::sleep(Duration::from_secs(config.census_interval_s.max(1))).await;
+        }
+    }
+
+    /// Starts every bot that is not running and waits for all to be ready.
+    pub async fn ensure_all_online(&self) -> usize {
+        let mut tasks = tokio::task::JoinSet::new();
+        for slot in self.fleet.slots() {
+            if slot.is_online() {
+                continue;
+            }
+            let slot = Arc::clone(slot);
+            let fleet = Arc::clone(&self.fleet);
+            let startup = Self::secs(self.config.timeouts.startup_s);
+            tasks.spawn(async move {
+                let _ = fleet.start(&slot).await;
+                fleet.wait_online(&slot, startup).await
+            });
+        }
+        while tasks.join_next().await.is_some() {}
+        self.fleet.slots().filter(|slot| slot.is_online()).count()
+    }
+}
+
+/// What a sending device must already show.
+#[derive(Clone, Copy, Debug)]
+enum Probe<'a> {
+    Friend(&'a str),
+    Space(&'a str),
+}
+
+#[derive(Clone, Debug)]
+enum Followup {
+    Edit(PlanEdit),
+    Delete,
+    React(PlanReaction),
+    Pin,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn change_record(
+    kind: &str,
+    by: &str,
+    started: u64,
+    emoji: Option<String>,
+    nonce: Option<String>,
+    text: Option<String>,
+    result: Result<Done, Failed>,
+) -> ChangeRecord {
+    let mut change = ChangeRecord {
+        kind: kind.to_owned(),
+        by: by.to_owned(),
+        at: Some(started),
+        emoji,
+        nonce,
+        text,
+        ..ChangeRecord::default()
+    };
+    match result {
+        Ok(done) => {
+            change.device = Some(done.device);
+            change.at = Some(done.answer.started_ms);
+            change.done_at = Some(done.answer.finished_ms);
+            change.outcome = "ok".to_owned();
+        }
+        Err(failed) => {
+            change.device = failed.device;
+            change.outcome = if failed.ambiguous {
+                "ambiguous"
+            } else {
+                "failed"
+            }
+            .to_owned();
+            change.error = Some(failed.error.code());
+        }
+    }
+    change
+}

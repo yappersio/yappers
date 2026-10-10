@@ -1,0 +1,47 @@
+[package]
+name = "yappers-swarm"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Real-network bot swarm test: headless Yappers bots and their orchestrator"
+
+[lib]
+name = "yappers_swarm"
+path = "src/lib.rs"
+
+# One headless Yappers device: the app core (`hub-desktop`'s `DesktopState`)
+# driven over JSON lines on stdin/stdout.
+[[bin]]
+name = "yappers-bot"
+path = "src/bin/yappers-bot.rs"
+
+# Spawns the bots, drives a seeded scenario, injects churn, verifies
+# convergence and writes the report.
+[[bin]]
+name = "yappers-swarm"
+path = "src/bin/yappers-swarm.rs"
+
+[dependencies]
+clap.workspace = true
+hub-desktop = { path = "../desktop/src-tauri", features = ["swarm-hooks"] }
+hub-mailbox = { path = "../hub-mailbox" }
+hub-net.workspace = true
+serde = { workspace = true, features = ["std"] }
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "process", "signal"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# The job object that ends every bot with the orchestrator, and the per-bot
+# memory and CPU samples; the version the workspace already locks.
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
