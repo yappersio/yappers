@@ -98,8 +98,8 @@ pub use protocols::{
     PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
     PeerGovernanceServiceError, PreparedFriendReceipt, PreparedHubCardGovernanceBootstrapResponse,
     PreparedManifestRefreshResponse, PreparedPairingBootstrap, PreparedPairingRecovery,
-    PreparedPairingResponse, RecoveryReadError, UnverifiedMailboxFetchFrame,
-    UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
+    PreparedPairingResponse, RecoveryReadError, RecoveryReadPageSource, RecoveryReadPages,
+    UnverifiedMailboxFetchFrame, UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
     reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes,
     reserve_fetch_response_components,
 };
