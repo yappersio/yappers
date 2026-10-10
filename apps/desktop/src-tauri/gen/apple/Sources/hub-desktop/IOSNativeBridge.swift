@@ -257,6 +257,7 @@ private final class IOSFileEngine {
   private var activeFolders = Set<String>()
   private var sweepFolders: FileManager.DirectoryEnumerator?
   init(cachePath: String) {
+    try? FileManager.default.createDirectory(at: URL(fileURLWithPath: cachePath), withIntermediateDirectories: true)
     rootPath = (Self.canonical(cachePath) ?? cachePath) + "/mobile-exports"
     root = URL(fileURLWithPath: rootPath)
     sweepOldFiles()
