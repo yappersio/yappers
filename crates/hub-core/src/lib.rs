@@ -75,6 +75,7 @@ pub mod relationship_proof;
 pub mod relationship_publication;
 pub mod relationship_smt;
 pub mod relationship_store;
+pub mod request_work;
 pub mod restore_locator;
 pub mod room;
 pub mod room_category;
