@@ -281,6 +281,8 @@ describe("ScopedChannelSettingsPanel", () => {
           channelName="staff"
           channelIcon={null}
           accessEntry={accessEntry([FOUNDING])}
+          permissionsEntry={null}
+          canEditPermissions={false}
           membersEntry={{
             kind: "members",
             spaceId: SPACE_ID,

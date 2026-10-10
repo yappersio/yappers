@@ -47,8 +47,10 @@ export interface ScopedMessageRowProps {
   time: { label: string; dateTime: string };
   editing: boolean;
   highlighted: boolean;
-  /** The reader holds `delete_others_messages`: Delete on other people's messages too, Pin and Unpin. */
+  /** The reader holds `delete_others_messages`: Delete on other people's messages too. */
   canDeleteOthers: boolean;
+  /** The reader holds `pin_messages` in this channel: Pin and Unpin. */
+  canPin: boolean;
   /** The reader holds `add_reactions`: the chips toggle and the picker shows. */
   canReact: boolean;
   /** How the reactors tooltip names people (the timeline's naming rule). */
@@ -72,7 +74,8 @@ export interface ScopedMessageRowProps {
  * Delete on the reader's own messages, Delete on anyone's for a holder of
  * `delete_others_messages`, Copy text on every message with text; Add
  * reaction (the picker) for a holder of `add_reactions`, and Pin or Unpin
- * for a holder of `delete_others_messages` (the protocol's pin permission).
+ * for a holder of `pin_messages` in the channel (the protocol's pin permission,
+ * which the channel's overrides adjust).
  * A pinned message says so above its body; its reactions show as chips
  * under it (`ScopedReactionBar`), toggled at once and rolled back when the
  * backend refuses.
@@ -98,6 +101,7 @@ export function ScopedMessageRow({
   editing,
   highlighted,
   canDeleteOthers,
+  canPin,
   canReact,
   naming,
   onEdit,
@@ -117,7 +121,7 @@ export function ScopedMessageRow({
     message.content.kind === "available" && message.content.text !== null && message.content.text.trim().length > 0;
   const live = message.content.kind !== "deleted";
   const reactable = canReact && live;
-  const pinnable = canDeleteOthers && live;
+  const pinnable = canPin && live;
   // A picker the toolbar or the bar opened keeps the toolbar shown; the row, for the menu's Add reaction.
   const [pickerOpen, setPickerOpen] = useState(false);
   const rowRef = useRef<HTMLElement | null>(null);

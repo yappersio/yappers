@@ -78,6 +78,10 @@ export interface ScopedChannelViewProps {
   members: readonly ScopedSpaceMember[] | null;
   roles: readonly ScopedRoleSummary[] | null;
   canDeleteOthers: boolean;
+  /** The reader holds `pin_messages` in this channel. */
+  canPin: boolean;
+  /** The reader holds `attach_files` in this channel. */
+  canAttachFiles: boolean;
   /** The reader holds `add_reactions`. */
   canReact: boolean;
   /** A search result to jump to (its message is loaded) and highlight for 2 s. */
@@ -131,6 +135,8 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   members,
   roles,
   canDeleteOthers,
+  canPin,
+  canAttachFiles,
   canReact,
   highlightId,
   onHighlightEnd,
@@ -334,6 +340,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
             members={members}
             roles={roles}
             canDeleteOthers={canDeleteOthers}
+            canPin={canPin}
             canReact={canReact}
             messages={pages}
             pending={pending}
@@ -372,6 +379,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
           channelId={channelId}
           channelName={channel.name}
           readOnly={readOnly}
+          canAttach={canAttachFiles}
           members={members}
           contacts={contacts}
           localName={localName}

@@ -120,6 +120,7 @@ function render({ readOnly = false, editing = null }: { readOnly?: boolean; edit
         channelId={CHANNEL_ID}
         channelName="news"
         readOnly={readOnly}
+        canAttach
         members={null}
         contacts={[]}
         localName={null}

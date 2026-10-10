@@ -153,6 +153,8 @@ export interface ScopedComposerProps {
   channelId: string;
   channelName: string;
   readOnly: boolean;
+  /** The reader holds `attach_files` in this channel: the attach control, paste and drop of files. */
+  canAttach: boolean;
   /** The Space's members once loaded: who an @mention offers. */
   members: readonly ScopedSpaceMember[] | null;
   contacts: readonly ContactSnapshot[];
@@ -178,7 +180,9 @@ export interface ScopedComposerProps {
  * 4,000-character limit with its counter from 3,600 and the edit strip (Up in
  * an empty composer edits the last own message; Escape cancels; the draft
  * comes back afterwards). In a read-only channel the composer is replaced by
- * its strip ("You can read this channel but not post in it").
+ * its strip ("You can read this channel but not post in it"). Without
+ * `attach_files` in the channel (`canAttach`) it has no attach button, a
+ * dropped or pasted file says so, and a long paste stays text.
  *
  * Nothing the reader types is ever lost (MC3 finding F2): a text message
  * goes to the channel's send queue (`scopedSendQueue.ts`) and the composer
@@ -215,6 +219,7 @@ export function ScopedComposer({
   channelId,
   channelName,
   readOnly,
+  canAttach,
   members,
   contacts,
   localName,
@@ -441,6 +446,10 @@ export function ScopedComposer({
 
   async function addFiles(sources: PastedSource[]): Promise<AddOutcome> {
     if (readOnly) return { kind: "busy" };
+    if (!canAttach) {
+      setFeedback({ tone: "danger", text: text.attachFilesNotAllowed });
+      return { kind: "busy" };
+    }
     if (editing !== null) {
       setFeedback({ tone: "danger", text: composerText.filesNotWhileEditing });
       return { kind: "busy" };
@@ -450,6 +459,10 @@ export function ScopedComposer({
 
   async function dropFiles(paths: string[]) {
     if (readOnly) return;
+    if (!canAttach) {
+      setFeedback({ tone: "danger", text: text.attachFilesNotAllowed });
+      return;
+    }
     if (editing !== null) {
       setFeedback({ tone: "danger", text: composerText.filesNotWhileEditing });
       return;
@@ -464,7 +477,7 @@ export function ScopedComposer({
     maxLength: SCOPED_MESSAGE_MAX_LENGTH,
     counter: { showFrom: COUNTER_FROM },
     limitLabel: composerText.limitCharacters(numbers.format(SCOPED_MESSAGE_MAX_LENGTH)),
-    longText: editing === null,
+    longText: editing === null && canAttach,
     addFiles,
   });
 
@@ -710,7 +723,7 @@ export function ScopedComposer({
             />
           )
         }
-        onAttach={editing !== null ? undefined : () => void pickAttachments()}
+        onAttach={editing !== null || !canAttach ? undefined : () => void pickAttachments()}
         onPickedFiles={async files => { await addFiles(files.map(browserFileSource)); }}
         attachBusy={picking || adding}
         maxLength={SCOPED_MESSAGE_MAX_LENGTH}
@@ -755,7 +768,9 @@ export function ScopedComposer({
       />
       {mention.list}
       {securityNote !== null && <ChatSecurityNote wording={securityNote} placement="bar" />}
-      {drop.over && editing === null && drop.rect !== null && <DropOverlay rect={drop.rect} count={drop.count} />}
+      {drop.over && editing === null && canAttach && drop.rect !== null && (
+        <DropOverlay rect={drop.rect} count={drop.count} />
+      )}
     </div>
   );
 }

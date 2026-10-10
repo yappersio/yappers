@@ -159,6 +159,7 @@ pub(crate) use relay_settings::RelayStatusDto;
 pub use relay_settings::{RelaySetting, RelaySettingsResponse, RelayTestResponse};
 mod scoped_attachments;
 mod scoped_channel_access;
+mod scoped_channel_permissions;
 mod scoped_dashboard;
 mod scoped_moderation;
 mod scoped_moderation_log;
@@ -183,6 +184,7 @@ pub use scoped_attachments::{
 pub use scoped_channel_access::{
     ScopedChannelAccessChoice, ScopedChannelAccessResponse, ScopedChannelGranteeInput,
 };
+pub use scoped_channel_permissions::{ScopedChannelPermissionsResponse, ScopedPermissionTargetInput};
 pub use scoped_moderation::{
     ScopedPrunePreviewResponse, ScopedPurgePreviewResponse, ScopedSendPacingResponse,
     ScopedSpaceModerationResponse,

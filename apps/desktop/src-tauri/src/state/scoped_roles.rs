@@ -96,7 +96,9 @@ pub(super) fn scoped_permission_names(permissions: RoomPermissions) -> Vec<&'sta
 
 /// The mask `names` states, when it names only known permissions in strictly
 /// ascending order; `scoped_invalid_input` otherwise.
-fn parse_scoped_permissions(names: &[String]) -> Result<RoomPermissions, DesktopStateError> {
+pub(super) fn parse_scoped_permissions(
+    names: &[String],
+) -> Result<RoomPermissions, DesktopStateError> {
     let mut permissions = RoomPermissions::NONE;
     let mut previous: Option<&str> = None;
     for name in names {
@@ -402,8 +404,10 @@ impl DesktopState {
     /// `scoped_moderation.rs`'s own `scoped_moderation_write`, answering
     /// whatever `author` authored -- one operation id, or an unassignment's
     /// or Admin removal's several. `author` runs under `self.operations`
-    /// with the unlocked device and the time read there.
-    async fn scoped_role_write<T>(
+    /// with the unlocked device and the time read there. Shared with
+    /// `scoped_channel_permissions.rs`, whose override write is a role
+    /// manager's too.
+    pub(super) async fn scoped_role_write<T>(
         &self,
         author: impl FnOnce(&DeviceKeyBundle, u64) -> Result<T, ScopedRoomError>,
     ) -> Result<T, DesktopStateError> {

@@ -231,10 +231,18 @@ impl HubApp {
                     .records()
                     .map_err(|_| AccountStateExportError::Incomplete)?
                 {
-                    if record.record_kind == hub_core::relationship_publication::RelationshipDocumentRecordKind::FREEZE_OPENING {
-                        let opening = hub_core::codec::decode_canonical_body::<hub_core::relationship_smt::RelationshipLaneFreezeOpening>(record.value.as_slice()).map_err(|_| AccountStateExportError::Incomplete)?;
-                        if opening.lane_head.account_id == head.event_account && opening.lane_head.peer_account == head.peer_account
-                            && opening.lane_head.device_id == head.device_id && opening.lane_head.device_generation == head.device_generation {
+                    if record.record_kind
+                        == hub_core::relationship_publication::RelationshipDocumentRecordKind::FREEZE_OPENING
+                    {
+                        let opening = hub_core::codec::decode_canonical_body::<
+                            hub_core::relationship_smt::RelationshipLaneFreezeOpening,
+                        >(record.value.as_slice())
+                        .map_err(|_| AccountStateExportError::Incomplete)?;
+                        if opening.lane_head.account_id == head.event_account
+                            && opening.lane_head.peer_account == head.peer_account
+                            && opening.lane_head.device_id == head.device_id
+                            && opening.lane_head.device_generation == head.device_generation
+                        {
                             openings.push(opening);
                         }
                     }
@@ -342,7 +350,13 @@ impl HubApp {
                         document.descriptor.account.clone().unwrap(),
                     )
                     .map_err(|_| AccountStateExportError::Incomplete)?;
-                    let (extracted, _) = hub_viewbase::account_document::extract_saved_account_document_with_catalog(&descriptor, &document.bytes, crate::sync::DocumentLimits::production(), &catalog)
+                    let (extracted, _) =
+                        hub_viewbase::account_document::extract_saved_account_document_with_catalog(
+                            &descriptor,
+                            &document.bytes,
+                            crate::sync::DocumentLimits::production(),
+                            &catalog,
+                        )
                         .map_err(|_| AccountStateExportError::Incomplete)?;
                     if let Some(operation) = extracted
                         .operations

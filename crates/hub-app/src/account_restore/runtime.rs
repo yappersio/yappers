@@ -431,7 +431,22 @@ async fn run(
     let router = Arc::new(Mutex::new(None::<hub_net::HubRouter>));
     let mut failures = 0_u32;
     while owned(&app, owner, &cancel) {
-        let attempt = tokio::select! {biased;_=cancel.cancelled()=>break,result=attempt(&app,&keys,&mut status,mode,&mailbox,owner,&cancel,&sender,&transport,&router)=>result};
+        let attempt = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break,
+            result = attempt(
+                &app,
+                &keys,
+                &mut status,
+                mode,
+                &mailbox,
+                owner,
+                &cancel,
+                &sender,
+                &transport,
+                &router,
+            ) => result,
+        };
         let active = router.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(active) = active {
             let _ = active.shutdown().await;
@@ -472,7 +487,10 @@ async fn run(
                     }
                     Err(_) => break,
                 }
-                tokio::select! {_=cancel.cancelled()=>break,_=tokio::time::sleep(delay)=>{}}
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = tokio::time::sleep(delay) => {}
+                }
             }
         }
     }
@@ -663,31 +681,89 @@ async fn attempt(
                 }
                 let end = fallback_end;
                 tokio::select! {
-                    result=&mut mailbox_read,if mailbox_error.is_none()=>match result {
-                        Ok(history)=>break Ok(history),
-                        Err(error)=>{ mailbox_error=Some(error); let soonest=tokio::time::Instant::now()+FRIEND_FALLBACK_WINDOW; fallback_end=Some(listen_until.map_or(soonest,|until: tokio::time::Instant|until.max(soonest))); }
+                    result = &mut mailbox_read, if mailbox_error.is_none() => match result {
+                        Ok(history) => break Ok(history),
+                        Err(error) => {
+                            mailbox_error = Some(error);
+                            let soonest = tokio::time::Instant::now() + FRIEND_FALLBACK_WINDOW;
+                            fallback_end = Some(listen_until.map_or(
+                                soonest,
+                                |until: tokio::time::Instant| until.max(soonest),
+                            ));
+                        }
                     },
-                    candidate=candidates.recv(),if !candidates_closed && active.len()+usize::from(mailbox_error.is_none())<4=>{
-                        let Some(candidate)=candidate else { candidates_closed=true; continue; };
-                        let body=RecoveryReadUnsigned{version:WireVersion::new(),request_id:request.unsigned.request_id,account_id:status.account_id,service_endpoint_id:IrohEndpointId::from_bytes(*candidate.id.as_bytes()),claimant_endpoint_id:status.endpoint_id,nonce,expected:None,after:None,limit:512,ext:Default::default()};
-                        let signed=keys.root.root().sign_recovery_read(body).map_err(|_|Reason::InvalidHistory)?;
-                        let endpoint=endpoint.clone();
-                        let (backup_app,backup_keys,claimant)=(Arc::clone(app),Arc::clone(keys),status.endpoint_id);
+                    candidate = candidates.recv(),
+                    if !candidates_closed
+                        && active.len() + usize::from(mailbox_error.is_none()) < 4 =>
+                    {
+                        let Some(candidate) = candidate else {
+                            candidates_closed = true;
+                            continue;
+                        };
+                        let body = RecoveryReadUnsigned {
+                            version: WireVersion::new(),
+                            request_id: request.unsigned.request_id,
+                            account_id: status.account_id,
+                            service_endpoint_id: IrohEndpointId::from_bytes(
+                                *candidate.id.as_bytes(),
+                            ),
+                            claimant_endpoint_id: status.endpoint_id,
+                            nonce,
+                            expected: None,
+                            after: None,
+                            limit: 512,
+                            ext: Default::default(),
+                        };
+                        let signed = keys
+                            .root
+                            .root()
+                            .sign_recovery_read(body)
+                            .map_err(|_| Reason::InvalidHistory)?;
+                        let endpoint = endpoint.clone();
+                        let (backup_app, backup_keys, claimant) =
+                            (Arc::clone(app), Arc::clone(keys), status.endpoint_id);
                         active.spawn(async move {
-                            let history=tokio::time::timeout(FRIEND_FETCH_TIMEOUT, MailboxClient::new_friend_recovery().fetch_recovery_closure(&endpoint,candidate.clone(),&signed)).await.unwrap_or(Err(RecoveryReadError::Unavailable));
-                            // P-ACCOUNT-BACKUP: the same friend may hold this account's backup; a verified copy waits in the adoption journal.
-                            let _=tokio::time::timeout(FRIEND_FETCH_TIMEOUT, crate::account_backup_buddies::retrieve_backup_for_restore(&backup_app,&endpoint,candidate,backup_keys.root.root(),claimant)).await;
+                            let history = tokio::time::timeout(
+                                FRIEND_FETCH_TIMEOUT,
+                                MailboxClient::new_friend_recovery().fetch_recovery_closure(
+                                    &endpoint,
+                                    candidate.clone(),
+                                    &signed,
+                                ),
+                            )
+                            .await
+                            .unwrap_or(Err(RecoveryReadError::Unavailable));
+                            // P-ACCOUNT-BACKUP: the same friend may hold this account's backup;
+                            // a verified copy waits in the adoption journal.
+                            let _ = tokio::time::timeout(
+                                FRIEND_FETCH_TIMEOUT,
+                                crate::account_backup_buddies::retrieve_backup_for_restore(
+                                    &backup_app,
+                                    &endpoint,
+                                    candidate,
+                                    backup_keys.root.root(),
+                                    claimant,
+                                ),
+                            )
+                            .await;
                             history
                         });
                     },
-                    result=active.join_next(),if !active.is_empty()=>{
+                    result = active.join_next(), if !active.is_empty() => {
                         match result {
-                            Some(Ok(Ok(history)))=>break Ok(history),
-                            Some(Ok(Err(error)))=>tracing::debug!(?error,"friend recovery history was not usable"),
-                            _=>{},
+                            Some(Ok(Ok(history))) => break Ok(history),
+                            Some(Ok(Err(error))) => {
+                                tracing::debug!(?error, "friend recovery history was not usable")
+                            }
+                            _ => {}
                         }
                     },
-                    _=async move { match end { Some(until)=>tokio::time::sleep_until(until).await, None=>std::future::pending::<()>().await } }=>{
+                    _ = async move {
+                        match end {
+                            Some(until) => tokio::time::sleep_until(until).await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    } => {
                         break Err(mailbox_error.unwrap_or(RecoveryReadError::Unavailable));
                     },
                 }

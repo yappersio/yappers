@@ -551,7 +551,7 @@ pub enum ScopedRejectReason {
     SpaceUpdatePermissionDenied,
     #[error("only the Space owner deletes the Space")]
     SpaceArchiveNotOwner,
-    #[error("issuer lacks delete_others_messages permission for pins")]
+    #[error("issuer lacks pin_messages permission for pins")]
     PinPermissionDenied,
     #[error("unpin names no pin of its own channel in its causal past")]
     UnknownPin,

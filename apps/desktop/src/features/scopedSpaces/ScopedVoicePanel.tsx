@@ -33,6 +33,7 @@ import { ScopedVoiceSettingsPopover } from "./ScopedVoiceSettings";
 import { VoiceClock, useVoicePresence, voiceLinkSignature } from "./ScopedVoiceStage";
 import { voiceShortcut } from "./ScopedVoiceStageBar";
 import { useVoiceExperience } from "./ScopedVoiceTile";
+import { scopedChannelCapabilities } from "./scopedChannelPermissionsModel";
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
 import { scopedChannelsKey, scopedVoiceParticipantsKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
@@ -55,6 +56,7 @@ import {
   voiceTilePath,
   type VoicePeerLink,
 } from "./voiceStageModel";
+import { useScopedChannelPermissions } from "./useScopedChannelPermissions";
 import { useScopedNaming } from "./useScopedNaming";
 
 const NO_PARTICIPANTS: readonly ScopedVoiceParticipant[] = [];
@@ -157,6 +159,11 @@ function ConnectedVoicePanel({
   const { messages } = useI18n();
   const navigate = useNavigate();
   const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(channel.spaceId));
+  const channelPermissions = useScopedChannelPermissions(
+    accountId,
+    channel.spaceId,
+    channel.channelId,
+  );
   const participantsEntry = useScopedSpaceQuery(
     accountId,
     scopedVoiceParticipantsKey(channel.spaceId, channel.channelId),
@@ -186,6 +193,9 @@ function ConnectedVoicePanel({
       state: productLocationState(accountId),
     });
   const shareText = messages.screenShare;
+  const spacePermissions =
+    spaces.find((space) => space.spaceId === channel.spaceId)?.permissions ?? [];
+  const canStream = scopedChannelCapabilities(spacePermissions, channelPermissions).stream;
   return (
     <ScopedVoicePanel
       voice={voice}
@@ -204,7 +214,7 @@ function ConnectedVoicePanel({
           description={
             channelName === null ? shareText.goLiveHere : shareText.goLiveIn(channelName)
           }
-          canShare={pending !== "join"}
+          canShare={pending !== "join" && canStream}
           nameOf={(member) => scopedAuthor(member, naming).name}
           sharerName={(sharer) => scopedAuthor(sharer.accountId, naming).name}
           onOpenStage={openStage}

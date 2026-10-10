@@ -113,6 +113,7 @@ const SCOPED_READ_FAILURES = {
   scoped_space_moderation: "scoped_rejected",
   scoped_pending_join_requests: "scoped_rejected",
   scoped_channel_access: "scoped_no_channel_access",
+  scoped_channel_permissions: "scoped_no_channel_access",
   scoped_history_policy: "scoped_not_found",
   scoped_join_policy: "scoped_not_found",
   scoped_search_messages: "scoped_storage_unavailable",
