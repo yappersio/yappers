@@ -293,10 +293,7 @@ fn run_attachment_sta(
     ready: std::sync::mpsc::SyncSender<io::Result<()>>,
 ) {
     use windows::Win32::System::{
-        Com::{
-            COINIT_APARTMENTTHREADED, COWAIT_DISPATCH_WINDOW_MESSAGES, CoInitializeEx,
-            CoWaitForMultipleHandles,
-        },
+        Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoWaitForMultipleHandles},
         Threading::INFINITE,
     };
     // Deliberately never balanced by CoUninitialize: deferred shell or
@@ -310,10 +307,11 @@ fn run_attachment_sta(
         return;
     }
     // COM's own STA wait: while blocked on the wake event it runs the COM
-    // modal loop, which always dispatches incoming COM calls in an STA; the
-    // flag adds ordinary window messages. Callbacks into this apartment are
-    // thus served between requests, as an STA requires, with no polling.
-    let flags = COWAIT_DISPATCH_WINDOW_MESSAGES.0 as u32;
+    // modal loop, which in an STA pumps the messages COM needs and dispatches
+    // incoming COM calls, so callbacks into this apartment are served between
+    // requests with no polling. The default flags: a classic STA refuses
+    // COWAIT_DISPATCH_WINDOW_MESSAGES with CO_E_NOT_SUPPORTED.
+    let flags = 0;
     loop {
         while let Ok(request) = queue.try_recv() {
             #[cfg(test)]
