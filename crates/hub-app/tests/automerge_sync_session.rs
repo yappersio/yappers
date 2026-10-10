@@ -45,7 +45,7 @@ const MNEMONIC: &str =
 #[test]
 fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
     use automerge::{ActorId, transaction::CommitOptions};
-    use std::{fmt::Write as _, sync::Arc, time::Instant};
+    use std::{collections::BTreeMap, fmt::Write as _, sync::Arc, time::Instant};
     fn crash_marker(message: &str) {
         use std::io::Write as _;
         // Direct stderr bypasses libtest's captured output, which dies with an AV.
@@ -62,8 +62,10 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
             directory
         });
     let mut report = String::from(
-        "# R03 document-session history matrix\n\nThese are real authenticated document-session operations. Transport/audio/CPU-lane measurements are a separate attached scenario; wall time here is not CPU time.\n\n|changes|signed operations|bytes|siblings|cache|case|wall us|load-decodes|candidate-decodes|payload copies|serialized bytes|actual decoded changes|actual decoded operations|full fallback|\n|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+        "# R03 document-session history matrix\n\nThese are real authenticated document-session operations. Transport/audio/CPU-lane measurements are a separate attached scenario; wall time here is not CPU time.\n\n|changes|signed operations|bytes|siblings|cache|case|wall us|load-decodes|candidate-decodes|payload copies|serialized bytes|full saves|actual decoded changes|actual decoded operations|full fallback|\n|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
     );
+    // Persisted bytes of the same delta, by (siblings, cached), at every history size.
+    let mut delta_serialized = BTreeMap::<(usize, bool), u64>::new();
     for changes in [1_000usize, 10_000, 100_000] {
         for siblings in [1usize, 4] {
             for cached in [false, true] {
@@ -224,7 +226,7 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                 let before = host.document_schema_cache_work();
                 writeln!(
                     report,
-                    "|{changes}|1|{}|{siblings}|{cached}|settled-noop|{elapsed}|{}|{}|{}|{}|{}|{}|{}|",
+                    "|{changes}|1|{}|{siblings}|{cached}|settled-noop|{elapsed}|{}|{}|{}|{}|{}|{}|{}|{}|",
                     bytes.len(),
                     noop_after.load_decoded_changes - noop_before.load_decoded_changes,
                     noop_after.successful_candidate_decoded_changes
@@ -232,6 +234,8 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                     noop_after.copied_document_bytes - noop_before.copied_document_bytes,
                     noop_after.successful_candidate_serialized_bytes
                         - noop_before.successful_candidate_serialized_bytes,
+                    noop_after.successful_candidate_full_saves
+                        - noop_before.successful_candidate_full_saves,
                     noop_after.candidate_decoded_changes - noop_before.candidate_decoded_changes,
                     noop_after.candidate_decoded_operations - noop_before.candidate_decoded_operations,
                     noop_after.candidate_full_fallbacks - noop_before.candidate_full_fallbacks
@@ -356,11 +360,34 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                     after.candidate_full_fallbacks - before.candidate_full_fallbacks,
                     0
                 );
-                // Cold reloads/cache-charge refusal/serialization remain reported;
-                // cached=true is not a blanket assertion of warm admission or flat CPU.
+                // Persistence appends each delta to the stored payload: no
+                // whole-history save, and the same bytes at every history size.
+                let serialized = after.successful_candidate_serialized_bytes
+                    - before.successful_candidate_serialized_bytes;
+                let full_saves =
+                    after.successful_candidate_full_saves - before.successful_candidate_full_saves;
+                assert_eq!(full_saves, 0, "a small delta re-encoded the whole history");
+                assert!(
+                    serialized > 0 && serialized <= (siblings * 2_048) as u64,
+                    "persisted delta bytes grew with history"
+                );
+                assert_eq!(
+                    *delta_serialized
+                        .entry((siblings, cached))
+                        .or_insert(serialized),
+                    serialized,
+                    "persisted delta bytes depend on history size"
+                );
+                // A warm cache applies deltas in place: no cold history load.
+                if cached {
+                    assert_eq!(after.full_loads - before.full_loads, 0);
+                    assert_eq!(after.load_decoded_changes - before.load_decoded_changes, 0);
+                }
+                // Cold reloads remain reported for cached=false; cached=true still
+                // makes no flat total-CPU claim (causal clocks, store copies).
                 writeln!(
                     report,
-                    "|{changes}|{}|{}|{siblings}|{cached}|one-delta-per-sibling|{}|{}|{}|{}|{}|{}|{}|{}|",
+                    "|{changes}|{}|{}|{siblings}|{cached}|one-delta-per-sibling|{}|{}|{}|{}|{}|{}|{}|{}|{}|",
                     siblings + 1,
                     bytes.len(),
                     started.elapsed().as_micros(),
@@ -368,9 +395,10 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                     after.successful_candidate_decoded_changes
                         - before.successful_candidate_decoded_changes,
                     after.copied_document_bytes - before.copied_document_bytes,
-                    after.successful_candidate_serialized_bytes
-                        - before.successful_candidate_serialized_bytes,
-                    delta_changes, delta_operations,
+                    serialized,
+                    full_saves,
+                    delta_changes,
+                    delta_operations,
                     after.candidate_full_fallbacks - before.candidate_full_fallbacks
                 )
                 .unwrap();
@@ -414,7 +442,7 @@ async fn r03_actual_account_worker_wall_and_scheduler_measurement_audio_unmeasur
     use automerge::{ActorId, transaction::CommitOptions};
     use std::{fmt::Write as _, sync::Arc, time::Instant};
     let mut report = String::from(
-        "# Actual account CPU worker wall metrics\n\nAudio p95/p99: UNMEASURED. Scheduler-heartbeat lateness is a separate runtime metric, not an audio fixture. Worker wall time is not CPU time. Histories remain lawful empty changes plus actual signed operations; fork/save/actor-charge remain history-dependent.\n\n|changes|siblings|peak host jobs|samples|queue p95 us|queue p99 us|job p95 us|job p99 us|scheduler p95 us|scheduler p99 us|\n|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+        "# Actual account CPU worker wall metrics\n\nAudio p95/p99: UNMEASURED. Scheduler-heartbeat lateness is a separate runtime metric, not an audio fixture. Worker wall time is not CPU time. Histories remain lawful empty changes plus actual signed operations; received deltas apply in place and append to the stored payload, while cold loads and Automerge sync bookkeeping remain history-dependent.\n\n|changes|siblings|peak host jobs|samples|queue p95 us|queue p99 us|job p95 us|job p99 us|scheduler p95 us|scheduler p99 us|\n|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
     );
     for changes in [1_000usize, 10_000, 100_000] {
         for siblings in [1usize, 4] {

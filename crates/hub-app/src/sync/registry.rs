@@ -1,11 +1,12 @@
 use automerge::ChangeHash;
 use hub_store::{
-    DocumentDescriptor, DocumentHead, DocumentRepository, DocumentStoreError, PeerSyncKey,
-    PeerSyncStateSnapshot, PeerSyncStateUpdate, Store,
+    DocumentDescriptor, DocumentHead, DocumentRepository, DocumentStoreError, DocumentSummary,
+    PeerSyncKey, PeerSyncStateSnapshot, PeerSyncStateUpdate, Store,
 };
 
 use super::{
     AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, SignedOpDocument,
+    cache::CachedUpdate, document::DocumentPersist,
 };
 
 pub struct DocumentRegistry<'store> {
@@ -13,32 +14,21 @@ pub struct DocumentRegistry<'store> {
     cache: Option<&'store super::VerifiedDocumentCache>,
 }
 
+/// A verified document loaded outside the owner lock at an exact summary.
+pub(super) struct PreloadedDocument {
+    document: SignedOpDocument,
+    summary: DocumentSummary,
+}
+
+/// A peer's verified document with the exact stored summary it was loaded at.
+pub(super) struct PeerDocument<'document> {
+    pub(super) document: &'document mut SignedOpDocument,
+    /// `None` before the document's first commit.
+    pub(super) summary: Option<&'document DocumentSummary>,
+    pub(super) peer_state: Option<PeerSyncStateSnapshot>,
+}
+
 impl<'store> DocumentRegistry<'store> {
-    pub(super) fn peer_state_from_cache(
-        &self,
-        descriptor: &AccountDocumentDescriptor,
-        actor: &DocumentActor,
-        limits: DocumentLimits,
-        peer_key: PeerSyncKey,
-    ) -> Result<Option<Option<PeerSyncStateSnapshot>>, DocumentRegistryError> {
-        let Some(cache) = self.cache.filter(|cache| cache.enabled()) else {
-            return Ok(None);
-        };
-        let (summary, peer_state) = self.repository.summary_with_peer_sync_state(
-            descriptor.account_id,
-            descriptor.document_id,
-            peer_key,
-        )?;
-        let Some(summary) = summary else {
-            return Ok(None);
-        };
-        if summary.descriptor != to_store_descriptor(descriptor)? {
-            return Err(DocumentRegistryError::DescriptorMismatch);
-        }
-        Ok(cache
-            .with_document(&summary, actor, limits, |_| ())
-            .map(|()| peer_state))
-    }
     pub(super) fn receive_state_only_from_cache(
         &self,
         descriptor: &AccountDocumentDescriptor,
@@ -49,7 +39,7 @@ impl<'store> DocumentRegistry<'store> {
         message: &automerge::sync::Message,
     ) -> Result<
         Option<(
-            hub_store::DocumentSummary,
+            DocumentSummary,
             Option<PeerSyncStateSnapshot>,
             super::DocumentMetrics,
         )>,
@@ -73,7 +63,7 @@ impl<'store> DocumentRegistry<'store> {
             return Err(DocumentRegistryError::DescriptorMismatch);
         }
         let Some(result) = cache.with_document(&summary, actor, limits, |document| {
-            document.receive_sync_message(state, message.clone(), true)
+            document.receive_sync_message(state, message.clone(), Some(summary.byte_len), true)
         }) else {
             return Ok(None);
         };
@@ -82,7 +72,7 @@ impl<'store> DocumentRegistry<'store> {
     }
     pub(super) fn commit_cached_peer_state(
         &self,
-        summary: &hub_store::DocumentSummary,
+        summary: &DocumentSummary,
         authority: &hub_store::PeerCommitAuthority,
         update: &PeerSyncStateUpdate,
     ) -> Result<PeerSyncStateSnapshot, DocumentRegistryError> {
@@ -90,43 +80,215 @@ impl<'store> DocumentRegistry<'store> {
             .repository
             .commit_peer_state_only_summary(summary, authority, update)?)
     }
-    pub(super) fn generate_from_cache(
+
+    /// Cold-loads and verifies the stored document outside the owner lock when
+    /// the cache cannot serve its current summary, so sessions of one document
+    /// never serialize history loads. Nothing is preloaded for a cache hit or a
+    /// document that does not exist yet.
+    pub(super) fn preload(
         &self,
         descriptor: &AccountDocumentDescriptor,
         actor: &DocumentActor,
         limits: DocumentLimits,
         peer_key: PeerSyncKey,
-        state: &mut automerge::sync::State,
-    ) -> Result<
-        Option<(
-            Option<automerge::sync::Message>,
-            Option<PeerSyncStateSnapshot>,
-        )>,
-        DocumentRegistryError,
-    > {
-        let Some(cache) = self.cache.filter(|cache| cache.enabled()) else {
+    ) -> Result<Option<PreloadedDocument>, DocumentRegistryError> {
+        let stored_descriptor = to_store_descriptor(descriptor)?;
+        if let Some(cache) = self.cache.filter(|cache| cache.enabled())
+            && let (Some(summary), _) = self.repository.summary_with_peer_sync_state(
+                descriptor.account_id,
+                descriptor.document_id,
+                peer_key,
+            )?
+            && cache.contains(&summary, actor, limits)
+        {
+            return Ok(None);
+        }
+        let Some(snapshot) = self
+            .repository
+            .get(descriptor.account_id, descriptor.document_id)?
+        else {
             return Ok(None);
         };
+        self.load_snapshot(descriptor, &stored_descriptor, actor, limits, snapshot)
+            .map(|(document, summary)| Some(PreloadedDocument { document, summary }))
+    }
+
+    /// Runs `run` on this peer's verified document: the cached object for the
+    /// exact stored summary, else a document preloaded at that same summary,
+    /// else one cold load. A loaded document is admitted to the cache
+    /// afterwards unless `run` discards it. Nothing is forked or copied; `run`
+    /// mutates in place and reports how it left the document.
+    pub(super) fn with_peer_document<T>(
+        &self,
+        descriptor: &AccountDocumentDescriptor,
+        actor: &DocumentActor,
+        limits: DocumentLimits,
+        peer_key: PeerSyncKey,
+        preloaded: Option<PreloadedDocument>,
+        run: impl FnOnce(PeerDocument<'_>) -> (T, CachedUpdate),
+    ) -> Result<T, DocumentRegistryError> {
+        let stored_descriptor = to_store_descriptor(descriptor)?;
         let (summary, peer_state) = self.repository.summary_with_peer_sync_state(
             descriptor.account_id,
             descriptor.document_id,
             peer_key,
         )?;
-        let Some(summary) = summary else {
-            if peer_state.is_some() {
-                return Err(DocumentRegistryError::PeerStateWithoutDocument);
-            }
-            return Ok(None);
-        };
-        if summary.descriptor != to_store_descriptor(descriptor)? {
+        if summary.is_none() && peer_state.is_some() {
+            return Err(DocumentRegistryError::PeerStateWithoutDocument);
+        }
+        if summary
+            .as_ref()
+            .is_some_and(|summary| summary.descriptor != stored_descriptor)
+        {
             return Err(DocumentRegistryError::DescriptorMismatch);
         }
-        Ok(cache
-            .with_document(&summary, actor, limits, |document| {
-                document.generate_sync_message(state)
+        let mut run = Some(run);
+        let mut peer_state = Some(peer_state);
+        if let (Some(cache), Some(summary)) =
+            (self.cache.filter(|cache| cache.enabled()), summary.as_ref())
+            && let Some(value) = cache.update(summary, actor, limits, |document| {
+                let run = run.take().expect("cache runs a hit once");
+                run(PeerDocument {
+                    document,
+                    summary: Some(summary),
+                    peer_state: peer_state.take().flatten(),
+                })
             })
-            .map(|message| (message, peer_state)))
+        {
+            return Ok(value);
+        }
+        let run = run.take().expect("a cache miss leaves the run unused");
+        let preloaded = preloaded.filter(|preloaded| summary.as_ref() == Some(&preloaded.summary));
+        let (mut document, summary, peer_state) = match preloaded {
+            Some(preloaded) => (
+                preloaded.document,
+                Some(preloaded.summary),
+                peer_state.take().flatten(),
+            ),
+            None => {
+                let loaded = self.repository.get_with_peer_sync_state(
+                    descriptor.account_id,
+                    descriptor.document_id,
+                    peer_key,
+                )?;
+                if loaded.document.is_none() && loaded.peer_state.is_some() {
+                    return Err(DocumentRegistryError::PeerStateWithoutDocument);
+                }
+                match loaded.document {
+                    Some(snapshot) => {
+                        let (document, summary) = self.load_snapshot(
+                            descriptor,
+                            &stored_descriptor,
+                            actor,
+                            limits,
+                            snapshot,
+                        )?;
+                        (document, Some(summary), loaded.peer_state)
+                    }
+                    None => (
+                        SignedOpDocument::create(descriptor.clone(), actor.clone(), limits)?,
+                        None,
+                        loaded.peer_state,
+                    ),
+                }
+            }
+        };
+        let (value, update) = run(PeerDocument {
+            document: &mut document,
+            summary: summary.as_ref(),
+            peer_state,
+        });
+        let admitted = match update {
+            CachedUpdate::Unchanged => summary,
+            CachedUpdate::Committed(summary) => Some(summary),
+            CachedUpdate::Discard => None,
+        };
+        if let (Some(cache), Some(summary)) = (self.cache, admitted) {
+            cache.remember(summary, actor.clone(), limits, document);
+        }
+        Ok(value)
     }
+
+    fn load_snapshot(
+        &self,
+        descriptor: &AccountDocumentDescriptor,
+        stored_descriptor: &DocumentDescriptor,
+        actor: &DocumentActor,
+        limits: DocumentLimits,
+        snapshot: hub_store::DocumentSnapshot,
+    ) -> Result<(SignedOpDocument, DocumentSummary), DocumentRegistryError> {
+        if snapshot.descriptor != *stored_descriptor {
+            return Err(DocumentRegistryError::DescriptorMismatch);
+        }
+        let mut document =
+            SignedOpDocument::load(descriptor.clone(), actor.clone(), &snapshot.bytes, limits)?;
+        if canonical_heads(document.heads()) != snapshot.heads {
+            return Err(DocumentRegistryError::PersistedHeadsMismatch);
+        }
+        if let Some(cache) = self.cache {
+            cache.cold_load(document.metrics().change_count, snapshot.bytes.len());
+        }
+        let summary = DocumentSummary {
+            descriptor: snapshot.descriptor,
+            revision: snapshot.revision,
+            heads: snapshot.heads,
+            byte_len: snapshot.bytes.len(),
+        };
+        Ok((document, summary))
+    }
+
+    /// Commits a validated received document change and one peer state in one
+    /// store transaction: appended delta bytes or a full replacement.
+    pub(super) fn commit_peer_receive(
+        &self,
+        document: &mut SignedOpDocument,
+        summary: Option<&DocumentSummary>,
+        persist: DocumentPersist,
+        expected_authority: &hub_store::PeerCommitAuthority,
+        peer_update: &PeerSyncStateUpdate,
+    ) -> Result<(DocumentSummary, PeerSyncStateSnapshot), DocumentRegistryError> {
+        let descriptor = to_store_descriptor(document.descriptor())?;
+        let heads = canonical_heads(document.heads());
+        match persist {
+            DocumentPersist::Append(appended) => {
+                let summary = summary.ok_or(DocumentRegistryError::CommitNeedsPersistedDocument)?;
+                if summary.descriptor != descriptor {
+                    return Err(DocumentRegistryError::DescriptorMismatch);
+                }
+                let commit = self.repository.compare_and_append_with_peer_state(
+                    summary,
+                    expected_authority,
+                    &heads,
+                    &appended,
+                    peer_update,
+                )?;
+                Ok((commit.document, commit.peer_state))
+            }
+            DocumentPersist::Replace(bytes) => {
+                let commit = self.repository.compare_and_replace_with_peer_state(
+                    &descriptor,
+                    summary.map(|summary| summary.revision),
+                    expected_authority,
+                    &heads,
+                    &bytes,
+                    peer_update,
+                )?;
+                let peer_state = commit
+                    .peer_states
+                    .into_iter()
+                    .find(|state| state.key == peer_update.key)
+                    .ok_or(DocumentRegistryError::CommittedPeerStateMissing)?;
+                let summary = DocumentSummary {
+                    descriptor: commit.document.descriptor,
+                    revision: commit.document.revision,
+                    heads: commit.document.heads,
+                    byte_len: commit.document.bytes.len(),
+                };
+                Ok((summary, peer_state))
+            }
+        }
+    }
+
     #[must_use]
     pub fn new(store: &'store Store) -> Self {
         Self {
@@ -175,84 +337,6 @@ impl<'store> DocumentRegistry<'store> {
         })
     }
 
-    pub fn load_for_peer(
-        &self,
-        descriptor: AccountDocumentDescriptor,
-        actor: DocumentActor,
-        limits: DocumentLimits,
-        peer_key: PeerSyncKey,
-    ) -> Result<(PersistedSignedOpDocument, Option<PeerSyncStateSnapshot>), DocumentRegistryError>
-    {
-        let stored_descriptor = to_store_descriptor(&descriptor)?;
-        if let Some(cache) = self.cache.filter(|cache| cache.enabled()) {
-            let (summary, peer_state) = self.repository.summary_with_peer_sync_state(
-                descriptor.account_id,
-                descriptor.document_id,
-                peer_key,
-            )?;
-            if summary.is_none() && peer_state.is_some() {
-                return Err(DocumentRegistryError::PeerStateWithoutDocument);
-            }
-            if let Some(summary) = summary {
-                if summary.descriptor != stored_descriptor {
-                    return Err(DocumentRegistryError::DescriptorMismatch);
-                }
-                if let Some(document) = cache.get(&summary, &actor, limits) {
-                    return Ok((
-                        PersistedSignedOpDocument {
-                            document,
-                            revision: Some(summary.revision),
-                        },
-                        peer_state,
-                    ));
-                }
-            }
-        }
-        let loaded = self.repository.get_with_peer_sync_state(
-            descriptor.account_id,
-            descriptor.document_id,
-            peer_key,
-        )?;
-        if loaded.document.is_none() && loaded.peer_state.is_some() {
-            return Err(DocumentRegistryError::PeerStateWithoutDocument);
-        }
-        let persisted = match loaded.document {
-            Some(snapshot) => {
-                if snapshot.descriptor != stored_descriptor {
-                    return Err(DocumentRegistryError::DescriptorMismatch);
-                }
-                let mut document =
-                    SignedOpDocument::load(descriptor, actor.clone(), &snapshot.bytes, limits)?;
-                if canonical_heads(document.heads()) != snapshot.heads {
-                    return Err(DocumentRegistryError::PersistedHeadsMismatch);
-                }
-                if let Some(cache) = self.cache {
-                    cache.cold_load(document.metrics().change_count, snapshot.bytes.len());
-                    cache.remember(
-                        hub_store::DocumentSummary {
-                            descriptor: snapshot.descriptor.clone(),
-                            revision: snapshot.revision,
-                            heads: snapshot.heads.clone(),
-                            byte_len: snapshot.bytes.len(),
-                        },
-                        actor.clone(),
-                        limits,
-                        &mut document,
-                    );
-                }
-                PersistedSignedOpDocument {
-                    document,
-                    revision: Some(snapshot.revision),
-                }
-            }
-            None => PersistedSignedOpDocument {
-                document: SignedOpDocument::create(descriptor, actor, limits)?,
-                revision: None,
-            },
-        };
-        Ok((persisted, loaded.peer_state))
-    }
-
     /// Persists local state and atomically clears reusable peer sync state.
     pub(super) fn persist_and_clear_peer_states(
         &self,
@@ -266,77 +350,6 @@ impl<'store> DocumentRegistry<'store> {
                 .compare_and_replace(&descriptor, persisted.revision, &heads, &bytes)?;
         persisted.revision = Some(snapshot.revision);
         Ok(snapshot.revision)
-    }
-
-    pub(super) fn commit_peer_candidate(
-        &self,
-        persisted: &mut PersistedSignedOpDocument,
-        mut candidate: SignedOpDocument,
-        bytes: Vec<u8>,
-        expected_authority: &hub_store::PeerCommitAuthority,
-        peer_update: PeerSyncStateUpdate,
-    ) -> Result<PeerSyncStateSnapshot, DocumentRegistryError> {
-        if candidate.descriptor() != persisted.document.descriptor() {
-            return Err(DocumentRegistryError::DescriptorMismatch);
-        }
-        let descriptor = to_store_descriptor(candidate.descriptor())?;
-        let heads = canonical_heads(candidate.heads());
-        let commit = self.repository.compare_and_replace_with_peer_state(
-            &descriptor,
-            persisted.revision,
-            expected_authority,
-            &heads,
-            &bytes,
-            &peer_update,
-        )?;
-        let peer_state = commit
-            .peer_states
-            .into_iter()
-            .find(|state| state.key == peer_update.key)
-            .ok_or(DocumentRegistryError::CommittedPeerStateMissing)?;
-        persisted.document = candidate;
-        persisted.set_revision(commit.document.revision);
-        if let Some(cache) = self.cache {
-            let actor = persisted.document.actor().clone();
-            let limits = persisted.document.limits();
-            cache.remember(
-                hub_store::DocumentSummary {
-                    descriptor: commit.document.descriptor.clone(),
-                    revision: commit.document.revision,
-                    heads: commit.document.heads.clone(),
-                    byte_len: commit.document.bytes.len(),
-                },
-                actor,
-                limits,
-                &mut persisted.document,
-            );
-        }
-        Ok(peer_state)
-    }
-
-    pub(super) fn commit_peer_state_only(
-        &self,
-        persisted: &mut PersistedSignedOpDocument,
-        expected_authority: &hub_store::PeerCommitAuthority,
-        peer_update: PeerSyncStateUpdate,
-    ) -> Result<PeerSyncStateSnapshot, DocumentRegistryError> {
-        let descriptor = to_store_descriptor(persisted.document.descriptor())?;
-        let expected_revision = persisted
-            .revision()
-            .ok_or(DocumentRegistryError::PeerStateOnlyNeedsDocument)?;
-        let commit = self.repository.commit_peer_state_only(
-            &descriptor,
-            expected_revision,
-            expected_authority,
-            &peer_update,
-        )?;
-        let peer_state = commit
-            .peer_states
-            .into_iter()
-            .find(|state| state.key == peer_update.key)
-            .ok_or(DocumentRegistryError::CommittedPeerStateMissing)?;
-        persisted.set_revision(commit.document.revision);
-        Ok(peer_state)
     }
 }
 
@@ -390,8 +403,8 @@ pub enum DocumentRegistryError {
     PersistedHeadsMismatch,
     #[error("peer sync state exists without its document")]
     PeerStateWithoutDocument,
-    #[error("peer-state-only commit requires a persisted document")]
-    PeerStateOnlyNeedsDocument,
+    #[error("peer-state-only or appended commit requires a persisted document")]
+    CommitNeedsPersistedDocument,
     #[error("atomic document commit omitted the updated peer sync state")]
     CommittedPeerStateMissing,
     #[error(transparent)]

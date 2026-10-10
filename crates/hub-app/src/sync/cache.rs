@@ -15,9 +15,15 @@ struct Key {
     actor: DocumentActor,
     limits: DocumentLimits,
 }
+// The parsed document and the exact stored summary it represents, checked
+// under the slot lock: an in-place update re-keys or discards it atomically.
+struct Slot {
+    summary: Option<DocumentSummary>,
+    document: SignedOpDocument,
+}
 struct Entry {
     key: Key,
-    document: Arc<Mutex<SignedOpDocument>>,
+    slot: Arc<Mutex<Slot>>,
     charge: usize,
     used: u64,
 }
@@ -26,6 +32,16 @@ struct State {
     entries: Vec<Entry>,
     clock: u64,
     charge: usize,
+}
+
+/// How an in-place update left a cached document.
+pub(crate) enum CachedUpdate {
+    /// No document change: the entry still represents its summary.
+    Unchanged,
+    /// The store committed the document at this summary.
+    Committed(DocumentSummary),
+    /// The document may hold changes the store does not: never reuse it.
+    Discard,
 }
 
 /// Four entries and a conservative charge ceiling bound retention of parsed
@@ -41,6 +57,7 @@ pub(crate) struct VerifiedDocumentCache {
     candidate_extractions: AtomicU64,
     candidate_changes: AtomicU64,
     serialized_bytes: AtomicU64,
+    full_saves: AtomicU64,
     validation_delta: AtomicU64,
     validation_fallbacks: AtomicU64,
     validation_decoded_changes: AtomicU64,
@@ -59,6 +76,7 @@ impl Default for VerifiedDocumentCache {
             candidate_extractions: AtomicU64::new(0),
             candidate_changes: AtomicU64::new(0),
             serialized_bytes: AtomicU64::new(0),
+            full_saves: AtomicU64::new(0),
             validation_delta: AtomicU64::new(0),
             validation_fallbacks: AtomicU64::new(0),
             validation_decoded_changes: AtomicU64::new(0),
@@ -76,7 +94,10 @@ pub struct DocumentSchemaCacheWork {
     pub copied_document_bytes: u64,
     pub successful_candidate_extractions: u64,
     pub successful_candidate_decoded_changes: u64,
+    /// Bytes encoded for persistence: appended deltas plus full saves.
     pub successful_candidate_serialized_bytes: u64,
+    /// Whole-document saves: first persistence, compaction or an unknown delta.
+    pub successful_candidate_full_saves: u64,
     /// Actual attempted schema work, including rejected deltas.
     pub candidate_delta_validations: u64,
     pub candidate_full_fallbacks: u64,
@@ -92,10 +113,25 @@ impl VerifiedDocumentCache {
         limits: DocumentLimits,
         run: impl FnOnce(&mut SignedOpDocument) -> T,
     ) -> Option<T> {
+        self.update(summary, actor, limits, |document| {
+            (run(document), CachedUpdate::Unchanged)
+        })
+    }
+
+    /// Runs `run` on the cached document for this exact summary while holding
+    /// its slot, so an in-place apply, store commit and re-key are atomic to
+    /// every other reader of the entry.
+    pub(crate) fn update<T>(
+        &self,
+        summary: &DocumentSummary,
+        actor: &DocumentActor,
+        limits: DocumentLimits,
+        run: impl FnOnce(&mut SignedOpDocument) -> (T, CachedUpdate),
+    ) -> Option<T> {
         if !self.enabled() {
             return None;
         }
-        let document = {
+        let slot = {
             let mut state = self.state.lock().ok()?;
             state.clock = state.clock.saturating_add(1);
             let clock = state.clock;
@@ -105,11 +141,78 @@ impl VerifiedDocumentCache {
                     && entry.key.limits == limits
             })?;
             entry.used = clock;
-            Arc::clone(&entry.document)
+            Arc::clone(&entry.slot)
         };
-        let mut document = document.lock().ok()?;
+        // A poisoned parsed object is a cache miss, never trusted recovery.
+        let mut guard = slot.lock().ok()?;
+        if guard.summary.as_ref() != Some(summary) {
+            return None;
+        }
         self.hits.fetch_add(1, Ordering::Relaxed);
-        Some(run(&mut document))
+        let (value, update) = run(&mut guard.document);
+        match update {
+            CachedUpdate::Unchanged => {}
+            CachedUpdate::Committed(next) => {
+                let charge = admission_charge(&guard.document);
+                let Ok(mut state) = self.state.lock() else {
+                    guard.summary = None;
+                    return Some(value);
+                };
+                let Some(index) = state
+                    .entries
+                    .iter()
+                    .position(|entry| Arc::ptr_eq(&entry.slot, &slot))
+                else {
+                    guard.summary = None;
+                    return Some(value);
+                };
+                match charge {
+                    Some(charge) => {
+                        guard.summary = Some(next.clone());
+                        let entry = &mut state.entries[index];
+                        entry.key.summary = next;
+                        entry.charge = charge;
+                        state.charge = state.entries.iter().map(|entry| entry.charge).sum();
+                        evict_over_charge(&mut state);
+                    }
+                    None => {
+                        guard.summary = None;
+                        let removed = state.entries.remove(index);
+                        state.charge -= removed.charge;
+                    }
+                }
+            }
+            CachedUpdate::Discard => {
+                guard.summary = None;
+                if let Ok(mut state) = self.state.lock()
+                    && let Some(index) = state
+                        .entries
+                        .iter()
+                        .position(|entry| Arc::ptr_eq(&entry.slot, &slot))
+                {
+                    let removed = state.entries.remove(index);
+                    state.charge -= removed.charge;
+                }
+            }
+        }
+        Some(value)
+    }
+    /// Whether an entry is keyed by this exact summary: a hint that takes no
+    /// document lock, so a later `update` may still miss.
+    pub(crate) fn contains(
+        &self,
+        summary: &DocumentSummary,
+        actor: &DocumentActor,
+        limits: DocumentLimits,
+    ) -> bool {
+        self.enabled()
+            && self.state.lock().is_ok_and(|state| {
+                state.entries.iter().any(|entry| {
+                    entry.key.summary == *summary
+                        && entry.key.actor == *actor
+                        && entry.key.limits == limits
+                })
+            })
     }
     pub(crate) fn enabled(&self) -> bool {
         self.enabled.load(Ordering::Relaxed)
@@ -119,7 +222,12 @@ impl VerifiedDocumentCache {
         self.changes.fetch_add(changes as u64, Ordering::Relaxed);
         self.copied_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
     }
-    pub(crate) fn candidate_work(&self, changes: Option<usize>, serialized_bytes: usize) {
+    pub(crate) fn candidate_work(
+        &self,
+        changes: Option<usize>,
+        serialized_bytes: usize,
+        full_save: bool,
+    ) {
         if let Some(changes) = changes {
             self.candidate_extractions.fetch_add(1, Ordering::Relaxed);
             self.candidate_changes
@@ -127,6 +235,9 @@ impl VerifiedDocumentCache {
         }
         self.serialized_bytes
             .fetch_add(serialized_bytes as u64, Ordering::Relaxed);
+        if full_save {
+            self.full_saves.fetch_add(1, Ordering::Relaxed);
+        }
     }
     pub(crate) fn candidate_validation_work(
         &self,
@@ -153,6 +264,7 @@ impl VerifiedDocumentCache {
             successful_candidate_extractions: self.candidate_extractions.load(Ordering::Relaxed),
             successful_candidate_decoded_changes: self.candidate_changes.load(Ordering::Relaxed),
             successful_candidate_serialized_bytes: self.serialized_bytes.load(Ordering::Relaxed),
+            successful_candidate_full_saves: self.full_saves.load(Ordering::Relaxed),
             candidate_delta_validations: self.validation_delta.load(Ordering::Relaxed),
             candidate_full_fallbacks: self.validation_fallbacks.load(Ordering::Relaxed),
             candidate_decoded_changes: self.validation_decoded_changes.load(Ordering::Relaxed),
@@ -162,58 +274,21 @@ impl VerifiedDocumentCache {
             candidate_touched_values: self.validation_touched_values.load(Ordering::Relaxed),
         }
     }
-    pub(crate) fn get(
-        &self,
-        summary: &DocumentSummary,
-        actor: &DocumentActor,
-        limits: DocumentLimits,
-    ) -> Option<SignedOpDocument> {
-        if !self.enabled() {
-            return None;
-        }
-        let document = {
-            let mut state = self.state.lock().ok()?;
-            state.clock = state.clock.saturating_add(1);
-            let clock = state.clock;
-            let entry = state.entries.iter_mut().find(|entry| {
-                entry.key.summary == *summary
-                    && entry.key.actor == *actor
-                    && entry.key.limits == limits
-            })?;
-            entry.used = clock;
-            Arc::clone(&entry.document)
-        };
-        // A poisoned parsed object is a cache miss, never trusted recovery.
-        let mut document = document.lock().ok()?;
-        self.hits.fetch_add(1, Ordering::Relaxed);
-        Some(document.fork_candidate())
-    }
 
+    /// Admits a verified document by moving it in; nothing is forked or copied.
     pub(crate) fn remember(
         &self,
         summary: DocumentSummary,
         actor: DocumentActor,
         limits: DocumentLimits,
-        document: &mut SignedOpDocument,
+        document: SignedOpDocument,
     ) {
         if !self.enabled() {
             return;
         }
-        let metrics = document.metrics();
-        let actors = document.cache_actor_count();
-        // Mutable Automerge sync queries memoize causal clocks. Charge their
-        // worst actor cardinality as well as the baseline graph/operation data.
-        let per_change = 512usize.saturating_add(actors.saturating_mul(64));
-        let charge = metrics
-            .document_bytes
-            .saturating_mul(4)
-            .saturating_add(metrics.canonical_bytes.saturating_mul(2))
-            .saturating_add(metrics.change_count.saturating_mul(per_change))
-            .saturating_add(metrics.automerge_operation_count.saturating_mul(1024));
-        if charge > MAX_CHARGE {
+        let Some(charge) = admission_charge(&document) else {
             return;
-        }
-        let candidate = Arc::new(Mutex::new(document.fork_candidate()));
+        };
         let Ok(mut state) = self.state.lock() else {
             return;
         };
@@ -235,29 +310,61 @@ impl VerifiedDocumentCache {
             && (state.entries.len() >= MAX_ENTRIES
                 || state.charge.saturating_add(charge) > MAX_CHARGE)
         {
-            let oldest = state
-                .entries
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, entry)| entry.used)
-                .map(|(index, _)| index)
-                .unwrap();
-            let removed = state.entries.remove(oldest);
-            state.charge -= removed.charge;
+            evict_oldest(&mut state);
         }
         state.clock = state.clock.saturating_add(1);
         let used = state.clock;
         state.entries.push(Entry {
             key: Key {
-                summary,
+                summary: summary.clone(),
                 actor,
                 limits,
             },
-            document: candidate,
+            slot: Arc::new(Mutex::new(Slot {
+                summary: Some(summary),
+                document,
+            })),
             charge,
             used,
         });
         state.charge += charge;
+    }
+}
+
+/// Conservative retention charge, or `None` when the document is unstamped
+/// or over the ceiling. An unstamped fresh document is a miss; never trust
+/// caller cardinality or reconstruct full metadata on the admission path.
+fn admission_charge(document: &SignedOpDocument) -> Option<usize> {
+    let metrics = document.metrics();
+    let (actors, actor_metadata_charge) = document.cache_actor_metadata()?;
+    // Mutable Automerge sync queries memoize causal clocks. Charge their
+    // worst actor cardinality as well as the baseline graph/operation data.
+    let per_change = 512usize.saturating_add(actors.saturating_mul(64));
+    let charge = metrics
+        .document_bytes
+        .saturating_mul(4)
+        .saturating_add(metrics.canonical_bytes.saturating_mul(2))
+        .saturating_add(metrics.change_count.saturating_mul(per_change))
+        .saturating_add(metrics.automerge_operation_count.saturating_mul(1024))
+        .saturating_add(actor_metadata_charge);
+    (charge <= MAX_CHARGE).then_some(charge)
+}
+
+fn evict_oldest(state: &mut State) {
+    let oldest = state
+        .entries
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, entry)| entry.used)
+        .map(|(index, _)| index)
+        .unwrap();
+    let removed = state.entries.remove(oldest);
+    state.charge -= removed.charge;
+}
+
+fn evict_over_charge(state: &mut State) {
+    while state.charge > MAX_CHARGE && !state.entries.is_empty() {
+        evict_oldest(state);
     }
 }
 
@@ -272,5 +379,125 @@ impl crate::HubApp {
     }
     pub fn document_schema_cache_work(&self) -> DocumentSchemaCacheWork {
         self.document_cache.work()
+    }
+}
+
+#[cfg(test)]
+mod actor_stamp_tests {
+    use super::*;
+    use crate::sync::AccountDocumentDescriptor;
+    use automerge::{ActorId, AutoCommit, transaction::CommitOptions};
+    use hub_core::ids::{AccountId, DeviceId};
+
+    fn descriptor() -> AccountDocumentDescriptor {
+        AccountDocumentDescriptor::account_core(AccountId::from_bytes([1; 32])).unwrap()
+    }
+
+    fn actor() -> DocumentActor {
+        DocumentActor::new(DeviceId::from_bytes([2; 32]), 1).unwrap()
+    }
+
+    fn fixture(changes: usize, unique_actors: bool) -> SignedOpDocument {
+        let mut raw = AutoCommit::new();
+        for index in 0..changes {
+            let actor_index = if unique_actors { index } else { 0 };
+            raw.set_actor(ActorId::from(actor_index.to_le_bytes().to_vec()));
+            raw.empty_change(CommitOptions::default());
+        }
+        let bytes = raw.save_nocompress();
+        SignedOpDocument::load(descriptor(), actor(), &bytes, DocumentLimits::production()).unwrap()
+    }
+
+    fn summary(document: &mut SignedOpDocument, revision: u64) -> DocumentSummary {
+        let descriptor = document.descriptor().clone();
+        DocumentSummary {
+            descriptor: hub_store::DocumentDescriptor::new(descriptor.account_id, descriptor.body)
+                .unwrap(),
+            revision,
+            heads: document.heads().into_iter().map(|head| head.0).collect(),
+            byte_len: document.metrics().document_bytes,
+        }
+    }
+
+    fn cached(cache: &VerifiedDocumentCache, summary: &DocumentSummary) -> bool {
+        cache
+            .with_document(summary, &actor(), DocumentLimits::production(), |_| ())
+            .is_some()
+    }
+
+    #[test]
+    fn actor_cardinality_charge_refuses_large_history_and_preserves_context_keys() {
+        let cache = VerifiedDocumentCache::default();
+        let limits = DocumentLimits::production();
+        // Equal change counts; real actor diversity makes the existing per-change
+        // clock bound exceed 128 MiB without manufacturing caller metrics.
+        let mut diverse = fixture(1_500, true);
+        assert_eq!(diverse.cache_actor_metadata().unwrap().0, 1_500);
+        let diverse_summary = summary(&mut diverse, 1);
+        cache.remember(diverse_summary.clone(), actor(), limits, diverse);
+        assert!(!cached(&cache, &diverse_summary));
+        assert!(cache.state.lock().unwrap().entries.is_empty());
+
+        let mut repeated = fixture(1_500, false);
+        assert_eq!(repeated.cache_actor_metadata().unwrap().0, 1);
+        let repeated_summary = summary(&mut repeated, 1);
+        cache.remember(repeated_summary.clone(), actor(), limits, repeated);
+        assert!(cached(&cache, &repeated_summary));
+        assert!(cache.state.lock().unwrap().charge <= MAX_CHARGE);
+        let other_actor = DocumentActor::new(DeviceId::from_bytes([3; 32]), 1).unwrap();
+        assert!(
+            cache
+                .with_document(&repeated_summary, &other_actor, limits, |_| ())
+                .is_none()
+        );
+        let other_limits =
+            DocumentLimits::bounded(16 * 1024 * 1024, 2_000, 262_144, 16 * 1024 * 1024, 65_536)
+                .unwrap();
+        assert!(
+            cache
+                .with_document(&repeated_summary, &actor(), other_limits, |_| ())
+                .is_none()
+        );
+        let mut stale = repeated_summary.clone();
+        stale.revision += 1;
+        assert!(!cached(&cache, &stale));
+    }
+
+    #[test]
+    fn unstamped_fresh_document_is_not_admitted() {
+        let limits = DocumentLimits::production();
+        let mut document = SignedOpDocument::create(descriptor(), actor(), limits).unwrap();
+        assert!(document.cache_actor_metadata().is_none());
+        let expected = summary(&mut document, 1);
+        let cache = VerifiedDocumentCache::default();
+        cache.remember(expected.clone(), actor(), limits, document);
+        assert!(!cached(&cache, &expected));
+    }
+
+    #[test]
+    fn in_place_update_rekeys_committed_documents_and_drops_discarded_ones() {
+        let cache = VerifiedDocumentCache::default();
+        let limits = DocumentLimits::production();
+        let mut document = fixture(4, false);
+        let first = summary(&mut document, 1);
+        cache.remember(first.clone(), actor(), limits, document);
+        let mut second = first.clone();
+        second.revision = 2;
+        assert_eq!(
+            cache.update(&first, &actor(), limits, |_| {
+                ((), CachedUpdate::Committed(second.clone()))
+            }),
+            Some(())
+        );
+        assert!(!cached(&cache, &first));
+        assert!(cached(&cache, &second));
+        assert_eq!(
+            cache.update(&second, &actor(), limits, |_| ((), CachedUpdate::Discard)),
+            Some(())
+        );
+        assert!(!cached(&cache, &second));
+        let state = cache.state.lock().unwrap();
+        assert!(state.entries.is_empty());
+        assert_eq!(state.charge, 0);
     }
 }
