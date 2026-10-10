@@ -6,7 +6,7 @@ use hub_core::{
     packet::PacketEnvelope,
     profile_card::{PROFILE_CARD_CONTENT_TYPE, ProfileCard},
     receipt::Receipt,
-    restore_locator::{RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE, RestoreRendezvousGrant},
+    restore_locator::{RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE, SignedRestoreRendezvousGrant},
     stream::{StreamAccept, StreamOffer, StreamReject, StreamStop},
     wire::{ContactState, PacketKind, PayloadClass},
 };
@@ -890,40 +890,53 @@ impl<'store> InboxRepository<'store> {
     }
 
     /// P-ACCOUNT-BACKUP restore locators: records a restore rendezvous grant packet from an
-    /// accepted contact and keeps the grant (`crate::restore_rendezvous_grants`) in the same
-    /// commit, replacing an older one of that contact. Only the sending account's own grant, for
-    /// the receiving account, is taken.
+    /// accepted contact and keeps the grant (`crate::restore_rendezvous_grants`), sealed to
+    /// `local_device`, in the same commit, replacing an older one of that contact. Only the
+    /// sending account's own grant for the receiving account, signed by the sender's account
+    /// root, is taken: a device key -- a stolen sibling's included -- cannot hand out one. A grant
+    /// from a contact the receiver blocks is receipted and not kept.
     pub fn receive_restore_rendezvous_grant_with_prepared_authority<F>(
         &self,
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,
+        local_device: &DeviceKeyBundle,
         plaintext: &[u8],
+        entropy: &mut impl EntropySource,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        if !verified.matches_plaintext(plaintext) {
+        if !verified.matches_plaintext(plaintext)
+            || local_device.device_id() != verified.receiving_device()
+            || local_device.generation() != verified.receiving_device_generation()
+        {
             return Err(InboxStoreError::InvalidRestoreRendezvousGrantCarrier);
         }
-        let grant = decode_canonical_body::<RestoreRendezvousGrant>(plaintext)
+        let signed = decode_canonical_body::<SignedRestoreRendezvousGrant>(plaintext)
             .map_err(|_| InboxStoreError::InvalidRestoreRendezvousGrantCarrier)?;
         let envelope = verified.envelope();
         if envelope.kind != PacketKind::GENERIC
             || envelope.content_type.as_str() != RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE
             || envelope.schema_version != 1
             || envelope.payload_class != PayloadClass::INLINE
-            || grant.owner != envelope.from_account
-            || grant.holder != envelope.to_account
+            || signed.grant.owner != envelope.from_account
+            || signed.grant.holder != envelope.to_account
+            || hub_crypto::verify_restore_rendezvous_grant(&signed).is_err()
         {
             return Err(InboxStoreError::InvalidRestoreRendezvousGrantCarrier);
         }
+        let sealed = hub_crypto::seal_rendezvous_grant(local_device, &signed.grant, entropy)
+            .map_err(|_| InboxStoreError::InvalidRestoreRendezvousGrantCarrier)?;
+        let (owner, holder) = (signed.grant.owner, signed.grant.holder);
         self.receive_with_prepared_authority_hook(
             verified,
             prepared_authority,
             build_receipt,
             move |write| {
-                crate::restore_rendezvous_grants::keep_held_grant_in_write(write, &grant)?;
+                if !crate::account_blocks::is_blocked_in_write(write, holder, owner)? {
+                    crate::restore_rendezvous_grants::keep_held_grant_in_write(write, &sealed)?;
+                }
                 Ok(())
             },
         )

@@ -113,10 +113,19 @@ impl AccountProtocolServer {
         Ok((server, runtime.expect("content runtime requested")))
     }
 
+    /// The recovery service's context, and the restore rendezvous grants due this session,
+    /// signed while the root is open here (`crate::account_restore::friends::GrantIssuer`): the
+    /// network's start is the only time the root opens for either.
     async fn load_recovery_context(
         app: &Arc<HubApp>,
         account_id: AccountId,
-    ) -> Result<AccountRecoveryContext, AccountProtocolServerError> {
+    ) -> Result<
+        (
+            AccountRecoveryContext,
+            Option<crate::account_restore::friends::GrantIssuer>,
+        ),
+        AccountProtocolServerError,
+    > {
         let root = if let Some(root) = app
             .app_password_open_root(account_id)
             .map_err(AccountProtocolServerError::AppPassword)?
@@ -132,8 +141,9 @@ impl AccountProtocolServer {
             return Err(AccountProtocolServerError::RecoveryRootMismatch);
         }
         let material = root.recovery_material()?;
+        let grants = crate::account_restore::friends::GrantIssuer::prepare(app, account_id, &root);
         root.lock();
-        Ok(AccountRecoveryContext::load(app, material)?)
+        Ok((AccountRecoveryContext::load(app, material)?, grants))
     }
 
     async fn start_inner(
@@ -146,21 +156,21 @@ impl AccountProtocolServer {
         let unlocked = app.unlock_local_device_platform_user().await?;
         // Direct capability-authenticated recovery also works on local-only
         // endpoints. Discovery remains separately disabled in LocalOnly mode.
-        let recovery = if app.has_local_root(unlocked.identity().account_id())? {
+        let (recovery, restore_grants) = if app.has_local_root(unlocked.identity().account_id())? {
             // The recovery service is optional: a device that cannot offer it still runs
             // every other protocol.
             match Self::load_recovery_context(&app, unlocked.identity().account_id()).await {
-                Ok(context) => Some(context),
+                Ok((context, grants)) => (Some(context), grants),
                 Err(error) => {
                     tracing::warn!(
                         ?error,
                         "account network: the account recovery service is off on this device"
                     );
-                    None
+                    (None, None)
                 }
             }
         } else {
-            None
+            (None, None)
         };
         run_protocol_bind_hook(&app, unlocked.identity().account_id())?;
         let node = unlocked.bind_account_runtime(&app, mode, relays).await?;
@@ -424,6 +434,7 @@ impl AccountProtocolServer {
                 mode,
                 identity.account_id(),
                 Arc::clone(&device),
+                restore_grants,
             )
         });
         Ok((

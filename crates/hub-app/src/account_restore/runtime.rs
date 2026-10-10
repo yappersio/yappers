@@ -23,6 +23,9 @@ const LOCATOR_RENEW_DELAY: Duration = Duration::from_secs(1);
 /// One friend's history read, connection included; a silent candidate frees
 /// its slot after this.
 const FRIEND_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long other friends may still answer after the first verified friend history, never
+/// past the locator's lifetime; the freshest history of the window wins.
+const FRIEND_HISTORY_GRACE: Duration = Duration::from_secs(20);
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountRestoreError {
@@ -554,6 +557,53 @@ async fn run(
     }
 }
 
+/// How fresh a fetched history is, for choosing among friends: its greatest governance height,
+/// then its operation count. `None` for one that is not `account`'s complete governance under
+/// its recovery inbox `inbox`.
+fn history_rank(
+    account: hub_core::ids::AccountId,
+    inbox: hub_core::ids::MailboxInboxId,
+    fetched: &hub_net::FetchedRecoveryClosure,
+) -> Option<(u64, usize)> {
+    hub_viewbase::validate_complete_governance(account, fetched.governance()).ok()?;
+    if fetched.snapshot().manifest.id_body.mailbox_inbox_id != inbox {
+        return None;
+    }
+    let height = fetched
+        .governance()
+        .iter()
+        .map(|op| op.unsigned.id_body.logical_height)
+        .max()?;
+    Some((height, fetched.governance().len()))
+}
+
+/// Publishes the restore locator of `status`'s restore at `endpoint` under `nonce`; the time
+/// its lifetime ends when a relay took it.
+async fn publish_locator(
+    registry: &dyn hub_net::short_code_registry::ShortCodeRegistry,
+    secrets: &hub_crypto::RestoreRendezvousSecrets,
+    endpoint: &IrohEndpoint,
+    mode: EndpointMode,
+    status: &hub_store::AccountRestoreJournalStatus,
+    nonce: [u8; 32],
+) -> Option<tokio::time::Instant> {
+    let routes = super::friends::route_hints(endpoint, mode);
+    let issued_at_ms = unix_now_ms_saturating();
+    let locator = hub_core::restore_locator::RestoreLocatorBody {
+        version: WireVersion::new(),
+        account_id: status.account_id,
+        claimant_endpoint_id: status.endpoint_id,
+        nonce,
+        issued_at_ms,
+        expires_at_ms: issued_at_ms.saturating_add(RESTORE_LOCATOR_LIFETIME_MS),
+        direct_addresses: routes.0,
+        relay_urls: routes.1,
+    };
+    let packet = secrets.sign_locator_packet(&locator, &mut OsEntropy).ok()?;
+    registry.publish_packet(&packet).await.ok()?;
+    Some(tokio::time::Instant::now() + Duration::from_millis(RESTORE_LOCATOR_LIFETIME_MS))
+}
+
 fn with_owned<R>(
     app: &crate::HubApp,
     owner: u64,
@@ -645,31 +695,15 @@ async fn attempt(
             .spawn()
             .map_err(|_| Reason::DiscoveryUnavailable)?;
         *router.lock().unwrap_or_else(PoisonError::into_inner) = Some(listener);
-        // A published locator keeps this listener open for its whole lifetime
-        // once the mailbox failed: a friend's lookup may come at any point in it.
+        // The locator goes out only once the mailbox failed in this attempt, and then keeps this
+        // listener open for its whole lifetime: a friend's lookup may come at any point in it.
+        let registry = super::friends::locator_registry(app, &endpoint, mode);
         let mut listen_until = None;
-        if let Some(registry) = super::friends::locator_registry(app, &endpoint, mode) {
-            let routes = super::friends::route_hints(&endpoint, mode);
-            let issued_at_ms = unix_now_ms_saturating();
-            let locator = hub_core::restore_locator::RestoreLocatorBody {
-                version: WireVersion::new(),
-                account_id: status.account_id,
-                claimant_endpoint_id: status.endpoint_id,
-                nonce,
-                issued_at_ms,
-                expires_at_ms: issued_at_ms.saturating_add(RESTORE_LOCATOR_LIFETIME_MS),
-                direct_addresses: routes.0,
-                relay_urls: routes.1,
-            };
-            if let Ok(packet) = secrets.sign_locator_packet(&locator, &mut OsEntropy)
-                && registry.publish_packet(&packet).await.is_ok()
-            {
-                listen_until = Some(
-                    tokio::time::Instant::now()
-                        + Duration::from_millis(RESTORE_LOCATOR_LIFETIME_MS),
-                );
-            }
-        }
+        let inbox = keys
+            .root
+            .recovery_material()
+            .map_err(|_| Reason::InvalidHistory)?
+            .mailbox_inbox_id();
         // A known friend can answer while an unreachable hosted endpoint is
         // still dialing. Candidate processing must not wait behind that dial.
         // Both sources retain their independent proof/endpoints and bounds.
@@ -682,16 +716,36 @@ async fn attempt(
             let mut mailbox_error = None;
             let mut fallback_end = None;
             let mut candidates_closed = false;
+            // The freshest verified friend history so far, and when the friends' grace window
+            // after the first one ends: a former friend may serve an older history that still
+            // verifies, so the newest one any friend serves in the window wins.
+            let mut best: Option<((u64, usize), hub_net::FetchedRecoveryClosure)> = None;
+            let mut grace_end = None;
             let result = loop {
                 if candidates_closed && active.is_empty() && mailbox_error.is_some() {
-                    break Err(mailbox_error.unwrap_or(RecoveryReadError::Unavailable));
+                    break best.take().map_or(
+                        Err(mailbox_error.unwrap_or(RecoveryReadError::Unavailable)),
+                        |(_, history)| Ok(history),
+                    );
                 }
-                let end = fallback_end;
+                let end = grace_end.or(fallback_end);
                 tokio::select! {
+                    // The mailbox's own history is preferred whenever it answers.
                     result = &mut mailbox_read, if mailbox_error.is_none() => match result {
                         Ok(history) => break Ok(history),
                         Err(error) => {
                             mailbox_error = Some(error);
+                            if let Some(registry) = registry.as_ref() {
+                                listen_until = publish_locator(
+                                    registry.as_ref(),
+                                    &secrets,
+                                    &endpoint,
+                                    mode,
+                                    status,
+                                    nonce,
+                                )
+                                .await;
+                            }
                             let soonest = tokio::time::Instant::now() + FRIEND_FALLBACK_WINDOW;
                             fallback_end = Some(listen_until.map_or(
                                 soonest,
@@ -758,7 +812,26 @@ async fn attempt(
                     },
                     result = active.join_next(), if !active.is_empty() => {
                         match result {
-                            Some(Ok(Ok(history))) => break Ok(history),
+                            Some(Ok(Ok(history))) => {
+                                match history_rank(status.account_id, inbox, &history) {
+                                    Some(rank) => {
+                                        if best.as_ref().is_none_or(|(held, _)| rank > *held) {
+                                            best = Some((rank, history));
+                                        }
+                                        if grace_end.is_none() {
+                                            let now = tokio::time::Instant::now();
+                                            let mut until = now + FRIEND_HISTORY_GRACE;
+                                            if let Some(listen) = listen_until {
+                                                until = until.min(listen.max(now));
+                                            }
+                                            grace_end = Some(until);
+                                        }
+                                    }
+                                    None => tracing::debug!(
+                                        "friend recovery history is not this account's"
+                                    ),
+                                }
+                            }
                             Some(Ok(Err(error))) => {
                                 tracing::debug!(?error, "friend recovery history was not usable")
                             }
@@ -771,6 +844,9 @@ async fn attempt(
                             None => std::future::pending::<()>().await,
                         }
                     } => {
+                        if let Some((_, history)) = best.take() {
+                            break Ok(history);
+                        }
                         *listened = listen_until.is_some();
                         break Err(mailbox_error.unwrap_or(RecoveryReadError::Unavailable));
                     },

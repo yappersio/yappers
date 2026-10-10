@@ -5,16 +5,17 @@
 //! The locator lives under a pkarr key derived from the recovery words, never under the public
 //! account id, and its body is sealed under a key derived from the words too: a relay sees an
 //! unlinkable key and ciphertext. The account's root-holding device hands each accepted friend a
-//! [`RestoreRendezvousGrant`] over the friend packet lane: the locator's public key, its seal
-//! key, and a holder secret derived from the words and that friend's account id. A friend
-//! answering a locator proves it with the holder secret, so the restoring device admits one
-//! candidate per friend account and none from anyone else, without knowing its friends yet.
+//! [`RestoreRendezvousGrant`] over the friend packet lane, signed by the account root
+//! ([`SignedRestoreRendezvousGrant`]): the locator's public key, its seal key, and a holder secret
+//! derived from the words and that friend's account id. A friend answering a locator proves it
+//! with the holder secret, so the restoring device admits one candidate per friend account and
+//! none from anyone else, without knowing its friends yet.
 use crate::{
     codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions, private},
     ids::{AccountId, IrohEndpointId},
     limits::SMALL_EXTENSION_BYTES,
     manifest::{DirectAddresses, RelayUrls},
-    wire::WireVersion,
+    wire::{Ed25519Signature, WireVersion},
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,9 +26,12 @@ pub const RESTORE_LOCATOR_SEALED_BYTES: usize = 24 + RESTORE_LOCATOR_BODY_BYTES 
 pub const RESTORE_LOCATOR_LIFETIME_MS: u64 = 5 * 60 * 1000;
 /// The domain of a holder hint's proof.
 pub const RESTORE_HOLDER_PROOF_DOMAIN: &[u8] = b"hub.restore-holder-proof.v1";
-/// The friend packet content type that carries a [`RestoreRendezvousGrant`].
+/// The friend packet content type that carries a [`SignedRestoreRendezvousGrant`].
 pub const RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE: &str =
     "application/vnd.hub.restore-rendezvous-grant.v1";
+/// The domain of the root signature over a [`RestoreRendezvousGrant`].
+pub const RESTORE_RENDEZVOUS_GRANT_SIGNATURE_DOMAIN: &[u8] =
+    b"hub.restore-rendezvous-grant-signature.v1";
 
 /// A transport-authenticated dialing hint, never account authority. The receiver binds
 /// `holder_endpoint_id` to the actual connection peer and its pending account and nonce, and
@@ -202,6 +206,12 @@ impl std::fmt::Debug for RestoreRendezvousGrant {
             .finish_non_exhaustive()
     }
 }
+impl RestoreRendezvousGrant {
+    /// [`CanonicalBody::validate_shape`], for callers outside the codec.
+    pub fn validate_shape_checked(&self) -> Result<(), CanonicalShapeError> {
+        CanonicalBody::validate_shape(self)
+    }
+}
 impl private::Sealed for RestoreRendezvousGrant {}
 impl CanonicalBody for RestoreRendezvousGrant {
     const BODY_NAME: &'static str = "account-restore-rendezvous-grant-v1";
@@ -220,6 +230,35 @@ impl CanonicalBody for RestoreRendezvousGrant {
         {
             return Err(CanonicalShapeError::new("invalid restore rendezvous grant"));
         }
+        Ok(())
+    }
+}
+
+/// A [`RestoreRendezvousGrant`] its owner's account root signed: only the words hand a friend a
+/// grant, so a device key -- a stolen sibling's included -- never can. The friend verifies the
+/// signature against `grant.owner` before keeping it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedRestoreRendezvousGrant {
+    pub version: WireVersion,
+    pub grant: RestoreRendezvousGrant,
+    pub root_signature: Ed25519Signature,
+}
+impl private::Sealed for SignedRestoreRendezvousGrant {}
+impl CanonicalBody for SignedRestoreRendezvousGrant {
+    const BODY_NAME: &'static str = "account-restore-rendezvous-grant-signed-v1";
+    const MAX_BODY_BYTES: usize = RestoreRendezvousGrant::MAX_BODY_BYTES + 128;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if self.root_signature.as_bytes() == &[0; 64] {
+            return Err(CanonicalShapeError::new(
+                "invalid signed restore rendezvous grant",
+            ));
+        }
+        crate::codec::encode_canonical_body(&self.grant).map_err(|error| match error {
+            crate::codec::CanonicalWireError::Unknown(part) => {
+                CanonicalShapeError::from_unknown(part)
+            }
+            _ => CanonicalShapeError::new("invalid restore rendezvous grant"),
+        })?;
         Ok(())
     }
 }
@@ -289,6 +328,22 @@ mod tests {
         let debug = format!("{grant:?}");
         assert!(!debug.contains("seal_key") && !debug.contains("holder_secret"));
         assert!(!debug.contains("165") && !debug.contains("90"));
+        let signed = SignedRestoreRendezvousGrant {
+            version: WireVersion::new(),
+            grant: grant.clone(),
+            root_signature: Ed25519Signature::from_bytes([7; 64]),
+        };
+        let encoded = encode_canonical_body(&signed).unwrap();
+        assert!(encoded.len() <= SignedRestoreRendezvousGrant::MAX_BODY_BYTES);
+        assert_eq!(
+            decode_canonical_body::<SignedRestoreRendezvousGrant>(&encoded).unwrap(),
+            signed
+        );
+        let unsigned = SignedRestoreRendezvousGrant {
+            root_signature: Ed25519Signature::from_bytes([0; 64]),
+            ..signed
+        };
+        assert!(encode_canonical_body(&unsigned).is_err());
         let mut own = grant;
         own.holder = own.owner;
         assert!(encode_canonical_body(&own).is_err());

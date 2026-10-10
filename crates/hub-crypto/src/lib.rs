@@ -147,7 +147,8 @@ pub use recovery::{
     verify_recovery_read,
 };
 pub use restore_rendezvous::{
-    RestoreRendezvousSecrets, open_restore_locator, restore_holder_proof,
+    RestoreRendezvousSecrets, SealedRendezvousGrant, open_rendezvous_grant, open_restore_locator,
+    restore_holder_proof, seal_rendezvous_grant, verify_restore_rendezvous_grant,
 };
 pub use room_join_link::{
     RoomJoinLinkKey, RoomJoinLinkSeal, RoomJoinLinkSealScope, open_join_link_key,

@@ -33,6 +33,8 @@ const ALICE_WORDS: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const BOB_WORDS: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
+const MALLORY_WORDS: &str =
+    "letter advice cage absurd amount doctor acoustic avoid letter advice cage above";
 
 fn peer(byte: u8) -> AccountId {
     AccountId::from_bytes([byte; 32])
@@ -427,7 +429,11 @@ async fn friends() -> Friends {
 }
 
 /// Hands `delivery`, one of `from`'s, to `to`'s packet ingress as its mailbox copy arrives.
-fn deliver(from: &LocalAccount, to: &LocalAccount, delivery: &OutboxDelivery) {
+fn try_deliver(
+    from: &LocalAccount,
+    to: &LocalAccount,
+    delivery: &OutboxDelivery,
+) -> Result<(), crate::FriendPacketIngressError> {
     let authority = from
         .app
         .prepare_packet_authority(&delivery.envelope, &from.device)
@@ -445,7 +451,7 @@ fn deliver(from: &LocalAccount, to: &LocalAccount, delivery: &OutboxDelivery) {
     )
     .unwrap()
     .receive_from_mailbox_with_finalized_authority(body, &finalized)
-    .unwrap();
+    .map(|_| ())
 }
 
 fn finalized_authority(
@@ -616,73 +622,162 @@ fn install_initial_account(
     app.rebuild_account_view(root.account_id()).unwrap();
 }
 
-/// A root-holding device hands each accepted friend one grant through the friend packet lane;
-/// the friend keeps exactly the grant the owner's words derive for it, and a second pass sends
-/// nothing. Without the root, the pass only says a grant is due.
+/// Alice's account root, opened with her vault password as the network's start opens it.
+fn alice_root(alice: &LocalAccount) -> hub_crypto::RootVaultSession {
+    alice
+        .app
+        .store()
+        .vault()
+        .unlock_root_password(
+            hub_store::VaultKey::new(alice.account_id, VaultRecordKind::Root),
+            &VaultPassword::new("restore-alice"),
+            1_000,
+        )
+        .unwrap()
+}
+
+/// The grant Bob holds from Alice, opened on Bob's device.
+fn held_by_bob(bob: &LocalAccount, alice: &LocalAccount) -> Option<RestoreRendezvousGrant> {
+    bob.app
+        .store()
+        .restore_rendezvous_grant(bob.account_id, alice.account_id)
+        .unwrap()
+        .map(|sealed| hub_crypto::open_rendezvous_grant(&bob.device, &sealed).unwrap())
+}
+
+/// A root-holding device hands each accepted friend one root-signed grant through the friend
+/// packet lane; the friend keeps exactly the grant the owner's words derive for it, sealed to
+/// its own device, and nothing more is due afterwards.
 #[tokio::test]
 async fn a_root_device_hands_each_friend_one_grant_that_the_friend_keeps() {
     let Friends { alice, bob } = friends().await;
-    let alice_secrets = secrets(ALICE_WORDS);
-    assert!(matches!(
-        hand_out_grants(&alice.app, &alice.device, alice.account_id, None, 2_000).unwrap(),
-        GrantPass::NeedsRoot
-    ));
-    let GrantPass::Queued(queued) = hand_out_grants(
-        &alice.app,
-        &alice.device,
-        alice.account_id,
-        Some(&alice_secrets),
-        2_000,
-    )
-    .unwrap() else {
-        panic!("a grant was due");
-    };
+    let root = alice_root(&alice);
+    let mut issuer = GrantIssuer::prepare(&alice.app, alice.account_id, &root).unwrap();
+    let queued = issuer.hand_out(&alice.app, &alice.device, alice.account_id, 2_000);
+    assert!(issuer.is_done());
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].envelope.to_account, bob.account_id);
     assert_eq!(
         queued[0].envelope.content_type.as_str(),
         RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE
     );
+    assert_eq!(held_by_bob(&bob, &alice), None);
+    try_deliver(&alice, &bob, &queued[0]).unwrap();
+    let kept = held_by_bob(&bob, &alice).unwrap();
+    assert_eq!(
+        kept,
+        secrets(ALICE_WORDS).grant_for(bob.account_id).unwrap()
+    );
+    assert_ne!(&kept.locator_key, alice.account_id.as_bytes());
+    // A repeated packet changes nothing, and nothing more is due at the next start.
+    try_deliver(&alice, &bob, &queued[0]).unwrap();
+    assert!(GrantIssuer::prepare(&alice.app, alice.account_id, &root).is_none());
+}
+
+/// Finding 1: only the owner's account root hands a friend a grant. A grant a device key -- a
+/// stolen sibling's -- or any other root signed is refused at ingress and never kept, so it
+/// cannot point the friend's later lookups at an attacker's key.
+#[tokio::test]
+async fn a_grant_not_signed_by_the_owner_root_is_refused() {
+    let Friends { alice, bob } = friends().await;
+    let attacker = secrets(MALLORY_WORDS);
+    let mut forged = attacker.grant_for(bob.account_id).unwrap();
+    forged.owner = alice.account_id;
+    let other_root = AccountMnemonic::import(MALLORY_WORDS)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let mut by_other_root = forged.clone();
+    by_other_root.owner = other_root.account_id();
+    let mut signed = other_root
+        .sign_restore_rendezvous_grant(by_other_root)
+        .unwrap();
+    signed.grant = forged;
+    let payload = encode_canonical_body(&signed).unwrap();
+    let delivery = alice
+        .app
+        .friend_packet_authoring()
+        .enqueue_with_payload_class(
+            &alice.device,
+            alice.authority.clone(),
+            bob.account_id,
+            ContentType::new(RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE.to_owned()).unwrap(),
+            PayloadClass::INLINE,
+            &payload,
+            2_000,
+            &mut PatternEntropy(150),
+        )
+        .unwrap();
+    assert!(try_deliver(&alice, &bob, &delivery).is_err());
+    assert_eq!(held_by_bob(&bob, &alice), None);
+}
+
+/// Finding 3: a grant from a contact the holder blocks is not kept, and a grant already held
+/// goes once its owner is blocked (or no longer accepted).
+#[tokio::test]
+async fn a_blocked_friend_s_grant_is_not_kept_and_a_held_one_goes() {
+    let Friends { alice, bob } = friends().await;
+    let root = alice_root(&alice);
+    let mut issuer = GrantIssuer::prepare(&alice.app, alice.account_id, &root).unwrap();
+    let queued = issuer.hand_out(&alice.app, &alice.device, alice.account_id, 2_000);
+    try_deliver(&alice, &bob, &queued[0]).unwrap();
+    assert!(held_by_bob(&bob, &alice).is_some());
+    prune_held_grants(&bob.app, bob.account_id);
+    assert!(
+        held_by_bob(&bob, &alice).is_some(),
+        "an accepted friend's grant stays"
+    );
+
+    bob.app
+        .friend_private_decisions()
+        .block(&bob.device, alice.account_id, 3_000)
+        .unwrap();
+    prune_held_grants(&bob.app, bob.account_id);
+    assert_eq!(
+        held_by_bob(&bob, &alice),
+        None,
+        "a blocked owner's grant goes"
+    );
     assert_eq!(
         bob.app
             .store()
-            .restore_rendezvous_grant(bob.account_id, alice.account_id)
+            .restore_rendezvous_grants_held_count()
             .unwrap(),
-        None
+        0
     );
-    deliver(&alice, &bob, &queued[0]);
-    let kept = bob
-        .app
-        .store()
-        .restore_rendezvous_grant(bob.account_id, alice.account_id)
-        .unwrap()
+
+    // While the block stands, a new grant is refused like any packet of the blocked contact,
+    // and nothing is kept (the receipt's commit checks the block again).
+    let signed = root
+        .root()
+        .sign_restore_rendezvous_grant(secrets(ALICE_WORDS).grant_for(bob.account_id).unwrap())
         .unwrap();
-    assert_eq!(kept, alice_secrets.grant_for(bob.account_id).unwrap());
-    assert_ne!(&kept.locator_key, alice.account_id.as_bytes());
-    // A repeated packet changes nothing, and nothing more is due.
-    deliver(&alice, &bob, &queued[0]);
-    assert!(matches!(
-        hand_out_grants(&alice.app, &alice.device, alice.account_id, None, 2_100).unwrap(),
-        GrantPass::Queued(queued) if queued.is_empty()
-    ));
-    assert!(matches!(
-        hand_out_grants(
-            &alice.app,
+    let again = alice
+        .app
+        .friend_packet_authoring()
+        .enqueue_with_payload_class(
             &alice.device,
-            alice.account_id,
-            Some(&alice_secrets),
-            2_100
+            alice.authority.clone(),
+            bob.account_id,
+            ContentType::new(RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE.to_owned()).unwrap(),
+            PayloadClass::INLINE,
+            &encode_canonical_body(&signed).unwrap(),
+            3_100,
+            &mut PatternEntropy(160),
         )
-        .unwrap(),
-        GrantPass::Queued(queued) if queued.is_empty()
-    ));
+        .unwrap();
+    assert!(try_deliver(&alice, &bob, &again).is_err());
+    assert_eq!(held_by_bob(&bob, &alice), None);
+    assert!(probe_grant(&bob.app, &bob.device, bob.account_id, alice.account_id).is_none());
 }
 
-/// A registry that counts lookups and holds nothing but what is published to it.
+/// A registry that counts lookups and holds nothing but what is published to it; a hanging one
+/// never answers a lookup.
 #[derive(Default)]
 struct CountingRegistry {
     memory: MemoryShortCodeRegistry,
     lookups: AtomicUsize,
+    hangs: bool,
 }
 
 impl ShortCodeRegistry for CountingRegistry {
@@ -716,6 +811,9 @@ impl ShortCodeRegistry for CountingRegistry {
         Result<Option<Vec<u8>>, ShortCodeRegistryError>,
     > {
         self.lookups.fetch_add(1, AtomicOrdering::SeqCst);
+        if self.hangs {
+            return Box::pin(std::future::pending());
+        }
         self.memory.resolve_packet(key)
     }
 }
@@ -751,12 +849,14 @@ async fn friend_lookups_follow_failed_deliveries_only_and_their_wait_survives_a_
     .await
     .unwrap();
     let start = || {
-        FriendRecoveryDiscovery::spawn(
+        FriendRecoveryDiscovery::spawn_with_lookup_delay(
             &bob.app,
             endpoint.clone(),
             EndpointMode::LocalOnly,
             bob.account_id,
             Arc::clone(&bob.device),
+            None,
+            (Duration::ZERO, Duration::ZERO),
         )
     };
     let discovery = start();
@@ -776,10 +876,12 @@ async fn friend_lookups_follow_failed_deliveries_only_and_their_wait_survives_a_
     assert_eq!(registry.lookups.load(AtomicOrdering::SeqCst), 0);
 
     let grant = secrets(ALICE_WORDS).grant_for(bob.account_id).unwrap();
+    let sealed =
+        hub_crypto::seal_rendezvous_grant(&bob.device, &grant, &mut PatternEntropy(170)).unwrap();
     assert!(
         bob.app
             .store()
-            .keep_restore_rendezvous_grant(&grant)
+            .keep_restore_rendezvous_grant(&sealed)
             .unwrap()
     );
     bob.app
@@ -806,5 +908,155 @@ async fn friend_lookups_follow_failed_deliveries_only_and_their_wait_survives_a_
         "a restart keeps the wait"
     );
     restarted.shutdown().await;
+    endpoint.close().await;
+}
+
+/// Finding 2: a lookup waits a random two to ten minutes after the failed delivery that
+/// prompted it.
+#[test]
+fn a_lookup_waits_a_random_two_to_ten_minutes_first() {
+    assert_eq!(
+        PROBE_DELAY,
+        (Duration::from_secs(120), Duration::from_secs(600))
+    );
+    let mut entropy = hub_crypto::OsEntropy;
+    let delays = (0..64)
+        .map(|_| lookup_delay(PROBE_DELAY, &mut entropy))
+        .collect::<Vec<_>>();
+    assert!(
+        delays
+            .iter()
+            .all(|delay| (PROBE_DELAY.0..=PROBE_DELAY.1).contains(delay))
+    );
+    assert!(
+        delays.iter().any(|delay| *delay != delays[0]),
+        "the wait is random"
+    );
+    assert_eq!(
+        lookup_delay((Duration::ZERO, Duration::ZERO), &mut entropy),
+        Duration::ZERO
+    );
+}
+
+/// Finding 6a: a lookup whose relay never answers is given up on after its timeout.
+#[tokio::test]
+async fn a_lookup_that_hangs_is_given_up_after_its_timeout() {
+    assert!(PROBE_TIMEOUT <= Duration::from_secs(30));
+    let registry = Arc::new(CountingRegistry {
+        hangs: true,
+        ..CountingRegistry::default()
+    });
+    let endpoint = hub_net::EndpointConfig::new(
+        hub_net::IrohSecretKey::from_bytes(&[0x62; 32]),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let grant = secrets(ALICE_WORDS).grant_for(peer(9)).unwrap();
+    let started = std::time::Instant::now();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(10),
+        probe_within(
+            Duration::from_millis(300),
+            Arc::clone(&registry) as Arc<dyn ShortCodeRegistry>,
+            endpoint.clone(),
+            EndpointMode::LocalOnly,
+            grant,
+        ),
+    )
+    .await
+    .expect("the bounded lookup returned");
+    assert_eq!(outcome, Err(ShortCodeRegistryError::Unreachable));
+    assert_eq!(registry.lookups.load(AtomicOrdering::SeqCst), 1);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    endpoint.close().await;
+}
+
+/// Leaves `account_id`'s stored view stale: its account core is written again, unchanged, which
+/// drops the checkpoint as any account-core write does.
+fn invalidate_account_view(app: &HubApp, account_id: AccountId) {
+    let entry = app
+        .store()
+        .documents()
+        .catalog_entries(account_id)
+        .unwrap()
+        .into_iter()
+        .find(|entry| {
+            entry.descriptor.account.as_ref().is_some_and(|body| {
+                body.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE
+            })
+        })
+        .unwrap();
+    let descriptor =
+        hub_store::DocumentDescriptor::new(account_id, entry.descriptor.account.unwrap()).unwrap();
+    let snapshot = app
+        .store()
+        .documents()
+        .get(account_id, descriptor.document_id)
+        .unwrap()
+        .unwrap();
+    app.store()
+        .documents()
+        .compare_and_replace(
+            &descriptor,
+            Some(snapshot.revision),
+            &snapshot.heads,
+            &snapshot.bytes,
+        )
+        .unwrap();
+    assert!(
+        app.store()
+            .account_views()
+            .load_current_checkpoint(account_id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// Finding 5: a device that cannot issue grants this session, holding none either, does no
+/// per-contact work on an account projection change: it never even reads the account view.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_without_the_root_does_no_contact_work_per_change() {
+    let Friends { alice: _alice, bob } = friends().await;
+    let endpoint = hub_net::EndpointConfig::new(
+        hub_net::IrohSecretKey::from_bytes(&[0x63; 32]),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let discovery = FriendRecoveryDiscovery::spawn(
+        &bob.app,
+        endpoint.clone(),
+        EndpointMode::LocalOnly,
+        bob.account_id,
+        Arc::clone(&bob.device),
+        None,
+    );
+    settle().await;
+    bob.app
+        .profile_authoring()
+        .set(
+            &bob.device,
+            crate::ProfileUpdate {
+                display_name: hub_core::domain::ProfileDisplayName::new("Bob".to_owned()).unwrap(),
+                about: None,
+                status: None,
+                avatar: crate::ProfileAvatarUpdate::Keep,
+                banner: crate::ProfileBannerUpdate::Keep,
+            },
+            2_000,
+        )
+        .unwrap();
+    settle().await;
+    invalidate_account_view(&bob.app, bob.account_id);
+    let before = bob.app.account_view_refreshes_for_test();
+    for _ in 0..5 {
+        bob.app.notify_account_projection_changed(bob.account_id);
+    }
+    settle().await;
+    assert_eq!(bob.app.account_view_refreshes_for_test(), before);
+    discovery.shutdown().await;
     endpoint.close().await;
 }

@@ -14,7 +14,9 @@ use hub_core::{
 use iroh::{
     Endpoint, RelayMode, SecretKey,
     address_lookup::AddrFilter,
-    endpoint::{BindError, BindOpts, Builder, QuicTransportConfig, VarInt, presets},
+    endpoint::{
+        BindError, BindOpts, Builder, PortmapperConfig, QuicTransportConfig, VarInt, presets,
+    },
 };
 
 use crate::relays::{RelayChoice, RelayTls};
@@ -137,9 +139,12 @@ impl EndpointConfig {
                 .transport_config(hub_transport_config())
                 .addr_filter(AddrFilter::relay_only())
                 .clear_ip_transports(),
+            // Loopback only: no gateway port mapping either, whose external address a
+            // loopback socket could never use.
             EndpointMode::LocalOnly => Endpoint::builder(presets::Minimal)
                 .secret_key(self.secret_key)
                 .transport_config(hub_transport_config())
+                .portmapper_config(PortmapperConfig::Disabled)
                 .clear_ip_transports()
                 .bind_addr((
                     Ipv4Addr::LOCALHOST,

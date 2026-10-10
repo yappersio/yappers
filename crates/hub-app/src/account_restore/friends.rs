@@ -5,17 +5,20 @@
 //! [`FriendRecoveryDiscovery`] runs beside the account network and does two things:
 //!
 //! - Grants. A device that holds the account root hands each accepted, unblocked contact this
-//!   account's restore rendezvous grant through the friend packet lane, whose outbox retry and
-//!   mailbox copy carry it to a friend that is offline ([`hand_out_grants`]). The store records
-//!   the locator key each contact was sent, so a grant goes once per friendship and again only
-//!   after the contact is forgotten and accepted anew. The root is opened only while a contact
-//!   is due a grant; the secrets derived from it stay in memory for the session.
+//!   account's restore rendezvous grant, signed by the root, through the friend packet lane,
+//!   whose outbox retry and mailbox copy carry it to a friend that is offline ([`GrantIssuer`]).
+//!   The grants are signed at the network's start, while the root is open for the recovery
+//!   service anyway; nothing opens the root in the background. The store records the locator key
+//!   each contact was sent, so a grant goes once per friendship and again only after the contact
+//!   is forgotten and accepted anew. A grant this account holds goes once its owner is no longer
+//!   an accepted, unblocked contact ([`prune_held_grants`]).
 //! - Lookups. A friend's restore locator is looked up only on evidence -- a failed delivery to
 //!   that accepted friend -- and only with the grant that friend gave, under the key the grant
 //!   names, which no relay can link to the friend's account. Nothing is looked up at startup.
-//!   Each friend's next allowed lookup and its run of empty lookups are kept on disk, so a
-//!   restart resumes the wait: [`PROBE_BASE_COOLDOWN_MS`] (six locator lifetimes) after a
-//!   lookup, doubling with each empty one up to [`PROBE_MAX_COOLDOWN_MS`], and at most
+//!   Each lookup waits a random [`PROBE_DELAY`] first and is bounded by [`PROBE_TIMEOUT`]. Each
+//!   friend's next allowed lookup and its run of empty lookups are kept on disk, so a restart
+//!   resumes the wait: [`PROBE_BASE_COOLDOWN_MS`] (six locator lifetimes) after a lookup,
+//!   doubling with each empty one up to [`PROBE_MAX_COOLDOWN_MS`], and at most
 //!   [`MAX_PROBES_PER_WINDOW`] lookups an hour across all friends.
 //!
 //! The restoring side ([`RendezvousHandler`]) admits a hint only with its friend's holder proof,
@@ -28,7 +31,7 @@ use hub_core::{
     mailbox::MailboxOutcomeResponse,
     restore_locator::{
         RESTORE_LOCATOR_LIFETIME_MS, RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE, RecoveryHolderHint,
-        RestoreLocatorBody, RestoreRendezvousGrant,
+        RestoreLocatorBody, RestoreRendezvousGrant, SignedRestoreRendezvousGrant,
     },
     wire::{
         ContactState, ContentType, MailboxOperation, MailboxOutcome, PayloadClass, WireVersion,
@@ -48,6 +51,7 @@ use hub_net::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    time::Duration,
 };
 use tokio::{
     sync::{broadcast, mpsc},
@@ -519,6 +523,21 @@ impl ProbeSchedule {
     }
 }
 
+/// The accepted contacts of `local`, from its current view.
+fn accepted_contacts(app: &crate::HubApp, local: AccountId) -> Option<BTreeSet<AccountId>> {
+    let view = app.current_account_view(local).ok()?;
+    Some(
+        view.snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .filter(|contact| contact.state == ContactState::ACCEPTED)
+            .map(|contact| contact.peer_account)
+            .collect(),
+    )
+}
+
 /// Whether `peer` is an accepted, unblocked contact of `local`.
 fn is_accepted_friend(app: &crate::HubApp, local: AccountId, peer: AccountId) -> bool {
     app.current_account_view(local).is_ok_and(|view| {
@@ -533,14 +552,71 @@ fn is_accepted_friend(app: &crate::HubApp, local: AccountId, peer: AccountId) ->
         .is_ok_and(|block| block.is_none())
 }
 
-/// The grant `peer` gave `local`, while `peer` is an accepted, unblocked contact.
+/// The grant `peer` gave `local`, opened on `device`, while `peer` is an accepted, unblocked
+/// contact. The grant of an owner that no longer is goes.
 fn probe_grant(
     app: &crate::HubApp,
+    device: &DeviceKeyBundle,
     local: AccountId,
     peer: AccountId,
 ) -> Option<RestoreRendezvousGrant> {
-    let grant = app.store().restore_rendezvous_grant(local, peer).ok()??;
-    is_accepted_friend(app, local, peer).then_some(grant)
+    let sealed = app.store().restore_rendezvous_grant(local, peer).ok()??;
+    if !is_accepted_friend(app, local, peer) {
+        let _ = app.store().forget_restore_rendezvous_grant(peer);
+        return None;
+    }
+    hub_crypto::open_rendezvous_grant(device, &sealed).ok()
+}
+
+/// Forgets the held grants whose owners are no longer accepted, unblocked contacts of `local`
+/// (an unfriend or a block). Runs at the network's start and on every account projection
+/// change; a store holding no grant reads one table length.
+pub(crate) fn prune_held_grants(app: &crate::HubApp, local: AccountId) {
+    match app.store().restore_rendezvous_grants_held_count() {
+        Ok(0) => return,
+        Ok(_) => {}
+        Err(error) => {
+            tracing::debug!(?error, "held restore rendezvous grants were not read");
+            return;
+        }
+    }
+    let Some(accepted) = accepted_contacts(app, local) else {
+        return;
+    };
+    if let Err(error) = app
+        .store()
+        .prune_restore_rendezvous_grants_held(local, &accepted)
+    {
+        tracing::debug!(?error, "held restore rendezvous grants were not pruned");
+    }
+}
+
+/// How long one lookup may take, the hint and its one retry included.
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// The pause before the one retry of a hint the restoring device did not take: it admits one
+/// connection per source address at a time, and another friend's may hold it for a moment.
+const HINT_RETRY_DELAY: Duration = Duration::from_secs(3);
+/// The random wait before a lookup, uniform between these: a lookup does not follow the failed
+/// delivery that prompted it closely enough for one operator that runs both the iroh relay and
+/// the pkarr relay to join the two by their timing.
+pub(crate) const PROBE_DELAY: (Duration, Duration) =
+    (Duration::from_secs(2 * 60), Duration::from_secs(10 * 60));
+
+/// A wait drawn uniformly from `range` (see [`PROBE_DELAY`]); its upper end without entropy.
+pub(crate) fn lookup_delay(
+    range: (Duration, Duration),
+    entropy: &mut impl hub_crypto::EntropySource,
+) -> Duration {
+    let (min, max) = range;
+    let span = u64::try_from(max.saturating_sub(min).as_millis()).unwrap_or(u64::MAX);
+    if span == 0 {
+        return min;
+    }
+    let mut bytes = [0_u8; 8];
+    if entropy.fill(&mut bytes).is_err() {
+        return max;
+    }
+    min + Duration::from_millis(u64::from_le_bytes(bytes) % (span.saturating_add(1)))
 }
 
 /// Looks up the restore locator `grant` lets this device find and, when one is live, tells the
@@ -569,22 +645,53 @@ pub(crate) async fn probe(
         &locator.relay_urls,
     )
     .map_err(|_| ShortCodeRegistryError::Corrupt)?;
-    let connection = HubDialer::new(HubProtocol::RestoreRendezvous)
-        .connect(&endpoint, destination)
-        .await
-        .map_err(|_| ShortCodeRegistryError::Unreachable)?;
-    let mut stream = connection
-        .open_bi()
-        .await
-        .map_err(|_| ShortCodeRegistryError::Unreachable)?;
     let hint = holder_hint(
         &grant,
         &locator,
         IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
         route_hints(&endpoint, mode),
     );
+    if send_hint(&endpoint, destination.clone(), &hint)
+        .await
+        .is_ok()
+    {
+        return Ok(true);
+    }
+    tokio::time::sleep(HINT_RETRY_DELAY).await;
+    send_hint(&endpoint, destination, &hint)
+        .await
+        .map(|()| true)
+}
+
+/// [`probe`], given up on after `timeout` as unreachable.
+pub(crate) async fn probe_within(
+    timeout: Duration,
+    registry: Arc<dyn ShortCodeRegistry>,
+    endpoint: IrohEndpoint,
+    mode: EndpointMode,
+    grant: RestoreRendezvousGrant,
+) -> Result<bool, ShortCodeRegistryError> {
+    tokio::time::timeout(timeout, probe(registry, endpoint, mode, grant))
+        .await
+        .unwrap_or(Err(ShortCodeRegistryError::Unreachable))
+}
+
+/// Sends `hint` to the restoring device at `destination` and waits for its acceptance.
+async fn send_hint(
+    endpoint: &IrohEndpoint,
+    destination: IrohEndpointAddr,
+    hint: &RecoveryHolderHint,
+) -> Result<(), ShortCodeRegistryError> {
+    let connection = HubDialer::new(HubProtocol::RestoreRendezvous)
+        .connect(endpoint, destination)
+        .await
+        .map_err(|_| ShortCodeRegistryError::Unreachable)?;
+    let mut stream = connection
+        .open_bi()
+        .await
+        .map_err(|_| ShortCodeRegistryError::Unreachable)?;
     let limits = ProtocolLimits::for_protocol(HubProtocol::RestoreRendezvous);
-    write_wire_body(stream.send_mut(), &hint, limits.frame_write_timeout)
+    write_wire_body(stream.send_mut(), hint, limits.frame_write_timeout)
         .await
         .map_err(|_| ShortCodeRegistryError::Unreachable)?;
     stream
@@ -593,182 +700,127 @@ pub(crate) async fn probe(
     stream
         .require_response_end(limits.frame_read_timeout)
         .await
-        .map_err(|_| ShortCodeRegistryError::Unreachable)?;
-    Ok(true)
+        .map_err(|_| ShortCodeRegistryError::Unreachable)
 }
 
-/// What one [`hand_out_grants`] pass did.
-#[derive(Debug)]
-pub(crate) enum GrantPass {
-    /// The grants it queued, one per contact due one; none when every contact holds one.
-    Queued(Vec<hub_store::OutboxDelivery>),
-    /// A contact is due a grant, and the secrets need the account root.
-    NeedsRoot,
+/// The grants this device hands out this session, signed while the account root was open at
+/// the network's start (`crate::AccountProtocolServer`), the only time the root opens for them:
+/// no background root opening, so no keystore prompt. A device without the root has none and
+/// does no work for grants; a contact accepted later in the session gets its grant at the next
+/// network start.
+pub(crate) struct GrantIssuer {
+    locator_key: [u8; 32],
+    pending: Vec<SignedRestoreRendezvousGrant>,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum GrantPassError {
-    #[error(transparent)]
-    Store(#[from] hub_store::StoreError),
-    #[error(transparent)]
-    AccountView(#[from] crate::RebuildAccountViewError),
-    #[error(transparent)]
-    Authority(#[from] crate::ManifestAuthorityError),
-    #[error("a restore rendezvous grant did not encode")]
-    Encoding,
-}
-
-/// Queues `secrets`' grant, signed by `device`, for every accepted, unblocked contact of
-/// `local` not yet sent one under the current locator key, and forgets the rows of contacts no
-/// longer accepted (see the module doc). Without `secrets`, it only says whether one is due.
-pub(crate) fn hand_out_grants(
-    app: &crate::HubApp,
-    device: &DeviceKeyBundle,
-    local: AccountId,
-    secrets: Option<&RestoreRendezvousSecrets>,
-    now_ms: u64,
-) -> Result<GrantPass, GrantPassError> {
-    let view = app.current_account_view(local)?;
-    let accepted = view
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .filter(|contact| contact.state == ContactState::ACCEPTED)
-        .map(|contact| contact.peer_account)
-        .collect::<BTreeSet<_>>();
-    let sent = app.store().restore_rendezvous_grants_sent()?;
-    let stale = sent
-        .keys()
-        .filter(|peer| !accepted.contains(peer))
-        .copied()
-        .collect::<Vec<_>>();
-    if !stale.is_empty() {
-        app.store().forget_restore_rendezvous_grants_sent(&stale)?;
+impl std::fmt::Debug for GrantIssuer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GrantIssuer")
+            .field("pending", &self.pending.len())
+            .finish_non_exhaustive()
     }
-    // Only a contact due a grant costs a block lookup: a pass with nothing due reads the view
-    // and the sent rows alone.
-    let current_key = secrets.map(RestoreRendezvousSecrets::locator_key);
-    let mut due = Vec::new();
-    for peer in accepted {
-        let is_due = match (sent.get(&peer), current_key) {
-            (None, _) => true,
-            (Some(sent_key), Some(current_key)) => *sent_key != current_key,
-            (Some(_), None) => false,
+}
+
+impl GrantIssuer {
+    /// Signs with the open `root` the grant of every accepted, unblocked contact of `local` not
+    /// yet sent one under the current locator key, and forgets the sent rows of contacts no
+    /// longer accepted. `None` when nothing is due.
+    pub(crate) fn prepare(
+        app: &crate::HubApp,
+        local: AccountId,
+        root: &hub_crypto::RootVaultSession,
+    ) -> Option<Self> {
+        if root.root().account_id() != local {
+            return None;
+        }
+        let accepted = accepted_contacts(app, local)?;
+        let sent = app.store().restore_rendezvous_grants_sent().ok()?;
+        let stale = sent
+            .keys()
+            .filter(|peer| !accepted.contains(peer))
+            .copied()
+            .collect::<Vec<_>>();
+        if !stale.is_empty() {
+            let _ = app.store().forget_restore_rendezvous_grants_sent(&stale);
+        }
+        let secrets = root.restore_rendezvous().ok()?;
+        let locator_key = secrets.locator_key();
+        let pending = accepted
+            .into_iter()
+            .filter(|peer| sent.get(peer) != Some(&locator_key))
+            .filter(|peer| {
+                app.account_block(local, *peer)
+                    .is_ok_and(|block| block.is_none())
+            })
+            .filter_map(|peer| secrets.grant_for(peer).ok())
+            .filter_map(|grant| root.root().sign_restore_rendezvous_grant(grant).ok())
+            .collect::<Vec<_>>();
+        (!pending.is_empty()).then_some(Self {
+            locator_key,
+            pending,
+        })
+    }
+
+    /// Whether every grant went.
+    pub(crate) fn is_done(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    /// Queues each pending grant whose holder is still an accepted, unblocked contact, through
+    /// `device`'s friend packet lane, and records it sent; one that does not queue waits for the
+    /// next pass. Nothing is read when no grant is pending.
+    pub(crate) fn hand_out(
+        &mut self,
+        app: &crate::HubApp,
+        device: &DeviceKeyBundle,
+        local: AccountId,
+        now_ms: u64,
+    ) -> Vec<hub_store::OutboxDelivery> {
+        if self.pending.is_empty() {
+            return Vec::new();
+        }
+        let (Ok(authority), Ok(content_type)) = (
+            app.current_manifest_authority(local),
+            ContentType::new(RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE.to_owned()),
+        ) else {
+            return Vec::new();
         };
-        if is_due && app.account_block(local, peer)?.is_none() {
-            due.push(peer);
-        }
-    }
-    if due.is_empty() {
-        return Ok(GrantPass::Queued(Vec::new()));
-    }
-    let Some(secrets) = secrets else {
-        return Ok(GrantPass::NeedsRoot);
-    };
-    let authority = app.current_manifest_authority(local)?;
-    let content_type = ContentType::new(RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE.to_owned())
-        .map_err(|_| GrantPassError::Encoding)?;
-    let mut queued = Vec::new();
-    for peer in due {
-        let Ok(grant) = secrets.grant_for(peer) else {
-            continue;
-        };
-        let payload = zeroize::Zeroizing::new(
-            encode_canonical_body(&grant).map_err(|_| GrantPassError::Encoding)?,
-        );
-        match app.friend_packet_authoring().enqueue_with_payload_class(
-            device,
-            authority.clone(),
-            peer,
-            content_type.clone(),
-            PayloadClass::INLINE,
-            &payload,
-            now_ms,
-            &mut OsEntropy,
-        ) {
-            Ok(delivery) => {
-                app.store()
-                    .record_restore_rendezvous_grant_sent(peer, secrets.locator_key())?;
-                app.signal_delivery_retry(local, peer);
-                queued.push(delivery);
+        let mut queued = Vec::new();
+        let locator_key = self.locator_key;
+        self.pending.retain(|signed| {
+            let peer = signed.grant.holder;
+            if !is_accepted_friend(app, local, peer) {
+                return false;
             }
-            Err(error) => {
-                tracing::debug!(?error, "restore rendezvous grant did not queue");
-            }
-        }
-    }
-    Ok(GrantPass::Queued(queued))
-}
-
-/// The account root, for deriving the grant secrets: the one the app password opened, else the
-/// platform-protected one. `None` on a device without the root, or one whose root waits for
-/// its password.
-async fn open_root_for_grants(
-    app: &crate::HubApp,
-    local: AccountId,
-) -> Option<hub_crypto::RootVaultSession> {
-    if let Ok(Some(root)) = app.app_password_open_root(local) {
-        return Some(root);
-    }
-    let key = hub_store::VaultKey::new(local, VaultRecordKind::Root);
-    let record = app.store().vault().load(key).ok()?;
-    if record.protector_kind() == VaultProtectorKind::PasswordArgon2id {
-        return None;
-    }
-    let root = app
-        .store()
-        .vault()
-        .unlock_root_platform_user(key)
-        .await
-        .ok()?;
-    (root.root().account_id() == local).then_some(root)
-}
-
-/// How long a failed root opening waits before the next.
-const ROOT_RETRY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-
-/// The grant half's session state: the derived secrets once the root opened.
-#[derive(Default)]
-struct GrantSession {
-    secrets: Option<RestoreRendezvousSecrets>,
-    root_retry_at: Option<tokio::time::Instant>,
-}
-
-impl GrantSession {
-    async fn pass(&mut self, app: &crate::HubApp, device: &DeviceKeyBundle, local: AccountId) {
-        let now_ms = unix_now_ms_saturating();
-        match hand_out_grants(app, device, local, self.secrets.as_ref(), now_ms) {
-            Ok(GrantPass::Queued(queued)) => {
-                if !queued.is_empty() {
-                    tracing::debug!(count = queued.len(), "restore rendezvous grants queued");
+            let Ok(payload) = encode_canonical_body(signed).map(zeroize::Zeroizing::new) else {
+                return false;
+            };
+            match app.friend_packet_authoring().enqueue_with_payload_class(
+                device,
+                authority.clone(),
+                peer,
+                content_type.clone(),
+                PayloadClass::INLINE,
+                &payload,
+                now_ms,
+                &mut OsEntropy,
+            ) {
+                Ok(delivery) => {
+                    let _ = app
+                        .store()
+                        .record_restore_rendezvous_grant_sent(peer, locator_key);
+                    app.signal_delivery_retry(local, peer);
+                    queued.push(delivery);
+                    false
+                }
+                Err(error) => {
+                    tracing::debug!(?error, "restore rendezvous grant did not queue");
+                    true
                 }
             }
-            Ok(GrantPass::NeedsRoot) => {
-                if self
-                    .root_retry_at
-                    .is_some_and(|at| tokio::time::Instant::now() < at)
-                {
-                    return;
-                }
-                let Some(root) = open_root_for_grants(app, local).await else {
-                    self.root_retry_at = Some(tokio::time::Instant::now() + ROOT_RETRY);
-                    return;
-                };
-                let derived = root.restore_rendezvous();
-                root.lock();
-                let Ok(secrets) = derived else {
-                    self.root_retry_at = Some(tokio::time::Instant::now() + ROOT_RETRY);
-                    return;
-                };
-                let secrets = self.secrets.insert(secrets);
-                if let Err(error) = hand_out_grants(app, device, local, Some(secrets), now_ms) {
-                    tracing::debug!(?error, "restore rendezvous grants did not go out");
-                }
-            }
-            Err(error) => tracing::debug!(?error, "restore rendezvous grants did not go out"),
-        }
+        });
+        queued
     }
 }
 
@@ -777,12 +829,28 @@ pub(crate) struct FriendRecoveryDiscovery {
     task: Option<JoinHandle<()>>,
 }
 impl FriendRecoveryDiscovery {
+    /// Starts the grants and lookups of `local` (see the module doc), handing out `grants` --
+    /// none on a device without the root.
     pub(crate) fn spawn(
         app: &Arc<crate::HubApp>,
         endpoint: IrohEndpoint,
         mode: EndpointMode,
         local: AccountId,
         device: Arc<DeviceKeyBundle>,
+        grants: Option<GrantIssuer>,
+    ) -> Self {
+        Self::spawn_with_lookup_delay(app, endpoint, mode, local, device, grants, PROBE_DELAY)
+    }
+
+    /// [`Self::spawn`] with lookups waiting a random time in `lookup_delay` first.
+    pub(crate) fn spawn_with_lookup_delay(
+        app: &Arc<crate::HubApp>,
+        endpoint: IrohEndpoint,
+        mode: EndpointMode,
+        local: AccountId,
+        device: Arc<DeviceKeyBundle>,
+        mut grants: Option<GrantIssuer>,
+        lookup_delay_range: (Duration, Duration),
     ) -> Self {
         let cancel = CancellationToken::new();
         let mut receiver = app.friend_recovery_hints.sender.subscribe();
@@ -792,12 +860,20 @@ impl FriendRecoveryDiscovery {
         let registry = locator_registry(app, &endpoint, mode);
         let token = cancel.clone();
         let task = tokio::spawn(async move {
-            let mut grants = GrantSession::default();
-            if let Some(app) = weak.upgrade() {
-                tokio::select! {
-                    _ = token.cancelled() => return,
-                    () = grants.pass(&app, &device, local) => {}
+            let pass = |app: &crate::HubApp, grants: &mut Option<GrantIssuer>| {
+                prune_held_grants(app, local);
+                if let Some(issuer) = grants.as_mut() {
+                    let queued = issuer.hand_out(app, &device, local, unix_now_ms_saturating());
+                    if !queued.is_empty() {
+                        tracing::debug!(count = queued.len(), "restore rendezvous grants queued");
+                    }
+                    if issuer.is_done() {
+                        *grants = None;
+                    }
                 }
+            };
+            if let Some(app) = weak.upgrade() {
+                pass(&app, &mut grants);
             }
             let mut schedule = ProbeSchedule::load(&data_dir, unix_now_ms_saturating());
             let mut queued = BTreeMap::<AccountId, RestoreRendezvousGrant>::new();
@@ -816,8 +892,18 @@ impl FriendRecoveryDiscovery {
                     if let Err(error) = schedule.store(&data_dir) {
                         tracing::debug!(?error, "friend restore lookup waits were not saved");
                     }
-                    let lookup = probe(Arc::clone(registry), endpoint.clone(), mode, grant);
-                    active.spawn(async move { (peer, lookup.await) });
+                    let delay = lookup_delay(lookup_delay_range, &mut OsEntropy);
+                    let lookup = probe_within(
+                        PROBE_TIMEOUT,
+                        Arc::clone(registry),
+                        endpoint.clone(),
+                        mode,
+                        grant,
+                    );
+                    active.spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        (peer, lookup.await)
+                    });
                 }
                 tokio::select! {
                     _ = token.cancelled() => break,
@@ -831,12 +917,7 @@ impl FriendRecoveryDiscovery {
                             let Some(app) = weak.upgrade() else {
                                 break;
                             };
-                            // A root opening may wait on the platform keystore; a shutdown
-                            // does not.
-                            tokio::select! {
-                                _ = token.cancelled() => break,
-                                () = grants.pass(&app, &device, local) => {}
-                            }
+                            pass(&app, &mut grants);
                         }
                         Err(broadcast::error::RecvError::Closed) => break,
                     },
@@ -846,7 +927,7 @@ impl FriendRecoveryDiscovery {
                                 break;
                             };
                             if queued.len() < MAX_QUEUED_PROBES
-                                && let Some(grant) = probe_grant(&app, local, peer)
+                                && let Some(grant) = probe_grant(&app, &device, local, peer)
                             {
                                 queued.insert(peer, grant);
                             }

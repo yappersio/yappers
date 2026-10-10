@@ -109,6 +109,23 @@ impl RootSigningKey {
         })
     }
 
+    /// P-ACCOUNT-BACKUP restore locators: this account's grant to one friend, so only the
+    /// words -- never a device key -- hand a friend a grant.
+    pub fn sign_restore_rendezvous_grant(
+        &self,
+        grant: hub_core::restore_locator::RestoreRendezvousGrant,
+    ) -> Result<hub_core::restore_locator::SignedRestoreRendezvousGrant, CryptoError> {
+        if grant.owner != self.account_id() {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        let message = crate::restore_rendezvous::grant_signing_bytes(&grant)?;
+        Ok(hub_core::restore_locator::SignedRestoreRendezvousGrant {
+            version: hub_core::wire::WireVersion::new(),
+            grant,
+            root_signature: self.signing_key.sign(&message),
+        })
+    }
+
     pub fn sign_manifest_checkpoint(
         &self,
         unsigned: DeviceManifestCheckpointUnsigned,

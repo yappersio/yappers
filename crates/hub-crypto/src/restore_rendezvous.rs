@@ -16,6 +16,9 @@
 //!
 //! A [`RestoreRendezvousGrant`] carries the public locator key, the seal key and one friend's
 //! holder secret to that friend; it never carries the locator signing key or the holder root.
+//! The account root signs it ([`crate::RootSigningKey::sign_restore_rendezvous_grant`],
+//! checked by [`verify_restore_rendezvous_grant`]). The friend keeps it sealed to its own
+//! device key ([`seal_rendezvous_grant`]), so a copy of the store opens nothing elsewhere.
 use std::fmt;
 
 use chacha20poly1305::{
@@ -26,17 +29,21 @@ use data_encoding::BASE64URL_NOPAD;
 use hkdf::Hkdf;
 use hub_core::{
     codec::{OpaqueExtensions, decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, IrohEndpointId},
+    ids::{AccountId, DeviceId, IrohEndpointId},
     restore_locator::{
-        RESTORE_LOCATOR_RECORD_NAME, RESTORE_LOCATOR_SEALED_BYTES, RecoveryHolderHint,
-        RestoreLocatorBody, RestoreRendezvousGrant,
+        RESTORE_LOCATOR_RECORD_NAME, RESTORE_LOCATOR_SEALED_BYTES,
+        RESTORE_RENDEZVOUS_GRANT_SIGNATURE_DOMAIN, RecoveryHolderHint, RestoreLocatorBody,
+        RestoreRendezvousGrant, SignedRestoreRendezvousGrant,
     },
-    wire::WireVersion,
+    wire::{Ed25519PublicKey, WireVersion},
 };
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{CryptoError, EntropySource, provider::SigningSecret};
+use crate::{
+    CryptoError, DeviceKeyBundle, EntropySource,
+    provider::{SigningSecret, unwrap_key_with_info, wrap_key_with_info},
+};
 
 const RENDEZVOUS_HKDF_SALT: &[u8] = b"hub.restore-rendezvous.v1";
 const LOCATOR_SIGNING_INFO: &[u8] = b"m/hub/1/restore-locator-signing";
@@ -224,6 +231,161 @@ pub fn restore_holder_proof(
         &hint.proof_transcript(claimant_endpoint_id),
     )
     .as_bytes()
+}
+
+/// The bytes the account root signs for `grant`.
+pub(crate) fn grant_signing_bytes(grant: &RestoreRendezvousGrant) -> Result<Vec<u8>, CryptoError> {
+    let bytes = encode_canonical_body(grant).map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let mut transcript = RESTORE_RENDEZVOUS_GRANT_SIGNATURE_DOMAIN.to_vec();
+    transcript.extend_from_slice(&bytes);
+    Ok(transcript)
+}
+
+/// The owner's account root signed this grant. The owner's account id is its root public key.
+pub fn verify_restore_rendezvous_grant(
+    signed: &SignedRestoreRendezvousGrant,
+) -> Result<(), CryptoError> {
+    signed
+        .grant
+        .validate_shape_checked()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    if signed.root_signature.as_bytes() == &[0; 64] {
+        return Err(CryptoError::InvalidSignature);
+    }
+    crate::provider::verify_strict(
+        Ed25519PublicKey::from_bytes(*signed.grant.owner.as_bytes()),
+        &grant_signing_bytes(&signed.grant)?,
+        signed.root_signature,
+    )
+}
+
+/// HPKE info of a held grant's sealed secrets.
+const HELD_GRANT_INFO: &[u8] = b"hub.held-restore-rendezvous-grant.v1";
+/// Domain of a held grant's associated data.
+const HELD_GRANT_AAD: &[u8] = b"hub.held-restore-rendezvous-grant-aad.v1";
+
+/// A friend's grant as this device keeps it: the public parts in the clear, each secret sealed
+/// to this device's own encryption key, bound to the owner, holder, locator key, secret role
+/// and device, as `crate::seal_join_link_key` seals a link seed. `Debug` shows no ciphertext.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SealedRendezvousGrant {
+    pub owner: AccountId,
+    pub holder: AccountId,
+    pub locator_key: [u8; 32],
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    /// The seal key, sealed: encapsulated key and ciphertext.
+    pub seal_key: ([u8; 32], [u8; 48]),
+    /// The holder secret, sealed: encapsulated key and ciphertext.
+    pub holder_secret: ([u8; 32], [u8; 48]),
+}
+
+impl fmt::Debug for SealedRendezvousGrant {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SealedRendezvousGrant")
+            .field("owner", &self.owner)
+            .field("holder", &self.holder)
+            .field("device_id", &self.device_id)
+            .field("device_generation", &self.device_generation)
+            .finish_non_exhaustive()
+    }
+}
+
+fn held_grant_aad(
+    owner: AccountId,
+    holder: AccountId,
+    locator_key: &[u8; 32],
+    role: u8,
+    device_id: DeviceId,
+    generation: u32,
+) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(HELD_GRANT_AAD.len() + 32 * 4 + 1 + 4);
+    aad.extend_from_slice(HELD_GRANT_AAD);
+    aad.extend_from_slice(owner.as_bytes());
+    aad.extend_from_slice(holder.as_bytes());
+    aad.extend_from_slice(locator_key);
+    aad.push(role);
+    aad.extend_from_slice(device_id.as_bytes());
+    aad.extend_from_slice(&generation.to_be_bytes());
+    aad
+}
+
+/// Seals `grant`'s secrets to `device`'s own encryption key (see [`SealedRendezvousGrant`]).
+pub fn seal_rendezvous_grant(
+    device: &DeviceKeyBundle,
+    grant: &RestoreRendezvousGrant,
+    entropy: &mut impl EntropySource,
+) -> Result<SealedRendezvousGrant, CryptoError> {
+    let mut seal = |role: u8, secret: &[u8; 32]| {
+        wrap_key_with_info(
+            device.encryption_key().public_key(),
+            secret,
+            HELD_GRANT_INFO,
+            &held_grant_aad(
+                grant.owner,
+                grant.holder,
+                &grant.locator_key,
+                role,
+                device.device_id(),
+                device.generation(),
+            ),
+            &mut *entropy,
+        )
+    };
+    let seal_key = seal(1, &grant.seal_key)?;
+    let holder_secret = seal(2, &grant.holder_secret)?;
+    Ok(SealedRendezvousGrant {
+        owner: grant.owner,
+        holder: grant.holder,
+        locator_key: grant.locator_key,
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+        seal_key,
+        holder_secret,
+    })
+}
+
+/// Opens a grant [`seal_rendezvous_grant`] sealed on `device`; refused on any other device or
+/// device generation.
+pub fn open_rendezvous_grant(
+    device: &DeviceKeyBundle,
+    sealed: &SealedRendezvousGrant,
+) -> Result<RestoreRendezvousGrant, CryptoError> {
+    if sealed.device_id != device.device_id() || sealed.device_generation != device.generation() {
+        return Err(CryptoError::KeyUnwrapFailed);
+    }
+    let open = |role: u8, (encapsulated, ciphertext): &([u8; 32], [u8; 48])| {
+        unwrap_key_with_info(
+            device.encryption_key().recipient_secret(),
+            encapsulated,
+            ciphertext,
+            HELD_GRANT_INFO,
+            &held_grant_aad(
+                sealed.owner,
+                sealed.holder,
+                &sealed.locator_key,
+                role,
+                device.device_id(),
+                device.generation(),
+            ),
+        )
+    };
+    let seal_key = open(1, &sealed.seal_key)?;
+    let holder_secret = open(2, &sealed.holder_secret)?;
+    let grant = RestoreRendezvousGrant {
+        version: WireVersion::new(),
+        owner: sealed.owner,
+        holder: sealed.holder,
+        locator_key: sealed.locator_key,
+        seal_key: *seal_key,
+        holder_secret: *holder_secret,
+        ext: OpaqueExtensions::default(),
+    };
+    grant
+        .validate_shape_checked()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    Ok(grant)
 }
 
 fn seal_aad(locator_key: &[u8; 32]) -> Vec<u8> {
@@ -422,6 +584,58 @@ mod tests {
                 .sign_locator_packet(&body(AccountId::from_bytes([1; 32])), &mut Counter(0))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn only_the_owner_root_signs_a_grant_a_friend_accepts() {
+        let mnemonic = AccountMnemonic::import(WORDS).unwrap();
+        let root = mnemonic.derive_root_signing_key().unwrap();
+        let owner = secrets(WORDS);
+        let grant = owner.grant_for(AccountId::from_bytes([9; 32])).unwrap();
+        let signed = root.sign_restore_rendezvous_grant(grant.clone()).unwrap();
+        verify_restore_rendezvous_grant(&signed).unwrap();
+
+        // Another key -- a sibling device's, or another account's root -- cannot sign it.
+        let other = AccountMnemonic::import(OTHER_WORDS)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        assert!(other.sign_restore_rendezvous_grant(grant.clone()).is_err());
+        let mut forged_grant = grant.clone();
+        forged_grant.owner = other.account_id();
+        let forged = other.sign_restore_rendezvous_grant(forged_grant).unwrap();
+        let mut moved = forged.clone();
+        moved.grant.owner = owner.account_id();
+        assert!(verify_restore_rendezvous_grant(&moved).is_err());
+        let mut changed = signed.clone();
+        changed.grant.locator_key = [5; 32];
+        assert!(verify_restore_rendezvous_grant(&changed).is_err());
+        let mut changed = signed;
+        changed.grant.holder_secret = [6; 32];
+        assert!(verify_restore_rendezvous_grant(&changed).is_err());
+    }
+
+    #[test]
+    fn a_held_grant_opens_only_on_the_device_that_sealed_it() {
+        let grant = secrets(WORDS)
+            .grant_for(AccountId::from_bytes([9; 32]))
+            .unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut Counter(10)).unwrap();
+        let other = DeviceKeyBundle::generate(1, &mut Counter(90)).unwrap();
+        let sealed = seal_rendezvous_grant(&device, &grant, &mut Counter(40)).unwrap();
+        for secret in [grant.seal_key, grant.holder_secret] {
+            for (encapsulated, ciphertext) in [sealed.seal_key, sealed.holder_secret] {
+                assert!(!contains(&encapsulated, &secret) && !contains(&ciphertext, &secret));
+            }
+        }
+        assert_eq!(open_rendezvous_grant(&device, &sealed).unwrap(), grant);
+        assert!(open_rendezvous_grant(&other, &sealed).is_err());
+        let mut moved = sealed.clone();
+        moved.owner = AccountId::from_bytes([8; 32]);
+        assert!(open_rendezvous_grant(&device, &moved).is_err());
+        let mut swapped = sealed;
+        std::mem::swap(&mut swapped.seal_key, &mut swapped.holder_secret);
+        assert!(open_rendezvous_grant(&device, &swapped).is_err());
     }
 
     #[test]

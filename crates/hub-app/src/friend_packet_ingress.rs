@@ -389,7 +389,9 @@ impl FriendPacketIngress {
                         .receive_restore_rendezvous_grant_with_prepared_authority(
                             &verified_packet,
                             &prepared_accepted,
+                            &self.recipient,
                             &plaintext,
+                            &mut OsEntropy,
                             build_receipt,
                         )?,
                     SupportedFriendPacketContent::StreamOffer => self

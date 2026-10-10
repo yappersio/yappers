@@ -10,7 +10,9 @@ use hub_core::{
         RecoveryAncestryRequestBody, RecoveryClaimHeader, RecoveryClaimHeaderBody,
         RecoveryClaimPage, RecoveryClaimPageBody,
     },
-    restore_locator::{RecoveryHolderHint, RestoreLocatorBody, RestoreRendezvousGrant},
+    restore_locator::{
+        RecoveryHolderHint, RestoreLocatorBody, RestoreRendezvousGrant, SignedRestoreRendezvousGrant,
+    },
 };
 libfuzzer_sys::fuzz_target!(|data: &[u8]| bounded::input(data, |bytes| {
     bounded::body::<PairingBody>(bytes);
@@ -29,4 +31,5 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| bounded::input(data, |bytes| {
     bounded::body::<RecoveryHolderHint>(bytes);
     bounded::body::<RestoreLocatorBody>(bytes);
     bounded::body::<RestoreRendezvousGrant>(bytes);
+    bounded::body::<SignedRestoreRendezvousGrant>(bytes);
 }));

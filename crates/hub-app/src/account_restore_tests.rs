@@ -660,6 +660,331 @@ async fn a_friend_finds_the_restore_by_its_sealed_locator_for_the_whole_lifetime
     holder_node.shutdown().await;
 }
 
+/// Sends `hint` from `holder` to the restore's current endpoint; whether the restoring device
+/// took it.
+#[cfg(windows)]
+async fn send_friend_hint(
+    runtime: &crate::AccountRestoreRuntime,
+    holder: &hub_net::IrohEndpoint,
+    hint: &hub_core::restore_locator::RecoveryHolderHint,
+) -> bool {
+    use hub_net::{HubDialer, HubProtocol, ProtocolLimits, write_wire_body};
+    let Some(destination) = runtime.active_endpoint_addr() else {
+        return false;
+    };
+    let Ok(connection) = HubDialer::new(HubProtocol::RestoreRendezvous)
+        .connect(holder, destination)
+        .await
+    else {
+        return false;
+    };
+    let Ok(mut stream) = connection.open_bi().await else {
+        return false;
+    };
+    let limits = ProtocolLimits::for_protocol(HubProtocol::RestoreRendezvous);
+    write_wire_body(stream.send_mut(), hint, limits.frame_write_timeout)
+        .await
+        .is_ok()
+        && stream.finish_request().is_ok()
+        && stream
+            .require_response_end(limits.frame_read_timeout)
+            .await
+            .is_ok()
+}
+
+/// A mailbox that takes the connection and never answers.
+#[cfg(windows)]
+#[derive(Debug)]
+struct SilentMailbox;
+
+#[cfg(windows)]
+impl hub_net::HubProtocolHandler for SilentMailbox {
+    async fn accept(
+        &self,
+        connection: hub_net::HubConnection,
+    ) -> Result<(), hub_net::ProtocolAcceptError> {
+        let _held = connection;
+        std::future::pending::<()>().await;
+        Ok(())
+    }
+}
+
+/// Finding 7: no locator goes out while the mailbox may still answer: the restore publishes one
+/// only after the mailbox read failed in that attempt.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_locator_is_published_while_the_mailbox_may_still_answer() {
+    use hub_net::{
+        EndpointMode, HubProtocol, HubRouterBuilder,
+        short_code_registry::{MemoryShortCodeRegistry, ShortCodeRegistry},
+    };
+    use std::{sync::Arc, time::Duration};
+    let mailbox_endpoint = hub_net::EndpointConfig::new(
+        hub_net::IrohSecretKey::from_bytes(&[0x71; 32]),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let mailbox_router = HubRouterBuilder::new(mailbox_endpoint.clone())
+        .accept_handler(HubProtocol::Mailbox, SilentMailbox)
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let mailbox = crate::DefaultMailboxRoute::from_endpoint_addr(mailbox_endpoint.addr()).unwrap();
+    let restore_dir = tempfile::tempdir().unwrap();
+    let registry = Arc::new(MemoryShortCodeRegistry::default());
+    let restored = Arc::new(HubApp::open(Some(restore_dir.path())).unwrap());
+    restored
+        .short_codes()
+        .use_registry(Arc::clone(&registry) as Arc<dyn ShortCodeRegistry>);
+    restored
+        .import_account_platform_user(WORDS, None)
+        .await
+        .unwrap();
+    let runtime = crate::AccountRestoreRuntime::start(
+        Arc::clone(&restored),
+        EndpointMode::LocalOnly,
+        &mailbox,
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while runtime.active_endpoint_addr().is_none() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        runtime.status().phase,
+        AccountRestorePhase::FetchingHistory,
+        "the mailbox read is still waiting"
+    );
+    assert_eq!(
+        registry.record_count(),
+        0,
+        "no locator before the mailbox failed"
+    );
+    runtime.shutdown().await.unwrap();
+    mailbox_router.shutdown().await.unwrap();
+    mailbox_endpoint.close().await;
+}
+
+/// Finding 8: after the first verified friend history, the restore waits a short grace window
+/// for other friends and installs the freshest history. A former friend serving an older
+/// history that still verifies does not roll the account back.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_freshest_friend_history_wins_the_grace_window() {
+    use hub_net::{EndpointMode, HubProtocol, HubRouterBuilder};
+    use std::{
+        sync::Arc,
+        time::{Duration, SystemTime, UNIX_EPOCH},
+    };
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    };
+    let owner_dir = tempfile::tempdir().unwrap();
+    let owner = Arc::new(HubApp::open(Some(owner_dir.path())).unwrap());
+    owner
+        .create_seeded_account_fixture(WORDS, InitialVaultProtector::WindowsUser)
+        .unwrap();
+    let account = owner
+        .store()
+        .local_identity()
+        .unwrap()
+        .unwrap()
+        .account_id();
+    let owner_node = owner
+        .unlock_local_device_windows()
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let unreachable =
+        hub_net::IrohEndpointAddr::new(hub_net::IrohSecretKey::from_bytes(&[244; 32]).public());
+    let mailbox = crate::DefaultMailboxRoute::from_endpoint_addr(unreachable).unwrap();
+    let older_card = owner_node
+        .prepare_local_hub_card(&owner, &mailbox, now())
+        .unwrap()
+        .card()
+        .clone();
+    // The account moves on: its root authorizes another device.
+    let root = AccountMnemonic::import(WORDS)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let loaded = crate::rebuild::load_governance(owner.store(), account).unwrap();
+    let height = loaded
+        .operations
+        .iter()
+        .map(|operation| operation.unsigned.id_body.logical_height)
+        .max()
+        .unwrap()
+        + 1;
+    let inbox = owner
+        .current_manifest_authority(account)
+        .unwrap()
+        .manifest()
+        .id_body
+        .mailbox_inbox_id;
+    let sibling = hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+    let newer_op = root
+        .authorize_device(
+            &sibling,
+            hub_core::ids::IrohEndpointId::from_bytes(
+                *hub_net::IrohSecretKey::from_bytes(&[245; 32])
+                    .public()
+                    .as_bytes(),
+            ),
+            inbox,
+            hub_core::governance::GovernanceRefs::new(loaded.frontier.clone()).unwrap(),
+            height,
+        )
+        .unwrap();
+    let mut operations = loaded.operations.clone();
+    operations.push(newer_op.clone());
+    let manifest = hub_viewbase::validate_complete_governance(account, &operations)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
+    let mut catalog = hub_viewbase::ManifestCatalog::new();
+    catalog.validate_and_insert(&manifest, &operations).unwrap();
+    owner
+        .store()
+        .append_governance_with_manifest(
+            &newer_op,
+            &loaded.frontier,
+            &catalog.validated_manifest(manifest.manifest_id).unwrap(),
+        )
+        .unwrap();
+    owner.rebuild_current_account_authority(account).unwrap();
+    owner.rebuild_account_view(account).unwrap();
+    let newer_card = owner_node
+        .prepare_local_hub_card(&owner, &mailbox, now())
+        .unwrap()
+        .card()
+        .clone();
+    owner_node.shutdown().await;
+
+    // Two friends: one kept the older history, the other the newer.
+    let mut holders = Vec::new();
+    for card in [&older_card, &newer_card] {
+        let dir = tempfile::tempdir().unwrap();
+        let holder = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+        holder
+            .create_account(InitialVaultProtector::WindowsUser)
+            .unwrap();
+        holder.import_hub_card(card).unwrap();
+        let identity = holder.store().local_identity().unwrap().unwrap();
+        let node = holder
+            .unlock_local_device_windows()
+            .unwrap()
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let router = HubRouterBuilder::new(node.endpoint().clone())
+            .accept_handler(
+                HubProtocol::FriendRecovery,
+                crate::account_restore::friends::history_handler(
+                    Arc::clone(&holder),
+                    identity.account_id(),
+                    identity.iroh_endpoint_id(),
+                ),
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        holders.push((dir, holder, identity, node, router));
+    }
+
+    let restore_dir = tempfile::tempdir().unwrap();
+    let restored = Arc::new(HubApp::open(Some(restore_dir.path())).unwrap());
+    let staged = restored
+        .import_account_platform_user(WORDS, None)
+        .await
+        .unwrap()
+        .pending()
+        .unwrap()
+        .clone();
+    let nonce = restored
+        .store()
+        .pending_restore_material()
+        .unwrap()
+        .unwrap()
+        .nonce();
+    let runtime = crate::AccountRestoreRuntime::start(
+        Arc::clone(&restored),
+        EndpointMode::LocalOnly,
+        &mailbox,
+    )
+    .await
+    .unwrap();
+    let hint = |index: usize| {
+        let (_, _, identity, node, _) = &holders[index];
+        friend_hint(
+            identity.account_id(),
+            staged.endpoint_id,
+            nonce,
+            identity.iroh_endpoint_id(),
+            crate::account_restore::friends::route_hints(node.endpoint(), EndpointMode::LocalOnly),
+        )
+    };
+    // The friend with the older history answers first.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !send_friend_hint(&runtime, holders[0].3.endpoint(), &hint(0)).await {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the older friend's hint was taken");
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(
+        restored.store().local_identity().unwrap().is_none(),
+        "the first friend history waits out the grace window"
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !send_friend_hint(&runtime, holders[1].3.endpoint(), &hint(1)).await {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the newer friend's hint was taken");
+    tokio::time::timeout(Duration::from_secs(90), async {
+        while restored.store().local_identity().unwrap().is_none() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|error| {
+        panic!(
+            "friend-held authority did not install: {error}; status={:?}",
+            runtime.status()
+        )
+    });
+    let recovered =
+        crate::pairing_authorization::load_current_governance(restored.store(), account).unwrap();
+    assert!(
+        recovered
+            .operations()
+            .iter()
+            .any(|operation| *operation == newer_op),
+        "the newer history won"
+    );
+    runtime.shutdown().await.unwrap();
+    for (_dir, _holder, _identity, node, router) in holders {
+        router.shutdown().await.unwrap();
+        node.shutdown().await;
+    }
+}
+
 #[cfg(windows)]
 struct JoinedFriendRestoreFixture {
     _dirs: [tempfile::TempDir; 3],
