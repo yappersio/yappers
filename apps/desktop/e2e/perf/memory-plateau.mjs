@@ -89,14 +89,29 @@ async function checkpoint(final = false) {
   await page.evaluate(() => window.__HUB_PREVIEW__.setLook('sky-light'));
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(2000);
+  const settleStarted = performance.now();
+  await page.evaluate(async () => {
+    const started = performance.now();
+    let quietSince = started;
+    while (performance.now() - started < 30000) {
+      const pending = window.__HUB_MEMORY_RESOURCES__.read().pendingDrawWork;
+      if (Object.values(pending).some(count => count !== 0)) quietSince = performance.now();
+      else if (performance.now() - quietSince >= 1000) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error('Draw work did not settle at the memory checkpoint');
+  });
+  const drawSettleMs = performance.now() - settleStarted;
   const listeners = await listenerInventory(client);
   await client.send('HeapProfiler.collectGarbage');
   await client.send('HeapProfiler.collectGarbage');
+  const [metrics, dom] = await Promise.all([
+    client.send('Performance.getMetrics'), client.send('Memory.getDOMCounters'),
+  ]);
   const index = rows.length;
   const filename = (index % 10 === 0 || final) ? path.join(out, `checkpoint-${index}.heapsnapshot`) : null;
   const heap = await captureHeap(client, filename);
-  const [metrics, dom, inventory, processes, targets] = await Promise.all([
-    client.send('Performance.getMetrics'), client.send('Memory.getDOMCounters'),
+  const [inventory, processes, targets] = await Promise.all([
     page.evaluate(() => ({ ...window.__HUB_PREVIEW__.memoryInventory(),
       resources: window.__HUB_MEMORY_RESOURCES__.read(), renderedElements: document.querySelectorAll('*').length,
       portalContainers: document.querySelectorAll('[data-floating-ui-portal]').length,
@@ -106,7 +121,7 @@ async function checkpoint(final = false) {
       animations: document.getAnimations().length, measures: performance.getEntriesByType('measure').length,
     })), processMemory(profile), client.send('Target.getTargets'),
   ]);
-  const row = { index, elapsedMs: performance.now() - started, cycles, activeMs, final,
+  const row = { index, elapsedMs: performance.now() - started, cycles, activeMs, drawSettleMs, final,
     retained: Object.fromEntries(metrics.metrics.map(metric => [metric.name, metric.value])),
     dom, heap, listeners, inventory, processes: summarizeProcesses(processes),
     workerTargets: targets.targetInfos.filter(target => target.type.includes('worker'))
@@ -120,7 +135,8 @@ async function checkpoint(final = false) {
     configuration: { productionReact: true, HMR: false, viewport: '1440x900', dpr: 1,
       browser: 'headless Edge', mockIPC: true, clock: 'live', gc: 'two native collections before every full snapshot',
       networkRecording,
-      checkpoint: 'Neutral pointer/blur, Home / Sky light, completed look switch, fonts ready, 2 s settle',
+      checkpoint: 'Neutral pointer/blur, Home / Sky light, look/fonts ready, 2 s then draw work quiet for 1 s',
+      metricOrder: 'Heap/native counters immediately after double GC; full ownership snapshot next',
       snapshotPolicy: 'Every checkpoint counted; full graph saved at N=0,10,20,... and final',
       instrumentation: 'Numeric/weak page counters; all listener remote handles released before snapshot',
       concurrentOwnQA: false }, rows,
