@@ -32,7 +32,6 @@ export const peopleMessages: MessageCatalog["people"] = {
   message: "Mesaj",
   messagePerson: (name: string) => `${name} kişisine mesaj gönder`,
   acceptPerson: (name: string) => `${name} kişisini kabul et`,
-  ignorePerson: (name: string) => `${name} kişisini yok say`,
   blockPerson: (name: string) => `${name} kişisini engelle`,
   moreActions: (name: string) => `${name} için diğer eylemler`,
   blockContactTitle: "Kişiyi engelle",
@@ -49,7 +48,6 @@ export const peopleMessages: MessageCatalog["people"] = {
   unblockDetail: "Arkadaşlığınız geri gelmez; istersen yeni bir istek gönderebilirsin.",
   unblockNotBlocked: "Bu kişi artık engelli değil.",
   removeFriend: "Arkadaşlıktan çıkar",
-  removeFriendPerson: (name: string) => `${name} kişisini arkadaşlıktan çıkar`,
   removeFriendTitle: (name: string) => `${name} arkadaşlıktan çıkarılsın mı?`,
   removeFriendDetail:
     "Artık iki tarafta da arkadaş olmayacaksınız. İkiniz de daha sonra yeni bir istek gönderebilirsiniz.",
@@ -57,10 +55,6 @@ export const peopleMessages: MessageCatalog["people"] = {
   dismissOutcome: "Kapat",
   relationshipError: (code: string) =>
     platformVaultErrorMessage(code) ?? "Bu işlem tamamlanamadı.",
-  noPending: "Bekleyen ilişki yok.",
-  noAccepted: "Henüz arkadaşın yok.",
-  noIgnored: "Yok sayılmış kişi yok.",
-  noBlocked: "Engellenmiş kişi yok.",
   emptyAcceptedTitle: "Henüz arkadaşın yok",
   emptyAcceptedDetail: "Arkadaş kodunu paylaş ya da birini koduyla ekle.",
   emptyPendingTitle: "Bekleyen istek yok",

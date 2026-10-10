@@ -31,7 +31,6 @@ export const peopleMessages = {
   message: "Message",
   messagePerson: (name: string) => `Message ${name}`,
   acceptPerson: (name: string) => `Accept ${name}`,
-  ignorePerson: (name: string) => `Ignore ${name}`,
   blockPerson: (name: string) => `Block ${name}`,
   moreActions: (name: string) => `More actions for ${name}`,
   blockContactTitle: "Block person",
@@ -49,7 +48,6 @@ export const peopleMessages = {
   unblockDetail: "You won't be friends again; you can send a new request.",
   unblockNotBlocked: "This person isn't blocked anymore.",
   removeFriend: "Remove friend",
-  removeFriendPerson: (name: string) => `Remove ${name} from friends`,
   removeFriendTitle: (name: string) => `Remove ${name}?`,
   removeFriendDetail:
     "You will no longer be friends on either side. Either of you can send a new request later.",
@@ -57,10 +55,6 @@ export const peopleMessages = {
   dismissOutcome: "Dismiss",
   relationshipError: (code: string) =>
     platformVaultErrorMessage(code) ?? "This action could not be completed.",
-  noPending: "No pending relationships.",
-  noAccepted: "No friends yet.",
-  noIgnored: "No ignored people.",
-  noBlocked: "No blocked people.",
   /** The collections' designed empty states (THEME2): a short title, one true line. */
   emptyAcceptedTitle: "No friends yet",
   emptyAcceptedDetail: "Share your friend code, or add someone with theirs.",

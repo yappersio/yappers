@@ -2,7 +2,6 @@ import type { MessageCatalog } from "../../types";
 
 export const commonMessages: MessageCatalog["common"] = {
   appName: "Yappers",
-  appMark: "Y",
   close: "Kapat",
   back: "Geri",
   save: "Kaydet",
@@ -10,7 +9,6 @@ export const commonMessages: MessageCatalog["common"] = {
   retry: "Tekrar dene",
   loading: "Yükleniyor",
   clear: "Temizle",
-  noOptions: "Seçenek yok",
   notifications: "Bildirimler",
   toastCount: (count: number) => `\u00d7${count}`,
   resizePanel: "Paneli yeniden boyutlandır",

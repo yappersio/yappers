@@ -21,7 +21,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
     "Davet ettiğin kişilerle sohbete başlamak için bir Space oluştur.",
   railErrorTitle: "Space'ler kullanılamıyor",
   ownerBadge: "Sahip",
-  selectSpacePrompt: "Kanallarını görmek için bir Space seç.",
 
   dashboardTitle: "Space'lerin",
   dashboardSort: "Space'leri sırala",
@@ -51,8 +50,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   dashboardVoicePeople:(_count:number,formatted:string)=>`${formatted} kişi`,
   dashboardVoiceEmpty:"Kimse yok",
   dashboardPeopleMore: (count: string) => `ve ${count} kişi daha`,
-  dashboardCreateDescription: "Bir araya gelmek için bir Space oluştur.",
-  dashboardJoinDescription: "Davet kodunu veya bağlantısını kullan.",
 
   createSpace: "Space oluştur",
   createSpaceDialogTitle: "Bir Space oluştur",
@@ -110,7 +107,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   deleteMessage: "Mesajı sil",
   saveEdit: "Kaydet",
   cancelEdit: "Düzenlemeyi iptal et",
-  editSaving: "Kaydediliyor…",
   deleting: "Siliniyor…",
 
   composerPlaceholder: (channelName: string) => `#${channelName} kanalına mesaj yaz`,
@@ -153,7 +149,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   memberPanelLoading: "Üyeler yükleniyor…",
   memberPanelErrorTitle: "Üyeler kullanılamıyor",
   memberPanelEmpty: "Henüz üye yok.",
-  localAccountBadge: "Bu cihaz",
   closePanel: "Paneli kapat",
 
   // Kick, ban, unban and leave (S36a).
@@ -162,12 +157,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   removeMemberTitle: (name: string) => `${name} bu Space'ten çıkarılsın mı?`,
   removeMemberDetail:
     "Bu Space'in kanallarına erişimini kaybeder. Yeni bir davetle yeniden katılabilir.",
-  removingMember: "Çıkarılıyor…",
   banMember: "Yasakla",
   banMemberTitle: (name: string) => `${name} yasaklansın mı?`,
   banMemberDetail:
     "Bu Space'in kanallarına erişimini kaybeder ve yasağı kaldırılana kadar yeniden katılamaz.",
-  banningMember: "Yasaklanıyor…",
   leaveSpace: "Space'ten ayrıl",
   leaveSpaceTitle: "Bu Space'ten ayrılmak istiyor musun?",
   leaveSpaceDetail:
@@ -176,7 +169,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   memberGone: (name: string) => `${name} artık bu Space'te değil.`,
   leavingSpace: "Ayrılınıyor…",
   bannedHeading: "Yasaklılar",
-  bannedEmpty: "Yasaklı kimse yok.",
   unbanMember: "Yasağı kaldır",
   unbanMemberLabel: (name: string) => `${name} için yasağı kaldır`,
   spaceDepartedNotice: (name: string) => `Artık ${name} adlı Space'in üyesi değilsin.`,
@@ -193,12 +185,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   makeAdminTitle: (name: string) => `${name} yönetici yapılsın mı?`,
   makeAdminDetail:
     "Yöneticiler bu Space'teki her izne sahip olur. Onları yöneticilikten yalnızca sen çıkarabilirsin.",
-  makingAdmin: "Yönetici yapılıyor…",
   removeAdmin: "Yöneticilikten çıkar",
   removeAdminTitle: (name: string) => `${name} yöneticilikten çıkarılsın mı?`,
   removeAdminDetail:
     "Yalnızca rollerinin ve bu Space'in varsayılan izinlerinin verdiği izinler kalır.",
-  removingAdmin: "Çıkarılıyor…",
   cutUse: "Son rol değişikliğinin kullanımını kes",
   cutUseTitle: (name: string) => `${name} için son rol değişikliğinin kullanımı kesilsin mi?`,
   cutUseDetail: "O değişikliğin aldıkları artık her kanalda onun için çalışmaz.",
@@ -224,12 +214,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   transferRejected: "Bu Space'i yalnızca sahibi devredebilir, o da yalnızca başka bir üyeye.",
   transferNotMember: (name: string) => `${name} artık bu Space'in üyesi değil.`,
   transferStale: "Bu Space'in sahipliği bu arada değişti.",
-  rolesHeading: "Roller",
   rolesLoading: "Roller yükleniyor…",
   rolesEmpty: "Henüz rol yok.",
   createRole: "Rol oluştur",
   createRoleTitle: "Bir rol oluştur",
-  editRole: "Düzenle",
   editRoleLabel: (name: string) => `${name} rolünü düzenle`,
   editRoleTitle: (name: string) => `${name} rolünü düzenle`,
   deleteRole: "Sil",
@@ -323,7 +311,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   revokeAccessTitle: (name: string) => `${name} için erişim kaldırılsın mı?`,
   revokeAccessDetail:
     "Başka bir izin, bir rol ya da sahip veya yönetici olmak hâlâ izin vermiyorsa bu kanalı artık okuyamaz.",
-  revokingAccess: "Kaldırılıyor…",
   addAccessHeading: "Erişim ekle",
   addAccessGranteeLabel: "Üye veya rol",
   addAccessGranteePlaceholder: "Kimi ekleyeceğini seç…",
@@ -393,7 +380,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   historyPolicyHint:
     "Kapalıyken yeni üyeler yalnızca katıldıktan veya eklendikten sonra gönderilen mesajları görür.",
 
-  joinRequestsHeading: "Bekleyen istekler",
   joinRequestsLoading: "İstekler yükleniyor…",
   joinRequestsErrorTitle: "İstekler kullanılamıyor",
   joinRequestsEmpty: "Bekleyen istek yok.",
@@ -405,10 +391,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   spaceAvatarLabel: (name: string) => `${name} simgesi`,
   setAvatar: "Simge ayarla",
   removeAvatar: "Simgeyi kaldır",
-  confirmRemoveAvatar: "Kaldırmayı onayla",
 
   // Categories and channel ordering (S7b2c, brief item 5).
-  categoriesHeading: "Kategoriler",
   manageCategories: "Kategorileri yönet",
   manageCategoriesTitle: "Kategorileri yönet",
   newCategoryNameLabel: "Yeni kategori adı",
@@ -416,7 +400,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   createCategory: "Kategori oluştur",
   categoriesEmpty: "Henüz kategori yok.",
   categoryChannelCount: (count: number) => `${count} kanal`,
-  renameCategory: "Yeniden adlandır",
   renameCategoryLabel: (name: string) => `${name} adını değiştir`,
   archiveCategory: "Arşivle",
   moveChannelUp: "Kanalı yukarı taşı",
@@ -429,7 +412,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
 
   // The Spaces route rebuilt on the shell (plan 7.9, design-system 10.2 and 10.8).
   noSpacesNavNote: "Oluşturduğun ya da katıldığın Space'ler değiştiricide görünür.",
-  pickSpaceTitle: "Bir Space seç",
   pickChannelTitle: "Bir kanal seç",
   noChannelsTitle: "Henüz kanal yok",
   channelMissingTitle: "Bu kanal burada değil",
@@ -448,7 +430,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   privateLabel: "Özel",
   readOnlyLabel: "Salt okunur",
   timelineDegradedTitle: "Bu kanal yenilenemedi",
-  channelStartText: (channelName: string) => `#${channelName} kanalının başlangıcı.`,
   channelStartLine: "Bu kanalın başlangıcı.",
   channelE2eeNote: "Uçtan uca şifreli; geçmiş üyelerin cihazlarında durur.",
   authorYou: "Sen",
@@ -468,7 +449,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   reactionsLabel: "Tepkiler",
   addReaction: "Tepki ekle",
   reactionPickerLabel: "Bir tepki seç",
-  reactWith: (emoji: string) => `${emoji} ile tepki ver`,
   reactionChipLabel: (emoji: string, count: number, mine: boolean) =>
     `${emoji} ${count} tepki${mine ? ", seninki dahil" : ""}`,
   reactorsLoading: "Kimlerin tepki verdiği yükleniyor…",

@@ -28,8 +28,6 @@ export const homeMessages: MessageCatalog["home"] = {
     }
   },
   devicesTitle: "Cihazların",
-  devicesCount: (count: number) => `${count} cihaz`,
-  pairDeviceHint: "Yappers'ı başka bir bilgisayarda da kullan: onu bu cihazla eşleştir.",
   allDevices: "Tüm cihazlar",
   voicePeople: "Odadakiler",
   voicePeopleMore: (count: number) => `+${count}`,
@@ -86,8 +84,6 @@ export const homeMessages: MessageCatalog["home"] = {
         return "Ağ çalışma zamanı durduruldu";
     }
   },
-  networkMeaning:
-    "Çalışma zamanı durumu, eşin çevrimiçi olduğunu veya iletimin tamamlandığını kanıtlamaz.",
   attention: "İlgi bekliyor",
   attentionEmpty: "İlgi bekleyen bir şey yok.",
   reviewAction: "İncele",

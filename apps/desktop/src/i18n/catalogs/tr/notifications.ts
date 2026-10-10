@@ -48,7 +48,6 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   clickSounds: "Düğmelerde tıklama sesi çal",
   clickSoundsDescription:
     "Bir düğmeye bastığında yumuşak bir tık sesi. Arayüz seslerinin açık olması gerekir.",
-  doNotDisturbGroup: "Rahatsız Etme",
   doNotDisturb: "Rahatsız Etme",
   doNotDisturbDescription:
     "Bu cihazdaki tüm bildirimleri ve bildirim seslerini kapatır. Arayüz sesleri açık kalır. Okunmamış sayıları ve uygulama simgesindeki rozet yine de güncellenir.",
