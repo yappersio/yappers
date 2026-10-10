@@ -300,17 +300,44 @@ struct SchemaContext {
     catalog: Option<crate::domain::DocumentCatalog>,
 }
 
+// Applied actors only: pending orphan bytes are not a schema witness.
+// Retain actor IDs to distinguish repeated actors from newly applied actors.
+#[derive(Clone, Default)]
+struct VerifiedActorMetadata {
+    ids: std::collections::BTreeSet<automerge::ActorId>,
+    retained_charge: usize,
+}
+
+impl VerifiedActorMetadata {
+    fn insert(&mut self, actor: &automerge::ActorId) {
+        if !self.ids.contains(actor) {
+            self.ids.insert(actor.clone());
+            // Extra retention introduced by this stamp: actor bytes and tree
+            // bookkeeping. Saturation refuses admission rather than wrapping.
+            self.retained_charge = self
+                .retained_charge
+                .saturating_add(actor.to_bytes().len().saturating_mul(2).saturating_add(256));
+        }
+    }
+}
+
 /// A process-local proof of append-only schema validity at exact heads/context.
 /// This proves no signature, manifest or peer authority. Counts cannot be forged
 /// through this API and never survive a cold reload without full verification.
 #[derive(Clone)]
 pub struct VerifiedAccountDocumentSchema {
+    actors: std::sync::Arc<VerifiedActorMetadata>,
     context: std::sync::Arc<SchemaContext>,
     heads: Vec<automerge::ChangeHash>,
     counts: AccountDocumentSchemaCounts,
 }
 
 impl VerifiedAccountDocumentSchema {
+    /// Actual applied actors and added retention charge, derived only by schema validation.
+    pub fn actor_metadata(&self) -> (usize, usize) {
+        (self.actors.ids.len(), self.actors.retained_charge)
+    }
+
     pub fn counts(&self) -> AccountDocumentSchemaCounts {
         self.counts
     }
@@ -326,10 +353,18 @@ pub fn verify_account_document_schema(
     descriptor.validate()?;
     limits.validate_hard_caps()?;
     work.full_extractions = work.full_extractions.saturating_add(1);
-    let extracted =
-        extract_account_document_history_with_work(document, descriptor, limits, catalog, work)?;
+    let mut actors = VerifiedActorMetadata::default();
+    let extracted = extract_account_document_history_with_work(
+        document,
+        descriptor,
+        limits,
+        catalog,
+        work,
+        Some(&mut actors),
+    )?;
     ensure_no_account_document_schema_rejections(&extracted)?;
     let schema = VerifiedAccountDocumentSchema {
+        actors: std::sync::Arc::new(actors),
         context: std::sync::Arc::new(SchemaContext {
             descriptor: descriptor.clone(),
             limits,
@@ -346,32 +381,46 @@ pub fn verify_account_document_schema(
     Ok((schema, extracted))
 }
 
+/// A schema certificate for the candidate plus the newly applied changes it
+/// validated, reconstructed once and reusable for incremental persistence.
+pub struct ValidatedAccountDocumentDelta {
+    pub schema: VerifiedAccountDocumentSchema,
+    /// `None` after a full-history fallback, which reconstructs no delta.
+    pub applied: Option<Vec<automerge::Change>>,
+}
+
 /// Validate every newly APPLIED change, including old orphan changes released
 /// by newly arrived dependencies. Wire change count is never a schema witness.
-/// Baseline validity forbids deletes/overwrites, so all prior canonical variants
-/// remain visible at their root key; exact touched-key reads preserve forks and
+/// `candidate` may be the baseline document itself after applying in place:
+/// `before_heads` are its heads before the delta. Baseline validity forbids
+/// deletes/overwrites, so all prior canonical variants remain visible at their
+/// root key at `before_heads`; exact touched-key reads preserve forks and
 /// canonical-byte deduplication without retaining/copying a history-sized index.
 pub fn validate_account_document_delta(
     schema: &VerifiedAccountDocumentSchema,
-    before: &mut AutoCommit,
+    before_heads: &[automerge::ChangeHash],
     candidate: &mut AutoCommit,
     descriptor: &AccountDocumentDescriptor,
     limits: DocumentLimits,
     catalog: Option<&crate::domain::DocumentCatalog>,
     work: &mut AccountDocumentValidationWork,
-) -> Result<VerifiedAccountDocumentSchema, DocumentError> {
+) -> Result<ValidatedAccountDocumentDelta, DocumentError> {
     let same_context = schema.context.descriptor == *descriptor
         && schema.context.limits == limits
         && schema.context.catalog.as_ref() == catalog;
-    let same_heads = before.get_heads() == schema.heads;
+    let same_heads = before_heads == schema.heads.as_slice();
     let has_baseline = schema
         .heads
         .iter()
         .all(|head| candidate.get_change_meta_by_hash(head).is_some());
     if !same_context || !same_heads || !has_baseline {
         work.full_fallbacks = work.full_fallbacks.saturating_add(1);
-        return verify_account_document_schema(candidate, descriptor, limits, catalog, work)
-            .map(|(state, _)| state);
+        return verify_account_document_schema(candidate, descriptor, limits, catalog, work).map(
+            |(schema, _)| ValidatedAccountDocumentDelta {
+                schema,
+                applied: None,
+            },
+        );
     }
     work.delta_validations = work.delta_validations.saturating_add(1);
     let hashes: Vec<_> = candidate
@@ -465,8 +514,8 @@ pub fn validate_account_document_delta(
     }
     let mut signed_operation_count = schema.counts.signed_operation_count;
     for (key, variants) in unique {
-        let prior = before
-            .get_all(automerge::ROOT, key.as_str())
+        let prior = candidate
+            .get_all_at(automerge::ROOT, key.as_str(), &schema.heads)
             .map_err(DocumentError::Automerge)?;
         for bytes in variants {
             let already_present = prior.iter().any(|(value, _)| {
@@ -483,15 +532,27 @@ pub fn validate_account_document_delta(
             }
         }
     }
-    Ok(VerifiedAccountDocumentSchema {
-        context: std::sync::Arc::clone(&schema.context),
-        heads: candidate.get_heads(),
-        counts: AccountDocumentSchemaCounts {
-            change_count,
-            operation_count,
-            signed_operation_count,
-            canonical_bytes,
+    // Arc clones preserve fork isolation without copying actors on repeated-actor
+    // deltas. A newly applied actor may copy the bounded actor set once via COW.
+    let mut actors = std::sync::Arc::clone(&schema.actors);
+    for change in &changes {
+        if !actors.ids.contains(change.actor_id()) {
+            std::sync::Arc::make_mut(&mut actors).insert(change.actor_id());
+        }
+    }
+    Ok(ValidatedAccountDocumentDelta {
+        schema: VerifiedAccountDocumentSchema {
+            actors,
+            context: std::sync::Arc::clone(&schema.context),
+            heads: candidate.get_heads(),
+            counts: AccountDocumentSchemaCounts {
+                change_count,
+                operation_count,
+                signed_operation_count,
+                canonical_bytes,
+            },
         },
+        applied: Some(changes),
     })
 }
 
@@ -507,6 +568,7 @@ fn extract_account_document_history_inner(
         limits,
         catalog,
         &mut AccountDocumentValidationWork::default(),
+        None,
     )
 }
 
@@ -516,6 +578,7 @@ fn extract_account_document_history_with_work(
     limits: DocumentLimits,
     catalog: Option<&crate::domain::DocumentCatalog>,
     work: &mut AccountDocumentValidationWork,
+    actors: Option<&mut VerifiedActorMetadata>,
 ) -> Result<ExtractedDocument, DocumentError> {
     let change_count = document.get_changes_meta(&[]).len();
     if change_count > limits.max_changes {
@@ -525,6 +588,11 @@ fn extract_account_document_history_with_work(
         });
     }
     let changes = document.get_changes(&[]);
+    if let Some(actors) = actors {
+        for change in &changes {
+            actors.insert(change.actor_id());
+        }
+    }
     let operation_count = changes.iter().try_fold(0_usize, |total, change| {
         total
             .checked_add(change.len())

@@ -1,5 +1,5 @@
 use automerge::{
-    ActorId, AutoCommit, ChangeHash, ROOT, ReadDoc, ScalarValue,
+    ActorId, AutoCommit, Change, ChangeHash, ROOT, ReadDoc, ScalarValue,
     legacy::{Key, ObjectId, OpType},
     sync::{Message, State, SyncDoc},
     transaction::Transactable,
@@ -20,8 +20,8 @@ use hub_viewbase::{
 };
 
 use hub_viewbase::account_document::{
-    AccountDocumentSchemaCounts, AccountDocumentValidationWork, VerifiedAccountDocumentSchema,
-    validate_account_document_delta, verify_account_document_schema,
+    AccountDocumentSchemaCounts, AccountDocumentValidationWork, ValidatedAccountDocumentDelta,
+    VerifiedAccountDocumentSchema, validate_account_document_delta, verify_account_document_schema,
 };
 
 #[cfg(test)]
@@ -41,6 +41,11 @@ const MAX_OPERATIONS: usize = 262_144;
 const MAX_CANONICAL_BYTES: usize = MAX_DOCUMENT_BYTES;
 #[cfg(test)]
 const MAX_REJECTED_OPERATIONS: usize = 65_536;
+/// Appended change chunks may grow to the larger of this floor and the leading
+/// compact chunk before a full save compacts them: stored bytes stay within
+/// twice the compact size plus the floor, and each compaction is paid for by
+/// at least as many appended bytes as it rewrites.
+const MIN_COMPACTION_TAIL_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentActor {
@@ -87,6 +92,9 @@ pub struct SignedOpDocument {
     origin_catalog: Option<DocumentCatalog>,
     schema_stamp: Option<VerifiedAccountDocumentSchema>,
     last_validation_work: AccountDocumentValidationWork,
+    // Leading compact document chunk of the payload last loaded or saved;
+    // incremental persistence appends change chunks after it.
+    compact_bytes: usize,
 }
 
 impl SignedOpDocument {
@@ -117,6 +125,7 @@ impl SignedOpDocument {
             origin_catalog: None,
             schema_stamp: None,
             last_validation_work: AccountDocumentValidationWork::default(),
+            compact_bytes: 0,
         })
     }
 
@@ -182,6 +191,7 @@ impl SignedOpDocument {
             origin_catalog,
             schema_stamp: None,
             last_validation_work: AccountDocumentValidationWork::default(),
+            compact_bytes: leading_document_chunk_len(bytes),
         };
         let (schema, extracted) = verify_account_document_schema(
             &mut loaded.document,
@@ -205,10 +215,6 @@ impl SignedOpDocument {
         &self.actor
     }
 
-    pub(super) const fn limits(&self) -> DocumentLimits {
-        self.limits
-    }
-
     pub fn heads(&mut self) -> Vec<ChangeHash> {
         self.document.get_heads()
     }
@@ -222,6 +228,7 @@ impl SignedOpDocument {
             });
         }
         self.metrics.document_bytes = bytes.len();
+        self.compact_bytes = leading_document_chunk_len(&bytes);
         Ok(bytes)
     }
 
@@ -290,7 +297,7 @@ impl SignedOpDocument {
         candidate
             .merge(&mut incoming)
             .map_err(DocumentError::Automerge)?;
-        self.validate_candidate(candidate).map(drop)
+        self.validate_candidate(candidate)
     }
 
     pub fn extract(&mut self) -> Result<ExtractedDocument, DocumentError> {
@@ -307,36 +314,26 @@ impl SignedOpDocument {
         self.metrics
     }
 
-    pub(super) fn cache_actor_count(&mut self) -> usize {
-        self.document
-            .get_changes_meta(&[])
-            .iter()
-            .map(|change| change.actor.as_ref())
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-    }
-
-    pub(super) fn fork_candidate(&mut self) -> Self {
-        Self {
-            descriptor: self.descriptor.clone(),
-            actor: self.actor.clone(),
-            limits: self.limits,
-            document: self.fork_document(),
-            metrics: self.metrics,
-            origin_catalog: self.origin_catalog.clone(),
-            schema_stamp: self.schema_stamp.clone(),
-            last_validation_work: AccountDocumentValidationWork::default(),
-        }
+    pub(super) fn cache_actor_metadata(&self) -> Option<(usize, usize)> {
+        self.schema_stamp
+            .as_ref()
+            .map(|schema| schema.actor_metadata())
     }
 
     pub(super) fn generate_sync_message(&mut self, state: &mut State) -> Option<Message> {
         self.document.sync().generate_sync_message(state)
     }
 
+    /// Applies `message` to this document in place: per-message work follows
+    /// the delta, not the history. `persisted_bytes` is the exact stored payload
+    /// length this document was loaded from, or `None` before its first commit.
+    /// After an error the document may hold unvalidated changes: callers own a
+    /// private or exclusively locked copy and discard it, never cache or persist.
     pub(super) fn receive_sync_message(
         &mut self,
         state: &mut State,
         message: Message,
+        persisted_bytes: Option<usize>,
         allow_state_only: bool,
     ) -> Result<CandidateReceive, CandidateReceiveError> {
         self.last_validation_work = AccountDocumentValidationWork::default();
@@ -354,19 +351,30 @@ impl SignedOpDocument {
                 })?;
             return Ok(CandidateReceive {
                 processed_changes: 0,
-                document_changed: false,
                 metrics: self.metrics,
-                bytes: Vec::new(),
+                document_changed: false,
+                persist: None,
                 serialized_bytes: 0,
                 full_extracted_changes: None,
                 validation_work: AccountDocumentValidationWork::default(),
             });
         }
-        let before_bytes = self.document.save_nocompress();
-        let mut candidate = self.fork_document();
+        // Automerge loads a chunk only when it parses with a valid checksum
+        // and drops the rest of the message at the first one that does not:
+        // the queued orphans are then unknown. Stored chunks pass the same
+        // checks, so an appended payload always reloads.
+        let wire = message
+            .changes
+            .iter()
+            .map(|bytes| {
+                Change::from_bytes(bytes.to_vec())
+                    .ok()
+                    .filter(|change| change.raw_bytes().get(4..8) == Some(&change.hash().0[..4]))
+            })
+            .collect::<Option<Vec<_>>>();
         let before_heads = self.document.get_heads();
-        let received = candidate.sync().receive_sync_message(state, message);
-        let processed_changes = candidate.get_changes_meta(&before_heads).len();
+        let received = self.document.sync().receive_sync_message(state, message);
+        let processed_changes = self.document.get_changes_meta(&before_heads).len();
         if let Err(error) = received {
             return Err(CandidateReceiveError {
                 processed_changes,
@@ -374,23 +382,102 @@ impl SignedOpDocument {
                 error: Box::new(DocumentError::Automerge(error)),
             });
         }
-        let validated =
-            self.validate_candidate(candidate)
-                .map_err(|error| CandidateReceiveError {
-                    processed_changes,
-                    validation_work: self.last_validation_work,
-                    error: Box::new(error),
-                })?;
+        let mut work = AccountDocumentValidationWork::default();
+        let validated = match self.schema_stamp.as_ref() {
+            Some(schema) => validate_account_document_delta(
+                schema,
+                &before_heads,
+                &mut self.document,
+                &self.descriptor,
+                self.limits,
+                self.origin_catalog.as_ref(),
+                &mut work,
+            ),
+            None => verify_account_document_schema(
+                &mut self.document,
+                &self.descriptor,
+                self.limits,
+                self.origin_catalog.as_ref(),
+                &mut work,
+            )
+            .map(|(schema, _)| ValidatedAccountDocumentDelta {
+                schema,
+                applied: None,
+            }),
+        };
+        self.last_validation_work = work;
+        let receive_error = |error| CandidateReceiveError {
+            processed_changes,
+            validation_work: work,
+            error: Box::new(error),
+        };
+        let validated = validated.map_err(receive_error)?;
+        // Changes the store already holds as applied or orphan chunks may be
+        // appended again; loading deduplicates them and compaction drops them.
+        let orphans = wire.map(|wire| {
+            wire.into_iter()
+                .filter(|change| {
+                    self.document
+                        .get_change_meta_by_hash(&change.hash())
+                        .is_none()
+                })
+                .collect::<Vec<_>>()
+        });
+        let document_changed = self.document.get_heads() != before_heads
+            || orphans.as_ref().is_none_or(|orphans| !orphans.is_empty());
+        // A document not stored yet is created even by a message without changes.
+        let persist = if document_changed || persisted_bytes.is_none() {
+            let appended = validated.applied.zip(orphans).map(|(applied, orphans)| {
+                applied
+                    .iter()
+                    .chain(&orphans)
+                    .flat_map(|change| change.raw_bytes().iter().copied())
+                    .collect::<Vec<_>>()
+            });
+            Some(
+                self.persist_delta(persisted_bytes, appended)
+                    .map_err(receive_error)?,
+            )
+        } else {
+            None
+        };
+        let counts = validated.schema.counts();
+        self.schema_stamp = Some(validated.schema);
+        self.metrics = DocumentMetrics::from_schema(self.metrics.document_bytes, counts);
         Ok(CandidateReceive {
             processed_changes,
-            document_changed: before_bytes != validated.bytes,
-            serialized_bytes: before_bytes.len().saturating_add(validated.bytes.len()),
-            full_extracted_changes: (self.last_validation_work.full_extractions > 0)
-                .then_some(self.last_validation_work.decoded_changes as usize),
-            validation_work: self.last_validation_work,
-            metrics: validated.metrics,
-            bytes: validated.bytes,
+            serialized_bytes: persist.as_ref().map_or(0, DocumentPersist::len),
+            full_extracted_changes: (work.full_extractions > 0)
+                .then_some(work.decoded_changes as usize),
+            validation_work: work,
+            metrics: self.metrics,
+            document_changed,
+            persist,
         })
+    }
+
+    /// Appends the validated delta to the stored payload while the appended
+    /// tail stays within the compaction bound; otherwise saves the whole
+    /// document once. `appended` is `None` when the delta is unknown.
+    fn persist_delta(
+        &mut self,
+        persisted_bytes: Option<usize>,
+        appended: Option<Vec<u8>>,
+    ) -> Result<DocumentPersist, DocumentError> {
+        if let (Some(persisted), Some(appended)) = (persisted_bytes, appended)
+            && self.compact_bytes > 0
+            && persisted >= self.compact_bytes
+        {
+            let total = persisted.saturating_add(appended.len());
+            let tail = total - self.compact_bytes;
+            if tail <= self.compact_bytes.max(MIN_COMPACTION_TAIL_BYTES)
+                && total <= self.limits.max_document_bytes()
+            {
+                self.metrics.document_bytes = total;
+                return Ok(DocumentPersist::Append(appended));
+            }
+        }
+        self.save().map(DocumentPersist::Replace)
     }
 
     fn fork_document(&mut self) -> AutoCommit {
@@ -399,21 +486,20 @@ impl SignedOpDocument {
         document
     }
 
-    fn validate_candidate(
-        &mut self,
-        mut candidate: AutoCommit,
-    ) -> Result<ValidatedCandidate, DocumentError> {
+    fn validate_candidate(&mut self, mut candidate: AutoCommit) -> Result<(), DocumentError> {
         let mut work = AccountDocumentValidationWork::default();
+        let before_heads = self.document.get_heads();
         let validated = match self.schema_stamp.as_ref() {
             Some(schema) => validate_account_document_delta(
                 schema,
-                &mut self.document,
+                &before_heads,
                 &mut candidate,
                 &self.descriptor,
                 self.limits,
                 self.origin_catalog.as_ref(),
                 &mut work,
-            ),
+            )
+            .map(|validated| validated.schema),
             None => verify_account_document_schema(
                 &mut candidate,
                 &self.descriptor,
@@ -432,11 +518,10 @@ impl SignedOpDocument {
                 limit: self.limits.max_document_bytes(),
             });
         }
-        let metrics = DocumentMetrics::from_schema(bytes.len(), schema.counts());
+        self.metrics = DocumentMetrics::from_schema(bytes.len(), schema.counts());
         self.document = candidate;
-        self.metrics = metrics;
         self.schema_stamp = Some(schema);
-        Ok(ValidatedCandidate { metrics, bytes })
+        Ok(())
     }
 
     fn validate_operation_descriptor(&self, operation: &SignedOp) -> Result<(), DocumentError> {
@@ -499,16 +584,53 @@ pub(super) struct CandidateReceiveError {
 pub(super) struct CandidateReceive {
     pub(super) full_extracted_changes: Option<usize>,
     pub(super) validation_work: AccountDocumentValidationWork,
+    /// Bytes encoded for persistence: the appended delta or one full save.
     pub(super) serialized_bytes: usize,
     pub(super) processed_changes: usize,
-    pub(super) document_changed: bool,
     pub(super) metrics: DocumentMetrics,
-    pub(super) bytes: Vec<u8>,
+    /// The heads or the queued orphans changed.
+    pub(super) document_changed: bool,
+    /// `None` when a stored document is unchanged.
+    pub(super) persist: Option<DocumentPersist>,
 }
 
-struct ValidatedCandidate {
-    metrics: DocumentMetrics,
-    bytes: Vec<u8>,
+/// Stored payload update: Automerge loads a compact document chunk followed by
+/// change chunks, so a delta appends to the exact stored bytes it was built on.
+pub(super) enum DocumentPersist {
+    Append(Vec<u8>),
+    Replace(Vec<u8>),
+}
+
+impl DocumentPersist {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Append(bytes) | Self::Replace(bytes) => bytes.len(),
+        }
+    }
+}
+
+/// Length of the leading Automerge document chunk (magic, checksum, chunk type
+/// 0, ULEB128 body length, body), or 0 when the payload starts otherwise. Only
+/// a compaction hint: loading never depends on it.
+fn leading_document_chunk_len(bytes: &[u8]) -> usize {
+    const MAGIC: [u8; 4] = [0x85, 0x6f, 0x4a, 0x83];
+    const DOCUMENT_CHUNK: u8 = 0;
+    const LENGTH_OFFSET: usize = 9;
+    if bytes.len() < LENGTH_OFFSET || bytes[..4] != MAGIC || bytes[8] != DOCUMENT_CHUNK {
+        return 0;
+    }
+    let mut body = 0_u64;
+    for (index, byte) in bytes[LENGTH_OFFSET..].iter().take(10).enumerate() {
+        body |= u64::from(byte & 0x7f) << (7 * index);
+        if byte & 0x80 == 0 {
+            return usize::try_from(body)
+                .ok()
+                .and_then(|body| body.checked_add(LENGTH_OFFSET + index + 1))
+                .filter(|end| *end <= bytes.len())
+                .unwrap_or(0);
+        }
+    }
+    0
 }
 
 fn initial_key_dependencies(
@@ -1049,6 +1171,13 @@ mod tests {
     }
 
     fn r03_cold_oracle(doc: &mut SignedOpDocument) {
+        let actors = doc
+            .document
+            .get_changes_meta(&[])
+            .into_iter()
+            .map(|change| change.actor.into_owned())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(doc.cache_actor_metadata().unwrap().0, actors.len());
         let extracted = extract_with_catalog(
             &mut doc.document,
             &doc.descriptor,
@@ -1094,11 +1223,20 @@ mod tests {
                     .unwrap();
                 sender.document.commit();
                 let delta = sender.document.get_last_local_change().unwrap();
+                let delta_bytes = delta.raw_bytes().to_vec();
                 let message = r03_schema_message(&mut sender.document, vec![delta]);
+                let persisted = receiver.metrics().document_bytes;
                 let received = receiver
-                    .receive_sync_message(&mut State::new(), message, true)
+                    .receive_sync_message(&mut State::new(), message, Some(persisted), true)
                     .map_err(|error| error.error)
                     .unwrap();
+                assert!(received.document_changed);
+                assert!(matches!(
+                    received.persist,
+                    Some(DocumentPersist::Append(ref chunk))
+                        if chunk.as_slice() == delta_bytes.as_slice()
+                ));
+                assert_eq!(received.serialized_bytes, delta_bytes.len());
                 assert_eq!(received.validation_work.full_extractions, 0);
                 assert_eq!(received.validation_work.delta_validations, 1);
                 assert_eq!(received.validation_work.decoded_changes, 1);
@@ -1107,10 +1245,12 @@ mod tests {
                 r03_cold_oracle(&mut receiver);
             }
             let noop = r03_schema_message(&mut receiver.document, Vec::new());
+            let persisted = receiver.metrics().document_bytes;
             let received = receiver
-                .receive_sync_message(&mut State::new(), noop, true)
+                .receive_sync_message(&mut State::new(), noop, Some(persisted), true)
                 .map_err(|error| error.error)
                 .unwrap();
+            assert!(received.persist.is_none());
             assert_eq!(
                 received.validation_work,
                 AccountDocumentValidationWork::default()
@@ -1177,7 +1317,8 @@ mod tests {
             let heads = receiver.heads();
             let signed = r03_schema_operation(&descriptor(), 3, 1);
             let key = operation_key(signed.unsigned.operation_id);
-            let mut hostile = receiver.fork_candidate();
+            let mut hostile =
+                SignedOpDocument::load(descriptor(), actor(3), &bytes, Default::default()).unwrap();
             match mode {
                 0 => {
                     hostile.document.delete(ROOT, key.as_str()).unwrap();
@@ -1235,6 +1376,7 @@ mod tests {
     #[test]
     fn r03_new_dependency_validates_previously_queued_malicious_orphan() {
         let (mut receiver, _) = r03_seed_schema(32);
+        let original_actors = receiver.cache_actor_metadata().unwrap();
         let mut sender = receiver.fork_document();
         sender.set_actor(actor(55).automerge_id(&descriptor()));
         let added = r03_schema_operation(&descriptor(), 55, 4_000);
@@ -1259,17 +1401,34 @@ mod tests {
             .unwrap();
         sender.commit();
         let malicious = sender.get_last_local_change().unwrap();
+        let malicious_bytes = malicious.raw_bytes().to_vec();
         let orphan = r03_schema_message(&mut sender, vec![malicious]);
+        let persisted = receiver.save().unwrap();
         let queued = receiver
-            .receive_sync_message(&mut State::new(), orphan, true)
+            .receive_sync_message(&mut State::new(), orphan, Some(persisted.len()), true)
             .map_err(|error| error.error)
             .unwrap();
         assert_eq!(queued.processed_changes, 0);
         assert_eq!(queued.validation_work.decoded_operations, 0);
+        assert!(queued.document_changed);
+        // The queued orphan is stored like a full save retains it; a reload
+        // queues it again without validating or applying it.
+        let Some(DocumentPersist::Append(chunk)) = queued.persist else {
+            panic!("a queued orphan appends its chunk");
+        };
+        assert_eq!(chunk, malicious_bytes);
+        let mut stored = persisted;
+        stored.extend_from_slice(&chunk);
+        let mut reloaded =
+            SignedOpDocument::load(descriptor(), actor(3), &stored, Default::default()).unwrap();
+        assert_eq!(reloaded.heads(), receiver.heads());
+        r03_cold_oracle(&mut reloaded);
+        assert_eq!(receiver.cache_actor_metadata().unwrap(), original_actors);
         let before_heads = receiver.heads();
         let ancestor = r03_schema_message(&mut sender, vec![dependency]);
+        let persisted = receiver.metrics().document_bytes;
         let error = receiver
-            .receive_sync_message(&mut State::new(), ancestor, true)
+            .receive_sync_message(&mut State::new(), ancestor, Some(persisted), true)
             .err()
             .unwrap();
         assert!(matches!(
@@ -1278,8 +1437,18 @@ mod tests {
         ));
         assert_eq!(error.validation_work.decoded_changes, 2);
         assert_eq!(error.validation_work.decoded_operations, 2);
-        assert_eq!(receiver.heads(), before_heads);
         assert_eq!(receiver.metrics.change_count, 32);
+        assert_eq!(receiver.cache_actor_metadata().unwrap(), original_actors);
+        // In-place receive leaves the rejected changes in the document, which
+        // callers discard. The stale certificate cannot vouch for them: any
+        // later validation of this object falls back to the full history.
+        assert_ne!(receiver.heads(), before_heads);
+        let polluted = receiver.fork_document();
+        assert!(matches!(
+            receiver.validate_candidate(polluted),
+            Err(DocumentError::SchemaViolations { count: 1 })
+        ));
+        assert_eq!(receiver.last_validation_work.full_fallbacks, 1);
     }
 
     #[test]
@@ -1333,5 +1502,198 @@ mod tests {
         ));
         assert_eq!(receiver.last_validation_work.full_fallbacks, 1);
         assert_eq!(receiver.metrics.change_count, 35);
+    }
+
+    fn r03_sender_delta(
+        sender: &mut SignedOpDocument,
+        marker: u8,
+        time: u64,
+    ) -> (Message, Vec<u8>) {
+        let signed = r03_schema_operation(&descriptor(), marker, time);
+        sender
+            .document
+            .put(
+                ROOT,
+                operation_key(signed.unsigned.operation_id),
+                ScalarValue::Bytes(encode_canonical_body(&signed).unwrap()),
+            )
+            .unwrap();
+        sender.document.commit();
+        let delta = sender.document.get_last_local_change().unwrap();
+        let bytes = delta.raw_bytes().to_vec();
+        (r03_schema_message(&mut sender.document, vec![delta]), bytes)
+    }
+
+    #[test]
+    fn r03_received_delta_persists_bytes_independent_of_history_and_reloads() {
+        let mut serialized = Vec::new();
+        for history in [1_000, 10_000] {
+            let (mut receiver, _) = r03_seed_schema(history);
+            let baseline = receiver.save().unwrap();
+            assert_eq!(leading_document_chunk_len(&baseline), baseline.len());
+            let mut sender =
+                SignedOpDocument::load(descriptor(), actor(70), &baseline, Default::default())
+                    .unwrap();
+            let (message, delta) = r03_sender_delta(&mut sender, 70, 7_000);
+            let received = receiver
+                .receive_sync_message(&mut State::new(), message, Some(baseline.len()), true)
+                .map_err(|error| error.error)
+                .unwrap();
+            assert_eq!(received.validation_work.decoded_changes, 1);
+            assert_eq!(received.validation_work.full_extractions, 0);
+            let Some(DocumentPersist::Append(chunk)) = received.persist else {
+                panic!("a small delta appends to the stored payload");
+            };
+            assert_eq!(chunk, delta);
+            assert_eq!(received.serialized_bytes, chunk.len());
+            assert_eq!(
+                receiver.metrics().document_bytes,
+                baseline.len() + chunk.len()
+            );
+            serialized.push(received.serialized_bytes);
+            let mut stored = baseline.clone();
+            stored.extend_from_slice(&chunk);
+            // Startup reads the appended layout like a full save.
+            let mut reloaded =
+                SignedOpDocument::load(descriptor(), actor(3), &stored, Default::default())
+                    .unwrap();
+            assert_eq!(reloaded.compact_bytes, baseline.len());
+            assert_eq!(reloaded.heads(), receiver.heads());
+            assert_eq!(reloaded.extract().unwrap(), receiver.extract().unwrap());
+            r03_cold_oracle(&mut reloaded);
+            r03_cold_oracle(&mut receiver);
+        }
+        assert_eq!(serialized[0], serialized[1]);
+    }
+
+    #[test]
+    fn r03_appended_tail_compacts_within_its_bound() {
+        let (mut receiver, _) = r03_seed_schema(32);
+        let baseline = receiver.save().unwrap();
+        let mut stored = baseline.clone();
+        let mut sender =
+            SignedOpDocument::load(descriptor(), actor(71), &baseline, Default::default()).unwrap();
+        let mut appended = 0;
+        let mut compacted = false;
+        for time in 0..1_000 {
+            let (message, delta) = r03_sender_delta(&mut sender, 71, 8_000 + time);
+            let received = receiver
+                .receive_sync_message(&mut State::new(), message, Some(stored.len()), true)
+                .map_err(|error| error.error)
+                .unwrap();
+            match received.persist {
+                Some(DocumentPersist::Append(chunk)) => {
+                    stored.extend_from_slice(&chunk);
+                    appended += 1;
+                    let tail = stored.len() - baseline.len();
+                    assert!(tail <= baseline.len().max(MIN_COMPACTION_TAIL_BYTES));
+                }
+                Some(DocumentPersist::Replace(full)) => {
+                    let tail = stored.len() + delta.len() - baseline.len();
+                    assert!(tail > baseline.len().max(MIN_COMPACTION_TAIL_BYTES));
+                    assert_eq!(leading_document_chunk_len(&full), full.len());
+                    assert_eq!(receiver.compact_bytes, full.len());
+                    assert_eq!(receiver.metrics().document_bytes, full.len());
+                    assert!(full.len() < stored.len());
+                    stored = full;
+                    compacted = true;
+                    break;
+                }
+                None => panic!("every delta changes the document"),
+            }
+        }
+        assert!(compacted && appended > 1);
+        let mut reloaded =
+            SignedOpDocument::load(descriptor(), actor(3), &stored, Default::default()).unwrap();
+        assert_eq!(reloaded.heads(), receiver.heads());
+        r03_cold_oracle(&mut reloaded);
+    }
+
+    #[test]
+    fn r03_unknown_or_unstored_delta_saves_the_whole_document() {
+        let (mut receiver, _) = r03_seed_schema(4);
+        let baseline = receiver.save().unwrap();
+        let mut sender =
+            SignedOpDocument::load(descriptor(), actor(72), &baseline, Default::default()).unwrap();
+        let (mut message, delta) = r03_sender_delta(&mut sender, 72, 9_000);
+        // Automerge ignores an unparsable chunk, so the queue is not known.
+        let mut chunks = vec![delta];
+        chunks.push(vec![0xff; 8]);
+        message.changes = chunks.into();
+        let received = receiver
+            .receive_sync_message(&mut State::new(), message, Some(baseline.len()), true)
+            .map_err(|error| error.error)
+            .unwrap();
+        assert!(matches!(
+            received.persist,
+            Some(DocumentPersist::Replace(_))
+        ));
+        r03_cold_oracle(&mut receiver);
+        // A chunk with a bad checksum parses, but Automerge never loads it, and
+        // appending it would make the stored payload fail to reload.
+        let (mut message, delta) = r03_sender_delta(&mut sender, 72, 9_001);
+        let mut corrupt = delta;
+        corrupt[4] ^= 0xff;
+        message.changes = vec![corrupt].into();
+        let persisted = receiver.metrics().document_bytes;
+        let received = receiver
+            .receive_sync_message(&mut State::new(), message, Some(persisted), true)
+            .map_err(|error| error.error)
+            .unwrap();
+        assert_eq!(received.processed_changes, 0);
+        let Some(DocumentPersist::Replace(full)) = received.persist else {
+            panic!("an unloadable chunk is never appended");
+        };
+        let mut reloaded =
+            SignedOpDocument::load(descriptor(), actor(3), &full, Default::default()).unwrap();
+        assert_eq!(reloaded.heads(), receiver.heads());
+
+        let mut fresh = document(73);
+        let empty = r03_schema_message(&mut fresh.document, Vec::new());
+        let created = fresh
+            .receive_sync_message(&mut State::new(), empty, None, false)
+            .map_err(|error| error.error)
+            .unwrap();
+        assert!(!created.document_changed);
+        assert!(matches!(created.persist, Some(DocumentPersist::Replace(_))));
+    }
+
+    #[test]
+    fn r03_actor_stamp_tracks_new_empty_changes_and_preserves_fork_isolation() {
+        let (mut receiver, _) = r03_seed_schema(32);
+        let original = receiver.schema_stamp.clone().unwrap();
+        let original_metadata = original.actor_metadata();
+        let added_actor = automerge::ActorId::from(vec![97; 4_096]);
+        let mut candidate = receiver.fork_document();
+        candidate.set_actor(added_actor.clone());
+        candidate.empty_change(automerge::transaction::CommitOptions::default());
+        receiver.validate_candidate(candidate).unwrap();
+        let grown = receiver.cache_actor_metadata().unwrap();
+        assert_eq!(grown.0, original_metadata.0 + 1);
+        assert!(grown.1 >= original_metadata.1.saturating_add(8_192));
+        assert_eq!(original.actor_metadata(), original_metadata);
+        assert_eq!(receiver.last_validation_work.decoded_changes, 1);
+        assert_eq!(receiver.last_validation_work.decoded_operations, 0);
+        r03_cold_oracle(&mut receiver);
+
+        let mut same_actor = receiver.fork_document();
+        same_actor.set_actor(added_actor);
+        same_actor.empty_change(automerge::transaction::CommitOptions::default());
+        receiver.validate_candidate(same_actor).unwrap();
+        assert_eq!(receiver.cache_actor_metadata().unwrap(), grown);
+        r03_cold_oracle(&mut receiver);
+
+        let mut rejected = receiver.fork_document();
+        rejected.set_actor(automerge::ActorId::from(vec![96; 4_096]));
+        rejected
+            .put(ROOT, "invalid-root-schema", "not signed bytes")
+            .unwrap();
+        rejected.commit();
+        assert!(matches!(
+            receiver.validate_candidate(rejected),
+            Err(DocumentError::SchemaViolations { .. })
+        ));
+        assert_eq!(receiver.cache_actor_metadata().unwrap(), grown);
+        assert_eq!(original.actor_metadata(), original_metadata);
     }
 }
