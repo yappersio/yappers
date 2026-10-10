@@ -38,6 +38,69 @@ use hub_viewbase::{
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
+/// Diagnostic only: on an access violation, illegal instruction, heap
+/// corruption or stack overflow, print the faulting address, its offset in
+/// this executable and a symbolized backtrace of the faulting thread to
+/// stderr, so a crash says where it happened.
+#[cfg(all(windows, feature = "scale-lab"))]
+mod crash_trace {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct ExceptionRecord {
+        code: u32,
+        flags: u32,
+        record: *mut ExceptionRecord,
+        address: *mut c_void,
+        parameters: u32,
+        information: [usize; 15],
+    }
+
+    #[repr(C)]
+    struct ExceptionPointers {
+        record: *mut ExceptionRecord,
+        context: *mut c_void,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AddVectoredExceptionHandler(
+            first: u32,
+            handler: unsafe extern "system" fn(*mut ExceptionPointers) -> i32,
+        ) -> *mut c_void;
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    unsafe extern "system" fn handler(pointers: *mut ExceptionPointers) -> i32 {
+        let record = unsafe { &*(*pointers).record };
+        if matches!(
+            record.code,
+            0xC000_0005 | 0xC000_001D | 0xC000_0374 | 0xC000_00FD
+        ) {
+            let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+            let address = record.address as usize;
+            eprintln!(
+                "R03_CRASH_TRACE code={:#x} address={address:#x} exe_offset={:#x} thread={} \
+                 access={:?}",
+                record.code,
+                address.wrapping_sub(base),
+                unsafe { GetCurrentThreadId() },
+                &record.information[..record.parameters.min(15) as usize],
+            );
+            eprintln!("{}", std::backtrace::Backtrace::force_capture());
+        }
+        0
+    }
+
+    pub fn install() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| unsafe {
+            AddVectoredExceptionHandler(1, handler);
+        });
+    }
+}
+
 /// The final measurement gate runs this single matrix. Empty Automerge
 /// changes are genuine legal changes, not invented signed operations: every
 /// row reports both cardinalities and the actual uncompressed byte size.
@@ -46,6 +109,8 @@ const MNEMONIC: &str =
 fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
     use automerge::{ActorId, transaction::CommitOptions};
     use std::{collections::BTreeMap, fmt::Write as _, sync::Arc, time::Instant};
+    #[cfg(windows)]
+    crash_trace::install();
     fn crash_marker(message: &str) {
         use std::io::Write as _;
         // Direct stderr bypasses libtest's captured output, which dies with an AV.
