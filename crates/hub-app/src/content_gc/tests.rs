@@ -177,7 +177,9 @@ async fn cancellation_after_physical_claim_is_recoverable() {
     let lease = blobs.acquire_ciphertext_lease(hash).await.unwrap();
 
     let result = tokio::time::timeout(
-        std::time::Duration::from_millis(50),
+        // The lease blocks collection, so it never finishes; the bound only has to let it reach
+        // its claim on a loaded machine.
+        std::time::Duration::from_millis(2_000),
         collect_next_content_gc_with_token(
             &app,
             &blobs,
