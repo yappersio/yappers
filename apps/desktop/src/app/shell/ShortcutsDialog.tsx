@@ -22,7 +22,7 @@ import {
 
 let open = false;
 /** Where focus returns when the dialog's own opener is gone (the palette's opener, when opened from it). */
-let returnTo: HTMLElement | null = null;
+let returnTo: WeakRef<HTMLElement> | null = null;
 const listeners = new Set<() => void>();
 
 function setOpen(next: boolean) {
@@ -42,7 +42,7 @@ function subscribe(listener: () => void): () => void {
  * opened the palette): it takes focus first, so the dialog returns there.
  */
 export function openShortcutsDialog(opener: HTMLElement | null = null): void {
-  returnTo = opener;
+  returnTo = opener === null ? null : new WeakRef(opener);
   if (opener !== null && opener.isConnected) opener.focus({ preventScroll: true });
   setOpen(true);
 }
@@ -81,7 +81,7 @@ export function ShortcutsDialog() {
       description={text.description}
       size="lg"
       closeLabel={messages.common.close}
-      focusFallback={() => returnTo}
+      focusFallback={() => returnTo?.deref() ?? null}
       contentProps={{ "data-shell-dialog": "shortcuts" }}
     >
       <div data-scope="shortcuts" data-part="groups"
