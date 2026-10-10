@@ -1,10 +1,6 @@
 //! Root-device pairing approval and catch-up service lifetime.
 
-use std::{
-    fmt,
-    sync::Arc,
-    time::{Duration, SystemTime},
-};
+use std::{fmt, sync::Arc, time::Duration};
 
 use hub_core::pairing::PairingQrPayload;
 use hub_crypto::{CryptoError, OsEntropy};
@@ -200,11 +196,11 @@ impl fmt::Debug for PairingApproverServer {
 }
 
 fn wall_time_ms() -> Result<u64, PairingApproverError> {
-    let millis = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(|_| PairingApproverError::ClockUnavailable)?
-        .as_millis();
-    u64::try_from(millis).map_err(|_| PairingApproverError::ClockOverflow)
+    use hub_core::time::{ClockError, unix_now_ms};
+    unix_now_ms().map_err(|error| match error {
+        ClockError::BeforeEpoch => PairingApproverError::ClockUnavailable,
+        ClockError::Overflow => PairingApproverError::ClockOverflow,
+    })
 }
 
 fn retryable_bootstrap_error(error: &PairingApprovalError) -> bool {

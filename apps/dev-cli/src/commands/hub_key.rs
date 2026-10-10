@@ -1,7 +1,6 @@
 use std::{
     env,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use clap::Subcommand;
@@ -111,11 +110,11 @@ pub(super) fn load_mailbox_route(
 }
 
 pub(super) fn current_time_ms() -> Result<u64, HubKeyCommandError> {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| HubKeyCommandError::SystemClockBeforeEpoch)?
-        .as_millis();
-    u64::try_from(millis).map_err(|_| HubKeyCommandError::SystemClockOverflow)
+    use hub_core::time::{ClockError, unix_now_ms};
+    unix_now_ms().map_err(|error| match error {
+        ClockError::BeforeEpoch => HubKeyCommandError::SystemClockBeforeEpoch,
+        ClockError::Overflow => HubKeyCommandError::SystemClockOverflow,
+    })
 }
 
 #[derive(Debug, thiserror::Error)]

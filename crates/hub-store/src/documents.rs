@@ -1036,17 +1036,6 @@ impl<'store> DocumentRepository<'store> {
         Ok(())
     }
 
-    pub fn catalog_descriptors(
-        &self,
-        account_id: AccountId,
-    ) -> Result<Vec<SyncDocumentDescriptor>, DocumentStoreError> {
-        Ok(self
-            .catalog_entries(account_id)?
-            .into_iter()
-            .map(|entry| entry.descriptor)
-            .collect())
-    }
-
     /// The account's activity documents, which device sync no longer carries: they hold only
     /// retired activity operations (P-ACCOUNT-LOG AL5).
     pub fn activity_descriptors(

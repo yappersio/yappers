@@ -55,9 +55,10 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
+use hub_core::time::unix_now_ms_saturating as system_now_ms;
 use hub_core::{
     content::ContentFileName,
     direct_message::{
@@ -1074,14 +1075,6 @@ pub(crate) fn pin_owner(
     let mut owner_id = [0_u8; 16];
     owner_id.copy_from_slice(&owner[..16]);
     ContentPinOwnerId::from_bytes(owner_id)
-}
-
-fn system_now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
-        .unwrap_or_default()
 }
 
 /// A [`Write`] into memory that takes at most `limit` bytes. The write that

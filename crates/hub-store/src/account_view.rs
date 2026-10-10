@@ -1162,16 +1162,6 @@ impl<'store> AccountViewRepository<'store> {
         Ok(receipt)
     }
 
-    pub fn publish_pairing_ready_checkpoint(
-        &self,
-        session_id: hub_core::ids::PairingSessionId,
-        candidate: &UntrustedAccountViewEvidence,
-        validated: &ValidatedAccountViewCheckpoint,
-    ) -> Result<(), AccountViewCheckpointStoreError> {
-        self.publish_pairing_ready_checkpoint_with_receipt(session_id, candidate, validated)
-            .map(|_| ())
-    }
-
     pub fn publish_pairing_ready_checkpoint_with_receipt(
         &self,
         session_id: hub_core::ids::PairingSessionId,

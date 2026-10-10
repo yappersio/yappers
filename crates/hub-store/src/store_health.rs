@@ -368,7 +368,7 @@ impl Store {
         let storage = budget::status_in_read(
             &read,
             self.storage_budget(),
-            crate::db::unix_now_ms(),
+            hub_core::time::unix_now_ms_saturating(),
             self.content_lease_now_ms(),
         )?;
         Ok(StoreHealthReport {
@@ -404,7 +404,9 @@ impl Store {
                 .deferred_runs
                 .fetch_add(1, Ordering::Relaxed);
             if self.run_checks(DEFERRED_AUDITS, Some(cancel)) {
-                if let Err(error) = self.enforce_storage_budget(crate::db::unix_now_ms()) {
+                if let Err(error) =
+                    self.enforce_storage_budget(hub_core::time::unix_now_ms_saturating())
+                {
                     self.note_table_health(
                         "physical_blob_records",
                         StoreTableState::Degraded,

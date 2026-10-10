@@ -273,26 +273,6 @@ impl<'store> GovernanceRepository<'store> {
         write.commit().map_err(StoreError::from)?;
         Ok(())
     }
-
-    /// Establishes a transactional linearization point for an unchanged
-    /// durable governance frontier without mutating governance state.
-    pub fn assert_frontier(
-        &self,
-        account_id: AccountId,
-        expected_frontier: &[GovernanceOpId],
-    ) -> Result<(), GovernanceStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        assert_frontier_in_write(&write, account_id, expected_frontier)?;
-        write.commit().map_err(StoreError::from)?;
-        Ok(())
-    }
 }
 
 pub(crate) fn assert_frontier_in_write(

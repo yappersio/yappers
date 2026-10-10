@@ -36,11 +36,6 @@ impl PreparedPairingTranscript {
     pub fn authority_pages(&self) -> &[ManifestAuthorityPage] {
         &self.authority_pages
     }
-
-    #[must_use]
-    pub fn into_transcript(self) -> PairingPreAuthorizationTranscript {
-        self.transcript
-    }
 }
 
 impl HubApp {

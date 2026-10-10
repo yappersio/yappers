@@ -1,10 +1,11 @@
 //! One account-network-owned mailbox completion child, sharing its normal endpoint.
 use super::*;
 use hub_core::ids::MailboxRequestId;
+use hub_core::time::unix_now_ms_saturating;
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::IrohEndpoint;
 use hub_store::{AccountRestoreJournalPhase as Phase, AccountRestoreJournalReason as Reason};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
@@ -144,14 +145,6 @@ impl Drop for AccountRestoreServiceRuntime {
     }
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| {
-            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-        })
-}
-
 fn current(
     app: &crate::HubApp,
     owner: u64,
@@ -240,8 +233,8 @@ async fn run(
                         .saturating_mul(1_u64 << failures.saturating_sub(1).min(8))
                         .min(300),
                 );
-                let retry_at =
-                    now().saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
+                let retry_at = unix_now_ms_saturating()
+                    .saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
                 match with_current(&app, owner, identity, keys.nonce, &cancel, || {
                     app.store().update_account_restore(
                         status.attempt_generation,
@@ -350,7 +343,7 @@ async fn attempt(
             endpoint,
             device,
             mailbox,
-            now(),
+            unix_now_ms_saturating(),
             &mut OsEntropy,
         )
         .map_err(|_| Reason::ActivationFailed)?;
@@ -361,7 +354,7 @@ async fn attempt(
             device,
             mailbox,
             &prepared,
-            now(),
+            unix_now_ms_saturating(),
         )
         .await
     {
@@ -406,7 +399,7 @@ async fn attempt(
                 fetch: MailboxRequestId::from_bytes(fetch),
                 lease_ack: MailboxRequestId::from_bytes(ack),
             },
-            now(),
+            unix_now_ms_saturating(),
             1,
         )
         .await

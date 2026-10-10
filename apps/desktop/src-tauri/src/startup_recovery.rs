@@ -20,7 +20,6 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::Serialize;
@@ -254,9 +253,7 @@ fn moved_aside_stamp(seconds: u64) -> String {
 }
 
 fn unix_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
+    hub_core::time::unix_now_ms_saturating() / 1_000
 }
 
 #[cfg(test)]

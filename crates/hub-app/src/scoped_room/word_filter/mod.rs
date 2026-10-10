@@ -72,7 +72,6 @@ use std::{
     cmp::Reverse,
     collections::BTreeMap,
     sync::{Arc, Mutex, PoisonError},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use hub_core::{
@@ -252,10 +251,7 @@ impl ScopedWordFilters {
         if let Some(now_ms) = *self.clock.lock().unwrap_or_else(PoisonError::into_inner) {
             return Ok(now_ms);
         }
-        let elapsed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| ScopedRoomError::ClockUnavailable)?;
-        u64::try_from(elapsed.as_millis()).map_err(|_| ScopedRoomError::ClockUnavailable)
+        hub_core::time::unix_now_ms().map_err(|_| ScopedRoomError::ClockUnavailable)
     }
 
     /// Test-only: the filter reads `now_ms` as the time from now on.

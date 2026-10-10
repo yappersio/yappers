@@ -139,16 +139,6 @@ pub fn set_tray_locale(app: AppHandle, locale: TrayLocale) -> Result<TrayLabels,
     })
 }
 
-/// Reads the actual native menu labels without changing presentation or device state.
-#[tauri::command]
-pub fn get_tray_labels(app: AppHandle) -> Result<TrayLabels, String> {
-    let items = app.state::<TrayMenuItems>();
-    Ok(TrayLabels {
-        open: items.open.text().map_err(|error| error.to_string())?,
-        quit: items.quit.text().map_err(|error| error.to_string())?,
-    })
-}
-
 pub fn install(app: &mut App) -> tauri::Result<()> {
     app.manage(QuitCoordinator::default());
     app.manage(RevealLatch::default());

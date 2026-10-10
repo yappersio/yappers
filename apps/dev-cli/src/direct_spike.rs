@@ -1,12 +1,6 @@
 mod stream;
 
-use std::{
-    error::Error,
-    fs, io,
-    path::Path,
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{error::Error, fs, io, path::Path, sync::Arc, time::Duration};
 
 use data_encoding::HEXLOWER;
 use hub_app::{
@@ -687,12 +681,7 @@ fn require(condition: bool, message: &'static str) -> Result<()> {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .try_into()
-        .unwrap_or(u64::MAX)
+    hub_core::time::unix_now_ms_saturating()
 }
 
 fn hex_account(account: AccountId) -> String {

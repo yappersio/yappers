@@ -150,20 +150,6 @@ impl ArtifactAuthorityPagePlan {
         self.evidence.iter().map(|item| item.ranges.len()).sum()
     }
     #[must_use]
-    pub fn retained_closure_count(&self) -> usize {
-        self.evidence.len()
-    }
-    #[must_use]
-    pub fn shares_closure_source(
-        &self,
-        evidence_ref: u8,
-        source: &ManifestAuthorityClosureSource,
-    ) -> bool {
-        self.evidence.iter().any(|planned| {
-            planned.evidence_ref == evidence_ref && planned.closure.shares_source_with(source)
-        })
-    }
-    #[must_use]
     pub fn cursor(&self) -> ArtifactAuthorityPageCursor<'_> {
         ArtifactAuthorityPageCursor {
             plan: self,

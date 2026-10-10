@@ -383,25 +383,4 @@ impl<'store> PhysicalBlobRepository<'store> {
         write.commit().map_err(StoreError::from)?;
         Ok(result)
     }
-    pub fn complete_claim(
-        &self,
-        key: PhysicalBlobKey,
-        token: PhysicalBlobGcClaimToken,
-        now: u64,
-    ) -> Result<PhysicalBlobGcClaim, PhysicalBlobStoreError> {
-        let write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        let result = transaction::complete_claim_in_write(
-            &write,
-            key,
-            token,
-            now,
-            self.store.content_lease_now_ms(),
-        )?;
-        write.commit().map_err(StoreError::from)?;
-        Ok(result)
-    }
 }

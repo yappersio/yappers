@@ -273,8 +273,6 @@ pub fn run() {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             window_lifecycle::set_tray_locale,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            window_lifecycle::get_tray_labels,
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             system_notification::show_system_notification,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::save_logs,

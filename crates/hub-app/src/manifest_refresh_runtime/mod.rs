@@ -109,7 +109,6 @@ pub struct ManifestRefreshRetryReport {
 pub enum ManifestRefreshRetryTrigger {
     Startup,
     Interval,
-    Manual,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,19 +207,6 @@ impl ManifestRefreshRetryRuntime {
             .map_err(|_| ManifestRefreshRetryRuntimeError::RuntimeClosed)
     }
 
-    pub async fn refresh_now(
-        &self,
-    ) -> Result<ManifestRefreshRetryReport, ManifestRefreshRetryRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::RefreshNow { reply })
-            .await
-            .map_err(|_| ManifestRefreshRetryRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| ManifestRefreshRetryRuntimeError::RuntimeClosed)?
-    }
-
     pub async fn shutdown(mut self) -> Result<(), ManifestRefreshRetryRuntimeError> {
         let (reply, response) = oneshot::channel();
         self.commands
@@ -255,10 +241,6 @@ pub(super) enum RuntimeCommand {
         key: RouteKey,
         reply: oneshot::Sender<bool>,
     },
-    RefreshNow {
-        reply:
-            oneshot::Sender<Result<ManifestRefreshRetryReport, ManifestRefreshRetryRuntimeError>>,
-    },
     Shutdown {
         reply: oneshot::Sender<()>,
     },
@@ -278,8 +260,6 @@ pub enum ManifestRefreshRetryRuntimeError {
     RuntimeClosed,
     #[error("manifest refresh retry startup result was already observed")]
     StartupAlreadyObserved,
-    #[error("manifest refresh retry runtime is already refreshing")]
-    RuntimeBusy,
     #[error("manifest refresh retry runtime task failed")]
     RuntimeJoin,
 }

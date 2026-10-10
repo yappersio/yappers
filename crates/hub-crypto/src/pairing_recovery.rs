@@ -160,11 +160,6 @@ impl OpenedPairingRecoveryBootstrap {
     pub fn metadata(&self) -> &PairingRecoveryBootstrapEnvelopeMetadata {
         &self.metadata
     }
-
-    #[must_use]
-    pub fn into_bundle(self) -> PairingBootstrapBundle {
-        self.bundle
-    }
 }
 
 impl fmt::Debug for OpenedPairingRecoveryBootstrap {

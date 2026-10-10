@@ -17,7 +17,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{HubApp, StateInvalidationScope};
+use crate::{HubApp, StateInvalidationScope, backoff::capped_doubling};
 
 use super::{DmHistoryError, DmHistorySessionConfig, DmHistorySyncReport, sync_dm_history_peer};
 
@@ -151,8 +151,12 @@ impl PeerState {
 }
 
 fn retry_delay(failures: u8) -> Duration {
-    Duration::from_secs(1_u64 << u32::from(failures.saturating_sub(1)).min(8))
-        .min(Duration::from_secs(300))
+    capped_doubling(
+        u32::from(failures),
+        Duration::from_secs(1),
+        8,
+        Duration::from_secs(300),
+    )
 }
 
 fn failure_code(error: &DmHistoryError) -> &'static str {

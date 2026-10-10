@@ -181,14 +181,6 @@ impl DesktopAudioPipeline {
         self.capture_hub.clear();
     }
 
-    pub fn set_capture_clock_drift(
-        &mut self,
-        relative_to_nominal: f64,
-    ) -> Result<(), AudioPipelineError> {
-        self.capture.set_clock_drift(relative_to_nominal)?;
-        Ok(())
-    }
-
     #[must_use]
     pub const fn report(&self) -> AudioPipelineReport {
         AudioPipelineReport {

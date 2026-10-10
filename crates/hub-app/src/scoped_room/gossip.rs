@@ -833,7 +833,7 @@ enum GossipEvent {
         from: AccountId,
         topic: RoomScopeId,
         operation: RoomOperationId,
-        reply: Option<tokio::sync::oneshot::Sender<bool>>,
+        reply: tokio::sync::oneshot::Sender<bool>,
     },
 }
 
@@ -2324,7 +2324,7 @@ impl GossipDriver {
                 operation,
                 reply,
             } => {
-                if reply.as_ref().is_some_and(|reply| reply.is_closed()) {
+                if reply.is_closed() {
                     return;
                 }
                 // Deliberately request a held operation even on a leaf. The normal deferred
@@ -2348,9 +2348,7 @@ impl GossipDriver {
                         at: now,
                     });
                 }
-                if let Some(reply) = reply {
-                    let _ = reply.send(queued);
-                }
+                let _ = reply.send(queued);
                 return;
             }
             GossipEvent::Duplicates {
@@ -3704,27 +3702,6 @@ impl super::ScopedRoomUseCases {
             .collect();
         Ok(peers)
     }
-    pub(crate) fn lab_request_graft_probe(
-        &self,
-        room_id: RoomId,
-        topic: RoomScopeId,
-        peer: AccountId,
-        operation: RoomOperationId,
-    ) -> Result<bool, ScopedRoomError> {
-        let room = self
-            .app
-            .scoped_room_runtime
-            .gossip_room(&self.app, room_id)?;
-        Ok(room
-            .events
-            .try_send(GossipEvent::LabGraftProbe {
-                from: peer,
-                topic,
-                operation,
-                reply: None,
-            })
-            .is_ok())
-    }
 
     /// Counter fixture admission only: confirm an actual writer accepted the
     /// request, rather than mistaking the room event queue for a live writer.
@@ -3746,7 +3723,7 @@ impl super::ScopedRoomUseCases {
                 from: peer,
                 topic,
                 operation,
-                reply: Some(reply),
+                reply,
             })
             .is_err()
         {

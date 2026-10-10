@@ -1,9 +1,7 @@
-use std::{
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::sync::Arc;
 
 use hub_core::ids::AccountId;
+use hub_core::time::unix_now_ms_saturating;
 use hub_net::{
     HubProtocol, HubTransportDiagnosticEvent, HubTransportDiagnosticEvents,
     HubTransportDiagnosticOutcome,
@@ -37,7 +35,7 @@ impl LocalDiagnosticRuntime {
         account_id: AccountId,
         events: &HubTransportDiagnosticEvents,
     ) -> Self {
-        Self::spawn_with_clock(app, account_id, events, unix_time_ms)
+        Self::spawn_with_clock(app, account_id, events, unix_now_ms_saturating)
     }
 
     fn spawn_with_clock(
@@ -127,14 +125,6 @@ fn local_observation(event: HubTransportDiagnosticEvent) -> LocalDiagnosticObser
         provider_detail: None,
         stream_detail: None,
     }
-}
-
-fn unix_time_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| {
-            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-        })
 }
 
 #[cfg(test)]

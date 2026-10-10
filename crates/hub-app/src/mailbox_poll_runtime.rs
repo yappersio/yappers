@@ -1,10 +1,6 @@
-use std::{
-    pin::Pin,
-    sync::Arc,
-    task::Poll,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{pin::Pin, sync::Arc, task::Poll, time::Duration};
 
+use hub_core::time::unix_now_ms_saturating;
 use hub_core::{ids::MailboxRequestId, mailbox::MAX_MAILBOX_FETCH_ITEMS};
 use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{IrohEndpoint, IrohEndpointAddr, IrohEndpointId, wait_for_endpoint_addr_change};
@@ -313,7 +309,7 @@ impl MailboxPoller for InboxPoller {
         let endpoint = self.endpoint.clone();
         async move {
             inbox
-                .retry_receipt_obligations(&endpoint, unix_time_ms())
+                .retry_receipt_obligations(&endpoint, unix_now_ms_saturating())
                 .await;
         }
     }
@@ -717,7 +713,12 @@ async fn poll_destination<P: MailboxPoller>(
     };
     match tokio::time::timeout(
         POLL_ROUND_TIMEOUT,
-        poller.poll(destination, request_ids, unix_time_ms(), max_items),
+        poller.poll(
+            destination,
+            request_ids,
+            unix_now_ms_saturating(),
+            max_items,
+        ),
     )
     .await
     {
@@ -889,14 +890,6 @@ fn next_request_ids(
         fetch: MailboxRequestId::from_bytes(fetch),
         lease_ack: MailboxRequestId::from_bytes(lease_ack),
     })
-}
-
-fn unix_time_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| {
-            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-        })
 }
 
 #[derive(Debug, thiserror::Error)]

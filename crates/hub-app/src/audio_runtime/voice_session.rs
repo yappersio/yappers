@@ -100,10 +100,6 @@ impl Drop for VoiceDeviceClaim {
 }
 
 pub(super) enum LinkCommand {
-    AddDirect {
-        session: Box<LiveAudioSession<HubAudioAuthority>>,
-        reply: oneshot::Sender<Result<VoiceLinkId, LiveAudioTransportError>>,
-    },
     AddSpace {
         setup: Box<SpaceLinkSetup>,
         reply: oneshot::Sender<Result<VoiceLinkId, LiveAudioTransportError>>,
@@ -125,24 +121,6 @@ pub struct VoiceSessionLinks {
 }
 
 impl VoiceSessionLinks {
-    /// Joins an authenticated DIRECT live-audio session as a link.
-    pub async fn add_direct(
-        &self,
-        session: LiveAudioSession<HubAudioAuthority>,
-    ) -> Result<VoiceLinkId, LiveAudioTransportError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(LinkCommand::AddDirect {
-                session: Box::new(session),
-                reply,
-            })
-            .await
-            .map_err(|_| LiveAudioTransportError::VoiceSessionEnded)?;
-        response
-            .await
-            .map_err(|_| LiveAudioTransportError::VoiceSessionEnded)?
-    }
-
     /// Joins an open Space voice link as a link (plan slice V5b). How it
     /// later leaves the session is reported on the setup's `ended` channel.
     pub(crate) async fn add_space_link(
@@ -702,9 +680,6 @@ impl SessionCore {
 
     fn handle_command(&mut self, command: LinkCommand) -> Result<(), LiveAudioTransportError> {
         match command {
-            LinkCommand::AddDirect { session, reply } => {
-                let _ = reply.send(self.add_direct_link(*session));
-            }
             LinkCommand::AddSpace { setup, reply } => {
                 let _ = reply.send(self.add_space_link(*setup));
             }

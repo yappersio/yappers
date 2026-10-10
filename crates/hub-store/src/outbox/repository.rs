@@ -47,7 +47,6 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
-            None,
         )
     }
 
@@ -69,7 +68,6 @@ impl<'store> OutboxRepository<'store> {
             |allocation, entropy| {
                 build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
             },
-            None,
             None,
             None,
             None,
@@ -99,7 +97,6 @@ impl<'store> OutboxRepository<'store> {
             },
             None,
             Some(expected_frontier),
-            None,
             None,
             None,
             None,
@@ -133,60 +130,11 @@ impl<'store> OutboxRepository<'store> {
             Some(expected_frontier),
             None,
             None,
-            None,
             Some(MessageArchiveHook {
                 local_device,
                 plaintext,
                 admitted_at_ms,
             }),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn enqueue_new_with_content_provider_claim<E, F>(
-        &self,
-        sender: SenderSelector,
-        to_account: AccountId,
-        expected_frontier: &[GovernanceOpId],
-        local_account_id: AccountId,
-        expected_provider_revision: Option<u64>,
-        provider_governance: &CompleteGovernance,
-        provider_authority_guard: &crate::RoomAccountAuthorityGuard,
-        claim: ContentProviderClaim,
-        now_ms: u64,
-        entropy: &mut E,
-        mut build: F,
-    ) -> Result<OutboxDelivery, OutboxStoreError>
-    where
-        E: EntropySource,
-        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
-    {
-        if claim.unsigned.provider_account_id != local_account_id
-            || claim.unsigned.audience.contact_account_id != Some(to_account)
-            || sender.account_id != local_account_id
-        {
-            return Err(crate::ContentProviderStoreError::AudienceMismatch.into());
-        }
-        self.enqueue_new_inner(
-            sender,
-            to_account,
-            entropy,
-            |allocation, entropy| {
-                build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
-            },
-            None,
-            Some(expected_frontier),
-            Some(ContentProviderClaimHook {
-                local_account_id,
-                expected_revision: expected_provider_revision,
-                provider_governance,
-                provider_authority_guard,
-                claim,
-                now_ms,
-            }),
-            None,
-            None,
-            None,
         )
     }
 
@@ -217,7 +165,6 @@ impl<'store> OutboxRepository<'store> {
                 build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
             },
             Some((local_account, target_event_id, verified_lane, records, None)),
-            None,
             None,
             None,
             None,
@@ -262,7 +209,6 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
-            None,
         )
     }
 
@@ -290,7 +236,6 @@ impl<'store> OutboxRepository<'store> {
             },
             None,
             Some(expected_frontier),
-            None,
             Some(control),
             None,
             None,
@@ -322,7 +267,6 @@ impl<'store> OutboxRepository<'store> {
             None,
             Some(expected_frontier),
             None,
-            None,
             Some(control),
             None,
         )
@@ -349,7 +293,6 @@ impl<'store> OutboxRepository<'store> {
             Option<&crate::relationship::PreparedRelationshipGrowthAdmission>,
         )>,
         expected_frontier: Option<&[GovernanceOpId]>,
-        content_provider_claim: Option<ContentProviderClaimHook<'_>>,
         stream_control: Option<crate::stream_session::StreamControl<'_>>,
         audio_control: Option<crate::AudioControl<'_>>,
         message_archive: Option<MessageArchiveHook<'_>>,
@@ -371,7 +314,6 @@ impl<'store> OutboxRepository<'store> {
                 &mut build,
                 authored,
                 expected_frontier,
-                content_provider_claim.as_ref(),
                 stream_control,
                 audio_control,
                 message_archive.as_ref(),
@@ -402,7 +344,6 @@ impl<'store> OutboxRepository<'store> {
             Option<&crate::relationship::PreparedRelationshipGrowthAdmission>,
         )>,
         expected_frontier: Option<&[GovernanceOpId]>,
-        content_provider_claim: Option<&ContentProviderClaimHook<'_>>,
         stream_control: Option<crate::stream_session::StreamControl<'_>>,
         audio_control: Option<crate::AudioControl<'_>>,
         message_archive: Option<&MessageArchiveHook<'_>>,
@@ -765,17 +706,6 @@ impl<'store> OutboxRepository<'store> {
                 verified_lane,
                 records,
                 admission,
-            )?;
-        }
-        if let Some(provider) = content_provider_claim {
-            crate::content_provider_store::apply_contact_claim_exact_in_write(
-                &write,
-                provider.local_account_id,
-                provider.expected_revision,
-                provider.provider_governance,
-                provider.provider_authority_guard,
-                provider.claim.clone(),
-                provider.now_ms,
             )?;
         }
         if let Some(control) = stream_control {

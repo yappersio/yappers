@@ -60,11 +60,6 @@ impl VerifiedPairingAuthorizationProposal {
     pub fn proposal(&self) -> &PairingAuthorizationProposal {
         &self.0
     }
-
-    #[must_use]
-    pub fn into_proposal(self) -> PairingAuthorizationProposal {
-        self.0
-    }
 }
 
 pub fn create_pairing_authorization_proposal(

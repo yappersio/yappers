@@ -75,27 +75,6 @@ impl<'store> DeliveryUseCases<'store> {
         )
     }
 
-    pub fn refresh_with_payload_source_at_governance_frontier<E, F>(
-        &self,
-        delivery_id: DeliveryId,
-        expected_frontier: &[hub_core::ids::GovernanceOpId],
-        entropy: &mut E,
-        build: F,
-    ) -> Result<OutboxDelivery, OutboxStoreError>
-    where
-        E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
-    {
-        self.store
-            .outbox()
-            .refresh_revision_with_payload_source_at_governance_frontier(
-                delivery_id,
-                expected_frontier,
-                entropy,
-                build,
-            )
-    }
-
     pub fn enqueue_with_payload_source<E, F>(
         &self,
         sender: SenderSelector,
@@ -241,22 +220,6 @@ impl<'store> DeliveryUseCases<'store> {
             .pending_due_for_route(now_ms, local_account, peer_account, limit)
     }
 
-    pub fn apply_direct_receipt_with_finalized_authority(
-        &self,
-        receipt: &Receipt,
-        carrier: &ArtifactAuthorityCarrier,
-        evidence: &FinalizedArtifactAuthorityEvidence,
-        observed_at_ms: u64,
-    ) -> Result<OutboxStatus, ApplyReceiptError> {
-        let outcome = self.apply_direct_receipt_with_finalized_authority_with_outcome(
-            receipt,
-            carrier,
-            evidence,
-            observed_at_ms,
-        )?;
-        Ok(receipt_apply_status(outcome))
-    }
-
     pub fn apply_direct_receipt_with_finalized_authority_with_outcome(
         &self,
         receipt: &Receipt,
@@ -271,22 +234,6 @@ impl<'store> DeliveryUseCases<'store> {
             observed_at_ms,
             true,
         )
-    }
-
-    pub fn apply_mailbox_receipt_with_finalized_authority(
-        &self,
-        receipt: &Receipt,
-        carrier: &ArtifactAuthorityCarrier,
-        evidence: &FinalizedArtifactAuthorityEvidence,
-        observed_at_ms: u64,
-    ) -> Result<OutboxStatus, ApplyReceiptError> {
-        let outcome = self.apply_mailbox_receipt_with_finalized_authority_with_outcome(
-            receipt,
-            carrier,
-            evidence,
-            observed_at_ms,
-        )?;
-        Ok(receipt_apply_status(outcome))
     }
 
     pub fn apply_mailbox_receipt_with_finalized_authority_with_outcome(

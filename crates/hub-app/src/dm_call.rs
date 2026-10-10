@@ -52,7 +52,7 @@ mod tests;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use hub_core::{
@@ -1429,9 +1429,5 @@ fn fresh_call_id() -> Result<DmCallId, DmCallError> {
 
 /// Now in Unix milliseconds, for what a call shows; 0 without a clock.
 fn wall_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        })
+    hub_core::time::unix_now_ms_saturating()
 }

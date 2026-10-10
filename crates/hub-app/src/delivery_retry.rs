@@ -998,22 +998,6 @@ impl<'app> DeliveryRetry<'app> {
         .await
     }
 
-    pub async fn flush_delivery_after_recovery(
-        &self,
-        endpoint: &IrohEndpoint,
-        target: DeliveryRetryTarget<'_>,
-        delivery_id: DeliveryId,
-        now_ms: u64,
-    ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
-        self.flush_route_configured(
-            endpoint,
-            target,
-            None,
-            DeliveryRetryBatch::delivery(now_ms, delivery_id),
-        )
-        .await
-    }
-
     pub(crate) async fn flush_route_configured(
         &self,
         endpoint: &IrohEndpoint,

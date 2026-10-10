@@ -5,7 +5,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use hub_app::{
@@ -4010,11 +4010,7 @@ fn recovery_required_snapshot(
 }
 
 fn now_ms() -> Result<u64, DesktopStateError> {
-    let milliseconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| DesktopStateError::ClockUnavailable)?
-        .as_millis();
-    u64::try_from(milliseconds).map_err(|_| DesktopStateError::ClockUnavailable)
+    hub_core::time::unix_now_ms().map_err(|_| DesktopStateError::ClockUnavailable)
 }
 
 fn serialize_secret<S>(value: &Zeroizing<String>, serializer: S) -> Result<S::Ok, S::Error>

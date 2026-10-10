@@ -1,7 +1,6 @@
 use std::{
     fmt,
     sync::{Arc, Mutex},
-    time::SystemTime,
 };
 
 #[cfg(test)]
@@ -579,11 +578,11 @@ impl fmt::Debug for AccountProtocolServer {
 }
 
 fn system_now_ms() -> Result<u64, AccountProtocolServerError> {
-    let millis = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(|_| AccountProtocolServerError::ClockUnavailable)?
-        .as_millis();
-    u64::try_from(millis).map_err(|_| AccountProtocolServerError::ClockOverflow)
+    use hub_core::time::{ClockError, unix_now_ms};
+    unix_now_ms().map_err(|error| match error {
+        ClockError::BeforeEpoch => AccountProtocolServerError::ClockUnavailable,
+        ClockError::Overflow => AccountProtocolServerError::ClockOverflow,
+    })
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, OnceLock},
-    time::SystemTime,
 };
 
 use hub_core::{
@@ -62,7 +61,7 @@ fn app_key(app: &Arc<HubApp>) -> usize {
 mod public_bootstrap;
 mod use_cases;
 
-pub use use_cases::{AcceptedContactDeliveryRefreshReport, ManifestRefreshUseCases};
+pub use use_cases::ManifestRefreshUseCases;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManifestRefreshRoute {
@@ -492,11 +491,11 @@ fn authenticate_requester(
 }
 
 fn system_now_ms() -> Result<u64, ManifestRefreshNetworkError> {
-    let millis = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(|_| ManifestRefreshNetworkError::ClockUnavailable)?
-        .as_millis();
-    u64::try_from(millis).map_err(|_| ManifestRefreshNetworkError::ClockOverflow)
+    use hub_core::time::{ClockError, unix_now_ms};
+    unix_now_ms().map_err(|error| match error {
+        ClockError::BeforeEpoch => ManifestRefreshNetworkError::ClockUnavailable,
+        ClockError::Overflow => ManifestRefreshNetworkError::ClockOverflow,
+    })
 }
 
 fn require_accepted_contact(

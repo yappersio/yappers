@@ -111,6 +111,7 @@ pub mod sparse_merkle;
 pub mod stream;
 pub mod stream_resume;
 pub mod stream_session;
+pub mod time;
 pub mod typing_signal;
 mod validation;
 pub mod video_media;

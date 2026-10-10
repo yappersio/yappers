@@ -1,9 +1,6 @@
-use std::{
-    future::Future,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{future::Future, sync::Arc};
 
+use hub_core::time::unix_now_ms_saturating;
 use hub_core::{
     codec::encode_canonical_body,
     device_sync::SyncBudget,
@@ -1033,7 +1030,7 @@ fn record_sync_diagnostic(
     };
     let _ = app.activity().record_local_diagnostic(
         account_id,
-        unix_time_ms(),
+        unix_now_ms_saturating(),
         LocalDiagnosticObservation {
             direction,
             protocol: LocalDiagnosticProtocol::DeviceSync,
@@ -1145,14 +1142,6 @@ fn relationship_session_outcome(error: &RelationshipSyncSessionError) -> LocalDi
         | RelationshipSyncSessionError::Document(_)
         | RelationshipSyncSessionError::Store(_) => LocalDiagnosticOutcome::Rejected,
     }
-}
-
-fn unix_time_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| {
-            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-        })
 }
 
 fn descriptor_from_open(open: &SyncOpen) -> Result<SelectedDocument, DeviceSyncNetworkError> {

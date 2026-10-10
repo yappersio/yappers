@@ -3221,17 +3221,9 @@ async fn readmit_after_authority(
 /// from the operations' own signed `created_at_ms`, never an observer's
 /// clock), needed only for [`serve_attachment_permit_request`]'s own permit
 /// reservation TTL and the device losses a caught-up device owes
-/// ([`handle_heads_digest`]). Every module in this crate that needs this same small
-/// formula keeps its own copy rather than sharing one (see
-/// `super::authoring::genesis_scope_proof`'s own doc for why); this one
-/// does too, rather than reaching into `super::session_runtime`'s private
-/// copy of the identical formula.
+/// ([`handle_heads_digest`]).
 fn system_now_ms() -> Result<u64, ScopedSyncError> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
-        .filter(|now_ms| *now_ms != 0)
+    super::session_runtime::current_time_ms()
         .ok_or(ScopedSyncError::Protocol("system clock is unavailable"))
 }
 

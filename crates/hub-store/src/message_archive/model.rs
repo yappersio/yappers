@@ -702,7 +702,7 @@ pub enum MessageArchiveStoreError {
     #[error("twenty active emoji are already held for this actor and target")]
     ReactionAtCapacity,
     #[error("message archive local clock precedes the Unix epoch")]
-    Clock(#[from] std::time::SystemTimeError),
+    Clock,
     #[error("message archive local clock does not fit milliseconds")]
     ClockOutOfRange,
     #[error("copied tombstone indexes are being rebuilt; retry this mutation")]

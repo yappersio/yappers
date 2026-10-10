@@ -546,19 +546,6 @@ pub fn graft_probe_peers(
     app.scoped_rooms().lab_graft_probe_peers(room, topic)
 }
 
-/// Requests a held signed operation over the runtime's ordinary authenticated gossip queue.
-/// The fixture uses real frames and admissions; it never records a synthetic counter event.
-pub fn request_graft_probe(
-    app: &Arc<HubApp>,
-    room: RoomId,
-    topic: RoomScopeId,
-    peer: AccountId,
-    operation: RoomOperationId,
-) -> Result<bool, crate::ScopedRoomError> {
-    app.scoped_rooms()
-        .lab_request_graft_probe(room, topic, peer, operation)
-}
-
 /// Confirm the actual live writer's admission before observing a probe verdict.
 pub async fn request_graft_probe_confirmed(
     app: &Arc<HubApp>,

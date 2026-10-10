@@ -61,15 +61,11 @@ pub enum LocalManifestAuthority {
 #[derive(Clone, Debug)]
 pub struct PacketRetryAuthorship {
     historical: TrustedHistoricalManifest,
-    author_device_id: DeviceId,
-    author_device_generation: u32,
 }
 
 #[derive(Clone, Debug)]
 pub struct PacketRetryCurrentAdmission {
     current: Arc<CurrentManifestAuthority>,
-    author_device_id: DeviceId,
-    author_device_generation: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -106,16 +102,6 @@ impl PacketRetryAuthorship {
     pub const fn historical(&self) -> &TrustedHistoricalManifest {
         &self.historical
     }
-
-    #[must_use]
-    pub fn author_entry(&self) -> &ActiveDeviceEntry {
-        active_entry(
-            self.historical.manifest(),
-            self.author_device_id,
-            self.author_device_generation,
-        )
-        .expect("validated packet author remains in historical manifest")
-    }
 }
 
 impl PacketRetryCurrentAdmission {
@@ -127,16 +113,6 @@ impl PacketRetryCurrentAdmission {
     #[must_use]
     pub fn governance_frontier(&self) -> &[GovernanceOpId] {
         &self.current.governance().reduction().governance_heads
-    }
-
-    #[must_use]
-    pub fn author_entry(&self) -> &ActiveDeviceEntry {
-        active_entry(
-            self.current.manifest(),
-            self.author_device_id,
-            self.author_device_generation,
-        )
-        .expect("compatible packet author remains in current manifest")
     }
 }
 
@@ -351,40 +327,6 @@ impl CurrentManifestAuthority {
             current_authority: source.commitment().clone(),
         })?;
         Ok((proof, source))
-    }
-
-    pub fn for_packet(
-        &self,
-        device: &DeviceKeyBundle,
-        packet: &PacketEnvelope,
-    ) -> Result<ManifestAuthorityExchange, ManifestAuthorityError> {
-        if packet.from_account != self.manifest.id_body.account_id
-            || packet.sender_manifest_id != self.manifest.manifest_id
-            || packet.from_device != device.device_id()
-            || packet.from_device_generation != device.generation()
-        {
-            return Err(ManifestAuthorityError::SubjectMismatch);
-        }
-        self.for_subject(device, ManifestAuthoritySubject::Packet(packet.packet_id))
-    }
-
-    pub fn for_receipt(
-        &self,
-        device: &DeviceKeyBundle,
-        receipt: &Receipt,
-    ) -> Result<ManifestAuthorityExchange, ManifestAuthorityError> {
-        let unsigned = &receipt.unsigned;
-        if unsigned.receiver_account != self.manifest.id_body.account_id
-            || unsigned.recipient_manifest_id != self.manifest.manifest_id
-            || unsigned.receiving_device != device.device_id()
-            || unsigned.receiving_device_generation != device.generation()
-        {
-            return Err(ManifestAuthorityError::SubjectMismatch);
-        }
-        self.for_subject(
-            device,
-            ManifestAuthoritySubject::Receipt(derive_receipt_authority_subject_id(receipt)?),
-        )
     }
 
     pub fn for_pairing(
@@ -602,16 +544,8 @@ impl HubApp {
 
         Ok(PacketRetryAuthority {
             envelope: Arc::new(envelope.clone()),
-            authorship: PacketRetryAuthorship {
-                historical,
-                author_device_id: envelope.from_device,
-                author_device_generation: envelope.from_device_generation,
-            },
-            current_admission: PacketRetryCurrentAdmission {
-                current,
-                author_device_id: envelope.from_device,
-                author_device_generation: envelope.from_device_generation,
-            },
+            authorship: PacketRetryAuthorship { historical },
+            current_admission: PacketRetryCurrentAdmission { current },
         })
     }
 
