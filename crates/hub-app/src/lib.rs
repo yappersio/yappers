@@ -643,6 +643,9 @@ pub struct HubApp {
     /// rebuilt behind, so concurrent readers share one rebuild
     /// ([`Self::current_account_view`]).
     account_view_refreshes: Mutex<BTreeMap<hub_core::ids::AccountId, Arc<Mutex<()>>>>,
+    /// P-ACCOUNT-LOG AL6: per account, the evidence revision at which the last checkpoint
+    /// maintenance pass found nothing to do; a pass at the same revision returns at once.
+    account_maintenance_idle: Mutex<BTreeMap<hub_core::ids::AccountId, u64>>,
     /// C25: per account, its last published view's profile operation and that profile's banner
     /// ([`Self::profile_banner`]).
     profile_banners: Mutex<account_view_publication::ProfileBanners>,
@@ -776,6 +779,7 @@ impl HubApp {
             dm_history_sessions: dm_history::SessionAdmission::default(),
             screen_share_runtime: audio_runtime::ScreenShareRuntime::default(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
+            account_maintenance_idle: Mutex::new(BTreeMap::new()),
             profile_banners: Mutex::new(BTreeMap::new()),
             profile_avatar_refs: Mutex::new(BTreeMap::new()),
             summary_targets: device_catalog::SummaryTargetCache::default(),

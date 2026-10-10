@@ -21,7 +21,9 @@ use crate::{
     LocalAccountActivationError, LocalDeviceNode, ManifestRefreshNetworkError,
     PairingRootAuthorizationError, PairingRuntimeError, PeerGovernanceError,
     RebuildAccountViewError,
-    device_catalog::{FetchedDeviceCatalog, local_holds_peer_target},
+    device_catalog::{
+        FetchedDeviceCatalog, is_account_core, local_holds_peer_target, synced_core_entries,
+    },
     hub_card_bootstrap_import::CatalogContactAdoption,
     pairing_authorization::load_current_governance,
     sync::{
@@ -418,19 +420,29 @@ impl AccountSyncUseCases {
         let mut entries = self.union_entries(&local_entries, &fetched)?;
         let target = DeviceSyncTarget::new(peer_device_id, peer_device_generation, destination)?;
         let mut reports = Vec::with_capacity(entries.len());
-        let core = account_core_entry(entries.values())?.clone();
-        let core_document_id = core.document_id;
+        // The newest two account-core generations, newest first (P-ACCOUNT-LOG AL6).
+        let cores = synced_core_entries(entries.values())
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let core_document_id = cores
+            .first()
+            .ok_or(AccountSyncError::AccountCoreMissing)?
+            .document_id;
         let remote_entries: BTreeMap<_, _> = fetched
             .entries()
             .iter()
             .map(|entry| (entry.document_id, entry))
             .collect();
-        if document_needs_sync(
-            local_entries.get(&core.document_id),
-            remote_entries.get(&core.document_id).copied(),
-        )? {
+        for core in &cores {
+            if !document_needs_sync(
+                local_entries.get(&core.document_id),
+                remote_entries.get(&core.document_id).copied(),
+            )? {
+                continue;
+            }
             let sync = self
-                .sync_entry(node, target.clone(), identity.account_id(), &core)
+                .sync_entry(node, target.clone(), identity.account_id(), core)
                 .await?;
             reports.push(AccountDocumentSyncReport {
                 document_id: core.document_id,
@@ -1567,25 +1579,6 @@ mod offline_sibling_tests {
             start + WARN_REPEAT_WINDOW,
         ));
     }
-}
-
-fn is_account_core(entry: &CatalogEntry) -> bool {
-    entry
-        .descriptor
-        .account
-        .as_ref()
-        .is_some_and(|body| body.document_kind == DocumentKind::ACCOUNT_CORE)
-}
-
-fn account_core_entry<'entry>(
-    entries: impl Iterator<Item = &'entry CatalogEntry>,
-) -> Result<&'entry CatalogEntry, AccountSyncError> {
-    let mut core = entries.filter(|entry| is_account_core(entry));
-    let selected = core.next().ok_or(AccountSyncError::AccountCoreMissing)?;
-    if core.next().is_some() {
-        return Err(AccountSyncError::CatalogDescriptorConflict);
-    }
-    Ok(selected)
 }
 
 fn document_needs_sync(

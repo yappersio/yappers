@@ -97,6 +97,45 @@ impl<'app> ProfileAuthoring<'app> {
             inspect_small_avatar(avatar.as_slice())
                 .map_err(ProfileAuthoringError::InvalidAvatar)?;
         }
+        self.write(device, &update, None, created_at_ms)
+    }
+
+    /// P-ACCOUNT-LOG AL6 B2: writes `lost`, an edit of this device that lost to a concurrent
+    /// account-core rotation, again as the next revision on top of the current profile: its
+    /// text, its banner and its photo, by the reference it named or, for a legacy inline photo,
+    /// stored again. Nothing is written when the profile already reads so.
+    pub(crate) fn reapply(
+        &self,
+        device: &DeviceKeyBundle,
+        lost: &ProfileSet,
+        created_at_ms: u64,
+    ) -> Result<ProfileWriteOutcome, ProfileAuthoringError> {
+        let (avatar, reference) = match (lost.ext.small_avatar_ref, &lost.small_avatar) {
+            (Some(reference), _) => (ProfileAvatarUpdate::Keep, Some(Some(reference))),
+            (None, Some(inline)) => (ProfileAvatarUpdate::Set(inline.clone()), None),
+            (None, None) => (ProfileAvatarUpdate::Remove, None),
+        };
+        let update = ProfileUpdate {
+            display_name: lost.display_name.clone(),
+            about: lost.about.clone(),
+            status: lost.status.clone(),
+            avatar,
+            banner: lost
+                .banner
+                .clone()
+                .map_or(ProfileBannerUpdate::Remove, ProfileBannerUpdate::Set),
+        };
+        self.write(device, &update, reference, created_at_ms)
+    }
+
+    /// `reference`, when set, is the photo reference to write in place of `update.avatar`.
+    fn write(
+        &self,
+        device: &DeviceKeyBundle,
+        update: &ProfileUpdate,
+        reference: Option<Option<ProfileAvatarBlobRef>>,
+        created_at_ms: u64,
+    ) -> Result<ProfileWriteOutcome, ProfileAuthoringError> {
         let identity = self
             .app
             .store()
@@ -118,7 +157,7 @@ impl<'app> ProfileAuthoring<'app> {
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
             let prepared = self.app.rebuild_account_view_preparation(account_id)?;
             let target = prepared.core_authoring_target()?;
-            let descriptor = target.authoring_descriptor()?;
+            let descriptor = target.descriptor().clone();
             let reduction = &prepared.base;
             let manifest = &reduction.snapshot().id_body.manifest;
             validate_device(manifest, device)?;
@@ -128,11 +167,12 @@ impl<'app> ProfileAuthoring<'app> {
             }
             self.app
                 .recover_local_account_core_target(identity, &target)?;
-            let small_avatar_ref = match &update.avatar {
-                ProfileAvatarUpdate::Set(avatar) => Some(crate::profile_photo::store_photo(
-                    self.app, account_id, avatar,
-                )?),
-                ProfileAvatarUpdate::Keep => match reduction.profile().small_avatar_ref {
+            let small_avatar_ref = match (reference, &update.avatar) {
+                (Some(reference), _) => reference,
+                (None, ProfileAvatarUpdate::Set(avatar)) => Some(
+                    crate::profile_photo::store_photo(self.app, account_id, avatar)?,
+                ),
+                (None, ProfileAvatarUpdate::Keep) => match reduction.profile().small_avatar_ref {
                     Some(reference) => Some(reference),
                     None => reduction
                         .profile()
@@ -144,7 +184,7 @@ impl<'app> ProfileAuthoring<'app> {
                         })
                         .transpose()?,
                 },
-                ProfileAvatarUpdate::Remove => None,
+                (None, ProfileAvatarUpdate::Remove) => None,
             };
             if let Some(profile) = reduction.profile().profile.as_ref()
                 && profile_matches(
@@ -152,7 +192,7 @@ impl<'app> ProfileAuthoring<'app> {
                     reduction.profile().banner.as_ref(),
                     reduction.profile().small_avatar_ref,
                     small_avatar_ref,
-                    &update,
+                    update,
                 )
             {
                 return Ok(ProfileWriteOutcome {
@@ -169,7 +209,7 @@ impl<'app> ProfileAuthoring<'app> {
                 &descriptor,
                 expected_head,
                 reduction.profile(),
-                &update,
+                update,
                 small_avatar_ref,
                 created_at_ms,
             )?;

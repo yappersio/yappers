@@ -293,6 +293,49 @@ impl<'app> LocalDocumentUseCases<'app> {
         )
     }
 
+    /// P-ACCOUNT-LOG AL6: commits a new account-core generation, built in memory with its
+    /// rotating checkpoint and the original operations it carries, in the same write as the
+    /// checkpoint's source append. Nothing is written when either is refused, for instance when
+    /// a sibling's container of the same generation arrived first.
+    pub(crate) fn publish_rotation(
+        &self,
+        local_operation: &LocallyAuthoredSourceOperation,
+        expected_source_head: Option<SourceHead>,
+        expected_governance_frontier: &[GovernanceOpId],
+        document: &mut super::SignedOpDocument,
+    ) -> Result<LocalPublishOutcome, PublicationError> {
+        let descriptor = document.descriptor().clone();
+        let owner = self
+            .app
+            .document_owners
+            .owner(descriptor.account_id, descriptor.document_id)
+            .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
+        let _guard = owner
+            .lock()
+            .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
+        let stored = to_store_descriptor(&descriptor)?;
+        let heads = canonical_heads(document.heads());
+        let bytes = document.save()?;
+        let commit = self
+            .app
+            .store()
+            .local_sources()
+            .append_with_new_document_at_governance_frontier(
+                local_operation,
+                expected_source_head,
+                expected_governance_frontier,
+                &stored,
+                &heads,
+                &bytes,
+            )?;
+        Ok(LocalPublishOutcome {
+            source_head: commit.source.head(),
+            source_append: commit.source,
+            document_revision: commit.document.revision,
+            document_append: AppendOutcome::Inserted,
+        })
+    }
+
     /// Persists a locally validated candidate without granting source-journal proof.
     pub fn persist_candidate(
         &self,

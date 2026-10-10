@@ -9,19 +9,34 @@ use hub_core::{
         SpaceDirectoryLeft,
     },
     governance::{DocumentIdBody, ScopeIdBody, derive_document_id, derive_scope_id},
-    ids::{AccountId, DeviceId, DocumentId, OperationId},
-    wire::{AccountOperationKind, DeviceOperationKind, DocumentKind},
+    ids::{AccountId, DeviceId, DocumentId, OperationId, ScopeId},
+    wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 
 use crate::source::AcceptedSourceOperation;
 
 pub const MAX_DOCUMENT_DESCRIPTORS: usize = 4_096;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The account's document descriptors. Its newest account-core generation also stands for every
+/// earlier one (P-ACCOUNT-LOG AL6 B1): a rotated generation carries original operations that
+/// name earlier generations, whose documents may be detached. Those descriptors follow from the
+/// account alone and are derived on first use.
+#[derive(Clone, Debug)]
 pub struct DocumentCatalog {
     account_id: AccountId,
+    scope_id: ScopeId,
     descriptors: BTreeMap<DocumentId, DocumentIdBody>,
+    newest_core: u32,
+    earlier_cores: std::sync::OnceLock<BTreeMap<DocumentId, DocumentIdBody>>,
 }
+
+impl PartialEq for DocumentCatalog {
+    fn eq(&self, other: &Self) -> bool {
+        self.account_id == other.account_id && self.descriptors == other.descriptors
+    }
+}
+
+impl Eq for DocumentCatalog {}
 
 impl DocumentCatalog {
     pub fn new(
@@ -32,6 +47,7 @@ impl DocumentCatalog {
         let expected_scope = derive_scope_id(&ScopeIdBody::account(account_id))
             .map_err(|_| DocumentCatalogError::Encoding)?;
         let mut catalog = BTreeMap::new();
+        let mut newest_core = 1;
         for descriptor in descriptors {
             if descriptor.scope_id != expected_scope || descriptor.generation == 0 {
                 return Err(DocumentCatalogError::WrongAccountOrGeneration);
@@ -43,10 +59,16 @@ impl DocumentCatalog {
             {
                 return Err(DocumentCatalogError::IdentifierCollision);
             }
+            if descriptor.document_kind == DocumentKind::ACCOUNT_CORE && descriptor.partition == 0 {
+                newest_core = newest_core.max(descriptor.generation);
+            }
         }
         Ok(Self {
             account_id,
+            scope_id: expected_scope,
             descriptors: catalog,
+            newest_core,
+            earlier_cores: std::sync::OnceLock::new(),
         })
     }
 
@@ -57,7 +79,33 @@ impl DocumentCatalog {
 
     #[must_use]
     pub fn descriptor(&self, document_id: DocumentId) -> Option<&DocumentIdBody> {
-        self.descriptors.get(&document_id)
+        self.descriptors
+            .get(&document_id)
+            .or_else(|| self.earlier_cores().get(&document_id))
+    }
+
+    /// The newest account-core generation the catalog lists, or one.
+    #[must_use]
+    pub fn newest_core_generation(&self) -> u32 {
+        self.newest_core
+    }
+
+    fn earlier_cores(&self) -> &BTreeMap<DocumentId, DocumentIdBody> {
+        self.earlier_cores.get_or_init(|| {
+            (1..=self.newest_core)
+                .filter_map(|generation| {
+                    let body = DocumentIdBody {
+                        version: WireVersion::new(),
+                        scope_id: self.scope_id,
+                        document_kind: DocumentKind::ACCOUNT_CORE,
+                        partition: 0,
+                        generation,
+                    };
+                    let document_id = derive_document_id(&body).ok()?;
+                    (!self.descriptors.contains_key(&document_id)).then_some((document_id, body))
+                })
+                .collect()
+        })
     }
 }
 
@@ -461,29 +509,17 @@ fn decode_selected<T: hub_core::codec::CanonicalBody>(
     decode_canonical_body(bytes).map_err(|_| DomainOperationRejectionReason::InvalidPayload)
 }
 
-/// Every account operation a reducer folds lives in the account's core document.
+/// Every account operation a reducer folds lives in an account-core document of some generation.
 fn validate_document_placement(
     id_body: &hub_core::governance::OperationIdBody,
     documents: &DocumentCatalog,
 ) -> Result<DocumentIdBody, DomainOperationRejectionReason> {
-    let scope_id = derive_scope_id(&ScopeIdBody::account(documents.account_id))
-        .map_err(|_| DomainOperationRejectionReason::WrongDocumentPlacement)?;
-    let legacy = DocumentIdBody {
-        version: hub_core::wire::WireVersion::new(),
-        scope_id,
-        document_kind: DocumentKind::ACCOUNT_CORE,
-        partition: 0,
-        generation: 1,
-    };
-    let account_core = if let Some(descriptor) = documents.descriptor(id_body.document_id) {
-        descriptor
-    } else if derive_document_id(&legacy).ok() == Some(id_body.document_id) {
-        &legacy
-    } else {
-        return Err(DomainOperationRejectionReason::WrongDocumentPlacement);
-    };
-    if id_body.scope_id != scope_id
-        || account_core.scope_id != scope_id
+    // The catalog derives every core generation up to its newest, generation one included.
+    let account_core = documents
+        .descriptor(id_body.document_id)
+        .ok_or(DomainOperationRejectionReason::WrongDocumentPlacement)?;
+    if id_body.scope_id != documents.scope_id
+        || account_core.scope_id != documents.scope_id
         || account_core.document_kind != DocumentKind::ACCOUNT_CORE
         || account_core.partition != 0
         || account_core.generation == 0

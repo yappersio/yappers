@@ -705,13 +705,15 @@ impl AccountNetworkRuntime {
             });
         }
         publish_known_peers(&app, &routes.known_endpoints);
-        // P-ACCOUNT-LOG AL5: checkpoint and prune the retired activity; a failure leaves it in
-        // place for the next start or account sync.
+        // P-ACCOUNT-LOG AL5, AL6: declare account-core rotation support, then checkpoint, rotate
+        // and prune; a failure leaves the work for the next start or account sync.
         match now_ms() {
             Ok(now) => {
-                if let Err(error) =
-                    crate::run_store_work(|| app.account_checkpoints().maintain(&device, now))
-                {
+                if let Err(error) = crate::run_store_work(|| {
+                    let checkpoints = app.account_checkpoints();
+                    checkpoints.declare_support(&device, now)?;
+                    checkpoints.maintain(&device, now)
+                }) {
                     tracing::warn!(?error, "account checkpoint maintenance failed");
                 }
             }

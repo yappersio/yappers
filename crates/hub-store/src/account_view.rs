@@ -20,9 +20,10 @@ use hub_core::{
     wire::{ContactState, SyncDocumentDescriptorKind},
 };
 use hub_viewbase::{
-    AccountDocumentDescriptor, DocumentLimits, ManifestCatalog, ValidatedAccountViewCheckpoint,
-    VerifiedSignatures, extract_saved_account_document, reduce_account_sources,
-    validate_complete_governance,
+    AccountDocumentDescriptor, DocumentCatalog, DocumentLimits, ManifestCatalog,
+    ValidatedAccountViewCheckpoint, VerifiedSignatures,
+    checkpoint::{RotatingCheckpointDocument, reduce_account_sources_with_rotation},
+    extract_saved_account_document, validate_complete_governance,
 };
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 
@@ -477,7 +478,7 @@ fn derive_revoke_target_head(
         .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
 
     // Every chain of the account, so the account's checkpoint links the target over its pruned
-    // activity operations (P-ACCOUNT-LOG AL5).
+    // operations (P-ACCOUNT-LOG AL5, AL6).
     let mut chains = BTreeMap::<(DeviceId, u32), Vec<SignedOp>>::new();
     let mut canonical = HashSet::new();
     for source in evidence.sources() {
@@ -492,6 +493,8 @@ fn derive_revoke_target_head(
             }
         }
     }
+    let mut descriptors = Vec::new();
+    let mut rotations = BTreeMap::new();
     for document in evidence.documents().iter().filter(|document| {
         document.descriptor.descriptor_kind == SyncDocumentDescriptorKind::ACCOUNT
     }) {
@@ -500,7 +503,7 @@ fn derive_revoke_target_head(
             .account
             .clone()
             .ok_or(AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
-        let descriptor = AccountDocumentDescriptor::new(selector.account_id, body)
+        let descriptor = AccountDocumentDescriptor::new(selector.account_id, body.clone())
             .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
         let (extracted, heads) = extract_saved_account_document(
             &descriptor,
@@ -511,6 +514,12 @@ fn derive_revoke_target_head(
         if heads != document.heads {
             return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
         }
+        // A rotated account core (P-ACCOUNT-LOG AL6) links its covered selectors too.
+        if let Some(container) = RotatingCheckpointDocument::from_extracted(&descriptor, &extracted)
+        {
+            rotations.insert(container.generation(), container);
+        }
+        descriptors.push(body);
         for operation in extracted.operations {
             let bytes = encode_canonical_body(&operation)
                 .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
@@ -526,12 +535,16 @@ fn derive_revoke_target_head(
     chains
         .entry((selector.device_id, selector.device_generation))
         .or_default();
-    let mut reductions = reduce_account_sources(
+    let documents = DocumentCatalog::new(selector.account_id, &descriptors)
+        .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+    let mut reductions = reduce_account_sources_with_rotation(
         selector.account_id,
         &governance,
         &chains,
         &manifests,
         &VerifiedSignatures::default(),
+        &documents,
+        &rotations,
     )
     .into_parts()
     .1;

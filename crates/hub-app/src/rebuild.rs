@@ -15,7 +15,11 @@ use hub_viewbase::{
     AccountReduceError, AccountReducerInput, AccountReduction, AccountSourceReductions,
     CompleteGovernance, CompleteGovernanceError, DocumentCatalog, ExternalContactEvidenceCatalog,
     ManifestCatalog, ManifestCatalogError, SourceReduceError, SourceReduction, SourceSelectorKey,
-    VerifiedSignatures, reduce_account, reduce_account_sources, validate_complete_governance,
+    VerifiedSignatures,
+    checkpoint::{RotatingCheckpointDocument, reduce_account_sources_with_rotation},
+    reduce_account,
+    reducer::reduce_account_with_rotation,
+    validate_complete_governance,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -24,16 +28,18 @@ const MANIFEST_PAGE_RECORDS: usize = 256;
 const SOURCE_CATALOG_PAGE_RECORDS: usize = 1_024;
 const SOURCE_PAGE_RECORDS: usize = 1_024;
 
-/// [`reduce_account_sources`] under the store's verified-signature cache (P-ACCOUNT-LOG AL3): a
-/// signature this device checked before is not checked again, and the cache gains what this
-/// reduction verified and drops what it no longer met. The cache only saves work, so a store
-/// failure on it is logged and the reduction checks every signature.
+/// [`reduce_account_sources_with_rotation`] under the store's verified-signature cache
+/// (P-ACCOUNT-LOG AL3): a signature this device checked before is not checked again, and the
+/// cache gains what this reduction verified and drops what it no longer met. The cache only saves
+/// work, so a store failure on it is logged and the reduction checks every signature.
 pub(crate) fn reduce_account_sources_once_verified(
     store: &Store,
     account_id: AccountId,
     governance: &CompleteGovernance,
     chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
     manifests: &ManifestCatalog,
+    documents: &DocumentCatalog,
+    rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
 ) -> AccountSourceReductions {
     let known = store
         .account_verified_signatures(account_id)
@@ -42,7 +48,15 @@ pub(crate) fn reduce_account_sources_once_verified(
             Vec::new()
         });
     let signatures = VerifiedSignatures::new(known);
-    let reductions = reduce_account_sources(account_id, governance, chains, manifests, &signatures);
+    let reductions = reduce_account_sources_with_rotation(
+        account_id,
+        governance,
+        chains,
+        manifests,
+        &signatures,
+        documents,
+        rotations,
+    );
     let (added, dropped) = signatures.changes();
     if let Err(error) = store.update_account_verified_signatures(account_id, &added, &dropped) {
         tracing::warn!(%error, "account view: verified signatures not kept");
@@ -99,13 +113,15 @@ pub fn rebuild_account_from_store(
     document_descriptors: &[DocumentIdBody],
     external_contacts: &ExternalContactEvidenceCatalog,
 ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
-    let replicated_operations = load_document_evidence(store, account_id, document_descriptors)?;
+    let (replicated_operations, rotations) =
+        load_document_evidence(store, account_id, document_descriptors)?;
     rebuild_account_from_store_with_checkpoint(
         store,
         account_id,
         document_descriptors,
         external_contacts,
         &replicated_operations,
+        &rotations,
         RebuildLimits::PRODUCTION,
         |_| {},
     )
@@ -123,7 +139,8 @@ pub fn rebuild_account_from_store_with_evidence(
     external_contacts: &ExternalContactEvidenceCatalog,
     replicated_operations: &[SignedOp],
 ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
-    let mut all_replicated = load_document_evidence(store, account_id, document_descriptors)?;
+    let (mut all_replicated, rotations) =
+        load_document_evidence(store, account_id, document_descriptors)?;
     all_replicated.extend_from_slice(replicated_operations);
     rebuild_account_from_store_with_checkpoint(
         store,
@@ -131,6 +148,7 @@ pub fn rebuild_account_from_store_with_evidence(
         document_descriptors,
         external_contacts,
         &all_replicated,
+        &rotations,
         RebuildLimits::PRODUCTION,
         |_| {},
     )
@@ -150,6 +168,7 @@ fn rebuild_account_from_store_with_checkpoint(
     document_descriptors: &[DocumentIdBody],
     external_contacts: &ExternalContactEvidenceCatalog,
     replicated_operations: &[SignedOp],
+    rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
     limits: RebuildLimits,
     mut checkpoint: impl FnMut(RebuildCheckpoint),
 ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
@@ -287,12 +306,20 @@ fn rebuild_account_from_store_with_checkpoint(
             ((selector.device_id, selector.device_generation), operations)
         })
         .collect();
+    let documents = DocumentCatalog::new(account_id, document_descriptors)
+        .map_err(AccountRebuildError::DocumentCatalog)?;
+    let (applied, reductions) = reduce_account_sources_once_verified(
+        store,
+        account_id,
+        &governance,
+        &chains,
+        &manifests,
+        &documents,
+        rotations,
+    )
+    .into_parts();
     let mut sources = Vec::new();
-    for ((device_id, device_generation), reduction) in
-        reduce_account_sources_once_verified(store, account_id, &governance, &chains, &manifests)
-            .into_parts()
-            .1
-    {
+    for ((device_id, device_generation), reduction) in reductions {
         match reduction {
             Ok(reduction) => sources.push(reduction),
             Err(SourceReduceError::UnknownDeviceGeneration) => {
@@ -309,15 +336,19 @@ fn rebuild_account_from_store_with_checkpoint(
         }
     }
 
-    let documents = DocumentCatalog::new(account_id, document_descriptors)
-        .map_err(AccountRebuildError::DocumentCatalog)?;
-    let account = reduce_account(AccountReducerInput {
+    let input = AccountReducerInput {
         account_id,
         governance: &governance,
         sources: &sources,
         documents: &documents,
         external_contacts,
-    })?;
+    };
+    let account = match applied.as_ref() {
+        Some(checkpoint) if checkpoint.core_generation() >= 2 => {
+            reduce_account_with_rotation(input, checkpoint)?
+        }
+        _ => reduce_account(input)?,
+    };
     if store.local_sources().usage_snapshot(account_id)? != source_usage_before {
         return Err(AccountRebuildError::ConcurrentMutation(
             "source usage changed during rebuild",
@@ -345,11 +376,13 @@ fn rebuild_account_from_store_with_checkpoint(
     })
 }
 
+/// The operations of the account documents `document_descriptors` names, and the rotated
+/// account-core containers among them by generation (P-ACCOUNT-LOG AL6).
 fn load_document_evidence(
     store: &Store,
     account_id: AccountId,
     document_descriptors: &[DocumentIdBody],
-) -> Result<Vec<SignedOp>, AccountRebuildError> {
+) -> Result<(Vec<SignedOp>, BTreeMap<u32, RotatingCheckpointDocument>), AccountRebuildError> {
     if document_descriptors.len() > MAX_DOCUMENTS_PER_ACCOUNT {
         return Err(AccountRebuildError::DocumentEvidenceLimit {
             actual: document_descriptors.len(),
@@ -357,6 +390,7 @@ fn load_document_evidence(
         });
     }
     let mut operations = Vec::new();
+    let mut rotations = BTreeMap::new();
     let mut canonical_bytes = 0_u64;
     for body in document_descriptors {
         let descriptor = AccountDocumentDescriptor::new(account_id, body.clone())?;
@@ -367,12 +401,16 @@ fn load_document_evidence(
             return Err(AccountRebuildError::DocumentDescriptorMismatch);
         }
         let (extracted, heads) = SignedOpDocument::extract_saved(
-            descriptor,
+            descriptor.clone(),
             &snapshot.bytes,
             DocumentLimits::production(),
         )?;
         if heads != snapshot.heads {
             return Err(AccountRebuildError::DocumentHeadsMismatch);
+        }
+        if let Some(container) = RotatingCheckpointDocument::from_extracted(&descriptor, &extracted)
+        {
+            rotations.insert(container.generation(), container);
         }
         for operation in extracted.operations {
             if operations.len() >= MAX_SOURCE_OPERATIONS_PER_ACCOUNT as usize {
@@ -393,7 +431,7 @@ fn load_document_evidence(
             operations.push(operation);
         }
     }
-    Ok(operations)
+    Ok((operations, rotations))
 }
 
 pub(crate) struct LoadedGovernance {

@@ -1193,7 +1193,7 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
             Err(DocumentError::OperationsLimit { .. })
         ));
         let provenance =
-            RotatingCheckpointDocument::from_extracted(&container, &documents, &extracted).unwrap();
+            RotatingCheckpointDocument::from_extracted(&container, &extracted).unwrap();
         let late = fixture.space_directory_joined_operation(
             &fixture.device_b,
             if covered_b { 2 } else { 1 },
@@ -1265,7 +1265,7 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
 }
 
 #[test]
-fn generation_three_requires_original_catalog_and_signed_carried_provenance() {
+fn generation_three_derives_carried_origins_and_refuses_other_documents() {
     use automerge::{AutoCommit, ROOT, ScalarValue, transaction::Transactable};
     use hub_viewbase::{
         account_document::{
@@ -1335,28 +1335,53 @@ fn generation_three_requires_original_catalog_and_signed_carried_provenance() {
     .unwrap()
     .0;
     assert!(extracted.operations.contains(&profiles.device_b));
-    let provenance =
-        RotatingCheckpointDocument::from_extracted(&container, &catalog, &extracted).unwrap();
+    let provenance = RotatingCheckpointDocument::from_extracted(&container, &extracted).unwrap();
+    // B1: the origin of a carried operation is derived from the account, so it survives the
+    // detach of its document and needs no retained catalog entry.
     let missing = DocumentCatalog::new(fixture.account_id, &[container.body.clone()]).unwrap();
-    assert!(
+    assert_eq!(
         extract_saved_account_document_with_catalog(
             &container,
             &bytes,
             DocumentLimits::production(),
             &missing
         )
-        .is_err()
+        .unwrap()
+        .0,
+        extracted
     );
-    let mut wrong_origin = origin.body.clone();
-    wrong_origin.document_kind = DocumentKind::NOTE;
-    let wrong =
-        DocumentCatalog::new(fixture.account_id, &[wrong_origin, container.body.clone()]).unwrap();
-    assert!(
-        extract_saved_account_document_with_catalog(
+    assert_eq!(
+        hub_viewbase::account_document::extract_saved_account_document(
             &container,
             &bytes,
             DocumentLimits::production(),
-            &wrong
+        )
+        .unwrap()
+        .0,
+        extracted
+    );
+    assert_eq!(missing.descriptor(origin.document_id), Some(&origin.body));
+    // Only account-core generations are origins: an operation of the account's note document
+    // cannot be carried.
+    let note = AccountDocumentDescriptor::note(fixture.account_id, 1, 1).unwrap();
+    let note_op = fixture.signed_operation(
+        &fixture.device_b,
+        1,
+        None,
+        profiles
+            .device_b
+            .unsigned
+            .id_body
+            .payload
+            .as_slice()
+            .to_vec(),
+        note.body.clone(),
+    );
+    assert!(
+        hub_viewbase::account_document::extract_saved_account_document(
+            &container,
+            &save(&[checkpoint_op.clone(), note_op]),
+            DocumentLimits::production(),
         )
         .is_err()
     );
@@ -1427,7 +1452,7 @@ fn generation_three_requires_original_catalog_and_signed_carried_provenance() {
 }
 
 #[test]
-fn rotation_carried_authority_missing_digest_and_profile_barrier_agree_after_compaction() {
+fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction() {
     use automerge::{AutoCommit, ROOT, ScalarValue, transaction::Transactable};
     use hub_core::domain::{
         DEVICE_FEATURE_CORE_ROTATION_V1, DeviceFeatures, derive_account_checkpoint_current_digest,
@@ -1536,13 +1561,28 @@ fn rotation_carried_authority_missing_digest_and_profile_barrier_agree_after_com
     ];
     let extracted = extract(&carried).unwrap().0;
     assert_eq!(extracted.operations.len(), 3);
-    let provenance =
-        RotatingCheckpointDocument::from_extracted(&container, &documents, &extracted).unwrap();
-    let missing_catalog =
-        DocumentCatalog::new(fixture.account_id, std::slice::from_ref(&container.body)).unwrap();
-    assert!(
-        RotatingCheckpointDocument::from_extracted(&container, &missing_catalog, &extracted)
-            .is_none()
+    let provenance = RotatingCheckpointDocument::from_extracted(&container, &extracted).unwrap();
+    assert_eq!(
+        hub_viewbase::account_document::extract_saved_account_document(
+            &container,
+            &{
+                let mut doc = AutoCommit::new();
+                for op in &carried {
+                    doc.put(
+                        ROOT,
+                        account_document_operation_key(operation_id(op)),
+                        ScalarValue::Bytes(encode_canonical_body(op).unwrap()),
+                    )
+                    .unwrap();
+                }
+                doc.save()
+            },
+            DocumentLimits::production(),
+        )
+        .unwrap()
+        .0,
+        extracted,
+        "a core container derives its earlier generations without a catalog (B1)"
     );
     let foreign = Fixture::with_mnemonic(PEER_MNEMONIC, 10)
         .profile_operations()
@@ -1576,7 +1616,7 @@ fn rotation_carried_authority_missing_digest_and_profile_barrier_agree_after_com
     assert!(
         rotation_sources(
             &full,
-            RotatingCheckpointDocument::from_extracted(&container, &documents, &missing).unwrap()
+            RotatingCheckpointDocument::from_extracted(&container, &missing).unwrap()
         )
         .checkpoint()
         .is_none()
@@ -1601,8 +1641,7 @@ fn rotation_carried_authority_missing_digest_and_profile_barrier_agree_after_com
         assert!(
             rotation_sources(
                 &bad_full,
-                RotatingCheckpointDocument::from_extracted(&container, &documents, &extraction)
-                    .unwrap()
+                RotatingCheckpointDocument::from_extracted(&container, &extraction).unwrap()
             )
             .checkpoint()
             .is_none(),
@@ -1717,49 +1756,107 @@ fn rotation_carried_authority_missing_digest_and_profile_barrier_agree_after_com
         0,
         "newest declaration controls the gate, not the carried old bit"
     );
-    let revoke = fixture
-        .root
-        .revoke_device(
-            fixture.device_a.device_id(),
-            fixture.device_a.generation(),
-            3,
-            Some(operation_id(&checkpoint_op)),
-            GovernanceRefs::new(fixture.governance.reduction().governance_heads.clone()).unwrap(),
-            2,
-        )
-        .unwrap();
-    let mut revoked_governance_ops = fixture.governance_operations.clone();
-    revoked_governance_ops.push(revoke);
-    let revoked =
-        validate_complete_governance(fixture.account_id, &revoked_governance_ops).unwrap();
-    let mut revoked_manifests = fixture.manifests.clone();
-    revoked_manifests
-        .validate_and_insert(
-            &revoked.reduction().manifest.clone().unwrap(),
-            &revoked_governance_ops,
-        )
-        .unwrap();
-    let mut revoked_chains = BTreeMap::<SourceSelectorKey, Vec<SignedOp>>::new();
-    for op in &full {
-        let body = &op.unsigned.id_body;
-        revoked_chains
-            .entry((body.author_device_id, body.author_device_generation))
-            .or_default()
-            .push(op.clone());
-    }
-    assert!(
-        reduce_account_sources_with_rotation(
+    // A revocation that freezes the checkpoint's author at the checkpoint keeps it: the author
+    // signed it while it was trusted, like every other operation at or below its freeze. Its
+    // operations past the freeze leave, so the carried profile head is selected again.
+    let revoked_fold = |device: &DeviceKeyBundle, frozen: &SignedOp, ops: &[SignedOp]| {
+        let revoke = fixture
+            .root
+            .revoke_device(
+                device.device_id(),
+                device.generation(),
+                frozen.unsigned.id_body.source_seq,
+                Some(operation_id(frozen)),
+                GovernanceRefs::new(fixture.governance.reduction().governance_heads.clone())
+                    .unwrap(),
+                2,
+            )
+            .unwrap();
+        let mut revoked_governance_ops = fixture.governance_operations.clone();
+        revoked_governance_ops.push(revoke);
+        let revoked =
+            validate_complete_governance(fixture.account_id, &revoked_governance_ops).unwrap();
+        let mut revoked_manifests = fixture.manifests.clone();
+        revoked_manifests
+            .validate_and_insert(
+                &revoked.reduction().manifest.clone().unwrap(),
+                &revoked_governance_ops,
+            )
+            .unwrap();
+        let mut revoked_chains = BTreeMap::<SourceSelectorKey, Vec<SignedOp>>::new();
+        for op in ops {
+            let body = &op.unsigned.id_body;
+            revoked_chains
+                .entry((body.author_device_id, body.author_device_generation))
+                .or_default()
+                .push(op.clone());
+        }
+        let sources = reduce_account_sources_with_rotation(
             fixture.account_id,
             &revoked,
             &revoked_chains,
             &revoked_manifests,
             &VerifiedSignatures::default(),
             &documents,
-            &BTreeMap::from([(2, provenance)])
+            &BTreeMap::from([(2, provenance.clone())]),
+        );
+        let checkpoint = sources
+            .checkpoint()
+            .expect("a checkpoint at or below its author's freeze stays authoritative")
+            .clone();
+        let reduction = reduce_account_with_rotation(
+            AccountReducerInput {
+                account_id: fixture.account_id,
+                governance: &revoked,
+                sources: &ok_sources(&sources),
+                documents: &documents,
+                external_contacts: &external,
+            },
+            &checkpoint,
         )
-        .checkpoint()
-        .is_none(),
-        "a previously verified signature is insufficient once its author is not a current sibling"
+        .unwrap();
+        (checkpoint, reduction)
+    };
+    let (checkpoint, retained) = revoked_fold(&fixture.device_a, &checkpoint_op, &full);
+    let (_, compacted) = revoked_fold(&fixture.device_a, &checkpoint_op, &pruned);
+    assert_eq!(checkpoint.operation_id(), operation_id(&checkpoint_op));
+    assert_eq!(retained.snapshot(), compacted.snapshot());
+    assert_eq!(
+        compacted.profile().profile.as_ref().unwrap().operation_id,
+        operation_id(&profiles.device_b),
+        "the frozen-out continuation leaves; the carried head stays current"
+    );
+    assert!(!compacted.accepts_source_operation(operation_id(&new_profile)));
+    assert!(
+        compacted
+            .contacts()
+            .accepted
+            .iter()
+            .any(|op| op.operation_id == operation_id(&block))
+    );
+    // D6: a freeze below a covered head drops only that device's operations past the freeze.
+    // B's carried declaration lies past B's freeze, so it leaves the current set while the
+    // checkpoint and B's carried profile head stay.
+    let (checkpoint, retained) = revoked_fold(&fixture.device_b, &profiles.device_b, &full);
+    let (_, compacted) = revoked_fold(&fixture.device_b, &profiles.device_b, &pruned);
+    assert_eq!(checkpoint.operation_id(), operation_id(&checkpoint_op));
+    let current = checkpoint.rotating_current_ids().unwrap();
+    assert!(current.contains(&operation_id(&profiles.device_b)));
+    assert!(!current.contains(&operation_id(&feature)));
+    assert_eq!(retained.snapshot(), compacted.snapshot());
+    assert!(
+        !compacted
+            .device_features()
+            .contains_key(&(fixture.device_b.device_id(), fixture.device_b.generation())),
+        "every declaration of B lies past its freeze"
+    );
+    assert!(
+        !compacted
+            .contacts()
+            .accepted
+            .iter()
+            .any(|op| op.operation_id == operation_id(&block)),
+        "B's block past its freeze leaves"
     );
 }
 

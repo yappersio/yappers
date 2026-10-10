@@ -14,7 +14,8 @@ pub use hub_viewbase::{
     RejectedDocumentOperation, RejectedDocumentOperationReason,
 };
 use hub_viewbase::{
-    DocumentCatalog, account_document::extract_account_document_history_with_catalog,
+    DocumentCatalog,
+    account_document::{carries_core_origin, extract_account_document_history_with_catalog},
     account_document_operation_key, extract_account_document_history,
     extract_saved_account_document,
 };
@@ -88,7 +89,8 @@ pub struct SignedOpDocument {
     limits: DocumentLimits,
     document: AutoCommit,
     metrics: DocumentMetrics,
-    // Explicit preparation only; ordinary load/create/registry paths remain legacy.
+    // Extra carried-operation origins for schema validation; account-core documents derive
+    // their earlier generations without one.
     origin_catalog: Option<DocumentCatalog>,
     schema_stamp: Option<VerifiedAccountDocumentSchema>,
     last_validation_work: AccountDocumentValidationWork,
@@ -129,48 +131,43 @@ impl SignedOpDocument {
         })
     }
 
+    /// A new document holding `operations`, written as one change and validated once. A rotated
+    /// account core starts this way: its checkpoint and the original operations it carries
+    /// (P-ACCOUNT-LOG AL6), so building it costs the carried set, never one fork per record.
+    pub(crate) fn create_with_operations(
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+        operations: &[SignedOp],
+    ) -> Result<Self, DocumentError> {
+        let mut created = Self::create(descriptor, actor, limits)?;
+        let mut candidate = created.fork_document();
+        let mut written = std::collections::BTreeSet::new();
+        for operation in operations {
+            created.validate_operation(operation)?;
+            if !written.insert(operation.unsigned.operation_id) {
+                continue;
+            }
+            let bytes =
+                encode_canonical_body(operation).map_err(|_| DocumentError::InvalidOperation)?;
+            candidate
+                .put(
+                    ROOT,
+                    operation_key(operation.unsigned.operation_id),
+                    ScalarValue::Bytes(bytes),
+                )
+                .map_err(DocumentError::Automerge)?;
+        }
+        candidate.commit();
+        created.validate_candidate(candidate)?;
+        Ok(created)
+    }
+
     pub fn load(
         descriptor: AccountDocumentDescriptor,
         actor: DocumentActor,
         bytes: &[u8],
         limits: DocumentLimits,
-    ) -> Result<Self, DocumentError> {
-        Self::load_inner(descriptor, actor, bytes, limits, None)
-    }
-
-    /// Shape validation only, for an in-memory staged generation. This grants no
-    /// authority; rotation_preparation must accept its signed checkpoint before use.
-    #[allow(dead_code)]
-    pub(crate) fn create_with_catalog(
-        descriptor: AccountDocumentDescriptor,
-        actor: DocumentActor,
-        limits: DocumentLimits,
-        catalog: DocumentCatalog,
-    ) -> Result<Self, DocumentError> {
-        validate_rotation_catalog(&descriptor, &catalog)?;
-        let mut staged = Self::create(descriptor, actor, limits)?;
-        staged.origin_catalog = Some(catalog);
-        Ok(staged)
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn load_with_catalog(
-        descriptor: AccountDocumentDescriptor,
-        actor: DocumentActor,
-        bytes: &[u8],
-        limits: DocumentLimits,
-        catalog: DocumentCatalog,
-    ) -> Result<Self, DocumentError> {
-        validate_rotation_catalog(&descriptor, &catalog)?;
-        Self::load_inner(descriptor, actor, bytes, limits, Some(catalog))
-    }
-
-    fn load_inner(
-        descriptor: AccountDocumentDescriptor,
-        actor: DocumentActor,
-        bytes: &[u8],
-        limits: DocumentLimits,
-        origin_catalog: Option<DocumentCatalog>,
     ) -> Result<Self, DocumentError> {
         descriptor.validate()?;
         limits.validate_hard_caps()?;
@@ -188,7 +185,7 @@ impl SignedOpDocument {
             limits,
             document,
             metrics: DocumentMetrics::empty(bytes.len()),
-            origin_catalog,
+            origin_catalog: None,
             schema_stamp: None,
             last_validation_work: AccountDocumentValidationWork::default(),
             compact_bytes: leading_document_chunk_len(bytes),
@@ -524,41 +521,19 @@ impl SignedOpDocument {
         Ok(())
     }
 
+    /// An operation of this document, or, in an account-core document of generation two or
+    /// more, an original operation it carries from an earlier core generation (AL6 B1).
     fn validate_operation_descriptor(&self, operation: &SignedOp) -> Result<(), DocumentError> {
         let body = &operation.unsigned.id_body;
-        let carried = self.origin_catalog.as_ref().is_some_and(|catalog| {
-            catalog.descriptor(body.document_id).is_some_and(|origin| {
-                origin.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE
-                    && origin.partition == 0
-                    && origin.scope_id == self.descriptor.body.scope_id
-                    && origin.generation > 0
-                    && origin.generation <= self.descriptor.body.generation
-            })
-        });
         if body.account_id != self.descriptor.account_id
-            || (body.document_id != self.descriptor.document_id && !carried)
+            || (body.document_id != self.descriptor.document_id
+                && !carries_core_origin(&self.descriptor, body.document_id))
             || body.scope_id != self.descriptor.body.scope_id
         {
             return Err(DocumentError::OperationDescriptorMismatch);
         }
         Ok(())
     }
-}
-
-fn validate_rotation_catalog(
-    descriptor: &AccountDocumentDescriptor,
-    catalog: &DocumentCatalog,
-) -> Result<(), DocumentError> {
-    descriptor.validate()?;
-    if descriptor.body.document_kind != hub_core::wire::DocumentKind::ACCOUNT_CORE
-        || descriptor.body.partition != 0
-        || descriptor.body.generation < 2
-        || catalog.account_id() != descriptor.account_id
-        || catalog.descriptor(descriptor.document_id) != Some(&descriptor.body)
-    {
-        return Err(DocumentError::OperationDescriptorMismatch);
-    }
-    Ok(())
 }
 
 fn extract_with_catalog(

@@ -122,11 +122,16 @@ fn descriptor_scope_id_and_generation_fail_closed() {
         Err(DocumentStoreError::InvalidDescriptor)
     ));
     body.scope_id = derive_scope_id(&ScopeIdBody::account(account_id)).unwrap();
+    // P-ACCOUNT-LOG AL6: a rotation opens the next account-core generation; the partition stays
+    // zero.
     body.generation = 2;
+    assert!(DocumentDescriptor::new(account_id, body.clone()).is_ok());
+    body.partition = 1;
     assert!(matches!(
         DocumentDescriptor::new(account_id, body.clone()),
         Err(DocumentStoreError::InvalidDescriptor)
     ));
+    body.partition = 0;
     body.generation = 0;
     assert!(matches!(
         DocumentDescriptor::new(account_id, body),
