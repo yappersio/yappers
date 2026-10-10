@@ -527,7 +527,7 @@ use hub_core::{
         RoomAdminAppointedAction, RoomAdminRemovedAction, RoomCategoryArchivedAction,
         RoomCategoryCreatedAction, RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction,
         RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAccessRevokedAction,
-        RoomChannelPlacementSetAction, RoomDeviceRevokedAction, RoomIconId,
+        RoomChannelPlacementSetAction, RoomDeviceRevokedAction, RoomIconId, RoomMemberPurgedAction,
         RoomMessagePinnedAction, RoomMessageUnpinnedAction, RoomObservedUnbanAction,
         RoomOwnershipTransferredAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
         RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
@@ -3710,6 +3710,23 @@ fn authorize_governance(
         DecodedRoomScopedControlAction::MessageApproved(_) => {
             authorize_message_approved(state, operation)
         }
+        DecodedRoomScopedControlAction::MemberPurged(action) => {
+            authorize_member_purged(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::ContentPruned(_) => {
+            authorize_content_pruned(state, operation)
+        }
+        DecodedRoomScopedControlAction::ChannelSlowModeSet(_) => authorize_channel_setting(
+            state,
+            operation,
+            ScopedRejectReason::SlowModePermissionDenied,
+        ),
+        DecodedRoomScopedControlAction::NewMemberWaitSet(_) => require_permission(
+            state,
+            operation,
+            RoomPermissions::MANAGE_SPACE,
+            ScopedRejectReason::NewMemberWaitPermissionDenied,
+        ),
         // P-SPACE-CHECKPOINTS: this fold, the subject model's oracle, does
         // not recompute checkpoints; it keeps one without effect, as a build
         // from before them does.
@@ -4656,6 +4673,63 @@ fn authorize_message_approved(
         operation,
         RoomPermissions::MODERATE_MESSAGES,
         ScopedRejectReason::MessageApprovalPermissionDenied,
+    )
+}
+
+/// Purges a member's messages (P-MODERATION-SCALE section 2): its author
+/// needs `delete_others_messages` at its own position, and it follows the
+/// role order [`authorize_denial`] follows -- one facing the owner has no
+/// effect, nor has one of an Admin its author had seen by anyone but the
+/// owner.
+fn authorize_member_purged(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomMemberPurgedAction,
+) -> ScopedAuthorization {
+    let verdict = require_permission(
+        state,
+        operation,
+        RoomPermissions::DELETE_OTHERS_MESSAGES,
+        ScopedRejectReason::PurgePermissionDenied,
+    );
+    if !matches!(
+        verdict,
+        ScopedAuthorization::Admit | ScopedAuthorization::NoEffect(_)
+    ) {
+        return verdict;
+    }
+    let place = ScopedSpacePlace::of(state, operation);
+    if state.owner_facing(&place, action.subject_account_id) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::OwnerCannotBePurged);
+    }
+    let by_owner = state.owned_link(operation).is_ok();
+    if verdict != ScopedAuthorization::Admit || by_owner {
+        return verdict;
+    }
+    if admin_seen_at(state, &place, action.subject_account_id) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
+    }
+    verdict
+}
+
+/// Prunes a channel's content (P-MODERATION-SCALE section 3) under the rule
+/// [`authorize_channel_setting`] gives a channel's settings, needing
+/// `delete_others_messages` beside `manage_channels`.
+fn authorize_content_pruned(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    require_channel_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS.union(RoomPermissions::DELETE_OTHERS_MESSAGES),
+        ScopedRejectReason::PrunePermissionDenied,
     )
 }
 
@@ -8581,10 +8655,15 @@ fn apply_admitted_governance(
             }
         }
         // Test round 1, T34: the word filter and its approvals change no
-        // state this fold reads; the subject model's state carries them.
+        // state this fold reads; the subject model's state carries them, as
+        // it carries the moderation records (P-MODERATION-SCALE).
         DecodedRoomScopedControlAction::WordFilterSet(_)
         | DecodedRoomScopedControlAction::WordFilterEntriesSet(_)
         | DecodedRoomScopedControlAction::MessageApproved(_)
+        | DecodedRoomScopedControlAction::MemberPurged(_)
+        | DecodedRoomScopedControlAction::ContentPruned(_)
+        | DecodedRoomScopedControlAction::ChannelSlowModeSet(_)
+        | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
         | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
         | DecodedRoomScopedControlAction::Unknown(_) => {}
     }

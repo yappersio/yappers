@@ -53,9 +53,10 @@ use super::{
     effective_of,
 };
 use crate::{
-    GrantLoss, GrantLosses, ScopedChainCutoffs, ScopedChannelKeyEpoch, ScopedRejectReason,
-    ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite,
-    ScopedSpaceMailboxRoute, ScopedSpaceRole,
+    GrantLoss, GrantLosses, ModerationPrune, ModerationPurge, ModerationRecord, ModerationSetting,
+    ScopedChainCutoffs, ScopedChannelKeyEpoch, ScopedRejectReason, ScopedSpaceAvatarState,
+    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceMailboxRoute,
+    ScopedSpaceRole, SpaceModeration,
     governance::{
         GovernanceVerdict,
         cuts::{Cuts, ownership_of},
@@ -128,6 +129,8 @@ enum Contribution {
     Statement(RecordKey, ScopedChainCutoffs),
     Role(ScopedSpaceRole),
     WordFilter(GovernanceWordFilterVersion),
+    Moderation(ModerationRecord),
+    JoinedAt(u64),
     Approval(RoomChannelId, RoomOperationId),
     Pin(RoomChannelId, RoomOperationId),
     Category(RoomCategoryId),
@@ -183,6 +186,9 @@ struct Book {
     /// Every effective word-filter record, by (creation time, id).
     word_filter: BTreeMap<(u64, RoomOperationId), GovernanceWordFilterVersion>,
     word_filter_changed: bool,
+    /// Every effective moderation record, by id (P-MODERATION-SCALE).
+    moderation: BTreeMap<RoomOperationId, ModerationRecord>,
+    moderation_changed: bool,
     /// What each account's part found every loss takes of it.
     account_takes: BTreeMap<AccountId, Vec<Take>>,
     /// What the chain of ownership takes, and every owner along it.
@@ -367,6 +373,10 @@ impl Book {
         if self.word_filter_changed {
             self.word_filter_changed = false;
             state.word_filter_versions = Arc::new(self.word_filter.values().cloned().collect());
+        }
+        if self.moderation_changed {
+            self.moderation_changed = false;
+            state.moderation = Arc::new(SpaceModeration::from_records(self.moderation.values()));
         }
     }
 
@@ -663,6 +673,11 @@ impl Book {
                 keep(&mut self.word_filter, key, version.clone(), add);
                 self.word_filter_changed = true;
             }
+            Contribution::Moderation(record) => {
+                keep(&mut self.moderation, id, record.clone(), add);
+                self.moderation_changed = true;
+            }
+            Contribution::JoinedAt(at) => set(&mut state.joined_at, id, *at, add),
             Contribution::Approval(channel, revision) => state.approvals.update(
                 *channel,
                 |approved| {
@@ -1192,6 +1207,14 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                     ctx,
                     acceptance.invite_operation_id,
                 )));
+                // P-MODERATION-SCALE section 6: the issuer signs the invite's
+                // time, so a joiner cannot move it.
+                let invited_at = ctx
+                    .lookup(acceptance.invite_operation_id)
+                    .map_or(0, |invite| ctx.record(invite).body().created_at_ms);
+                given.push(Contribution::JoinedAt(
+                    record.body().created_at_ms.max(invited_at),
+                ));
             }
         }
         (Action::ChannelKeyEpoch(announcement), _) => {
@@ -1277,6 +1300,17 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
         (Action::WordFilterSet(_) | Action::WordFilterEntriesSet(_), _) if effective => {
             if let Some(version) = word_filter_version(ctx, node) {
                 given.push(Contribution::WordFilter(version));
+            }
+        }
+        (
+            Action::MemberPurged(_)
+            | Action::ContentPruned(_)
+            | Action::ChannelSlowModeSet(_)
+            | Action::NewMemberWaitSet(_),
+            _,
+        ) if effective => {
+            if let Some(moderation) = moderation_record(ctx, node) {
+                given.push(Contribution::Moderation(moderation));
             }
         }
         (Action::MessageApproved(approval), Some(channel)) if effective => {
@@ -1723,6 +1757,44 @@ fn word_filter_version(ctx: &Ctx<'_>, node: NodeId) -> Option<GovernanceWordFilt
         operation_id: record.id(),
         created_at_ms: record.body().created_at_ms,
         part,
+    })
+}
+
+/// The moderation record `node` as the state keeps it (P-MODERATION-SCALE):
+/// `None` for a record of another kind, or a channel's without its channel.
+fn moderation_record(ctx: &Ctx<'_>, node: NodeId) -> Option<ModerationRecord> {
+    let record = ctx.record(node);
+    let operation_id = record.id();
+    let created_at_ms = record.body().created_at_ms;
+    let setting = |value| ModerationSetting {
+        operation_id,
+        created_at_ms,
+        value,
+    };
+    Some(match &record.action {
+        Action::MemberPurged(purge) => ModerationRecord::Purge {
+            subject_account_id: purge.subject_account_id,
+            purge: ModerationPurge {
+                operation_id,
+                created_at_ms,
+                since_ms: purge.since_ms,
+            },
+        },
+        Action::ContentPruned(prune) => ModerationRecord::Prune {
+            channel_id: record.channel()?,
+            prune: ModerationPrune {
+                operation_id,
+                created_at_ms,
+                before_ms: prune.before_ms,
+                kept: prune.kept.as_slice().to_vec(),
+            },
+        },
+        Action::ChannelSlowModeSet(set) => ModerationRecord::SlowMode {
+            channel_id: record.channel()?,
+            setting: setting(set.seconds),
+        },
+        Action::NewMemberWaitSet(set) => ModerationRecord::NewMemberWait(setting(set.minutes)),
+        _ => return None,
     })
 }
 

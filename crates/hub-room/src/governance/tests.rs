@@ -41,8 +41,9 @@ use hub_core::{
     room_scoped_control::{
         DecodedRoomScopedControlAction as Action, RoomAdminAppointedAction, RoomAdminRemovedAction,
         RoomChannelAccessGrantedAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
-        RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelType,
-        RoomChannelUpdatedAction, RoomDeviceRevokedAction, RoomIconId,
+        RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelSlowModeSetAction,
+        RoomChannelType, RoomChannelUpdatedAction, RoomContentPrunedAction,
+        RoomDeviceRevokedAction, RoomIconId, RoomMemberPurgedAction, RoomNewMemberWaitSetAction,
         RoomOwnershipTransferredAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
         RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
         RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedControlAction,
@@ -559,6 +560,14 @@ fn reads_of(
             });
             membership.map(SubjectKey::Admin).into_iter().collect()
         }
+        Action::MemberPurged(purge) => records
+            .acceptances_of(purge.subject_account_id)
+            .into_iter()
+            .rev()
+            .find(|acceptance| past.contains(acceptance))
+            .map(SubjectKey::Admin)
+            .into_iter()
+            .collect(),
         Action::RoleUpdated(update) => authority
             .first()
             .filter(|first| **first != genesis)
@@ -7327,4 +7336,168 @@ fn signed_concurrent_overrides_intersect_allow_and_union_deny_in_every_arrival_o
             .is_empty()
         );
     }
+}
+
+/// `author`'s purge of `subject`'s messages, all of them (P-MODERATION-SCALE).
+fn purge_record(
+    story: &mut Story<'_>,
+    author: usize,
+    subject: AccountId,
+    parents: Vec<RoomOperationId>,
+) -> RoomOperationId {
+    story.tick();
+    let action = RoomMemberPurgedAction {
+        version: WireVersion::new(),
+        subject_account_id: subject,
+        since_ms: 0,
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::member_purged(&action).unwrap();
+    story.space_record(author, &control, parents)
+}
+
+/// P-MODERATION-SCALE section 2: a purge follows the role order a ban does
+/// -- one of the owner has no effect, and one of an Admin by anyone but the
+/// owner neither -- and the fold agrees on every verdict.
+#[test]
+fn purge_of_the_owner_or_of_an_admin_by_an_admin_has_no_effect() {
+    let cast = cast();
+    let bits = member_bits().union(RoomPermissions::DELETE_OTHERS_MESSAGES);
+    let mut story = Story::new(&cast, 451, bits);
+    let (member, third) = join_both(&mut story);
+    let appointment = story.appoint(0, MEMBER, member, vec![member, third]);
+    let of_owner = purge_record(&mut story, 4, OWNER, vec![appointment]);
+    let of_admin = purge_record(&mut story, 4, MEMBER, vec![of_owner]);
+    let by_owner = purge_record(&mut story, 0, MEMBER, vec![of_admin]);
+    let by_admin = purge_record(&mut story, 2, THIRD, vec![by_owner]);
+    let evaluator = assert_order_independent(&story, 451);
+    let state = fold(&story);
+    assert_t54_verdict(
+        &evaluator,
+        &state,
+        of_owner,
+        no_effect(ScopedRejectReason::OwnerCannotBePurged),
+    );
+    assert_t54_verdict(
+        &evaluator,
+        &state,
+        of_admin,
+        no_effect(ScopedRejectReason::PrivilegedSubject),
+    );
+    assert_t54_verdict(&evaluator, &state, by_owner, GovernanceVerdict::Effective);
+    assert_t54_verdict(&evaluator, &state, by_admin, GovernanceVerdict::Effective);
+    let governance = evaluator.state();
+    let moderation = governance.moderation();
+    assert!(moderation.purges_of(OWNER).is_empty());
+    let purges: Vec<RoomOperationId> = moderation
+        .purges_of(MEMBER)
+        .iter()
+        .map(|purge| purge.operation_id)
+        .collect();
+    assert_eq!(purges, [by_owner]);
+    assert_eq!(moderation.purges_of(THIRD).len(), 1);
+}
+
+/// P-MODERATION-SCALE sections 2, 3, 5 and 6: a purge needs
+/// `delete_others_messages`, the new-member wait `manage_space`, slow mode
+/// `manage_channels` and a prune both `manage_channels` and
+/// `delete_others_messages` in its channel. The effective settings are what
+/// the state reads, and the fold agrees on every verdict.
+#[test]
+fn moderation_records_need_their_permissions() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 452, member_bits());
+    let (member, third) = join_both(&mut story);
+    // Each refused record ends its own chain: a record resting on a refused
+    // one would wait for it instead.
+    let denied_purge = purge_record(&mut story, 2, THIRD, vec![member, third]);
+    story.tick();
+    let wait = RoomScopedControlAction::new_member_wait_set(&RoomNewMemberWaitSetAction {
+        version: WireVersion::new(),
+        minutes: 10,
+        ext: Default::default(),
+    })
+    .unwrap();
+    let denied_wait = story.space_record(4, &wait, vec![member, third]);
+    story.tick();
+    let owner_wait = story.space_record(0, &wait, vec![member, third]);
+    let (channel, creation) = story.create_channel(0);
+    story.tick();
+    let slow = RoomScopedControlAction::channel_slow_mode_set(&RoomChannelSlowModeSetAction {
+        version: WireVersion::new(),
+        seconds: 30,
+        ext: Default::default(),
+    })
+    .unwrap();
+    let owner_slow = story.channel_record(0, channel, &slow, vec![creation]);
+    story.tick();
+    let prune = RoomScopedControlAction::content_pruned(&RoomContentPrunedAction {
+        version: WireVersion::new(),
+        before_ms: 5,
+        kept: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    })
+    .unwrap();
+    let owner_prune = story.channel_record(0, channel, &prune, vec![owner_slow]);
+    story.tick();
+    let denied_prune = story.channel_record(3, channel, &prune, vec![owner_prune]);
+    let evaluator = assert_order_independent(&story, 452);
+    let state = fold(&story);
+    let rejected = |reason| GovernanceVerdict::Reject(GovernanceRejectReason::Rule(reason));
+    assert_t54_verdict(
+        &evaluator,
+        &state,
+        denied_purge,
+        rejected(ScopedRejectReason::PurgePermissionDenied),
+    );
+    assert_t54_verdict(
+        &evaluator,
+        &state,
+        denied_wait,
+        rejected(ScopedRejectReason::NewMemberWaitPermissionDenied),
+    );
+    assert_t54_verdict(
+        &evaluator,
+        &state,
+        denied_prune,
+        rejected(ScopedRejectReason::PrunePermissionDenied),
+    );
+    for effective in [owner_wait, owner_slow, owner_prune] {
+        assert_t54_verdict(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
+    let governance = evaluator.state();
+    let moderation = governance.moderation();
+    assert_eq!(moderation.new_member_wait_minutes(), 10);
+    assert_eq!(moderation.slow_mode_seconds(channel), 30);
+    assert_eq!(moderation.prune_floor(channel), Some(5));
+    assert!(moderation.purges_of(THIRD).is_empty());
+}
+
+/// P-MODERATION-SCALE section 6: an incarnation joins at the later of its
+/// acceptance's and its invite's signed times, the issuer's time a joiner
+/// cannot move; the founder's genesis has no join time.
+#[test]
+fn new_member_wait_counts_from_the_later_of_invite_and_acceptance() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 453, member_bits());
+    let invite = story.invite(0, MEMBER, vec![story.genesis]);
+    story.tick();
+    story.tick();
+    let member = story.accept(2, invite, vec![invite]);
+    let evaluator = assert_order_independent(&story, 453);
+    let time = |id: RoomOperationId| {
+        story
+            .history()
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == id)
+            .unwrap()
+            .unsigned
+            .id_body
+            .created_at_ms
+    };
+    assert!(time(member) > time(invite));
+    let governance = evaluator.state();
+    assert_eq!(governance.joined_at(member), Some(time(member)));
+    assert_eq!(governance.joined_at(story.genesis), None);
+    assert_eq!(governance.joined_at(invite), None);
 }
