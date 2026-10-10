@@ -1102,11 +1102,13 @@ pub(super) fn epoch_refresh_with_bundles(
     else {
         return Err(ScopedRoomError::Pending { missing: 1 });
     };
+    // A signed loss of a holder's own standing proves rotation. A device
+    // revocation does not count there: whether the device held the bundle
+    // is the exact exposure's question, and a reader holding only its own
+    // part cannot answer it, so its `Pending` holds the channel.
     if standing.exposed {
         return Ok(EpochRefresh::Rotate);
     }
-    // A known signed membership loss already proves rotation above. A
-    // Fresh decision additionally requires current account-source capture.
     if super::key_bundle::current_device_exposure(app, state, channel)?.is_some() {
         return Ok(EpochRefresh::Rotate);
     }

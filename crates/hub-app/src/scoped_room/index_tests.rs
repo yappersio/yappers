@@ -2862,10 +2862,12 @@ fn v2_upgrade_resumes_after_cold_open_and_resets_on_source_change_without_histor
         .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &job)
         .unwrap()
         .unwrap();
-    owner
-        .app
-        .scoped_rooms()
-        .set_channel_permission_override(
+    // A permission override waits for a ready index while the upgrade runs
+    // (`ensure_index_ready_held`), and so do lane records, whose v2 chain
+    // rows are unreadable until upgraded. A signed Space rename reads no
+    // lane and still moves the source the job was recorded against.
+    assert!(matches!(
+        owner.app.scoped_rooms().set_channel_permission_override(
             owner.device(),
             room,
             channel,
@@ -2873,7 +2875,13 @@ fn v2_upgrade_resumes_after_cold_open_and_resets_on_source_change_without_histor
             RoomPermissions::NONE,
             RoomPermissions::ADD_REACTIONS,
             2_000,
-        )
+        ),
+        Err(super::ScopedRoomError::Pending { .. })
+    ));
+    owner
+        .app
+        .scoped_rooms()
+        .rename_space(owner.device(), room, "renamed during the upgrade", 2_000)
         .unwrap();
     let new_revision = owner.app.store().room_scoped_revision(room).unwrap();
     {

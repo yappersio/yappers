@@ -3539,7 +3539,8 @@ async fn two_history_sessions_share_ownership_bytes_and_yield_to_actual_live_adm
                 &owner.device,
                 room,
                 channel,
-                &"x".repeat(15_000),
+                // The largest text a message carries, so pages are heavy.
+                &"x".repeat(hub_core::channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES),
                 3000 + index,
             )
             .unwrap();

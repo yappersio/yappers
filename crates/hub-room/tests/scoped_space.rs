@@ -1547,8 +1547,10 @@ struct World {
     placement_op: SignedRoomScopedOperation,
 }
 
+/// The member may post files: P-ROLE-PERMISSIONS-2 judges an attachment
+/// against `ATTACH_FILES` beside `send_message`.
 fn build_world() -> World {
-    build_world_with(member_permissions(0))
+    build_world_with(member_permissions(RoomPermissions::ATTACH_FILES.bits()))
 }
 
 /// [`build_world`] with `default_member_permissions` as the Space's default
@@ -10570,10 +10572,11 @@ fn an_admin_reads_every_channel_and_loses_a_private_one_at_the_removals_record()
 /// plan slice S34c, owner decision 32): MEMBER, granted the channel
 /// read-only, opens its lane there, but its message and its attachment are
 /// refused; once a read-write grant to everyone joins that grant, the
-/// stronger one counts and the same message is admitted.
+/// stronger one counts and the same message is admitted. MEMBER holds
+/// `ATTACH_FILES` (P-ROLE-PERMISSIONS-2), so access alone refuses the file.
 #[test]
 fn read_only_access_rejects_publications() {
-    let fixture = build_channel_space(member_permissions(0));
+    let fixture = build_channel_space(member_permissions(RoomPermissions::ATTACH_FILES.bits()));
     let space = &fixture.space;
     let member_accept_id = space.member_accept_op.unsigned.operation_id;
     let read_only_grant = fixture.owner_grant(

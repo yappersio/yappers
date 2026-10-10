@@ -43,7 +43,8 @@ pub struct BundleEpochStanding {
     /// Every account reading the line now whose access came after the
     /// announcement: a reseal of the epoch is owed to it.
     pub owed: BTreeSet<AccountId>,
-    /// Whether a loss after the announcement took a holder's standing.
+    /// Whether a loss after the announcement, other than a device
+    /// revocation, took a holder's standing.
     pub exposed: bool,
 }
 
@@ -87,9 +88,16 @@ impl GovernanceEvaluator {
                 owed.insert(account);
             }
         }
+        // A device revocation takes from its account's standing too, but
+        // whether that device held this bundle is the exact chunk proof's
+        // question (hub-app `key_bundle::current_device_exposure`), never
+        // inferred here: only a loss of a member's own standing counts.
         let exposed = state.takes.iter().any(|(loss, takes)| {
             takes.channel.is_none_or(|channel| channel == line)
                 && !before(*loss)
+                && !self.graph.get(*loss).is_some_and(|node| {
+                    matches!(self.graph.nodes[node].action, Action::DeviceRevoked(_))
+                })
                 && takes
                     .accounts
                     .values()

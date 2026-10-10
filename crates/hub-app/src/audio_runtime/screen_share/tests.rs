@@ -366,6 +366,10 @@ struct Node {
     key: ShareScopeKey,
     /// Its link to each peer: the link's number at its hub, and its end.
     links: Mutex<BTreeMap<StreamPeer, (u64, Arc<MemoryEnd>)>>,
+    /// The linked peers whose current channel mask holds `STREAM`, as the
+    /// voice manager hands them over (P-ROLE-PERMISSIONS-2): every linked
+    /// peer, as every member of these calls may go live.
+    streams: Mutex<BTreeSet<StreamPeer>>,
 }
 
 impl Node {
@@ -399,7 +403,17 @@ impl Node {
             peer,
             key,
             links: Mutex::new(BTreeMap::new()),
+            streams: Mutex::new(BTreeSet::new()),
         }
+    }
+
+    /// Links to `peer` as the voice manager does: `peer`'s standing may
+    /// stream in the channel, so its stream is watched and relayed.
+    fn link_streamer(&self, peer: StreamPeer) {
+        let mut streams = lock(&self.streams);
+        streams.insert(peer);
+        self.runtime
+            .set_stream_permissions(self.key, streams.clone());
     }
 
     fn carrier_peer(&self) -> CarrierPeer {
@@ -455,6 +469,8 @@ fn connect(a: &Node, b: &Node) {
     *lock(&b_end.sink) = Sink::Hub(a_inbox);
     lock(&a.links).insert(b.peer, (a_serial, a_end));
     lock(&b.links).insert(a.peer, (b_serial, b_end));
+    a.link_streamer(b.peer);
+    b.link_streamer(a.peer);
 }
 
 /// Links every pair of `nodes`.
@@ -1309,6 +1325,7 @@ fn connect_raw(node: &Node, raw: &RawPeer) -> RawLink {
     let (to_raw, controls) = mpsc::unbounded_channel();
     *lock(&node_end.sink) = Sink::Raw(to_raw);
     lock(&node.links).insert(raw.peer, (serial, node_end));
+    node.link_streamer(raw.peer);
     RawLink {
         inbox,
         controls,

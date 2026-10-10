@@ -231,9 +231,20 @@ fn learned_permission_subjects_keep_the_old_opaque_length_prefixed_wire_bytes() 
             postcard::from_bytes::<SubjectKey>(&opaque).unwrap(),
             subject
         );
-        let mut malformed = opaque;
-        malformed.push(0);
-        assert!(postcard::from_bytes::<SubjectKey>(&malformed).is_err());
+        // A trailing byte after the subject is not canonical; postcard alone
+        // reads a prefix, so the canonical body decoder is the check.
+        let mut trailing = opaque;
+        trailing.push(0);
+        assert!(decode_canonical_body::<SubjectKey>(&trailing).is_err());
+        // A trailing byte inside the length-prefixed body is not either.
+        let mut padded = postcard::to_allocvec(&(channel_id, target)).unwrap();
+        padded.push(0);
+        let padded = postcard::to_allocvec(&(
+            23_u16,
+            BoundedBytes::<UNKNOWN_SUBJECT_BODY_BYTES>::new(padded).unwrap(),
+        ))
+        .unwrap();
+        assert!(postcard::from_bytes::<SubjectKey>(&padded).is_err());
     }
     assert!(postcard::from_bytes::<SubjectKey>(&[21, 1, 0]).is_err());
     for tag in [20_u16, 22] {

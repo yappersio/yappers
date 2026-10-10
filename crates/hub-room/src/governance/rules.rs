@@ -2727,11 +2727,16 @@ impl<'a> Ctx<'a> {
                 self.require_grant(node, action.permissions)
             }
             Action::ChannelPermissionOverrideSet(action) => {
+                // A channel record names a Space role as an access grant to
+                // a role does: a definition of this room it rests on. Its
+                // causal past is the channel's, so it never dominates the
+                // Space-scope definition; a deleted role matches nobody.
                 if let hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role {
                     role_id,
                 } = action.target
                 {
-                    self.role_standing(node, role_id)?;
+                    let definition = self.named_role(node, role_id)?;
+                    self.rests_on(definition)?;
                 }
                 let standing = self.standing(node)?;
                 let verdict = self.require_channel(

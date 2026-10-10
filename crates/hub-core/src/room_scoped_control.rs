@@ -2744,7 +2744,8 @@ pub fn validate_channel_access_revocation_context(
 
 /// Binding only (ADR 0055 plan slice S33a, owner decision 30): `operation`
 /// -- a `ROLE_UPDATED`, `ROLE_DELETED` or `ROLE_ASSIGNED`, or since plan slice
-/// S34c a channel's `CHANNEL_ACCESS_GRANTED` to a role -- names `definition`,
+/// S34c a channel's `CHANNEL_ACCESS_GRANTED` to a role, or since
+/// P-ROLE-PERMISSIONS-2 a channel permission override of a role -- names `definition`,
 /// a `ROLE_DEFINED` of the same room, as its role. Does not verify either
 /// signature, the author's permission, or that the role is still defined.
 pub fn validate_role_reference_context(
@@ -2764,7 +2765,13 @@ pub fn validate_role_reference_context(
         DecodedRoomScopedControlAction::ChannelAccessGranted(RoomChannelAccessGrantedAction {
             grantee: RoomChannelAccessGrantee::Role { role_id },
             ..
-        }) => role_id,
+        })
+        | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(
+            RoomChannelPermissionOverrideSetAction {
+                target: RoomPermissionOverrideTarget::Role { role_id },
+                ..
+            },
+        ) => role_id,
         _ => return Err(RoomScopedRoleContextError::WrongAction),
     };
     if definition.unsigned.id_body.scope.room_id != operation.unsigned.id_body.scope.room_id

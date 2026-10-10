@@ -6510,7 +6510,11 @@ fn bundle_membership_proof_rejects_a_signed_same_sequence_alternate_branch() {
     let cast = cast();
     let mut story = Story::new(&cast, 913, member_bits());
     let genesis = story.genesis;
+    // Consume each invite once. Distinct genuine invites to the same
+    // account allow effective alternate acceptance branches without
+    // changing the invite-race winner rule.
     let invite = story.invite(0, MEMBER, vec![genesis]);
+    let alternate_invite = story.invite(0, MEMBER, vec![invite]);
     let first = story.accept(2, invite, vec![invite]);
     let first_body = story
         .history()
@@ -6527,7 +6531,7 @@ fn bundle_membership_proof_rejects_a_signed_same_sequence_alternate_branch() {
         .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
             version: WireVersion::new(),
             room_id: story.room(),
-            invite_operation_id: invite,
+            invite_operation_id: alternate_invite,
             requester_account_id: requester.account,
             requester_device_id: requester.key.device_id(),
             requester_device_generation: requester.key.generation(),
@@ -6538,7 +6542,7 @@ fn bundle_membership_proof_rejects_a_signed_same_sequence_alternate_branch() {
         .unwrap();
     let action = RoomTargetInviteAcceptanceAction {
         version: WireVersion::new(),
-        invite_operation_id: invite,
+        invite_operation_id: alternate_invite,
         target_account_id: MEMBER,
         request,
         ext: Default::default(),
@@ -6548,7 +6552,7 @@ fn bundle_membership_proof_rejects_a_signed_same_sequence_alternate_branch() {
     let alternate = story.sign(
         2,
         draft,
-        vec![invite],
+        vec![alternate_invite],
         Some((first_body.author_seq, first_body.previous_operation_id)),
     );
     let (announcement, epoch) = space_line_epoch(&mut story, 0, vec![first]);
@@ -6664,6 +6668,14 @@ impl<'a> SignedPermissionStory<'a> {
             |channel| self.story.builder.channel_draft(channel, &control),
         );
         let action = control.decode().unwrap();
+        // A channel's creation is Space authority's record, as
+        // `Story::create_channel` signs it; the channel's grants come after.
+        if matches!(
+            action,
+            hub_core::room_scoped_control::DecodedRoomScopedControlAction::ChannelCreated(_)
+        ) {
+            draft.authority = super::space_authority(self.story.room());
+        }
         let author_key = &self.story.builder.cast[author];
         let public_key = author_key.key.signing_key().public_key();
         let (seq, _) = self.story.next(author, &draft.scope);

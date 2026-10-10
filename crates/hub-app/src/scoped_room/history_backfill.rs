@@ -41,6 +41,11 @@ fn history_readable(
             })
 }
 const RATE: u64 = 256 * 1024;
+/// The most operations one request asks for: the most a valid `HistoryPull`
+/// may name.
+const PAGE_OPS: u16 = hub_core::limits::ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS as u16;
+const _: () =
+    assert!(hub_core::limits::ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS <= u16::MAX as usize);
 const MAX_TOPICS: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -399,7 +404,7 @@ impl Book {
             cursor,
             since,
             nonce,
-            max_ops: 64,
+            max_ops: PAGE_OPS,
             retry_due: now + Duration::from_secs(15),
             attempts: 1,
         };

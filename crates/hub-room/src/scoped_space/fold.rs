@@ -840,6 +840,31 @@ impl ScopedSpacePlace {
         }
     }
 
+    /// [`Self::of`] measured on `operation`'s own scope: for a channel
+    /// record, the positions of that channel's chains in its causal past.
+    /// Two such places compare only within one scope.
+    fn in_own_scope(state: &ScopedSpaceState, operation: &SignedRoomScopedOperation) -> Self {
+        let body = &operation.unsigned.id_body;
+        let mut seen = BTreeMap::new();
+        for ancestor_id in causal_past(state, operation) {
+            let Some(ancestor) = state.admitted.get(&ancestor_id) else {
+                continue;
+            };
+            let ancestor = &ancestor.unsigned.id_body;
+            if ancestor.scope != body.scope {
+                continue;
+            }
+            let position = seen.entry(space_chain(ancestor)).or_insert(0);
+            *position = ancestor.author_seq.max(*position);
+        }
+        Self {
+            chain: space_chain(body),
+            author_seq: body.author_seq,
+            seen: Arc::new(seen),
+            created_at_ms: body.created_at_ms,
+        }
+    }
+
     /// Whether this operation's author had seen the operation at `other`.
     fn has_seen(&self, other: &Self) -> bool {
         holds_position(&self.seen, other.chain, other.author_seq)
@@ -3588,9 +3613,10 @@ fn authorize_governance(
             require_grant(state, operation, action.permissions)
         }
         DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(action) => {
-            let place = ScopedSpacePlace::of(state, operation);
+            // As an access grant to a role: the channel record's causal
+            // past is the channel's, never the Space role's definition.
             if let RoomPermissionOverrideTarget::Role { role_id } = action.target {
-                if let Err(verdict) = role_standing(state, operation, role_id, &place) {
+                if let Err(verdict) = granted_role_standing(state, operation, role_id) {
                     return verdict;
                 }
             }
@@ -8386,7 +8412,10 @@ fn apply_admitted_governance(
             );
         }
         DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(action) => {
-            let place = ScopedSpacePlace::of(state, operation);
+            // An override's versions are channel records: which of them it
+            // had seen is measured on the channel's own chains, not the
+            // Space's (a Space place would compare unrelated positions).
+            let place = ScopedSpacePlace::in_own_scope(state, operation);
             if let Some(channel) = body.scope.channel_id {
                 let writes = state
                     .override_writes

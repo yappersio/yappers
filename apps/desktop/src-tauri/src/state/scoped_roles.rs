@@ -62,8 +62,9 @@ use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 /// Every assignable permission ([`RoomPermissions`]) by its stable name, in
 /// ascending name order: the order every permission list crosses the bridge
 /// in, both ways (see this module's own doc).
-const SCOPED_PERMISSION_NAMES: [(&str, RoomPermissions); 14] = [
+const SCOPED_PERMISSION_NAMES: [(&str, RoomPermissions); 17] = [
     ("add_reactions", RoomPermissions::ADD_REACTIONS),
+    ("attach_files", RoomPermissions::ATTACH_FILES),
     ("ban", RoomPermissions::BAN),
     (
         "delete_others_messages",
@@ -76,8 +77,10 @@ const SCOPED_PERMISSION_NAMES: [(&str, RoomPermissions); 14] = [
     ("manage_roles", RoomPermissions::MANAGE_ROLES),
     ("manage_space", RoomPermissions::MANAGE_SPACE),
     ("moderate_messages", RoomPermissions::MODERATE_MESSAGES),
+    ("pin_messages", RoomPermissions::PIN_MESSAGES),
     ("send_message", RoomPermissions::SEND_MESSAGE),
     ("speak", RoomPermissions::SPEAK),
+    ("stream", RoomPermissions::STREAM),
     ("unban", RoomPermissions::UNBAN),
     ("view_channel", RoomPermissions::VIEW_CHANNEL),
 ];
@@ -437,8 +440,9 @@ mod tests {
     use crate::state::ScopedErrorKind;
 
     /// Every permission name, in the order the bridge carries them.
-    const ALL_PERMISSIONS: [&str; 14] = [
+    const ALL_PERMISSIONS: [&str; 17] = [
         "add_reactions",
+        "attach_files",
         "ban",
         "delete_others_messages",
         "invite",
@@ -448,8 +452,10 @@ mod tests {
         "manage_roles",
         "manage_space",
         "moderate_messages",
+        "pin_messages",
         "send_message",
         "speak",
+        "stream",
         "unban",
         "view_channel",
     ];
@@ -798,10 +804,12 @@ mod tests {
             summary["permissions"],
             json!([
                 "add_reactions",
+                "attach_files",
                 "join_voice",
                 "kick",
                 "send_message",
                 "speak",
+                "stream",
                 "view_channel"
             ])
         );
@@ -938,10 +946,12 @@ mod tests {
             summary["permissions"],
             json!([
                 "add_reactions",
+                "attach_files",
                 "join_voice",
                 "kick",
                 "send_message",
                 "speak",
+                "stream",
                 "view_channel"
             ])
         );
@@ -1057,9 +1067,11 @@ mod tests {
             member_summary["permissions"],
             json!([
                 "add_reactions",
+                "attach_files",
                 "join_voice",
                 "send_message",
                 "speak",
+                "stream",
                 "view_channel"
             ])
         );

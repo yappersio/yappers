@@ -135,7 +135,16 @@ async fn fresh_backdated_own_prefix_is_selective_and_duplicate_or_rebuild_never_
         "duplicate own replay cannot clear a new late arrival"
     );
     index::force_stale_for_test(b.app.store(), room).unwrap();
-    index::ensure_index_ready(&b.app, room).unwrap();
+    // P-ROLE-PERMISSIONS-2: a rebuild is the bounded, resumable index
+    // upgrade, one owned chunk per call, `Pending` until it completes.
+    let mut chunks = 0;
+    loop {
+        match index::ensure_index_ready(&b.app, room) {
+            Ok(()) => break,
+            Err(super::super::ScopedRoomError::Pending { .. }) if chunks < 8192 => chunks += 1,
+            Err(error) => panic!("the rebuild finishes: {error:?}"),
+        }
+    }
     assert_eq!(marker(&b, room, channel), held);
     assert_eq!(
         unread_count(&b, room, channel),
