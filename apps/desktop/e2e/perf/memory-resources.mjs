@@ -74,6 +74,7 @@ export function installMemoryResourceCounters() {
     return counts;
   }
   window.__HUB_MEMORY_RESOURCES__ = { read: () => ({
+    mockCallbacks: Object.keys(window.__TAURI_INTERNALS__?.callbacks ?? {}).length,
     objectUrls: { created: madeUrls, revoked: revokedUrls, active: urls.size },
     imageBitmaps: { created: madeBitmaps, closed: closedBitmaps,
       reachableOpen: Object.values(live(bitmaps, value => value.width === 0 ? null : 'open'))

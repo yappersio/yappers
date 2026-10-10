@@ -49,6 +49,7 @@ export function assessPlateau(rows, complete) {
     ['objectUrls', resources.map(row => row.objectUrls.active)],
     ['workers', resources.map(row => Object.values(row.workers).reduce((sum, count) => sum + count, 0))],
     ['audioContexts', resources.map(row => Object.values(row.audioContexts).reduce((sum, count) => sum + count, 0))],
+    ['mockCallbacks', resources.map(row => row.mockCallbacks ?? 0)],
   ]) metrics[name] = { range: range(values), accepted: range(values) <= 1 && values.at(-1) <= values[0] + 1 };
   return { accepted: Object.values(metrics).every(metric => metric.accepted), limits: PLATEAU_LIMITS, metrics };
 }
