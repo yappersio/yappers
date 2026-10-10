@@ -1,6 +1,8 @@
+import { isIosRuntime } from "./iosRuntime";
+
 /** Mobile WebViews use platform services instead of desktop window and input integrations. */
 export function isMobileRuntime(userAgent: string = globalThis.navigator?.userAgent ?? ""): boolean {
-  return /Android|iPhone|iPad|iPod/iu.test(userAgent);
+  return /Android/iu.test(userAgent) || isIosRuntime(userAgent);
 }
 
 /** Android has a native Keystore provider; unsupported mobile targets keep their gates. */

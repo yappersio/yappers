@@ -1,0 +1,4 @@
+[env]
+# Keep Rust and native C dependencies aligned with the iOS application's minimum.
+# Cargo preserves an explicit deployment target supplied by the caller.
+IPHONEOS_DEPLOYMENT_TARGET = "16.4"

@@ -31,7 +31,8 @@ use tokio::sync::oneshot;
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "android"
+        target_os = "android",
+        target_os = "ios"
     )),
     allow(
         dead_code,
@@ -52,7 +53,8 @@ pub(crate) struct VoiceAudioDevice {
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "android"
+        target_os = "android",
+        target_os = "ios"
     )),
     allow(
         dead_code,
@@ -80,7 +82,8 @@ pub(crate) struct VoiceDeviceSelection {
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "android"
+        target_os = "android",
+        target_os = "ios"
     )),
     allow(
         dead_code,
@@ -247,7 +250,8 @@ pub(crate) fn platform_voice_audio() -> Arc<dyn VoiceAudioBackend> {
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "android"
+        target_os = "android",
+        target_os = "ios"
     ))]
     {
         Arc::new(crate::audio::PlatformVoiceAudio)
@@ -256,7 +260,8 @@ pub(crate) fn platform_voice_audio() -> Arc<dyn VoiceAudioBackend> {
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "android"
+        target_os = "android",
+        target_os = "ios"
     )))]
     {
         Arc::new(UnsupportedVoiceAudio)
@@ -268,7 +273,8 @@ pub(crate) fn platform_voice_audio() -> Arc<dyn VoiceAudioBackend> {
     target_os = "windows",
     target_os = "macos",
     target_os = "linux",
-    target_os = "android"
+    target_os = "android",
+    target_os = "ios"
 )))]
 struct UnsupportedVoiceAudio;
 
@@ -276,7 +282,8 @@ struct UnsupportedVoiceAudio;
     target_os = "windows",
     target_os = "macos",
     target_os = "linux",
-    target_os = "android"
+    target_os = "android",
+    target_os = "ios"
 )))]
 impl VoiceAudioBackend for UnsupportedVoiceAudio {
     fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError> {

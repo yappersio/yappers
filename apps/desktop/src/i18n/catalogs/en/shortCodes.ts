@@ -36,6 +36,7 @@ export const shortCodesMessages = {
   scanPairTitle: "Scan the joining device's QR code",
   scanHint: "Point the camera at the QR code. Review the filled field before confirming.",
   scanPermissionDenied: "Camera access is needed to scan. Allow it in Android app settings, or paste the code.",
+  iosScanPermissionDenied: "Camera access is needed to scan. Allow it in iOS settings, or paste the code.",
   scanTimeout: "The scanner closed after five minutes. You can open it again.",
   scanUnavailable: "The camera couldn't scan. Try again or paste the code.",
   scanUnsupported: "This QR code doesn't belong in this field. Scan the matching friend, Space or device code.",

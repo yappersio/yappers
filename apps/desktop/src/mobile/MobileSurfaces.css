@@ -52,6 +52,41 @@
   :root[data-mobile-runtime] .mobile-nav .hub-scope-channel-list.hub-part-category-tool { inset-block-start: 0; inset-inline-end: 0; block-size: 48px; }
   :root[data-mobile-runtime] .mobile-nav .hub-scope-channel-list.hub-part-category:has(.hub-part-category-tool)
     > .hub-scope-disclosure > .hub-part-trigger { padding-inline-end: 52px; }
+  :root[data-mobile-runtime] .mobile-stage-content .hub-scope-space-channel.hub-part-root[data-phase="empty"] {
+    inline-size: 100%;
+  }
+  /* The empty channel uses one centred column within its own viewport width. */
+  :root[data-mobile-runtime] .hub-empty-region.hub-scope-space-channel.hub-part-empty
+    > .hub-scope-space-channel.hub-part-start {
+    box-sizing: border-box;
+    inline-size: 100%;
+    max-inline-size: 100%;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    gap: var(--hub-space-3);
+    padding-inline: var(--hub-space-4);
+    text-align: center;
+  }
+  :root[data-mobile-runtime] .hub-empty-region .hub-scope-space-channel.hub-part-start-copy {
+    inline-size: 100%;
+  }
+  :root[data-mobile-runtime] .hub-empty-region .hub-scope-space-channel.hub-part-start-title {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  :root[data-mobile-runtime] .hub-empty-region .hub-scope-space-channel.hub-part-start-line {
+    display: grid;
+    justify-items: center;
+    gap: var(--hub-space-1);
+  }
+  :root[data-mobile-runtime] .hub-empty-region .hub-scope-space-channel.hub-part-start-e2ee {
+    display: block;
+  }
+  :root[data-mobile-runtime] .hub-empty-region .hub-scope-space-channel.hub-part-start-e2ee svg {
+    display: inline-block;
+    vertical-align: -0.1em;
+    margin-inline-end: var(--hub-space-1);
+  }
   :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row { -webkit-touch-callout: none; min-block-size: 48px; }
   :root[data-mobile-runtime] .hub-scope-message-group.hub-part-header {
     align-items: center;

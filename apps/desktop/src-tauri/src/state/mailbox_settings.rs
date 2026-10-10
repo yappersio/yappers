@@ -739,15 +739,14 @@ pub(super) fn load_operator_mailbox(
     usable_operator_route(MailboxRouteFile::read(path), path.display(), mode)
 }
 
-/// The operator's route file as the Android build embeds it: an APK's
-/// resources are assets that no file path reaches (`resource_dir` is
-/// `asset://localhost/`), so the one file the desktop bundles is compiled in.
-#[cfg(any(test, target_os = "android"))]
+/// The operator's route file embedded in mobile builds, where a bundled
+/// resource path is not guaranteed to be a readable file.
+#[cfg(any(test, target_os = "android", target_os = "ios"))]
 const EMBEDDED_OPERATOR_MAILBOX: &[u8] = include_bytes!("../../operator/operator-mailbox.json");
 
 /// The embedded operator's mailbox for `mode`'s transport, read like the
 /// bundled file: one that does not parse or suit the transport is logged and none.
-#[cfg(any(test, target_os = "android"))]
+#[cfg(any(test, target_os = "android", target_os = "ios"))]
 pub(super) fn load_embedded_operator_mailbox(mode: EndpointMode) -> Option<DefaultMailboxRoute> {
     usable_operator_route(
         MailboxRouteFile::decode(EMBEDDED_OPERATOR_MAILBOX),

@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
 use hub_app::{AudioCaptureFrame, LiveAudioMediaHandle, MediaQueuePush, MeterReading, VoiceTuning};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use hub_audio_platform::{AudioDeviceSelection, DesktopAudioStreams};
 use hub_audio_platform::{
-    AudioDeviceCatalog, AudioDeviceCatalogError, AudioDeviceInfo, AudioDeviceSelection,
-    AudioPlatformError, AudioStreamFault, DesktopAudioBridge, DesktopAudioCaptureFrame,
-    DesktopAudioPlayoutFrame, DesktopAudioStreams, DesktopAudioWorker, DesktopAudioWorkerError,
-    MicTestBridge, MicTestControls,
+    AudioDeviceCatalog, AudioDeviceCatalogError, AudioDeviceInfo, AudioPlatformError,
+    AudioStreamFault, DesktopAudioBridge, DesktopAudioCaptureFrame, DesktopAudioPlayoutFrame,
+    DesktopAudioWorker, DesktopAudioWorkerError, MicTestBridge, MicTestControls,
 };
 
 use crate::voice_audio::{
@@ -202,7 +203,11 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         return crate::android_audio::with_purpose(purpose, session, || {
             self.open(selection, media, gate, fault)
         });
-        #[cfg(not(target_os = "android"))]
+        #[cfg(target_os = "ios")]
+        return crate::ios_audio::with_purpose(purpose, session, || {
+            self.open(selection, media, gate, fault)
+        });
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let _ = (purpose, session);
             self.open(selection, media, gate, fault)
@@ -247,13 +252,17 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         if media.is_stopped() {
             return Err(VoiceAudioError::DeviceUnavailable);
         }
+        #[cfg(target_os = "ios")]
+        if media.is_stopped() {
+            return Err(VoiceAudioError::DeviceUnavailable);
+        }
         #[cfg(target_os = "android")]
         let lease = crate::android_audio::acquire(media.is_muted())?;
         #[cfg(target_os = "android")]
         if media.is_stopped() {
             return Err(VoiceAudioError::DeviceUnavailable);
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let streams = DesktopAudioStreams::open(&AudioDeviceSelection {
             input_device_id: selection.input_device_id.clone(),
             output_device_id: selection.output_device_id.clone(),
@@ -262,6 +271,11 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         #[cfg(target_os = "android")]
         let streams =
             crate::android_audio::AndroidNativeStreams::open(selection, lease.session_key())?;
+        #[cfg(target_os = "ios")]
+        let streams = crate::ios_audio::IosNativeStreams::open_for_current(
+            selection,
+            Arc::downgrade(&media),
+        )?;
         let bridge = HubDesktopAudioBridge {
             #[cfg(target_os = "android")]
             idle: android_idle(&media, &gate, crate::android_audio::current_session())?,
@@ -287,7 +301,7 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         let controls = Arc::new(MicTestControls::new(tuning, hearing));
         let bridge =
             MicTestBridge::new(Arc::clone(&controls)).map_err(|_| VoiceAudioError::Failed)?;
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let streams = DesktopAudioStreams::open(&AudioDeviceSelection {
             input_device_id: selection.input_device_id.clone(),
             output_device_id: selection.output_device_id.clone(),
@@ -296,6 +310,8 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         #[cfg(target_os = "android")]
         let streams =
             crate::android_audio::AndroidNativeStreams::open(selection, lease.session_key())?;
+        #[cfg(target_os = "ios")]
+        let streams = crate::ios_audio::IosNativeStreams::open_test(selection)?;
         #[cfg(target_os = "android")]
         let bridge = crate::android_audio::GuardedAudioBridge::new(bridge, lease);
         let worker = DesktopAudioWorker::spawn(streams, bridge)

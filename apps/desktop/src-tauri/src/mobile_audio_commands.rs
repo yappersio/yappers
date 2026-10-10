@@ -1,5 +1,14 @@
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn ios_live_muted(
+    media: Option<&std::sync::Weak<hub_app::LiveAudioMediaHandle>>,
+) -> bool {
+    media
+        .and_then(std::sync::Weak::upgrade)
+        .is_some_and(|media| media.is_muted())
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MobileAudioState {
@@ -28,7 +37,11 @@ pub(crate) async fn mobile_audio_state() -> Result<MobileAudioState, String> {
     return tokio::task::spawn_blocking(|| crate::android_audio::route_state(None, None))
         .await
         .map_err(|_| "audio_failed".to_owned())?;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    return tokio::task::spawn_blocking(|| crate::ios_audio::route_state(None, None))
+        .await
+        .map_err(|_| "audio_failed".to_owned())?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Ok(MobileAudioState::default())
 }
 #[tauri::command]
@@ -42,9 +55,43 @@ pub(crate) async fn mobile_audio_set_speaker(
     })
     .await
     .map_err(|_| "audio_failed".to_owned())?;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    return tokio::task::spawn_blocking(move || {
+        crate::ios_audio::route_state(Some(speaker), Some(expected_session_key))
+    })
+    .await
+    .map_err(|_| "audio_failed".to_owned())?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = (speaker, expected_session_key);
         Ok(MobileAudioState::default())
+    }
+}
+
+#[cfg(test)]
+mod ios_mute_tests {
+    use super::ios_live_muted;
+    use std::sync::Arc;
+
+    #[test]
+    fn readback_follows_live_media_and_does_not_reuse_an_ended_session() {
+        let (first, _) = hub_app::live_audio_media_channel();
+        let first = Arc::new(first);
+        let first_binding = Arc::downgrade(&first);
+        assert!(!ios_live_muted(Some(&first_binding)));
+        first.set_muted(true);
+        assert!(ios_live_muted(Some(&first_binding)));
+        first.set_muted(false);
+        assert!(!ios_live_muted(Some(&first_binding)));
+
+        let (second, _) = hub_app::live_audio_media_channel();
+        let second = Arc::new(second);
+        let second_binding = Arc::downgrade(&second);
+        second.set_muted(true);
+        assert!(ios_live_muted(Some(&second_binding)));
+        assert!(!ios_live_muted(None));
+        drop(first);
+        assert!(!ios_live_muted(Some(&first_binding)));
+        assert!(ios_live_muted(Some(&second_binding)));
     }
 }

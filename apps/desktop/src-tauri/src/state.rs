@@ -1326,8 +1326,11 @@ impl DesktopState {
             std::env::var_os(mailbox_settings::HUB_OPERATOR_MAILBOX_ENV),
             resource_dir,
         );
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let operator = mailbox_settings::load_operator_mailbox(operator_route.as_deref(), mode);
+        #[cfg(target_os = "ios")]
+        let operator = mailbox_settings::load_operator_mailbox(operator_route.as_deref(), mode)
+            .or_else(|| mailbox_settings::load_embedded_operator_mailbox(mode));
         // Android's resource directory is the APK's assets, which no path reaches.
         #[cfg(target_os = "android")]
         let operator = match operator_route {

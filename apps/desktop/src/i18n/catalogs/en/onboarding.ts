@@ -16,8 +16,6 @@ export const onboardingMessages = {
   experienceTitle: "Pick your experience",
   experienceSubtitle: "Six ways to see the same Yappers. You can change this any time in Settings.",
   continue: "Continue",
-  mobilePasswordLead: "A password is required on this platform to protect this device's keys.",
-  mobilePasswordLater: "Managing this password in Settings requires native secure storage support.",
   // Entry (10.13.2).
   welcomeTitle: "Welcome to Yappers",
   welcomeLead: "Start a new account, or bring the one you already have to this device.",
@@ -39,6 +37,7 @@ export const onboardingMessages = {
     "They are the only administrator backup for your account. Write them down and keep them offline.",
   seedWords: "Recovery words",
   hideWords: "Hide words",
+  hideWordsShort: "Hide",
   backedUp: "I\u2019ve written them down",
   returnToWords: "Back to the words",
   verifyTitle: "Check your backup",

@@ -2,7 +2,7 @@ import { Download, RotateCcw } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { dmExportAttachment, previewDmAttachment, type DmAttachmentSnapshot } from "../../bridge/dmAttachmentsBridge";
-import { androidAttachmentRuntime, viewAndroidExport } from "../../mobile/androidAttachmentActions";
+import { mobileAttachmentRuntime, viewMobileExport } from "../../shared/platform/mobileAttachmentActions";
 import { loadStoredAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import { attachmentSafetyKey, cachedAttachmentSafety, invalidateAttachmentSafety } from "../../bridge/attachmentSafetyBridge";
 import { formatBytes } from "../../i18n/format";
@@ -131,7 +131,7 @@ export function DmAttachmentView({
     setSaving(false);
     if (!outcome.ok) setNote({ tone: "danger", text: outcome.message });
     else if (outcome.destination !== null) {
-      const savedLabel = androidAttachmentRuntime() ? messages.viewer.mobileSaved : text.saved(outcome.destination);
+      const savedLabel = mobileAttachmentRuntime() ? messages.viewer.mobileSaved : text.saved(outcome.destination);
       setNote({ tone: "positive", text: savedLabel });
       if (received) toast.show({ tone: "positive", title: savedLabel, description: messages.viewer.safety.trust });
     }
@@ -263,7 +263,7 @@ export function DmAttachmentView({
           source={viewerSource}
           received={received}
           onSave={saveFromViewer}
-          onSystemOpen={androidAttachmentRuntime() ? (expected) => viewAndroidExport(
+          onSystemOpen={mobileAttachmentRuntime() ? (expected) => viewMobileExport(
             () => dmExportAttachment(peerAccountId, deliveryId, attachment.contentId, expected), expected, actionTarget.isCurrent) : undefined}
           focusFallback={() => openRef.current}
         />

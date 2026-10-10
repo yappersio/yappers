@@ -34,6 +34,7 @@
   "bundle": {
     "active": true,
     "android": { "minSdkVersion": 26 },
+    "iOS": { "minimumSystemVersion": "16.4" },
     "targets": ["nsis"],
     "icon": ["icons/icon.ico"],
     "publisher": "Yappers",
@@ -63,7 +64,10 @@
     "deep-link": {
       "desktop": {
         "schemes": ["iroh-hub"]
-      }
+      },
+      "mobile": [
+        { "scheme": ["iroh-hub", "hubjoin1"], "appLink": false }
+      ]
     }
   }
 }

@@ -118,7 +118,7 @@ pub async fn scoped_export_attachment(
             .map_err(Into::into);
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let picked = state.pick_received_attachment_destination(
             crate::state::attachment_thumbnails::StoredAttachmentThumbnailTarget::SpaceChannel {
@@ -142,19 +142,6 @@ pub async fn scoped_export_attachment(
             let _ = std::fs::remove_dir(&folder);
         }
         return result.map(Some).map_err(Into::into);
-    }
-    #[cfg(target_os = "ios")]
-    {
-        let _ = (
-            space_id,
-            channel_id,
-            create_operation_id,
-            origin_operation_id,
-            expected_metadata,
-            app,
-            state,
-        );
-        Err(DesktopStateError::SpaceAttachmentPickerUnavailable.into())
     }
 }
 

@@ -11,7 +11,7 @@
 // coming back finds the result.
 
 import { useStore } from "zustand";
-import { saveAndroidExport } from "../../mobile/androidAttachmentActions";
+import { saveMobileExport } from "../../shared/platform/mobileAttachmentActions";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
 import { uiSound } from "../../app/sounds/uiSounds";
@@ -127,7 +127,7 @@ export function createDmTransfers(dependencies: DmTransferDependencies): DmTrans
       const request = Object.freeze({ ...target });
       const metadata = attachmentMetadataSnapshot(expected);
       try {
-        const saved = await saveAndroidExport(() => dependencies.export(request.peerAccountId, request.deliveryId, request.contentId, metadata), metadata, isCurrent);
+        const saved = await saveMobileExport(() => dependencies.export(request.peerAccountId, request.deliveryId, request.contentId, metadata), metadata, isCurrent);
         return saved === null ? { kind: "cancelled" } : { kind: "saved", destination: saved.destination };
       } catch (error) {
         const code = commandErrorCode(error);

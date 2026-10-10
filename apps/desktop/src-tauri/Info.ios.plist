@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Yappers uses your microphone for voice calls.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Yappers uses your camera to scan QR codes.</string>
+  <key>NSPhotoLibraryAddUsageDescription</key>
+  <string>Yappers saves photos you choose to share.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Yappers connects to your nearby devices and friends.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Yappers uses your microphone for voice calls.</string>
+</dict>
+</plist>

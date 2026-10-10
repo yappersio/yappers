@@ -14,6 +14,9 @@ export const feedbackMessages = {
   startupStoreConflictTitle: "Yappers data was found in two locations.",
   startupStoreConflictDetail: (chosen: string, legacy: string) =>
     `Using ${chosen}. ${legacy} was left unchanged.`,
+  iosBackupProtectionFailedTitle: "Device backup protection failed",
+  iosBackupProtectionFailedDetail:
+    "Yappers can continue, but its app data may be included in iCloud or device backups. Restore your account with your recovery words. Yappers will retry protection next time it starts.",
   diagnosticCode: (code: string) => `Diagnostic code: ${code}`,
   profileRefreshPending:
     "Profile saved. The local view has not refreshed yet.",
