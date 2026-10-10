@@ -418,9 +418,7 @@ impl MailboxInbox {
                     }
                     Err(crate::ApplyReceiptError::RetryLater) => {
                         tracing::info!(%delivery, "mailbox receipt: retry later");
-                        MailboxItemResult::Success(ItemOutcome::Receipt(
-                            ReceiptOutcome::RetryLater,
-                        ))
+                        MailboxItemResult::Success(ItemOutcome::Receipt(ReceiptOutcome::RetryLater))
                     }
                     Err(error) if is_terminal_obsolete_receipt(&error) => {
                         tracing::info!(%delivery, "mailbox receipt: obsolete");

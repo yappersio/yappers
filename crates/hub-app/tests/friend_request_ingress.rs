@@ -2817,10 +2817,7 @@ fn request_refused_at_the_full_pending_window_is_told_to_retry_later() {
         .receive_from_mailbox_test(FriendControlBody::Request(refused.clone()))
         .unwrap();
     assert_eq!(answer.receipt.unsigned.status, ReceiptStatus::RETRY_LATER);
-    assert_eq!(
-        answer.receipt.unsigned.packet_id,
-        refused.packet.packet_id
-    );
+    assert_eq!(answer.receipt.unsigned.packet_id, refused.packet.packet_id);
     verify_receipt_for_manifest(&answer.receipt, &receiver_manifest).unwrap();
     assert_eq!(
         app.store()
@@ -2893,7 +2890,12 @@ fn request_refused_at_the_full_pending_window_is_told_to_retry_later() {
         .entries[0]
         .peer_account;
     app.friend_private_decisions()
-        .ignore(&device, oldest, FriendRequestId::from_bytes([41; 16]), 2_001)
+        .ignore(
+            &device,
+            oldest,
+            FriendRequestId::from_bytes([41; 16]),
+            2_001,
+        )
         .unwrap();
     let freed = app.rebuild_account_view(account).unwrap();
     let again_blocked = request_body_with_delivery_id_at(
@@ -2919,8 +2921,10 @@ fn request_refused_at_the_full_pending_window_is_told_to_retry_later() {
             .contacts
             .as_slice()
             .iter()
-            .any(|contact| contact.peer_account == refused_sender.root.account_id()
-                && contact.state == ContactState::PENDING)
+            .any(
+                |contact| contact.peer_account == refused_sender.root.account_id()
+                    && contact.state == ContactState::PENDING
+            )
     );
 }
 
