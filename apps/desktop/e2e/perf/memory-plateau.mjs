@@ -134,6 +134,7 @@ async function checkpoint(final = false) {
         .filter(node => node.childElementCount === 0).length,
       currentLook: [...document.documentElement.classList].find(value => value.startsWith('hub-look-')),
       animations: document.getAnimations().length, measures: performance.getEntriesByType('measure').length,
+      mockStartupOrderEntries: window.__HUB_TEST__?.startupOrder().length ?? 0,
     })), client.send('Target.getTargets'),
   ]);
   let nativeDump = null;
