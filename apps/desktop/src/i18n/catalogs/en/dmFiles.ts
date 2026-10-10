@@ -15,6 +15,7 @@ export const dmFilesMessages = {
   // A file's card.
   download: "Download",
   downloading: "Downloading…",
+  cancelDownload: "Cancel download",
   retryDownload: "Try again",
   save: "Save…",
   saving: "Saving…",

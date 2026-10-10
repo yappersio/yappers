@@ -15,8 +15,10 @@ import { DmAttachmentView, dmAttachmentNote, dmAttachmentViewerSource } from "./
 import { DmPendingFiles } from "./DmPendingFiles";
 
 vi.mock("../../bridge/dmAttachmentsBridge", () => ({
+  DM_FETCH_CANCELLED_CODE: "attachment_fetch_cancelled",
   previewDmAttachment: vi.fn(),
   dmFetchAttachment: vi.fn(),
+  dmCancelAttachmentFetch: vi.fn(),
   dmExportAttachment: vi.fn(),
 }));
 vi.mock("./ConversationQueryAdapter", () => ({
@@ -41,6 +43,7 @@ function attachment(state: DmAttachmentState, failure: string | null = null): Dm
     plaintextBytes: 2_000,
     state,
     failure,
+    fetchCancelId: null,
   };
 }
 
@@ -84,14 +87,24 @@ describe("DmAttachmentView (test round 1, T29h)", () => {
     expect(html).not.toContain("Saved offline");
   });
 
-  it("a running download shows a busy button that cannot start another, and says so", () => {
+  it("a running download says so and offers to cancel it, with no download button", () => {
     const html = render(attachment("downloading"));
-    const button = byRole(html, "button", "Downloading\u{2026}");
+    const button = byRole(html, "button", "Cancel download");
     expect(button).not.toBeNull();
-    expect(button?.attrs["aria-disabled"]).toBe("true");
-    expect(button?.attrs["aria-busy"]).toBe("true");
+    expect(button?.attrs["aria-disabled"]).toBeUndefined();
+    expect(byRole(html, "button", "Download")).toBeNull();
+    expect(html).toContain("Downloading\u{2026}");
     expect(html).toContain('data-state="transferring"');
     expect(html).not.toContain('data-part="open"');
+  });
+
+  it("a cancelled download reads as not downloaded: Download again, with no failure", () => {
+    session({ kind: "cancelled" });
+    const html = render(attachment("downloading"));
+    expect(byRole(html, "button", "Download")).not.toBeNull();
+    expect(byRole(html, "button", "Cancel download")).toBeNull();
+    expect(html).toContain('data-attachment-state="not_downloaded"');
+    expect(html).not.toContain('data-tone="danger"');
   });
 
   it("a failed download names the reason in plain words and offers another try", () => {

@@ -19,6 +19,7 @@ const attachment = (name: string, contentId = "c".repeat(64)): DmAttachmentSnaps
   plaintextBytes: 2_000,
   state: "not_downloaded",
   failure: null,
+  fetchCancelId: null,
 });
 
 describe("dmSharedRows", () => {

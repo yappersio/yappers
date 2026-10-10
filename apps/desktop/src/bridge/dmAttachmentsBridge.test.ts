@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   discardDmAttachmentSelection,
+  dmCancelAttachmentFetch,
   dmExportAttachment,
   dmFetchAttachment,
   dmSendAttachments,
@@ -25,6 +26,7 @@ const DELIVERY_ID = "2".repeat(32);
 const CONTENT_ID = "3".repeat(64);
 const SPACE_ID = "4".repeat(64);
 const CHANNEL_ID = "5".repeat(64);
+const FETCH_CANCEL_ID = "7".repeat(32);
 const OPERATION_ID = "6".repeat(64);
 /** A canonical, 32-byte, non-all-zero base64url selection token, as `backend.test.ts` uses. */
 const SELECTION_TOKEN = `${"B".repeat(42)}A`;
@@ -38,6 +40,7 @@ const attachment = {
   plaintextBytes: 20,
   state: "not_downloaded",
   failure: null,
+  fetchCancelId: null,
 };
 
 const selection = {
@@ -70,6 +73,16 @@ describe("parseDmAttachment", () => {
     ).toThrow();
     expect(() => parseDmAttachment({ ...attachment, state: "pending" })).toThrow();
     expect(() => parseDmAttachment({ ...attachment, extra: true })).toThrow();
+  });
+
+  it("reads the id a running fetch can be cancelled by, and only a well-formed one", () => {
+    const running = { ...attachment, state: "downloading", fetchCancelId: FETCH_CANCEL_ID };
+    expect(parseDmAttachment(running).fetchCancelId).toBe(FETCH_CANCEL_ID);
+    const { fetchCancelId: _missing, ...without } = running;
+    expect(() => parseDmAttachment(without)).toThrow();
+    for (const bad of ["", "7".repeat(31), "7".repeat(33), "g".repeat(32), "A".repeat(32), 7]) {
+      expect(() => parseDmAttachment({ ...running, fetchCancelId: bad })).toThrow();
+    }
   });
 });
 
@@ -187,6 +200,37 @@ describe("a DM file", () => {
     await expect(dmExportAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, undefined as never)).rejects.toThrow();
     await expect(dmExportAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, { ...expectedMetadata, path: "C:\\file" } as typeof expectedMetadata)).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("cancels a running fetch by the id its snapshot carries", async () => {
+    vi.mocked(invoke).mockResolvedValue(true);
+    await expect(
+      dmCancelAttachmentFetch(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, FETCH_CANCEL_ID),
+    ).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledWith("dm_cancel_attachment_fetch", {
+      peerAccountId: PEER_ACCOUNT_ID,
+      deliveryId: DELIVERY_ID,
+      contentId: CONTENT_ID,
+      fetchCancelId: FETCH_CANCEL_ID,
+    });
+    vi.mocked(invoke).mockResolvedValue(false);
+    await expect(
+      dmCancelAttachmentFetch(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, FETCH_CANCEL_ID),
+    ).resolves.toBe(false);
+  });
+
+  it("refuses a malformed cancel before invoking and a malformed answer after", async () => {
+    await expect(
+      dmCancelAttachmentFetch(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, "bad"),
+    ).rejects.toThrow("fetchCancelId is invalid");
+    await expect(
+      dmCancelAttachmentFetch(PEER_ACCOUNT_ID, "bad", CONTENT_ID, FETCH_CANCEL_ID),
+    ).rejects.toThrow("deliveryId is invalid");
+    expect(invoke).not.toHaveBeenCalled();
+    vi.mocked(invoke).mockResolvedValue({ cancelled: true });
+    await expect(
+      dmCancelAttachmentFetch(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, FETCH_CANCEL_ID),
+    ).rejects.toThrow();
   });
 
   it("refuses malformed ids before invoking and passes the backend code through", async () => {

@@ -239,6 +239,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   historyRefreshFailed: (code: string) =>
     platformVaultErrorMessage(code) ?? "Buradaki mesajlar hâlâ kullanılabilir.",
   retryHistory: "Yeniden dene",
+  historySyncing: (percent: string) => `Geçmiş diğer cihazlarından eşitleniyor… ${percent}`,
   today: "Bugün",
   yesterday: "Dün",
   newMessagesDivider: "Yeni mesajlar",

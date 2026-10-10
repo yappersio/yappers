@@ -1,5 +1,14 @@
-import { History, RotateCcw, TriangleAlert } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { History, RotateCcw, TriangleAlert, type LucideIcon } from "lucide-react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import type {
   AppSnapshot,
@@ -12,6 +21,7 @@ import { shortId } from "../../shared/format/shortId";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { visiblePendingRows } from "../../state/sendQueue";
 import { dmCallLogStore, loadDmCallLog, useDmCallLog } from "./calls/dmCallLogStore";
@@ -31,6 +41,7 @@ import {
   useDirectSendAliases,
   useDirectSendStatus,
 } from "./directSendQueue";
+import { useDmHistorySync } from "./dmHistorySyncStore";
 import { endDmHighlight, useDmHighlight } from "./dmJump";
 import { MessageComposer } from "./MessageComposer";
 import { compareDecimalStrings } from "./messagesModel";
@@ -41,6 +52,27 @@ const SKELETON_GROUPS = 8;
 
 const NO_RESPONSES: Record<string, PacketDeliveryResponse> = {};
 
+/** The one line over the top of the history, and the action it offers (if any). */
+interface ConversationNotice {
+  icon: ReactNode;
+  text: string;
+  /** A notice that asks nothing of the reader: no action, and an icon that is not a warning. */
+  quiet?: true;
+  action?: { label: string; onClick(): void; busy?: boolean };
+}
+
+function noticeIcon(Icon: LucideIcon): ReactNode {
+  return (
+    <Icon
+      aria-hidden="true"
+      focusable={false}
+      data-scope="messages-conversation"
+      data-part="notice-icon"
+      className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice-icon"
+    />
+  );
+}
+
 /**
  * One direct conversation: the timeline, the composer and the region's
  * states (design-system 10.1), on the shared chat surface
@@ -50,7 +82,9 @@ const NO_RESPONSES: Record<string, PacketDeliveryResponse> = {};
  * As a channel does, it publishes the composer's height
  * (`--space-composer-block`) for the looks whose composer floats over the
  * history. The reader's messages the conversation does not hold yet show
- * as pending rows at its newest end (`directSendQueue.ts`).
+ * as pending rows at its newest end (`directSendQueue.ts`). While this
+ * device pulls the history of the account's other devices, the notice line
+ * says so (with how far along), when no other notice needs the line.
  */
 export const ConversationPanel = memo(function ConversationPanel({
   accountId,
@@ -126,6 +160,9 @@ export const ConversationPanel = memo(function ConversationPanel({
   }, [contact.accountId]);
   // The friend's DMs that need a newer Yappers: read with every newest-page load.
   const placeholders = useDmPlaceholders(key);
+  // History this device is still pulling from the account's other devices.
+  const historySync = useDmHistorySync(accountId);
+  const percent = useMemo(() => new Intl.NumberFormat(localeTag, { style: "percent" }), [localeTag]);
 
   const markVisibleIncoming = useCallback(
     (archiveSeq: string) => {
@@ -250,17 +287,16 @@ export const ConversationPanel = memo(function ConversationPanel({
 
   // One notice at a time, a compact line over the top of the history that
   // reserves nothing and moves nothing (8.1, the orchestrator's notice rule).
-  const notice =
+  const notice: ConversationNotice | null =
     entry.errorCode !== null
       ? {
-          Icon: TriangleAlert,
+          icon: noticeIcon(TriangleAlert),
           text: text.historyRefreshFailed(entry.errorCode),
-          action: text.retryHistory,
-          onAction: retryHistory,
+          action: { label: text.retryHistory, onClick: retryHistory },
         }
       : deliveryQuery.failedAtMs !== null
         ? {
-            Icon: TriangleAlert,
+            icon: noticeIcon(TriangleAlert),
             // A retry keeps the notice up and says so; it leaves once a read succeeds.
             text:
               deliveryQuery.status === "degraded"
@@ -270,18 +306,33 @@ export const ConversationPanel = memo(function ConversationPanel({
                     ),
                   )
                 : text.deliveryRefreshRetrying,
-            action: text.retryDeliveryFacts,
-            onAction: refreshDelivery,
-            busy: deliveryQuery.status !== "degraded",
+            action: {
+              label: text.retryDeliveryFacts,
+              onClick: refreshDelivery,
+              busy: deliveryQuery.status !== "degraded",
+            },
           }
         : entry.window.mode === "archive"
           ? {
-              Icon: History,
+              icon: noticeIcon(History),
               text: messages.sharedContent.viewingOlder,
-              action: messages.sharedContent.backToNewest,
-              onAction: returnToNewest,
+              action: { label: messages.sharedContent.backToNewest, onClick: returnToNewest },
             }
-          : null;
+          : historySync !== null
+            ? {
+                icon: (
+                  <span
+                    data-scope="messages-conversation"
+                    data-part="notice-icon"
+                    className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice-icon"
+                  >
+                    <HubSpinner size={12} />
+                  </span>
+                ),
+                text: text.historySyncing(percent.format(historySync.percent / 100)),
+                quiet: true,
+              }
+            : null;
 
   return (
     <div
@@ -297,25 +348,22 @@ export const ConversationPanel = memo(function ConversationPanel({
     >
       <div data-scope="messages-conversation" data-part="timeline" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-timeline">
         {notice !== null && (
-          <p data-scope="messages-conversation" data-part="notice" data-type="caption" role="status" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice">
-            <notice.Icon
-              aria-hidden="true"
-              focusable={false}
-              data-scope="messages-conversation"
-              data-part="notice-icon" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice-icon"
-            />
+          <p data-scope="messages-conversation" data-part="notice" data-type="caption" data-quiet={notice.quiet ? "" : undefined} role="status" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice">
+            {notice.icon}
             <span data-scope="messages-conversation" data-part="notice-text" data-truncate="" title={notice.text} className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice-text">
               {notice.text}
             </span>
-            <button
-              type="button"
-              data-scope="messages-conversation"
-              data-part="notice-action"
-              disabled={"busy" in notice && notice.busy}
-              onClick={notice.onAction} className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice-action"
-            >
-              {notice.action}
-            </button>
+            {notice.action !== undefined && (
+              <button
+                type="button"
+                data-scope="messages-conversation"
+                data-part="notice-action"
+                disabled={notice.action.busy}
+                onClick={notice.action.onClick} className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice-action"
+              >
+                {notice.action.label}
+              </button>
+            )}
           </p>
         )}
         <MessageTimeline
