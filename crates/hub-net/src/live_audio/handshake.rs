@@ -2,7 +2,6 @@ use std::{
     collections::BTreeMap,
     future::Future,
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use hub_core::{
@@ -452,11 +451,7 @@ fn transcript_id(
 }
 
 fn unix_time_ms() -> Result<u64, AudioHandshakeError> {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| AudioHandshakeError::Clock)?
-        .as_millis();
-    u64::try_from(millis).map_err(|_| AudioHandshakeError::Clock)
+    hub_core::time::unix_now_ms().map_err(|_| AudioHandshakeError::Clock)
 }
 
 #[derive(Debug, thiserror::Error)]
