@@ -227,9 +227,12 @@ async fn run(
                 publish_retry_deadline,
             )) => {
                 let now = Instant::now();
-                if prepare_retry_deadline.is_some_and(|deadline| deadline <= now) {
-                    prepare_retry_deadline = None;
-                }
+                // A due publish retry is consumed by this trigger too: left in
+                // the past, it would fire again at once whenever the prepare
+                // fails, spinning without a sleep. `None` still lets the next
+                // successful prepare publish (`publication_due`).
+                consume_due(&mut prepare_retry_deadline, now);
+                consume_due(&mut publish_retry_deadline, now);
                 pending_trigger = Some(RoutePublicationTrigger::Retry);
             }
             completed = jobs.join_next(), if !jobs.is_empty() => {
@@ -280,6 +283,13 @@ async fn optional_deadline(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => pending::<()>().await,
+    }
+}
+
+/// Clears `deadline` once it is due, so a fired deadline never fires again.
+pub(super) fn consume_due(deadline: &mut Option<Instant>, now: Instant) {
+    if deadline.is_some_and(|due| due <= now) {
+        *deadline = None;
     }
 }
 
