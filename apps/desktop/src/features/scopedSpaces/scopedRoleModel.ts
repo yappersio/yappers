@@ -30,13 +30,23 @@ export interface ScopedPermissionGroup {
   permissions: readonly ScopedPermission[];
 }
 
-/** The role dialog's checkbox groups in display order; together they hold each of the fourteen permissions exactly once. */
+/** The role dialog's checkbox groups in display order; together they hold each of the seventeen permissions exactly once. */
 export const SCOPED_PERMISSION_GROUPS: readonly ScopedPermissionGroup[] = [
-  { id: "general", permissions: ["view_channel", "send_message", "add_reactions"] },
-  { id: "voice", permissions: ["join_voice", "speak"] },
+  {
+    id: "general",
+    permissions: ["view_channel", "send_message", "add_reactions", "attach_files"],
+  },
+  { id: "voice", permissions: ["join_voice", "speak", "stream"] },
   {
     id: "moderation",
-    permissions: ["delete_others_messages", "moderate_messages", "kick", "ban", "unban"],
+    permissions: [
+      "delete_others_messages",
+      "pin_messages",
+      "moderate_messages",
+      "kick",
+      "ban",
+      "unban",
+    ],
   },
   { id: "management", permissions: ["invite", "manage_channels", "manage_roles", "manage_space"] },
 ];

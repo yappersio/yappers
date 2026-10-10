@@ -53,6 +53,7 @@ pub(super) enum Watch {
     DevicesOf(AccountId),
     /// Every `ACCESS(channel, *)`.
     AccessOf(RoomChannelId),
+    OverridesOf(RoomChannelId),
     /// Every `EPOCH(*, epoch)`.
     EpochId(ChannelKeyEpochId),
     /// Every record this build cannot apply whose unknown part is critical

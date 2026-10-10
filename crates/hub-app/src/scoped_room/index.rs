@@ -185,7 +185,8 @@ const FALLOUT_READ_ROWS: usize = 64;
 /// names any other version, or none, rebuilds before this device serves
 /// another read of it ([`ensure_index_ready`]). Version 2 (plan slice S46a)
 /// adds the `Read` need to every lane profile and the sealed-key rows.
-const INDEX_VERSION: u32 = 2;
+/// Version 3 adds `WriteAttach` and wide permission/override fingerprints.
+const INDEX_VERSION: u32 = 3;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.
@@ -325,7 +326,7 @@ impl<'a> RowReader<'a> {
 /// The reasons a stored row or a profile verdict can carry, by code: what
 /// the content judge, an epoch and a fork give. Any other reason, which none
 /// of them gives, encodes as code 0 and reads back as `InvalidPayload`.
-const REASONS: [ScopedRejectReason; 14] = [
+const REASONS: [ScopedRejectReason; 15] = [
     ScopedRejectReason::IneffectiveReference,
     ScopedRejectReason::AfterDenialCutoff,
     ScopedRejectReason::PermissionRevoked,
@@ -340,6 +341,7 @@ const REASONS: [ScopedRejectReason; 14] = [
     ScopedRejectReason::ChannelKeyEpochMismatch,
     ScopedRejectReason::Equivocation,
     ScopedRejectReason::AnchorBehindEpoch,
+    ScopedRejectReason::AttachPermissionDenied,
 ];
 
 fn reason_code(reason: ScopedRejectReason) -> u8 {
@@ -501,7 +503,8 @@ impl ContentKind {
         match self {
             Self::Opened | Self::Unknown | Self::Anchored => ContentNeed::Lane,
             Self::KeysSealed => ContentNeed::Read,
-            Self::Create | Self::Edit | Self::Attachment => ContentNeed::WriteSend,
+            Self::Create | Self::Edit => ContentNeed::WriteSend,
+            Self::Attachment => ContentNeed::WriteAttach,
             Self::Reaction => ContentNeed::ReadReact,
             Self::Tombstone => ContentNeed::Tombstone,
         }
@@ -757,6 +760,7 @@ impl ChainState {
     fn encode(&self, chain: &IndexChain) -> Vec<u8> {
         let lane = &chain.lane;
         let mut out = RowWriter::default();
+        out.bytes(b"lane-profile-v3\0");
         out.bytes(lane.channel_id.as_bytes());
         out.bytes(lane.account_id.as_bytes());
         out.bytes(lane.membership.as_bytes());
@@ -785,6 +789,9 @@ impl ChainState {
         let device_generation = key_input.u32()?;
         key_input.finish()?;
         let mut input = RowReader(bytes);
+        if input.take(16)? != b"lane-profile-v3\0" {
+            return Err(ScopedRoomError::Pending { missing: 0 });
+        }
         let lane = LaneChainId {
             channel_id: RoomChannelId::from_bytes(input.id()?),
             account_id: AccountId::from_bytes(input.id()?),
@@ -832,6 +839,7 @@ impl ChainState {
 }
 
 fn write_segments(out: &mut RowWriter, segments: &[LaneSegment]) {
+    out.bytes(b"lane-profile-v3\0");
     out.u32(u32::try_from(segments.len()).unwrap_or(u32::MAX));
     for segment in segments {
         out.u64(segment.from_seq);
@@ -845,6 +853,9 @@ fn write_segments(out: &mut RowWriter, segments: &[LaneSegment]) {
 }
 
 fn read_segments(input: &mut RowReader<'_>) -> Result<Vec<LaneSegment>, ScopedRoomError> {
+    if input.take(16)? != b"lane-profile-v3\0" {
+        return Err(ScopedRoomError::Pending { missing: 0 });
+    }
     let count = input.u32()?;
     let mut segments = Vec::new();
     for _ in 0..count {
@@ -885,6 +896,19 @@ fn encode_held(profile: &LaneProfile) -> Vec<u8> {
 /// last row it re-judged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum FalloutTask {
+    Derived(derived::PermissionDerivedTask),
+    Aggregate {
+        target: RoomOperationId,
+        tombstone: bool,
+        count: u32,
+        latest: Option<(u64, RoomOperationId)>,
+        cursor: Option<Vec<u8>>,
+    },
+    Permissions {
+        channel: Option<RoomChannelId>,
+        revision: u64,
+        cursor: Option<Vec<u8>>,
+    },
     /// The positions `lo..=hi` of a chain whose content needs `needs`, a
     /// mask of need indices: their `Reach` verdict or fork verdict moved.
     Chain {
@@ -905,6 +929,34 @@ impl FalloutTask {
     fn encode(&self) -> Vec<u8> {
         let mut out = RowWriter::default();
         match self {
+            Self::Derived(task) => {
+                out.u8(4);
+                out.bytes(task.target.as_bytes());
+                out.optional_id(task.operation.as_ref().map(RoomOperationId::as_bytes));
+                out.u8(task.phase);
+                out.bytes(&task.hash);
+                out.u32(task.emoji.len() as u32);
+                out.bytes(task.emoji.as_bytes());
+                out.u32(task.count);
+                out.optional_u64(task.first.map(|(time, _)| time));
+                out.optional_id(task.first.as_ref().map(|(_, id)| id.as_bytes()));
+                write_cursor(&mut out, task.cursor.as_deref());
+            }
+            Self::Aggregate {
+                target,
+                tombstone,
+                count,
+                latest,
+                cursor,
+            } => {
+                out.u8(3);
+                out.bytes(target.as_bytes());
+                out.flag(*tombstone);
+                out.u32(*count);
+                out.optional_u64(latest.map(|(time, _)| time));
+                out.optional_id(latest.as_ref().map(|(_, id)| id.as_bytes()));
+                write_cursor(&mut out, cursor.as_deref());
+            }
             Self::Chain {
                 chain,
                 lo,
@@ -917,6 +969,19 @@ impl FalloutTask {
                 out.u64(*lo);
                 out.u64(*hi);
                 out.u8(*needs);
+                write_cursor(&mut out, cursor.as_deref());
+            }
+            Self::Permissions {
+                channel,
+                revision,
+                cursor,
+            } => {
+                out.u8(2);
+                out.u8(u8::from(channel.is_some()));
+                if let Some(channel) = channel {
+                    out.bytes(channel.as_bytes());
+                }
+                out.u64(*revision);
                 write_cursor(&mut out, cursor.as_deref());
             }
             Self::Epoch { epoch, cursor } => {
@@ -945,6 +1010,67 @@ impl FalloutTask {
                 epoch: ChannelKeyEpochId::from_bytes(input.id()?),
                 cursor: read_cursor(&mut input)?,
             },
+            2 => Self::Permissions {
+                channel: if input.flag()? {
+                    Some(RoomChannelId::from_bytes(input.id()?))
+                } else {
+                    None
+                },
+                revision: input.u64()?,
+                cursor: read_cursor(&mut input)?,
+            },
+            3 => {
+                let target = RoomOperationId::from_bytes(input.id()?);
+                let tombstone = input.flag()?;
+                let count = input.u32()?;
+                let time = input.optional_u64()?;
+                let id = input.optional_id()?.map(RoomOperationId::from_bytes);
+                if time.is_some() != id.is_some() {
+                    return Err(corrupt());
+                }
+                Self::Aggregate {
+                    target,
+                    tombstone,
+                    count,
+                    latest: time.zip(id),
+                    cursor: read_cursor(&mut input)?,
+                }
+            }
+            4 => {
+                let target = RoomOperationId::from_bytes(input.id()?);
+                let operation = input.optional_id()?.map(RoomOperationId::from_bytes);
+                let phase = input.u8()?;
+                if phase > 6 {
+                    return Err(corrupt());
+                }
+                let hash = input
+                    .take(hub_store::EMOJI_HASH_BYTES)?
+                    .try_into()
+                    .map_err(|_| corrupt())?;
+                let length = input.u32()? as usize;
+                if length > 64 {
+                    return Err(corrupt());
+                }
+                let emoji = std::str::from_utf8(input.take(length)?)
+                    .map_err(|_| corrupt())?
+                    .to_owned();
+                let count = input.u32()?;
+                let time = input.optional_u64()?;
+                let id = input.optional_id()?.map(RoomOperationId::from_bytes);
+                if time.is_some() != id.is_some() {
+                    return Err(corrupt());
+                }
+                Self::Derived(derived::PermissionDerivedTask {
+                    target,
+                    operation,
+                    phase,
+                    hash,
+                    emoji,
+                    count,
+                    first: time.zip(id),
+                    cursor: read_cursor(&mut input)?,
+                })
+            }
             _ => return Err(corrupt()),
         };
         input.finish()?;
@@ -1001,15 +1127,9 @@ fn before(key: &[u8]) -> Vec<u8> {
 /// there before this slice -- unrelated to the version, kept in the same row
 /// since both are cheap, single-row, per-room facts.
 ///
-/// Review round 1 (M2): the design's own schema left room here for a
-/// `Rebuilding { cursor }` state, for a chunked rebuild that resumes after a
-/// crash. This slice's rebuild is one transaction, never chunked (see
-/// [`rebuild_content_index`]'s own doc), so it has no partial state to ever
-/// resume from; that state is removed rather than kept and left unused. A
-/// room whose meta row does not decode, or names any version but
-/// [`INDEX_VERSION`], is rebuilt whole the next time a read asks for it; a
-/// room with no meta row was indexed from its first admission (see
-/// `index_ready`).
+/// A version below v3 remains stale throughout the resumable upgrade.
+/// Its separate IndexMeta work receipt records the exact source revision,
+/// scope, head and chain cursors; old profiles are never decoded as v3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct IndexMeta {
     version: u32,
@@ -1315,6 +1435,9 @@ enum Judging {
 /// batch's own writes. `super::derived` writes this device's derived rows
 /// through it, in the batch that changes what they derive from.
 pub(super) struct Rows<'a> {
+    pub(super) bounded_budget: Option<std::cell::Cell<usize>>,
+    #[cfg(test)]
+    permission_row_counter: Option<&'a std::sync::atomic::AtomicUsize>,
     mirror: Option<(
         &'a hub_store::MirrorCustodySourceSnapshot,
         u64,
@@ -1336,6 +1459,9 @@ pub(super) struct Rows<'a> {
 impl<'a> Rows<'a> {
     fn new(store: &'a Store, room_id: RoomId) -> Self {
         Self {
+            #[cfg(test)]
+            permission_row_counter: None,
+            bounded_budget: None,
             room_id,
             mirror: None,
             index: Some(store),
@@ -1346,8 +1472,9 @@ impl<'a> Rows<'a> {
     }
 
     /// The rows of a rebuild: none of the committed index but this
-    /// device's loss snapshots. Used by the test-only whole-room [`rebuild`]
-    /// and by [`ensure_index_ready`]'s own production rebuild alike.
+    /// device's loss snapshots. Used by the test-only whole-room [`rebuild`];
+    /// production rebuilds run as the bounded index upgrade instead.
+    #[cfg(test)]
     fn rebuilding(store: &'a Store, room_id: RoomId) -> Self {
         Self {
             index: None,
@@ -1413,10 +1540,26 @@ impl<'a> Rows<'a> {
                 values.into_iter().collect()
             } else {
                 match self.base_store(table) {
-                    Some(store) => store
-                        .room_scoped_index_range(table, start, end, limit)?
-                        .into_iter()
-                        .collect(),
+                    Some(store) => {
+                        let values = if let Some(budget) = &self.bounded_budget {
+                            let values = store.room_scoped_index_range_bounded(
+                                table,
+                                start,
+                                end,
+                                limit,
+                                budget.get(),
+                            )?;
+                            let used = values
+                                .iter()
+                                .map(|(key, value)| key.len() + value.len())
+                                .sum::<usize>();
+                            budget.set(budget.get().checked_sub(used).ok_or_else(corrupt)?);
+                            values
+                        } else {
+                            store.room_scoped_index_range(table, start, end, limit)?
+                        };
+                        values.into_iter().collect()
+                    }
                     None => BTreeMap::new(),
                 }
             };
@@ -1432,18 +1575,50 @@ impl<'a> Rows<'a> {
                 }
             }
         }
-        Ok(rows.into_iter().take(limit).collect())
+        let rows: Vec<_> = rows.into_iter().take(limit).collect();
+        #[cfg(test)]
+        if let Some(counter) = self.permission_row_counter {
+            counter.fetch_add(rows.len(), std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(rows)
     }
 
     /// Highest row under this batch's puts/deletes. One reverse point read
     /// in the ordinary case; a deleted top refills rather than hiding the
     /// next committed anchor. Never reads the whole lane-anchor history.
-    fn last(
+    pub(super) fn last(
         &self,
         table: Table,
         start: &[u8],
         end: &[u8],
     ) -> Result<Option<(Vec<u8>, Vec<u8>)>, ScopedRoomError> {
+        if self.mirror.is_some() {
+            // The source/snapshot guard is checked by range for every probe;
+            // a live Store reverse lookup must never replace captured authority.
+            if table != Table::LaneAnchors || start.len() != end.len() || start.len() < 76 {
+                return Err(ScopedRoomError::ActionAdmissionUnavailable);
+            }
+            let first = self.range(table, start, end, 1)?;
+            let Some((key, _)) = first.first() else {
+                return Ok(None);
+            };
+            let (mut low, mut high) = (position_of(key)?.0, position_of(end)?.0);
+            while low < high {
+                let middle = low + (high - low) / 2 + 1;
+                let mut floor = start.to_vec();
+                floor[68..76].copy_from_slice(&middle.to_be_bytes());
+                floor[76..].fill(0);
+                match self.range(table, &floor, end, 1)?.first() {
+                    Some((key, _)) => low = position_of(key)?.0,
+                    None => high = middle - 1,
+                }
+            }
+            let mut floor = start.to_vec();
+            floor[68..76].copy_from_slice(&low.to_be_bytes());
+            floor[76..].fill(0);
+            return Ok(self.range(table, &floor, end, 1)?.into_iter().next());
+        }
+
         if start > end {
             return Ok(None);
         }
@@ -1460,6 +1635,10 @@ impl<'a> Rows<'a> {
         let mut ceiling = end.to_vec();
         while ceiling.as_slice() >= start {
             let mut rows = store.room_scoped_index_range_reverse(table, start, &ceiling, 1)?;
+            #[cfg(test)]
+            if let Some(counter) = self.permission_row_counter {
+                counter.fetch_add(rows.len(), std::sync::atomic::Ordering::Relaxed);
+            }
             let Some((key, value)) = rows.pop() else {
                 return Ok(overlay);
             };
@@ -1553,8 +1732,112 @@ fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::RoleDeleted(_)
             | DecodedRoomScopedControlAction::AdminRemoved(_)
             | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
-            | DecodedRoomScopedControlAction::OwnershipTransferred(_))
+            | DecodedRoomScopedControlAction::OwnershipTransferred(_)
+            | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
+            | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_))
     )
+}
+
+const PERMISSION_PAIR_CHUNK: usize = 8;
+const PERMISSION_MARKER_TAG: u8 = 0x71;
+fn permission_marker_key(room: RoomId, channel: Option<RoomChannelId>) -> Vec<u8> {
+    let mut key = room.as_bytes().to_vec();
+    key.push(PERMISSION_MARKER_TAG);
+    if let Some(channel) = channel {
+        key.extend(channel.as_bytes());
+    }
+    key
+}
+fn permission_marker_range(room: RoomId) -> (Vec<u8>, Vec<u8>) {
+    let first = permission_marker_key(room, None);
+    let mut last = first.clone();
+    last.extend([255; 32]);
+    (first, last)
+}
+fn permission_control(operation: &SignedRoomScopedOperation) -> bool {
+    matches!(
+        decode_room_scoped_control_action(operation),
+        Ok(
+            DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
+                | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)
+        )
+    )
+}
+pub(super) fn require_scope_permission_fresh(
+    store: &Store,
+    room: RoomId,
+    channel: RoomChannelId,
+) -> Result<(), ScopedRoomError> {
+    if !index_ready(store, room) || permission_scope_dirty(store, room, channel)? {
+        return Err(ScopedRoomError::Pending { missing: 0 });
+    }
+    Ok(())
+}
+/// Header-only serving guard. The exact retained signed tip supplies the room;
+/// neither a profile array nor an account/channel directory is traversed.
+fn require_lane_permission_fresh(
+    store: &Store,
+    scope: RoomScopeId,
+    device: DeviceId,
+    generation: u32,
+) -> Result<(), ScopedRoomError> {
+    let key = lane_chain_key(scope, device, generation);
+    let Some(raw) = store.room_scoped_index_get(Table::Chains, &key)? else {
+        let start = chain_positions_key(
+            scope,
+            device,
+            generation,
+            0,
+            RoomOperationId::from_bytes(ZERO_ID),
+        );
+        let end = chain_positions_key(
+            scope,
+            device,
+            generation,
+            u64::MAX,
+            RoomOperationId::from_bytes(MAX_ID),
+        );
+        if !store
+            .room_scoped_index_range(Table::ChainPositions, &start, &end, 1)?
+            .is_empty()
+        {
+            return Err(ScopedRoomError::Pending { missing: 0 });
+        }
+        return Ok(());
+    };
+    let mut input = RowReader(&raw);
+    if input.take(16)? != b"lane-profile-v3\0" {
+        return Err(ScopedRoomError::Pending { missing: 0 });
+    }
+    let channel = RoomChannelId::from_bytes(input.id()?);
+    input.id()?;
+    input.id()?;
+    input.flag()?;
+    input.optional_u64()?;
+    let Some(tip) = input.optional_id()? else {
+        return Err(ScopedRoomError::Pending { missing: 0 });
+    };
+    let Some(origin) =
+        store.room_scoped_durable_operation(scope, RoomOperationId::from_bytes(tip))?
+    else {
+        return Err(ScopedRoomError::Pending { missing: 0 });
+    };
+    require_scope_permission_fresh(store, origin.unsigned.id_body.scope.room_id, channel)
+}
+fn permission_scope_dirty(
+    store: &Store,
+    room: RoomId,
+    channel: RoomChannelId,
+) -> Result<bool, ScopedRoomError> {
+    Ok(store
+        .room_scoped_index_get(Table::IndexMeta, &permission_marker_key(room, None))?
+        .is_some()
+        || store
+            .room_scoped_index_get(
+                Table::IndexMeta,
+                &permission_marker_key(room, Some(channel)),
+            )?
+            .is_some())
 }
 
 /// The fallout budgets a test lowers (see [`IndexTestKnobs`]).
@@ -1608,6 +1891,8 @@ pub(super) struct IndexBatch<'a> {
     /// S46m), read once per batch: every governance record the batch stores
     /// is in it already.
     state: Option<Arc<GovernanceState>>,
+    /// Only the owned deferred worker/rebuild may consume dirty derived rows.
+    permission_reconciling: bool,
     /// Chain states read or computed, as last written.
     chains: BTreeMap<IndexChain, ChainState>,
     /// Fork verdicts of forked chains.
@@ -1728,12 +2013,19 @@ impl UnreadCounter {
 
 impl<'a> IndexBatch<'a> {
     pub(super) fn new(app: &'a HubApp, room_id: RoomId) -> Self {
+        let rows = Rows::new(app.store(), room_id);
+        #[cfg(test)]
+        let rows = Rows {
+            permission_row_counter: Some(&app.scoped_room_runtime.index_knobs().permission_rows),
+            ..rows
+        };
         Self {
             app,
             room_id,
-            rows: Rows::new(app.store(), room_id),
+            rows,
             judging: Judging::Admission,
             state: None,
+            permission_reconciling: false,
             chains: BTreeMap::new(),
             forks: BTreeMap::new(),
             stored: BTreeMap::new(),
@@ -1759,10 +2051,15 @@ impl<'a> IndexBatch<'a> {
         &self,
         operation_id: RoomOperationId,
     ) -> Result<Option<ContentRow>, ScopedRoomError> {
-        self.rows
+        let row = self
+            .rows
             .get(Table::Content, &content_key(operation_id))?
             .map(|raw| ContentRow::decode(&raw))
-            .transpose()
+            .transpose()?;
+        if let Some(row) = &row {
+            self.require_permission_fresh(row.chain.lane.channel_id)?;
+        }
+        Ok(row)
     }
 
     /// A stored writer-lane operation of the lane `lane_scope`.
@@ -1838,9 +2135,7 @@ impl<'a> IndexBatch<'a> {
         let (start, end) = chain.positions(0, seq.saturating_sub(1));
         let earlier = self
             .rows
-            .range(Table::LaneAnchors, &start, &end, usize::MAX)?
-            .into_iter()
-            .last()
+            .last(Table::LaneAnchors, &start, &end)?
             .map(|(_, value)| decode_canonical_body::<RoomScopedAnchor>(&value))
             .transpose()?;
         if let Some(earlier) = earlier
@@ -1876,36 +2171,51 @@ impl<'a> IndexBatch<'a> {
         state: &GovernanceState,
     ) -> Result<ChainAnchors, ScopedRoomError> {
         let (start, end) = chain.positions(0, u64::MAX);
-        let mut anchored = Vec::new();
-        for (key, value) in self
+        let Some((first_key, _)) = self
             .rows
-            .range(Table::LaneAnchors, &start, &end, usize::MAX)?
-        {
-            let (seq, _) = position_of(&key)?;
-            let anchor = decode_canonical_body::<RoomScopedAnchor>(&value)?;
-            anchored.push((seq, anchor_heads(&anchor)));
-        }
+            .range(Table::LaneAnchors, &start, &end, 1)?
+            .into_iter()
+            .next()
+        else {
+            return Ok(ChainAnchors::default());
+        };
+        let first = position_of(&first_key)?.0;
+        let Some((last_key, last_value)) = self.rows.last(Table::LaneAnchors, &start, &end)? else {
+            return Ok(ChainAnchors::default());
+        };
+        let last = position_of(&last_key)?.0;
+        let last_anchor = decode_canonical_body::<RoomScopedAnchor>(&last_value)?;
         let mut anchors = ChainAnchors {
-            anchored_from: anchored.first().map(|(seq, _)| *seq),
+            anchored_from: Some(first),
             holds_from: BTreeMap::new(),
         };
-        if anchored.is_empty() {
-            return Ok(anchors);
-        }
-        for loss_id in lane_losses(state, &chain.lane) {
-            let (mut low, mut high) = (0, anchored.len());
+        for loss in lane_losses(state, &chain.lane) {
+            if !governance::anchor_holds(
+                &self.app,
+                self.room_id,
+                &anchor_heads(&last_anchor),
+                loss,
+            )? {
+                continue;
+            }
+            let (mut low, mut high) = (first, last);
             while low < high {
-                let middle = (low + high) / 2;
-                let heads = &anchored[middle].1;
-                if governance::anchor_holds(&self.app, self.room_id, heads, loss_id)? {
+                let middle = low + (high - low) / 2;
+                let ceiling = chain.position_key(middle, RoomOperationId::from_bytes(MAX_ID));
+                let previous = self.rows.last(Table::LaneAnchors, &start, &ceiling)?;
+                let holds = if let Some((_, value)) = previous {
+                    let anchor = decode_canonical_body::<RoomScopedAnchor>(&value)?;
+                    governance::anchor_holds(&self.app, self.room_id, &anchor_heads(&anchor), loss)?
+                } else {
+                    false
+                };
+                if holds {
                     high = middle;
                 } else {
                     low = middle + 1;
                 }
             }
-            if let Some((seq, _)) = anchored.get(low) {
-                anchors.holds_from.insert(loss_id, *seq);
-            }
+            anchors.holds_from.insert(loss, low);
         }
         Ok(anchors)
     }
@@ -1981,10 +2291,11 @@ impl<'a> IndexBatch<'a> {
         chain: IndexChain,
         state: &GovernanceState,
     ) -> Result<ChainState, ScopedRoomError> {
+        self.require_current_index_codec()?;
         if let Some(chain_state) = self.chains.get(&chain) {
             return Ok(chain_state.clone());
         }
-        let chain_state = match self.rows.get(Table::Chains, &chain.key())? {
+        let mut chain_state = match self.rows.get(Table::Chains, &chain.key())? {
             Some(raw) => ChainState::decode(&chain.key(), &raw)?.1,
             None => ChainState {
                 profile: self.profile(&chain, state)?,
@@ -1994,6 +2305,10 @@ impl<'a> IndexBatch<'a> {
                 store_floor: self.store_floor(state, &chain, None)?,
             },
         };
+        if self.rows.mirror.is_some() {
+            // A derived source row cannot replace the captured current authority.
+            chain_state.profile = self.profile(&chain, state)?;
+        }
         self.chains.insert(chain, chain_state.clone());
         Ok(chain_state)
     }
@@ -2435,6 +2750,12 @@ impl<'a> IndexBatch<'a> {
                 ScopedRejectReason::InvalidWriterLaneScope,
             ));
         }
+        if !self.permission_reconciling
+            && self.judging != Judging::Rebuild
+            && self.permission_dirty(lane.channel_id)?
+        {
+            return Ok(ContentJudgment::Pending(Vec::new()));
+        }
         let parsed = match ParsedContent::of(operation) {
             Ok(parsed) => parsed,
             Err(reason) => return Ok(ContentJudgment::Reject(reason)),
@@ -2547,6 +2868,20 @@ impl<'a> IndexBatch<'a> {
         operation: &SignedRoomScopedOperation,
         row: ContentRow,
     ) -> Result<(), ScopedRoomError> {
+        if self.judging != Judging::Rebuild
+            && self
+                .rows
+                .get(Table::IndexMeta, &index_meta_key(self.room_id))?
+                .is_none()
+            && empty_index_source(self.app.store(), self.room_id)?
+        {
+            self.rows.put(
+                Table::IndexMeta,
+                &index_meta_key(self.room_id),
+                IndexMeta::ready(0).encode(),
+            );
+        }
+
         let operation_id = operation.unsigned.operation_id;
         let previous = operation.unsigned.id_body.previous_operation_id;
         let chain = row.chain;
@@ -2967,6 +3302,7 @@ impl<'a> IndexBatch<'a> {
         create_id: RoomOperationId,
         create: &ContentRow,
     ) -> Result<MessageRow, ScopedRoomError> {
+        self.require_permission_fresh(create.chain.lane.channel_id)?;
         let raw = self
             .rows
             .get(Table::Messages, &messages_key(create_id))?
@@ -2983,6 +3319,28 @@ impl<'a> IndexBatch<'a> {
         kind: ContentKind,
     ) -> Result<(), ScopedRoomError> {
         if !matches!(kind, ContentKind::Edit | ContentKind::Tombstone) {
+            return Ok(());
+        }
+        if self.permission_reconciling {
+            let topic = RoomScopeId::from_bytes(*target.as_bytes());
+            let tombstone = kind == ContentKind::Tombstone;
+            let key = fallout_key(
+                self.room_id,
+                topic,
+                u64::MAX - if tombstone { 2 } else { 1 },
+            );
+            self.rows.put(
+                Table::Fallout,
+                &key,
+                FalloutTask::Aggregate {
+                    target,
+                    tombstone,
+                    count: 0,
+                    latest: None,
+                    cursor: None,
+                }
+                .encode(),
+            );
             return Ok(());
         }
         let Some(create) = self
@@ -3033,6 +3391,189 @@ impl<'a> IndexBatch<'a> {
             self.derive(revision)?;
         }
         Ok(())
+    }
+
+    fn defer_derived(
+        &mut self,
+        task: derived::PermissionDerivedTask,
+    ) -> Result<(), ScopedRoomError> {
+        let mut hasher = blake3::Hasher::new_derive_key("iroh-hub permission derived job v3");
+        hasher.update(task.target.as_bytes());
+        hasher.update(&[task.phase]);
+        hasher.update(&task.hash);
+        if let Some(operation) = task.operation {
+            hasher.update(operation.as_bytes());
+        }
+        let topic = RoomScopeId::from_bytes(*hasher.finalize().as_bytes());
+        self.rows.put(
+            Table::Fallout,
+            &fallout_key(self.room_id, topic, u64::MAX - 3),
+            FalloutTask::Derived(task).encode(),
+        );
+        Ok(())
+    }
+    fn run_derived_task(
+        &mut self,
+        key: &[u8],
+        mut task: derived::PermissionDerivedTask,
+    ) -> Result<bool, ScopedRoomError> {
+        let Some(create) = self
+            .content(task.target)?
+            .filter(|row| row.kind == ContentKind::Create)
+        else {
+            self.rows.delete(Table::Fallout, key);
+            return Ok(true);
+        };
+        let topic = channel_topic(self.room_id, create.chain.lane.channel_id)?;
+        if task.operation.is_none() && task.phase != 5 {
+            let message = self.message(task.target, &create)?;
+            if derives(create.standing, message.tombstones) {
+                if task.phase != 6 {
+                    task.phase = 6;
+                    task.cursor = None;
+                    self.derive(message.edit.map_or(task.target, |(_, edit)| edit))?;
+                }
+                let start = touches_key(
+                    task.target,
+                    ContentKind::Reaction.code(),
+                    0,
+                    RoomOperationId::from_bytes(ZERO_ID),
+                )
+                .to_vec();
+                let end = touches_key(
+                    task.target,
+                    ContentKind::Reaction.code(),
+                    u64::MAX,
+                    RoomOperationId::from_bytes(MAX_ID),
+                );
+                let from = task.cursor.as_deref().map_or(start, after);
+                let values = self
+                    .rows
+                    .range(Table::Touches, &from, &end, PERMISSION_PAIR_CHUNK)?;
+                for (row_key, value) in &values {
+                    if TouchRow::decode(value)?.effect {
+                        self.derive(touch_of(row_key)?.2)?;
+                    }
+                    task.cursor = Some(row_key.clone());
+                }
+                if values.is_empty() {
+                    self.rows.delete(Table::Fallout, key);
+                    return Ok(true);
+                }
+                self.rows
+                    .put(Table::Fallout, key, FalloutTask::Derived(task).encode());
+                return Ok(false);
+            }
+            if task.phase == 6 {
+                task.phase = 0;
+                task.cursor = None;
+            }
+        }
+        let was_erasing = task.phase == 4;
+        let done = derived::run_permission_derived(&mut self.rows, topic, &mut task)?;
+        if was_erasing && task.phase == 5 {
+            // Every winner change resets the single chip task, so an older
+            // partial accumulator cannot overwrite a later winner revision.
+            task.operation = None;
+            self.defer_derived(task)?;
+            self.rows.delete(Table::Fallout, key);
+            return Ok(true);
+        }
+        if done {
+            if task.operation.is_none() && task.phase == 3 {
+                derived::forget_references(
+                    &mut self.rows,
+                    topic,
+                    task.target,
+                    create.created_at_ms,
+                )?;
+            }
+            self.rows.delete(Table::Fallout, key);
+            return Ok(true);
+        }
+        self.rows
+            .put(Table::Fallout, key, FalloutTask::Derived(task).encode());
+        Ok(false)
+    }
+
+    fn run_aggregate_task(
+        &mut self,
+        key: &[u8],
+        target: RoomOperationId,
+        tombstone: bool,
+        mut count: u32,
+        mut latest: Option<(u64, RoomOperationId)>,
+        cursor: Option<Vec<u8>>,
+    ) -> Result<bool, ScopedRoomError> {
+        let kind = if tombstone {
+            ContentKind::Tombstone
+        } else {
+            ContentKind::Edit
+        };
+        let start =
+            touches_key(target, kind.code(), 0, RoomOperationId::from_bytes(ZERO_ID)).to_vec();
+        let end = touches_key(
+            target,
+            kind.code(),
+            u64::MAX,
+            RoomOperationId::from_bytes(MAX_ID),
+        );
+        let from = cursor.as_deref().map_or(start, after);
+        let rows = self
+            .rows
+            .range(Table::Touches, &from, &end, PERMISSION_PAIR_CHUNK)?;
+        let mut done = cursor;
+        for (row_key, value) in &rows {
+            if TouchRow::decode(value)?.effect {
+                let (_, time, id) = touch_of(row_key)?;
+                count = count.saturating_add(1);
+                latest = Some((time, id));
+            }
+            done = Some(row_key.clone());
+        }
+        if !rows.is_empty() {
+            self.rows.put(
+                Table::Fallout,
+                key,
+                FalloutTask::Aggregate {
+                    target,
+                    tombstone,
+                    count,
+                    latest,
+                    cursor: done,
+                }
+                .encode(),
+            );
+            return Ok(false);
+        }
+        self.rows.delete(Table::Fallout, key);
+        let Some(create) = self
+            .content(target)?
+            .filter(|row| row.kind == ContentKind::Create)
+        else {
+            return Ok(true);
+        };
+        let mut message = self.message(target, &create)?;
+        let before = message;
+        if tombstone {
+            message.tombstones = count;
+        } else {
+            message.edit = latest;
+        }
+        if message == before {
+            return Ok(true);
+        }
+        self.rows
+            .put(Table::Messages, &messages_key(target), message.encode());
+        let derived_before = derives(create.standing, before.tombstones);
+        if tombstone {
+            self.derive_message(target, derived_before)?;
+        } else if derived_before {
+            let topic = channel_topic(self.room_id, create.chain.lane.channel_id)?;
+            derived::forget_references(&mut self.rows, topic, target, create.created_at_ms)?;
+            self.derive(message.edit.map_or(target, |(_, edit)| edit))?;
+        }
+        Ok(true)
     }
 
     /// Re-judges one stored operation against the current chain states and
@@ -3243,9 +3784,9 @@ impl<'a> IndexBatch<'a> {
         // indexed from its first admission, and stays ready.
         let meta = match self.rows.get(Table::IndexMeta, &meta_key)? {
             Some(raw) => IndexMeta::decode(&raw).unwrap_or(IndexMeta::stale(0)),
-            // A room with no meta row yet was indexed from its first admission (see
-            // `index_ready`), so its first fallout task starts it at this version.
-            None => IndexMeta::ready(0),
+            // Missing derived metadata is not evidence of an empty signed source.
+            None if empty_index_source(self.app.store(), self.room_id)? => IndexMeta::ready(0),
+            None => IndexMeta::stale(0),
         };
         let seqno = meta.fallout_seqno;
         self.rows.put(
@@ -3302,15 +3843,28 @@ impl<'a> IndexBatch<'a> {
         if operations.is_empty() {
             return Ok(());
         }
+        if self.rows.get(Table::IndexMeta, &index_meta_key(self.room_id))?.is_none()
+            && operations.iter().any(|operation| matches!(decode_room_scoped_control_action(operation),
+                Ok(DecodedRoomScopedControlAction::SpaceCreated(action)) if action.kind == hub_core::room_scoped_control::RoomSpaceCreatedKind::GENESIS))
+            && empty_index_source(self.app.store(), self.room_id)? {
+            self.rows.put(Table::IndexMeta, &index_meta_key(self.room_id), IndexMeta::ready(0).encode());
+        }
         self.release_named_seals(operations)?;
+        for operation in operations
+            .iter()
+            .filter(|operation| permission_control(operation))
+        {
+            self.defer_permissions(operation)?;
+        }
         let planned: Vec<&SignedRoomScopedOperation> = operations
             .iter()
-            .filter(|operation| !content_neutral(operation))
+            .filter(|operation| !content_neutral(operation) && !permission_control(operation))
             .collect();
         let mut channels: BTreeSet<RoomChannelId> = BTreeSet::new();
-        if planned
-            .iter()
-            .any(|operation| operation.unsigned.id_body.scope.channel_id.is_none())
+        if !self.permission_work_pending()?
+            && planned
+                .iter()
+                .any(|operation| operation.unsigned.id_body.scope.channel_id.is_none())
         {
             channels.extend(self.state()?.channels().map(|(channel_id, _)| channel_id));
         }
@@ -3322,8 +3876,26 @@ impl<'a> IndexBatch<'a> {
         channels.extend(changed_epochs.iter().map(|(channel_id, _)| *channel_id));
         self.state = None;
         self.snapshot_losses(operations)?;
-        for channel_id in channels {
-            self.plan_channel(channel_id, changed_epochs)?;
+        if self.permission_work_pending()? {
+            // Cutoff records in the same permission loss batch must not fall
+            // back into the eager all-pair scanner. Coalesce their actual scopes
+            // into the same owned revision work; profile reads include statements.
+            for operation in &planned {
+                self.defer_permissions(operation)?;
+            }
+            for (channel, epoch) in changed_epochs {
+                self.enqueue(
+                    channel_topic(self.room_id, *channel)?,
+                    &FalloutTask::Epoch {
+                        epoch: *epoch,
+                        cursor: None,
+                    },
+                )?;
+            }
+        } else {
+            for channel_id in channels {
+                self.plan_channel(channel_id, changed_epochs)?;
+            }
         }
         Ok(())
     }
@@ -3411,7 +3983,7 @@ impl<'a> IndexBatch<'a> {
     ) -> Result<(), ScopedRoomError> {
         let losses: Vec<(RoomOperationId, Option<RoomChannelId>)> = operations
             .iter()
-            .filter(|operation| is_loss(operation))
+            .filter(|operation| is_loss(operation) && !permission_control(operation))
             .map(|operation| {
                 (
                     operation.unsigned.operation_id,
@@ -3448,59 +4020,420 @@ impl<'a> IndexBatch<'a> {
         let state = self.state()?;
         let topic = channel_topic(self.room_id, channel_id)?;
         let caught_up = self.app.scoped_room_runtime.caught_up(self.room_id, topic);
+        for subject in state.loss_subjects(loss_id) {
+            self.snapshot_loss_subject(loss_id, channel_id, subject, caught_up)?;
+        }
+        Ok(())
+    }
+
+    fn require_current_index_codec(&self) -> Result<(), ScopedRoomError> {
+        if self.judging == Judging::Rebuild {
+            return Ok(());
+        }
+        if let Some(raw) = self
+            .rows
+            .get(Table::IndexMeta, &index_meta_key(self.room_id))?
+        {
+            if IndexMeta::decode(&raw).map_or(true, |meta| meta.version != INDEX_VERSION) {
+                return Err(ScopedRoomError::Pending { missing: 0 });
+            }
+        } else if !empty_index_source(self.app.store(), self.room_id)? {
+            return Err(ScopedRoomError::Pending { missing: 0 });
+        }
+        Ok(())
+    }
+    fn require_permission_fresh(&self, channel: RoomChannelId) -> Result<(), ScopedRoomError> {
+        self.require_current_index_codec()?;
+        if !self.permission_reconciling
+            && self.judging != Judging::Rebuild
+            && self.rows.mirror.is_none()
+            && self.permission_dirty(channel)?
+        {
+            return Err(ScopedRoomError::Pending { missing: 0 });
+        }
+        Ok(())
+    }
+    fn permission_dirty(&self, channel: RoomChannelId) -> Result<bool, ScopedRoomError> {
+        Ok(self
+            .rows
+            .get(Table::IndexMeta, &permission_marker_key(self.room_id, None))?
+            .is_some()
+            || self
+                .rows
+                .get(
+                    Table::IndexMeta,
+                    &permission_marker_key(self.room_id, Some(channel)),
+                )?
+                .is_some())
+    }
+    fn permission_work_pending(&self) -> Result<bool, ScopedRoomError> {
+        let (start, end) = permission_marker_range(self.room_id);
+        Ok(!self
+            .rows
+            .range(Table::IndexMeta, &start, &end, 1)?
+            .is_empty())
+    }
+    fn defer_permissions(
+        &mut self,
+        operation: &SignedRoomScopedOperation,
+    ) -> Result<(), ScopedRoomError> {
+        let channel = operation.unsigned.id_body.scope.channel_id;
+        let meta_key = index_meta_key(self.room_id);
+        let meta = match self.rows.get(Table::IndexMeta, &meta_key)? {
+            Some(raw) => IndexMeta::decode(&raw).unwrap_or(IndexMeta::stale(0)),
+            None if empty_index_source(self.app.store(), self.room_id)? => IndexMeta::ready(0),
+            None => IndexMeta::stale(0),
+        };
+        let revision = meta.fallout_seqno.checked_add(1).ok_or_else(corrupt)?;
+        self.rows.put(
+            Table::IndexMeta,
+            &meta_key,
+            IndexMeta {
+                fallout_seqno: revision,
+                ..meta
+            }
+            .encode(),
+        );
+        self.rows.put(
+            Table::IndexMeta,
+            &permission_marker_key(self.room_id, channel),
+            revision.to_be_bytes().to_vec(),
+        );
+        let topic = match channel {
+            Some(channel) => channel_topic(self.room_id, channel)?,
+            None => derive_room_scope_id(&authoring::space_scope(self.room_id))?,
+        };
+        // One replaceable job per dirty scope, outside ordinary task sequence keys.
+        self.rows.put(
+            Table::Fallout,
+            &fallout_key(self.room_id, topic, u64::MAX),
+            FalloutTask::Permissions {
+                channel,
+                revision,
+                cursor: None,
+            }
+            .encode(),
+        );
+        self.app
+            .scoped_room_runtime
+            .capture_permission_receipt(self.room_id, operation.unsigned.operation_id);
+        Ok(())
+    }
+    fn snapshot_loss_subject(
+        &mut self,
+        loss_id: RoomOperationId,
+        channel_id: RoomChannelId,
+        subject: AccountId,
+        caught_up: bool,
+    ) -> Result<(), ScopedRoomError> {
+        let state = self.state()?;
+        let topic = channel_topic(self.room_id, channel_id)?;
         let device = state
             .device_loss(loss_id)
             .map(|loss| (loss.device_id, loss.device_generation));
-        for subject in state.loss_subjects(loss_id) {
-            let marker = snapshot_marker_key(self.room_id, loss_id, topic, subject);
-            if self.rows.get(Table::LossSnapshots, &marker)?.is_some() {
-                continue;
-            }
-            self.rows
-                .put(Table::LossSnapshots, &marker, vec![u8::from(caught_up)]);
-            for membership in state.loss_incarnations(loss_id, subject) {
-                let lane_scope = derive_room_scope_id(&authoring::writer_scope(
-                    self.room_id,
-                    channel_id,
-                    subject,
+
+        let marker = snapshot_marker_key(self.room_id, loss_id, topic, subject);
+        if self.rows.get(Table::LossSnapshots, &marker)?.is_some() {
+            return Ok(());
+        }
+        self.rows
+            .put(Table::LossSnapshots, &marker, vec![u8::from(caught_up)]);
+        for membership in state.loss_incarnations(loss_id, subject) {
+            let lane_scope = derive_room_scope_id(&authoring::writer_scope(
+                self.room_id,
+                channel_id,
+                subject,
+                membership,
+            ))?;
+            let (start, end) = (
+                lane_chain_key(lane_scope, DeviceId::from_bytes(ZERO_ID), 0),
+                lane_chain_key(lane_scope, DeviceId::from_bytes(MAX_ID), u32::MAX),
+            );
+            let chains = self.rows.range(Table::Chains, &start, &end, usize::MAX)?;
+            for (chain_key, value) in chains {
+                let (chain, chain_state) = ChainState::decode(&chain_key, &value)?;
+                let lane = &chain.lane;
+                let chain_device = (lane.device_id, lane.device_generation);
+                if device.is_some_and(|device| device != chain_device) {
+                    continue;
+                }
+                let Some((seq, tip)) = chain_state.tip else {
+                    continue;
+                };
+                let snapshot = SnapshotRow {
                     membership,
-                ))?;
-                let (start, end) = (
-                    lane_chain_key(lane_scope, DeviceId::from_bytes(ZERO_ID), 0),
-                    lane_chain_key(lane_scope, DeviceId::from_bytes(MAX_ID), u32::MAX),
+                    seq,
+                    tip,
+                    caught_up,
+                };
+                self.rows.put(
+                    Table::LossSnapshots,
+                    &loss_snapshots_key(
+                        self.room_id,
+                        loss_id,
+                        topic,
+                        subject,
+                        lane_scope,
+                        lane.device_id,
+                        lane.device_generation,
+                    ),
+                    snapshot.encode(),
                 );
-                let chains = self.rows.range(Table::Chains, &start, &end, usize::MAX)?;
-                for (chain_key, value) in chains {
-                    let (chain, chain_state) = ChainState::decode(&chain_key, &value)?;
-                    let lane = &chain.lane;
-                    let chain_device = (lane.device_id, lane.device_generation);
-                    if device.is_some_and(|device| device != chain_device) {
-                        continue;
+            }
+        }
+        Ok(())
+    }
+    fn run_permission_task(
+        &mut self,
+        key: &[u8],
+        channel: Option<RoomChannelId>,
+        revision: u64,
+        cursor: Option<Vec<u8>>,
+    ) -> Result<bool, ScopedRoomError> {
+        let source = self.rows.get(
+            Table::IndexMeta,
+            &permission_marker_key(self.room_id, channel),
+        )?;
+        if source.as_deref() != Some(revision.to_be_bytes().as_slice()) {
+            self.rows.delete(Table::Fallout, key);
+            return Ok(true);
+        }
+        let (mut pair_cursor, mut lane_cursor, mut chain_cursor, mut in_pair) =
+            (None, None, None, false);
+        if let Some(cursor) = &cursor {
+            let mut input = RowReader(cursor);
+            in_pair = input.flag()?;
+            pair_cursor = Some(input.take(96)?.to_vec());
+            if in_pair {
+                lane_cursor = Some(input.take(96)?.to_vec());
+                chain_cursor = read_cursor(&mut input)?;
+            }
+            input.finish()?;
+        }
+        let (low, high) = match channel {
+            Some(channel) => {
+                let topic = channel_topic(self.room_id, channel)?;
+                (topic, topic)
+            }
+            None => (
+                RoomScopeId::from_bytes(ZERO_ID),
+                RoomScopeId::from_bytes(MAX_ID),
+            ),
+        };
+        let start = fingerprints_key(self.room_id, low, AccountId::from_bytes(ZERO_ID)).to_vec();
+        let end = fingerprints_key(self.room_id, high, AccountId::from_bytes(MAX_ID)).to_vec();
+        let from = pair_cursor
+            .as_deref()
+            .map_or(start, |key| if in_pair { key.to_vec() } else { after(key) });
+        let pairs = self
+            .rows
+            .range(Table::Fingerprints, &from, &end, PERMISSION_PAIR_CHUNK)?;
+        #[cfg(test)]
+        self.app
+            .scoped_room_runtime
+            .index_knobs()
+            .note_permission_pairs(pairs.len());
+        if pairs.is_empty() {
+            self.rows.delete(Table::Fallout, key);
+            return Ok(true);
+        }
+        let state = self.state()?;
+        let (mut examined_lanes, mut examined_chains) = (0_usize, 0_usize);
+        for (pair_key, old_fingerprint) in pairs {
+            let resuming = in_pair && pair_cursor.as_ref() == Some(&pair_key);
+            let mut input = RowReader(&pair_key);
+            input.id()?;
+            let topic = RoomScopeId::from_bytes(input.id()?);
+            let account = AccountId::from_bytes(input.id()?);
+            input.finish()?;
+            let first_lane =
+                lanes_key(topic, account, RoomOperationId::from_bytes(ZERO_ID)).to_vec();
+            let last_lane = lanes_key(topic, account, RoomOperationId::from_bytes(MAX_ID));
+            let lane_from = if resuming {
+                lane_cursor.as_deref().map_or(first_lane, |lane| {
+                    if chain_cursor.is_some() {
+                        lane.to_vec()
+                    } else {
+                        after(lane)
                     }
-                    let Some((seq, tip)) = chain_state.tip else {
-                        continue;
-                    };
-                    let snapshot = SnapshotRow {
-                        membership,
-                        seq,
-                        tip,
-                        caught_up,
-                    };
-                    self.rows.put(
-                        Table::LossSnapshots,
-                        &loss_snapshots_key(
-                            self.room_id,
-                            loss_id,
-                            topic,
-                            subject,
-                            lane_scope,
-                            lane.device_id,
-                            lane.device_generation,
-                        ),
-                        snapshot.encode(),
+                })
+            } else {
+                first_lane
+            };
+            let lanes = self.rows.range(
+                Table::Lanes,
+                &lane_from,
+                &last_lane,
+                PERMISSION_PAIR_CHUNK - examined_lanes,
+            )?;
+            let actual_channel = self
+                .app
+                .store()
+                .room_scoped_known_scope(self.room_id, topic)?
+                .filter(|scope| {
+                    scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
+                        && derive_room_scope_id(scope).ok() == Some(topic)
+                })
+                .and_then(|scope| scope.channel_id)
+                .ok_or_else(corrupt)?;
+            let fingerprint = content_fingerprint(&*state, actual_channel, account);
+            for (lane_key, value) in lanes {
+                examined_lanes += 1;
+                let same_lane = resuming && lane_cursor.as_ref() == Some(&lane_key);
+                let mut input = RowReader(&value);
+                let scope = RoomScopeId::from_bytes(input.id()?);
+                input.finish()?;
+                let first_chain = lane_chain_key(scope, DeviceId::from_bytes(ZERO_ID), 0).to_vec();
+                let last_chain = lane_chain_key(scope, DeviceId::from_bytes(MAX_ID), u32::MAX);
+                let from_chain = if same_lane {
+                    chain_cursor.as_deref().map_or(first_chain, after)
+                } else {
+                    first_chain
+                };
+                let chains = self.rows.range(
+                    Table::Chains,
+                    &from_chain,
+                    &last_chain,
+                    PERMISSION_PAIR_CHUNK - examined_chains,
+                )?;
+                #[cfg(test)]
+                self.app
+                    .scoped_room_runtime
+                    .index_knobs()
+                    .note_permission_chains(chains.len());
+                for (chain_key, value) in chains {
+                    examined_chains += 1;
+                    let (chain, old) = ChainState::decode(&chain_key, &value)?;
+                    let actual_channel = chain.lane.channel_id;
+                    for loss in state.permission_losses_for(account, actual_channel) {
+                        if state.permission_loss_covers(loss, account, chain.lane.membership) {
+                            let caught_up = self
+                                .app
+                                .scoped_room_runtime
+                                .permission_receipt_caught_up(self.room_id, loss, topic);
+                            self.snapshot_permission_chain(loss, &chain, &old, caught_up)?;
+                        }
+                    }
+                    let current = content_fingerprint(&*state, actual_channel, account);
+                    if old_fingerprint.as_slice() != current.as_slice() {
+                        self.recompute_chain(chain, &old, old.clone(), &state)?;
+                        if self
+                            .rows
+                            .get(
+                                Table::IndexMeta,
+                                &permission_marker_key(self.room_id, Some(actual_channel)),
+                            )?
+                            .is_none()
+                        {
+                            self.rows.put(
+                                Table::IndexMeta,
+                                &permission_marker_key(self.room_id, Some(actual_channel)),
+                                revision.to_be_bytes().to_vec(),
+                            );
+                        }
+                    }
+                    if examined_chains == PERMISSION_PAIR_CHUNK {
+                        self.keep_permission_cursor(
+                            key,
+                            channel,
+                            revision,
+                            &pair_key,
+                            Some(&lane_key),
+                            Some(&chain_key),
+                        );
+                        return Ok(false);
+                    }
+                }
+                chain_cursor = None;
+                if examined_lanes == PERMISSION_PAIR_CHUNK {
+                    self.keep_permission_cursor(
+                        key,
+                        channel,
+                        revision,
+                        &pair_key,
+                        Some(&lane_key),
+                        None,
                     );
+                    return Ok(false);
                 }
             }
+            // Every lane/chain of this pair has completed. Update its cached
+            // fingerprint only here, so a paused pair never skips its suffix.
+            self.rows
+                .put(Table::Fingerprints, &pair_key, fingerprint.to_vec());
+            self.keep_permission_cursor(key, channel, revision, &pair_key, None, None);
+            pair_cursor = Some(pair_key);
+            in_pair = false;
+            lane_cursor = None;
+            chain_cursor = None;
+        }
+        Ok(false)
+    }
+    fn keep_permission_cursor(
+        &mut self,
+        key: &[u8],
+        channel: Option<RoomChannelId>,
+        revision: u64,
+        pair: &[u8],
+        lane: Option<&[u8]>,
+        chain: Option<&[u8]>,
+    ) {
+        let mut out = RowWriter::default();
+        out.flag(lane.is_some());
+        out.bytes(pair);
+        if let Some(lane) = lane {
+            out.bytes(lane);
+            write_cursor(&mut out, chain);
+        }
+        self.rows.put(
+            Table::Fallout,
+            key,
+            FalloutTask::Permissions {
+                channel,
+                revision,
+                cursor: Some(out.finish()),
+            }
+            .encode(),
+        );
+    }
+    fn snapshot_permission_chain(
+        &mut self,
+        loss: RoomOperationId,
+        chain: &IndexChain,
+        old: &ChainState,
+        caught_up: bool,
+    ) -> Result<(), ScopedRoomError> {
+        let lane = &chain.lane;
+        let topic = channel_topic(self.room_id, lane.channel_id)?;
+        let marker = snapshot_marker_key(self.room_id, loss, topic, lane.account_id);
+        if self.rows.get(Table::LossSnapshots, &marker)?.is_none() {
+            self.rows
+                .put(Table::LossSnapshots, &marker, vec![u8::from(caught_up)]);
+        }
+        let Some((seq, tip)) = old.tip else {
+            return Ok(());
+        };
+        let key = loss_snapshots_key(
+            self.room_id,
+            loss,
+            topic,
+            lane.account_id,
+            chain.lane_scope,
+            lane.device_id,
+            lane.device_generation,
+        );
+        if self.rows.get(Table::LossSnapshots, &key)?.is_none() {
+            self.rows.put(
+                Table::LossSnapshots,
+                &key,
+                SnapshotRow {
+                    membership: lane.membership,
+                    seq,
+                    tip,
+                    caught_up,
+                }
+                .encode(),
+            );
         }
         Ok(())
     }
@@ -3532,12 +4465,20 @@ impl<'a> IndexBatch<'a> {
     /// A call that has written nothing yet always starts a task, so every
     /// drain transaction makes progress whatever its budget.
     fn run_fallout(&mut self, budget: usize) -> Result<bool, ScopedRoomError> {
+        if !self.permission_reconciling && self.permission_work_pending()? {
+            return Ok(true);
+        }
         let spent_before = self.rows.written;
         let (start, end) = (
             fallout_key(self.room_id, RoomScopeId::from_bytes(ZERO_ID), 0),
             fallout_key(self.room_id, RoomScopeId::from_bytes(MAX_ID), u64::MAX),
         );
-        for (key, value) in self.rows.range(Table::Fallout, &start, &end, usize::MAX)? {
+        let read_limit = if self.permission_reconciling || self.rows.bounded_budget.is_some() {
+            PERMISSION_PAIR_CHUNK
+        } else {
+            FALLOUT_READ_ROWS
+        };
+        for (key, value) in self.rows.range(Table::Fallout, &start, &end, read_limit)? {
             let spent = self.rows.written - spent_before;
             if spent > 0 && spent.saturating_add(MAX_RECOMPUTE_ROWS) > budget {
                 return Ok(false);
@@ -3547,7 +4488,7 @@ impl<'a> IndexBatch<'a> {
                 return Ok(false);
             }
         }
-        Ok(true)
+        Ok(self.rows.range(Table::Fallout, &start, &end, 1)?.is_empty())
     }
 
     /// Runs one fallout task, stored under `key`, until it is done -- then
@@ -3561,7 +4502,40 @@ impl<'a> IndexBatch<'a> {
         spent_before: usize,
         budget: usize,
     ) -> Result<bool, ScopedRoomError> {
+        if let FalloutTask::Derived(task) = &task {
+            return self.run_derived_task(key, task.clone());
+        }
+        if let FalloutTask::Aggregate {
+            target,
+            tombstone,
+            count,
+            latest,
+            cursor,
+        } = &task
+        {
+            return self.run_aggregate_task(
+                key,
+                *target,
+                *tombstone,
+                *count,
+                *latest,
+                cursor.clone(),
+            );
+        }
+        if let FalloutTask::Permissions {
+            channel,
+            revision,
+            cursor,
+        } = &task
+        {
+            return self.run_permission_task(key, *channel, *revision, cursor.clone());
+        }
         let (table, start, end, cursor) = match &task {
+            FalloutTask::Permissions { .. }
+            | FalloutTask::Aggregate { .. }
+            | FalloutTask::Derived(_) => {
+                unreachable!("handled above")
+            }
             FalloutTask::Chain {
                 chain,
                 lo,
@@ -3604,9 +4578,15 @@ impl<'a> IndexBatch<'a> {
         };
         let mut done = cursor;
         let mut progressed = false;
+        let mut examined = 0_usize;
         loop {
             let from = done.as_deref().map_or_else(|| start.clone(), after);
-            let rows = self.rows.range(table, &from, &end, FALLOUT_READ_ROWS)?;
+            let limit = if self.permission_reconciling || self.rows.bounded_budget.is_some() {
+                PERMISSION_PAIR_CHUNK
+            } else {
+                FALLOUT_READ_ROWS
+            };
+            let rows = self.rows.range(table, &from, &end, limit)?;
             if rows.is_empty() {
                 self.rows.delete(Table::Fallout, key);
                 return Ok(true);
@@ -3623,6 +4603,11 @@ impl<'a> IndexBatch<'a> {
                         let (_, operation_id) = position_of(&row_key)?;
                         kind.judged_by(*needs).then_some(operation_id)
                     }
+                    FalloutTask::Permissions { .. }
+                    | FalloutTask::Aggregate { .. }
+                    | FalloutTask::Derived(_) => {
+                        unreachable!("handled above")
+                    }
                     FalloutTask::Epoch { .. } => Some(RoomOperationId::from_bytes(
                         row_key
                             .get(32..64)
@@ -3636,6 +4621,13 @@ impl<'a> IndexBatch<'a> {
                 }
                 progressed = true;
                 done = Some(row_key);
+                examined += 1;
+                if (self.permission_reconciling || self.rows.bounded_budget.is_some())
+                    && examined == PERMISSION_PAIR_CHUNK
+                {
+                    self.persist_cursor(key, &task, done);
+                    return Ok(false);
+                }
             }
         }
     }
@@ -3644,6 +4636,31 @@ impl<'a> IndexBatch<'a> {
     /// re-judged (`None` for none yet).
     fn persist_cursor(&mut self, key: &[u8], task: &FalloutTask, cursor: Option<Vec<u8>>) {
         let kept = match task {
+            FalloutTask::Derived(task) => {
+                let mut task = task.clone();
+                task.cursor = cursor;
+                FalloutTask::Derived(task)
+            }
+            FalloutTask::Aggregate {
+                target,
+                tombstone,
+                count,
+                latest,
+                ..
+            } => FalloutTask::Aggregate {
+                target: *target,
+                tombstone: *tombstone,
+                count: *count,
+                latest: *latest,
+                cursor,
+            },
+            FalloutTask::Permissions {
+                channel, revision, ..
+            } => FalloutTask::Permissions {
+                channel: *channel,
+                revision: *revision,
+                cursor,
+            },
             FalloutTask::Chain {
                 chain,
                 lo,
@@ -3851,6 +4868,9 @@ impl<'a> IndexBatch<'a> {
         if now == before {
             return Ok(());
         }
+        if self.permission_reconciling {
+            return self.defer_derived(derived::PermissionDerivedTask::new(target, None));
+        }
         if !now {
             let topic = channel_topic(self.room_id, create.chain.lane.channel_id)?;
             return derived::forget_message(&mut self.rows, topic, target, create.created_at_ms);
@@ -3889,6 +4909,12 @@ impl<'a> IndexBatch<'a> {
             return Ok(());
         }
         let target = row.target.ok_or_else(corrupt)?;
+        if self.permission_reconciling && !effect {
+            return self.defer_derived(derived::PermissionDerivedTask::new(
+                row.target.ok_or_else(corrupt)?,
+                Some(operation_id),
+            ));
+        }
         if !effect {
             let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
             return derived::forget_reaction(
@@ -4101,6 +5127,12 @@ impl<'a> IndexBatch<'a> {
         };
         if self.derivable(operation_id)?.is_some() {
             return self.derive(operation_id);
+        }
+        if self.permission_reconciling {
+            return self.defer_derived(derived::PermissionDerivedTask::new(
+                row.target.ok_or_else(corrupt)?,
+                Some(operation_id),
+            ));
         }
         let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
         derived::forget_reaction(
@@ -4784,6 +5816,56 @@ pub(super) fn drain(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError
     }
 }
 
+#[derive(Default)]
+pub(super) struct PermissionChunk {
+    pub(super) pending: bool,
+    pub(super) channels: BTreeSet<RoomChannelId>,
+}
+/// One owned, resumable permission chunk. Caller holds the room owner lock.
+/// Queue/markers/cursors and source-sensitive rows land in one deferred writer.
+pub(super) fn reconcile_permission_chunk(
+    app: &HubApp,
+    room_id: RoomId,
+) -> Result<PermissionChunk, ScopedRoomError> {
+    let mut batch = IndexBatch::new(app, room_id);
+    if !batch.permission_work_pending()? {
+        return Ok(PermissionChunk::default());
+    }
+    batch.permission_reconciling = true;
+    batch.rows.bounded_budget = Some(std::cell::Cell::new(
+        hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES,
+    ));
+    let empty = batch.run_fallout(drain_chunk_rows(app))?;
+    let mut channels = BTreeSet::new();
+    if empty {
+        let (start, end) = permission_marker_range(room_id);
+        for (key, _) in batch
+            .rows
+            .range(Table::IndexMeta, &start, &end, PERMISSION_PAIR_CHUNK)?
+        {
+            if key.len() == 65 {
+                channels.insert(RoomChannelId::from_bytes(
+                    key[33..].try_into().map_err(|_| corrupt())?,
+                ));
+            }
+            batch.rows.delete(Table::IndexMeta, &key);
+        }
+    }
+    batch.settle_counters()?;
+    let pending = batch.permission_work_pending()?;
+    let own = batch
+        .own_read_candidates
+        .iter()
+        .copied()
+        .collect::<Vec<_>>();
+    app.store()
+        .commit_room_scoped_index_deferred(&batch.rows.into_delta())?;
+    if !pending {
+        reconcile_own_read_through(app, room_id, &own, &BTreeSet::new())?;
+    }
+    Ok(PermissionChunk { pending, channels })
+}
+
 /// Whether `operation`, a writer-lane operation, lies at or above its
 /// chain's refusal marker (design section 3.2): refused at once, before its
 /// signature is checked.
@@ -4948,6 +6030,7 @@ impl IndexBatch<'_> {
         create_operation_id: RoomOperationId,
         create: &ContentRow,
     ) -> Result<ListedMessage, ScopedRoomError> {
+        self.require_permission_fresh(create.chain.lane.channel_id)?;
         let shown = if create.standing == ContentStanding::Effective {
             let state = self.state()?;
             let chain_state = self.chain_state(create.chain, &state)?;
@@ -5104,6 +6187,7 @@ pub(super) fn history_channel_lanes(
     channel_id: RoomChannelId,
     limit: usize,
 ) -> Result<Vec<(AccountId, RoomOperationId)>, ScopedRoomError> {
+    require_scope_permission_fresh(store, room_id, channel_id)?;
     let topic = channel_topic(room_id, channel_id)?;
     let rows = store.room_scoped_index_prefix_bounded(
         Table::Lanes,
@@ -5211,6 +6295,19 @@ pub(super) fn indexed_attachment(
         return Ok(None);
     };
     let row = ContentRow::decode(&raw)?;
+    if let Some(origin) =
+        store.room_scoped_durable_operation(row.chain.lane_scope, origin_operation_id)?
+    {
+        if permission_scope_dirty(
+            store,
+            origin.unsigned.id_body.scope.room_id,
+            row.chain.lane.channel_id,
+        )? {
+            return Ok(None);
+        }
+    } else {
+        return Ok(None);
+    }
     if row.kind != ContentKind::Attachment || row.standing != ContentStanding::Effective {
         return Ok(None);
     }
@@ -5219,6 +6316,10 @@ pub(super) fn indexed_attachment(
         account_id: row.chain.lane.account_id,
         membership_operation_id: row.chain.lane.membership,
     }))
+}
+
+pub(super) fn content_account(value: &[u8]) -> Result<AccountId, ScopedRoomError> {
+    Ok(ContentRow::decode(value)?.chain.lane.account_id)
 }
 
 /// The channel the operation `operation_id` lies in, when this device stores
@@ -5533,6 +6634,7 @@ pub(super) fn chain_positions_after(
     cursor: Option<(u64, Option<RoomOperationId>)>,
     limit: usize,
 ) -> Result<Vec<(u64, RoomOperationId)>, ScopedRoomError> {
+    require_lane_permission_fresh(store, lane_scope, device_id, device_generation)?;
     if from_seq > to_seq {
         return Ok(Vec::new());
     }
@@ -5577,6 +6679,16 @@ pub(super) fn gossip_forwards(
         return Ok(true);
     };
     let row = ContentRow::decode(&raw)?;
+    if require_lane_permission_fresh(
+        store,
+        row.chain.lane_scope,
+        row.chain.lane.device_id,
+        row.chain.lane.device_generation,
+    )
+    .is_err()
+    {
+        return Ok(false);
+    }
     match row.standing {
         ContentStanding::EpochUnknown => return Ok(false),
         ContentStanding::NoEffect(_) => return Ok(true),
@@ -5603,9 +6715,27 @@ fn room_owner(app: &HubApp, room_id: RoomId) -> Result<Arc<std::sync::Mutex<()>>
 /// A room with no meta row at all is: schema 72 started every store empty and every admission
 /// since has indexed what it stored, so only a row naming another version, or one that does not
 /// decode, means a rebuild is due.
+fn empty_index_source(store: &Store, room: RoomId) -> Result<bool, ScopedRoomError> {
+    if store.room_scoped_revision(room)? != 0 {
+        return Ok(false);
+    }
+    if !store
+        .room_scoped_known_scopes_page(room, None, 1)?
+        .is_empty()
+    {
+        return Ok(false);
+    }
+    let space = derive_room_scope_id(&authoring::space_scope(room))?;
+    if store.room_scoped_has_original(space)? {
+        return Ok(false);
+    }
+    Ok(store
+        .room_scoped_heads(space, authoring::genesis_generation_id(space)?)?
+        .is_empty())
+}
 pub(super) fn index_ready(store: &Store, room_id: RoomId) -> bool {
     match store.room_scoped_index_get(Table::IndexMeta, &index_meta_key(room_id)) {
-        Ok(None) => true,
+        Ok(None) => empty_index_source(store, room_id).unwrap_or(false),
         Ok(Some(raw)) => matches!(
             IndexMeta::decode(&raw),
             Ok(IndexMeta {
@@ -5745,111 +6875,582 @@ impl<'a> ModerationLogReader<'a> {
     }
 }
 
-/// Runs `room_id`'s content-index rebuild to completion if its meta row names any version but
-/// [`INDEX_VERSION`] (design section 3.3's index version stamp, ADR 0055 plan slice S46e): every
-/// read this slice adds calls this first. A room already `Ready` at the current version costs one
-/// point read; a rebuild runs under the room lock, so no admission of `room_id` ever observes a
-/// partly rebuilt index.
-///
-/// **Scope of the rebuild this slice ships.** It preserves local late-unread rows, then
-/// replays every stored writer-lane operation fresh, in one transaction (design section 8.1, I7;
-/// the same algorithm the test-only [`rebuild`] proves against ordinary admission). Review round
-/// 1 (M2): this covers every room this slice can actually reach today, not only an empty one --
-/// [`IndexBatch::enqueue`]'s own fallback ([`IndexMeta::stale`]) guarantees a room with real
-/// pre-existing content but an unreadable meta row (from before this slice, or any other version)
-/// reads as needing this rebuild until it gets one, however much ordinary admission alone touches
-/// it first. A single transaction, replaying the whole room's writer-lane history in memory under
-/// the room lock, is accepted here as an MVP cost (documented in this slice's report) rather than
-/// chunked across transactions with a persisted cursor: the design's own schema left room for a
-/// `Rebuilding { cursor }` state to resume one after a crash, but nothing in this slice ever
-/// writes a partial rebuild to resume, so that state is removed rather than kept and left unused
-/// (see [`IndexMeta`]'s own doc). A future version bump expecting a much larger room, or a crash
-/// mid-rebuild to matter, should add chunking (and the cursor state back) then.
-///
-/// Takes the room lock itself: a caller that already holds it calls [`ensure_index_ready_held`]
-/// instead, since the lock is not reentrant.
+/// Makes at most one durable upgrade/permission chunk under the owner.
+/// Authority reads stay Pending until their target scope is fresh.
 pub(super) fn ensure_index_ready(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError> {
-    if index_ready(app.store(), room_id) && !own_read_needs_bootstrap(app, room_id) {
+    let (permission_start, permission_end) = permission_marker_range(room_id);
+    let permission_pending = !app
+        .store()
+        .room_scoped_index_range(Table::IndexMeta, &permission_start, &permission_end, 1)?
+        .is_empty();
+    if index_ready(app.store(), room_id)
+        && !own_read_needs_bootstrap(app, room_id)
+        && !permission_pending
+    {
         return Ok(());
     }
     let owner = room_owner(app, room_id)?;
     let _guard = owner
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Another call may have finished it while this one waited for the lock.
     ensure_index_ready_held(app, room_id)
 }
 
-/// [`ensure_index_ready`] for a caller that already holds `room_id`'s room lock.
 pub(super) fn ensure_index_ready_held(
     app: &HubApp,
     room_id: RoomId,
 ) -> Result<(), ScopedRoomError> {
-    if !index_ready(app.store(), room_id) {
-        rebuild_content_index(app, room_id)?;
+    if !reconcile_index_upgrade_chunk(app, room_id)? {
+        return Err(ScopedRoomError::Pending { missing: 0 });
+    }
+    app.scoped_room_runtime
+        .bundle_sources()
+        .permission_room_ready(app, room_id);
+    app.scoped_room_runtime
+        .history_backfill()
+        .index_room_ready(app, room_id);
+    let chunk = reconcile_permission_chunk(app, room_id)?;
+    derived::publish_channels(app, room_id, &chunk.channels);
+    // Dirty channel A does not block an otherwise fresh channel B. Every
+    // target read applies its own marker guard. Global bootstrap waits.
+    if chunk.pending {
+        return Ok(());
     }
     bootstrap_own_read(app, room_id)
 }
 
-/// [`ensure_index_ready`]'s own rebuild, run under the room lock.
-fn rebuild_content_index(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError> {
-    // Any fallout a previous admission or drain left pending is fully applied first, in its own
-    // ordinary (committed-visible) transactions, so the replay below starts its own fallout-task
-    // numbering on empty ground and can never collide with, or silently drop, a real pending one.
-    drain(app, room_id)?;
-
-    let store = app.store();
-    // Local late-arrival history is not derivable from operation timestamps. Preserve
-    // it across rebuilds; Judging::Rebuild still prevents recording held history again.
-
-    let mut operations = Vec::new();
-    for scope in store.room_scoped_known_scopes(room_id)? {
-        if scope.kind == RoomScopeKind::WRITER_LANE {
-            operations.extend(authoring::fetch_scope_operations(store, scope)?);
-        }
+// Durable v2 -> v3 upgrade. All scratch keys live in the existing IndexMeta
+// namespace; they are work receipts, never permission or content authority.
+const UPGRADE_TAG: u8 = 0x73;
+const UPGRADE_WORK_TAG: u8 = 0x74;
+const UPGRADE_READ_BYTES: usize = 256 * 1024;
+fn upgrade_rows(
+    rows: &Rows<'_>,
+    table: Table,
+    start: &[u8],
+    end: &[u8],
+    limit: usize,
+) -> Result<KeyValueRows, ScopedRoomError> {
+    rows.range(table, start, end, limit.min(PERMISSION_PAIR_CHUNK))
+}
+#[derive(Clone)]
+struct IndexUpgrade {
+    source: u64,
+    phase: u8,
+    scope: Option<RoomScopeId>,
+    head: u32,
+    chain: Option<Vec<u8>>,
+}
+impl IndexUpgrade {
+    fn encode(&self) -> Vec<u8> {
+        let mut out = RowWriter::default();
+        out.u64(self.source);
+        out.u8(self.phase);
+        out.optional_id(self.scope.as_ref().map(RoomScopeId::as_bytes));
+        out.u32(self.head);
+        write_cursor(&mut out, self.chain.as_deref());
+        out.finish()
     }
-    // A writer-lane operation's dependencies are always within its own lane (a cross-lane one is
-    // rejected at admission, `IndexBatch::dependencies`'s `CrossScopeDependency`), and every
-    // dependency here is already durable regardless of index state, so this single ascending
-    // order already presents each operation after what it rests on -- no retry-to-fixpoint
-    // needed.
-    operations.sort_by_key(|operation| {
-        (
-            operation.unsigned.id_body.author_seq,
-            operation.unsigned.operation_id,
-        )
-    });
-
-    let mut batch = IndexBatch {
-        rows: Rows::rebuilding(store, room_id),
-        judging: Judging::Rebuild,
-        ..IndexBatch::new(app, room_id)
+    fn decode(raw: &[u8]) -> Result<Self, ScopedRoomError> {
+        let mut input = RowReader(raw);
+        let result = Self {
+            source: input.u64()?,
+            phase: input.u8()?,
+            scope: input.optional_id()?.map(RoomScopeId::from_bytes),
+            head: input.u32()?,
+            chain: read_cursor(&mut input)?,
+        };
+        input.finish()?;
+        if result.phase > 5 {
+            return Err(corrupt());
+        }
+        Ok(result)
+    }
+}
+fn upgrade_key(room: RoomId) -> Vec<u8> {
+    let mut key = room.as_bytes().to_vec();
+    key.push(UPGRADE_TAG);
+    key
+}
+fn upgrade_work_key(room: RoomId, done: bool, scope: RoomScopeId, id: RoomOperationId) -> Vec<u8> {
+    let mut key = room.as_bytes().to_vec();
+    key.extend([UPGRADE_WORK_TAG, u8::from(done)]);
+    key.extend(scope.as_bytes());
+    key.extend(id.as_bytes());
+    key
+}
+fn upgrade_work_range(room: RoomId, done: Option<bool>) -> (Vec<u8>, Vec<u8>) {
+    let mut start = room.as_bytes().to_vec();
+    start.push(UPGRADE_WORK_TAG);
+    if let Some(done) = done {
+        start.push(u8::from(done));
+    }
+    let mut end = start.clone();
+    end.extend([255; 65]);
+    (start, end)
+}
+fn upgrade_opened_key(room: RoomId, chain: &IndexChain) -> Vec<u8> {
+    let mut key = room.as_bytes().to_vec();
+    key.extend([UPGRADE_WORK_TAG, 2]);
+    key.extend(chain.key());
+    key
+}
+// This reads only the fixed header. In particular, it never reads a legacy
+// six-need segment or mistakes it for the seven-need profile.
+fn upgrade_chain_header(
+    key: &[u8],
+    raw: &[u8],
+) -> Result<
+    (
+        IndexChain,
+        bool,
+        Option<(u64, RoomOperationId)>,
+        Option<u64>,
+        Option<u64>,
+    ),
+    ScopedRoomError,
+> {
+    let mut k = RowReader(key);
+    let lane_scope = RoomScopeId::from_bytes(k.id()?);
+    let device_id = DeviceId::from_bytes(k.id()?);
+    let device_generation = k.u32()?;
+    k.finish()?;
+    let mut input = RowReader(raw);
+    if raw.starts_with(b"lane-profile-v3\0") {
+        input.take(16)?;
+    }
+    let lane = LaneChainId {
+        channel_id: RoomChannelId::from_bytes(input.id()?),
+        account_id: AccountId::from_bytes(input.id()?),
+        membership: RoomOperationId::from_bytes(input.id()?),
+        device_id,
+        device_generation,
     };
-    for operation in &operations {
-        if let ContentJudgment::Store(row) = batch.judge(operation)? {
-            batch.store(operation, row)?;
-        }
+    let opened = input.flag()?;
+    let seq = input.optional_u64()?;
+    let tip = input.optional_id()?.map(RoomOperationId::from_bytes);
+    if seq.is_some() != tip.is_some() {
+        return Err(corrupt());
     }
-    batch.run_fallout(usize::MAX)?;
-    // The rebuilt rows count afresh: every counter of the room goes.
-    if let Ok(account) = app.scoped_room_runtime.local_account_id(store) {
-        let state = batch.state()?;
-        for (channel_id, _) in state.channels() {
-            let key = unread_counters_key(account, channel_topic(room_id, channel_id)?);
-            batch.rows.delete(Table::UnreadCounters, &key);
-        }
+    let fork = input.optional_u64()?;
+    let floor = input.optional_u64()?;
+    Ok((
+        IndexChain { lane, lane_scope },
+        opened,
+        seq.zip(tip),
+        fork,
+        floor,
+    ))
+}
+fn upgrade_pending<T>() -> Result<T, ScopedRoomError> {
+    Err(ScopedRoomError::Pending { missing: 0 })
+}
+fn upgrade_validate_header(
+    app: &HubApp,
+    room: RoomId,
+    chain: IndexChain,
+    tip: Option<(u64, RoomOperationId)>,
+) -> Result<(), ScopedRoomError> {
+    let Some((seq, id)) = tip else {
+        return upgrade_pending();
+    };
+    let Some(original) = app
+        .store()
+        .room_scoped_durable_operation(chain.lane_scope, id)?
+    else {
+        return upgrade_pending();
+    };
+    let body = &original.unsigned.id_body;
+    if body.scope.room_id != room
+        || LaneChainId::of(&original) != Some(chain.lane)
+        || derive_room_scope_id(&body.scope)? != chain.lane_scope
+        || body.author_seq != seq
+    {
+        return upgrade_pending();
     }
-
-    let fallout_seqno = read_index_meta(store, room_id).map_or(0, |meta| meta.fallout_seqno);
-    batch.rows.put(
-        Table::IndexMeta,
-        &index_meta_key(room_id),
-        IndexMeta::ready(fallout_seqno).encode(),
-    );
-    let own_read_candidates = batch.own_read_candidates.into_iter().collect::<Vec<_>>();
-    store.commit_room_scoped_index(&batch.rows.into_delta())?;
-    reconcile_own_read_through(app, room_id, &own_read_candidates, &BTreeSet::new())?;
+    let authoritative =
+        app.store()
+            .room_scoped_author_chain_tip(&hub_store::RoomScopedAuthorChain {
+                room_id: room,
+                scope_id: chain.lane_scope,
+                author_account_id: chain.lane.account_id,
+                author_device_id: chain.lane.device_id,
+                author_device_generation: chain.lane.device_generation,
+            })?;
+    if authoritative.is_none_or(|tip| tip.author_seq != seq || tip.operation_id != id) {
+        return upgrade_pending();
+    }
     Ok(())
+}
+/// One upgrade chunk, under the room owner. False means actual durable work
+/// remains; missing ORIGINAL/index coverage returns Pending and waits for an
+/// admission/recovery event, rather than creating an idle retry loop.
+pub(super) fn reconcile_index_upgrade_chunk(
+    app: &HubApp,
+    room: RoomId,
+) -> Result<bool, ScopedRoomError> {
+    if index_ready(app.store(), room) {
+        return Ok(true);
+    }
+    let source = app.store().room_scoped_revision(room)?;
+    let job_key = upgrade_key(room);
+    let mut job = app
+        .store()
+        .room_scoped_index_get(Table::IndexMeta, &job_key)?
+        .and_then(|raw| IndexUpgrade::decode(&raw).ok())
+        .filter(|job| job.source == source)
+        .unwrap_or(IndexUpgrade {
+            source,
+            phase: 0,
+            scope: None,
+            head: 0,
+            chain: None,
+        });
+    let mut batch = IndexBatch::new(app, room);
+    // Rebuild is a private judging context, never an early Ready stamp. It
+    // permits the upgrader to read its already-tagged suffix while ordinary
+    // authoring, DTO and serving reads remain blocked on the old meta version.
+    batch.judging = Judging::Rebuild;
+    batch.permission_reconciling = true;
+    batch.rows.bounded_budget = Some(std::cell::Cell::new(UPGRADE_READ_BYTES));
+    if batch
+        .rows
+        .get(Table::IndexMeta, &index_meta_key(room))?
+        .is_none()
+    {
+        batch.rows.put(
+            Table::IndexMeta,
+            &index_meta_key(room),
+            IndexMeta::stale(0).encode(),
+        );
+    }
+    match job.phase {
+        0 => {
+            // Invalidate every old resumable accumulator on a source change.
+            // Prefix rows already written are re-judged again after this purge.
+            let (start, end) = (
+                fallout_key(room, RoomScopeId::from_bytes(ZERO_ID), 0),
+                fallout_key(room, RoomScopeId::from_bytes(MAX_ID), u64::MAX),
+            );
+            let rows = upgrade_rows(
+                &batch.rows,
+                Table::Fallout,
+                &start,
+                &end,
+                PERMISSION_PAIR_CHUNK,
+            )?;
+            for (key, _) in &rows {
+                batch.rows.delete(Table::Fallout, key);
+            }
+            if rows.is_empty() {
+                let (start, end) = upgrade_work_range(room, None);
+                let rows = upgrade_rows(
+                    &batch.rows,
+                    Table::IndexMeta,
+                    &start,
+                    &end,
+                    PERMISSION_PAIR_CHUNK,
+                )?;
+                for (key, _) in &rows {
+                    batch.rows.delete(Table::IndexMeta, key);
+                }
+                if rows.is_empty() {
+                    job.phase = 1;
+                }
+            }
+        }
+        1 => {
+            // The authoritative scope registry is paged directly. A missing
+            // Fingerprints/Lanes row can never make a signed lane disappear.
+            let scopes = app
+                .store()
+                .room_scoped_known_scopes_page(room, job.scope, 1)?;
+            #[cfg(test)]
+            app.scoped_room_runtime
+                .index_knobs()
+                .note_upgrade_work(scopes.len());
+            if let Some(scope) = scopes.first() {
+                job.scope = Some(derive_room_scope_id(scope)?);
+                job.head = 0;
+                job.chain = None;
+                if scope.kind == RoomScopeKind::WRITER_LANE {
+                    job.phase = 2;
+                }
+            } else {
+                job.phase = 5;
+            }
+        }
+        2 => {
+            let scope = job.scope.ok_or_else(corrupt)?;
+            let heads = app
+                .store()
+                .room_scoped_heads(scope, authoring::genesis_generation_id(scope)?)?;
+            let offset = usize::try_from(job.head).map_err(|_| corrupt())?;
+            #[cfg(test)]
+            app.scoped_room_runtime.index_knobs().note_upgrade_work(
+                heads
+                    .len()
+                    .saturating_sub(offset)
+                    .min(PERMISSION_PAIR_CHUNK),
+            );
+            for id in heads.iter().skip(offset).take(PERMISSION_PAIR_CHUNK) {
+                batch.rows.put(
+                    Table::IndexMeta,
+                    &upgrade_work_key(room, false, scope, *id),
+                    vec![0],
+                );
+                job.head = job.head.checked_add(1).ok_or_else(corrupt)?;
+            }
+            if usize::try_from(job.head).map_err(|_| corrupt())? >= heads.len() {
+                job.phase = 3;
+            }
+        }
+        3 => {
+            let (start, end) = upgrade_work_range(room, Some(false));
+            // A legacy profile can itself consume most of the raw-byte cap.
+            // Audit one ORIGINAL per transaction so its fixed header probe
+            // cannot strand a valid page by multiplying that allocation.
+            let pending = upgrade_rows(&batch.rows, Table::IndexMeta, &start, &end, 1)?;
+            #[cfg(test)]
+            app.scoped_room_runtime
+                .index_knobs()
+                .note_upgrade_work(pending.len());
+            for (key, _) in &pending {
+                if key.len() != 98 {
+                    return Err(corrupt());
+                }
+                let scope = RoomScopeId::from_bytes(key[34..66].try_into().map_err(|_| corrupt())?);
+                let id = RoomOperationId::from_bytes(key[66..].try_into().map_err(|_| corrupt())?);
+                let Some(original) = app.store().room_scoped_durable_operation(scope, id)? else {
+                    return upgrade_pending();
+                };
+                let body = &original.unsigned.id_body;
+                let lane = LaneChainId::of(&original).ok_or_else(corrupt)?;
+                if body.scope.room_id != room || derive_room_scope_id(&body.scope)? != scope {
+                    return upgrade_pending();
+                }
+                let chain = IndexChain::of(room, lane)?;
+                let Some(content) = batch.rows.get(Table::Content, &content_key(id))? else {
+                    return upgrade_pending();
+                };
+                let content = ContentRow::decode(&content)
+                    .map_err(|_| ScopedRoomError::Pending { missing: 0 })?;
+                let parsed = ParsedContent::of(&original)
+                    .map_err(|_| ScopedRoomError::Pending { missing: 0 })?;
+                if content.chain != chain
+                    || content.seq != body.author_seq
+                    || content.kind != parsed.kind
+                    || content.epoch != parsed.epoch
+                    || content.target != parsed.target
+                    || content.message_id != parsed.message_id
+                    || content.created_at_ms != body.created_at_ms
+                {
+                    return upgrade_pending();
+                }
+                if parsed.kind == ContentKind::Opened {
+                    batch
+                        .rows
+                        .put(Table::IndexMeta, &upgrade_opened_key(room, &chain), vec![1]);
+                }
+                let position = chain_positions_key(
+                    scope,
+                    lane.device_id,
+                    lane.device_generation,
+                    body.author_seq,
+                    id,
+                );
+                if batch.rows.get(Table::ChainPositions, &position)?.is_none() {
+                    return upgrade_pending();
+                }
+                let Some((_, raw)) =
+                    upgrade_rows(&batch.rows, Table::Chains, &chain.key(), &chain.key(), 1)?.pop()
+                else {
+                    return upgrade_pending();
+                };
+                let (header, _, tip, _, _) = upgrade_chain_header(&chain.key(), &raw)
+                    .map_err(|_| ScopedRoomError::Pending { missing: 0 })?;
+                if header != chain {
+                    return upgrade_pending();
+                }
+                upgrade_validate_header(app, room, header, tip)?;
+                let channel_topic = channel_topic(room, lane.channel_id)?;
+                if batch
+                    .rows
+                    .get(
+                        Table::Lanes,
+                        &lanes_key(channel_topic, lane.account_id, lane.membership),
+                    )?
+                    .as_deref()
+                    != Some(scope.as_bytes().as_slice())
+                    || batch
+                        .rows
+                        .get(
+                            Table::Fingerprints,
+                            &fingerprints_key(room, channel_topic, lane.account_id),
+                        )?
+                        .is_none()
+                {
+                    return upgrade_pending();
+                }
+                batch.rows.delete(Table::IndexMeta, key);
+                batch.rows.put(
+                    Table::IndexMeta,
+                    &upgrade_work_key(room, true, scope, id),
+                    vec![1],
+                );
+                for dependency in body
+                    .causal_parents
+                    .as_slice()
+                    .iter()
+                    .copied()
+                    .chain(body.previous_operation_id)
+                {
+                    let done = upgrade_work_key(room, true, scope, dependency);
+                    if batch.rows.get(Table::IndexMeta, &done)?.is_none() {
+                        batch.rows.put(
+                            Table::IndexMeta,
+                            &upgrade_work_key(room, false, scope, dependency),
+                            vec![0],
+                        );
+                    }
+                }
+            }
+            if pending.is_empty() {
+                job.phase = 4;
+            }
+        }
+        4 => {
+            let scope = job.scope.ok_or_else(corrupt)?;
+            let first = lane_chain_key(scope, DeviceId::from_bytes(ZERO_ID), 0).to_vec();
+            let end = lane_chain_key(scope, DeviceId::from_bytes(MAX_ID), u32::MAX);
+            let start = job.chain.as_deref().map_or(first, after);
+            let rows = upgrade_rows(&batch.rows, Table::Chains, &start, &end, 1)?;
+            #[cfg(test)]
+            app.scoped_room_runtime
+                .index_knobs()
+                .note_upgrade_work(rows.len());
+            let state = batch.state()?;
+            for (key, raw) in &rows {
+                let (chain, opened, tip, fork_floor, _) = upgrade_chain_header(key, raw)
+                    .map_err(|_| ScopedRoomError::Pending { missing: 0 })?;
+                upgrade_validate_header(app, room, chain, tip)?;
+                if opened
+                    != batch
+                        .rows
+                        .get(Table::IndexMeta, &upgrade_opened_key(room, &chain))?
+                        .is_some()
+                {
+                    return upgrade_pending();
+                }
+                let profile = batch.profile(&chain, &state)?;
+                let snapshot_header = ChainState {
+                    profile: profile.clone(),
+                    opened,
+                    tip,
+                    fork_floor,
+                    store_floor: None,
+                };
+                let topic = channel_topic(room, chain.lane.channel_id)?;
+                for loss in
+                    state.permission_losses_for(chain.lane.account_id, chain.lane.channel_id)
+                {
+                    if state.permission_loss_covers(
+                        loss,
+                        chain.lane.account_id,
+                        chain.lane.membership,
+                    ) {
+                        let caught = app
+                            .scoped_room_runtime
+                            .permission_receipt_caught_up(room, loss, topic);
+                        batch.snapshot_permission_chain(loss, &chain, &snapshot_header, caught)?;
+                    }
+                }
+                let store_floor = batch.store_floor(&state, &chain, fork_floor)?;
+                batch.write_chain(
+                    chain,
+                    ChainState {
+                        store_floor,
+                        ..snapshot_header
+                    },
+                )?;
+                batch.counter_stale(chain.lane.channel_id);
+                batch.enqueue_chain(&chain, 0, u64::MAX, ALL_NEEDS)?;
+                batch.rows.put(
+                    Table::Fingerprints,
+                    &fingerprints_key(room, topic, chain.lane.account_id),
+                    content_fingerprint(&*state, chain.lane.channel_id, chain.lane.account_id)
+                        .to_vec(),
+                );
+                job.chain = Some(key.clone());
+            }
+            if rows.is_empty() {
+                job.phase = 1;
+                job.chain = None;
+            }
+        }
+        5 => {
+            // All headers are now v3, so bounded fallout may join cross-chain
+            // targets safely. Ready waits for all derived/aggregate work too.
+            if batch.run_fallout(PERMISSION_PAIR_CHUNK)? {
+                let (start, end) = upgrade_work_range(room, None);
+                let rows = upgrade_rows(
+                    &batch.rows,
+                    Table::IndexMeta,
+                    &start,
+                    &end,
+                    PERMISSION_PAIR_CHUNK,
+                )?;
+                for (key, _) in &rows {
+                    batch.rows.delete(Table::IndexMeta, key);
+                }
+                if rows.is_empty() {
+                    let (start, end) = permission_marker_range(room);
+                    let markers = upgrade_rows(
+                        &batch.rows,
+                        Table::IndexMeta,
+                        &start,
+                        &end,
+                        PERMISSION_PAIR_CHUNK,
+                    )?;
+                    for (key, _) in &markers {
+                        batch.rows.delete(Table::IndexMeta, key);
+                    }
+                    if markers.is_empty() {
+                        let sequence =
+                            read_index_meta(app.store(), room).map_or(0, |meta| meta.fallout_seqno);
+                        batch.rows.put(
+                            Table::IndexMeta,
+                            &index_meta_key(room),
+                            IndexMeta::ready(sequence).encode(),
+                        );
+                        batch.rows.delete(Table::IndexMeta, &job_key);
+                        if app.store().room_scoped_revision(room)? != source {
+                            return upgrade_pending();
+                        }
+                        batch.settle_counters()?;
+                        app.store()
+                            .commit_room_scoped_index_deferred(&batch.rows.into_delta())?;
+                        if let Ok(account) = app.scoped_room_runtime.local_account_id(app.store()) {
+                            let _ = app.publish_state_invalidation(
+                                account,
+                                [crate::StateInvalidationScope::Space { room_id: room }],
+                            );
+                        }
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        _ => unreachable!("decoded upgrade phase"),
+    }
+    batch.rows.put(Table::IndexMeta, &job_key, job.encode());
+    if app.store().room_scoped_revision(room)? != source {
+        return upgrade_pending();
+    }
+    batch.settle_counters()?;
+    app.store()
+        .commit_room_scoped_index_deferred(&batch.rows.into_delta())?;
+    Ok(false)
 }
 
 /// One create's resolved view (design section 7): its own operation, the operation whose object
@@ -6014,6 +7615,9 @@ impl ScopedRoomUseCases {
         history: ScopedChannelHistory,
     ) -> Result<u32, ScopedRoomError> {
         let store = self.app.store();
+        if permission_scope_dirty(store, room_id, channel_id)? {
+            return Err(ScopedRoomError::Pending { missing: 0 });
+        }
         let marker = store.room_scoped_read_marker(local_account_id, room_id, channel_id)?;
         let topic = channel_topic(room_id, channel_id)?;
         let basis = CounterBasis::of(marker, history);
@@ -6134,6 +7738,9 @@ pub(super) fn newest_listed(
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> Result<Option<(u64, RoomOperationId)>, ScopedRoomError> {
+    if permission_scope_dirty(store, room_id, channel_id)? {
+        return Err(ScopedRoomError::Pending { missing: 0 });
+    }
     let topic = channel_topic(room_id, channel_id)?;
     let (start, end) = (
         timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)),
@@ -6231,6 +7838,10 @@ impl AdmissionRows {
 #[cfg(test)]
 #[derive(Default)]
 pub(super) struct IndexTestKnobs {
+    upgrade_work: std::sync::atomic::AtomicUsize,
+    permission_pairs: std::sync::atomic::AtomicUsize,
+    permission_chains: std::sync::atomic::AtomicUsize,
+    permission_rows: std::sync::atomic::AtomicUsize,
     /// Actual ChainPositions row results read for fork capacity/verdicts,
     /// including one overflow sentinel. No production atomic overhead.
     fork_scan_rows: std::sync::atomic::AtomicUsize,
@@ -6256,6 +7867,34 @@ pub(super) struct IndexTestKnobs {
 
 #[cfg(test)]
 impl IndexTestKnobs {
+    fn note_upgrade_work(&self, records: usize) {
+        self.upgrade_work
+            .fetch_add(records, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub(super) fn take_upgrade_work(&self) -> usize {
+        self.upgrade_work
+            .swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+    pub(super) fn take_permission_rows(&self) -> usize {
+        self.permission_rows
+            .swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+    pub(super) fn take_permission_chains(&self) -> usize {
+        self.permission_chains
+            .swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+    fn note_permission_chains(&self, count: usize) {
+        self.permission_chains
+            .fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub(super) fn take_permission_pairs(&self) -> usize {
+        self.permission_pairs
+            .swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+    fn note_permission_pairs(&self, pairs: usize) {
+        self.permission_pairs
+            .fetch_add(pairs, std::sync::atomic::Ordering::Relaxed);
+    }
     fn note_fork_scan(&self, rows: usize) {
         use std::sync::atomic::Ordering::Relaxed;
         self.fork_scan_rows.fetch_add(rows, Relaxed);
@@ -6593,4 +8232,71 @@ mod anchor_overlay_tests {
         );
         assert!(rows.last(Table::LaneAnchors, &[5], &[4]).unwrap().is_none());
     }
+}
+
+/// A cold first-floor jump cannot replace unknown lane authorization
+/// history. Only an actual indexed signed anchor reached by exact signed
+/// predecessor links is ready; named governance controls can be fetched
+/// through ordinary WantOps before retrying this check.
+pub(super) fn history_floor_source_ready(
+    app: &HubApp,
+    room: RoomId,
+    boundary: &hub_room::VerifiedRoomScopedOperation,
+    authority: &hub_room::AcceptedRoomAccountAuthority,
+) -> Result<bool, ScopedRoomError> {
+    let original = boundary.operation();
+    let body = &original.unsigned.id_body;
+    if body.scope.kind != RoomScopeKind::WRITER_LANE || body.scope.room_id != room {
+        return Ok(false);
+    }
+    if body.author_seq == 1 {
+        return Ok(true);
+    }
+    let scope = derive_room_scope_id(&body.scope)?;
+    let mut expected_seq = body.author_seq;
+    let mut cursor = body.previous_operation_id;
+    for _ in 0..64 {
+        let Some(id) = cursor else { return Ok(false) };
+        let Some(operation) = app.store().room_scoped_durable_operation(scope, id)? else {
+            return Ok(false);
+        };
+        let parent = &operation.unsigned.id_body;
+        if parent.scope != body.scope
+            || parent.author_account_id != body.author_account_id
+            || parent.author_device_id != body.author_device_id
+            || parent.author_device_generation != body.author_device_generation
+            || parent.author_seq.checked_add(1) != Some(expected_seq)
+        {
+            return Ok(false);
+        }
+        let record = hub_core::room_scoped_support::RoomScopedSupportOperation {
+            version: hub_core::wire::WireVersion::new(),
+            scope: parent.scope,
+            operation_id: id,
+        };
+        if hub_room::verify_scoped_support_signature(&record, &operation, authority).is_err() {
+            return Ok(false);
+        }
+        if let Some(anchor) = anchor_of(&operation) {
+            let key = hub_store::chain_positions_key(
+                scope,
+                parent.author_device_id,
+                parent.author_device_generation,
+                parent.author_seq,
+                id,
+            );
+            let actual = app
+                .store()
+                .room_scoped_index_get(Table::LaneAnchors, &key)?;
+            if actual.as_deref() == Some(encode_canonical_body(&anchor)?.as_slice()) {
+                return Ok(true);
+            }
+        }
+        if content_place(app.store(), id)?.is_none() {
+            return Ok(false);
+        }
+        expected_seq = parent.author_seq;
+        cursor = parent.previous_operation_id;
+    }
+    Ok(false)
 }

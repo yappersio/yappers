@@ -3075,6 +3075,12 @@ async fn a_bundle_device_loss_uses_one_custody_chunk_and_a_reader_without_proof_
         replay_before,
         "actual duplicate Root replay authors or stores no extra operation"
     );
+    let _ = super::key_bundle::current_device_exposure(
+        &reader.app,
+        &space_state(reader, room),
+        channel,
+    );
+    super::key_bundle_sources::drain_for_test(&reader.app, room).unwrap();
     assert_eq!(
         super::epoch_rotation::epoch_refresh_with_bundles(
             &reader.app,
@@ -3135,9 +3141,11 @@ async fn a_bundle_device_loss_uses_one_custody_chunk_and_a_reader_without_proof_
         ),
         "real custody plus cache-only loss must not produce exposure authority"
     );
+    let _ = super::key_bundle::current_device_exposure(&owner.app, &state, channel);
+    super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
     assert_eq!(
         super::key_bundle::current_device_exposure(&owner.app, &state, channel).unwrap(),
-        Some(loss_id),
+        Some(super::key_bundle::DeviceExposureProof::RoomLoss(loss_id)),
         "exact signed Root plus stored target chunk establishes the revoked device's exposure"
     );
     let before = channel_operations(reader, room, channel);
@@ -3194,4 +3202,249 @@ async fn a_bundle_device_loss_uses_one_custody_chunk_and_a_reader_without_proof_
         base + 10000,
     );
     assert!(shows_text(reader, room, channel, "after custody rotation"));
+}
+
+/// The revoked bundle recipient has never authored a Room Original. Its
+/// signed account freeze must still cause actual rotation at the sealer.
+#[tokio::test(start_paused = true)]
+async fn a_revoked_only_reader_bundle_recipient_rotates_without_a_space_device_loss() {
+    use std::collections::BTreeMap;
+    let seed = fresh_seed();
+    let owner = Device::create("kb4-only-reader-owner").await;
+    let a = Device::import("kb4-only-reader-a", &seed).await;
+    let b = Device::import("kb4-only-reader-b", &seed).await;
+    pair(&a, &b);
+    let mut others = Vec::new();
+    for index in 0..63 {
+        others.push(Device::create(&format!("kb4-only-reader-{index}")).await);
+    }
+    let mut joiners: Vec<&Device> = others.iter().collect();
+    joiners.push(&a);
+    let base = test_now_ms();
+    let (room, channel, _) = room_with_members(&owner, &joiners, base);
+    let rooms = owner.app.scoped_rooms();
+    let authority = rooms.local_account_authority(room).unwrap();
+    let prepared = rooms
+        .author_channel_epoch_with_bundles(
+            &owner.device,
+            &authority,
+            &space_state(&owner, room),
+            channel,
+            &[],
+            base + 5000,
+            true,
+        )
+        .unwrap();
+    let old_epoch = prepared.epoch_id;
+    let mut authorities = BTreeMap::new();
+    authorities.insert((room, owner.account_id()), authority);
+    rooms
+        .commit_operations(
+            room,
+            prepared.operations,
+            Vec::new(),
+            &authorities,
+            Vec::new(),
+        )
+        .unwrap();
+    owner
+        .app
+        .scoped_room_runtime
+        .cache_channel_epoch_key(old_epoch, prepared.epoch_key);
+    let before_revoke = space_state(&owner, room);
+    assert!(
+        matches!(
+            super::key_bundle::current_device_exposure(&owner.app, &before_revoke, channel),
+            Err(super::ScopedRoomError::Pending { .. })
+        ),
+        "startup source discovery is a required negative proof"
+    );
+    let sources = owner.app.scoped_room_runtime.bundle_sources();
+    let job = sources.prepare(&owner.app, room).unwrap().unwrap();
+    assert_eq!(
+        job.bounded_items(),
+        64,
+        "startup examines at most 64 membership sources"
+    );
+    let mut queue = super::key_bundle_sources::JobQueue::default();
+    assert!(queue.enqueue(sources, job.clone()));
+    assert!(
+        !queue.enqueue(sources, job),
+        "a busy actual owner queue refuses a second job"
+    );
+    assert!(
+        sources.prepare(&owner.app, room).unwrap().is_none(),
+        "accepted work has one owner"
+    );
+    sources.run(&owner.app, queue.take().unwrap()).unwrap();
+    assert!(
+        matches!(
+            super::key_bundle::current_device_exposure(&owner.app, &before_revoke, channel),
+            Err(super::ScopedRoomError::Pending { .. })
+        ),
+        "a 64/65 partial pass cannot bless Clear"
+    );
+    let continuation = sources.prepare(&owner.app, room).unwrap().unwrap();
+    assert_eq!(
+        continuation.bounded_items(),
+        1,
+        "the continuation seeks after the accepted cursor"
+    );
+    assert!(queue.enqueue(sources, continuation));
+    // The queue accepted this final page against an earlier actual Room
+    // snapshot. A concurrent signed role Original must defeat completion CAS.
+    rooms
+        .appoint_admin(&owner.device, room, others[1].account_id(), base + 5300)
+        .unwrap();
+    sources.run(&owner.app, queue.take().unwrap()).unwrap();
+    assert!(
+        matches!(
+            super::key_bundle::current_device_exposure(
+                &owner.app,
+                &space_state(&owner, room),
+                channel
+            ),
+            Err(super::ScopedRoomError::Pending { .. })
+        ),
+        "a stale accepted final source job cannot mark discovery complete"
+    );
+    let restarted = sources.prepare(&owner.app, room).unwrap().unwrap();
+    assert_eq!(
+        restarted.bounded_items(),
+        64,
+        "CAS rejection restarts a bounded metadata pass"
+    );
+    assert!(queue.enqueue(sources, restarted));
+    sources.run(&owner.app, queue.take().unwrap()).unwrap();
+    super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
+    assert_eq!(
+        super::key_bundle::current_device_exposure(&owner.app, &space_state(&owner, room), channel)
+            .unwrap(),
+        None
+    );
+    // A real role-only Original must not trigger another member authority pass.
+    rooms
+        .appoint_admin(&owner.device, room, others[0].account_id(), base + 5500)
+        .unwrap();
+    assert_eq!(
+        super::key_bundle::current_device_exposure(&owner.app, &space_state(&owner, room), channel)
+            .unwrap(),
+        None
+    );
+    assert!(
+        sources.prepare(&owner.app, room).unwrap().is_none(),
+        "role-only changes capture no unrelated member authorities"
+    );
+    import_room(&owner, &a, room, channel);
+    assert_eq!(
+        channel_operations(&b, room, channel),
+        0,
+        "b authored and stored no Room chain"
+    );
+    let captured_before_revoke = a.app.scoped_rooms().local_account_authority(room).unwrap();
+    revoke(&a, &b);
+    register(&owner, &a, room);
+    assert!(
+        matches!(
+            super::key_bundle::current_device_exposure(
+                &owner.app,
+                &space_state(&owner, room),
+                channel
+            ),
+            Err(super::ScopedRoomError::Pending { .. })
+        ),
+        "the actual revocation event invalidates a previous Clear"
+    );
+    let changed = sources.prepare(&owner.app, room).unwrap().unwrap();
+    assert_eq!(
+        changed.bounded_items(),
+        1,
+        "one changed account captures one authority, not the member list"
+    );
+    assert!(queue.enqueue(sources, changed));
+    sources.run(&owner.app, queue.take().unwrap()).unwrap();
+    super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
+    let _ = catch_up(&a, room, base + 7000);
+    import_room(&a, &owner, room, channel);
+    let state = space_state(&owner, room);
+    assert!(
+        !state
+            .device_losses()
+            .any(|(_, loss)| loss.device_id == b.device_id()),
+        "a receiver-only device has no Space device-loss Original"
+    );
+    let revoked_authority = a.app.scoped_rooms().local_account_authority(room).unwrap();
+    assert!(
+        matches!(
+            super::key_bundle::current_account_revocation_exposure(
+                &owner.app,
+                &state,
+                channel,
+                &captured_before_revoke
+            ),
+            Err(super::ScopedRoomError::Pending { .. })
+        ),
+        "an earlier accepted source cannot yield a cached negative after actual revocation"
+    );
+    let reader = &others[0];
+    import_room(&owner, reader, room, channel);
+    register(reader, &a, room);
+    assert!(
+        matches!(
+            super::key_bundle::current_account_revocation_exposure(
+                &reader.app,
+                &space_state(reader, room),
+                channel,
+                &revoked_authority
+            ),
+            Err(super::ScopedRoomError::Pending { .. })
+        ),
+        "a receiver without the target custody chunk must report local proof unavailable"
+    );
+    let proof = super::key_bundle::current_account_revocation_exposure(
+        &owner.app,
+        &state,
+        channel,
+        &revoked_authority,
+    )
+    .unwrap()
+    .expect("actual account Root revoke and target custody chunk");
+    assert_eq!(proof.account, a.account_id());
+    assert_eq!(proof.device, b.device_id());
+    assert_eq!(proof.generation, b.device.generation());
+    assert_eq!(proof.epoch, old_epoch);
+    assert_eq!(
+        proof.original.unsigned.governance_op_id,
+        proof.freeze.governance_op_id
+    );
+    assert_eq!(proof.authority_commitment, *revoked_authority.commitment());
+    let _ = super::key_bundle::current_device_exposure(&owner.app, &state, channel);
+    super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
+    let target = SweepTarget {
+        channels: SweptChannels::Every,
+        losses: Some(BTreeSet::new()),
+        accounts: Some(BTreeSet::from([a.account_id()])),
+        seal_others: true,
+    };
+    rooms
+        .sweep_channels(&owner.device, room, &target, base + 9000)
+        .unwrap();
+    assert_ne!(
+        space_state(&owner, room)
+            .channel_key_epoch(channel)
+            .unwrap()
+            .epoch_id,
+        old_epoch,
+        "targeted actual sweep must replace the exposed bundle epoch"
+    );
+    assert!(
+        !current_epoch_devices(&owner, room, channel).contains(&b.device_id()),
+        "the revoked receiver must get no replacement key"
+    );
+    assert!(
+        !space_state(&owner, room)
+            .device_losses()
+            .any(|(_, loss)| loss.device_id == b.device_id()),
+        "rotation must not fabricate a Room device-loss Original"
+    );
 }

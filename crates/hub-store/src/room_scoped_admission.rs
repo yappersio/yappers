@@ -157,7 +157,9 @@ const AUTHOR_CHAIN_TIP_VALUE_BYTES: usize = 8 + 32;
 /// `room_id(32) ++ scope_id(32) ++ author_account_id(32) ++
 /// author_device_id(32) ++ author_device_generation(4, big-endian)`: one
 /// [`schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS`] row (ADR 0055 plan slice P3).
-fn author_chain_tip_key(chain: &RoomScopedAuthorChain) -> [u8; AUTHOR_CHAIN_TIP_KEY_BYTES] {
+pub(crate) fn author_chain_tip_key(
+    chain: &RoomScopedAuthorChain,
+) -> [u8; AUTHOR_CHAIN_TIP_KEY_BYTES] {
     let mut key = [0_u8; AUTHOR_CHAIN_TIP_KEY_BYTES];
     key[..32].copy_from_slice(chain.room_id.as_bytes());
     key[32..64].copy_from_slice(chain.scope_id.as_bytes());
@@ -1960,6 +1962,10 @@ fn raise_author_chain_tips_in_write(
 
 #[derive(Debug, thiserror::Error)]
 pub enum RoomScopedAdmissionError {
+    #[error("matched history window/cursor/room snapshot changed")]
+    StaleHistoryContext,
+    #[error("history floor context lacks exact verified signed Original")]
+    InvalidHistoryContext,
     #[error("local attachment custody does not match a verified local origin")]
     InvalidAttachmentCustody,
     #[error(transparent)]

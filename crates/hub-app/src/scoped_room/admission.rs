@@ -1085,6 +1085,39 @@ impl ScopedRoomUseCases {
         submissions: Vec<AdmissionSubmission>,
         mode: AdmitMode,
     ) -> Result<GroupAdmission, ScopedRoomError> {
+        self.admit_group_with_history(room_id, submissions, mode, None)
+    }
+
+    pub(super) fn admit_history_page(
+        &self,
+        room: RoomId,
+        origin: AccountId,
+        operations: Vec<SignedRoomScopedOperation>,
+        objects: Vec<RoomScopedAdmissionObject>,
+        context: hub_store::RoomScopedHistoryAdmissionContext,
+    ) -> Result<ScopedAdmissionReport, ScopedRoomError> {
+        self.admit_group_with_history(
+            room,
+            vec![AdmissionSubmission {
+                operations,
+                objects,
+                arrival: ScopedArrival::Pulled {
+                    origin: Some(origin),
+                },
+            }],
+            AdmitMode::Full,
+            Some(context),
+        )
+        .map(|group| group.report)
+    }
+
+    fn admit_group_with_history(
+        &self,
+        room_id: RoomId,
+        submissions: Vec<AdmissionSubmission>,
+        mode: AdmitMode,
+        history: Option<hub_store::RoomScopedHistoryAdmissionContext>,
+    ) -> Result<GroupAdmission, ScopedRoomError> {
         #[cfg(test)]
         let _admit_batch_timer = super::metrics::Timer::start(super::metrics::Phase::AdmitBatch);
         #[cfg(test)]
@@ -1100,6 +1133,31 @@ impl ScopedRoomUseCases {
         // ADR 0055 plan slice S46d: fallout a crash left queued is applied
         // first, so every candidate is judged against a current index.
         index::drain(&self.app, room_id)?;
+        if let Some(context) = &history {
+            index::require_scope_permission_fresh(store, room_id, context.channel)?;
+            let state = governance::state(&self.app, room_id)?;
+            let local = self.local_account_id()?;
+            if state.channel_lane_basis(context.channel, local).is_none()
+                || state
+                    .channel_permissions(local, context.channel)
+                    .is_none_or(|mask| {
+                        !mask.contains(hub_core::room_permissions::RoomPermissions::VIEW_CHANNEL)
+                    })
+            {
+                return Err(ScopedRoomError::Pending { missing: 1 });
+            }
+            if context.room != room_id
+                || self.app.store().room_scoped_history_window(room_id)? != context.window
+                || self
+                    .app
+                    .store()
+                    .room_scoped_backfill_cursor(room_id, context.channel)?
+                    != context.expected_cursor
+                || self.app.store().room_scoped_revision(room_id)? != context.expected_room_revision
+            {
+                return Err(ScopedRoomError::Pending { missing: 1 });
+            }
+        }
         #[cfg(test)]
         let _gather_timer = super::metrics::Timer::start(super::metrics::Phase::GatherCandidates);
 
@@ -1896,9 +1954,137 @@ impl ScopedRoomUseCases {
                 revision,
             )?);
         }
+        if let Some(context) = &history {
+            // Do not advance a window through newly released authority or
+            // shared permission work in this group. Ordinary control admission
+            // commits it first; the owned history page retries on that source.
+            if !stored_governance.is_empty() || !governance_changed.is_empty() {
+                return Err(ScopedRoomError::Pending { missing: 1 });
+            }
+            index::require_scope_permission_fresh(store, room_id, context.channel)?;
+            let current = governance::state(&self.app, room_id)?;
+            let local = self.local_account_id()?;
+            if current.channel_lane_basis(context.channel, local).is_none()
+                || current
+                    .channel_permissions(local, context.channel)
+                    .is_none_or(|mask| {
+                        !mask.contains(hub_core::room_permissions::RoomPermissions::VIEW_CHANNEL)
+                    })
+            {
+                return Err(ScopedRoomError::Pending { missing: 1 });
+            }
+        }
+        let history_complete = history.as_ref().filter(|context| {
+            context
+                .required_operations
+                .iter()
+                .all(|id| report.admitted.contains(id))
+                && !report
+                    .pending
+                    .iter()
+                    .any(|pending| context.required_operations.contains(&pending.operation_id))
+                && !report
+                    .rejected
+                    .iter()
+                    .any(|rejected| context.required_operations.contains(&rejected.operation_id))
+        });
+        let mut history_floor_tokens = Vec::new();
+        if let Some(context) = history_complete {
+            let mut checked_authors = BTreeMap::new();
+            for operation in &newly_admitted {
+                if !context
+                    .required_operations
+                    .contains(&operation.unsigned.operation_id)
+                {
+                    continue;
+                }
+                let author = operation.unsigned.id_body.author_account_id;
+                let authority = match checked_authors.entry(author) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(self.resolve_authority(room_id, author)?)
+                    }
+                };
+                // No signature proof: no floor from this page (fail closed).
+                let token = tokens
+                    .get(&operation.unsigned.operation_id)
+                    .ok_or(ScopedRoomError::Pending { missing: 1 })?;
+                if token.account_authority_commitment() != authority.commitment() {
+                    return Err(ScopedRoomError::Pending { missing: 1 });
+                }
+            }
+            let mut boundaries = BTreeMap::new();
+            for operation in &newly_admitted {
+                if !context
+                    .required_operations
+                    .contains(&operation.unsigned.operation_id)
+                {
+                    continue;
+                }
+                let body = &operation.unsigned.id_body;
+                let scope = derive_room_scope_id(&body.scope)?;
+                let chain = hub_store::RoomScopedAuthorChain {
+                    room_id,
+                    scope_id: scope,
+                    author_account_id: body.author_account_id,
+                    author_device_id: body.author_device_id,
+                    author_device_generation: body.author_device_generation,
+                };
+                let lowest = boundaries.entry(chain).or_insert(operation);
+                if body.author_seq < lowest.unsigned.id_body.author_seq {
+                    *lowest = operation;
+                }
+            }
+            for (chain, operation) in boundaries {
+                if operation.unsigned.id_body.author_seq > 1
+                    && store.room_scoped_author_chain_tip(&chain)?.is_none()
+                    && store
+                        .room_scoped_lane_floor(
+                            chain.scope_id,
+                            chain.author_device_id,
+                            chain.author_device_generation,
+                        )?
+                        .is_none()
+                {
+                    let token = tokens
+                        .get(&operation.unsigned.operation_id)
+                        .ok_or(ScopedRoomError::Pending { missing: 1 })?;
+                    let authority = self.resolve_authority(room_id, chain.author_account_id)?;
+                    if !index::history_floor_source_ready(&self.app, room_id, token, &authority)? {
+                        return Err(ScopedRoomError::Pending { missing: 1 });
+                    }
+                }
+            }
+            for advertised in &context.final_floors {
+                if let Some(token) = tokens.get(&advertised.operation_id) {
+                    history_floor_tokens.push(token.clone());
+                    continue;
+                }
+                let Some(place) = index::content_place(store, advertised.operation_id)? else {
+                    return Err(ScopedRoomError::Pending { missing: 1 });
+                };
+                let Some(operation) = store
+                    .room_scoped_durable_operation(place.lane_scope, advertised.operation_id)?
+                else {
+                    return Err(ScopedRoomError::Pending { missing: 1 });
+                };
+                let authority =
+                    self.resolve_authority(room_id, operation.unsigned.id_body.author_account_id)?;
+                let record = RoomScopedSupportOperation {
+                    version: WireVersion::new(),
+                    scope: operation.unsigned.id_body.scope,
+                    operation_id: operation.unsigned.operation_id,
+                };
+                let token =
+                    hub_room::verify_scoped_support_signature(&record, &operation, &authority)?
+                        .into_owned_token();
+                history_floor_tokens.push(token);
+            }
+        }
         let committed = if newly_admitted.is_empty()
             && objects_to_commit.is_empty()
             && index_rows.is_empty()
+            && history_complete.is_none()
         {
             None
         } else {
@@ -1917,8 +2103,15 @@ impl ScopedRoomUseCases {
                 .iter()
                 .any(|arrival| matches!(arrival, ScopedArrival::JoinAcceptance { .. }));
             let committing = crate::latency_trace::enabled().then(std::time::Instant::now);
-            let committed =
-                self.commit_admitted(room_id, immediate, verified, objects_to_commit, index_rows)?;
+            let committed = self.commit_admitted(
+                room_id,
+                immediate,
+                verified,
+                objects_to_commit,
+                index_rows,
+                history_complete,
+                &history_floor_tokens,
+            )?;
             #[cfg(feature = "scale-lab")]
             if let Some(device) = local_account_id {
                 let at = tokio::time::Instant::now().into_std();
@@ -2392,6 +2585,8 @@ impl ScopedRoomUseCases {
         operations: Vec<VerifiedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
         index: RoomScopedIndexDelta,
+        history: Option<&hub_store::RoomScopedHistoryAdmissionContext>,
+        floor_tokens: &[VerifiedRoomScopedOperation],
     ) -> Result<u64, ScopedRoomError> {
         #[cfg(test)]
         self.app.scoped_room_runtime.index_knobs().note_admission(
@@ -2424,7 +2619,15 @@ impl ScopedRoomUseCases {
             None
         };
         let mut occupancy = membership.map(|_| self.app.action_slots.space_commit(local));
-        let outcome = if immediate {
+        let outcome = if let Some(context) = history {
+            match store.commit_room_scoped_history_admission(&batch, context, floor_tokens, limit) {
+                Ok(outcome) => outcome,
+                Err(hub_store::RoomScopedAdmissionError::StaleHistoryContext) => {
+                    return Err(ScopedRoomError::Pending { missing: 1 });
+                }
+                Err(error) => return Err(error.into()),
+            }
+        } else if immediate {
             #[cfg(test)]
             let _timer =
                 super::metrics::Timer::start(super::metrics::Phase::AdmissionCommitDurable);

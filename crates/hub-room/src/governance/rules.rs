@@ -57,7 +57,11 @@ pub(super) const CHANNEL_JUDGED: RoomPermissions = RoomPermissions::VIEW_CHANNEL
     .union(RoomPermissions::ADD_REACTIONS)
     .union(RoomPermissions::DELETE_OTHERS_MESSAGES)
     .union(RoomPermissions::MANAGE_CHANNELS)
-    .union(RoomPermissions::MODERATE_MESSAGES);
+    .union(RoomPermissions::MANAGE_ROLES)
+    .union(RoomPermissions::MODERATE_MESSAGES)
+    .union(RoomPermissions::ATTACH_FILES)
+    .union(RoomPermissions::PIN_MESSAGES)
+    .union(RoomPermissions::STREAM);
 
 fn reject(reason: ScopedRejectReason) -> GovernanceVerdict {
     GovernanceVerdict::Reject(GovernanceRejectReason::Rule(reason))
@@ -307,6 +311,8 @@ impl Standing {
 /// The records a record's header names as its author's rights beyond its
 /// incarnation.
 struct Named {
+    everyone: Vec<NodeId>,
+    overrides: Vec<NodeId>,
     grants: Vec<NamedGrant>,
     /// Access grants of the record's own channel.
     access: Vec<NodeId>,
@@ -1026,8 +1032,245 @@ impl<'a> Ctx<'a> {
     }
 
     pub(super) fn default_mask(&self) -> RoomPermissions {
-        self.space()
-            .map_or(RoomPermissions::NONE, |(_, _, default)| default)
+        self.everyone_mask()
+    }
+
+    pub(super) fn everyone_versions(&self) -> Vec<NodeId> {
+        self.effective_of(SubjectId::Everyone)
+            .filter(|node| {
+                matches!(
+                    self.record(*node).action,
+                    Action::SpaceEveryonePermissionsSet(_)
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn everyone_mask(&self) -> RoomPermissions {
+        let versions = self.everyone_versions();
+        versions
+            .iter()
+            .filter(|node| {
+                !versions.iter().any(|other| {
+                    other != *node && self.dominates(*other, SubjectId::Everyone, **node)
+                })
+            })
+            .map(|node| match &self.record(*node).action {
+                Action::SpaceEveryonePermissionsSet(action) => action.permissions,
+                _ => RoomPermissions::NONE,
+            })
+            .reduce(RoomPermissions::intersection)
+            .unwrap_or_else(|| {
+                self.space()
+                    .map_or(RoomPermissions::NONE, |(_, _, mask)| mask)
+            })
+    }
+
+    pub(super) fn everyone_had(&self) -> RoomPermissions {
+        self.everyone_versions().into_iter().fold(
+            self.space()
+                .map_or(RoomPermissions::NONE, |(_, _, mask)| mask),
+            |mask, node| match &self.record(node).action {
+                Action::SpaceEveryonePermissionsSet(action) => mask.union(action.permissions),
+                _ => mask,
+            },
+        )
+    }
+
+    fn everyone_removed_bits(&self, update: NodeId) -> RoomPermissions {
+        let Action::SpaceEveryonePermissionsSet(action) = &self.record(update).action else {
+            return RoomPermissions::NONE;
+        };
+        let seen = self
+            .record(update)
+            .header
+            .writes
+            .as_slice()
+            .iter()
+            .filter(|write| SubjectId::of(&write.subject) == SubjectId::Everyone)
+            .flat_map(|write| write.supersedes.as_slice())
+            .filter_map(|id| self.lookup(*id))
+            .filter(|node| self.verdict(*node).is_effective())
+            .filter_map(|node| match &self.record(node).action {
+                Action::SpaceEveryonePermissionsSet(action) => Some(action.permissions),
+                _ => None,
+            })
+            .reduce(RoomPermissions::intersection)
+            .unwrap_or_else(|| {
+                self.space()
+                    .map_or(RoomPermissions::NONE, |(_, _, mask)| mask)
+            });
+        seen.difference(action.permissions)
+    }
+
+    pub(super) fn everyone_dropped_bits(&self, update: NodeId) -> RoomPermissions {
+        let given_again = self
+            .everyone_versions()
+            .into_iter()
+            .filter(|node| *node != update && self.dominates(*node, SubjectId::Everyone, update))
+            .fold(RoomPermissions::NONE, |mask, node| {
+                match &self.record(node).action {
+                    Action::SpaceEveryonePermissionsSet(action) => mask.union(action.permissions),
+                    _ => mask,
+                }
+            });
+        self.everyone_removed_bits(update).difference(given_again)
+    }
+
+    pub(super) fn everyone_losses(&self) -> Vec<crate::GrantLoss> {
+        self.everyone_versions()
+            .into_iter()
+            .filter_map(|node| {
+                let bits = self.everyone_dropped_bits(node);
+                (bits != RoomPermissions::NONE).then_some(crate::GrantLoss {
+                    revocation_id: self.record(node).id(),
+                    bits,
+                    reduction: true,
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn override_versions(
+        &self,
+        channel: RoomChannelId,
+        target: hub_core::room_permission_controls::RoomPermissionOverrideTarget,
+    ) -> Vec<NodeId> {
+        self.effective_of(SubjectId::Override(channel, target))
+            .filter(|node| {
+                matches!(
+                    self.record(*node).action,
+                    Action::ChannelPermissionOverrideSet(_)
+                )
+            })
+            .collect()
+    }
+    fn override_removed(&self, update: NodeId) -> (RoomPermissions, RoomPermissions) {
+        let Action::ChannelPermissionOverrideSet(action) = &self.record(update).action else {
+            return (RoomPermissions::NONE, RoomPermissions::NONE);
+        };
+        let seen = self
+            .record(update)
+            .header
+            .writes
+            .as_slice()
+            .iter()
+            .flat_map(|write| write.supersedes.as_slice())
+            .filter_map(|id| self.lookup(*id))
+            .filter(|node| self.verdict(*node).is_effective())
+            .filter_map(|node| match &self.record(node).action {
+                Action::ChannelPermissionOverrideSet(previous) => {
+                    Some((previous.allow, previous.deny))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let allow = seen
+            .iter()
+            .map(|pair| pair.0)
+            .reduce(RoomPermissions::intersection)
+            .unwrap_or(RoomPermissions::NONE);
+        let deny = seen
+            .iter()
+            .fold(RoomPermissions::NONE, |mask, pair| mask.union(pair.1));
+        (allow.difference(action.allow), action.deny.difference(deny))
+    }
+    pub(super) fn override_loss(&self, update: NodeId) -> (RoomPermissions, RoomPermissions) {
+        let Some(channel) = self.record(update).channel() else {
+            return (RoomPermissions::NONE, RoomPermissions::NONE);
+        };
+        let Action::ChannelPermissionOverrideSet(action) = &self.record(update).action else {
+            return (RoomPermissions::NONE, RoomPermissions::NONE);
+        };
+        let (mut lost_allow, mut added_deny) = self.override_removed(update);
+        for later in self.override_versions(channel, action.target) {
+            if later != update
+                && self.dominates(later, SubjectId::Override(channel, action.target), update)
+            {
+                if let Action::ChannelPermissionOverrideSet(later) = &self.record(later).action {
+                    lost_allow = lost_allow.difference(later.allow);
+                    added_deny = added_deny.intersection(later.deny);
+                }
+            }
+        }
+        (lost_allow, added_deny)
+    }
+    pub(super) fn override_layer(
+        &self,
+        channel: RoomChannelId,
+        target: hub_core::room_permission_controls::RoomPermissionOverrideTarget,
+    ) -> Option<crate::PermissionOverrideLayer> {
+        use hub_core::room_permission_controls::RoomPermissionOverrideTarget;
+        let active = match target {
+            RoomPermissionOverrideTarget::Role { role_id } => self.deletions(role_id).is_empty(),
+            RoomPermissionOverrideTarget::Everyone => true,
+            RoomPermissionOverrideTarget::Unknown { .. } => false,
+        };
+        let versions = self.override_versions(channel, target);
+        if versions.is_empty() {
+            return None;
+        }
+        let latest = versions.iter().filter(|node| {
+            !versions.iter().any(|other| {
+                other != *node
+                    && self.dominates(*other, SubjectId::Override(channel, target), **node)
+            })
+        });
+        let mut allow = None;
+        let mut deny = RoomPermissions::NONE;
+        for node in latest {
+            if let Action::ChannelPermissionOverrideSet(action) = &self.record(*node).action {
+                allow = Some(allow.map_or(action.allow, |mask: RoomPermissions| {
+                    mask.intersection(action.allow)
+                }));
+                deny = deny.union(action.deny);
+            }
+        }
+        let mut had_allow = RoomPermissions::NONE;
+        let mut losses = Vec::new();
+        for node in versions {
+            if let Action::ChannelPermissionOverrideSet(action) = &self.record(node).action {
+                had_allow = had_allow.union(action.allow);
+            }
+            let (dropped_allow, added_deny) = self.override_loss(node);
+            if dropped_allow != RoomPermissions::NONE || added_deny != RoomPermissions::NONE {
+                losses.push(crate::PermissionOverrideLoss {
+                    revocation_id: self.record(node).id(),
+                    dropped_allow,
+                    added_deny,
+                });
+            }
+        }
+        Some(crate::PermissionOverrideLayer {
+            active,
+            allow: allow.unwrap_or(RoomPermissions::NONE),
+            deny,
+            had_allow,
+            losses,
+        })
+    }
+    pub(super) fn channel_overrides(
+        &self,
+        channel: RoomChannelId,
+    ) -> BTreeMap<
+        hub_core::room_permission_controls::RoomPermissionOverrideTarget,
+        crate::PermissionOverrideLayer,
+    > {
+        let targets = self
+            .bucket(Watch::OverridesOf(channel))
+            .iter()
+            .filter_map(|node| match &self.record(*node).action {
+                Action::ChannelPermissionOverrideSet(action) => Some(action.target),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        targets
+            .into_iter()
+            .filter_map(|target| {
+                self.override_layer(channel, target)
+                    .map(|layer| (target, layer))
+            })
+            .collect()
     }
 
     /// A channel's effective genesis.
@@ -1589,6 +1832,8 @@ impl<'a> Ctx<'a> {
             account == author && membership == incarnation_id
         };
         let mut grants = Vec::new();
+        let mut everyone = Vec::new();
+        let mut overrides = Vec::new();
         let mut versions: Vec<(RoomOperationId, NodeId)> = Vec::new();
         let mut access = Vec::new();
         let mut missing = Vec::new();
@@ -1627,6 +1872,12 @@ impl<'a> Ctx<'a> {
                         versions: Vec::new(),
                     });
                 }
+                Action::SpaceEveryonePermissionsSet(_) => everyone.push(named),
+                Action::ChannelPermissionOverrideSet(_)
+                    if record.channel().is_some() && record.channel() == named_record.channel() =>
+                {
+                    overrides.push(named)
+                }
                 Action::RoleDefined(_) => versions.push((*named_id, named)),
                 Action::RoleUpdated(update) => versions.push((update.role_id, named)),
                 Action::ChannelAccessGranted(_)
@@ -1649,7 +1900,108 @@ impl<'a> Ctx<'a> {
                     .collect();
             }
         }
-        Ok(Named { grants, access })
+        Ok(Named {
+            everyone,
+            overrides,
+            grants,
+            access,
+        })
+    }
+
+    fn named_everyone(
+        &self,
+        named: &Named,
+        genesis: RoomPermissions,
+    ) -> (
+        RoomPermissions,
+        RoomPermissions,
+        Vec<(NodeId, RoomPermissions)>,
+    ) {
+        let masks = named
+            .everyone
+            .iter()
+            .filter(|node| self.verdict(**node).is_effective())
+            .filter_map(|node| match &self.record(*node).action {
+                Action::SpaceEveryonePermissionsSet(action) => Some(action.permissions),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let mask = masks
+            .iter()
+            .copied()
+            .reduce(RoomPermissions::intersection)
+            .unwrap_or(genesis);
+        let had = masks.iter().fold(genesis, |mask, next| mask.union(*next));
+        let losses = self
+            .everyone_versions()
+            .into_iter()
+            .filter(|loss| {
+                !named.everyone.iter().any(|version| {
+                    version == loss || self.dominates(*version, SubjectId::Everyone, *loss)
+                })
+            })
+            .filter_map(|loss| {
+                let dropped = self.everyone_dropped_bits(loss);
+                (dropped != RoomPermissions::NONE).then_some((loss, dropped))
+            })
+            .collect();
+        (mask, had, losses)
+    }
+
+    fn named_override_layer(
+        &self,
+        channel: RoomChannelId,
+        target: hub_core::room_permission_controls::RoomPermissionOverrideTarget,
+        named: &Named,
+    ) -> crate::PermissionOverrideLayer {
+        let versions = named
+            .overrides
+            .iter()
+            .copied()
+            .filter(|node| {
+                self.verdict(*node).is_effective()
+                    && matches!(&self.record(*node).action,
+                Action::ChannelPermissionOverrideSet(action) if action.target == target)
+            })
+            .collect::<Vec<_>>();
+        let mut allow = None;
+        let mut deny = RoomPermissions::NONE;
+        let mut had_allow = RoomPermissions::NONE;
+        for node in &versions {
+            if let Action::ChannelPermissionOverrideSet(action) = &self.record(*node).action {
+                allow = Some(allow.map_or(action.allow, |mask: RoomPermissions| {
+                    mask.intersection(action.allow)
+                }));
+                had_allow = had_allow.union(action.allow);
+                deny = deny.union(action.deny);
+            }
+        }
+        let losses = self
+            .override_versions(channel, target)
+            .into_iter()
+            .filter(|loss| {
+                !versions.iter().any(|version| {
+                    version == loss
+                        || self.dominates(*version, SubjectId::Override(channel, target), *loss)
+                })
+            })
+            .filter_map(|loss| {
+                let (dropped_allow, added_deny) = self.override_loss(loss);
+                (dropped_allow != RoomPermissions::NONE || added_deny != RoomPermissions::NONE)
+                    .then_some(crate::PermissionOverrideLoss {
+                        revocation_id: self.record(loss).id(),
+                        dropped_allow,
+                        added_deny,
+                    })
+            })
+            .collect();
+        crate::PermissionOverrideLayer {
+            active: true,
+            allow: allow.unwrap_or(RoomPermissions::NONE),
+            deny,
+            had_allow,
+            losses,
+        }
     }
 
     /// Where a record's author stands at the record (today's
@@ -1746,7 +2098,14 @@ impl<'a> Ctx<'a> {
             .takers(author, incarnation)
             .into_iter()
             .any(|denial| self.takes_at(node, at, denial));
-        let (mut kept, mut had) = (default, default);
+        let (default, everyone_had, losses) = self.named_everyone(named, default);
+        let mut kept = default;
+        let mut had = everyone_had;
+        for (loss, bits) in losses {
+            if self.takes_at(node, at, loss) {
+                kept = kept.difference(bits);
+            }
+        }
         let mut admin = false;
         for grant in &named.grants {
             if !self.verdict(grant.node).is_effective() {
@@ -1917,7 +2276,8 @@ impl<'a> Ctx<'a> {
                 self.record_kept(loss, channel, author, node)
             }
         };
-        let mut had = default;
+        let (default, everyone_had, everyone_losses) = self.named_everyone(named, default);
+        let mut had = everyone_had;
         for grant in &named.grants {
             if self.verdict(grant.node).is_effective() {
                 had = had.union(match grant.role {
@@ -1945,7 +2305,19 @@ impl<'a> Ctx<'a> {
                 Kept::Cuts => return lost(access),
             }
         }
+        let mut kept_admin = false;
+        let mut reach_admin = false;
         let (mut kept, mut reach) = (default, default);
+        for (loss, bits) in everyone_losses {
+            match kept_by(loss) {
+                Kept::Keeps => {}
+                Kept::Missing => kept = kept.difference(bits),
+                Kept::Cuts => {
+                    kept = kept.difference(bits);
+                    reach = reach.difference(bits);
+                }
+            }
+        }
         for grant in &named.grants {
             if !self.verdict(grant.node).is_effective() {
                 continue;
@@ -1971,6 +2343,61 @@ impl<'a> Ctx<'a> {
                 kept = kept.union(base.difference(cut).difference(missing));
             }
             reach = reach.union(base.difference(cut));
+            if grant.role.is_none() {
+                kept_admin |=
+                    sure && cut == RoomPermissions::NONE && missing == RoomPermissions::NONE;
+                reach_admin |= cut == RoomPermissions::NONE;
+            }
+        }
+        use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+        let verdict = |id| match self.lookup(id).map(kept_by).unwrap_or(Kept::Missing) {
+            Kept::Keeps => crate::scoped_space::judge::RecordVerdict::Keeps,
+            Kept::Missing => crate::scoped_space::judge::RecordVerdict::Missing,
+            Kept::Cuts => crate::scoped_space::judge::RecordVerdict::Cuts,
+        };
+        let everyone = self.named_override_layer(channel, Target::Everyone, named);
+        let (ak, ar, dk, dr) = everyone.at(&verdict);
+        if !kept_admin {
+            kept = kept.difference(dk).union(ak);
+        }
+        if !reach_admin {
+            reach = reach.difference(dr).union(ar);
+        }
+        had = had.union(everyone.had_allow);
+        let (mut role_ak, mut role_ar, mut role_dk, mut role_dr) = (
+            RoomPermissions::NONE,
+            RoomPermissions::NONE,
+            RoomPermissions::NONE,
+            RoomPermissions::NONE,
+        );
+        for grant in &named.grants {
+            let Some(role_id) = grant.role else { continue };
+            let layer = self.named_override_layer(channel, Target::Role { role_id }, named);
+            let (ak, ar, dk, dr) = layer.at(&verdict);
+            had = had.union(layer.had_allow);
+            let losses = self.grant_losses(grant.node, grant.role, author, incarnation, Vec::new());
+            let role_kept = losses
+                .iter()
+                .filter(|(_, _, reduction)| !*reduction)
+                .all(|(loss, _, _)| matches!(kept_by(*loss), Kept::Keeps));
+            let role_reach = losses
+                .iter()
+                .filter(|(_, _, reduction)| !*reduction)
+                .all(|(loss, _, _)| !matches!(kept_by(*loss), Kept::Cuts));
+            if role_kept {
+                role_ak = role_ak.union(ak);
+                role_dr = role_dr.union(dr);
+            }
+            if role_reach {
+                role_ar = role_ar.union(ar);
+                role_dk = role_dk.union(dk);
+            }
+        }
+        if !kept_admin {
+            kept = kept.difference(role_dk).union(role_ak);
+        }
+        if !reach_admin {
+            reach = reach.difference(role_dr).union(role_ar);
         }
         let held = if sure {
             access
@@ -2296,6 +2723,35 @@ impl<'a> Ctx<'a> {
                 (loss.device_id, loss.device_generation),
                 &loss.cutoffs,
             ),
+            Action::SpaceEveryonePermissionsSet(action) => {
+                self.require_grant(node, action.permissions)
+            }
+            Action::ChannelPermissionOverrideSet(action) => {
+                // A channel record names a Space role as an access grant to
+                // a role does: a definition of this room it rests on. Its
+                // causal past is the channel's, so it never dominates the
+                // Space-scope definition; a deleted role matches nobody.
+                if let hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role {
+                    role_id,
+                } = action.target
+                {
+                    let definition = self.named_role(node, role_id)?;
+                    self.rests_on(definition)?;
+                }
+                let standing = self.standing(node)?;
+                let verdict = self.require_channel(
+                    node,
+                    RoomPermissions::MANAGE_ROLES,
+                    Reason::RolePermissionDenied,
+                )?;
+                if !verdict.is_effective() {
+                    return Ok(verdict);
+                }
+                if !standing.holds(action.allow.union(action.deny)) {
+                    return Ok(no_effect(Reason::RoleGrantExceedsAuthor));
+                }
+                Ok(GovernanceVerdict::Effective)
+            }
             Action::RoleDefined(definition) => self.require_grant(node, definition.permissions),
             Action::RoleUpdated(update) => {
                 self.role_updated(node, update.role_id, update.permissions)
@@ -3027,7 +3483,7 @@ impl<'a> Ctx<'a> {
         }
         self.require_channel(
             node,
-            RoomPermissions::DELETE_OTHERS_MESSAGES,
+            RoomPermissions::PIN_MESSAGES,
             Reason::PinPermissionDenied,
         )
     }
@@ -3054,7 +3510,7 @@ impl<'a> Ctx<'a> {
         self.rests_on(pin)?;
         self.require_channel(
             node,
-            RoomPermissions::DELETE_OTHERS_MESSAGES,
+            RoomPermissions::PIN_MESSAGES,
             Reason::PinPermissionDenied,
         )
     }
@@ -3394,7 +3850,7 @@ impl<'a> Ctx<'a> {
     /// Whether the valid loss `loss` takes something from `account` (today's
     /// `is_loss_of`); a transfer takes the ownership of its own author (plan
     /// slice S38).
-    fn is_loss_of(&self, loss: NodeId, account: AccountId) -> bool {
+    pub(super) fn is_loss_of(&self, loss: NodeId, account: AccountId) -> bool {
         let record = self.record(loss);
         match &record.action {
             Action::DeviceRevoked(revoked) => return revoked.subject_account_id == account,
@@ -3421,6 +3877,19 @@ impl<'a> Ctx<'a> {
                 grant_account(action.appointment_operation_id) == Some(account)
             }
             Action::RoleDeleted(action) => self.assigned(action.role_id, account),
+            Action::SpaceEveryonePermissionsSet(_) => {
+                self.everyone_removed_bits(loss) != RoomPermissions::NONE
+                    && self.ever_member(account)
+            }
+            Action::ChannelPermissionOverrideSet(action) => {
+                let (allow, deny) = self.override_removed(loss);
+                (allow != RoomPermissions::NONE || deny != RoomPermissions::NONE)
+                    && match action.target {
+                        hub_core::room_permission_controls::RoomPermissionOverrideTarget::Everyone => self.ever_member(account),
+                        hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role { role_id } => self.assigned(role_id, account),
+                        _ => false,
+                    }
+            }
             Action::RoleUpdated(action) => {
                 self.removed_bits(loss) != RoomPermissions::NONE
                     && self.assigned(action.role_id, account)
@@ -3869,7 +4338,8 @@ impl<'a> Ctx<'a> {
     }
 
     pub(super) fn permission_of(&self, account: AccountId) -> Option<RoomPermissions> {
-        let (_, _, default) = self.space().ok()?;
+        self.space().ok()?;
+        let default = self.everyone_mask();
         self.current_membership(account)?;
         if self.owner() == Some(account) || self.is_admin(account) {
             return Some(RoomPermissions::ALL_ASSIGNABLE);

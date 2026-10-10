@@ -629,6 +629,12 @@ impl ScreenShareRuntime {
         self.input(key, HubInput::LinkDown { serial });
     }
 
+    /// Current sharers allowed by the Space channel's governance. DM calls
+    /// keep their call-wide policy. Updates are driven by authority changes.
+    pub(crate) fn set_stream_permissions(&self, key: ShareScopeKey, allowed: BTreeSet<StreamPeer>) {
+        self.input(key, HubInput::StreamPermissions(allowed));
+    }
+
     /// The accounts this device's account blocked, among the call's peers.
     pub(crate) fn set_blocked(&self, key: ShareScopeKey, blocked: BTreeSet<AccountId>) {
         self.input(key, HubInput::Blocked(blocked));

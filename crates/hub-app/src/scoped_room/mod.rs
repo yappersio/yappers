@@ -108,7 +108,9 @@ mod epoch_rotation_tests;
 mod g1_scenario_tests;
 #[cfg(test)]
 mod g2_scale_tests;
+mod history_backfill;
 mod key_bundle;
+mod key_bundle_sources;
 // ADR 0055 plan slices M11c and M11d, owner decision 36: live fan-out by
 // PlumTree over the room's sessions, the only live fan-out since M11d.
 mod gossip;
@@ -182,6 +184,8 @@ mod objects;
 mod connected_peers;
 mod dashboard;
 pub use connected_peers::{ScopedConnectedPeerIdentities, ScopedConnectedPeerIdentity};
+mod channel_permissions;
+pub use channel_permissions::{ScopedChannelPermissionOverride, ScopedChannelPermissions};
 mod pins;
 mod projection;
 pub use dashboard::{ScopedDashboardChannel, ScopedDashboardParticipant, ScopedSpaceDashboard};

@@ -265,6 +265,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
     switch (permission) {
       case "add_reactions":
         return "Tepki ekle";
+      case "attach_files":
+        return "Dosya ekle";
       case "view_channel":
         return "Kanalları görüntüle";
       case "send_message":
@@ -273,6 +275,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Sesli kanallara katıl";
       case "speak":
         return "Konuş";
+      case "stream":
+        return "Yayın aç";
       case "delete_others_messages":
         return "Başkalarının mesajlarını sil";
       case "kick":
@@ -291,6 +295,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Space'i yönet";
       case "moderate_messages":
         return "Mesajları denetle";
+      case "pin_messages":
+        return "Mesajları sabitle";
     }
   },
 

@@ -91,6 +91,28 @@ impl<K: PartialEq, V: PartialEq> PartialEq for Sharded<K, V> {
 impl<K: Eq, V: Eq> Eq for Sharded<K, V> {}
 
 impl<K, V> Sharded<K, V> {
+    pub(super) fn same_values_by(&self, other: &Self, equal: impl Fn(&V, &V) -> bool) -> bool
+    where
+        K: Eq,
+    {
+        self.shards
+            .iter()
+            .zip(&other.shards)
+            .all(|(left, right)| match (left, right) {
+                (None, None) => true,
+                (Some(left), Some(right)) if Arc::ptr_eq(left, right) => true,
+                (Some(left), Some(right)) => {
+                    left.len() == right.len()
+                        && left.iter().zip(right.iter()).all(
+                            |((left_key, left), (right_key, right))| {
+                                left_key == right_key && equal(left, right)
+                            },
+                        )
+                }
+                _ => false,
+            })
+    }
+
     /// Cardinality from the fixed 64 part headers, without visiting entries.
     pub(super) fn len(&self) -> usize {
         self.shards.iter().flatten().map(|shard| shard.len()).sum()

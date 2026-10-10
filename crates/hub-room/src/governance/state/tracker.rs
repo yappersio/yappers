@@ -73,6 +73,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Part {
     Record(RoomOperationId),
+    Everyone,
     Category(RoomCategoryId),
     Channel(RoomChannelId),
     Account(AccountId),
@@ -144,7 +145,7 @@ enum Contribution {
 type RecordKey = (RoomOperationId, RoomChannelId, AccountId);
 
 /// The state, and what keeping it needs (see the module documentation).
-pub(in crate::governance) struct StateTracker {
+pub(crate) struct StateTracker {
     state: Arc<GovernanceState>,
     /// Whether a change reached the state since the last apply.
     stale: bool,
@@ -155,6 +156,8 @@ pub(in crate::governance) struct StateTracker {
 /// version needs it.
 #[derive(Default)]
 struct Book {
+    #[cfg(test)]
+    permission_work: [usize; 4],
     /// The parts to compute again.
     dirty: BTreeSet<Part>,
     /// Each thing a part read, to the parts that read it.
@@ -192,6 +195,7 @@ impl StateTracker {
     /// every record `graph` holds.
     pub(in crate::governance) fn new(room_id: RoomId, graph: &Graph) -> Self {
         let mut book = Book::default();
+        book.dirty.insert(Part::Everyone);
         book.dirty.extend(
             graph
                 .by_id
@@ -233,6 +237,11 @@ impl StateTracker {
     /// The state as of the last [`Self::apply`].
     pub(in crate::governance) fn state(&self) -> Arc<GovernanceState> {
         Arc::clone(&self.state)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn permission_work(&self) -> [usize; 4] {
+        self.book.permission_work
     }
 
     pub(in crate::governance) fn into_state(self) -> GovernanceState {
@@ -325,12 +334,27 @@ impl Book {
     }
 
     fn apply(&mut self, state: &mut GovernanceState, graph: &Graph, cuts: &Cuts, now_ms: u64) {
+        #[cfg(test)]
+        {
+            self.permission_work = [0; 4];
+        }
         self.space(state, &Ctx::new(graph, cuts, now_ms));
         while let Some(part) = self.dirty.pop_first() {
+            #[cfg(test)]
+            {
+                let slot = match part {
+                    Part::Record(_) => 0,
+                    Part::Everyone => 1,
+                    Part::Channel(_) | Part::Category(_) => 2,
+                    Part::Account(_) => 3,
+                };
+                self.permission_work[slot] += 1;
+            }
             let ctx = Ctx::new(graph, cuts, now_ms);
             let mut deps = Vec::new();
             match part {
                 Part::Record(operation_id) => self.record(state, &ctx, operation_id),
+                Part::Everyone => self.everyone(state, &ctx),
                 Part::Category(category_id) => self.category(state, &ctx, category_id),
                 Part::Channel(channel_id) => self.channel(state, &ctx, channel_id),
                 Part::Account(account_id) => self.account(state, &ctx, account_id, &mut deps),
@@ -452,17 +476,43 @@ impl Book {
         let view_owner = ctx
             .owner()
             .zip(ctx.owner_incarnation().map(|node| graph.nodes[node].id()));
-        let default_mask = ctx.default_mask();
         let lost = lost_ownerships(graph, &chain);
-        if state.view.owner != view_owner
-            || state.view.default_mask != default_mask
-            || state.view.lost_ownerships != lost
-        {
+        if state.view.owner != view_owner || state.view.lost_ownerships != lost {
             let view = Arc::make_mut(&mut state.view);
             view.owner = view_owner;
-            view.default_mask = default_mask;
             view.lost_ownerships = lost;
         }
+    }
+
+    /// Shared Everyone state participates in the same dependency book as
+    /// channel and account parts. Both subject bucket changes and a previously
+    /// read version's verdict change recompute it; ordinary events read nothing.
+    fn everyone(&mut self, state: &mut GovernanceState, ctx: &Ctx<'_>) {
+        let default_mask = ctx.default_mask();
+        let everyone_had = ctx.everyone_had();
+        let everyone_losses = ctx.everyone_losses();
+        if state.view.default_mask == default_mask
+            && state.view.everyone_had == everyone_had
+            && state.view.everyone_losses == everyone_losses
+        {
+            return;
+        }
+        for loss in &state.view.everyone_losses {
+            state.permission_losses.remove(&loss.revocation_id);
+        }
+        for loss in &everyone_losses {
+            state.permission_losses.insert(
+                loss.revocation_id,
+                (
+                    None,
+                    hub_core::room_permission_controls::RoomPermissionOverrideTarget::Everyone,
+                ),
+            );
+        }
+        let view = Arc::make_mut(&mut state.view);
+        view.default_mask = default_mask;
+        view.everyone_had = everyone_had;
+        view.everyone_losses = everyone_losses;
     }
 
     // ---- Records ------------------------------------------------------
@@ -780,6 +830,29 @@ impl Book {
     /// creation's, with its current fields.
     fn channel(&mut self, state: &mut GovernanceState, ctx: &Ctx<'_>, channel: RoomChannelId) {
         let graph = ctx.graph();
+        let overrides = ctx.channel_overrides(channel);
+        let overrides = (!overrides.is_empty()).then_some(overrides);
+        if state.view.channel_overrides.get(&channel) != overrides.as_ref() {
+            if let Some(old) = state.view.channel_overrides.get(&channel) {
+                for layer in old.values() {
+                    for loss in &layer.losses {
+                        state.permission_losses.remove(&loss.revocation_id);
+                    }
+                }
+            }
+            if let Some(next) = &overrides {
+                for (target, layer) in next {
+                    for loss in &layer.losses {
+                        state
+                            .permission_losses
+                            .insert(loss.revocation_id, (Some(channel), *target));
+                    }
+                }
+            }
+            Arc::make_mut(&mut state.view)
+                .channel_overrides
+                .set(channel, overrides);
+        }
         let created = self
             .channel_creations
             .get(&channel)
@@ -1400,7 +1473,14 @@ fn member(
         );
     let member = Member {
         membership,
-        permissions: ctx.permission_of(account).unwrap_or(RoomPermissions::NONE),
+        // Only role-local powers are materialized per member. Everyone is a
+        // shared layer read by permission_of, so an edit touches no account part.
+        permissions: roles
+            .keys()
+            .filter_map(|role| state.roles.get(role))
+            .fold(RoomPermissions::NONE, |mask, role| {
+                mask.union(role.permissions)
+            }),
         admin: ctx.is_admin(account),
         appointments,
         roles,

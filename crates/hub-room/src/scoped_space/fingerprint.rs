@@ -15,19 +15,18 @@
 
 use hub_core::{
     ids::{AccountId, RoomChannelId, RoomOperationId},
+    room_permission_controls::RoomPermissionOverrideTarget,
     room_permissions::RoomPermissions,
     room_scoped_operation::derive_room_scoped_content_fingerprint,
 };
 
 use super::{ScopedChainCutoffs, judge::GovernanceView};
 
-const _: () = assert!(RoomPermissions::ALL_ASSIGNABLE.bits() <= u16::MAX as u64);
-
 /// A mask as content judging reads it: only the bits this build knows grant
-/// (P-FORWARD-COMPAT D8), and they fit two bytes, so a fingerprint stored
-/// before masks widened to `u64` stays equal.
-fn mask_bytes(mask: RoomPermissions) -> [u8; 2] {
-    ((mask.bits() & RoomPermissions::ALL_ASSIGNABLE.bits()) as u16).to_be_bytes()
+/// (P-FORWARD-COMPAT D8). Version 3 uses a wide representation for bit16
+/// and seven content needs; derived App index version3 rebuilds older rows.
+fn mask_bytes(mask: RoomPermissions) -> [u8; 8] {
+    (mask.bits() & RoomPermissions::ALL_ASSIGNABLE.bits()).to_be_bytes()
 }
 
 /// The fingerprint of `account_id`'s lanes in `channel_id` against `view`
@@ -44,11 +43,61 @@ pub fn content_fingerprint<G: GovernanceView>(
         entry
     };
     let owned = view.owner().filter(|(owner, _)| *owner == account_id);
-    let mut inputs = vec![u8::from(owned.is_some())];
+    let mut inputs = b"room-content-permissions-v3\0".to_vec();
+    inputs.push(u8::from(owned.is_some()));
     if let Some((_, membership)) = owned {
         inputs.extend(membership.as_bytes());
     }
-    inputs.extend(mask_bytes(view.default_mask()));
+    let everyone = view.everyone_permissions();
+    inputs.extend(mask_bytes(everyone.standing));
+    inputs.extend(mask_bytes(everyone.had));
+    push_set(
+        &mut inputs,
+        everyone.losses.iter().map(|grant_loss| {
+            let mut entry = loss(grant_loss.revocation_id);
+            entry.extend(mask_bytes(grant_loss.bits));
+            entry.push(u8::from(grant_loss.reduction));
+            entry
+        }),
+    );
+    let mut targets = std::collections::BTreeSet::new();
+    targets.insert(RoomPermissionOverrideTarget::Everyone);
+    for membership in view.account_incarnations(account_id) {
+        targets.extend(
+            view.incarnation_grants(account_id, membership)
+                .filter_map(|grant| grant.role_id)
+                .map(|role_id| RoomPermissionOverrideTarget::Role { role_id }),
+        );
+    }
+    push_set(
+        &mut inputs,
+        targets.into_iter().filter_map(|target| {
+            let layer = view.channel_permission_override(channel_id, target)?;
+            let mut entry = Vec::new();
+            match target {
+                RoomPermissionOverrideTarget::Everyone => entry.push(0),
+                RoomPermissionOverrideTarget::Role { role_id } => {
+                    entry.push(1);
+                    entry.extend(role_id.as_bytes());
+                }
+                RoomPermissionOverrideTarget::Unknown { .. } => return None,
+            }
+            entry.push(u8::from(layer.active));
+            entry.extend(mask_bytes(layer.allow));
+            entry.extend(mask_bytes(layer.deny));
+            entry.extend(mask_bytes(layer.had_allow));
+            push_set(
+                &mut entry,
+                layer.losses.iter().map(|override_loss| {
+                    let mut entry = loss(override_loss.revocation_id);
+                    entry.extend(mask_bytes(override_loss.dropped_allow));
+                    entry.extend(mask_bytes(override_loss.added_deny));
+                    entry
+                }),
+            );
+            Some(entry)
+        }),
+    );
     let channel_kind = view.channel_kind(channel_id).map_or(0, |kind| kind.code());
     inputs.extend(channel_kind.to_be_bytes());
     let incarnations = view.account_incarnations(account_id).map(|membership| {

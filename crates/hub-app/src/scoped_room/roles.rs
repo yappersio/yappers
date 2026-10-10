@@ -126,7 +126,8 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_room::{
-    AcceptedRoomAccountAuthority, GovernanceState, ScopedRejectReason, ScopedSpaceRole,
+    AcceptedRoomAccountAuthority, GovernanceState, GovernanceView, ScopedRejectReason,
+    ScopedSpaceRole,
 };
 
 use super::{
@@ -146,6 +147,123 @@ pub struct ScopedRoleLook {
 }
 
 impl ScopedRoomUseCases {
+    /// Replaces the Space's Everyone mask. Reductions use the existing bounded
+    /// lane statement batch; grants author exactly one governance record.
+    pub fn set_everyone_permissions(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        permissions: RoomPermissions,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        super::index::ensure_index_ready_held(&self.app, room_id)?;
+        let (author, state) = self.role_author_state(room_id)?;
+        require_grantable(&state, author.account_id(), permissions)?;
+        let action = hub_core::room_permission_controls::RoomSpaceEveryonePermissionsSetAction {
+            version: WireVersion::new(),
+            permissions,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::space_everyone_permissions_set(&action)?;
+        if permissions.contains(state.everyone_permissions().standing) {
+            self.author_role_operation(device, author, &control, now_ms)
+        } else {
+            self.author_role_revocation(device, author, &state, &control, now_ms)
+        }
+    }
+
+    /// Replaces one channel override under its own authority scope and subject clock.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_channel_permission_override(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        target: hub_core::room_permission_controls::RoomPermissionOverrideTarget,
+        allow: RoomPermissions,
+        deny: RoomPermissions,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        use hub_core::room_permission_controls::{
+            RoomChannelPermissionOverrideSetAction, RoomPermissionOverrideTarget as Target,
+        };
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        super::index::ensure_index_ready_held(&self.app, room_id)?;
+        let (author, state) = self.role_author_state(room_id)?;
+        let account_id = author.account_id();
+        super::channel_settings::require_live_channel(&state, channel_id)?;
+        if state.channel_lane_basis(channel_id, account_id).is_none() {
+            return Err(ScopedRoomError::NoChannelAccess {
+                room_id,
+                channel_id,
+                account_id,
+            });
+        }
+        require_grantable(&state, account_id, RoomPermissions::NONE)?;
+        if !state
+            .channel_permissions(account_id, channel_id)
+            .is_some_and(|held| held.contains(allow.union(deny)))
+        {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::RoleGrantExceedsAuthor,
+            ));
+        }
+        if let Target::Role { role_id } = target {
+            standing_role(&state, room_id, role_id)?;
+        }
+        let previous = state.channel_permission_override(channel_id, target);
+        let reduces = previous.map_or(deny != RoomPermissions::NONE, |layer| {
+            !allow.contains(layer.allow) || !layer.deny.contains(deny)
+        });
+        let action = RoomChannelPermissionOverrideSetAction {
+            version: WireVersion::new(),
+            target,
+            allow,
+            deny,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::channel_permission_override_set(&action)?;
+        let operation = governance::sign(
+            &self.app,
+            device,
+            authoring::channel_scope(room_id, channel_id),
+            &author,
+            &control,
+            &[],
+            now_ms,
+        )?;
+        let operation_id = operation.unsigned.operation_id;
+        let mut invalidations = role_invalidations(room_id);
+        invalidations.push(StateInvalidationScope::SpaceChannel {
+            room_id,
+            channel_id,
+        });
+        if reduces {
+            self.author_loss_batch(
+                device,
+                author,
+                vec![operation],
+                false,
+                invalidations,
+                now_ms,
+            )?;
+        } else {
+            let mut authorities = BTreeMap::new();
+            authorities.insert((room_id, account_id), author);
+            self.commit_operations(
+                room_id,
+                vec![operation],
+                Vec::new(),
+                &authorities,
+                invalidations,
+            )?;
+        }
+        Ok(operation_id)
+    }
+
     /// Defines a role named `name` whose holders get `permissions`
     /// (`ROLE_DEFINED`), with `look`. Needs `manage_roles` and every bit of
     /// `permissions` -- see the module doc's refusals. Returns the role's

@@ -316,7 +316,7 @@ impl ScopedRoomUseCases {
             });
         }
         let reacts = state
-            .permission_of(account_id)
+            .channel_permissions(account_id, channel_id)
             .is_some_and(|held| held.contains(RoomPermissions::ADD_REACTIONS));
         if !reacts {
             return Err(ScopedRoomError::Rejected(

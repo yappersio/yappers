@@ -195,29 +195,17 @@ impl Store {
         expected_cursor: Option<RoomScopedBackfillCursor>,
         next: RoomScopedBackfillCursor,
     ) -> StoreResult<bool> {
-        let Some(value) = next.encode() else {
-            return Ok(false);
-        };
         let mut write = self.database().begin_write()?;
         write.set_durability(redb::Durability::Immediate)?;
-        {
-            let windows = write.open_table(schema::ROOM_SCOPED_HISTORY_WINDOW)?;
-            let current = windows
-                .get(room.as_bytes().as_slice())?
-                .and_then(|row| RoomScopedHistoryWindow::decode(row.value()))
-                .unwrap_or_default();
-            if current != expected_window {
-                return Ok(false);
-            }
-            let mut cursors = write.open_table(schema::ROOM_SCOPED_BACKFILL_CURSORS)?;
-            let key = cursor_key(room, channel);
-            let current = cursors
-                .get(key.as_slice())?
-                .and_then(|row| RoomScopedBackfillCursor::decode(row.value()));
-            if current != expected_cursor {
-                return Ok(false);
-            }
-            cursors.insert(key.as_slice(), value.as_slice())?;
+        if !compare_cursor_in_write(
+            &write,
+            room,
+            channel,
+            expected_window,
+            expected_cursor,
+            next,
+        )? {
+            return Ok(false);
         }
         write.commit()?;
         Ok(true)
@@ -418,4 +406,37 @@ mod tests {
         );
         assert_eq!(store.room_scoped_history_window(other).unwrap(), window);
     }
+}
+
+pub(crate) fn compare_cursor_in_write(
+    write: &redb::WriteTransaction,
+    room: RoomId,
+    channel: RoomChannelId,
+    expected_window: RoomScopedHistoryWindow,
+    expected_cursor: Option<RoomScopedBackfillCursor>,
+    next: RoomScopedBackfillCursor,
+) -> StoreResult<bool> {
+    let Some(value) = next.encode() else {
+        return Ok(false);
+    };
+    {
+        let windows = write.open_table(schema::ROOM_SCOPED_HISTORY_WINDOW)?;
+        let current = windows
+            .get(room.as_bytes().as_slice())?
+            .and_then(|row| RoomScopedHistoryWindow::decode(row.value()))
+            .unwrap_or_default();
+        if current != expected_window {
+            return Ok(false);
+        }
+        let mut cursors = write.open_table(schema::ROOM_SCOPED_BACKFILL_CURSORS)?;
+        let key = cursor_key(room, channel);
+        let current = cursors
+            .get(key.as_slice())?
+            .and_then(|row| RoomScopedBackfillCursor::decode(row.value()));
+        if current != expected_cursor {
+            return Ok(false);
+        }
+        cursors.insert(key.as_slice(), value.as_slice())?;
+    }
+    Ok(true)
 }

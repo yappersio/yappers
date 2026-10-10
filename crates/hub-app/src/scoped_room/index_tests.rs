@@ -1521,7 +1521,7 @@ fn a_stale_meta_row_is_rebuilt_to_match_the_live_index() {
     assert!(!before.is_empty(), "the live index holds rows");
 
     index::force_stale_for_test(store, room_id).expect("force the meta row stale");
-    index::ensure_index_ready(&owner.app, room_id).expect("rebuild the stale room");
+    finish_index_upgrade(&owner.app, room_id);
 
     let after = index::index_rows(store).expect("read the rebuilt index");
     assert_eq!(
@@ -2400,4 +2400,835 @@ fn a_reply_to_the_local_account_is_one_unread_mention_found_once() {
         .run_decrypt_chunk(member.device(), room_id)
         .expect("run a worker transaction");
     assert_eq!(mentions(), (1, false));
+}
+
+/// Actual signed authoring, imported writer lanes, persisted jobs and DTO
+/// reads. This checks the bounded lazy path rather than a helper mirror.
+#[test]
+fn permission_override_defers_index_work_blocks_stale_reads_and_keeps_reactions_below_the_signed_cutoff()
+ {
+    use super::ScopedRoomError;
+    use hub_core::{
+        room_permission_controls::RoomPermissionOverrideTarget, room_permissions::RoomPermissions,
+    };
+    let owner = TestAccount::create("7f-lazy-owner");
+    let member = TestAccount::create("7f-lazy-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    let first = send(&owner, room_id, channel_id, "reaction target", 1_100);
+    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+    let kept = member
+        .app
+        .scoped_rooms()
+        .set_reaction(
+            member.device(),
+            room_id,
+            channel_id,
+            first.message_id,
+            THUMBS_UP,
+            true,
+            1_200,
+        )
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    assert_eq!(standing(&owner, kept), ContentStanding::Effective);
+    let clean_channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "unaffected", 1_250)
+        .unwrap();
+    let clean_message = send(&owner, room_id, clean_channel, "clean scope", 1_260);
+    let before = index::index_rows(owner.app.store()).unwrap();
+    let knobs = owner.app.scoped_room_runtime.index_knobs();
+    knobs.take_permission_pairs();
+    owner
+        .app
+        .scoped_rooms()
+        .set_channel_permission_override(
+            owner.device(),
+            room_id,
+            channel_id,
+            RoomPermissionOverrideTarget::Everyone,
+            RoomPermissions::NONE,
+            RoomPermissions::ADD_REACTIONS,
+            1_300,
+        )
+        .unwrap();
+    assert_eq!(
+        knobs.take_permission_pairs(),
+        0,
+        "admission enumerates no fingerprint pairs"
+    );
+    let after = index::index_rows(owner.app.store()).unwrap();
+    let fingerprints =
+        |rows: &std::collections::BTreeMap<(RoomScopedIndexTable, Vec<u8>), Vec<u8>>| {
+            rows.iter()
+                .filter(|((table, _), _)| *table == RoomScopedIndexTable::Fingerprints)
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+    assert_eq!(
+        fingerprints(&before),
+        fingerprints(&after),
+        "no eager per-member fingerprint writes"
+    );
+    assert!(
+        matches!(
+            index::listed_message(&owner.app, room_id, channel_id, first.message_id),
+            Err(ScopedRoomError::Pending { .. })
+        ),
+        "dirty derived DTO cannot be served"
+    );
+    assert!(!index::fallout_empty(owner.app.store(), room_id).unwrap());
+    // Room readiness recovery must not turn channelA's dirty marker into
+    // a false room-wide permission denial for clean channelB.
+    index::ensure_index_ready(&owner.app, room_id).unwrap();
+    assert!(
+        index::listed_message(&owner.app, room_id, clean_channel, clean_message.message_id)
+            .unwrap()
+            .is_some()
+    );
+    let room_owner = owner.app.scoped_rooms().room_owner(room_id).unwrap();
+    let _guard = room_owner.lock().unwrap();
+    let mut iterations = 0;
+    loop {
+        knobs.take_permission_pairs();
+        knobs.take_permission_chains();
+        let chunk = index::reconcile_permission_chunk(&owner.app, room_id).unwrap();
+        assert!(
+            knobs.take_permission_pairs() <= 8,
+            "actual pair work stays within one chunk"
+        );
+        assert!(
+            knobs.take_permission_chains() <= 8,
+            "actual chain work stays within one chunk"
+        );
+        iterations += 1;
+        assert!(iterations <= 64, "bounded fixture must complete");
+        if !chunk.pending {
+            break;
+        }
+    }
+    drop(_guard);
+    assert!(
+        index::listed_message(&owner.app, room_id, channel_id, first.message_id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        standing(&owner, kept),
+        ContentStanding::Effective,
+        "signed cutoff keeps the old reaction"
+    );
+    // A sender that has not learned the permission change still signs a
+    // later reaction. The receiver independently refuses its effect.
+    let late = member
+        .app
+        .scoped_rooms()
+        .set_reaction(
+            member.device(),
+            room_id,
+            channel_id,
+            first.message_id,
+            THUMBS_UP,
+            false,
+            1_400,
+        )
+        .unwrap();
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    assert_eq!(
+        standing(&owner, late),
+        ContentStanding::NoEffect(ScopedRejectReason::PermissionRevoked)
+    );
+    assert_index_rebuilds(&owner, room_id, "permission queue and cutoff reconciled");
+}
+
+#[test]
+fn permission_reconciliation_keeps_one_500_message_pair_bounded_and_resumes_a_persisted_cursor() {
+    use hub_core::{
+        room_permission_controls::RoomPermissionOverrideTarget, room_permissions::RoomPermissions,
+    };
+    let owner = TestAccount::create("7f-deep-pair-owner");
+    let member = TestAccount::create("7f-deep-pair-member");
+    let (room, channel) = room_with_member(&owner, &member, &[]);
+    for index in 0..500_u64 {
+        send(&member, room, channel, "retained history", 1_100 + index);
+    }
+    import_lanes_of(&member, &owner, room, channel, member.account_id());
+    let originals = lane_operations_of(&owner, room, channel, member.account_id());
+    owner
+        .app
+        .scoped_rooms()
+        .set_channel_permission_override(
+            owner.device(),
+            room,
+            channel,
+            RoomPermissionOverrideTarget::Everyone,
+            RoomPermissions::NONE,
+            RoomPermissions::ATTACH_FILES,
+            2_000,
+        )
+        .unwrap();
+    let knobs = owner.app.scoped_room_runtime.index_knobs();
+    assert_eq!(
+        knobs.take_permission_pairs(),
+        0,
+        "permission event reads no history pair"
+    );
+    let room_owner = owner.app.scoped_rooms().room_owner(room).unwrap();
+    let guard = room_owner.lock().unwrap();
+    knobs.take_permission_rows();
+    let first = index::reconcile_permission_chunk(&owner.app, room).unwrap();
+    assert!(
+        first.pending,
+        "cursor/marker remain until the actual queue completes"
+    );
+    assert!(knobs.take_permission_chains() <= 8);
+    assert!(
+        knobs.take_permission_rows() < 128,
+        "one profile chunk cannot enumerate 500 message rows"
+    );
+    drop(guard);
+    // The next chunk has no in-memory IndexBatch cursor or source tip cache;
+    // it resumes the durable row exactly, as a restarted owned worker does.
+    let guard = room_owner.lock().unwrap();
+    for _ in 0..64 {
+        knobs.take_permission_pairs();
+        knobs.take_permission_chains();
+        let chunk = index::reconcile_permission_chunk(&owner.app, room).unwrap();
+        assert!(knobs.take_permission_pairs() <= 8);
+        assert!(knobs.take_permission_chains() <= 8);
+        assert!(knobs.take_permission_rows() < 128);
+        if !chunk.pending {
+            break;
+        }
+    }
+    drop(guard);
+    assert!(index::fallout_empty(owner.app.store(), room).unwrap());
+    assert_eq!(
+        lane_operations_of(&owner, room, channel, member.account_id()),
+        originals,
+        "the cursor never changes or drops a SignedOriginal"
+    );
+    assert_index_rebuilds(&owner, room, "one deep pair reconciles from durable state");
+}
+
+#[test]
+fn pin_permission_is_independent_from_delete_others_and_preflight_authors_nothing() {
+    use super::{ScopedRoleLook, ScopedRoomError};
+    use hub_core::room_permissions::RoomPermissions;
+    let owner = TestAccount::create("7f-pin-owner");
+    let member = TestAccount::create("7f-pin-member");
+    let (room, channel) = room_with_member(&owner, &member, &[]);
+    let target = send(&owner, room, channel, "pin target", 1_100);
+    import_lanes_of(&owner, &member, room, channel, owner.account_id());
+    let role = owner
+        .app
+        .scoped_rooms()
+        .define_role(
+            owner.device(),
+            room,
+            "deletion only",
+            RoomPermissions::DELETE_OTHERS_MESSAGES,
+            ScopedRoleLook::default(),
+            1_200,
+        )
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(owner.device(), room, role, member.account_id(), 1_210)
+        .unwrap();
+    import_governance(&owner, &member, room, channel);
+    let scope = authoring::channel_scope(room, channel);
+    let before = authoring::fetch_scope_operations(member.app.store(), scope).unwrap();
+    assert!(matches!(
+        member.app.scoped_rooms().pin_message(
+            member.device(),
+            room,
+            channel,
+            target.message_id,
+            1_220
+        ),
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::PinPermissionDenied
+        ))
+    ));
+    assert_eq!(
+        authoring::fetch_scope_operations(member.app.store(), scope).unwrap(),
+        before
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .update_role(
+            owner.device(),
+            room,
+            role,
+            "pinning only",
+            RoomPermissions::PIN_MESSAGES,
+            ScopedRoleLook::default(),
+            1_230,
+        )
+        .unwrap();
+    import_governance(&owner, &member, room, channel);
+    assert!(
+        member
+            .app
+            .scoped_rooms()
+            .pin_message(member.device(), room, channel, target.message_id, 1_240)
+            .is_ok()
+    );
+}
+
+#[test]
+fn old_six_need_rows_are_version_checked_before_decode_and_rebuilt_from_unchanged_signed_originals()
+{
+    fn six_need(raw: &[u8]) -> Vec<u8> {
+        let magic = b"lane-profile-v3\0";
+        assert_eq!(&raw[..16], magic);
+        let body = &raw[16..];
+        let at = body.windows(16).position(|bytes| bytes == magic).unwrap();
+        let mut old = body[..at].to_vec();
+        let rest = &body[at + 16..];
+        let count = u32::from_be_bytes(rest[..4].try_into().unwrap());
+        old.extend(&rest[..4]);
+        let mut offset = 4;
+        for _ in 0..count {
+            old.extend(&rest[offset..offset + 8]);
+            offset += 8;
+            let reach = &rest[offset..offset + 14];
+            offset += 14;
+            old.extend(&reach[..8]);
+            old.extend(&reach[10..]);
+            let held = &rest[offset..offset + 7];
+            offset += 7;
+            old.extend(&held[..4]);
+            old.extend(&held[5..]);
+        }
+        old.extend(&rest[offset..]);
+        old
+    }
+    let owner = TestAccount::create("7f-v2-owner");
+    let member = TestAccount::create("7f-v2-member");
+    let (room, channel) = room_with_member(&owner, &member, &[]);
+    let message = send(&owner, room, channel, "retained original", 1_100);
+    let originals = lane_operations_of(&owner, room, channel, owner.account_id());
+    let store = owner.app.store();
+    let before = index::index_rows(store).unwrap();
+    let mut delta = hub_store::RoomScopedIndexDelta::for_room(room);
+    for ((table, key), raw) in &before {
+        if *table == RoomScopedIndexTable::Chains {
+            delta.put(*table, key, &six_need(raw));
+        }
+    }
+    let mut meta = 2_u32.to_be_bytes().to_vec();
+    meta.extend(0_u64.to_be_bytes());
+    delta.put(RoomScopedIndexTable::IndexMeta, room.as_bytes(), &meta);
+    store.commit_room_scoped_index(&delta).unwrap();
+    assert!(!index::index_ready(store, room));
+    assert!(
+        matches!(
+            index::listed_message(&owner.app, room, channel, message.message_id),
+            Err(super::ScopedRoomError::Pending { .. })
+        ),
+        "old arrays must not be reinterpreted as seven slots"
+    );
+    finish_index_upgrade(&owner.app, room);
+    assert!(index::index_ready(store, room));
+    assert_eq!(
+        lane_operations_of(&owner, room, channel, owner.account_id()),
+        originals
+    );
+    assert_eq!(
+        index::index_rows(store).unwrap(),
+        before,
+        "explicit derived-version rebuild restores the current rows"
+    );
+}
+
+/// Drives distinct owned transactions, preserving every old rebuild assertion.
+fn finish_index_upgrade(app: &Arc<HubApp>, room: RoomId) {
+    let owner = app.scoped_rooms().room_owner(room).unwrap();
+    for _ in 0..8192 {
+        let metrics = app.scoped_room_runtime.index_knobs();
+        metrics.take_upgrade_work();
+        metrics.take_permission_rows();
+        let held = owner.lock().unwrap();
+        let done = index::reconcile_index_upgrade_chunk(app, room).unwrap();
+        assert!(
+            metrics.take_upgrade_work() <= 8,
+            "at most eight source work records per upgrade transaction"
+        );
+        assert!(
+            metrics.take_permission_rows() < 1024,
+            "dependency receipts and row mutations are bounded too"
+        );
+        drop(held);
+        if done {
+            return;
+        }
+    }
+    panic!("bounded index upgrade did not finish");
+}
+
+fn stamp_v2_for_upgrade(store: &hub_store::Store, room: RoomId) {
+    let mut delta = hub_store::RoomScopedIndexDelta::for_room(room);
+    for ((table, key), raw) in index::index_rows(store).unwrap() {
+        if table != RoomScopedIndexTable::Chains {
+            continue;
+        }
+        let magic = b"lane-profile-v3\0";
+        assert_eq!(&raw[..16], magic);
+        let body = &raw[16..];
+        let at = body.windows(16).position(|bytes| bytes == magic).unwrap();
+        let mut old = body[..at].to_vec();
+        let rest = &body[at + 16..];
+        let count = u32::from_be_bytes(rest[..4].try_into().unwrap());
+        old.extend(&rest[..4]);
+        let mut offset = 4;
+        for _ in 0..count {
+            old.extend(&rest[offset..offset + 8]);
+            offset += 8;
+            let reach = &rest[offset..offset + 14];
+            offset += 14;
+            old.extend(&reach[..8]);
+            old.extend(&reach[10..]);
+            let held = &rest[offset..offset + 7];
+            offset += 7;
+            old.extend(&held[..4]);
+            old.extend(&held[5..]);
+        }
+        old.extend(&rest[offset..]);
+        delta.put(table, &key, &old);
+    }
+    let mut meta = 2_u32.to_be_bytes().to_vec();
+    meta.extend(0_u64.to_be_bytes());
+    delta.put(RoomScopedIndexTable::IndexMeta, room.as_bytes(), &meta);
+    store.commit_room_scoped_index(&delta).unwrap();
+}
+
+#[test]
+fn v2_upgrade_resumes_after_cold_open_and_resets_on_source_change_without_history_vector() {
+    use hub_core::{
+        room_permission_controls::RoomPermissionOverrideTarget, room_permissions::RoomPermissions,
+    };
+    let owner = TestAccount::create("7f-upgrade-cold-owner");
+    let member = TestAccount::create("7f-upgrade-cold-member");
+    let (room, channel) = room_with_member(&owner, &member, &[]);
+    for n in 0..80 {
+        send(
+            &owner,
+            room,
+            channel,
+            &format!("deep migration {n}"),
+            1_100 + n,
+        );
+    }
+    let originals = lane_operations_of(&owner, room, channel, owner.account_id());
+    let rows_before = index::index_rows(owner.app.store()).unwrap();
+    let last = originals
+        .iter()
+        .max_by_key(|op| (op.unsigned.id_body.author_seq, op.unsigned.operation_id))
+        .unwrap();
+    let original_chain = hub_store::RoomScopedAuthorChain {
+        room_id: room,
+        scope_id: hub_core::room_scope::derive_room_scope_id(&last.unsigned.id_body.scope).unwrap(),
+        author_account_id: last.unsigned.id_body.author_account_id,
+        author_device_id: last.unsigned.id_body.author_device_id,
+        author_device_generation: last.unsigned.id_body.author_device_generation,
+    };
+    let frozen_tip = owner
+        .app
+        .store()
+        .room_scoped_author_chain_tip(&original_chain)
+        .unwrap();
+    stamp_v2_for_upgrade(owner.app.store(), room);
+    let lock = owner.app.scoped_rooms().room_owner(room).unwrap();
+    for _ in 0..10 {
+        let metrics = owner.app.scoped_room_runtime.index_knobs();
+        metrics.take_upgrade_work();
+        metrics.take_permission_rows();
+        let held = lock.lock().unwrap();
+        assert!(!index::reconcile_index_upgrade_chunk(&owner.app, room).unwrap());
+        assert!(metrics.take_upgrade_work() <= 8);
+        assert!(metrics.take_permission_rows() < 1024);
+        drop(held);
+    }
+    let mut job = room.as_bytes().to_vec();
+    job.push(0x73);
+    let old_source = owner
+        .app
+        .store()
+        .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &job)
+        .unwrap()
+        .unwrap();
+    // A permission override waits for a ready index while the upgrade runs
+    // (`ensure_index_ready_held`), and so do lane records, whose v2 chain
+    // rows are unreadable until upgraded. A signed Space rename reads no
+    // lane and still moves the source the job was recorded against.
+    assert!(matches!(
+        owner.app.scoped_rooms().set_channel_permission_override(
+            owner.device(),
+            room,
+            channel,
+            RoomPermissionOverrideTarget::Everyone,
+            RoomPermissions::NONE,
+            RoomPermissions::ADD_REACTIONS,
+            2_000,
+        ),
+        Err(super::ScopedRoomError::Pending { .. })
+    ));
+    owner
+        .app
+        .scoped_rooms()
+        .rename_space(owner.device(), room, "renamed during the upgrade", 2_000)
+        .unwrap();
+    let new_revision = owner.app.store().room_scoped_revision(room).unwrap();
+    {
+        let held = lock.lock().unwrap();
+        assert!(!index::reconcile_index_upgrade_chunk(&owner.app, room).unwrap());
+        drop(held);
+    }
+    let reset = owner
+        .app
+        .store()
+        .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &job)
+        .unwrap()
+        .unwrap();
+    assert_ne!(&old_source[..8], &reset[..8]);
+    assert_eq!(
+        u64::from_be_bytes(reset[..8].try_into().unwrap()),
+        new_revision
+    );
+    assert!(!index::index_ready(owner.app.store(), room));
+    let dir = owner._dir;
+    drop(owner.unlocked);
+    drop(owner.app);
+    let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+    let unlocked = app
+        .unlock_local_device_password(&VaultPassword::new("7f-upgrade-cold-owner"), 3)
+        .unwrap();
+    assert_eq!(
+        app.store()
+            .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &job)
+            .unwrap()
+            .unwrap(),
+        reset
+    );
+    finish_index_upgrade(&app, room);
+    assert!(index::index_ready(app.store(), room));
+    assert!(
+        app.store()
+            .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &job)
+            .unwrap()
+            .is_none()
+    );
+    assert!(index::fallout_empty(app.store(), room).unwrap());
+    assert_eq!(
+        app.store()
+            .room_scoped_author_chain_tip(&original_chain)
+            .unwrap(),
+        frozen_tip
+    );
+    for original in &originals {
+        let scope =
+            hub_core::room_scope::derive_room_scope_id(&original.unsigned.id_body.scope).unwrap();
+        assert_eq!(
+            app.store()
+                .room_scoped_durable_operation(scope, original.unsigned.operation_id)
+                .unwrap()
+                .as_ref(),
+            Some(original)
+        );
+    }
+    let rows_after = index::index_rows(app.store()).unwrap();
+    for ((table, key), raw) in &rows_before {
+        if *table == RoomScopedIndexTable::ChainPositions {
+            assert_eq!(
+                rows_after.get(&(*table, key.clone())),
+                Some(raw),
+                "signed lane positions and frozen tips survive upgrade"
+            );
+        }
+    }
+    assert_eq!(
+        rows_after,
+        index::rebuild(&app, room).unwrap(),
+        "resumed migration has current-governance oracle parity"
+    );
+    drop(unlocked);
+}
+
+#[test]
+fn v2_upgrade_with_original_but_missing_derived_chain_stays_pending_without_dropping_bytes() {
+    let owner = TestAccount::create("7f-upgrade-missing-owner");
+    let member = TestAccount::create("7f-upgrade-missing-member");
+    let (room, channel) = room_with_member(&owner, &member, &[]);
+    send(&owner, room, channel, "signed evidence remains", 1_100);
+    let originals = lane_operations_of(&owner, room, channel, owner.account_id());
+    stamp_v2_for_upgrade(owner.app.store(), room);
+    let rows = index::index_rows(owner.app.store()).unwrap();
+    let chain = rows
+        .keys()
+        .find(|(table, _)| *table == RoomScopedIndexTable::Chains)
+        .unwrap()
+        .1
+        .clone();
+    let mut delta = hub_store::RoomScopedIndexDelta::for_room(room);
+    delta.delete(RoomScopedIndexTable::Chains, &chain);
+    owner.app.store().commit_room_scoped_index(&delta).unwrap();
+    let lock = owner.app.scoped_rooms().room_owner(room).unwrap();
+    let mut stopped = false;
+    for _ in 0..128 {
+        let held = lock.lock().unwrap();
+        let result = index::reconcile_index_upgrade_chunk(&owner.app, room);
+        drop(held);
+        match result {
+            Err(super::ScopedRoomError::Pending { .. }) => {
+                stopped = true;
+                break;
+            }
+            Ok(false) => {}
+            other => panic!("missing derived coverage cannot become Ready: {other:?}"),
+        }
+    }
+    assert!(stopped);
+    assert!(!index::index_ready(owner.app.store(), room));
+    assert_eq!(
+        lane_operations_of(&owner, room, channel, owner.account_id()),
+        originals
+    );
+}
+
+#[tokio::test]
+async fn attachment_permission_preflight_precedes_epoch_signing_and_actual_encryption_then_explicit_allow_stages()
+ {
+    use hub_core::{
+        room_permission_controls::RoomPermissionOverrideTarget, room_permissions::RoomPermissions,
+    };
+    let owner = TestAccount::create("7f-attach-owner");
+    let member = TestAccount::create("7f-attach-member");
+    let (room, channel) = room_with_member(&owner, &member, &[]);
+    let blobs = hub_net::FilesystemBlobStore::load(member._dir.path().join("permission-blobs"))
+        .await
+        .unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let file = source.path().join("one.bin");
+    std::fs::write(&file, b"permission bytes").unwrap();
+    let outgoing = || super::ScopedOutgoingAttachment {
+        source_path: file.clone(),
+        file_name: hub_core::content::ContentFileName::new("one.bin".to_owned()).unwrap(),
+        media_type: hub_core::wire::ContentType::new("application/octet-stream".to_owned())
+            .unwrap(),
+    };
+    owner
+        .app
+        .scoped_rooms()
+        .set_channel_permission_override(
+            owner.device(),
+            room,
+            channel,
+            RoomPermissionOverrideTarget::Everyone,
+            RoomPermissions::NONE,
+            RoomPermissions::ATTACH_FILES,
+            1_200,
+        )
+        .unwrap();
+    import_governance(&owner, &member, room, channel);
+    let scope = authoring::channel_scope(room, channel);
+    let before = authoring::fetch_scope_operations(member.app.store(), scope).unwrap();
+    assert!(matches!(
+        member
+            .app
+            .scoped_rooms()
+            .stage_attachments(
+                member.device(),
+                &blobs,
+                room,
+                channel,
+                vec![outgoing()],
+                staging.path(),
+                1_210
+            )
+            .await,
+        Err(super::ScopedRoomError::Rejected(
+            ScopedRejectReason::AttachPermissionDenied
+        ))
+    ));
+    assert_eq!(
+        authoring::fetch_scope_operations(member.app.store(), scope).unwrap(),
+        before,
+        "denied preflight must sign no epoch or publication"
+    );
+    assert_eq!(
+        std::fs::read_dir(staging.path()).unwrap().count(),
+        0,
+        "denied preflight performs no ciphertext staging"
+    );
+    for account in [&owner, &member] {
+        let lock = account.app.scoped_rooms().room_owner(room).unwrap();
+        let guard = lock.lock().unwrap();
+        for _ in 0..128 {
+            if !index::reconcile_permission_chunk(&account.app, room)
+                .unwrap()
+                .pending
+            {
+                break;
+            }
+        }
+        drop(guard);
+    }
+    owner
+        .app
+        .scoped_rooms()
+        .set_channel_permission_override(
+            owner.device(),
+            room,
+            channel,
+            RoomPermissionOverrideTarget::Everyone,
+            RoomPermissions::ATTACH_FILES,
+            RoomPermissions::NONE,
+            1_220,
+        )
+        .unwrap();
+    import_governance(&owner, &member, room, channel);
+    for account in [&owner, &member] {
+        let lock = account.app.scoped_rooms().room_owner(room).unwrap();
+        let guard = lock.lock().unwrap();
+        for _ in 0..128 {
+            if !index::reconcile_permission_chunk(&account.app, room)
+                .unwrap()
+                .pending
+            {
+                break;
+            }
+        }
+        drop(guard);
+    }
+    assert!(
+        member
+            .app
+            .scoped_rooms()
+            .stage_attachments(
+                member.device(),
+                &blobs,
+                room,
+                channel,
+                vec![outgoing()],
+                staging.path(),
+                1_230
+            )
+            .await
+            .is_ok()
+    );
+}
+
+#[test]
+fn absent_all_derived_metadata_cannot_hide_signed_sources_and_ciphertext() {
+    let owner = TestAccount::create("7f-entire-index-missing-owner");
+    let member = TestAccount::create("7f-entire-index-missing-member");
+    let (room, channel) = room_with_member(&owner, &member, &[]);
+    send(&owner, room, channel, "immutable evidence", 1_100);
+    let originals = lane_operations_of(&owner, room, channel, owner.account_id());
+    let objects: Vec<_> = originals
+        .iter()
+        .filter_map(|op| object_of(&owner, op))
+        .collect();
+    assert!(!objects.is_empty());
+    let last = originals
+        .iter()
+        .max_by_key(|op| (op.unsigned.id_body.author_seq, op.unsigned.operation_id))
+        .unwrap();
+    let chain = hub_store::RoomScopedAuthorChain {
+        room_id: room,
+        scope_id: hub_core::room_scope::derive_room_scope_id(&last.unsigned.id_body.scope).unwrap(),
+        author_account_id: last.unsigned.id_body.author_account_id,
+        author_device_id: last.unsigned.id_body.author_device_id,
+        author_device_generation: last.unsigned.id_body.author_device_generation,
+    };
+    let tip = owner
+        .app
+        .store()
+        .room_scoped_author_chain_tip(&chain)
+        .unwrap();
+    let rows = index::index_rows(owner.app.store()).unwrap();
+    let mut delta = hub_store::RoomScopedIndexDelta::for_room(room);
+    for ((table, key), _) in rows {
+        delta.delete(table, &key);
+    }
+    // index_rows inventories rebuilt tables, not the version metadata.
+    delta.delete(RoomScopedIndexTable::IndexMeta, room.as_bytes());
+    owner.app.store().commit_room_scoped_index(&delta).unwrap();
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, room.as_bytes())
+            .unwrap()
+            .is_none()
+    );
+    assert!(!index::index_ready(owner.app.store(), room));
+    assert!(matches!(
+        index::ensure_index_ready(&owner.app, room),
+        Err(super::ScopedRoomError::Pending { .. })
+    ));
+    let lock = owner.app.scoped_rooms().room_owner(room).unwrap();
+    let mut coverage_pending = false;
+    for _ in 0..128 {
+        let held = lock.lock().unwrap();
+        let result = index::reconcile_index_upgrade_chunk(&owner.app, room);
+        drop(held);
+        match result {
+            Err(super::ScopedRoomError::Pending { .. }) => {
+                coverage_pending = true;
+                break;
+            }
+            Ok(false) => {}
+            other => panic!("missing entire index must not become Ready: {other:?}"),
+        }
+    }
+    assert!(coverage_pending);
+    assert!(!index::index_ready(owner.app.store(), room));
+    assert_eq!(
+        lane_operations_of(&owner, room, channel, owner.account_id()),
+        originals
+    );
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_author_chain_tip(&chain)
+            .unwrap(),
+        tip
+    );
+    let after: Vec<_> = originals
+        .iter()
+        .filter_map(|op| object_of(&owner, op))
+        .collect();
+    assert_eq!(
+        after, objects,
+        "admitted ciphertext byte owners remain intact"
+    );
+}
+
+#[test]
+fn genuinely_empty_new_space_stamps_current_index_before_its_first_signed_admission() {
+    let owner = TestAccount::create("7f-empty-index-owner");
+    let room = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "fresh", 1_000)
+        .unwrap()
+        .room_id;
+    assert!(index::index_ready(owner.app.store(), room));
+    index::ensure_index_ready(&owner.app, room).unwrap();
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room, "first", 1_010)
+        .unwrap();
+    send(&owner, room, channel, "first content", 1_020);
+    assert!(index::index_ready(owner.app.store(), room));
+    assert_index_rebuilds(&owner, room, "empty genesis is not stuck Pending");
 }

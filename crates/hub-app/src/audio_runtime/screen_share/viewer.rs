@@ -74,7 +74,7 @@ pub(super) struct Viewer {
     /// Sound has its own sequence space; parent/key changes do not reset origins.
     origins: BTreeMap<u16, OriginWindow>,
     /// The children this device relays the stream to.
-    children: BTreeSet<StreamPeer>,
+    pub(super) children: BTreeSet<StreamPeer>,
     /// A placement under a relaying viewer this device holds no link to
     /// yet, and until when it waits for one.
     awaiting_parent: Option<(StreamParent, Instant)>,
@@ -207,6 +207,9 @@ impl ShareHub {
         if sharer == self.scope.local {
             return Err(ScreenShareError::OwnStream);
         }
+        if !self.stream_allowed(sharer) {
+            return Err(ScreenShareError::SharerUnreachable);
+        }
         if self.is_blocked(sharer) {
             return Err(ScreenShareError::Blocked);
         }
@@ -294,6 +297,12 @@ impl ShareHub {
 
     /// Asks the sharer for another parent than `parent`, saying why.
     fn ask_reparent(&mut self, parent: StreamPeer, reason: ReparentReason) {
+        let Some(sharer) = self.viewer.as_ref().map(|viewer| viewer.sharer) else {
+            return;
+        };
+        if !self.stream_allowed(sharer) {
+            return;
+        }
         let Some(viewer) = self.viewer.as_mut() else {
             return;
         };
@@ -595,6 +604,9 @@ impl ShareHub {
 
     /// `from` announced its stream, or a change of it.
     pub(super) fn viewer_info(&mut self, from: StreamPeer, info: StreamInfo) {
+        if !self.stream_allowed(from) {
+            return;
+        }
         let Some(viewer) = self.viewer.as_mut() else {
             return;
         };
@@ -665,6 +677,9 @@ impl ShareHub {
     /// holds no link to yet waits [`LINK_WAIT`] for the link, then is
     /// refused.
     pub(super) fn viewer_parent(&mut self, from: StreamPeer, parent: StreamParent) {
+        if !self.stream_allowed(from) {
+            return;
+        }
         let Some(viewer) = self.viewer.as_ref() else {
             return;
         };
@@ -703,6 +718,9 @@ impl ShareHub {
     /// The sharer hands this device a child to relay to, takes one back, or
     /// pauses or resumes one.
     pub(super) fn viewer_child(&mut self, from: StreamPeer, child: StreamChild) {
+        if !self.stream_allowed(from) {
+            return;
+        }
         let Some(viewer) = self.viewer.as_ref() else {
             return;
         };

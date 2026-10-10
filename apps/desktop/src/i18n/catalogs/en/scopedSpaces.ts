@@ -288,6 +288,8 @@ export const scopedSpacesMessages = {
     switch (permission) {
       case "add_reactions":
         return "Add reactions";
+      case "attach_files":
+        return "Attach files";
       case "view_channel":
         return "View channels";
       case "send_message":
@@ -296,6 +298,8 @@ export const scopedSpacesMessages = {
         return "Join voice";
       case "speak":
         return "Speak";
+      case "stream":
+        return "Stream";
       case "delete_others_messages":
         return "Delete others' messages";
       case "kick":
@@ -314,6 +318,8 @@ export const scopedSpacesMessages = {
         return "Manage Space";
       case "moderate_messages":
         return "Moderate messages";
+      case "pin_messages":
+        return "Pin messages";
     }
   },
 

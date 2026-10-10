@@ -1446,6 +1446,19 @@ impl ScopedRoomUseCases {
     ) -> Result<DecryptChunk, ScopedRoomError> {
         #[cfg(test)]
         let _timer = super::metrics::Timer::start(super::metrics::Phase::DecryptChunk);
+        if !index::reconcile_index_upgrade_chunk(&self.app, room_id)? {
+            return Ok(DecryptChunk {
+                emptied: false,
+                channels: BTreeSet::new(),
+            });
+        }
+        let permissions = index::reconcile_permission_chunk(&self.app, room_id)?;
+        if permissions.pending {
+            return Ok(DecryptChunk {
+                emptied: false,
+                channels: permissions.channels,
+            });
+        }
         index::drain(&self.app, room_id)?;
         let mut worker = Worker {
             uses: self,
@@ -1462,7 +1475,8 @@ impl ScopedRoomUseCases {
             .scoped_room_runtime
             .index_knobs()
             .note_derive(worker.items);
-        let channels = std::mem::take(&mut worker.channels);
+        let mut channels = std::mem::take(&mut worker.channels);
+        channels.extend(permissions.channels);
         // PERF1: derived rows do not wait for the disk, as a relayed
         // admission does not: a crash that loses this commit brings back
         // the queue rows it removed, which the next chunk derives again.
@@ -1492,6 +1506,12 @@ pub(super) fn publish_channels(app: &HubApp, room_id: RoomId, channels: &BTreeSe
     if channels.is_empty() {
         return;
     }
+    app.scoped_room_runtime
+        .bundle_sources()
+        .permission_ready(room_id, channels);
+    app.scoped_room_runtime
+        .history_backfill()
+        .index_ready_event(room_id, channels);
     let Ok(local_account_id) = app.scoped_room_runtime.local_account_id(app.store()) else {
         return;
     };
@@ -1790,4 +1810,154 @@ mod mention_tests {
         assert!(mentions_name("hello @Deniz Kaya!", "Deniz   Kaya"));
         assert!(!mentions_name("@a", "a"));
     }
+}
+
+/// State of owned permission cleanup. It is local derived data under index v3,
+/// never a wire grant or a substitute for a SignedOriginal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PermissionDerivedTask {
+    pub target: RoomOperationId,
+    pub operation: Option<RoomOperationId>,
+    pub phase: u8,
+    pub hash: [u8; EMOJI_HASH_BYTES],
+    pub emoji: String,
+    pub count: u32,
+    pub first: Option<Position>,
+    pub cursor: Option<Vec<u8>>,
+}
+impl PermissionDerivedTask {
+    pub(super) fn new(target: RoomOperationId, operation: Option<RoomOperationId>) -> Self {
+        Self {
+            target,
+            operation,
+            phase: if operation.is_some() { 4 } else { 0 },
+            hash: [0; EMOJI_HASH_BYTES],
+            emoji: String::new(),
+            count: 0,
+            first: None,
+            cursor: None,
+        }
+    }
+}
+fn permission_after(key: &[u8]) -> Vec<u8> {
+    let mut next = key.to_vec();
+    next.push(0);
+    next
+}
+/// One chunk of at most8cached rows. Returns true only after derived state is
+/// complete; scope markers remain until these jobs and the parent fallout end.
+pub(super) fn run_permission_derived(
+    rows: &mut Rows<'_>,
+    topic: RoomScopeId,
+    task: &mut PermissionDerivedTask,
+) -> Result<bool, ScopedRoomError> {
+    const CHUNK: usize = 8;
+    let mut prefix = topic.as_bytes().to_vec();
+    prefix.extend(task.target.as_bytes());
+    if task.phase < 3 {
+        let (table, length) = match task.phase {
+            0 => (Table::ReactionCache, REACTION_CACHE_KEY_BYTES),
+            1 => (Table::ReactionWinners, REACTION_WINNERS_KEY_BYTES),
+            _ => (Table::ReactionChips, REACTION_CHIPS_KEY_BYTES),
+        };
+        let (start, end) = prefix_range(&prefix, length);
+        let from = task.cursor.as_deref().map_or(start, permission_after);
+        let values = rows.range(table, &from, &end, CHUNK)?;
+        for (key, _) in &values {
+            rows.delete(table, key);
+            task.cursor = Some(key.clone());
+        }
+        if values.is_empty() {
+            task.phase += 1;
+            task.cursor = None;
+        }
+        return Ok(task.phase == 3);
+    }
+    if task.phase == 4 {
+        // Locate only8cached reactions of the original account per chunk.
+        let operation = task.operation.ok_or_else(corrupt)?;
+        let content = rows
+            .get(Table::Content, &hub_store::content_key(operation))?
+            .ok_or_else(corrupt)?;
+        let account = index::content_account(&content)?;
+        prefix.extend(account.as_bytes());
+        let (start, end) = prefix_range(&prefix, REACTION_CACHE_KEY_BYTES);
+        let from = task.cursor.as_deref().map_or(start, permission_after);
+        let values = rows.range(Table::ReactionCache, &from, &end, CHUNK)?;
+        if values.is_empty() {
+            return Ok(true);
+        }
+        for (key, value) in values {
+            task.cursor = Some(key.clone());
+            if key.get(120..) != Some(operation.as_bytes().as_slice()) {
+                continue;
+            }
+            task.hash
+                .copy_from_slice(key.get(96..112).ok_or_else(corrupt)?);
+            task.emoji = decode_cached(&value)?.1;
+            rows.delete(Table::ReactionCache, &key);
+            let winner_key = reaction_winners_key(topic, task.target, task.hash, account);
+            let winner = rows
+                .get(Table::ReactionWinners, &winner_key)?
+                .map(|raw| Winner::decode(&raw))
+                .transpose()?;
+            if winner.is_none_or(|winner| winner.operation_id != operation) {
+                return Ok(true);
+            }
+            prefix.extend(task.hash);
+            let (start, end) = prefix_range(&prefix, REACTION_CACHE_KEY_BYTES);
+            let next = rows
+                .last(Table::ReactionCache, &start, &end)?
+                .map(|(key, value)| cached_winner(&key, &value))
+                .transpose()?;
+            if let Some(next) = next {
+                rows.put(Table::ReactionWinners, &winner_key, next.encode());
+            } else {
+                rows.delete(Table::ReactionWinners, &winner_key);
+            }
+            task.phase = 5;
+            task.cursor = None;
+            task.count = 0;
+            task.first = None;
+            return Ok(false);
+        }
+        return Ok(false);
+    }
+    if task.phase == 5 {
+        prefix.extend(task.hash);
+        let (start, end) = prefix_range(&prefix, REACTION_WINNERS_KEY_BYTES);
+        let from = task.cursor.as_deref().map_or(start, permission_after);
+        let values = rows.range(Table::ReactionWinners, &from, &end, CHUNK)?;
+        for (key, value) in &values {
+            let winner = Winner::decode(value)?;
+            if winner.present {
+                task.count = task.count.saturating_add(1);
+                task.first = Some(
+                    task.first
+                        .map_or(winner.position(), |first| first.min(winner.position())),
+                );
+            }
+            task.cursor = Some(key.clone());
+        }
+        if !values.is_empty() {
+            return Ok(false);
+        }
+        let key = reaction_chips_key(topic, task.target, task.hash);
+        if task.count == 0 {
+            rows.delete(Table::ReactionChips, &key);
+        } else {
+            rows.put(
+                Table::ReactionChips,
+                &key,
+                Chip {
+                    count: task.count,
+                    first: task.first.ok_or_else(corrupt)?,
+                    emoji: task.emoji.clone(),
+                }
+                .encode(),
+            );
+        }
+        return Ok(true);
+    }
+    Err(corrupt())
 }

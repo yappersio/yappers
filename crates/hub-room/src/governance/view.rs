@@ -16,7 +16,11 @@ use hub_core::{
 };
 
 use super::sharded::Sharded;
-use crate::{AccessLevel, AccessSource, GovernanceView, GrantLosses, ScopedChainCutoffs};
+use crate::{
+    AccessLevel, AccessSource, GovernanceView, GrantLoss, GrantLosses, PermissionLayer,
+    PermissionOverrideLayer, ScopedChainCutoffs,
+};
+use hub_core::room_permission_controls::RoomPermissionOverrideTarget;
 
 /// One effective access grant of a channel, with the valid revocations of
 /// it.
@@ -43,6 +47,10 @@ pub struct GovernanceSnapshot {
     /// The owner now and the membership incarnation it owns the Space under.
     pub(super) owner: Option<(AccountId, RoomOperationId)>,
     pub(super) default_mask: RoomPermissions,
+    pub(super) everyone_had: RoomPermissions,
+    pub(super) everyone_losses: Vec<GrantLoss>,
+    pub(super) channel_overrides:
+        Sharded<RoomChannelId, BTreeMap<RoomPermissionOverrideTarget, PermissionOverrideLayer>>,
     /// Each channel to its effective creations' types.
     pub(super) channels: Sharded<RoomChannelId, BTreeMap<RoomOperationId, RoomChannelType>>,
     /// Each account's effective incarnations, to the valid denials taking
@@ -73,6 +81,9 @@ impl GovernanceSnapshot {
         Self {
             owner: None,
             default_mask: RoomPermissions::NONE,
+            everyone_had: RoomPermissions::NONE,
+            everyone_losses: Vec::new(),
+            channel_overrides: Sharded::default(),
             channels: Sharded::default(),
             incarnations: Sharded::default(),
             grants: Sharded::default(),
@@ -100,6 +111,9 @@ impl GovernanceSnapshot {
         compare!(
             owner,
             default_mask,
+            everyone_had,
+            everyone_losses,
+            channel_overrides,
             channels,
             incarnations,
             grants,
@@ -134,7 +148,21 @@ impl GovernanceView for GovernanceSnapshot {
     fn default_mask(&self) -> RoomPermissions {
         self.default_mask
     }
+    fn everyone_permissions(&self) -> PermissionLayer<'_> {
+        PermissionLayer {
+            standing: self.default_mask,
+            had: self.everyone_had,
+            losses: &self.everyone_losses,
+        }
+    }
 
+    fn channel_permission_override(
+        &self,
+        channel: RoomChannelId,
+        target: RoomPermissionOverrideTarget,
+    ) -> Option<&PermissionOverrideLayer> {
+        self.channel_overrides.get(&channel)?.get(&target)
+    }
     fn channel_kind(&self, channel_id: RoomChannelId) -> Option<RoomChannelType> {
         self.channels.get(&channel_id)?.values().next().copied()
     }

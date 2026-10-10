@@ -324,21 +324,23 @@ fn governance_header_rejects_oversize() {
     ));
 }
 
-/// P-FORWARD-COMPAT slice 4: a subject tag past the twenty this build knows
-/// is followed by its body as one length-prefixed byte string, which decodes
+/// P-FORWARD-COMPAT slice 4: a subject tag this build does not know is
+/// followed by its body as one length-prefixed byte string, which decodes
 /// as `Unknown`, re-encodes byte for byte and is kept within its bound; a
-/// known tag cut short is still malformed.
+/// known tag cut short is still malformed. P-ROLE-PERMISSIONS-2 allocated
+/// tags 21 (Everyone) and 23 (channel permission override) in that same
+/// opaque framing, so the unknown tag here is 24.
 #[test]
 fn subject_key_reads_an_unknown_tag_as_opaque() {
-    // varint(21), then a three-byte body.
-    let unknown = vec![0x15, 0x03, 0xaa, 0xbb, 0xcc];
+    // varint(24), then a three-byte body.
+    let unknown = vec![0x18, 0x03, 0xaa, 0xbb, 0xcc];
     let key = decode_canonical_body::<SubjectKey>(&unknown).unwrap();
     let SubjectKey::Unknown { tag, body } = key else {
         panic!("an unknown tag decodes as unknown: {key:?}");
     };
-    assert_eq!(tag, 21);
+    assert_eq!(tag, 24);
     assert_eq!(body.as_slice(), &[0xaa, 0xbb, 0xcc]);
-    assert_eq!(key.unknown_code(), Some(21));
+    assert_eq!(key.unknown_code(), Some(24));
     assert_eq!(encode_canonical_body(&key).unwrap(), unknown);
 
     let mut oversize = vec![0x14, u8::try_from(UNKNOWN_SUBJECT_BODY_BYTES + 1).unwrap()];
@@ -415,7 +417,7 @@ fn a_record_this_build_cannot_apply_decodes_as_unknown() {
     let mut writes = known.header.writes.as_slice().to_vec();
     writes.push(SubjectWrite {
         subject: SubjectKey::Unknown {
-            tag: 23,
+            tag: 25,
             body: UnknownSubjectBody::new(&[1, 2]).unwrap(),
         },
         supersedes: BoundedVec::new(Vec::new()).unwrap(),
@@ -431,7 +433,7 @@ fn a_record_this_build_cannot_apply_decodes_as_unknown() {
         decoded,
         DecodedRoomScopedControlAction::Unknown(RoomScopedUnknownAction {
             kind: action_space_archived().kind,
-            part: UnknownGovernancePart::Subject(23),
+            part: UnknownGovernancePart::Subject(25),
         })
     );
 }

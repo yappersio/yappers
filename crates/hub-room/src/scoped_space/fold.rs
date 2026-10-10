@@ -501,6 +501,8 @@
 //! judged against ([`content_fingerprint`]). This fold's own content
 //! judgment is the judge's in the fold's reading.
 
+use hub_core::room_permission_controls::RoomPermissionOverrideTarget;
+
 use std::{
     fmt,
     sync::{Arc, OnceLock},
@@ -838,6 +840,31 @@ impl ScopedSpacePlace {
         }
     }
 
+    /// [`Self::of`] measured on `operation`'s own scope: for a channel
+    /// record, the positions of that channel's chains in its causal past.
+    /// Two such places compare only within one scope.
+    fn in_own_scope(state: &ScopedSpaceState, operation: &SignedRoomScopedOperation) -> Self {
+        let body = &operation.unsigned.id_body;
+        let mut seen = BTreeMap::new();
+        for ancestor_id in causal_past(state, operation) {
+            let Some(ancestor) = state.admitted.get(&ancestor_id) else {
+                continue;
+            };
+            let ancestor = &ancestor.unsigned.id_body;
+            if ancestor.scope != body.scope {
+                continue;
+            }
+            let position = seen.entry(space_chain(ancestor)).or_insert(0);
+            *position = ancestor.author_seq.max(*position);
+        }
+        Self {
+            chain: space_chain(body),
+            author_seq: body.author_seq,
+            seen: Arc::new(seen),
+            created_at_ms: body.created_at_ms,
+        }
+    }
+
     /// Whether this operation's author had seen the operation at `other`.
     fn has_seen(&self, other: &Self) -> bool {
         holds_position(&self.seen, other.chain, other.author_seq)
@@ -868,6 +895,116 @@ struct ScopedRoleWrite {
     /// drops (ADR 0055 plan slice S34a): what an update reducing the mask
     /// takes from every holder. None for a definition.
     removed: RoomPermissions,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedPermissionWrite {
+    allow: RoomPermissions,
+    deny: RoomPermissions,
+    place: ScopedSpacePlace,
+    removed_allow: RoomPermissions,
+    added_deny: RoomPermissions,
+}
+
+type OverrideWrites = BTreeMap<
+    (RoomChannelId, RoomPermissionOverrideTarget),
+    BTreeMap<RoomOperationId, ScopedPermissionWrite>,
+>;
+
+fn permission_frontier<'a>(
+    writes: &'a BTreeMap<RoomOperationId, ScopedPermissionWrite>,
+) -> Vec<(RoomOperationId, &'a ScopedPermissionWrite)> {
+    writes
+        .iter()
+        .filter(|(id, write)| {
+            !writes
+                .iter()
+                .any(|(other_id, other)| other_id != *id && other.place.has_seen(&write.place))
+        })
+        .map(|(id, write)| (*id, write))
+        .collect()
+}
+
+fn permission_pair(
+    writes: &BTreeMap<RoomOperationId, ScopedPermissionWrite>,
+    fallback: RoomPermissions,
+) -> (RoomPermissions, RoomPermissions) {
+    let latest = permission_frontier(writes);
+    (
+        latest
+            .iter()
+            .map(|(_, write)| write.allow)
+            .reduce(RoomPermissions::intersection)
+            .unwrap_or(fallback),
+        latest
+            .iter()
+            .fold(RoomPermissions::NONE, |deny, (_, write)| {
+                deny.union(write.deny)
+            }),
+    )
+}
+
+fn everyone_layer(
+    writes: &BTreeMap<RoomOperationId, ScopedPermissionWrite>,
+    genesis: RoomPermissions,
+) -> (RoomPermissions, RoomPermissions, Vec<GrantLoss>) {
+    let standing = permission_pair(writes, genesis).0;
+    let had = writes
+        .values()
+        .fold(genesis, |mask, write| mask.union(write.allow));
+    let losses = writes
+        .iter()
+        .filter_map(|(id, write)| {
+            let restored = writes
+                .iter()
+                .filter(|(other_id, other)| *other_id != id && other.place.has_seen(&write.place))
+                .fold(RoomPermissions::NONE, |mask, (_, other)| {
+                    mask.union(other.allow)
+                });
+            let bits = write.removed_allow.difference(restored);
+            (bits != RoomPermissions::NONE).then_some(GrantLoss {
+                revocation_id: *id,
+                bits,
+                reduction: true,
+            })
+        })
+        .collect();
+    (standing, had, losses)
+}
+
+fn override_layer(
+    writes: &BTreeMap<RoomOperationId, ScopedPermissionWrite>,
+) -> super::judge::PermissionOverrideLayer {
+    let (allow, deny) = permission_pair(writes, RoomPermissions::NONE);
+    let had_allow = writes
+        .values()
+        .fold(RoomPermissions::NONE, |mask, write| mask.union(write.allow));
+    let losses = writes
+        .iter()
+        .filter_map(|(id, write)| {
+            let (mut dropped_allow, mut added_deny) = (write.removed_allow, write.added_deny);
+            for (_, later) in writes
+                .iter()
+                .filter(|(other_id, other)| *other_id != id && other.place.has_seen(&write.place))
+            {
+                dropped_allow = dropped_allow.difference(later.allow);
+                added_deny = added_deny.intersection(later.deny);
+            }
+            (dropped_allow != RoomPermissions::NONE || added_deny != RoomPermissions::NONE)
+                .then_some(super::judge::PermissionOverrideLoss {
+                    revocation_id: *id,
+                    dropped_allow,
+                    added_deny,
+                })
+        })
+        .collect();
+    super::judge::PermissionOverrideLayer {
+        active: true,
+        allow,
+        deny,
+        had_allow,
+        losses,
+    }
 }
 
 /// One role whose definition has effect (ADR 0055 plan slice S33a, owner
@@ -973,6 +1110,8 @@ struct ScopedEnforcement {
     denials: BTreeMap<RoomOperationId, ScopedSpaceDenial>,
     records: BTreeMap<RecordKey, ScopedRevocationRecord>,
     roles: BTreeMap<RoomOperationId, ScopedRoleRecord>,
+    everyone_writes: BTreeMap<RoomOperationId, ScopedPermissionWrite>,
+    override_writes: OverrideWrites,
     role_removals: BTreeMap<RoomOperationId, ScopedRoleRemoval>,
     access_revocations: BTreeMap<RoomOperationId, ScopedAccessRevocation>,
     device_losses: DeviceLosses,
@@ -993,6 +1132,12 @@ impl ScopedEnforcement {
             operations.extend(role.writes.keys().copied());
             operations.extend(role.deletions.keys().copied());
         }
+        operations.extend(self.everyone_writes.keys().copied());
+        operations.extend(
+            self.override_writes
+                .values()
+                .flat_map(|writes| writes.keys().copied()),
+        );
         operations.extend(self.role_removals.keys().copied());
         operations.extend(self.access_revocations.keys().copied());
         operations.extend(self.device_losses.by_id.keys().copied());
@@ -1140,6 +1285,8 @@ pub struct ScopedSpaceState {
     /// Every role whose definition has effect, keyed by role id, with its
     /// writes and deletions (ADR 0055 plan slice S33a, owner decision 30).
     roles: BTreeMap<RoomOperationId, ScopedRoleRecord>,
+    everyone_writes: BTreeMap<RoomOperationId, ScopedPermissionWrite>,
+    override_writes: OverrideWrites,
     /// Every role assignment and Admin appointment with effect, keyed by its
     /// own operation id, ended or not.
     role_grants: BTreeMap<RoomOperationId, ScopedRoleGrant>,
@@ -1215,6 +1362,8 @@ impl ScopedSpaceState {
             revocation_records: BTreeMap::new(),
             device_losses: DeviceLosses::default(),
             roles: BTreeMap::new(),
+            everyone_writes: BTreeMap::new(),
+            override_writes: BTreeMap::new(),
             role_grants: BTreeMap::new(),
             role_removals: BTreeMap::new(),
             transfers: BTreeMap::new(),
@@ -1614,6 +1763,51 @@ impl ScopedSpaceState {
                 unrecorded.insert((revocation_id, *account_id));
             }
         }
+        let index = self.loss_index();
+        let mut candidates: BTreeSet<_> =
+            content_lanes.iter().map(|(account, _)| *account).collect();
+        candidates.extend(self.channel_authority_authors(channel_id));
+        candidates.extend(
+            self.channel_access_grants
+                .keys()
+                .filter(|(channel, _)| *channel == channel_id)
+                .map(|(_, account)| *account),
+        );
+        let mut shared: BTreeSet<_> = index
+            .everyone_losses
+            .iter()
+            .filter(|loss| {
+                loss.bits.intersection(
+                    RoomPermissions::VIEW_CHANNEL
+                        .union(RoomPermissions::SEND_MESSAGE)
+                        .union(RoomPermissions::ADD_REACTIONS)
+                        .union(RoomPermissions::DELETE_OTHERS_MESSAGES)
+                        .union(RoomPermissions::MANAGE_CHANNELS)
+                        .union(RoomPermissions::MANAGE_ROLES)
+                        .union(RoomPermissions::MODERATE_MESSAGES)
+                        .union(RoomPermissions::CHANNEL_OVERRIDABLE),
+                ) != RoomPermissions::NONE
+            })
+            .map(|loss| loss.revocation_id)
+            .collect();
+        for ((channel, _), layer) in &index.overrides {
+            if *channel == channel_id {
+                shared.extend(layer.losses.iter().map(|loss| loss.revocation_id));
+            }
+        }
+        for account in candidates {
+            for loss in &shared {
+                if self.loss_incarnations(*loss, account).is_empty() || self.statement_free(*loss) {
+                    continue;
+                }
+                let key = (*loss, channel_id, account);
+                if !self.revocation_records.contains_key(&key)
+                    && !self.enforced.records.contains_key(&key)
+                {
+                    unrecorded.insert((*loss, account));
+                }
+            }
+        }
         unrecorded
     }
 
@@ -1631,9 +1825,9 @@ impl ScopedSpaceState {
     pub fn loss_subjects(&self, revocation_id: RoomOperationId) -> BTreeSet<AccountId> {
         self.loss_index()
             .accounts
-            .iter()
-            .filter(|(_, losses)| !losses.taken_incarnations(revocation_id).is_empty())
-            .map(|(account_id, _)| *account_id)
+            .keys()
+            .copied()
+            .filter(|account| !self.loss_incarnations(revocation_id, *account).is_empty())
             .collect()
     }
 
@@ -1653,11 +1847,47 @@ impl ScopedSpaceState {
         revocation_id: RoomOperationId,
         subject_account_id: AccountId,
     ) -> BTreeSet<RoomOperationId> {
-        self.loss_index()
-            .accounts
-            .get(&subject_account_id)
-            .map(|losses| losses.taken_incarnations(revocation_id))
-            .unwrap_or_default()
+        if self
+            .enforced_owner()
+            .is_some_and(|(owner, _)| owner == subject_account_id)
+        {
+            return BTreeSet::new();
+        }
+        let index = self.loss_index();
+        let Some(account) = index.accounts.get(&subject_account_id) else {
+            return BTreeSet::new();
+        };
+        let mut incarnations = account.taken_incarnations(revocation_id);
+        if index
+            .everyone_losses
+            .iter()
+            .any(|loss| loss.revocation_id == revocation_id)
+        {
+            incarnations.extend(account.incarnations.keys().copied());
+        }
+        for ((_, target), layer) in &index.overrides {
+            if !layer
+                .losses
+                .iter()
+                .any(|loss| loss.revocation_id == revocation_id)
+            {
+                continue;
+            }
+            match target {
+                RoomPermissionOverrideTarget::Everyone => {
+                    incarnations.extend(account.incarnations.keys().copied())
+                }
+                RoomPermissionOverrideTarget::Role { role_id } => incarnations.extend(
+                    account
+                        .grants
+                        .values()
+                        .filter(|grant| grant.role_id == Some(*role_id))
+                        .map(|grant| grant.membership_operation_id),
+                ),
+                RoomPermissionOverrideTarget::Unknown { .. } => {}
+            }
+        }
+        incarnations
     }
 
     /// Every account with an operation in `channel_id`'s own authority scope
@@ -1727,13 +1957,41 @@ impl ScopedSpaceState {
         if self.owner_account_id() == Some(account_id) || self.is_admin(account_id) {
             return Some(RoomPermissions::ALL_ASSIGNABLE);
         }
-        let mut held = genesis.default_member_permissions;
+        let mut held = permission_pair(&self.everyone_writes, genesis.default_member_permissions).0;
         for role_id in self.member_roles(account_id) {
             if let Some(role) = self.role(role_id) {
                 held = held.union(role.permissions);
             }
         }
         Some(held)
+    }
+
+    pub fn channel_permissions(
+        &self,
+        account: AccountId,
+        channel: RoomChannelId,
+    ) -> Option<RoomPermissions> {
+        self.channel_type(channel)?;
+        let mut mask = self.permission_of(account)?;
+        if self.owner_account_id() == Some(account) || self.is_admin(account) {
+            return Some(mask);
+        }
+        if let Some(layer) =
+            self.channel_permission_override(channel, RoomPermissionOverrideTarget::Everyone)
+        {
+            mask = mask.difference(layer.deny).union(layer.allow);
+        }
+        let (mut allow, mut deny) = (RoomPermissions::NONE, RoomPermissions::NONE);
+        for role_id in self.member_roles(account) {
+            if let Some(layer) = self.channel_permission_override(
+                channel,
+                RoomPermissionOverrideTarget::Role { role_id },
+            ) {
+                allow = allow.union(layer.allow);
+                deny = deny.union(layer.deny);
+            }
+        }
+        Some(mask.difference(deny).union(allow))
     }
 
     /// Whether the account is a system Admin (ADR 0055 plan slice S33a,
@@ -1921,6 +2179,8 @@ impl ScopedSpaceState {
             denials: self.denials.clone(),
             records: self.revocation_records.clone(),
             roles: role_changes(&self.roles),
+            everyone_writes: self.everyone_writes.clone(),
+            override_writes: self.override_writes.clone(),
             role_removals: self.role_removals.clone(),
             access_revocations: self.access_revocations.clone(),
             device_losses: self.device_losses.clone(),
@@ -2340,6 +2600,29 @@ impl ScopedSpaceState {
                     .get(&action.role_id)
                     .is_some_and(|role| role.deletions.contains_key(&revocation_id));
                 deleted && assigned(action.role_id)
+            }
+            Ok(DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)) => {
+                self.everyone_writes
+                    .get(&revocation_id)
+                    .is_some_and(|write| write.removed_allow != RoomPermissions::NONE)
+                    && self.ever_member(subject)
+            }
+            Ok(DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(action)) => {
+                self.override_writes
+                    .get(&(
+                        revocation.unsigned.id_body.scope.channel_id.unwrap(),
+                        action.target,
+                    ))
+                    .and_then(|writes| writes.get(&revocation_id))
+                    .is_some_and(|write| {
+                        write.removed_allow != RoomPermissions::NONE
+                            || write.added_deny != RoomPermissions::NONE
+                    })
+                    && match action.target {
+                        RoomPermissionOverrideTarget::Everyone => self.ever_member(subject),
+                        RoomPermissionOverrideTarget::Role { role_id } => assigned(role_id),
+                        RoomPermissionOverrideTarget::Unknown { .. } => false,
+                    }
             }
             Ok(DecodedRoomScopedControlAction::RoleUpdated(action)) => {
                 let reduces = self
@@ -3028,6 +3311,8 @@ fn admit_enforcing(
             denials: attempt.denials.clone(),
             records: attempt.revocation_records.clone(),
             roles: role_changes(&attempt.roles),
+            everyone_writes: attempt.everyone_writes.clone(),
+            override_writes: attempt.override_writes.clone(),
             role_removals: attempt.role_removals.clone(),
             access_revocations: attempt.access_revocations.clone(),
             device_losses: attempt.device_losses.clone(),
@@ -3323,6 +3608,39 @@ fn authorize_governance(
         }
         DecodedRoomScopedControlAction::RevocationCutoff(action) => {
             authorize_revocation_cutoff(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(action) => {
+            require_grant(state, operation, action.permissions)
+        }
+        DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(action) => {
+            // As an access grant to a role: the channel record's causal
+            // past is the channel's, never the Space role's definition.
+            if let RoomPermissionOverrideTarget::Role { role_id } = action.target {
+                if let Err(verdict) = granted_role_standing(state, operation, role_id) {
+                    return verdict;
+                }
+            }
+            let authority = require_channel_permission(
+                state,
+                operation,
+                RoomPermissions::MANAGE_ROLES,
+                ScopedRejectReason::RolePermissionDenied,
+            );
+            if authority != ScopedAuthorization::Admit {
+                return authority;
+            }
+            let Some(_channel) = operation.unsigned.id_body.scope.channel_id else {
+                return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+            };
+            let standing = governance_standing(state, operation);
+            if !standing
+                .kept
+                .is_some_and(|mask| mask.contains(action.allow.union(action.deny)))
+            {
+                ScopedAuthorization::NoEffect(ScopedRejectReason::RoleGrantExceedsAuthor)
+            } else {
+                ScopedAuthorization::Admit
+            }
         }
         DecodedRoomScopedControlAction::RoleDefined(action) => {
             authorize_role_defined(state, operation, &action)
@@ -4494,7 +4812,7 @@ fn authorize_message_pinned(
     require_channel_permission(
         state,
         operation,
-        RoomPermissions::DELETE_OTHERS_MESSAGES,
+        RoomPermissions::PIN_MESSAGES,
         ScopedRejectReason::PinPermissionDenied,
     )
 }
@@ -4536,7 +4854,7 @@ fn authorize_message_unpinned(
     require_channel_permission(
         state,
         operation,
-        RoomPermissions::DELETE_OTHERS_MESSAGES,
+        RoomPermissions::PIN_MESSAGES,
         ScopedRejectReason::PinPermissionDenied,
     )
 }
@@ -4836,9 +5154,13 @@ fn granted_at(
     let default = state
         .default_member_permissions()
         .unwrap_or(RoomPermissions::NONE);
+    let mut writes = state.enforced.everyone_writes.clone();
+    writes.extend(state.everyone_writes.clone());
+    writes.retain(|_, write| view.revoked_by(&write.place));
+    let (everyone, had, _) = everyone_layer(&writes, default);
     let mut granted = Granted {
-        kept: default,
-        had: default,
+        kept: everyone,
+        had,
     };
     for grant in state.role_grants.values() {
         if grant.account_id != author || ended.contains(&grant.membership_operation_id) {
@@ -4972,12 +5294,32 @@ impl<'a> RoleView<'a> {
 /// ones it admitted. Channel access revocations (plan slice S34c) count the
 /// same way: the ones the previous pass admitted, each a loss of its grant's
 /// access for every subject of the grant.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ScopedLossIndex {
+    everyone_standing: RoomPermissions,
+    everyone_had: RoomPermissions,
+    everyone_losses: Vec<GrantLoss>,
+    overrides: BTreeMap<
+        (RoomChannelId, RoomPermissionOverrideTarget),
+        super::judge::PermissionOverrideLayer,
+    >,
     accounts: BTreeMap<AccountId, AccountLosses>,
     /// Each channel access grant to the revocations of it the previous pass
     /// admitted.
     grant_revocations: BTreeMap<RoomOperationId, Vec<RoomOperationId>>,
+}
+
+impl Default for ScopedLossIndex {
+    fn default() -> Self {
+        Self {
+            everyone_standing: RoomPermissions::NONE,
+            everyone_had: RoomPermissions::NONE,
+            everyone_losses: Vec::new(),
+            overrides: BTreeMap::new(),
+            accounts: BTreeMap::new(),
+            grant_revocations: BTreeMap::new(),
+        }
+    }
 }
 
 /// One account's sources of permission and their losses (see
@@ -5354,9 +5696,33 @@ impl ScopedLossIndex {
                 .devices
                 .insert(loss_id);
         }
+        let genesis = state
+            .default_member_permissions()
+            .unwrap_or(RoomPermissions::NONE);
+        let (everyone_standing, everyone_had, everyone_losses) =
+            everyone_layer(&enforced.everyone_writes, genesis);
+        let overrides = enforced
+            .override_writes
+            .iter()
+            .map(|(target, writes)| {
+                let mut layer = override_layer(writes);
+                layer.active = match target.1 {
+                    RoomPermissionOverrideTarget::Role { role_id } => state
+                        .known_role(role_id)
+                        .is_some_and(|role| role.deletions.is_empty()),
+                    RoomPermissionOverrideTarget::Everyone => true,
+                    RoomPermissionOverrideTarget::Unknown { .. } => false,
+                };
+                (*target, layer)
+            })
+            .collect();
         Self {
             accounts,
             grant_revocations,
+            everyone_standing,
+            everyone_had,
+            everyone_losses,
+            overrides,
         }
     }
 }
@@ -5419,6 +5785,23 @@ impl GovernanceView for ScopedSpaceState {
     fn default_mask(&self) -> RoomPermissions {
         self.default_member_permissions()
             .unwrap_or(RoomPermissions::NONE)
+    }
+
+    fn everyone_permissions(&self) -> super::judge::PermissionLayer<'_> {
+        let index = self.loss_index();
+        super::judge::PermissionLayer {
+            standing: index.everyone_standing,
+            had: index.everyone_had,
+            losses: &index.everyone_losses,
+        }
+    }
+
+    fn channel_permission_override(
+        &self,
+        channel: RoomChannelId,
+        target: RoomPermissionOverrideTarget,
+    ) -> Option<&super::judge::PermissionOverrideLayer> {
+        self.loss_index().overrides.get(&(channel, target))
     }
 
     fn channel_kind(&self, channel_id: RoomChannelId) -> Option<RoomChannelType> {
@@ -5763,7 +6146,19 @@ fn channel_standing(
         return lost();
     }
     let member = held.values().any(|sure| *sure);
-    let (mut kept, mut reach, mut had) = (default, default, default);
+    let everyone = state.everyone_permissions();
+    let bits = everyone.bits(&verdict);
+    let (mut kept, mut reach, mut had) = (bits.kept, bits.reach, everyone.had);
+    let owned = state
+        .enforced_owner()
+        .is_some_and(|(owner, membership)| owner == author && held.contains_key(&membership));
+    let mut kept_admin = owned;
+    let mut reach_admin = owned;
+    if owned {
+        kept = RoomPermissions::ALL_ASSIGNABLE;
+        reach = kept;
+        had = kept;
+    }
     for grant in losses.grants.values() {
         let Some(sure) = held.get(&grant.membership_operation_id) else {
             continue;
@@ -5774,6 +6169,67 @@ fn channel_standing(
         }
         reach = reach.union(bits.reach);
         had = had.union(grant.had);
+        if grant.role_id.is_none() {
+            kept_admin |= *sure && bits.kept.contains(RoomPermissions::ALL_ASSIGNABLE);
+            reach_admin |= bits.reach.contains(RoomPermissions::ALL_ASSIGNABLE);
+        }
+    }
+    if let Some(layer) =
+        state.channel_permission_override(channel_id, RoomPermissionOverrideTarget::Everyone)
+    {
+        let (ak, ar, dk, dr) = layer.at(&verdict);
+        if !kept_admin {
+            kept = kept.difference(dk).union(ak);
+        }
+        if !reach_admin {
+            reach = reach.difference(dr).union(ar);
+        }
+        had = had.union(layer.had_allow);
+    }
+    let (mut ak, mut ar, mut dk, mut dr) = (
+        RoomPermissions::NONE,
+        RoomPermissions::NONE,
+        RoomPermissions::NONE,
+        RoomPermissions::NONE,
+    );
+    for grant in losses.grants.values() {
+        let Some(role_id) = grant.role_id else {
+            continue;
+        };
+        let Some(sure) = held.get(&grant.membership_operation_id) else {
+            continue;
+        };
+        let role_kept = *sure
+            && grant
+                .losses
+                .iter()
+                .filter(|loss| !loss.reduction)
+                .all(|loss| verdict(loss.revocation_id) == RecordVerdict::Keeps);
+        let role_reach = grant
+            .losses
+            .iter()
+            .filter(|loss| !loss.reduction)
+            .all(|loss| verdict(loss.revocation_id) != RecordVerdict::Cuts);
+        if let Some(layer) = state
+            .channel_permission_override(channel_id, RoomPermissionOverrideTarget::Role { role_id })
+        {
+            let (a, b, c, d) = layer.at(&verdict);
+            if role_kept {
+                ak = ak.union(a);
+                dr = dr.union(d);
+            }
+            if role_reach {
+                ar = ar.union(b);
+                dk = dk.union(c);
+            }
+            had = had.union(layer.had_allow);
+        }
+    }
+    if !kept_admin {
+        kept = kept.difference(dk).union(ak);
+    }
+    if !reach_admin {
+        reach = reach.difference(dr).union(ar);
     }
     let mut access = ChannelAccess::NONE;
     for (founding, sure) in &held {
@@ -6883,7 +7339,15 @@ fn publication_standing(
     let writes = standing
         .access
         .verdict(AccessLevel::Write, ScopedRejectReason::ChannelReadOnly);
-    match both(sends, writes) {
+    let attachments = if publication.kind == ChannelPublicationKind::ATTACHMENT {
+        standing.verdict(
+            RoomPermissions::ATTACH_FILES,
+            ScopedRejectReason::AttachPermissionDenied,
+        )
+    } else {
+        ScopedAuthorization::Admit
+    };
+    match both(both(sends, attachments), writes) {
         ScopedAuthorization::Admit => Ok(()),
         verdict => Err(verdict),
     }
@@ -7922,6 +8386,59 @@ fn apply_admitted_governance(
         // drops of the mask it had seen -- the writes of the role in its own
         // causal past, all admitted before it -- is what it takes from the
         // role's holders (ADR 0055 plan slice S34a).
+        DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(action) => {
+            let place = ScopedSpacePlace::of(state, operation);
+            let seen: BTreeMap<_, _> = state
+                .everyone_writes
+                .iter()
+                .filter(|(_, write)| place.has_seen(&write.place))
+                .map(|(id, write)| (*id, write.clone()))
+                .collect();
+            let genesis = state
+                .default_member_permissions()
+                .unwrap_or(RoomPermissions::NONE);
+            let removed_allow = permission_pair(&seen, genesis)
+                .0
+                .difference(action.permissions);
+            state.everyone_writes.insert(
+                operation_id,
+                ScopedPermissionWrite {
+                    allow: action.permissions,
+                    deny: RoomPermissions::NONE,
+                    place,
+                    removed_allow,
+                    added_deny: RoomPermissions::NONE,
+                },
+            );
+        }
+        DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(action) => {
+            // An override's versions are channel records: which of them it
+            // had seen is measured on the channel's own chains, not the
+            // Space's (a Space place would compare unrelated positions).
+            let place = ScopedSpacePlace::in_own_scope(state, operation);
+            if let Some(channel) = body.scope.channel_id {
+                let writes = state
+                    .override_writes
+                    .entry((channel, action.target))
+                    .or_default();
+                let seen: BTreeMap<_, _> = writes
+                    .iter()
+                    .filter(|(_, write)| place.has_seen(&write.place))
+                    .map(|(id, write)| (*id, write.clone()))
+                    .collect();
+                let (old_allow, old_deny) = permission_pair(&seen, RoomPermissions::NONE);
+                writes.insert(
+                    operation_id,
+                    ScopedPermissionWrite {
+                        allow: action.allow,
+                        deny: action.deny,
+                        place,
+                        removed_allow: old_allow.difference(action.allow),
+                        added_deny: action.deny.difference(old_deny),
+                    },
+                );
+            }
+        }
         DecodedRoomScopedControlAction::RoleUpdated(action) => {
             let place = ScopedSpacePlace::of(state, operation);
             if let Some(role) = state.roles.get_mut(&action.role_id) {

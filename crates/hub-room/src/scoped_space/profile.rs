@@ -178,8 +178,24 @@ pub fn lane_profile<G: GovernanceView>(
 pub fn lane_losses<G: GovernanceView>(view: &G, chain: &LaneChainId) -> BTreeSet<RoomOperationId> {
     let denials = view.incarnation_denials(chain.account_id, chain.membership);
     let mut losses: BTreeSet<RoomOperationId> = denials.collect();
+    losses.extend(
+        view.everyone_permissions()
+            .losses
+            .iter()
+            .map(|loss| loss.revocation_id),
+    );
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let mut targets = BTreeSet::from([Target::Everyone]);
     for grant in view.incarnation_grants(chain.account_id, chain.membership) {
         losses.extend(grant.losses.iter().map(|loss| loss.revocation_id));
+        if let Some(role_id) = grant.role_id {
+            targets.insert(Target::Role { role_id });
+        }
+    }
+    for target in targets {
+        if let Some(layer) = view.channel_permission_override(chain.channel_id, target) {
+            losses.extend(layer.losses.iter().map(|loss| loss.revocation_id));
+        }
     }
     for source in view.access_sources(chain.channel_id, chain.account_id, chain.membership) {
         losses.extend(source.losses);

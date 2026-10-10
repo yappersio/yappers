@@ -568,6 +568,12 @@ fn reads_of(
             })
             .into_iter()
             .collect(),
+        Action::ChannelPermissionOverrideSet(action) => match action.target {
+            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role { role_id } => {
+                vec![SubjectKey::Role(role_id)]
+            }
+            _ => Vec::new(),
+        },
         Action::RoleAssigned(assignment) => vec![
             SubjectKey::Role(assignment.role_id),
             SubjectKey::Admin(assignment.subject_membership_operation_id),
@@ -704,6 +710,31 @@ fn authority_of(
             roles.extend(role);
         } else if state.is_effective(grant_id) {
             unnamed = true;
+        }
+    }
+    let seen_everyone: Vec<_> = records
+        .list
+        .iter()
+        .filter(|(record, action)| {
+            matches!(action, Action::SpaceEveryonePermissionsSet(_))
+                && visible(record.unsigned.operation_id)
+        })
+        .map(|(record, _)| record.unsigned.operation_id)
+        .collect();
+    authority.extend(maximal(&seen_everyone, pasts));
+    if channel {
+        let targets = std::iter::once(
+            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Everyone,
+        )
+        .chain(roles.iter().copied().map(|role_id| {
+            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role { role_id }
+        }));
+        for target in targets {
+            let seen: Vec<_> = records.list.iter().filter(|(record, action)|
+                record.unsigned.id_body.scope == body.scope && visible(record.unsigned.operation_id)
+                    && matches!(action, Action::ChannelPermissionOverrideSet(override_) if override_.target == target))
+                .map(|(record, _)| record.unsigned.operation_id).collect();
+            authority.extend(maximal(&seen, pasts));
         }
     }
     for role in roles.clone() {
@@ -6563,4 +6594,737 @@ fn bundle_membership_proof_rejects_a_signed_same_sequence_alternate_branch() {
         Some(false),
         "same chain/sequence and a current membership row cannot replace the exact signed parent path"
     );
+}
+
+// P-ROLE-PERMISSIONS-2: these fixtures sign the actual drafted header and
+// decode it back from the signed bytes; no out-of-band derived header is used.
+struct SignedPermissionStory<'a> {
+    story: Story<'a>,
+    evaluator: GovernanceEvaluator,
+}
+impl<'a> SignedPermissionStory<'a> {
+    fn new(cast: &'a [Author], seed: u64, mask: RoomPermissions) -> Self {
+        let mut story = Story::new(cast, seed, mask);
+        let mut evaluator = GovernanceEvaluator::new(story.room(), NOW_MS);
+        let old = story.builder.operations[0].clone();
+        let record = hub_core::room_scoped_governance::decode_governance_record(&old).unwrap();
+        let action = record.action.decode().unwrap();
+        let body = &old.unsigned.id_body;
+        let header = evaluator
+            .draft_header(&crate::GovernanceDraft {
+                scope: body.scope,
+                author_account_id: body.author_account_id,
+                author_device_id: body.author_device_id,
+                author_device_generation: body.author_device_generation,
+                author_seq: body.author_seq,
+                action: &action,
+            })
+            .unwrap();
+        let mut unsigned = old.unsigned;
+        unsigned.id_body.operation_body = hub_core::bounded::BoundedBytes::new(
+            encode_canonical_body(&hub_core::room_scoped_governance::GovernanceRecord {
+                header,
+                action: record.action,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        unsigned.operation_id = derive_room_scoped_operation_id(&unsigned.id_body).unwrap();
+        let genesis = cast[0].key.sign_room_scoped_operation(unsigned).unwrap();
+        hub_crypto::verify_room_scoped_operation_signature(
+            cast[0].key.signing_key().public_key(),
+            &genesis,
+        )
+        .unwrap();
+        story.genesis = genesis.unsigned.operation_id;
+        story.builder.operations = vec![genesis.clone()];
+        story.builder.chains.clear();
+        story.builder.chains.insert(
+            (
+                derive_room_scope_id(&genesis.unsigned.id_body.scope).unwrap(),
+                0,
+            ),
+            (1, story.genesis),
+        );
+        story.builder.state = reduce_scoped_space(story.room(), story.history()).unwrap();
+        evaluator.insert(vec![
+            GovernanceInput::from_operation(Arc::new(genesis)).unwrap(),
+        ]);
+        assert_eq!(
+            evaluator.verdict(story.genesis),
+            Some(&GovernanceVerdict::Effective)
+        );
+        Self { story, evaluator }
+    }
+    fn control(
+        &mut self,
+        author: usize,
+        channel: Option<RoomChannelId>,
+        control: RoomScopedControlAction,
+    ) -> RoomOperationId {
+        self.story.tick();
+        let mut draft = channel.map_or_else(
+            || self.story.builder.space_draft(&control),
+            |channel| self.story.builder.channel_draft(channel, &control),
+        );
+        let action = control.decode().unwrap();
+        // A channel's creation is Space authority's record, as
+        // `Story::create_channel` signs it; the channel's grants come after.
+        if matches!(
+            action,
+            hub_core::room_scoped_control::DecodedRoomScopedControlAction::ChannelCreated(_)
+        ) {
+            draft.authority = super::space_authority(self.story.room());
+        }
+        let author_key = &self.story.builder.cast[author];
+        let public_key = author_key.key.signing_key().public_key();
+        let (seq, _) = self.story.next(author, &draft.scope);
+        let header = self
+            .evaluator
+            .draft_header(&crate::GovernanceDraft {
+                scope: draft.scope,
+                author_account_id: author_key.account,
+                author_device_id: author_key.key.device_id(),
+                author_device_generation: author_key.key.generation(),
+                author_seq: seq,
+                action: &action,
+            })
+            .unwrap();
+        draft.payload =
+            encode_canonical_body(&hub_core::room_scoped_governance::GovernanceRecord {
+                header,
+                action: control,
+            })
+            .unwrap();
+        let mut heads = BTreeMap::new();
+        for operation in self
+            .story
+            .history()
+            .iter()
+            .filter(|operation| operation.unsigned.id_body.scope == draft.scope)
+        {
+            let body = &operation.unsigned.id_body;
+            heads.insert(
+                (body.author_device_id, body.author_device_generation),
+                operation.unsigned.operation_id,
+            );
+        }
+        let parents = heads.values().copied().take(8).collect();
+        let id = self.story.sign(author, draft, parents, None);
+        let operation = self.story.history().last().unwrap().clone();
+        hub_crypto::verify_room_scoped_operation_signature(public_key, &operation).unwrap();
+        self.evaluator.insert(vec![
+            GovernanceInput::from_operation(Arc::new(operation)).unwrap(),
+        ]);
+        id
+    }
+    fn join(&mut self, author: usize) -> RoomOperationId {
+        let account = self.story.builder.cast[author].account;
+        let invite = self.control(
+            0,
+            None,
+            RoomScopedControlAction::target_invite_created(&RoomTargetInviteAction {
+                version: WireVersion::new(),
+                target_account_id: account,
+                invite_nonce: self.story.builder.nonce(),
+                expires_at_ms: default_room_target_invite_expiry(self.story.builder.clock())
+                    .unwrap(),
+                ext: Default::default(),
+            })
+            .unwrap(),
+        );
+        let key = &self.story.builder.cast[author];
+        let request = key
+            .key
+            .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+                version: WireVersion::new(),
+                room_id: self.story.room(),
+                invite_operation_id: invite,
+                requester_account_id: key.account,
+                requester_device_id: key.key.device_id(),
+                requester_device_generation: key.key.generation(),
+                requester_manifest_id: key.manifest,
+                request_nonce: self.story.builder.nonce(),
+                requested_at_ms: self.story.builder.clock(),
+            })
+            .unwrap();
+        self.control(
+            author,
+            None,
+            RoomScopedControlAction::target_invite_accepted(&RoomTargetInviteAcceptanceAction {
+                version: WireVersion::new(),
+                invite_operation_id: invite,
+                target_account_id: account,
+                request,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        )
+    }
+    fn channel(&mut self) -> RoomChannelId {
+        let channel = RoomChannelIdBody {
+            version: WireVersion::new(),
+            room_id: self.story.room(),
+            nonce: self.story.builder.nonce(),
+        };
+        let id = derive_room_channel_id(&channel).unwrap();
+        self.control(
+            0,
+            Some(id),
+            RoomScopedControlAction::channel_created(&RoomChannelCreatedAction {
+                version: WireVersion::new(),
+                kind: RoomChannelCreatedKind::GENESIS,
+                channel_type: RoomChannelType::TEXT,
+                channel,
+                name: RoomChannelName::new("permissions".into()).unwrap(),
+                icon: None,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        );
+        self.control(
+            0,
+            Some(id),
+            RoomScopedControlAction::channel_access_granted(&RoomChannelAccessGrantedAction {
+                version: WireVersion::new(),
+                grantee: RoomChannelAccessGrantee::Everyone,
+                mode: RoomChannelAccessMode::READ_WRITE,
+                history: RoomHistoryEntitlement::ALL_RETAINED,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        );
+        id
+    }
+    fn everyone(&mut self, mask: RoomPermissions) -> RoomOperationId {
+        self.control(
+            0,
+            None,
+            RoomScopedControlAction::space_everyone_permissions_set(
+                &hub_core::room_permission_controls::RoomSpaceEveryonePermissionsSetAction {
+                    version: WireVersion::new(),
+                    permissions: mask,
+                    ext: Default::default(),
+                },
+            )
+            .unwrap(),
+        )
+    }
+    fn override_(
+        &mut self,
+        author: usize,
+        channel: RoomChannelId,
+        target: hub_core::room_permission_controls::RoomPermissionOverrideTarget,
+        allow: RoomPermissions,
+        deny: RoomPermissions,
+    ) -> RoomOperationId {
+        self.control(
+            author,
+            Some(channel),
+            RoomScopedControlAction::channel_permission_override_set(
+                &hub_core::room_permission_controls::RoomChannelPermissionOverrideSetAction {
+                    version: WireVersion::new(),
+                    target,
+                    allow,
+                    deny,
+                    ext: Default::default(),
+                },
+            )
+            .unwrap(),
+        )
+    }
+    fn parity(&mut self, channels: &[RoomChannelId]) {
+        let folded = fold(&self.story);
+        let inputs: Vec<_> = self
+            .story
+            .history()
+            .iter()
+            .cloned()
+            .map(|operation| GovernanceInput::from_operation(Arc::new(operation)).unwrap())
+            .collect();
+        let expected = outcome(&self.evaluator);
+        let mut reversed = inputs.clone();
+        reversed.reverse();
+        assert!(
+            outcome_differences(
+                &Records::of(self.story.history()),
+                &expected,
+                &outcome(&evaluate(&reversed))
+            )
+            .is_empty()
+        );
+        for operation in self.story.history() {
+            let id = operation.unsigned.operation_id;
+            assert_eq!(
+                fold_class(&folded, id),
+                model_class(self.evaluator.verdict(id)),
+                "signed record {id:?}"
+            );
+        }
+        let state = self.evaluator.current_state();
+        assert_eq!(state.first_difference(&self.evaluator.state()), None);
+        for account in [OWNER, MEMBER, THIRD] {
+            assert_eq!(state.permission_of(account), folded.permission_of(account));
+            for channel in channels {
+                assert_eq!(
+                    state.channel_permissions(account, *channel),
+                    folded.channel_permissions(account, *channel)
+                );
+                assert_eq!(
+                    crate::scoped_space::content_fingerprint(&*state, *channel, account),
+                    crate::scoped_space::content_fingerprint(&folded, *channel, account)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn signed_permission_layers_keep_access_separate_and_named_editors_cannot_grant_missing_bits() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mask = plain_member_bits()
+        .union(RoomPermissions::ADD_REACTIONS)
+        .union(RoomPermissions::ATTACH_FILES)
+        .union(RoomPermissions::STREAM);
+    let mut history = SignedPermissionStory::new(&cast, 711, mask);
+    history.join(2);
+    history.join(4);
+    let channel = history.channel();
+    let unaffected = history.channel();
+    let before = crate::scoped_space::content_fingerprint(
+        &*history.evaluator.current_state(),
+        unaffected,
+        MEMBER,
+    );
+    let deny = history.override_(
+        0,
+        channel,
+        Target::Everyone,
+        RoomPermissions::NONE,
+        RoomPermissions::ATTACH_FILES.union(RoomPermissions::ADD_REACTIONS),
+    );
+    assert_eq!(
+        history.evaluator.verdict(deny),
+        Some(&GovernanceVerdict::Effective)
+    );
+    let state = history.evaluator.current_state();
+    assert!(
+        !state
+            .channel_permissions(MEMBER, channel)
+            .unwrap()
+            .contains(RoomPermissions::ATTACH_FILES)
+    );
+    assert!(state.channel_access(MEMBER, channel).is_some());
+    assert!(
+        state
+            .channel_permissions(OWNER, channel)
+            .unwrap()
+            .contains(RoomPermissions::ATTACH_FILES)
+    );
+    assert_eq!(
+        crate::scoped_space::content_fingerprint(&*state, unaffected, MEMBER),
+        before
+    );
+    let refused = history.override_(
+        2,
+        channel,
+        Target::Everyone,
+        RoomPermissions::ATTACH_FILES,
+        RoomPermissions::NONE,
+    );
+    assert_eq!(
+        history.evaluator.verdict(refused),
+        Some(&GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::RolePermissionDenied
+        )))
+    );
+    history.parity(&[channel, unaffected]);
+    let reduced = history.everyone(mask.difference(RoomPermissions::ATTACH_FILES));
+    assert_eq!(
+        history.evaluator.verdict(reduced),
+        Some(&GovernanceVerdict::Effective)
+    );
+    assert!(
+        !history
+            .evaluator
+            .current_state()
+            .permission_of(MEMBER)
+            .unwrap()
+            .contains(RoomPermissions::ATTACH_FILES)
+    );
+    history.parity(&[channel, unaffected]);
+}
+
+#[test]
+fn signed_everyone_edit_keeps_one_shared_layer_with_500_members_and_only_required_lane_statements()
+{
+    let mut authors = cast();
+    for index in 0..497_u64 {
+        let mut account = [0_u8; 32];
+        account[0] = 0xa7;
+        account[1..9].copy_from_slice(&(index + 1024).to_be_bytes());
+        authors.push(Author {
+            key: DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap(),
+            account: AccountId::from_bytes(account),
+            manifest: ManifestId::from_bytes(account),
+        });
+    }
+    let mask = plain_member_bits().union(RoomPermissions::ATTACH_FILES);
+    let mut history = SignedPermissionStory::new(&authors, 712, mask);
+    let member = history.join(2);
+    let third = history.join(4);
+    let mut lanes = BTreeSet::from([
+        (OWNER, history.story.genesis),
+        (MEMBER, member),
+        (THIRD, third),
+    ]);
+    for author in 5..authors.len() {
+        let membership = history.join(author);
+        lanes.insert((authors[author].account, membership));
+    }
+    let channel = history.channel();
+    history.story.builder.settle();
+    for (account, membership) in &lanes {
+        let author = authors
+            .iter()
+            .position(|author| author.account == *account)
+            .unwrap();
+        let writer = super::writer_scope(history.story.room(), channel, *account, *membership);
+        history.story.tick();
+        let draft = Draft {
+            scope: writer,
+            authority: super::writer_authority(history.story.room(), channel, *membership),
+            kind: RoomOperationKind::WRITER_LANE_CONTROL,
+            payload: super::opened_payload(writer, &authors[author], history.story.builder.nonce()),
+            parents: Vec::new(),
+            name_heads: false,
+        };
+        let (id, admitted) = history.story.builder.sign(author, draft);
+        assert!(admitted, "actual signed lane {id:?}");
+        let operation = history.story.history().last().unwrap();
+        hub_crypto::verify_room_scoped_operation_signature(
+            authors[author].key.signing_key().public_key(),
+            operation,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        history
+            .story
+            .history()
+            .iter()
+            .filter(
+                |operation| operation.unsigned.id_body.scope.kind == RoomScopeKind::WRITER_LANE
+                    && operation.unsigned.id_body.scope.channel_id == Some(channel)
+            )
+            .count(),
+        500
+    );
+    let before = history.evaluator.current_state();
+    assert_eq!(before.member_count(), 500);
+    let grant = history.everyone(mask.union(RoomPermissions::ADD_REACTIONS));
+    assert_eq!(
+        history.evaluator.verdict(grant),
+        Some(&GovernanceVerdict::Effective)
+    );
+    let state = history.evaluator.current_state();
+    let grant_work = history
+        .evaluator
+        .tracker
+        .as_ref()
+        .unwrap()
+        .permission_work();
+    assert_eq!(grant_work[1], 1, "one shared Everyone part");
+    assert_eq!(grant_work[2], 0, "no channel parts examined");
+    assert_eq!(grant_work[3], 0, "no member rows recomputed");
+    assert!(state.unrecorded_losses_among(channel, &lanes).is_empty());
+    let reduction = history.everyone(mask.difference(RoomPermissions::ATTACH_FILES));
+    assert_eq!(
+        history.evaluator.verdict(reduction),
+        Some(&GovernanceVerdict::Effective)
+    );
+    let state = history.evaluator.current_state();
+    let reduction_work = history
+        .evaluator
+        .tracker
+        .as_ref()
+        .unwrap()
+        .permission_work();
+    assert_eq!(reduction_work[1], 1);
+    assert_eq!(reduction_work[2], 0);
+    assert_eq!(
+        reduction_work[3], 0,
+        "500-member reduction keeps no per-member permission rows"
+    );
+    let owed = state.unrecorded_losses_among(channel, &lanes);
+    assert_eq!(
+        owed.len(),
+        499,
+        "only members with lanes need statements; owner bypasses"
+    );
+    assert!(
+        owed.iter()
+            .all(|(id, account)| *id == reduction && *account != OWNER)
+    );
+    assert_eq!(
+        state.permission_storage_counts().0,
+        1,
+        "one shared loss descriptor"
+    );
+    assert_eq!(
+        state.permission_storage_counts().1,
+        before.permission_storage_counts().1,
+        "no per-member Take expansion"
+    );
+    assert_eq!(state.first_difference(&history.evaluator.state()), None);
+}
+
+#[test]
+fn signed_role_allow_beats_everyone_deny_and_admin_bypasses_both_then_deleted_role_matches_nobody()
+{
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mask = plain_member_bits()
+        .union(RoomPermissions::ATTACH_FILES)
+        .union(RoomPermissions::ADD_REACTIONS);
+    let mut history = SignedPermissionStory::new(&cast, 713, mask);
+    let member = history.join(2);
+    let third = history.join(4);
+    let channel = history.channel();
+    let role = history.control(
+        0,
+        None,
+        RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
+            version: WireVersion::new(),
+            name: RoomChannelName::new("permission editors".into()).unwrap(),
+            permissions: RoomPermissions::MANAGE_ROLES,
+            color: None,
+            badge: None,
+            hoist: false,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    history.control(
+        0,
+        None,
+        RoomScopedControlAction::role_assigned(&RoomRoleAssignedAction {
+            version: WireVersion::new(),
+            role_id: role,
+            subject_account_id: MEMBER,
+            subject_membership_operation_id: member,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    history.override_(
+        0,
+        channel,
+        Target::Everyone,
+        RoomPermissions::NONE,
+        RoomPermissions::ATTACH_FILES,
+    );
+    history.override_(
+        0,
+        channel,
+        Target::Role { role_id: role },
+        RoomPermissions::ATTACH_FILES,
+        RoomPermissions::NONE,
+    );
+    assert!(
+        history
+            .evaluator
+            .current_state()
+            .channel_permissions(MEMBER, channel)
+            .unwrap()
+            .contains(RoomPermissions::ATTACH_FILES)
+    );
+    history.parity(&[channel]);
+    history.override_(
+        0,
+        channel,
+        Target::Role { role_id: role },
+        RoomPermissions::NONE,
+        RoomPermissions::ADD_REACTIONS,
+    );
+    let state = history.evaluator.current_state();
+    assert!(
+        !state
+            .channel_permissions(MEMBER, channel)
+            .unwrap()
+            .contains(RoomPermissions::ADD_REACTIONS)
+    );
+    let appointment = history.control(
+        0,
+        None,
+        RoomScopedControlAction::admin_appointed(&RoomAdminAppointedAction {
+            version: WireVersion::new(),
+            subject_account_id: THIRD,
+            subject_membership_operation_id: third,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    assert_eq!(
+        history.evaluator.verdict(appointment),
+        Some(&GovernanceVerdict::Effective)
+    );
+    assert!(
+        history
+            .evaluator
+            .current_state()
+            .channel_permissions(THIRD, channel)
+            .unwrap()
+            .contains(RoomPermissions::ALL_ASSIGNABLE)
+    );
+    history.parity(&[channel]);
+    history.control(
+        0,
+        None,
+        RoomScopedControlAction::role_deleted(&RoomRoleDeletedAction {
+            version: WireVersion::new(),
+            role_id: role,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    let state = history.evaluator.current_state();
+    assert!(
+        !state
+            .channel_permissions(MEMBER, channel)
+            .unwrap()
+            .contains(RoomPermissions::ATTACH_FILES)
+    );
+    assert!(
+        state
+            .channel_permissions(MEMBER, channel)
+            .unwrap()
+            .contains(RoomPermissions::ADD_REACTIONS)
+    );
+    history.parity(&[channel]);
+}
+
+#[test]
+fn signed_concurrent_overrides_intersect_allow_and_union_deny_in_every_arrival_order() {
+    use hub_core::room_permission_controls::{
+        RoomChannelPermissionOverrideSetAction, RoomPermissionOverrideTarget as Target,
+    };
+    let cast = cast();
+    let mask = plain_member_bits()
+        .union(RoomPermissions::ATTACH_FILES)
+        .union(RoomPermissions::ADD_REACTIONS);
+    let mut history = SignedPermissionStory::new(&cast, 714, mask);
+    history.join(2);
+    let channel = history.channel();
+    let mut drafts = Vec::new();
+    for (author, allow, deny) in [
+        (
+            0,
+            RoomPermissions::ATTACH_FILES.union(RoomPermissions::ADD_REACTIONS),
+            RoomPermissions::NONE,
+        ),
+        (
+            1,
+            RoomPermissions::ATTACH_FILES,
+            RoomPermissions::ADD_REACTIONS,
+        ),
+    ] {
+        let control = RoomScopedControlAction::channel_permission_override_set(
+            &RoomChannelPermissionOverrideSetAction {
+                version: WireVersion::new(),
+                target: Target::Everyone,
+                allow,
+                deny,
+                ext: Default::default(),
+            },
+        )
+        .unwrap();
+        let mut draft = history.story.builder.channel_draft(channel, &control);
+        let (seq, _) = history.story.next(author, &draft.scope);
+        let action = control.decode().unwrap();
+        let signer = &cast[author];
+        let header = history
+            .evaluator
+            .draft_header(&crate::GovernanceDraft {
+                scope: draft.scope,
+                author_account_id: signer.account,
+                author_device_id: signer.key.device_id(),
+                author_device_generation: signer.key.generation(),
+                author_seq: seq,
+                action: &action,
+            })
+            .unwrap();
+        draft.payload =
+            encode_canonical_body(&hub_core::room_scoped_governance::GovernanceRecord {
+                header,
+                action: control,
+            })
+            .unwrap();
+        let parents = history
+            .story
+            .history()
+            .iter()
+            .filter(|operation| operation.unsigned.id_body.scope == draft.scope)
+            .map(|operation| operation.unsigned.operation_id)
+            .collect();
+        drafts.push((author, draft, parents));
+    }
+    let mut ids = Vec::new();
+    for (author, draft, parents) in drafts {
+        history.story.tick();
+        let id = history.story.sign(author, draft, parents, None);
+        let operation = history.story.history().last().unwrap().clone();
+        hub_crypto::verify_room_scoped_operation_signature(
+            cast[author].key.signing_key().public_key(),
+            &operation,
+        )
+        .unwrap();
+        history.evaluator.insert(vec![
+            GovernanceInput::from_operation(Arc::new(operation)).unwrap(),
+        ]);
+        ids.push(id);
+    }
+    assert!(
+        ids.iter()
+            .all(|id| history.evaluator.verdict(*id) == Some(&GovernanceVerdict::Effective))
+    );
+    let state = history.evaluator.current_state();
+    let merged = state
+        .channel_permission_override(channel, Target::Everyone)
+        .unwrap();
+    assert_eq!(merged.allow, RoomPermissions::ATTACH_FILES);
+    assert_eq!(merged.deny, RoomPermissions::ADD_REACTIONS);
+    assert!(
+        state
+            .channel_permissions(MEMBER, channel)
+            .unwrap()
+            .contains(RoomPermissions::ATTACH_FILES)
+    );
+    assert!(
+        !state
+            .channel_permissions(MEMBER, channel)
+            .unwrap()
+            .contains(RoomPermissions::ADD_REACTIONS)
+    );
+    history.parity(&[channel]);
+    let inputs: Vec<_> = history
+        .story
+        .history()
+        .iter()
+        .cloned()
+        .map(|operation| GovernanceInput::from_operation(Arc::new(operation)).unwrap())
+        .collect();
+    let expected = outcome(&history.evaluator);
+    let records = Records::of(history.story.history());
+    for seed in 1..=8 {
+        assert!(
+            outcome_differences(
+                &records,
+                &expected,
+                &outcome(&evaluate_shuffled(&inputs, &mut SplitMix64(seed)))
+            )
+            .is_empty()
+        );
+    }
 }

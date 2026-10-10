@@ -444,7 +444,7 @@ pub struct GovernanceEvaluator {
     future_dated: BTreeSet<NodeId>,
     /// The governance state kept one change at a time, once read
     /// ([`Self::current_state`]).
-    tracker: Option<StateTracker>,
+    pub(crate) tracker: Option<StateTracker>,
 }
 
 impl GovernanceEvaluator {

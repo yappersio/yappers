@@ -471,3 +471,87 @@ async fn upload_capacity_shrink_detaches_old_root_ownership_and_reparents_the_in
         StreamControl::Child(child) if child.generation == generation && child.child == descendant.peer.peer
             && child.action == ChildAction::REMOVE)), "previous parent must retire exactly its old child sender");
 }
+
+/// Actual hub control dispatch, placement and revocation paths. This test
+/// does not claim signed-media delivery evidence from control-only carriers.
+#[tokio::test(start_paused = true)]
+async fn stream_permission_refuses_modified_sharer_and_revocation_ends_viewer_and_relay() {
+    let mut hub = hub();
+    hub.scope.key = ShareScopeKey::Space {
+        room_id: hub.scope.room_id,
+        channel_id: hub.scope.channel_id,
+        join_id: hub_core::voice_state::VoiceJoinId::from_bytes([11; 16]),
+    };
+    let root = ControlsOnly::new(2);
+    let child = ControlsOnly::new(3);
+    hub.link_up(2, root.clone(), false);
+    hub.link_up(3, child.clone(), false);
+    let info = StreamInfo {
+        generation: 7,
+        codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        audio: false,
+    };
+    // A modified sender announces without current STREAM: no stream or watch.
+    hub.handle_control(2, StreamControl::Info(info));
+    assert!(hub.announced.is_empty());
+    let (events, _) = mpsc::channel(8);
+    assert!(matches!(
+        hub.start_watch(root.peer.peer, VideoDecoders::H264_ANNEXB, events),
+        Err(ScreenShareError::SharerUnreachable)
+    ));
+    hub.handle_input(HubInput::StreamPermissions(BTreeSet::from([root
+        .peer
+        .peer])));
+    hub.handle_control(2, StreamControl::Info(info));
+    assert!(hub.announced.contains_key(&root.peer.peer));
+    let mut events = watch(&mut hub, &root);
+    hub.viewer_child(
+        root.peer.peer,
+        StreamChild {
+            generation: 7,
+            child: child.peer.peer,
+            action: ChildAction::ADD,
+        },
+    );
+    assert!(
+        hub.viewer
+            .as_ref()
+            .unwrap()
+            .children
+            .contains(&child.peer.peer)
+    );
+    assert!(hub.link_of(child.peer.peer).unwrap().relay_sender.is_some());
+    hub.handle_input(HubInput::StreamPermissions(BTreeSet::new()));
+    assert!(hub.viewer.is_none());
+    assert!(hub.announced.is_empty());
+    assert!(hub.link_of(child.peer.peer).unwrap().relay_sender.is_none());
+    let mut ended = false;
+    while let Ok(event) = events.try_recv() {
+        ended |= matches!(event, ViewerEvent::Ended(WatchEnd::Unavailable));
+    }
+    assert!(ended);
+    // Subsequent controls cannot recreate child placement or announcement.
+    hub.handle_control(2, StreamControl::Info(info));
+    hub.viewer_child(
+        root.peer.peer,
+        StreamChild {
+            generation: 7,
+            child: child.peer.peer,
+            action: ChildAction::ADD,
+        },
+    );
+    assert!(hub.viewer.is_none());
+    assert!(hub.announced.is_empty());
+    // DM call policy is independent from channel permissions.
+    hub.scope.key = ShareScopeKey::Call {
+        call_id: AudioSessionId::from_bytes([9; 16]),
+    };
+    let (events, _) = mpsc::channel(8);
+    assert!(
+        hub.start_watch(root.peer.peer, VideoDecoders::H264_ANNEXB, events)
+            .is_ok()
+    );
+}

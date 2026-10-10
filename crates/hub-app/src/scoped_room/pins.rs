@@ -71,6 +71,16 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
+        if !state
+            .channel_permissions(account_id, channel_id)
+            .is_some_and(|mask| {
+                mask.contains(hub_core::room_permissions::RoomPermissions::PIN_MESSAGES)
+            })
+        {
+            return Err(ScopedRoomError::Rejected(
+                hub_room::ScopedRejectReason::PinPermissionDenied,
+            ));
+        }
         let (target, deleted) = self.pin_target(room_id, channel_id, &state, message_id)?;
         if deleted {
             return Err(ScopedRoomError::MessageAlreadyDeleted {
@@ -131,6 +141,16 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
+        if !state
+            .channel_permissions(account_id, channel_id)
+            .is_some_and(|mask| {
+                mask.contains(hub_core::room_permissions::RoomPermissions::PIN_MESSAGES)
+            })
+        {
+            return Err(ScopedRoomError::Rejected(
+                hub_room::ScopedRejectReason::PinPermissionDenied,
+            ));
+        }
         let (target, _deleted) = self.pin_target(room_id, channel_id, &state, message_id)?;
         let pins: Vec<RoomOperationId> = state
             .live_pins(channel_id)

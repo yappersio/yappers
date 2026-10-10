@@ -105,6 +105,7 @@ pub(super) enum HubInput {
     },
     Blocked(BTreeSet<AccountId>),
     MayShare(bool),
+    StreamPermissions(BTreeSet<StreamPeer>),
     Relay(RelaySettings, Arc<()>),
     DecoderQueue(u16),
     /// The call is over for this device.
@@ -324,6 +325,7 @@ pub(super) struct ShareHub {
     pub(super) viewer: Option<Viewer>,
     /// The peers that announced they are live.
     pub(super) announced: BTreeMap<StreamPeer, StreamInfo>,
+    stream_permissions: BTreeSet<StreamPeer>,
     pub(super) decoder_queue: u16,
     pub(super) inbound: mpsc::Sender<InboundFrame>,
     publisher: Publisher,
@@ -351,6 +353,7 @@ impl ShareHub {
             sharer: None,
             viewer: None,
             announced: BTreeMap::new(),
+            stream_permissions: BTreeSet::new(),
             decoder_queue: 0,
             inbound,
             publisher,
@@ -423,6 +426,25 @@ impl ShareHub {
                 self.may_share = may_share;
                 if !may_share {
                     let _ = self.stop_share(ShareEnd::ListenStanding);
+                }
+            }
+            HubInput::StreamPermissions(allowed) => {
+                self.stream_permissions = allowed;
+                let removed: Vec<_> = self
+                    .announced
+                    .keys()
+                    .copied()
+                    .filter(|peer| !self.stream_allowed(*peer))
+                    .collect();
+                for peer in removed {
+                    self.announced.remove(&peer);
+                }
+                if self
+                    .viewer
+                    .as_ref()
+                    .is_some_and(|viewer| !self.stream_allowed(viewer.sharer))
+                {
+                    let _ = self.stop_watch(WatchEnd::Unavailable);
                 }
             }
             HubInput::Relay(relay, token) => {
@@ -569,6 +591,11 @@ impl ShareHub {
         if let Some(link) = self.link_of(peer) {
             link.send(control);
         }
+    }
+
+    pub(super) fn stream_allowed(&self, peer: StreamPeer) -> bool {
+        matches!(self.scope.key, ShareScopeKey::Call { .. })
+            || self.stream_permissions.contains(&peer)
     }
 
     pub(super) fn is_blocked(&self, peer: StreamPeer) -> bool {
@@ -801,6 +828,9 @@ impl ShareHub {
         match control {
             StreamControl::KeyGrant(grant) => self.install_grant(serial, &grant),
             StreamControl::Info(info) => {
+                if !self.stream_allowed(from) {
+                    return;
+                }
                 self.announced.insert(from, info);
                 self.viewer_info(from, info);
             }

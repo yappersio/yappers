@@ -757,6 +757,7 @@ fn announcement_of(push: &RoomScopedFrame) -> Option<RoomScopedFrame> {
 struct QueueShared {
     state: Mutex<QueueState>,
     ready: Notify,
+    capacity: Notify,
     #[cfg(test)]
     test_sink: Option<mpsc::UnboundedSender<QueuedFrame>>,
 }
@@ -806,6 +807,7 @@ impl QueueShared {
     /// Charges a written frame off (see [`QueueState::written`]).
     fn written(&self, class: FrameClass, len: usize) {
         self.state().written(class, len);
+        self.capacity.notify_one();
         #[cfg(test)]
         self.observe();
     }
@@ -888,6 +890,7 @@ impl WriterQueue {
         let shared = Arc::new(QueueShared {
             state: Mutex::default(),
             ready: Notify::new(),
+            capacity: Notify::new(),
             #[cfg(test)]
             test_sink: None,
         });
@@ -919,10 +922,15 @@ impl WriterQueue {
         let shared = Arc::new(QueueShared {
             state: Mutex::default(),
             ready: Notify::new(),
+            capacity: Notify::new(),
             test_sink: Some(sink),
         });
         let handle = Arc::new(QueueHandle { shared });
         (Self { handle }, receiver)
+    }
+
+    pub(super) async fn capacity_changed(&self) {
+        self.shared().capacity.notified().await;
     }
 
     fn shared(&self) -> &QueueShared {

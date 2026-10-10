@@ -1088,7 +1088,7 @@ pub(super) fn seal_epoch_to_devices(
 }
 
 pub(super) fn epoch_refresh_with_bundles(
-    app: &crate::HubApp,
+    app: &std::sync::Arc<crate::HubApp>,
     state: &GovernanceState,
     channel: RoomChannelId,
 ) -> Result<EpochRefresh, ScopedRoomError> {
@@ -1098,14 +1098,18 @@ pub(super) fn epoch_refresh_with_bundles(
     if super::key_bundle::epoch_sealing(app, state, epoch)? == EpochSealing::Inline {
         return epoch_refresh(app.store(), state, channel);
     }
-    if super::key_bundle::current_device_exposure(app, state, channel)?.is_some() {
-        return Ok(EpochRefresh::Rotate);
-    }
     let Some(standing) = governance::bundle_epoch_standing(app, state.room_id(), epoch.epoch_id)?
     else {
         return Err(ScopedRoomError::Pending { missing: 1 });
     };
+    // A signed loss of a holder's own standing proves rotation. A device
+    // revocation does not count there: whether the device held the bundle
+    // is the exact exposure's question, and a reader holding only its own
+    // part cannot answer it, so its `Pending` holds the channel.
     if standing.exposed {
+        return Ok(EpochRefresh::Rotate);
+    }
+    if super::key_bundle::current_device_exposure(app, state, channel)?.is_some() {
         return Ok(EpochRefresh::Rotate);
     }
     let owed = standing
