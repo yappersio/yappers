@@ -42,3 +42,23 @@ test('unlistening one event preserves a separate active event callback', async (
   assert.equal(window.__HUB_TEST__.resources().callbacks, 0);
   assert.equal(window.__HUB_TEST__.resources().nativeEventListeners, 0);
 });
+
+test('startup order records first occurrences without retaining repeated route events', async () => {
+  const window = setup();
+  for (let cycle = 0; cycle < 1000; cycle++) {
+    const stop = await listen('route', () => undefined);
+    await window.__TAURI_INTERNALS__.invoke('get_app_snapshot');
+    await stop();
+  }
+  assert.deepEqual(window.__HUB_TEST__.startupOrder(), ['listen', 'get_app_snapshot']);
+  assert.equal(window.__HUB_TEST__.snapshotFetches(), 1000);
+  assert.equal(window.__HUB_TEST__.resources().callbacks, 0);
+});
+
+test('first-occurrence history still exposes an incorrectly ordered startup', async () => {
+  const window = setup();
+  await window.__TAURI_INTERNALS__.invoke('get_app_snapshot');
+  const stop = await listen('route', () => undefined);
+  assert.deepEqual(window.__HUB_TEST__.startupOrder(), ['get_app_snapshot', 'listen']);
+  await stop();
+});

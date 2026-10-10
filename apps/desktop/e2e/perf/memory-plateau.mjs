@@ -11,6 +11,7 @@ import { installMemoryResourceCounters } from './memory-resources.mjs';
 import { captureHeap, listenerInventory } from './memory-snapshot.mjs';
 import { assessPlateau, PLATEAU_LIMITS } from './plateau-summary.mjs';
 import { stopInspectorNetworkRecording } from './inspector-network.mjs';
+import { captureNativeMemoryDump } from './native-memory-dump.mjs';
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const argument = (key, fallback) => {
@@ -20,6 +21,10 @@ const argument = (key, fallback) => {
 const port = Number(argument('--port', '5191')), minutes = Number(argument('--minutes', '60'));
 const label = argument('--label', 'production-before');
 const networkRecorder = argument('--network-recorder', 'on');
+const extendedWarmupMinutes = Number(argument('--warmup-minutes', '0'));
+if (!Number.isFinite(extendedWarmupMinutes) || extendedWarmupMinutes < 0) throw new Error('Nonnegative warm-up minutes required');
+const nativeSampling = { requested: process.argv.includes('--native-sampling'), enabled: false };
+const memoryInfra = { requested: process.argv.includes('--memory-infra'), available: true };
 if (!['on', 'off'].includes(networkRecorder)) throw new Error('Network recorder must be on or off');
 if (!Number.isFinite(minutes) || minutes < 1) throw new Error('Positive real minutes required');
 const out = path.resolve(desktop, 'e2e/preview/out/memory-plateau-2026-10-10', label);
@@ -41,6 +46,7 @@ const errors = [], rows = [], warmup = [];
 page.on('pageerror', error => { if (errors.length < 100) errors.push(error.message); });
 let started = 0, cycles = 0, activeMs = 0, completed = false;
 let networkRecording = { enabled: networkRecorder === 'on' };
+let phase = 'measured', extendedWarmup = null;
 const looks = ['sky-light', 'sky-dark', 'night-dark', 'lens-light', 'lens-dark',
   'horizon-dark', 'pixel-light', 'pixel-dark', 'relay-dark'];
 const channel = (space, name) => `/spaces/${previewIds.space(space)}/channels/${previewIds.channel(space, name)}`;
@@ -89,14 +95,38 @@ async function checkpoint(final = false) {
   await page.evaluate(() => window.__HUB_PREVIEW__.setLook('sky-light'));
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(2000);
+  const settleStarted = performance.now();
+  await page.evaluate(async () => {
+    const started = performance.now();
+    let quietSince = started;
+    while (performance.now() - started < 30000) {
+      const pending = window.__HUB_MEMORY_RESOURCES__.read().pendingDrawWork;
+      // Deferred idle jobs are not active raster work; normal animation can keep
+      // a job pending indefinitely. Observe them without forcing it to execute.
+      if (pending.imageDecodes !== 0 || pending.imageBitmaps !== 0) quietSince = performance.now();
+      else if (performance.now() - quietSince >= 1000) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error('Draw work did not settle at the memory checkpoint');
+  });
+  const drawSettleMs = performance.now() - settleStarted;
   const listeners = await listenerInventory(client);
   await client.send('HeapProfiler.collectGarbage');
   await client.send('HeapProfiler.collectGarbage');
+  const [metrics, dom, processes] = await Promise.all([
+    client.send('Performance.getMetrics'), client.send('Memory.getDOMCounters'), processMemory(profile),
+  ]);
   const index = rows.length;
-  const filename = (index % 10 === 0 || final) ? path.join(out, `checkpoint-${index}.heapsnapshot`) : null;
+  const sampleOut = phase === 'warmup' ? path.join(out, 'warmup') : out;
+  const filename = (index % 10 === 0 || final) ? path.join(sampleOut, `checkpoint-${index}.heapsnapshot`) : null;
   const heap = await captureHeap(client, filename);
-  const [metrics, dom, inventory, processes, targets] = await Promise.all([
-    client.send('Performance.getMetrics'), client.send('Memory.getDOMCounters'),
+  let nativeAllocationBytes = null;
+  if (nativeSampling.enabled && filename) {
+    const allocation = await client.send('Memory.getSamplingProfile');
+    await writeFile(path.join(sampleOut, `checkpoint-${index}.native.json`), JSON.stringify(allocation));
+    nativeAllocationBytes = allocation.profile.samples.reduce((sum, sample) => sum + sample.total, 0);
+  }
+  const [inventory, targets] = await Promise.all([
     page.evaluate(() => ({ ...window.__HUB_PREVIEW__.memoryInventory(),
       resources: window.__HUB_MEMORY_RESOURCES__.read(), renderedElements: document.querySelectorAll('*').length,
       portalContainers: document.querySelectorAll('[data-floating-ui-portal]').length,
@@ -104,9 +134,18 @@ async function checkpoint(final = false) {
         .filter(node => node.childElementCount === 0).length,
       currentLook: [...document.documentElement.classList].find(value => value.startsWith('hub-look-')),
       animations: document.getAnimations().length, measures: performance.getEntriesByType('measure').length,
-    })), processMemory(profile), client.send('Target.getTargets'),
+      mockStartupOrderEntries: window.__HUB_TEST__?.startupOrder().length ?? 0,
+    })), client.send('Target.getTargets'),
   ]);
-  const row = { index, elapsedMs: performance.now() - started, cycles, activeMs, final,
+  let nativeDump = null;
+  if (memoryInfra.requested && memoryInfra.available && filename) {
+    try { nativeDump = await captureNativeMemoryDump(client, path.join(sampleOut, `checkpoint-${index}.trace.json`)); }
+    catch (error) {
+      memoryInfra.available = false; memoryInfra.failure = error.message;
+      console.log(`Memory-infra capture unavailable: ${error.message}`);
+    }
+  }
+  const row = { index, phase, elapsedMs: performance.now() - started, cycles, activeMs, drawSettleMs, nativeAllocationBytes, nativeDump, final,
     retained: Object.fromEntries(metrics.metrics.map(metric => [metric.name, metric.value])),
     dom, heap, listeners, inventory, processes: summarizeProcesses(processes),
     workerTargets: targets.targetInfos.filter(target => target.type.includes('worker'))
@@ -114,25 +153,36 @@ async function checkpoint(final = false) {
   };
   rows.push(row);
   const acceptance = assessPlateau(rows, completed && row.elapsedMs >= 3600000 && errors.length === 0);
-  await writeFile(path.join(out, 'report.json'), JSON.stringify({
+  await writeFile(path.join(sampleOut, 'report.json'), JSON.stringify({
     sourceHash, label, requestedMinutes: minutes, completed, realElapsedMs: row.elapsedMs,
-    cycles, activeMs, errors, warmup, limits: PLATEAU_LIMITS, acceptance,
+    cycles, activeMs, errors, warmup, extendedWarmup, limits: PLATEAU_LIMITS, acceptance,
     configuration: { productionReact: true, HMR: false, viewport: '1440x900', dpr: 1,
       browser: 'headless Edge', mockIPC: true, clock: 'live', gc: 'two native collections before every full snapshot',
       networkRecording,
-      checkpoint: 'Neutral pointer/blur, Home / Sky light, completed look switch, fonts ready, 2 s settle',
+      phase, nativeSampling, memoryInfra,
+      checkpoint: 'Neutral pointer/blur, Home / Sky light, look/fonts ready, 2 s then no active decode/bitmap for 1 s; deferred idle observed',
+      metricOrder: 'Heap/native counters and renderer process memory after double GC, before full ownership snapshot/trace',
       snapshotPolicy: 'Every checkpoint counted; full graph saved at N=0,10,20,... and final',
       instrumentation: 'Numeric/weak page counters; all listener remote handles released before snapshot',
       concurrentOwnQA: false }, rows,
   }, null, 2) + '\n');
-  await page.screenshot({ path: path.join(out, `checkpoint-${index}.png`) });
-  console.log(`checkpoint ${index} ${(row.elapsedMs / 60000).toFixed(2)}min ${cycles}cycles ` +
+  await page.screenshot({ path: path.join(sampleOut, `checkpoint-${index}.png`) });
+  console.log(`${phase} checkpoint ${index} ${(row.elapsedMs / 60000).toFixed(2)}min ${cycles}cycles ` +
     `${(row.retained.JSHeapUsedSize / 1048576).toFixed(2)}MiB heap ${row.processes.rendererMb}MiB renderer ` +
     `${dom.nodes}nodes ${dom.jsEventListeners}listeners ${heap.detachedTotal}detached ` +
     `${inventory.resources.objectUrls.active}URLs`);
 }
 
 try {
+  if (nativeSampling.requested) {
+    try {
+      await client.send('Memory.startSampling', { samplingInterval: 65536, suppressRandomness: true });
+      nativeSampling.enabled = true;
+    } catch (error) {
+      nativeSampling.failure = error.message;
+      console.log(`Native allocation sampler unavailable: ${error.message}`);
+    }
+  }
   if (networkRecorder === 'off') {
     networkRecording = { enabled: false, ...await stopInspectorNetworkRecording(page) };
   }
@@ -157,6 +207,23 @@ try {
   if (networkRecorder === 'off') {
     networkRecording = { enabled: false, ...await stopInspectorNetworkRecording(page) };
   }
+  if (extendedWarmupMinutes > 0) {
+    phase = 'warmup';
+    await mkdir(path.join(out, 'warmup'), { recursive: true });
+    started = performance.now();
+    await checkpoint();
+    let nextWarmupCheckpoint = 60000;
+    while (performance.now() - started < extendedWarmupMinutes * 60000) {
+      await cycle(cycles % 3 === 0 ? looks[Math.floor(cycles / 3) % looks.length] : null);
+      cycles++;
+      if (performance.now() - started >= nextWarmupCheckpoint) {
+        await checkpoint(); nextWarmupCheckpoint += 60000;
+      }
+    }
+    extendedWarmup = { requestedMinutes: extendedWarmupMinutes, realElapsedMs: performance.now() - started, cycles };
+    await checkpoint(true);
+    rows.length = 0; cycles = 0; activeMs = 0; phase = 'measured';
+  }
   started = performance.now();
   await checkpoint();
   let next = 60000;
@@ -174,4 +241,7 @@ try {
     elapsedMs: started ? performance.now() - started : 0, error: error.stack }, null, 2));
   await page.screenshot({ path: path.join(out, 'failure.png') }).catch(() => undefined);
   throw error;
-} finally { await context.close(); }
+} finally {
+  if (nativeSampling.enabled) await client.send('Memory.stopSampling').catch(() => undefined);
+  await context.close();
+}

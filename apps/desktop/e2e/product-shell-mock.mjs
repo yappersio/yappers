@@ -342,7 +342,7 @@ export function installTauriMock(initial) {
       }
       switch (command) {
         case "plugin:event|listen": {
-          startupOrder.push("listen");
+          if (!startupOrder.includes("listen")) startupOrder.push("listen");
           const eventId = nextEvent++;
           listeners.set(eventId, args.handler);
           listenerEvents.set(eventId, args.event);
@@ -356,7 +356,7 @@ export function installTauriMock(initial) {
           // shell mounts as it always did (the UI shows nothing until it knows the lock).
           return { passwordSet: false, locked: false, keysSealed: false, retryAtMs: null, seq: 0 };
         case "get_app_snapshot": {
-          startupOrder.push("get_app_snapshot");
+          if (!startupOrder.includes("get_app_snapshot")) startupOrder.push("get_app_snapshot");
           snapshotFetches += 1;
           if (startupErrorCode !== null) {
             const code = startupErrorCode;

@@ -1,9 +1,10 @@
 // Owned-page numeric/weak instrumentation. It never keeps DOM, media or callback owners alive.
 export function installMemoryResourceCounters() {
-  const urls = new Set(), rafs = new Set(), intervals = new Set();
+  const urls = new Set(), rafs = new Set(), intervals = new Set(), idles = new Set();
   const bitmaps = [], audio = [], workers = [], canvases = [];
   const canvasKinds = new WeakMap();
   let madeUrls = 0, revokedUrls = 0, madeBitmaps = 0, closedBitmaps = 0;
+  let pendingDecodes = 0, pendingBitmaps = 0;
   const createUrl = URL.createObjectURL, revokeUrl = URL.revokeObjectURL;
   URL.createObjectURL = function (...args) {
     const url = Reflect.apply(createUrl, this, args);
@@ -19,6 +20,18 @@ export function installMemoryResourceCounters() {
     rafs.add(id); return id;
   };
   window.cancelAnimationFrame = function (id) { rafs.delete(id); return cancel.call(this, id); };
+  const requestIdle = window.requestIdleCallback, cancelIdle = window.cancelIdleCallback;
+  window.requestIdleCallback = function (callback, options) {
+    const id = requestIdle.call(this, deadline => { idles.delete(id); callback(deadline); }, options);
+    idles.add(id); return id;
+  };
+  window.cancelIdleCallback = function (id) { idles.delete(id); return cancelIdle.call(this, id); };
+  const decode = HTMLImageElement.prototype.decode;
+  HTMLImageElement.prototype.decode = async function (...args) {
+    pendingDecodes++;
+    try { return await Reflect.apply(decode, this, args); }
+    finally { pendingDecodes--; }
+  };
   const repeat = window.setInterval, stop = window.clearInterval;
   window.setInterval = function (...args) {
     const id = Reflect.apply(repeat, this, args); intervals.add(id); return id;
@@ -43,7 +56,10 @@ export function installMemoryResourceCounters() {
   }
   const createBitmap = window.createImageBitmap;
   window.createImageBitmap = async function (...args) {
-    const bitmap = await Reflect.apply(createBitmap, this, args);
+    pendingBitmaps++;
+    let bitmap;
+    try { bitmap = await Reflect.apply(createBitmap, this, args); }
+    finally { pendingBitmaps--; }
     madeBitmaps++;
     const record = { ref: new WeakRef(bitmap), stopped: false };
     bitmaps.push(record);
@@ -75,6 +91,7 @@ export function installMemoryResourceCounters() {
   }
   window.__HUB_MEMORY_RESOURCES__ = { read: () => ({
     mockCallbacks: Object.keys(window.__TAURI_INTERNALS__?.callbacks ?? {}).length,
+    pendingDrawWork: { imageDecodes: pendingDecodes, imageBitmaps: pendingBitmaps, idleCallbacks: idles.size },
     objectUrls: { created: madeUrls, revoked: revokedUrls, active: urls.size },
     imageBitmaps: { created: madeBitmaps, closed: closedBitmaps,
       reachableOpen: Object.values(live(bitmaps, value => value.width === 0 ? null : 'open'))
