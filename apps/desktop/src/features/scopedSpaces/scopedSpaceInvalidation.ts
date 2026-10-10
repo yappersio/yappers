@@ -16,6 +16,10 @@ import { streamers } from "../screenShare/streamersStore";
 
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import {
+  fetchScopedChannelPermissions,
+  refreshCachedScopedChannelPermissions,
+} from "./scopedChannelPermissionsQuery";
+import {
   fetchScopedChannelAccess,
   fetchScopedJoinRequests,
   fetchScopedSpaceChannels,
@@ -71,6 +75,9 @@ function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
     case "channelAccess":
       void fetchScopedChannelAccess(store, entry.spaceId, entry.channelId);
       return;
+    case "channelPermissions":
+      void fetchScopedChannelPermissions(store, entry.spaceId, entry.channelId);
+      return;
     case "voiceParticipants":
       void fetchScopedVoiceParticipants(store, entry.spaceId, entry.channelId);
       return;
@@ -86,10 +93,11 @@ function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
  * how a full snapshot event refreshes every mounted query on the legacy
  * path. `space {spaceId}` refetches the channels/categories entry, the
  * members entry, the join-requests entry, (ADR 0055 plan slice S36a) the
- * moderation entry and (ADR 0055 plan slice S36b) the roles entry for that
- * Space: every scoped mutation that changes any of them (channel/category
- * authoring, membership, a kick, ban, unban or leave, a join request's
- * approval or denial, a role write, an assignment or an Admin appointment)
+ * moderation entry, (ADR 0055 plan slice S36b) the roles entry and (7f) every
+ * cached channel-permissions entry for that Space: every scoped mutation that
+ * changes any of them (channel/category authoring, membership, a kick, ban,
+ * unban or leave, a join request's approval or denial, a role write, a
+ * permission override, an assignment or an Admin appointment)
  * publishes the Space's own general scope, and the wire protocol has no
  * separate member-list or join-requests scope
  * (see `src-tauri/src/invalidation.rs`'s `map_scope` and
@@ -143,6 +151,7 @@ export function applyScopedInvalidation(
         keys.add(scopedJoinRequestsKey(scope.spaceId));
         keys.add(scopedModerationKey(scope.spaceId));
         keys.add(scopedRolesKey(scope.spaceId));
+        refreshCachedScopedChannelPermissions(store, scope.spaceId);
         break;
       default:
         break;

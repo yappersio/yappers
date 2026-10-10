@@ -541,7 +541,8 @@ function VoiceNowSpeaking({
  * The voice stage (design-system 10.3, D9): the voice channel's own screen in
  * the stage, opened by joining and at the channel's route. Reads the stores
  * and hands `ScopedVoiceStageView` what it shows. `onInvite` opens the
- * Space's invite flow, `null` hides it. Memoized: it renders
+ * Space's invite flow, `null` hides it; `canStream` is whether the reader
+ * holds `stream` in this channel (7f), which Go Live waits for. Memoized: it renders
  * again only when its props change, so the route passes a stable `onInvite`.
  */
 export const ScopedVoiceStage = memo(function ScopedVoiceStage({
@@ -549,11 +550,13 @@ export const ScopedVoiceStage = memo(function ScopedVoiceStage({
   spaceId,
   channelId,
   onInvite,
+  canStream,
 }: {
   accountId: string;
   spaceId: string;
   channelId: string;
   onInvite: (() => void) | null;
+  canStream: boolean;
 }) {
   const { messages } = useI18n();
   const navigate = useNavigate();
@@ -567,6 +570,7 @@ export const ScopedVoiceStage = memo(function ScopedVoiceStage({
       channelId={channelId}
       pushToTalkKey={scopedVoiceBindingLabel(binding, messages.voice)}
       onInvite={onInvite}
+      canStream={canStream}
       onOpenChat={
         chatChannel === null
           ? null
@@ -649,6 +653,7 @@ export function ScopedVoiceStageView({
   channelId,
   pushToTalkKey,
   onInvite,
+  canStream,
   onOpenChat,
   onJoin,
   onRetryMedia,
@@ -659,6 +664,8 @@ export function ScopedVoiceStageView({
   channelId: string;
   pushToTalkKey: string;
   onInvite: (() => void) | null;
+  /** The reader holds `stream` in this channel: Go Live is offered. */
+  canStream: boolean;
   /** Opens the Space's first text channel; `null` without one. */
   onOpenChat: (() => void) | null;
   onJoin(): void;
@@ -1113,6 +1120,7 @@ export function ScopedVoiceStageView({
               pending={view.pending}
               counts={view.counts}
               pushToTalkKey={pushToTalkKey}
+              canStream={canStream}
               onLeaving={(fromFocus) => {
                 if (fromFocus) focusAfter.current = "leave";
               }}

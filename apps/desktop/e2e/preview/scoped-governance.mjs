@@ -1,12 +1,25 @@
-// Roles, Admins, moderation, channel access and the history policy for the
-// scoped preview backend: every `scopedRolesBridge.ts`,
-// `scopedModerationBridge.ts`, `scopedChannelAccessBridge.ts` and
+// Roles, Admins, moderation, channel access, channel permission overrides and
+// the history policy for the scoped preview backend: every
+// `scopedRolesBridge.ts`, `scopedModerationBridge.ts`,
+// `scopedChannelAccessBridge.ts`, `scopedChannelPermissionsBridge.ts` and
 // `scopedHistoryBridge.ts` command, refusing with the same closed codes the
 // real commands do. A purge or prune (P-MODERATION-SCALE) counts and deletes
 // nothing in the preview: the preview holds no signed history to delete.
 
 import { assertName, refuse, scope, VOICE_CHANGED_EVENT } from "./scoped-context.mjs";
 import { ALL_PERMISSIONS, findMember, permissionsOf } from "./scoped-state.mjs";
+
+/** The permissions a channel overrides (`RoomPermissions::CHANNEL_OVERRIDABLE`). */
+const OVERRIDABLE_PERMISSIONS = ["add_reactions", "attach_files", "pin_messages", "stream"];
+
+function sameTarget(left, right) {
+  return left.kind === right.kind && (left.kind !== "role" || left.roleId === right.roleId);
+}
+
+/** `list` as the protocol sends it: known names only, in ascending order. */
+function named(list) {
+  return ALL_PERMISSIONS.filter((permission) => list.includes(permission));
+}
 
 function sameGrantee(left, right) {
   if (left.kind !== right.kind) return false;
@@ -350,6 +363,70 @@ export function governanceHandlers(context) {
         scope.space(space.spaceId),
       );
       return { operationId: context.nextId("revoke") };
+    },
+    scoped_channel_permissions(args) {
+      const space = context.memberSpace(args.spaceId);
+      const channel = context.channel(space, args.channelId);
+      const local = context.localAccountId();
+      const member = findMember(space, local);
+      const overrides = channel.permissionOverrides ?? [];
+      let held = permissionsOf(space, local);
+      // The owner and the Admins hold every permission whatever an override says.
+      if (member !== null && space.ownerAccountId !== local && member.isAdmin !== true) {
+        const layer = (target) => overrides.find((override) => sameTarget(override.target, target));
+        const everyone = layer({ kind: "everyone" });
+        if (everyone !== undefined) {
+          held = held.filter((permission) => !everyone.deny.includes(permission));
+          held = [...held, ...everyone.allow];
+        }
+        const layers = member.roleIds
+          .map((roleId) => layer({ kind: "role", roleId }))
+          .filter((found) => found !== undefined);
+        const denied = layers.flatMap((found) => found.deny);
+        held = held.filter((permission) => !denied.includes(permission));
+        held = [...held, ...layers.flatMap((found) => found.allow)];
+      }
+      return {
+        permissions: named(held),
+        everyone: named(space.defaultPermissions),
+        overrides: structuredClone(overrides),
+      };
+    },
+    scoped_set_channel_permission_override(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_roles");
+      const channel = context.channel(space, args.channelId);
+      const listed = [...(args.allow ?? []), ...(args.deny ?? [])];
+      if (
+        !Array.isArray(args.allow) ||
+        !Array.isArray(args.deny) ||
+        new Set(listed).size !== listed.length ||
+        listed.some((permission) => !OVERRIDABLE_PERMISSIONS.includes(permission)) ||
+        args.allow.join() !== named(args.allow).join() ||
+        args.deny.join() !== named(args.deny).join()
+      ) {
+        refuse("scoped_invalid_input");
+      }
+      if (args.target?.kind === "role") role(space, args.target.roleId);
+      else if (args.target?.kind !== "everyone") refuse("scoped_invalid_input");
+      const held = permissionsOf(space, context.localAccountId());
+      if (listed.some((permission) => !held.includes(permission))) refuse("scoped_rejected");
+      const layer = {
+        target: structuredClone(args.target),
+        allow: [...args.allow],
+        deny: [...args.deny],
+      };
+      channel.permissionOverrides = [
+        ...(channel.permissionOverrides ?? []).filter(
+          (override) => !sameTarget(override.target, args.target),
+        ),
+        layer,
+      ];
+      context.invalidate(
+        scope.channel(space.spaceId, channel.channelId),
+        scope.space(space.spaceId),
+      );
+      return { operationId: context.nextId("permission-override") };
     },
     scoped_history_policy(args) {
       return { policy: context.memberSpace(args.spaceId).historyPolicy };

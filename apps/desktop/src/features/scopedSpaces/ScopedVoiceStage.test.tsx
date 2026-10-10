@@ -138,6 +138,7 @@ function render(
         channelId={LOUNGE_ID}
         pushToTalkKey="V"
         onInvite={invite ? () => {} : null}
+        canStream
         onOpenChat={() => {}}
         onJoin={() => {}}
         onRetryMedia={() => {}}

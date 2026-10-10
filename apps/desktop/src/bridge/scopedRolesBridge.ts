@@ -177,7 +177,7 @@ export function scopedMemberRoleLook(
 }
 
 /** `permissions` as the backend takes a list: every name from the closed union, none twice, sent in ascending order whatever order the caller chose them in. */
-function canonicalScopedPermissions(
+export function canonicalScopedPermissions(
   permissions: readonly ScopedPermission[],
   field: string,
 ): ScopedPermission[] {

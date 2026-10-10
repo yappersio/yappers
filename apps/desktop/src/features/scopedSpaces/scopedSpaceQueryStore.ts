@@ -3,12 +3,13 @@
 // message pages, each Space's pending join requests, (ADR 0055 plan slice
 // S36a) the local account's moderation standing in each Space, (ADR 0055
 // plan slice S36b) each Space's roles, (ADR 0055 plan slice S36c) each
-// channel's access list, and (plan slice V9) each voice channel's
+// channel's access list, (7f) the local account's permissions in each channel
+// with the channel's overrides, and (plan slice V9) each voice channel's
 // participants. Routes and the shell read this account-scoped cache; query
 // actions and invalidation refresh it through the typed bridge in `src/bridge`.
 //
 // One flat `entries` map is keyed by query kind and target, with an `order`
-// list for a bound on total entries across the nine entry kinds below.
+// list for a bound on total entries across the ten entry kinds below.
 // The Space list is pinned, and visible readers lease their keys so
 // idle prefetch cannot evict the data they are showing. Hidden Activity
 // readers release their leases when React pauses their effects.
@@ -20,6 +21,7 @@ import { useShallow } from "zustand/react/shallow";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
 import type { ScopedChannelAccessGrant } from "../../bridge/scopedChannelAccessBridge";
+import type { ScopedChannelPermissions } from "../../bridge/scopedChannelPermissionsBridge";
 import type { ScopedJoinRequestSummary } from "../../bridge/scopedJoinBridge";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
@@ -106,6 +108,14 @@ export interface ScopedChannelAccessEntry extends ScopedEntryBase {
   grants: ScopedChannelAccessGrant[];
 }
 
+export interface ScopedChannelPermissionsEntry extends ScopedEntryBase {
+  kind: "channelPermissions";
+  spaceId: string;
+  channelId: string;
+  /** `null` until a fetch for this channel first succeeds; a failed refresh keeps the prior standing, like every other entry's retained data. */
+  permissions: ScopedChannelPermissions | null;
+}
+
 export interface ScopedVoiceParticipantsEntry extends ScopedEntryBase {
   kind: "voiceParticipants";
   spaceId: string;
@@ -133,6 +143,7 @@ export type ScopedQueryEntry =
   | ScopedSpaceModerationEntry
   | ScopedSpaceRolesEntry
   | ScopedChannelAccessEntry
+  | ScopedChannelPermissionsEntry
   | ScopedVoiceParticipantsEntry
   | ScopedChannelMessagesEntry;
 

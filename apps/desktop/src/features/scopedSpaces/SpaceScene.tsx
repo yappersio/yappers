@@ -80,6 +80,8 @@ import { StreamStage } from "../screenShare/StreamStage";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
+import { fetchScopedChannelPermissions } from "./scopedChannelPermissionsQuery";
+import { scopedChannelCapabilities } from "./scopedChannelPermissionsModel";
 import { jumpToScopedMessage, type ScopedJumpOutcome, type ScopedJumpTarget } from "./scopedSearchJump";
 import { clearScopedSearch, scopedSearchStore } from "./scopedSearchQuery";
 import { leaveOnScreen, showOnScreen } from "./scopedOnScreen";
@@ -95,6 +97,7 @@ import {
 import {
   scopedChannelAccessKey,
   scopedChannelMessagesKey,
+  scopedChannelPermissionsKey,
   scopedChannelsKey,
   scopedJoinRequestsKey,
   scopedMembersKey,
@@ -292,6 +295,11 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const canInvite = capabilities.invite;
   const canDeleteOthers = permissions.includes("delete_others_messages");
   const canReact = permissions.includes("add_reactions");
+  // Pin, attach and stream are judged by the permissions in the channel on screen, which its
+  // overrides adjust (7f); the Space's own stand in until the channel's answer arrives.
+  const shownPermissionsEntry = useScopedSpaceQuery(accountId, scopedChannelPermissionsKey(spaceId, shownId ?? ""));
+  const shownPermissions = shownPermissionsEntry?.kind === "channelPermissions" ? shownPermissionsEntry.permissions : null;
+  const channelCapabilities = scopedChannelCapabilities(permissions, shownPermissions);
 
   // -- the side panel ---------------------------------------------------------
   const [panel, setPanel] = useState<ScenePanel>({ kind: "auto" });
@@ -438,6 +446,21 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   useEffect(() => {
     if (settingsChannelId !== null) void fetchScopedChannelAccess(scopedSpaceQueryStore, spaceId, settingsChannelId);
   }, [settingsChannelId, spaceId]);
+  // What the account may do in the channel on screen, and in the one whose settings are open.
+  useEffect(() => {
+    if (shownId !== null) void fetchScopedChannelPermissions(scopedSpaceQueryStore, spaceId, shownId);
+  }, [shownId, spaceId]);
+  const canEditPermissions = capabilities.manageRoles;
+  const settingsPermissionsId = canEditPermissions ? settingsChannelId : null;
+  const settingsPermissionsEntry = useScopedSpaceQuery(
+    accountId,
+    scopedChannelPermissionsKey(spaceId, settingsPermissionsId ?? ""),
+  );
+  useEffect(() => {
+    if (settingsPermissionsId !== null && settingsPermissionsId !== shownId) {
+      void fetchScopedChannelPermissions(scopedSpaceQueryStore, spaceId, settingsPermissionsId);
+    }
+  }, [settingsPermissionsId, shownId, spaceId]);
 
   // P-PRESENCE-SCALE: the backend learns the Space and channel on screen, and that none is when
   // this scene stops showing.
@@ -752,6 +775,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         spaceId={spaceId}
         channelId={channel.channelId}
         onInvite={canInvite ? openInvite : null}
+        canStream={channelCapabilities.stream}
       />
     )) : null;
   } else if (textChannel !== null) {
@@ -772,6 +796,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           members={membersEntry?.kind === "members" && membersEntry.status !== "loading" ? membersEntry.members : null}
           roles={rolesEntry?.kind === "roles" && rolesEntry.status !== "loading" ? rolesEntry.roles : null}
           canDeleteOthers={canDeleteOthers}
+          canPin={channelCapabilities.pin}
+          canAttachFiles={channelCapabilities.attachFiles}
           canReact={canReact}
           highlightId={highlight?.channelId === textChannel.channelId ? highlight.messageId : null}
           onHighlightEnd={endHighlight}
@@ -848,6 +874,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
               channelName={target?.name ?? ""}
               channelIcon={target?.icon ?? null}
               accessEntry={accessEntry}
+              permissionsEntry={settingsPermissionsEntry}
+              canEditPermissions={canEditPermissions}
               membersEntry={membersEntry}
               rolesEntry={rolesEntry}
               onClose={() => setPanel({ kind: "auto" })}

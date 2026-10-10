@@ -107,6 +107,7 @@ describe("the channel timeline's blocked runs", () => {
         members={null}
         roles={null}
         canDeleteOthers={false}
+        canPin={false}
         canReact={false}
         messages={[
           message("m4", PEER, BASE + 3 * MINUTE),

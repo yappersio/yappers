@@ -50,6 +50,7 @@ mod relay_commands;
 mod save_file_commands;
 mod scoped_attachment_commands;
 mod scoped_channel_access_commands;
+mod scoped_channel_permission_commands;
 mod scoped_commands;
 mod scoped_moderation_commands;
 mod scoped_role_commands;
@@ -442,6 +443,8 @@ pub fn run() {
             scoped_channel_access_commands::scoped_channel_access,
             scoped_channel_access_commands::scoped_grant_channel_access,
             scoped_channel_access_commands::scoped_revoke_channel_access,
+            scoped_channel_permission_commands::scoped_channel_permissions,
+            scoped_channel_permission_commands::scoped_set_channel_permission_override,
             scoped_voice_commands::scoped_voice_devices,
             scoped_voice_commands::scoped_voice_select_devices,
             scoped_voice_commands::scoped_voice_join,
