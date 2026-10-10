@@ -1,10 +1,18 @@
 #import <AVFAudio/AVFAudio.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <UIKit/UIKit.h>
 
 // Compiled into the iOS app target. PCM stays in the Rust audio worker's bounded rings.
 typedef void (*YappersCapture)(const void *, const int16_t *, uint32_t);
 typedef void (*YappersPlayback)(const void *, int16_t *, uint32_t);
 typedef void (*YappersFault)(const void *);
+
+static UIApplicationState appState(void) {
+    if (NSThread.isMainThread) return UIApplication.sharedApplication.applicationState;
+    __block UIApplicationState state;
+    dispatch_sync(dispatch_get_main_queue(), ^{ state = UIApplication.sharedApplication.applicationState; });
+    return state;
+}
 
 @interface YappersVoiceIO : NSObject {
 @public
@@ -24,10 +32,24 @@ typedef void (*YappersFault)(const void *);
 @end
 
 @implementation YappersVoiceIO
+- (void)resumeOrFault {
+    resumeAfterInterruption = NO;
+    NSError *error = nil;
+    AVAudioSession *session = AVAudioSession.sharedInstance;
+    if (![session setActive:YES error:&error]) { if (fault) fault(context); return; }
+    sessionActive = YES;
+    if (![self applyRoute] || AudioOutputUnitStart(unit) != noErr) {
+        if (fault) fault(context);
+        return;
+    }
+    started = YES;
+}
 - (void)interrupted:(NSNotification *)notification {
+    NSNumber *kind = notification.userInfo[AVAudioSessionInterruptionTypeKey];
+    UIApplicationState state = kind.unsignedIntegerValue == AVAudioSessionInterruptionTypeEnded
+        ? appState() : UIApplicationStateInactive;
     @synchronized (self) {
         if (closed) return;
-        NSNumber *kind = notification.userInfo[AVAudioSessionInterruptionTypeKey];
         if (kind.unsignedIntegerValue == AVAudioSessionInterruptionTypeBegan) {
             if (interrupted) return;
             interrupted = YES;
@@ -38,25 +60,37 @@ typedef void (*YappersFault)(const void *);
         } else if (kind.unsignedIntegerValue == AVAudioSessionInterruptionTypeEnded) {
             if (!interrupted) return;
             interrupted = NO;
-            NSNumber *options = notification.userInfo[AVAudioSessionInterruptionOptionKey];
-            BOOL resume = resumeAfterInterruption &&
-                (options.unsignedIntegerValue & AVAudioSessionInterruptionOptionShouldResume) != 0;
-            resumeAfterInterruption = NO;
-            if (!resume) return;
-            NSError *error = nil;
-            AVAudioSession *session = AVAudioSession.sharedInstance;
-            if (![session setActive:YES error:&error]) { if (fault) fault(context); return; }
-            sessionActive = YES;
-            if (![self applyRoute] || AudioOutputUnitStart(unit) != noErr) {
+            if (!resumeAfterInterruption) return;
+            if (state == UIApplicationStateActive) [self resumeOrFault];
+            else if (state == UIApplicationStateBackground) {
+                resumeAfterInterruption = NO;
                 if (fault) fault(context);
-                return;
+            } else {
+                // The foreground notification may have arrived before this ended notification.
+                dispatch_async(dispatch_get_main_queue(), ^{ [self becameActive:nil]; });
             }
-            started = YES;
+        }
+    }
+}
+- (void)becameActive:(NSNotification *)notification {
+    (void)notification;
+    if (appState() != UIApplicationStateActive) return;
+    @synchronized (self) {
+        if (!closed && !interrupted && resumeAfterInterruption && !started) [self resumeOrFault];
+    }
+}
+- (void)enteredBackground:(NSNotification *)notification {
+    (void)notification;
+    @synchronized (self) {
+        if (!closed && !interrupted && resumeAfterInterruption) {
+            resumeAfterInterruption = NO;
+            if (fault) fault(context);
         }
     }
 }
 - (void)routeChanged:(NSNotification *)notification {
-    (void)notification;
+    NSNumber *reason = notification.userInfo[AVAudioSessionRouteChangeReasonKey];
+    if (reason.unsignedIntegerValue == AVAudioSessionRouteChangeReasonOverride) return;
     @synchronized (self) {
         if (!closed && !interrupted) [self applyRoute];
     }
@@ -110,7 +144,9 @@ typedef void (*YappersFault)(const void *);
     } else if (preferred && ![session setPreferredInput:nil error:&error]) {
         return NO;
     }
-    return YES;
+    AVAudioSessionPortOverride output = wantsSpeaker && ![self hasHeadset]
+        ? AVAudioSessionPortOverrideSpeaker : AVAudioSessionPortOverrideNone;
+    return [session overrideOutputAudioPort:output error:&error];
 }
 @end
 
@@ -143,13 +179,19 @@ static OSStatus renderOutput(void *ref, AudioUnitRenderActionFlags *flags,
 int32_t yappers_voice_open(bool speaker, const void *context, YappersCapture capture,
                            YappersPlayback playback, YappersFault fault, void **result) {
     *result = NULL;
+    if (appState() == UIApplicationStateBackground) return 1;
     AVAudioSession *session = AVAudioSession.sharedInstance;
-    if (session.recordPermission == AVAudioSessionRecordPermissionUndetermined) {
+    AVAudioSessionRecordPermission permission = session.recordPermission;
+    if (permission == AVAudioSessionRecordPermissionUndetermined) {
         dispatch_semaphore_t signal = dispatch_semaphore_create(0);
-        [session requestRecordPermission:^(BOOL granted) { (void)granted; dispatch_semaphore_signal(signal); }];
-        dispatch_semaphore_wait(signal, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC));
+        __block BOOL granted = NO;
+        [session requestRecordPermission:^(BOOL allowed) { granted = allowed; dispatch_semaphore_signal(signal); }];
+        dispatch_semaphore_wait(signal, DISPATCH_TIME_FOREVER);
+        if (!granted) return 2;
+    } else if (permission != AVAudioSessionRecordPermissionGranted) {
+        return 2;
     }
-    if (session.recordPermission != AVAudioSessionRecordPermissionGranted) return 2;
+    if (appState() == UIApplicationStateBackground) return 1;
     YappersVoiceIO *io = [YappersVoiceIO new];
     io->context = context; io->capture = capture; io->playback = playback; io->fault = fault;
     io->wantsSpeaker = speaker;
@@ -186,6 +228,8 @@ int32_t yappers_voice_open(bool speaker, const void *context, YappersCapture cap
         AudioUnitInitialize(io->unit) != noErr) goto failed;
     [NSNotificationCenter.defaultCenter addObserver:io selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification object:session];
     [NSNotificationCenter.defaultCenter addObserver:io selector:@selector(routeChanged:) name:AVAudioSessionRouteChangeNotification object:session];
+    [NSNotificationCenter.defaultCenter addObserver:io selector:@selector(becameActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:io selector:@selector(enteredBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
     *result = (__bridge_retained void *)io;
     return 0;
 failed:
@@ -196,10 +240,12 @@ failed:
 
 int32_t yappers_voice_start(void *handle) {
     YappersVoiceIO *io = (__bridge YappersVoiceIO *)handle;
+    UIApplicationState state = appState();
     @synchronized (io) {
         if (io->closed) return 1;
         if (io->interrupted) { io->resumeAfterInterruption = YES; return 0; }
         if (io->started) return 0;
+        if (state == UIApplicationStateBackground) return 1;
         if (!io->sessionActive) {
             NSError *error = nil;
             if (![AVAudioSession.sharedInstance setActive:YES error:&error]) return 1;

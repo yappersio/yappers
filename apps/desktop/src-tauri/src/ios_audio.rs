@@ -3,7 +3,10 @@
 use std::{
     ffi::c_void,
     ptr::NonNull,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock, Weak,
+    },
 };
 
 use hub_app::LiveAudioMediaHandle;
@@ -70,6 +73,7 @@ struct Active {
     media: Option<Weak<LiveAudioMediaHandle>>,
 }
 static ACTIVE: OnceLock<Mutex<Option<Active>>> = OnceLock::new();
+static OPENING: AtomicBool = AtomicBool::new(false);
 fn active() -> &'static Mutex<Option<Active>> {
     ACTIVE.get_or_init(|| Mutex::new(None))
 }
@@ -160,9 +164,21 @@ impl IosNativeStreams {
         {
             return Err(VoiceAudioError::DeviceUnavailable);
         }
-        let mut lock = active().lock().map_err(|_| VoiceAudioError::Failed)?;
-        if lock.is_some() {
+        if OPENING.swap(true, Ordering::AcqRel) {
             return Err(VoiceAudioError::DeviceBusy);
+        }
+        struct Opening;
+        impl Drop for Opening {
+            fn drop(&mut self) {
+                OPENING.store(false, Ordering::Release);
+            }
+        }
+        let _opening = Opening;
+        {
+            let lock = active().lock().map_err(|_| VoiceAudioError::Failed)?;
+            if lock.is_some() {
+                return Err(VoiceAudioError::DeviceBusy);
+            }
         }
         let io = Arc::new(NativeAudioBuffers::new());
         let context = Arc::as_ptr(&io).cast::<c_void>();
@@ -189,6 +205,17 @@ impl IosNativeStreams {
             });
         }
         let handle = NonNull::new(handle).ok_or(VoiceAudioError::DeviceUnavailable)?;
+        let mut lock = match active().lock() {
+            Ok(lock) => lock,
+            Err(_) => {
+                unsafe { yappers_voice_close(handle.as_ptr()) };
+                return Err(VoiceAudioError::Failed);
+            }
+        };
+        if lock.is_some() {
+            unsafe { yappers_voice_close(handle.as_ptr()) };
+            return Err(VoiceAudioError::DeviceBusy);
+        }
         *lock = Some(Active {
             key,
             handle: handle.as_ptr() as usize,
