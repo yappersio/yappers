@@ -5,7 +5,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use hub_app::{
@@ -590,7 +590,11 @@ enum MailboxSnapshot {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "state",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 // One snapshot is built per IPC answer and serialized at once; boxing the ready
 // variant would only add churn at its 37 use sites.
 #[allow(clippy::large_enum_variant)]
@@ -3998,11 +4002,7 @@ fn recovery_required_snapshot(
 }
 
 fn now_ms() -> Result<u64, DesktopStateError> {
-    let milliseconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| DesktopStateError::ClockUnavailable)?
-        .as_millis();
-    u64::try_from(milliseconds).map_err(|_| DesktopStateError::ClockUnavailable)
+    hub_core::time::unix_now_ms().map_err(|_| DesktopStateError::ClockUnavailable)
 }
 
 fn serialize_secret<S>(value: &Zeroizing<String>, serializer: S) -> Result<S::Ok, S::Error>

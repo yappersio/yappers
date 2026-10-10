@@ -12,7 +12,6 @@ use std::{
     io::Write as _,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use hub_crypto::AccountMnemonic;
@@ -174,9 +173,7 @@ impl Utc {
 }
 
 fn unix_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
+    hub_core::time::unix_now_ms_saturating() / 1_000
 }
 
 // -- What is written --
