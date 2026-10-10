@@ -966,13 +966,19 @@ async fn verify_one(bot: &Bot, item: &Value) -> Value {
     // its own deadline (`timeoutMs`, else 180 s), and its stages are logged.
     let deadline = Duration::from_millis(item["timeoutMs"].as_u64().unwrap_or(180_000));
     tracing::info!(target: "swarm", key = %key, "file verify: start");
-    let result = match tokio::time::timeout(deadline, verify_inner(bot, item, &folder)).await {
-        Ok(result) => result,
-        Err(_) => Err(CmdError::new(
-            "fetch_hung",
-            format!("no outcome within {} s", deadline.as_secs()),
-        )),
-    };
+    let stage = std::sync::Mutex::new("lookup");
+    let result =
+        match tokio::time::timeout(deadline, verify_inner(bot, item, &folder, &stage)).await {
+            Ok(result) => result,
+            Err(_) => Err(CmdError::new(
+                "fetch_hung",
+                format!(
+                    "no outcome within {} s, stuck in {}",
+                    deadline.as_secs(),
+                    stage.lock().map_or("?", |stage| *stage)
+                ),
+            )),
+        };
     tracing::info!(
         target: "swarm",
         key = %key,
@@ -1005,7 +1011,13 @@ async fn verify_inner(
     bot: &Bot,
     item: &Value,
     folder: &std::path::Path,
+    stage: &std::sync::Mutex<&'static str>,
 ) -> Result<(String, u64, u32), CmdError> {
+    let set_stage = |name: &'static str| {
+        if let Ok(mut stage) = stage.lock() {
+            *stage = name;
+        }
+    };
     let a = Args(item);
     let nonce = a.str("nonce")?;
     let file_name = a.str("fileName")?;
@@ -1031,6 +1043,7 @@ async fn verify_inner(
                 .to_owned();
             let metadata = expected_metadata(&attachment)?;
             tracing::info!(target: "swarm", nonce = %nonce, file = %file_name, "file verify: DM fetch");
+            set_stage("dm_fetch_attachment");
             loop {
                 attempts += 1;
                 match bot
@@ -1054,6 +1067,8 @@ async fn verify_inner(
                 }
                 tokio::time::sleep(Duration::from_secs(5 * u64::from(attempts))).await;
             }
+            set_stage("dm export");
+            tracing::info!(target: "swarm", nonce = %nonce, file = %file_name, "file verify: DM export");
             let exported = to_json(
                 &swarm_hooks::export_dm_attachment(&bot.state, peer, delivery, content, folder)
                     .await?,
@@ -1082,6 +1097,7 @@ async fn verify_inner(
                 .to_owned();
             let metadata = expected_metadata(&attachment)?;
             tracing::info!(target: "swarm", nonce = %nonce, file = %file_name, "file verify: Space fetch");
+            set_stage("scoped_fetch_attachment");
             loop {
                 attempts += 1;
                 match bot
@@ -1106,6 +1122,8 @@ async fn verify_inner(
                 }
                 tokio::time::sleep(Duration::from_secs(5 * u64::from(attempts))).await;
             }
+            set_stage("space export");
+            tracing::info!(target: "swarm", nonce = %nonce, file = %file_name, "file verify: Space export");
             let exported = to_json(
                 &swarm_hooks::export_scoped_attachment(
                     &bot.state, space, channel, operation, origin, folder,
@@ -1119,6 +1137,7 @@ async fn verify_inner(
         }
         other => return Err(CmdError::bad_args(format!("unknown kind {other}"))),
     };
+    set_stage("hash");
     let path = PathBuf::from(destination);
     let (sha256, size) = tokio::task::spawn_blocking(move || files::sha256_file(&path))
         .await
