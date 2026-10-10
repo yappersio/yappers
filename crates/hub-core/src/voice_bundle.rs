@@ -80,9 +80,6 @@ impl VoiceFrameFlags {
     /// The payload carries in-band forward error correction for the frame
     /// before it (`hub_audio::FLAG_FEC`).
     pub const FEC: Self = Self(1);
-    /// The first frame after a pause in the speaker's sending
-    /// (`hub_audio::FLAG_DISCONTINUOUS`).
-    pub const DISCONTINUOUS: Self = Self(1 << 1);
     /// The frame continues the one before it: the speaker talks (plan slice
     /// V8). Comfort-noise refreshes are never voiced.
     pub const VOICED: Self = Self(1 << 2);

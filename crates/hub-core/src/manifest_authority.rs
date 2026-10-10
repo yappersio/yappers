@@ -280,62 +280,6 @@ impl ManifestAuthorityCarrier {
         self.inline_manifest_proof.is_none()
     }
 
-    pub fn inline_for_packet(
-        proof_bytes: ManifestProofBytes,
-        packet: &crate::packet::PacketEnvelope,
-        device_signature: Ed25519Signature,
-    ) -> Result<Self, ManifestAuthorityShapeError> {
-        let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
-            .map_err(|_| ManifestAuthorityShapeError::InvalidInlineProof)?;
-        let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-            &proof.manifest,
-            proof.governance_operations.as_slice(),
-        )?;
-        if commitment.account_id != packet.from_account
-            || commitment.target_manifest_id != packet.sender_manifest_id
-        {
-            return Err(ManifestAuthorityShapeError::ManifestMismatch);
-        }
-        Self::inline(
-            ManifestAuthoritySubject::Packet(packet.packet_id),
-            packet.from_device,
-            packet.from_device_generation,
-            commitment,
-            proof_bytes,
-            device_signature,
-        )
-    }
-
-    pub fn inline_for_receipt(
-        proof_bytes: ManifestProofBytes,
-        receipt: &Receipt,
-        device_signature: Ed25519Signature,
-    ) -> Result<Self, ManifestAuthorityShapeError> {
-        let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
-            .map_err(|_| ManifestAuthorityShapeError::InvalidInlineProof)?;
-        let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-            &proof.manifest,
-            proof.governance_operations.as_slice(),
-        )?;
-        let unsigned = &receipt.unsigned;
-        if commitment.account_id != unsigned.receiver_account
-            || commitment.target_manifest_id != unsigned.recipient_manifest_id
-        {
-            return Err(ManifestAuthorityShapeError::ManifestMismatch);
-        }
-        Self::inline(
-            ManifestAuthoritySubject::Receipt(
-                derive_receipt_authority_subject_id(receipt)
-                    .map_err(|_| ManifestAuthorityShapeError::InvalidSubject)?,
-            ),
-            unsigned.receiving_device,
-            unsigned.receiving_device_generation,
-            commitment,
-            proof_bytes,
-            device_signature,
-        )
-    }
-
     pub fn inline_for_pairing(
         proof_bytes: ManifestProofBytes,
         session_id: PairingSessionId,
