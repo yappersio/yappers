@@ -891,18 +891,55 @@ fn regressing_operation_time_fails_closed() {
             .remove_reference(content(1), &reference, NOW_MS - 1),
         Err(ContentPinStoreError::TimeRegression)
     ));
-    assert!(matches!(
-        store.content_pins().acquire_lease(
+}
+
+/// A serve's release and heartbeat read the wall clock before redb orders
+/// their write, so a lease write can carry a time behind the last use another
+/// writer already committed: it is taken at that last use, never refused, and
+/// recency never moves back.
+#[test]
+fn lease_writes_behind_the_committed_last_use_keep_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let pins = store.content_pins();
+    let first = ContentLeaseToken::from_bytes([5; 16]);
+    let second = ContentLeaseToken::from_bytes([6; 16]);
+    let serve = |token: ContentLeaseToken, now_ms: u64, ttl_ms: u64| {
+        pins.acquire_lease(
             content(1),
             hash(2),
             1_024,
-            ContentLeaseToken::from_bytes([2; 16]),
+            token,
             ContentLeaseKind::Serve,
-            NOW_MS - 1,
-            1,
-        ),
-        Err(ContentPinStoreError::TimeRegression)
-    ));
+            now_ms,
+            ttl_ms,
+        )
+    };
+    serve(first, NOW_MS, MAX_CONTENT_LEASE_TTL_MS).unwrap();
+    // The first GET's release read the clock last but committed first ...
+    pins.release_lease(content(1), first, NOW_MS + 5).unwrap();
+    // ... before the next GET's admission, which read it at NOW_MS + 4.
+    serve(second, NOW_MS + 4, MAX_CONTENT_LEASE_TTL_MS / 2).unwrap();
+    // Idempotent re-admission of the same token takes the same path.
+    serve(second, NOW_MS + 4, MAX_CONTENT_LEASE_TTL_MS / 2).unwrap();
+    let renewed = pins
+        .renew_lease(content(1), second, NOW_MS + 3, MAX_CONTENT_LEASE_TTL_MS)
+        .unwrap();
+    assert_eq!(
+        renewed.expires_at_ms - renewed.acquired_at_ms,
+        MAX_CONTENT_LEASE_TTL_MS
+    );
+    let record = pins.get(content(1)).unwrap().unwrap();
+    assert_eq!(record.last_used_at_ms, NOW_MS + 5);
+    assert_eq!(record.eligible_after_ms, None);
+    pins.release_lease(content(1), second, NOW_MS + 2).unwrap();
+    let record = pins.get(content(1)).unwrap().unwrap();
+    assert_eq!(record.last_used_at_ms, NOW_MS + 5);
+    assert_eq!(
+        record.eligible_after_ms,
+        Some(NOW_MS + 5 + CONTENT_GC_GRACE_MS)
+    );
+    assert!(pins.list_active_leases(content(1)).unwrap().is_empty());
 }
 
 #[test]

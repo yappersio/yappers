@@ -342,6 +342,16 @@ pub(crate) fn require_monotonic_time(
     Ok(())
 }
 
+/// The wall time a lease write stamps on `record`: `now_ms`, or the record's
+/// last use when a concurrent write already committed a later reading. Lease
+/// callers read the clock before redb orders their write (a serve's release
+/// and heartbeat run outside the admission lock), so a strict check would
+/// refuse a lease write that merely lost that race; recency still only moves
+/// forward, as the pruned-lease re-arm keeps it.
+pub(crate) fn lease_use_time(record: &ContentPinRecord, now_ms: u64) -> u64 {
+    now_ms.max(record.last_used_at_ms)
+}
+
 pub(crate) fn arm_eligibility(
     record: &mut ContentPinRecord,
     now_ms: u64,

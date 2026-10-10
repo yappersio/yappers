@@ -338,7 +338,7 @@ impl<'store> ContentPinRepository<'store> {
             {
                 let record = read_pin_in_write(&write, content_id)?
                     .ok_or(ContentPinStoreError::InvalidRecord)?;
-                require_monotonic_time(&record, now_ms)?;
+                let now_ms = lease_use_time(&record, now_ms);
                 require_binding(&record, hash, ciphertext_bytes)?;
                 ensure_physical_content_owner(&write, content_id, hash, ciphertext_bytes, now_ms)?;
                 write.commit()?;
@@ -354,9 +354,11 @@ impl<'store> ContentPinRepository<'store> {
 
         let current = read_pin_in_write(&write, content_id)?;
         if let Some(record) = current.as_ref() {
-            require_monotonic_time(record, now_ms)?;
             require_binding(record, hash, ciphertext_bytes)?;
         }
+        let now_ms = current
+            .as_ref()
+            .map_or(now_ms, |record| lease_use_time(record, now_ms));
         let active = active_leases_in_write(&write, content_id, lease_now_ms)?;
         if active.len() >= MAX_CONTENT_LEASES_PER_CONTENT
             || match kind {
@@ -422,7 +424,7 @@ impl<'store> ContentPinRepository<'store> {
         }
         let mut record =
             read_pin_in_write(&write, content_id)?.ok_or(ContentPinStoreError::InvalidRecord)?;
-        require_monotonic_time(&record, now_ms)?;
+        let now_ms = lease_use_time(&record, now_ms);
         if physical_claim_exists_in_write(&write, record.hash)? {
             return Err(ContentPinStoreError::GcClaimConflict);
         }
@@ -465,7 +467,7 @@ impl<'store> ContentPinRepository<'store> {
         remove_lease(&write, token)?;
         let mut record =
             read_pin_in_write(&write, content_id)?.ok_or(ContentPinStoreError::InvalidRecord)?;
-        require_monotonic_time(&record, now_ms)?;
+        let now_ms = lease_use_time(&record, now_ms);
         let claimed = physical_claim_exists_in_write(&write, record.hash)?;
         if !claimed {
             record.revision = next_revision(record.revision)?;
