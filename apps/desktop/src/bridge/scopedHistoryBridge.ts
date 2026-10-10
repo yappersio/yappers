@@ -15,6 +15,9 @@
 // file's own argument rather than this module's: it travels with the grant,
 // not with this Space-wide setting.
 //
+// `scoped_choose_join_history` (P-RANGED-HISTORY) stores the history window a
+// joining device holds the Space from: a local preference, not a setting.
+//
 // Every response is flat and carries no room revision -- the scoped
 // protocol has none, see `state/scoped_spaces.rs`'s own doc.
 
@@ -56,6 +59,21 @@ export async function scopedHistoryPolicy(spaceId: string): Promise<ScopedHistor
   return invoke<unknown>("scoped_history_policy", { spaceId }).then(
     parseScopedHistoryPolicyResponse,
   );
+}
+
+/** `scoped_choose_join_history`'s values (P-RANGED-HISTORY): how far back this device holds a Space it joins. */
+export const SCOPED_JOIN_HISTORY_CHOICES = ["last_7_days", "last_30_days", "all"] as const;
+
+export type ScopedJoinHistoryChoice = (typeof SCOPED_JOIN_HISTORY_CHOICES)[number];
+
+/** Stores the history window this device joins `spaceId` with; called right before the join. */
+export async function scopedChooseJoinHistory(
+  spaceId: string,
+  history: ScopedJoinHistoryChoice,
+): Promise<void> {
+  assertScopedId(spaceId, "spaceId");
+  assertClosedValue(history, SCOPED_JOIN_HISTORY_CHOICES, "Scoped join history choice");
+  await invoke<unknown>("scoped_choose_join_history", { spaceId, history });
 }
 
 export async function scopedSetHistoryPolicy(

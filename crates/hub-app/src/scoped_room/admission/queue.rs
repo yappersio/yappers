@@ -481,6 +481,23 @@ async fn sweep_unclaimed(app: &Arc<HubApp>, room_id: RoomId) {
         .into_iter()
         .map(|(operation_id, scope)| (scope, operation_id))
         .collect();
+    // RH: a chain held nothing of in a channel still backfilling waits for
+    // its seed rather than a repair from its start; a failed check repairs.
+    let book = runtime.history_backfill();
+    let gaps: Vec<super::ScopedLaneGap> = gaps
+        .into_iter()
+        .filter(|gap| {
+            !book
+                .holds_cold(
+                    app,
+                    room_id,
+                    &gap.scope,
+                    gap.device_id,
+                    gap.device_generation,
+                )
+                .unwrap_or(false)
+        })
+        .collect();
     if let Err(error) = runtime
         .repairs()
         .want_unclaimed(app.store(), room_id, &gaps, &references)
