@@ -487,9 +487,14 @@ impl Book {
             .owner()
             .zip(ctx.owner_incarnation().map(|node| graph.nodes[node].id()));
         let lost = lost_ownerships(graph, &chain);
-        if state.view.owner != view_owner || state.view.lost_ownerships != lost {
+        let owner_record = chain.last().map(|link| graph.nodes[*link].id());
+        if state.view.owner != view_owner
+            || state.view.owner_record != owner_record
+            || state.view.lost_ownerships != lost
+        {
             let view = Arc::make_mut(&mut state.view);
             view.owner = view_owner;
+            view.owner_record = owner_record;
             view.lost_ownerships = lost;
         }
     }
@@ -1634,6 +1639,7 @@ fn grants_of(
             })
             .collect();
         grants.push(GrantLosses {
+            grant_operation_id: record.id(),
             role_id,
             membership_operation_id: membership,
             standing,
@@ -1654,6 +1660,7 @@ fn lost_ownerships(graph: &Graph, chain: &[NodeId]) -> BTreeMap<AccountId, Vec<G
             continue;
         };
         lost.entry(account).or_default().push(GrantLosses {
+            grant_operation_id: graph.nodes[pair[0]].id(),
             role_id: None,
             membership_operation_id: membership,
             standing: RoomPermissions::ALL_ASSIGNABLE,

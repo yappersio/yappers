@@ -2020,6 +2020,10 @@ impl GovernanceView for GovernanceState {
         self.view.owner()
     }
 
+    fn owner_record(&self) -> Option<RoomOperationId> {
+        self.view.owner_record()
+    }
+
     fn default_mask(&self) -> RoomPermissions {
         self.view.default_mask()
     }

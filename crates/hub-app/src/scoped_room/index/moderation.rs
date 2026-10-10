@@ -19,14 +19,19 @@
 //! fill as content is admitted"). Reading the latest few is a handful of
 //! reverse point reads, however busy the channel.
 
+use std::cell::RefCell;
+
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     ids::ChannelObjectCommitmentDigest,
-    limits::{SPACE_MESSAGE_RATE_LIMIT_CREATES, SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS},
+    limits::{
+        ALLOWED_CLOCK_SKEW_MS, SPACE_MESSAGE_RATE_LIMIT_CREATES, SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS,
+    },
     room_permissions::RoomPermissions,
 };
 use hub_room::{
-    MODERATION_EXEMPT, ModerationCover, over_rate_limit, within_new_member_wait, within_slow_mode,
+    MODERATION_EXEMPT, ModerationCover, lane_holds_at, over_rate_limit, within_new_member_wait,
+    within_slow_mode,
 };
 use hub_store::message_payload_refs_key;
 
@@ -48,9 +53,10 @@ pub(in crate::scoped_room) fn author_topic(
 }
 
 /// Whether `account_id` is exempt from the rate limit, slow mode and the
-/// new-member wait in `state` (decision D5): it holds
+/// new-member wait in `state` now (decision D5): it holds
 /// `delete_others_messages` or `moderate_messages`, as the owner holds every
-/// bit.
+/// bit. What an honest client paces its next message by; a stored create is
+/// judged where it rests instead ([`IndexBatch::exempt_at`]).
 pub(in crate::scoped_room) fn pacing_exempt(
     state: &GovernanceState,
     account_id: AccountId,
@@ -164,6 +170,60 @@ impl IndexBatch<'_> {
             .map_err(Into::into)
     }
 
+    /// Whether the author of the create stored as `row`, anchored by
+    /// `anchor`, was exempt from pacing where it rests (decision D5,
+    /// `hub_room::lane_holds_at`): a later demotion leaves an earlier burst
+    /// shown, and a later promotion leaves an earlier paced create hidden.
+    /// A source counts when the lane's anchor there holds it or, for a
+    /// position no anchor covers, when it was signed no later than the create
+    /// plus the skew. An account that never held an exempting bit costs no
+    /// more than a look at its grants.
+    fn exempt_at(
+        &mut self,
+        row: &ContentRow,
+        anchor: Option<&RoomScopedAnchor>,
+        state: &GovernanceState,
+    ) -> Result<bool, ScopedRoomError> {
+        let lane = &row.chain.lane;
+        let owner = state.owner() == Some((lane.account_id, lane.membership));
+        let ever =
+            |had: RoomPermissions| had.intersection(MODERATION_EXEMPT) != RoomPermissions::NONE;
+        let held_ever = owner
+            || ever(state.everyone_permissions().had)
+            || state
+                .incarnation_grants(lane.account_id, lane.membership)
+                .any(|grant| ever(grant.had));
+        if !held_ever {
+            return Ok(false);
+        }
+        let anchors = self.chain_anchors(&row.chain, state)?;
+        let heads = anchor.map(anchor_heads);
+        let failure = RefCell::new(None);
+        let (app, room_id) = (self.app, self.room_id);
+        let source_held = |source: RoomOperationId| match &heads {
+            Some(heads) => {
+                governance::anchor_holds(app, room_id, heads, source).unwrap_or_else(|error| {
+                    failure.borrow_mut().get_or_insert(error);
+                    false
+                })
+            }
+            None => state.created_at(source).is_some_and(|signed| {
+                signed <= row.created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
+            }),
+        };
+        let exempt = lane_holds_at(
+            state,
+            &anchors,
+            &lane.at(row.seq),
+            MODERATION_EXEMPT,
+            source_held,
+        );
+        match failure.into_inner() {
+            Some(error) => Err(error),
+            None => Ok(exempt),
+        }
+    }
+
     /// When the predecessor of the operation `operation_id`, stored as
     /// `row`, was signed, if this device stores it.
     fn predecessor_time(
@@ -226,9 +286,11 @@ impl IndexBatch<'_> {
         // The rate limit and lane times bind anchored positions only, so no
         // message stored before anchors loses its effect. Moderators are
         // exempt from the pacing rules, as from slow mode (decision D5).
-        let exempt = pacing_exempt(&state, lane.account_id);
         #[cfg(test)]
-        let exempt = exempt || self.app.scoped_room_runtime.index_knobs().paces_freely();
+        let exempt = self.app.scoped_room_runtime.index_knobs().paces_freely()
+            || self.exempt_at(row, anchor.as_ref(), &state)?;
+        #[cfg(not(test))]
+        let exempt = self.exempt_at(row, anchor.as_ref(), &state)?;
         if anchor.is_some() && !exempt {
             if self
                 .predecessor_time(operation_id, row)?

@@ -5676,6 +5676,7 @@ impl ScopedLossIndex {
             account.grants.insert(
                 *grant_id,
                 GrantLosses {
+                    grant_operation_id: *grant_id,
                     role_id: grant.role_id,
                     membership_operation_id: grant.membership_operation_id,
                     standing,
@@ -5697,6 +5698,7 @@ impl ScopedLossIndex {
             account.grants.insert(
                 held.record,
                 GrantLosses {
+                    grant_operation_id: held.record,
                     role_id: None,
                     membership_operation_id: held.membership_operation_id,
                     standing: RoomPermissions::ALL_ASSIGNABLE,

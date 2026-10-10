@@ -46,6 +46,8 @@ pub(super) struct Statements {
 pub struct GovernanceSnapshot {
     /// The owner now and the membership incarnation it owns the Space under.
     pub(super) owner: Option<(AccountId, RoomOperationId)>,
+    /// The record the owner holds the Space by: the genesis or its transfer.
+    pub(super) owner_record: Option<RoomOperationId>,
     pub(super) default_mask: RoomPermissions,
     pub(super) everyone_had: RoomPermissions,
     pub(super) everyone_losses: Vec<GrantLoss>,
@@ -80,6 +82,7 @@ impl GovernanceSnapshot {
     pub(super) fn empty() -> Self {
         Self {
             owner: None,
+            owner_record: None,
             default_mask: RoomPermissions::NONE,
             everyone_had: RoomPermissions::NONE,
             everyone_losses: Vec::new(),
@@ -110,6 +113,7 @@ impl GovernanceSnapshot {
         }
         compare!(
             owner,
+            owner_record,
             default_mask,
             everyone_had,
             everyone_losses,
@@ -143,6 +147,10 @@ pub(super) fn access_level(mode: RoomChannelAccessMode) -> AccessLevel {
 impl GovernanceView for GovernanceSnapshot {
     fn owner(&self) -> Option<(AccountId, RoomOperationId)> {
         self.owner
+    }
+
+    fn owner_record(&self) -> Option<RoomOperationId> {
+        self.owner_record
     }
 
     fn default_mask(&self) -> RoomPermissions {

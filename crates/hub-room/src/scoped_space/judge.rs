@@ -54,6 +54,12 @@ pub trait GovernanceView {
     /// Space under (ADR 0055 plan slice S38), `None` before its genesis.
     fn owner(&self) -> Option<(AccountId, RoomOperationId)>;
 
+    /// The record the owner now holds the Space by -- the genesis or the
+    /// transfer that made it owner -- `None` where the view does not say.
+    fn owner_record(&self) -> Option<RoomOperationId> {
+        None
+    }
+
     /// The Space's default member mask, no bit before its genesis.
     fn default_mask(&self) -> RoomPermissions;
     fn everyone_permissions(&self) -> PermissionLayer<'_> {
@@ -587,6 +593,55 @@ pub(super) fn lane_permission_at<G: GovernanceView>(
     })
 }
 
+/// Whether the author of `position` held any bit of `bits` there
+/// (P-MODERATION-SCALE: who is exempt from pacing), judged where the
+/// position rests rather than by the author's standing now, so neither a
+/// later demotion nor a later promotion changes the verdict:
+///
+/// - a loss takes the bits at the position as it takes any other: by its
+///   statement's cutoff in the channel, or by the anchor in force there
+///   (`StatementReading::Reach`, what content rows store);
+/// - a source counts only when `source_held` says the position rests on it
+///   -- the lane's anchor holds it, or for a position no anchor covers, it
+///   was signed no later than the position -- so a grant made after the
+///   position gives it nothing: the ownership the owner holds the Space by
+///   (as [`GovernanceView::owner_record`] names it), each role assignment
+///   and Admin appointment of the lane's incarnation, and the Space's
+///   Everyone mask.
+///
+/// A role's mask and the Everyone mask are read as they stand now: an
+/// update that adds one of `bits` reaches positions that rest on the
+/// assignment, or on the genesis, already.
+pub fn lane_holds_at<G: GovernanceView>(
+    view: &G,
+    anchors: &ChainAnchors,
+    position: &LanePosition,
+    bits: RoomPermissions,
+    source_held: impl Fn(RoomOperationId) -> bool,
+) -> bool {
+    let chain = &position.chain;
+    let reading = StatementReading::Reach;
+    if !view.incarnation_effective(chain.account_id, chain.membership) {
+        return false;
+    }
+    let any = |held: RoomPermissions| held.intersection(bits) != RoomPermissions::NONE;
+    if view.owner() == Some((chain.account_id, chain.membership)) {
+        return view.owner_record().is_none_or(&source_held);
+    }
+    let verdict =
+        |loss_id: RoomOperationId| record_verdict(view, anchors, position, loss_id, reading);
+    for denial_id in view.incarnation_denials(chain.account_id, chain.membership) {
+        if verdict(denial_id) == RecordVerdict::Cuts {
+            return false;
+        }
+    }
+    if any(view.everyone_permissions().bits(&verdict).reach) {
+        return true;
+    }
+    view.incarnation_grants(chain.account_id, chain.membership)
+        .any(|grant| source_held(grant.grant_operation_id) && any(grant.bits(&verdict).reach))
+}
+
 /// Whether a content operation in `chain` holds access to the channel at its
 /// own position (ADR 0055 plan slices S34b and S34c, owner decisions 31 and
 /// 32), where its incarnation's sources give it `access` (see
@@ -836,6 +891,9 @@ impl Standing {
 /// it (ADR 0055 plan slice S34a; see `ScopedLossIndex` in `scoped_space`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrantLosses {
+    /// The record that gives it: the role assignment, the Admin appointment,
+    /// or the ownership a transfer took.
+    pub grant_operation_id: RoomOperationId,
     /// The role it assigns, `None` for an Admin appointment: whose channel
     /// access it gives (ADR 0055 plan slice S34c).
     pub role_id: Option<RoomOperationId>,

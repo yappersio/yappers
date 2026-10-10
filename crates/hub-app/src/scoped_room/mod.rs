@@ -485,8 +485,8 @@ use hub_core::{
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_room::{
-    AcceptedRoomAccountAuthority, ContentNeed, GovernanceInput, GovernanceState, LaneChainId,
-    ScopedAuthorization, ScopedRejectReason, StatementReading,
+    AcceptedRoomAccountAuthority, ContentNeed, GovernanceInput, GovernanceState, GovernanceView,
+    LaneChainId, ScopedAuthorization, ScopedRejectReason, StatementReading,
 };
 use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject};
 
@@ -2792,15 +2792,27 @@ impl ScopedRoomUseCases {
             let mut stale = false;
             // P-MODERATION-SCALE: a lane anchored before a purge of its own
             // account is written under it again, so what it writes next is
-            // not covered by it.
+            // not covered by it; and before a grant of it, so what it writes
+            // next is judged with that grant (`index`'s `exempt_at`).
             let purges = state
                 .moderation()
                 .purges_of(lane.account_id)
                 .iter()
                 .map(|purge| purge.operation_id);
-            for loss in hub_room::lane_losses(state, &lane)
+            let grants: Vec<RoomOperationId> =
+                GovernanceView::incarnation_grants(state, lane.account_id, lane.membership)
+                    .map(|grant| grant.grant_operation_id)
+                    .collect();
+            let ownership = (GovernanceView::owner(state)
+                == Some((lane.account_id, lane.membership)))
+            .then(|| GovernanceView::owner_record(state))
+            .flatten();
+            let losses = hub_room::lane_losses(state, &lane);
+            for loss in losses
                 .into_iter()
                 .chain(purges)
+                .chain(grants)
+                .chain(ownership)
             {
                 if !governance::anchor_holds(&self.app, room_id, &heads, loss)? {
                     stale = true;
