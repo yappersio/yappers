@@ -199,12 +199,13 @@ impl HubApp {
         })
     }
 
-    /// SW-19: [`Self::current_account_view`] for a caller that must not wait
-    /// long, such as a send: the stored view while it is current, else the
+    /// SW-19: [`Self::current_account_view`] with bounded waiting to join
+    /// another reader's rebuild: the stored view while it is current, else the
     /// one rebuild it joins or runs. It waits at most `bound` for another
     /// reader's rebuild (checking every [`ACCOUNT_VIEW_REBUILD_POLL`]
     /// whether that one published), and answers `None` when the view is
-    /// still not current then or its rebuild failed. Never the stale view:
+    /// still not current then or its rebuild failed. Its own synchronous
+    /// rebuild may exceed `bound`. Never the stale view:
     /// the evidence that made it stale may be a block or an unfriend.
     pub(crate) fn current_account_view_within(
         &self,
@@ -535,6 +536,32 @@ pub(crate) fn prepare_rebuilt_account_view_with_authority(
     let evidence = store
         .account_views()
         .load_checkpoint_candidate(account_id)?;
+    let authority = match authority {
+        Some(authority) => {
+            let durable_frontier = store.governance().persisted_frontier_token(account_id)?;
+            (authority.governance().reduction().governance_heads == durable_frontier)
+                .then_some(authority)
+        }
+        None => None,
+    };
+    prepare_account_view_from_evidence(store, evidence, false, authority)
+}
+
+/// SW-23: the account's current view for a read-only fold -- the Space
+/// directory -- which publishes nothing. A relationship publication in
+/// flight holds a publication gate until its own view is published, and the
+/// gate refuses every ordinary checkpoint candidate meanwhile
+/// ([`prepare_rebuilt_account_view_with_authority`]); a read must not wait
+/// on it, so this folds the same complete evidence the growth candidate
+/// carries ([`prepare_growth_account_view`]), which can never be published.
+pub(crate) fn prepare_account_view_for_reading(
+    store: &Store,
+    account_id: AccountId,
+    authority: Option<&crate::CurrentManifestAuthority>,
+) -> Result<PreparedAccountViewPublication, AccountViewPublicationError> {
+    let evidence = store
+        .account_views()
+        .load_growth_candidate(account_id, None)?;
     let authority = match authority {
         Some(authority) => {
             let durable_frontier = store.governance().persisted_frontier_token(account_id)?;

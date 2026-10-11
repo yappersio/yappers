@@ -119,6 +119,8 @@ pub enum SignatureDomain {
     VoiceFrame,
     /// 6e E1: a join link key's signature over one session's possession body.
     RoomJoinLinkPossession,
+    /// TH-36: a join-link requester's device signature over its request.
+    RoomJoinLinkRequest,
 }
 
 impl SignatureDomain {
@@ -227,6 +229,7 @@ impl SignatureDomain {
             Self::VideoFrame => b"hub.video-frame-signature.v1",
             Self::VoiceFrame => b"hub.voice-frame-signature.v1",
             Self::RoomJoinLinkPossession => b"hub.room-join-link-possession-signature.v1",
+            Self::RoomJoinLinkRequest => b"hub.room-join-link-request-signature.v1",
         }
     }
 
@@ -278,7 +281,8 @@ impl SignatureDomain {
             | Self::PresenceState
             | Self::TypingSignal
             | Self::CheckpointAttestation
-            | Self::RoomJoinLinkPossession => MessageType::RoomScoped,
+            | Self::RoomJoinLinkPossession
+            | Self::RoomJoinLinkRequest => MessageType::RoomScoped,
             Self::RoomJoinRequesterSessionProof
             | Self::RoomJoinProviderSessionProof
             | Self::RoomJoinRequesterSubmitProof => MessageType::RoomJoin,

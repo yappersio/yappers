@@ -79,6 +79,13 @@ impl UnlockedLocalDevice {
         &self.vault
     }
 
+    /// The device's iroh endpoint key, for a test that binds the device's
+    /// endpoint itself.
+    #[cfg(test)]
+    pub(crate) fn iroh_secret_key(&self) -> IrohSecretKey {
+        endpoint_secret(&self.vault)
+    }
+
     /// The device key bundle alone, shared, for work that signs for as long
     /// as it runs: a voice channel participation signs its heartbeats until
     /// it ends (plan slice V8). The endpoint secret is dropped.

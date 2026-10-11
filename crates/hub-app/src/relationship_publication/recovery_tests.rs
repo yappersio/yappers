@@ -606,6 +606,205 @@ fn missing_governance_activation_fails_closed_with_marker() {
     assert_eq!(persisted.frontier.peer_gate_count, 1);
 }
 
+/// SW-23: a relationship publication in flight -- published, its account
+/// view not yet -- holds a publication gate that refuses ordinary checkpoint
+/// candidates (`InvalidCrossEvidence`) until its own view is published. The
+/// Space directory folds the account core only and publishes nothing, so
+/// the gate never makes it unavailable: a friend request accepted or a
+/// block in flight once failed every directory read meanwhile, and a
+/// session runtime then hid and fetched nothing by the directory.
+#[test]
+fn a_relationship_publication_in_flight_never_makes_the_space_directory_unavailable() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 200);
+    let password = VaultPassword::new("sw23-directory-gate");
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    pair.install_local_identity(&app, &password, 201);
+    let space = app
+        .scoped_rooms()
+        .create_space(&pair.local.device, "SW-23", 1_000)
+        .unwrap();
+    let second_space = app
+        .scoped_rooms()
+        .create_space(&pair.local.device, "SW-23 later", 1_001)
+        .unwrap();
+    // Record the directory entry before holding the relationship gate, as
+    // the session runtime's directory upkeep would.
+    let record_joined = |room_id, membership_operation_id, now_ms| {
+        let descriptor =
+            crate::sync::AccountDocumentDescriptor::account_core(pair.local.account_id()).unwrap();
+        let selector = hub_store::SourceSelector {
+            account_id: pair.local.account_id(),
+            device_id: pair.local.device.device_id(),
+            device_generation: pair.local.device.generation(),
+        };
+        let head = app.store().local_sources().head(selector).unwrap();
+        let joined = hub_core::domain::SpaceDirectoryJoined {
+            version: WireVersion::new(),
+            room_id,
+            membership_operation_id,
+            bootstrap: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        };
+        let payload = hub_core::domain::AccountOperationPayload {
+            version: WireVersion::new(),
+            operation_kind: hub_core::wire::AccountOperationKind::SPACE_DIRECTORY_JOINED,
+            causal_parents: hub_core::domain::OperationCausalParents::new(Vec::new()).unwrap(),
+            operation_body: hub_core::domain::AccountOperationBody::new(
+                encode_canonical_body(&joined).unwrap(),
+            )
+            .unwrap(),
+        };
+        let id_body = hub_core::governance::OperationIdBody {
+            version: WireVersion::new(),
+            account_id: pair.local.account_id(),
+            scope_id: descriptor.body.scope_id,
+            document_id: descriptor.document_id,
+            author_device_id: pair.local.device.device_id(),
+            author_device_generation: pair.local.device.generation(),
+            author_manifest_id: pair.local.manifest.manifest_id,
+            source_seq: head.map_or(1, |head| head.source_seq + 1),
+            previous_operation_id: head.map(|head| head.operation_id),
+            created_at_ms: now_ms,
+            carrier_kind: hub_core::wire::DeviceOperationKind::DOMAIN_OPERATION,
+            schema_version: 1,
+            payload: hub_core::governance::DomainOperationPayload::new(
+                encode_canonical_body(&payload).unwrap(),
+            )
+            .unwrap(),
+        };
+        let operation = pair
+            .local
+            .device
+            .sign_operation(hub_core::governance::SignedOpUnsigned {
+                version: WireVersion::new(),
+                operation_id: hub_core::governance::derive_operation_id(&id_body).unwrap(),
+                id_body,
+            })
+            .unwrap();
+        let local = pair
+            .local
+            .device
+            .prove_locally_authored(&operation)
+            .unwrap();
+        app.local_documents()
+            .publish_at_governance_frontier(
+                &local,
+                head,
+                pair.local.manifest.id_body.governance_heads.as_slice(),
+                descriptor,
+                crate::sync::DocumentActor::new(
+                    pair.local.device.device_id(),
+                    pair.local.device.generation(),
+                )
+                .unwrap(),
+                crate::sync::DocumentLimits::production(),
+            )
+            .unwrap();
+    };
+    record_joined(space.room_id, space.genesis_operation_id, 1_002);
+    app.rebuild_account_view(pair.local.account_id()).unwrap();
+    let before = app.scoped_rooms().space_directory().unwrap();
+    assert!(
+        before
+            .entries()
+            .iter()
+            .any(|entry| entry.room_id == space.room_id)
+    );
+    pair.import_sender_governance(app.store());
+    let staged = pair.stage(app.store(), 202);
+    let candidate = app
+        .store()
+        .relationships()
+        .load_staged_publication(pair.local.account_id(), staged.packet_id)
+        .unwrap()
+        .unwrap();
+    let publication = prepare_relationship_document_publication(
+        candidate.staging.relationship_descriptor.clone(),
+        None,
+        candidate.staging.records.as_slice(),
+    )
+    .unwrap();
+    app.store()
+        .relationships()
+        .publish_staged_relationship(&candidate, &staged.lane, &publication)
+        .unwrap();
+    assert!(
+        matches!(
+            app.store()
+                .account_views()
+                .load_checkpoint_candidate(pair.local.account_id()),
+            Err(AccountViewEvidenceStoreError::InvalidCrossEvidence)
+        ),
+        "the gate refuses an ordinary checkpoint while its own view is unpublished"
+    );
+
+    let folded = app
+        .scoped_rooms()
+        .space_directory()
+        .expect("directory folds through a publication gate");
+    assert!(
+        folded
+            .entries()
+            .iter()
+            .any(|entry| entry.room_id == space.room_id)
+    );
+    let read = crate::account_view_publication::prepare_account_view_for_reading(
+        app.store(),
+        pair.local.account_id(),
+        None,
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            app.store()
+                .account_views()
+                .publish_rebuilt_checkpoint(&read.evidence, &read.checkpoint),
+            Err(hub_store::AccountViewCheckpointStoreError::CandidateMismatch)
+        ),
+        "a read-only fold must never publish a checkpoint"
+    );
+    assert!(
+        app.store()
+            .account_views()
+            .load_current_checkpoint(pair.local.account_id())
+            .unwrap()
+            .is_none()
+    );
+    record_joined(
+        second_space.room_id,
+        second_space.genesis_operation_id,
+        1_003,
+    );
+    let next_read = app.scoped_rooms().space_directory().unwrap();
+    assert!(
+        !Arc::ptr_eq(&folded, &next_read),
+        "absent checkpoints cannot identify unchanged evidence for caching"
+    );
+    assert!(
+        !folded
+            .entries()
+            .iter()
+            .any(|entry| entry.room_id == second_space.room_id)
+    );
+    assert!(
+        next_read
+            .entries()
+            .iter()
+            .any(|entry| entry.room_id == second_space.room_id),
+        "new signed directory evidence is visible while the gate still holds"
+    );
+    assert!(
+        matches!(
+            app.store()
+                .account_views()
+                .load_checkpoint_candidate(pair.local.account_id()),
+            Err(AccountViewEvidenceStoreError::InvalidCrossEvidence)
+        ),
+        "the read never removes the publication gate"
+    );
+}
+
 #[test]
 fn corrupt_evidence_activation_fails_closed_with_marker() {
     let directory = tempfile::tempdir().unwrap();

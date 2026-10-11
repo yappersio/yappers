@@ -11,7 +11,11 @@ use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use super::*;
 use crate::pairing_authorization::load_current_governance;
 
-fn merge_sibling_governance(into: &Arc<HubApp>, from: &Arc<HubApp>, account_id: AccountId) {
+pub(super) fn merge_sibling_governance(
+    into: &Arc<HubApp>,
+    from: &Arc<HubApp>,
+    account_id: AccountId,
+) {
     let mut operations = load_current_governance(into.store(), account_id)
         .expect("load this device's account governance")
         .operations()

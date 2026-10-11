@@ -124,10 +124,10 @@ pub use resources::{
     AUTHORITY_EXCHANGE_SERVICE_ALLOWANCE, AUTHORITY_TRANSFER_HARD_MAX,
     AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND, AUTHORITY_TRANSFER_PAGE_ALLOWANCE,
     AuthorityExchangeDeadline, AuthorityExchangePolicy, AuthorityTransferPermit,
-    AuthorityTransferResources, DEVICE_CATALOG_EXCHANGE_HARD_MAX,
+    AuthorityTransferResources, ConnectionStreams, DEVICE_CATALOG_EXCHANGE_HARD_MAX,
     PEER_GOVERNANCE_EXCHANGE_HARD_MAX, PairingPreAuthorizationResources,
     PairingPreAuthorizationSessionPermit, ProtocolLimits, ProtocolResourceError, ProtocolRuntime,
-    StrangerConnections, manifest_authority_exchange_timeout,
+    StrangerConnections, StreamPermit, manifest_authority_exchange_timeout,
 };
 pub use resources::{
     HubBiStream, HubConnectError, HubConnection, HubConnectionEvent, HubConnectionEvents,

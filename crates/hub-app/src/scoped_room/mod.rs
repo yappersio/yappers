@@ -517,6 +517,16 @@ const GOVERNANCE_PAGE_SIZE: usize = 512;
 /// history window starts.
 const ANCHOR_REFRESH_MS: u64 = 86_400_000;
 
+/// SW-4b: the devices of a content's author a fetch dials one by one
+/// ([`ScopedRoomUseCases::content_author_devices`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ContentAuthorDevices {
+    /// Whether the author is the local account: its devices are siblings.
+    pub(crate) own_account: bool,
+    /// The uploading device first, then the others; never this device.
+    pub(crate) devices: Vec<DeviceId>,
+}
+
 /// Result of [`ScopedRoomUseCases::create_space`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceCreated {
@@ -3948,6 +3958,20 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         peer_account_id: AccountId,
     ) -> Result<Vec<IrohEndpointId>, ScopedRoomError> {
+        Ok(self
+            .peer_active_devices(room_id, peer_account_id)?
+            .into_iter()
+            .map(|(_, endpoint_id)| endpoint_id)
+            .collect())
+    }
+
+    /// [`Self::peer_active_endpoint_ids`] with each endpoint's device, in
+    /// the manifest's order (SW-4b).
+    pub(super) fn peer_active_devices(
+        &self,
+        room_id: RoomId,
+        peer_account_id: AccountId,
+    ) -> Result<Vec<(DeviceId, IrohEndpointId)>, ScopedRoomError> {
         let authority = match self.resolve_authority(room_id, peer_account_id) {
             Ok(authority) => authority,
             Err(ScopedRoomError::AuthorityUnavailable { .. }) => return Ok(Vec::new()),
@@ -3959,8 +3983,57 @@ impl ScopedRoomUseCases {
             .active_devices
             .as_slice()
             .iter()
-            .map(|entry| entry.iroh_endpoint_id)
+            .map(|entry| (entry.device_id, entry.iroh_endpoint_id))
             .collect())
+    }
+
+    /// SW-4b: the devices of `account_id` that a fetch of content it
+    /// authored asks one by one: `first` -- the device that uploaded it --
+    /// when it is still active, then the account's other active devices.
+    /// For a member, its manifest's devices in their order, empty when this
+    /// device holds no authority for the account; for the local account,
+    /// its other active devices ([`Self::sibling_devices`]), never this one:
+    /// a device keeps one session with a sibling per Space, so the one that
+    /// uploaded a file may be no sibling it is connected to. Bounded by the
+    /// manifest's own device bound.
+    pub(crate) fn content_author_devices(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+        first: Option<DeviceId>,
+    ) -> Result<ContentAuthorDevices, ScopedRoomError> {
+        let identity = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(ScopedRoomError::AccountNotInitialized)?;
+        let own_account = account_id == identity.account_id();
+        let listed = if own_account {
+            self.sibling_devices(room_id, identity.device_id(), identity.device_generation())?
+        } else {
+            self.peer_active_devices(room_id, account_id)?
+        };
+        let mut devices: Vec<DeviceId> =
+            listed.into_iter().map(|(device_id, _)| device_id).collect();
+        if let Some(first) = first
+            && let Some(position) = devices.iter().position(|device_id| *device_id == first)
+        {
+            devices[..=position].rotate_right(1);
+        }
+        Ok(ContentAuthorDevices {
+            own_account,
+            devices,
+        })
+    }
+
+    /// SW-4b: the device that authored the attachment origin
+    /// `origin_operation_id`, when this device stores it: the one device
+    /// certain to have held its ciphertext.
+    pub(crate) fn attachment_origin_device(
+        &self,
+        origin_operation_id: RoomOperationId,
+    ) -> Result<Option<DeviceId>, ScopedRoomError> {
+        index::attachment_origin_device(self.app.store(), origin_operation_id)
     }
 
     /// Resolves `account_id`'s accepted authority for `room_id`: for the

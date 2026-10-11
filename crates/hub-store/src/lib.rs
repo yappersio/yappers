@@ -114,8 +114,8 @@ pub use room_scoped_index::{
 };
 mod room_scoped_join_request;
 pub use room_scoped_join_request::{
-    MAX_ROOM_SCOPED_JOIN_REQUESTS, MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM, RoomScopedJoinRequest,
-    RoomScopedJoinRequestError, RoomScopedJoinRequestPut,
+    MAX_ROOM_SCOPED_JOIN_REQUESTS, MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM, RoomScopedJoinDenial,
+    RoomScopedJoinRequest, RoomScopedJoinRequestError, RoomScopedJoinRequestPut,
 };
 mod room_scoped_key_bundle;
 pub use room_scoped_key_bundle::{

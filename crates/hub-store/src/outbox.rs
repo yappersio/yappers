@@ -288,6 +288,8 @@ pub enum OutboxStoreError {
     PacketKindChanged,
     #[error("generic outbox recipient is not an Accepted contact")]
     ContactNotAccepted,
+    #[error("current account-view checkpoint is unavailable for generic outbox authorization")]
+    AccountViewUnavailable,
     #[error("outbox envelope does not match its allocated identity")]
     EnvelopeMismatch,
     #[error("outbox payload source exceeds its bounded size")]

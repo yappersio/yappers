@@ -399,3 +399,84 @@ async fn mutual_buddies_hold_challenge_and_return_a_backup_and_revocation_drops_
     bounded(owner_server.shutdown()).await;
     bounded(mailbox.close()).await;
 }
+
+/// TH-34: a stranger's OFFER of a 2 MiB file is refused once its small request is read: the
+/// holder checks trust from the authenticated endpoint and the request before it reads a byte
+/// of the file, nor waits for one. The stranger sends the request alone and keeps the stream
+/// open; the refusal comes at once, and nothing is held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_strangers_offer_is_refused_before_its_file_is_read() {
+    use hub_core::{
+        account_backup::MAX_ACCOUNT_BACKUP_BYTES,
+        account_backup_buddy::{BackupBuddyRequest, BackupTrustUnsigned, SignedBackupTrust},
+        wire::{BackupBuddyRequestKind, Ed25519Signature},
+    };
+    let (holder, _holder_directory) = account();
+    let mailbox = bounded(
+        hub_net::EndpointConfig::new(
+            iroh::SecretKey::from_bytes(&[0x34; 32]),
+            hub_net::EndpointMode::LocalOnly,
+        )
+        .bind(),
+    )
+    .await
+    .unwrap();
+    let route = crate::DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+    let server = bounded(BuddyServer::start(Arc::clone(&holder), &route)).await;
+    let stranger_account = AccountId::from_bytes([0x35; 32]);
+    let stranger = bounded(
+        hub_net::EndpointConfig::new(
+            iroh::SecretKey::from_bytes(&[0x36; 32]),
+            hub_net::EndpointMode::LocalOnly,
+        )
+        .bind(),
+    )
+    .await
+    .unwrap();
+    let connection = bounded(
+        hub_net::HubDialer::new(hub_net::HubProtocol::AccountBackup)
+            .connect(&stranger, server.node.endpoint().addr()),
+    )
+    .await
+    .unwrap();
+    let mut stream = connection.open_bi().await.unwrap();
+    let request = BackupBuddyRequest {
+        version: hub_core::wire::WireVersion::new(),
+        kind: BackupBuddyRequestKind::OFFER,
+        trust: Some(SignedBackupTrust {
+            version: hub_core::wire::WireVersion::new(),
+            unsigned: BackupTrustUnsigned {
+                version: hub_core::wire::WireVersion::new(),
+                grantor: stranger_account,
+                grantee: server.account(),
+                sequence: 1,
+                granted: true,
+                ext: OpaqueExtensions::default(),
+            },
+            root_signature: Ed25519Signature::from_bytes([1; 64]),
+        }),
+        nonce: [2; 32],
+        file_len: MAX_ACCOUNT_BACKUP_BYTES as u32,
+        retrieve: None,
+        ext: OpaqueExtensions::default(),
+    };
+    hub_net::write_wire_body(stream.send_mut(), &request, Duration::from_secs(5))
+        .await
+        .unwrap();
+    let refused = tokio::time::timeout(Duration::from_secs(3), stream.recv_mut().read_to_end(1))
+        .await
+        .expect("the offer is refused without waiting for its file");
+    assert!(refused.is_err(), "a refusal, not an answer: {refused:?}");
+    assert_eq!(
+        holder
+            .store()
+            .backup_buddies()
+            .held(stranger_account)
+            .unwrap(),
+        None
+    );
+    connection.close(0u8.into(), b"done");
+    bounded(stranger.close()).await;
+    bounded(server.shutdown()).await;
+    bounded(mailbox.close()).await;
+}

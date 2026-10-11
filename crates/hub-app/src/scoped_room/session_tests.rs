@@ -158,6 +158,11 @@ impl TestAccount {
         self.identity.account_id()
     }
 
+    /// The iroh endpoint this device's manifest entry names.
+    fn endpoint_id(&self) -> hub_core::ids::IrohEndpointId {
+        self.identity.iroh_endpoint_id()
+    }
+
     /// Closes this account's `HubApp` and reopens it from the same
     /// directory, exactly like a process restart. The process-local
     /// `ScopedRoomRuntime` registry is recreated empty; only durable state
@@ -214,8 +219,20 @@ async fn dial_pair(
     dialer_seed: u8,
     listener_seed: u8,
 ) -> (Arc<dyn ScopedLink>, Arc<dyn ScopedLink>) {
-    let (listener_public, listener_id) = endpoint_id_from_seed(listener_seed);
-    let (_dialer_public, dialer_id) = endpoint_id_from_seed(dialer_seed);
+    let (_, listener_id) = endpoint_id_from_seed(listener_seed);
+    let (_, dialer_id) = endpoint_id_from_seed(dialer_seed);
+    dial_between(network, dialer_id, listener_id).await
+}
+
+/// [`dial_pair`] between two given endpoints, such as the ones two devices'
+/// manifest entries name.
+async fn dial_between(
+    network: &MemoryNetwork,
+    dialer_id: hub_core::ids::IrohEndpointId,
+    listener_id: hub_core::ids::IrohEndpointId,
+) -> (Arc<dyn ScopedLink>, Arc<dyn ScopedLink>) {
+    let listener_public =
+        iroh::EndpointId::from_bytes(listener_id.as_bytes()).expect("a valid endpoint key");
     let listener = network.listen(listener_id, ROOM_SCOPED_SESSION_ALPN);
     let dialer = network.dialer(dialer_id);
     let (dial_result, accept_result) = tokio::join!(
@@ -327,7 +344,8 @@ async fn member_handshake_exchanges_and_persists_authorities() {
     assert_eq!(report.admitted, vec![accept_op.unsigned.operation_id]);
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 10, 11).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
 
     let (initiate_result, accept_result) = tokio::join!(
         scoped_session_initiate(&member.app, dialer_link, room_id, member.device(), 2_000),
@@ -448,7 +466,8 @@ async fn peer_authority_resolves_after_restart() {
         .expect("grant member channel access");
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 20, 21).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (initiate_result, accept_result) = tokio::join!(
         scoped_session_initiate(&member.app, dialer_link, room_id, member.device(), 2_000),
         scoped_session_accept(&owner.app, acceptor_link, owner.device(), 2_000),
@@ -470,6 +489,94 @@ async fn peer_authority_resolves_after_restart() {
         );
 }
 
+/// TH-35: a member's device key opening a session from an iroh endpoint its
+/// manifest entry does not name is refused, as an unauthorized peer is; the
+/// same key from its own endpoint is accepted.
+#[tokio::test(start_paused = true)]
+async fn a_device_key_from_a_foreign_endpoint_is_refused() {
+    let owner = TestAccount::create("th35-owner");
+    let member = TestAccount::create("th35-member");
+    let member_account = member.account_id();
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "TH-35 Space", 1_000)
+        .expect("create space")
+        .room_id;
+    member.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .expect("owner local authority"),
+    );
+    owner.app.scoped_rooms().register_account_authority(
+        member
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .expect("member local authority"),
+    );
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, 1_010)
+        .expect("invite member");
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, space_ops(&owner.app, room_id), Vec::new())
+        .expect("member imports space ops");
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, 1_020)
+        .expect("build join request");
+    let accept_op = member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &ticket, request, 1_030)
+        .expect("member accepts invite");
+    owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![accept_op], Vec::new())
+        .expect("owner imports acceptance");
+
+    let network = MemoryNetwork::new();
+    let (_, foreign) = endpoint_id_from_seed(0x35);
+    let (dialer_link, acceptor_link) = dial_between(&network, foreign, owner.endpoint_id()).await;
+    let (_, accept_result) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            Arc::clone(&dialer_link),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link, owner.device(), 2_000),
+    );
+    assert!(
+        matches!(accept_result, Err(ScopedSessionError::Unauthorized)),
+        "{accept_result:?}"
+    );
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
+    let (initiate_result, accept_result) = tokio::join!(
+        scoped_session_initiate(&member.app, dialer_link, room_id, member.device(), 2_000),
+        scoped_session_accept(&owner.app, acceptor_link, owner.device(), 2_000),
+    );
+    initiate_result.expect("the member's own endpoint initiates");
+    assert_eq!(
+        accept_result
+            .expect("the member's own endpoint is accepted")
+            .visibility,
+        ScopedSessionVisibility::Member
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn non_member_is_closed_unauthorized() {
     let owner = TestAccount::create("s11a-owner-3");
@@ -483,7 +590,8 @@ async fn non_member_is_closed_unauthorized() {
     let room_id = space.room_id;
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 30, 31).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, outsider.endpoint_id(), owner.endpoint_id()).await;
 
     let (initiate_result, accept_result) = tokio::join!(
         scoped_session_initiate(
@@ -654,7 +762,8 @@ async fn a_hello_completed_within_five_seconds_is_accepted_after_a_late_first_st
         .import_operations(room_id, vec![accepted], Vec::new())
         .unwrap();
     let network = MemoryNetwork::new();
-    let (dialer, accepted) = dial_pair(&network, 103, 104).await;
+    let (dialer, accepted) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let delayed: Arc<dyn ScopedLink> = Arc::new(DelayedAcceptReadLink {
         inner: accepted,
         read_delay: Duration::from_millis(500),

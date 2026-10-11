@@ -540,7 +540,8 @@ pub(super) async fn scoped_session_initiate_within(
         Ok(authority) => authority,
         Err(error) => return Err(abort(&mut send, ScopedSessionError::Authority(error)).await),
     };
-    if let Err(error) = verify_peer_device(app, &peer_authority, &responder_hello) {
+    let remote = link.remote().endpoint_id();
+    if let Err(error) = verify_peer_device(app, &peer_authority, &responder_hello, remote) {
         return Err(abort(&mut send, error).await);
     }
     use_cases.persist_peer_account_authority(&peer_authority)?;
@@ -816,7 +817,8 @@ async fn scoped_session_accept_inner(
         Ok(authority) => authority,
         Err(error) => return Err(abort(&mut send, ScopedSessionError::Authority(error)).await),
     };
-    if let Err(error) = verify_peer_device(app, &peer_authority, &initiator_hello) {
+    let remote = link.remote().endpoint_id();
+    if let Err(error) = verify_peer_device(app, &peer_authority, &initiator_hello, remote) {
         return Err(abort(&mut send, error).await);
     }
     write_authority_pages(
@@ -956,12 +958,16 @@ pub(super) fn active_invite_operation(
 /// ([`super::ScopedRoomUseCases::resolve_authority`]) and the closure the
 /// peer `presented`. The presented closure alone would let a revoked device
 /// pass by presenting governance from before its revocation; the union
-/// carries every revocation either side knows. Refused as
+/// carries every revocation either side knows. TH-35: the device's entry
+/// must also name `remote`, the link's authenticated iroh endpoint, so a
+/// device's signing key opens sessions only from its own endpoint, as voice
+/// links and attachment permits already require. Refused as
 /// [`ScopedSessionError::Unauthorized`], which closes `UNAUTHORIZED`.
 fn verify_peer_device(
     app: &Arc<HubApp>,
     presented: &AcceptedRoomAccountAuthority,
     hello: &RoomScopedHello,
+    remote: IrohEndpointId,
 ) -> Result<(), ScopedSessionError> {
     let use_cases = app.scoped_rooms();
     let stored = match use_cases.resolve_authority(presented.room_id(), presented.account_id()) {
@@ -975,6 +981,7 @@ fn verify_peer_device(
         hello.device_id,
         hello.device_generation,
         hello.device_signing_public_key,
+        remote,
     )
 }
 
@@ -1036,12 +1043,14 @@ pub(super) fn union_current_manifest<'a>(
 /// against the peer's current manifest device key":
 /// `verify_room_scoped_proof_signature` alone only proves the signer held the
 /// private key matching the Hello's claimed public key, never that key's
-/// current standing.
+/// current standing. The entry must name `remote` as its endpoint too
+/// (TH-35).
 fn verify_peer_device_key(
     manifest: &DeviceManifest,
     peer_device_id: DeviceId,
     peer_device_generation: u32,
     claimed_signing_public_key: Ed25519PublicKey,
+    remote: IrohEndpointId,
 ) -> Result<(), ScopedSessionError> {
     let entry = manifest
         .id_body
@@ -1052,7 +1061,7 @@ fn verify_peer_device_key(
             entry.device_id == peer_device_id && entry.device_generation == peer_device_generation
         })
         .ok_or(ScopedSessionError::Unauthorized)?;
-    if entry.signing_public_key != claimed_signing_public_key {
+    if entry.signing_public_key != claimed_signing_public_key || entry.iroh_endpoint_id != remote {
         return Err(ScopedSessionError::Unauthorized);
     }
     Ok(())

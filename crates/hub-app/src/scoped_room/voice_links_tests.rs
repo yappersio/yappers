@@ -122,6 +122,11 @@ impl TestAccount {
         self.identity.account_id()
     }
 
+    /// The iroh endpoint this device's manifest entry names (TH-35).
+    fn endpoint_id(&self) -> hub_core::ids::IrohEndpointId {
+        self.identity.iroh_endpoint_id()
+    }
+
     /// The endpoint its device's manifest entry names, where its voice
     /// links dial from and are accepted.
     fn endpoint(&self) -> CoreEndpointId {
@@ -134,24 +139,15 @@ impl TestAccount {
     }
 }
 
-/// Derives a valid Iroh endpoint identity from a byte seed, along with the
-/// raw `hub-core` identity `MemoryNetwork` keys endpoints by.
-fn endpoint_id_from_seed(seed: u8) -> (iroh::EndpointId, CoreEndpointId) {
-    let secret = iroh::SecretKey::from_bytes(&[seed; 32]);
-    let public = secret.public();
-    let core_id = CoreEndpointId::from_bytes(*public.as_bytes());
-    (public, core_id)
-}
-
-/// One connected pair of `ScopedLink`s over `network`: the dialer's own link
-/// and the link the listener accepted.
-async fn dial_pair(
+/// TH-35: one connected pair of `ScopedLink`s between two given endpoints --
+/// the ones two devices' manifest entries name, as a session requires.
+async fn dial_between(
     network: &MemoryNetwork,
-    dialer_seed: u8,
-    listener_seed: u8,
+    dialer_id: hub_core::ids::IrohEndpointId,
+    listener_id: hub_core::ids::IrohEndpointId,
 ) -> (Arc<dyn ScopedLink>, Arc<dyn ScopedLink>) {
-    let (listener_public, listener_id) = endpoint_id_from_seed(listener_seed);
-    let (_dialer_public, dialer_id) = endpoint_id_from_seed(dialer_seed);
+    let listener_public =
+        iroh::EndpointId::from_bytes(listener_id.as_bytes()).expect("a valid endpoint key");
     let listener = network.listen(listener_id, ROOM_SCOPED_SESSION_ALPN);
     let dialer = network.dialer(dialer_id);
     let (dial_result, accept_result) = tokio::join!(
@@ -315,13 +311,14 @@ async fn handshake_with_owner(
     member: &TestAccount,
     owner: &TestAccount,
     room_id: RoomId,
-    seeds: (u8, u8),
+    _seeds: (u8, u8),
 ) -> (
     Arc<dyn ScopedLink>,
     EstablishedScopedSession,
     sync::ScopedSyncHandle,
 ) {
-    let (member_link, owner_link) = dial_pair(network, seeds.0, seeds.1).await;
+    let (member_link, owner_link) =
+        dial_between(network, member.endpoint_id(), owner.endpoint_id()).await;
     let (initiated, accepted) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -355,9 +352,10 @@ async fn fresh_join(
     joiner: &TestAccount,
     room_id: RoomId,
     ticket: &ScopedInviteTicket,
-    seeds: (u8, u8),
+    _seeds: (u8, u8),
 ) -> (sync::ScopedSyncHandle, sync::ScopedSyncHandle) {
-    let (joiner_link, owner_link) = dial_pair(network, seeds.0, seeds.1).await;
+    let (joiner_link, owner_link) =
+        dial_between(network, joiner.endpoint_id(), owner.endpoint_id()).await;
     let (initiated, accepted) = tokio::join!(
         scoped_session_initiate(
             &joiner.app,

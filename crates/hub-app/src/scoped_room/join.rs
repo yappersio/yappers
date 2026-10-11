@@ -183,11 +183,13 @@ use std::{
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, RoomId, RoomOperationId, RoomScopeId},
-    limits::ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+    governance::{DeviceAuthorizedPayload, RootGovernanceEnvelope},
+    ids::{AccountId, DeviceId, RoomId, RoomOperationId, RoomScopeId},
+    limits::{ALLOWED_CLOCK_SKEW_MS, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS},
     message::MessageType,
     room_join_link::{
-        RoomJoinLinkPossession, RoomJoinLinkProof, RoomJoinLinkWork, RoomJoinLinkWorkAsk,
+        RoomJoinLinkPossession, RoomJoinLinkProof, RoomJoinLinkRequestStatement, RoomJoinLinkWork,
+        RoomJoinLinkWorkAsk, SignedRoomJoinLinkRequest,
     },
     room_scope::derive_room_scope_id,
     room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
@@ -199,9 +201,12 @@ use hub_core::{
         derive_room_scoped_session_transcript_digest,
     },
     room_target_join::SignedRoomTargetJoinRequest,
-    wire::{RoomScopedSessionTranscriptDigest, WireVersion},
+    wire::{GovernanceActionKind, RoomScopedSessionTranscriptDigest, WireVersion},
 };
-use hub_crypto::{DeviceKeyBundle, RoomJoinLinkKey, verify_join_link_possession};
+use hub_crypto::{
+    DeviceKeyBundle, RoomJoinLinkKey, sign_join_link_request, verify_join_link_possession,
+    verify_join_link_request,
+};
 use hub_net::{GenericFrameIoError, ScopedLink, ScopedRecvStream, ScopedSendStream};
 use hub_room::ScopedRejectReason;
 use hub_store::Store;
@@ -1140,6 +1145,7 @@ pub(super) async fn establish_and_answer_join_link(
         LinkPeer {
             room_id,
             peer_account_id,
+            peer_device,
             transcript_digest,
         },
         &device,
@@ -1174,6 +1180,8 @@ enum LinkIssuerOutcome {
 struct LinkPeer {
     room_id: RoomId,
     peer_account_id: AccountId,
+    /// The session's authenticated device: its id and generation.
+    peer_device: (DeviceId, u32),
     transcript_digest: RoomScopedSessionTranscriptDigest,
 }
 
@@ -1187,7 +1195,13 @@ struct LinkPeer {
 /// proof made for one session -- or by anyone without the link's key -- is
 /// refused here, closing the session `UNAUTHORIZED`. A request without a
 /// proof, or through a link that admits nobody now (revoked, expired, used
-/// up, or its creator lost `invite`), is answered `POLICY_CLOSED`. Then the
+/// up, or its creator lost `invite`), is answered `POLICY_CLOSED`. TH-36: the
+/// request must also carry itself as the session's own device signed it
+/// ([`SignedRoomJoinLinkRequest`]) -- for this room, link, name and note, at a
+/// time within [`ALLOWED_CLOCK_SKEW_MS`] of this device's clock, under an
+/// authorization the account's root signed -- which this device stores and
+/// every device holding `invite` relays verbatim; one without it is answered
+/// `POLICY_CLOSED`, and one that does not hold closes `UNAUTHORIZED`. Then the
 /// request must carry the proof of work this device asks (6e E2,
 /// `join_guard`): one without it, or too little, is answered
 /// `WorkRequired`, and one past the verification rate is closed `BUSY`.
@@ -1210,6 +1224,7 @@ async fn run_link_issuer_join(
     let LinkPeer {
         room_id,
         peer_account_id,
+        peer_device,
         transcript_digest,
     } = peer;
     let first_frame = read_frame(recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
@@ -1249,6 +1264,22 @@ async fn run_link_issuer_join(
     let Some(proof) = ext.proof else {
         return refuse_join_link(send, recv, RoomScopedJoinLinkRefusal::POLICY_CLOSED).await;
     };
+    // TH-36: the request as the session's own device signed it.
+    let Some(request) = ext.request else {
+        return refuse_join_link(send, recv, RoomScopedJoinLinkRefusal::POLICY_CLOSED).await;
+    };
+    let statement = &request.statement;
+    let signed_here = statement.room_id == room_id
+        && statement.requester_account_id == peer_account_id
+        && (statement.device_id, statement.device_generation) == peer_device
+        && statement.link_operation_id == proof.link_operation_id
+        && statement.display_name.as_ref().map(|name| name.as_str()) == display_name.as_deref()
+        && statement.note.as_ref().map(|note| note.as_str()) == note.as_deref()
+        && statement.requested_at_ms.abs_diff(now_ms) <= ALLOWED_CLOCK_SKEW_MS
+        && verify_join_link_request(&request).is_ok();
+    if !signed_here {
+        return Err(abort(send, ScopedJoinError::Unauthorized).await);
+    }
     let state = governance::state(app, room_id)?;
     let Some(join_link) = state.join_link(proof.link_operation_id).cloned() else {
         return refuse_join_link(send, recv, RoomScopedJoinLinkRefusal::POLICY_CLOSED).await;
@@ -1318,14 +1349,7 @@ async fn run_link_issuer_join(
     }
 
     let use_cases = app.scoped_rooms();
-    let recorded = use_cases.record_join_request(
-        room_id,
-        peer_account_id,
-        display_name.as_deref(),
-        note.as_deref(),
-        &join_link,
-        now_ms,
-    );
+    let recorded = use_cases.record_signed_join_request(room_id, &request, &join_link, now_ms);
     let ticket = match recorded {
         Ok(ScopedJoinRequestRecorded::Stored) => {
             reply_join_link(send, RoomScopedJoinLinkResult::RequestStored).await?;
@@ -1426,6 +1450,11 @@ fn join_link_refusal(error: &ScopedJoinRequestError) -> Option<RoomScopedJoinLin
             hub_store::RoomScopedJoinRequestError::RoomQuotaExceeded { .. }
             | hub_store::RoomScopedJoinRequestError::QuotaExceeded,
         ) => Some(RoomScopedJoinLinkRefusal::REQUEST_BOOK_FULL),
+        // TH-36: a request no later than a denial this device holds for the
+        // same account and link stays denied.
+        ScopedJoinRequestError::Store(hub_store::RoomScopedJoinRequestError::Denied) => {
+            Some(RoomScopedJoinLinkRefusal::POLICY_CLOSED)
+        }
         _ => None,
     }
 }
@@ -1544,9 +1573,19 @@ pub(super) async fn establish_and_redeem_join_link(
         signature: ask.link_key.prove(&possession)?,
     };
 
+    let request = sign_link_request(
+        &app,
+        &device,
+        room_id,
+        ask.link_operation_id,
+        ask.display_name.as_deref(),
+        ask.note.as_deref(),
+        now_ms,
+    )?;
+
     let (mut send, mut recv) = sync::establish_sync_stream(&link, &session).await?;
 
-    let outcome = run_link_requester_join(&mut send, &mut recv, ask, proof).await?;
+    let outcome = run_link_requester_join(&mut send, &mut recv, ask, proof, request).await?;
     match outcome {
         LinkRequesterOutcome::InviteIssued(operation) => {
             let ticket = verify_issued_invite(&app, &mut send, room_id, operation).await?;
@@ -1591,39 +1630,93 @@ pub(super) struct ScopedLinkAsk {
     pub(super) work: Option<RoomJoinLinkWork>,
 }
 
+/// TH-36: this device's request to join `room_id` through the link
+/// `link_operation_id`, signed by `device` and carrying the root-signed
+/// authorization of `device` from its account's own governance, at `now_ms`.
+/// `display_name` and `note` are trimmed, an empty one sent as none, and
+/// both held to the request's shape before anything is signed.
+pub(super) fn sign_link_request(
+    app: &Arc<HubApp>,
+    device: &DeviceKeyBundle,
+    room_id: RoomId,
+    link_operation_id: RoomOperationId,
+    display_name: Option<&str>,
+    note: Option<&str>,
+    now_ms: u64,
+) -> Result<SignedRoomJoinLinkRequest, ScopedJoinError> {
+    let display_name = display_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| RoomScopedJoinLinkDisplayName::new(name.to_owned()))
+        .transpose()?;
+    let note = note
+        .map(str::trim)
+        .filter(|note| !note.is_empty())
+        .map(|note| RoomScopedJoinLinkNote::new(note.to_owned()))
+        .transpose()?;
+    let authority = app.scoped_rooms().local_account_authority(room_id)?;
+    let statement = RoomJoinLinkRequestStatement {
+        version: WireVersion::new(),
+        room_id,
+        requester_account_id: authority.account_id(),
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+        link_operation_id,
+        requested_at_ms: now_ms,
+        display_name,
+        note,
+    };
+    let authorization = own_device_authorization(authority.governance_envelopes(), device).ok_or(
+        ScopedJoinError::Protocol("this device's authorization is not in its account's governance"),
+    )?;
+    Ok(sign_join_link_request(device, statement, authorization)?)
+}
+
+/// The root-signed `AUTHORIZE` of `device` among `governance`: the one that
+/// names its id, generation and signing key.
+fn own_device_authorization(
+    governance: &[RootGovernanceEnvelope],
+    device: &DeviceKeyBundle,
+) -> Option<RootGovernanceEnvelope> {
+    governance
+        .iter()
+        .find(|operation| {
+            operation.unsigned.id_body.action_kind == GovernanceActionKind::AUTHORIZE
+                && decode_canonical_body::<DeviceAuthorizedPayload>(
+                    operation.unsigned.id_body.action_payload.as_slice(),
+                )
+                .is_ok_and(|payload| {
+                    payload.device_id == device.device_id()
+                        && payload.device_generation == device.generation()
+                        && payload.signing_public_key == device.signing_key().public_key()
+                })
+        })
+        .cloned()
+}
+
 /// The link-holder (requester) side: sends `JoinLinkRequest` carrying
-/// `proof` and the ask's work and reads the answer. `display_name` is
-/// validated (bounded, then the frame's own `validate_shape` on write
-/// additionally requires it nonempty with no control characters) before
-/// anything is sent. `note` is trimmed and an empty one sent as none; the
-/// rest is held to the same frame shape. A `WorkRequired` answer ends in
+/// `proof`, the ask's work and `request` -- the request this device signed
+/// ([`sign_link_request`]), whose name and note the frame repeats -- and
+/// reads the answer. A `WorkRequired` answer ends in
 /// [`ScopedJoinError::WorkRequired`], for the caller to solve and ask again.
 async fn run_link_requester_join(
     send: &mut ScopedSendStream,
     recv: &mut ScopedRecvStream,
     ask: ScopedLinkAsk,
     proof: RoomJoinLinkProof,
+    request: SignedRoomJoinLinkRequest,
 ) -> Result<LinkRequesterOutcome, ScopedJoinError> {
-    let display_name = ask
-        .display_name
-        .map(RoomScopedJoinLinkDisplayName::new)
-        .transpose()?;
-    let note = ask
-        .note
-        .map(|note| note.trim().to_owned())
-        .filter(|note| !note.is_empty())
-        .map(RoomScopedJoinLinkNote::new)
-        .transpose()?;
     write_frame(
         send,
         &RoomScopedFrame {
             version: WireVersion::new(),
             kind: RoomScopedFrameKind::JoinLinkRequest {
-                display_name,
+                display_name: request.statement.display_name.clone(),
                 ext: JoinLinkRequestExt {
-                    note,
+                    note: request.statement.note.clone(),
                     proof: Some(proof),
                     work: ask.work,
+                    request: Some(Box::new(request)),
                     ..JoinLinkRequestExt::default()
                 },
             },

@@ -950,3 +950,166 @@ async fn an_approval_reaches_every_gatekeeper() {
     let _ = admin_runtime.shutdown().await;
     let _ = requester_runtime.shutdown().await;
 }
+
+/// TH-36: a device holding `invite` relays join requests to a gatekeeper,
+/// which takes only a request its requester's own device signed: one naming
+/// an account that never asked, one whose root authorization was tampered
+/// with, one whose note a relayer changed, one of another Space and a denial
+/// its requester never asked are all refused; the requester's own request,
+/// verbatim, is taken. The relay comes from a session peer of the owner's
+/// own account, which holds `invite`.
+#[tokio::test(start_paused = true)]
+async fn a_relayed_request_its_requester_never_signed_is_refused() {
+    use hub_core::{
+        bounded::BoundedString, room_scope::derive_room_scope_id,
+        room_scoped_session::RoomScopedRelayedJoinRequest, wire::Ed25519Signature,
+    };
+    let base = test_now_ms();
+    let owner = TestAccount::create("th36-owner-forged").await;
+    let requester = TestAccount::create("th36-requester").await;
+    let mallory = TestAccount::create("th36-mallory").await;
+    let (room_id, _, link) = owner_creates_space_with_history_and_join_link(
+        &owner,
+        RoomScopedJoinPolicy::APPROVAL,
+        base,
+    );
+    let topic = derive_room_scope_id(&authoring::space_scope(room_id)).expect("the Space's topic");
+    let sign = |account: &TestAccount, room_id: RoomId, note: Option<&str>| {
+        super::join::sign_link_request(
+            &account.app,
+            &account.device,
+            room_id,
+            link.link_operation_id(),
+            Some("Ada"),
+            note,
+            test_now_ms(),
+        )
+        .expect("a device signs its own request")
+    };
+    let relay = |request, denied| {
+        super::join_request_relay::received(
+            &owner.app,
+            room_id,
+            owner.account_id(),
+            topic,
+            vec![RoomScopedRelayedJoinRequest { request, denied }],
+        );
+    };
+
+    // Mallory's device signs a request naming the requester, who never asked.
+    let mut forged = sign(&mallory, room_id, None);
+    forged.statement.requester_account_id = requester.account_id();
+    relay(forged, false);
+    assert!(!has_pending(&owner, room_id));
+    // The requester's own request, its root's signature on the device's
+    // authorization tampered with.
+    let mut tampered = sign(&requester, room_id, None);
+    let mut root_signature = *tampered.device_authorization.root_signature.as_bytes();
+    root_signature[0] ^= 1;
+    tampered.device_authorization.root_signature = Ed25519Signature::from_bytes(root_signature);
+    relay(tampered, false);
+    assert!(!has_pending(&owner, room_id));
+    // The requester's own request, its note changed on the way.
+    let mut altered = sign(&requester, room_id, Some("let me in"));
+    altered.statement.note = Some(BoundedString::new("the owner said yes".to_owned()).unwrap());
+    relay(altered, false);
+    assert!(!has_pending(&owner, room_id));
+    // The requester's own request, for another Space.
+    relay(
+        sign(&requester, RoomId::from_bytes([0x36; 32]), None),
+        false,
+    );
+    assert!(!has_pending(&owner, room_id));
+
+    // The requester's own request, verbatim, is taken.
+    relay(sign(&requester, room_id, Some("let me in")), false);
+    let pending = owner
+        .app
+        .scoped_rooms()
+        .pending_join_requests(room_id, test_now_ms())
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].requester_account_id, requester.account_id());
+    assert_eq!(pending[0].note.as_deref(), Some("let me in"));
+
+    // A denial its requester never asked -- Mallory's request naming the
+    // requester -- removes nothing.
+    let mut denial = sign(&mallory, room_id, None);
+    denial.statement.requester_account_id = requester.account_id();
+    relay(denial, true);
+    assert!(has_pending(&owner, room_id));
+}
+
+/// TH-36: a request denied once stays denied however often a member relays
+/// it again, at a gatekeeper and at the link's own device alike: the
+/// denial is held for the account and link, and a signed request no later
+/// than it is refused, by the request's signed time alone. A fresh request
+/// the requester signs after the denial is taken.
+#[tokio::test(start_paused = true)]
+async fn a_denied_request_relayed_again_stays_denied() {
+    use hub_core::{
+        room_scope::derive_room_scope_id, room_scoped_session::RoomScopedRelayedJoinRequest,
+    };
+    let base = test_now_ms();
+    let owner = TestAccount::create("th36-owner-replay").await;
+    let requester = TestAccount::create("th36-requester-replay").await;
+    let (room_id, _, link) = owner_creates_space_with_history_and_join_link(
+        &owner,
+        RoomScopedJoinPolicy::APPROVAL,
+        base,
+    );
+    let topic = derive_room_scope_id(&authoring::space_scope(room_id)).expect("the Space's topic");
+    let sign = |requested_at_ms: u64| {
+        super::join::sign_link_request(
+            &requester.app,
+            &requester.device,
+            room_id,
+            link.link_operation_id(),
+            Some("Ada"),
+            None,
+            requested_at_ms,
+        )
+        .expect("the requester signs its request")
+    };
+    let relay = |request, denied| {
+        super::join_request_relay::received(
+            &owner.app,
+            room_id,
+            owner.account_id(),
+            topic,
+            vec![RoomScopedRelayedJoinRequest { request, denied }],
+        );
+    };
+
+    let asked = sign(base + 1_000);
+    relay(asked.clone(), false);
+    assert!(has_pending(&owner, room_id));
+    // Another device holding `invite` denies it and relays the denial.
+    relay(asked.clone(), true);
+    assert!(!has_pending(&owner, room_id));
+    // A member relays the denied request again: it stays denied.
+    relay(asked.clone(), false);
+    assert!(!has_pending(&owner, room_id), "a denied request came back");
+
+    // This device denies a request itself, and the same request relayed
+    // again stays denied too.
+    let again = sign(base + 2_000);
+    relay(again.clone(), false);
+    assert!(has_pending(&owner, room_id));
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .deny_join_request(room_id, requester.account_id())
+            .expect("the owner denies")
+    );
+    relay(again, false);
+    assert!(
+        !has_pending(&owner, room_id),
+        "a request denied here came back"
+    );
+
+    // A fresh request, signed after the denial, is taken.
+    relay(sign(base + 3_000), false);
+    assert!(has_pending(&owner, room_id));
+}

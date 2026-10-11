@@ -1,4 +1,4 @@
-use std::{fmt, future::pending, sync::Mutex, time::Duration};
+use std::{future::pending, time::Duration};
 
 use hub_net::{
     EndpointConfig, EndpointMode, HubConnectError, HubConnection, HubDialer, HubProtocol,
@@ -6,16 +6,7 @@ use hub_net::{
     ProtocolRuntime,
 };
 use iroh::{SecretKey, protocol::AcceptError};
-use tokio::{
-    sync::{Notify, oneshot},
-    time::timeout,
-};
-
-struct SaturateStreams {
-    first_ready: Mutex<Option<oneshot::Sender<()>>>,
-    limit_sender: Mutex<Option<oneshot::Sender<HubStreamError>>>,
-    release_first: Notify,
-}
+use tokio::time::timeout;
 
 #[derive(Debug)]
 struct HoldConnection;
@@ -23,36 +14,6 @@ struct HoldConnection;
 impl HubProtocolHandler for HoldConnection {
     async fn accept(&self, _connection: HubConnection) -> Result<(), AcceptError> {
         pending().await
-    }
-}
-
-impl fmt::Debug for SaturateStreams {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("SaturateStreams").finish()
-    }
-}
-
-impl HubProtocolHandler for SaturateStreams {
-    async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
-        let result = connection.accept_bi().await;
-        let first_sender = self.first_ready.lock().expect("ready lock poisoned").take();
-        if let Some(sender) = first_sender {
-            let stream = result.map_err(AcceptError::from_err)?;
-            let _ = sender.send(());
-            self.release_first.notified().await;
-            drop(stream);
-        } else {
-            let error = result.expect_err("global stream limit");
-            if let Some(sender) = self
-                .limit_sender
-                .lock()
-                .expect("limit sender lock poisoned")
-                .take()
-            {
-                let _ = sender.send(error);
-            }
-        }
-        Ok(())
     }
 }
 
@@ -104,15 +65,40 @@ fn runtime_fails_closed_at_connection_and_stream_limits() {
     drop(connections);
     assert!(runtime.try_acquire_connection().is_ok());
 
-    let streams: Vec<_> = (0..limits.max_streams)
-        .map(|_| runtime.try_acquire_stream().expect("stream permit"))
+    // TH-32: a connection holds its own share of streams; another
+    // connection's are its own.
+    let connection = runtime.connection_streams();
+    let streams: Vec<_> = (0..limits.streams_per_connection())
+        .map(|_| {
+            runtime
+                .try_acquire_stream(&connection)
+                .expect("stream permit")
+        })
         .collect();
     assert_eq!(
-        runtime.try_acquire_stream().unwrap_err(),
+        runtime.try_acquire_stream(&connection).unwrap_err(),
         ProtocolResourceError::StreamLimit
     );
+    let other = runtime.connection_streams();
+    assert!(runtime.try_acquire_stream(&other).is_ok());
     drop(streams);
-    assert!(runtime.try_acquire_stream().is_ok());
+    assert!(runtime.try_acquire_stream(&connection).is_ok());
+
+    // The protocol's total still bounds all its connections together.
+    let held: Vec<_> = (0..limits.max_streams)
+        .map(|_| {
+            runtime
+                .try_acquire_stream(&runtime.connection_streams())
+                .expect("a place in the total")
+        })
+        .collect();
+    assert_eq!(
+        runtime
+            .try_acquire_stream(&runtime.connection_streams())
+            .unwrap_err(),
+        ProtocolResourceError::StreamLimit
+    );
+    drop(held);
 }
 
 #[tokio::test]
@@ -187,77 +173,137 @@ fn mailbox_service_admission_caps_one_address_but_not_relayed_peers() {
     );
 }
 
+/// TH-32: a stream whose first byte is [`HOLD`] is held until the test ends;
+/// one whose first byte is [`SERVE`] is answered with [`SERVED`]. Every
+/// stream of a connection is taken, as a peer opening several would have it.
+#[derive(Debug)]
+struct HoldOrServe {
+    held: tokio::sync::mpsc::UnboundedSender<()>,
+}
+
+const HOLD: u8 = 1;
+const SERVE: u8 = 2;
+const SERVED: u8 = 3;
+
+impl HubProtocolHandler for HoldOrServe {
+    async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
+        loop {
+            let mut stream = match connection.accept_bi().await {
+                Ok(stream) => stream,
+                Err(HubStreamError::Resource(_)) => continue,
+                Err(_) => return Ok(()),
+            };
+            let held = self.held.clone();
+            tokio::spawn(async move {
+                let mut first = [0_u8; 1];
+                if stream.recv_mut().read_exact(&mut first).await.is_err() {
+                    return;
+                }
+                if first[0] == HOLD {
+                    let _ = held.send(());
+                    pending::<()>().await;
+                }
+                let _ = stream.send_mut().write_all(&[SERVED]).await;
+                let _ = stream.send_mut().finish();
+                let _ = timeout(Duration::from_secs(5), stream.send_mut().stopped()).await;
+            });
+        }
+    }
+}
+
+/// TH-32: one peer holding every stream its connection may open on a
+/// protocol -- a single stream on most -- leaves another peer's stream on
+/// that protocol served. Restore-rendezvous admits one connection per
+/// source address by design (TH-16), so two local peers cannot both reach
+/// it and it is left out.
 #[tokio::test]
-async fn router_path_enforces_stream_limit_on_real_connection() {
-    let server = EndpointConfig::new(SecretKey::from_bytes(&[41; 32]), EndpointMode::LocalOnly)
+async fn one_peer_holding_its_streams_never_blocks_another_peers_stream() {
+    for (index, protocol) in [
+        HubProtocol::FriendRequest,
+        HubProtocol::DeviceCatalog,
+        HubProtocol::PeerGovernance,
+        HubProtocol::ManifestRefresh,
+        HubProtocol::AccountRecovery,
+        HubProtocol::AccountRecoveryPaged,
+        HubProtocol::ProfilePhoto,
+        HubProtocol::AccountBackup,
+        HubProtocol::DmHistory,
+        HubProtocol::FriendPacket,
+        HubProtocol::DeviceSync,
+        HubProtocol::Pairing,
+        HubProtocol::Mailbox,
+        HubProtocol::FriendRecovery,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let marker = 0x80 + 3 * u8::try_from(index).expect("few protocols");
+        let server = EndpointConfig::new(
+            SecretKey::from_bytes(&[marker; 32]),
+            EndpointMode::LocalOnly,
+        )
         .bind()
         .await
         .expect("bind server");
-    let (ready_sender, ready_receiver) = oneshot::channel();
-    let (limit_sender, limit_receiver) = oneshot::channel();
-    let handler = std::sync::Arc::new(SaturateStreams {
-        first_ready: Mutex::new(Some(ready_sender)),
-        limit_sender: Mutex::new(Some(limit_sender)),
-        release_first: Notify::new(),
-    });
-    let router = HubRouterBuilder::new(server)
-        .accept_handler(HubProtocol::FriendRequest, handler.clone())
-        .expect("register handler")
-        .spawn()
-        .expect("spawn router");
-    let first_client =
-        EndpointConfig::new(SecretKey::from_bytes(&[42; 32]), EndpointMode::LocalOnly)
-            .bind()
+        let (held_sender, mut held) = tokio::sync::mpsc::unbounded_channel();
+        let router = HubRouterBuilder::new(server)
+            .accept_handler(protocol, HoldOrServe { held: held_sender })
+            .expect("register handler")
+            .spawn()
+            .expect("spawn router");
+        let holder = EndpointConfig::new(
+            SecretKey::from_bytes(&[marker + 1; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .expect("bind holder");
+        let holding = holder
+            .connect(router.endpoint().addr(), protocol.alpn())
             .await
-            .expect("bind client");
-    let first_connection = first_client
-        .connect(router.endpoint().addr(), HubProtocol::FriendRequest.alpn())
-        .await
-        .expect("connect first client");
-    let (mut first_send, first_recv) = first_connection.open_bi().await.expect("open first stream");
-    first_send
-        .write_all(&[1])
-        .await
-        .expect("make first stream visible");
-    timeout(Duration::from_secs(5), ready_receiver)
-        .await
-        .expect("first stream timeout")
-        .expect("first handler exited");
+            .expect("connect holder");
+        let mut kept = Vec::new();
+        for _ in 0..ProtocolLimits::for_protocol(protocol).max_bi_streams {
+            let (mut send, recv) = holding.open_bi().await.expect("open a held stream");
+            send.write_all(&[HOLD]).await.expect("ask to be held");
+            timeout(Duration::from_secs(5), held.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{protocol:?}: the stream is held"))
+                .expect("handler alive");
+            kept.push((send, recv));
+        }
 
-    let second_client =
-        EndpointConfig::new(SecretKey::from_bytes(&[43; 32]), EndpointMode::LocalOnly)
-            .bind()
+        let other = EndpointConfig::new(
+            SecretKey::from_bytes(&[marker + 2; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .expect("bind other peer");
+        let asking = other
+            .connect(router.endpoint().addr(), protocol.alpn())
             .await
-            .expect("bind second client");
-    let second_connection = second_client
-        .connect(router.endpoint().addr(), HubProtocol::FriendRequest.alpn())
-        .await
-        .expect("connect second client");
-    let (mut second_send, second_recv) = second_connection
-        .open_bi()
-        .await
-        .expect("open second stream");
-    second_send
-        .write_all(&[1])
-        .await
-        .expect("make second stream visible");
+            .expect("connect other peer");
+        let (mut send, mut recv) = asking.open_bi().await.expect("open the other stream");
+        send.write_all(&[SERVE]).await.expect("ask to be served");
+        send.finish().expect("finish the request");
+        let answer = timeout(Duration::from_secs(5), recv.read_to_end(1))
+            .await
+            .unwrap_or_else(|_| panic!("{protocol:?}: the other peer is answered in time"));
+        assert_eq!(
+            answer
+                .unwrap_or_else(|error| panic!("{protocol:?}: the other peer is served: {error}")),
+            vec![SERVED],
+            "{protocol:?}"
+        );
 
-    let error = timeout(Duration::from_secs(5), limit_receiver)
-        .await
-        .expect("limit result timeout")
-        .expect("handler exited");
-    assert!(matches!(
-        error,
-        HubStreamError::Resource(ProtocolResourceError::StreamLimit)
-    ));
-
-    handler.release_first.notify_one();
-    drop((first_send, first_recv, second_send, second_recv));
-    first_connection.close(0u8.into(), b"test complete");
-    second_connection.close(0u8.into(), b"test complete");
-    first_client.close().await;
-    second_client.close().await;
-    router.shutdown().await.expect("router shutdown");
+        drop(kept);
+        holding.close(0u8.into(), b"test complete");
+        asking.close(0u8.into(), b"test complete");
+        holder.close().await;
+        other.close().await;
+        router.shutdown().await.expect("router shutdown");
+    }
 }
 
 #[tokio::test]

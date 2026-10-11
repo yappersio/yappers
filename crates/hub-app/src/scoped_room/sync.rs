@@ -711,6 +711,45 @@ pub(super) const SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT: Duration = Durat
 /// `MemberInviteResponse`. The peer answers from its own state alone, so
 /// this is shorter than a permit's bound.
 pub(super) const SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// SW-18: how long one attachment permit this device granted keeps its
+/// session in use for the transfer it admits ([`ServingWindow`]): the
+/// permit's own lifetime, for the requester's GET to start in
+/// ([`hub_net::SCOPED_ATTACHMENT_PERMIT_TTL_MS`]), then
+/// [`SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT`] for that one range to
+/// travel; the requester gives a range up well before that. A transfer of
+/// many ranges asks one permit per range over this same session, so a
+/// running transfer keeps its session in use, and a stalled one lets it go
+/// this long after its last grant.
+pub(super) const SCOPED_SYNC_SERVING_HOLD: Duration =
+    Duration::from_millis(hub_net::SCOPED_ATTACHMENT_PERMIT_TTL_MS)
+        .saturating_add(SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT);
+
+/// SW-18: until when a session serves its peer content -- the end of the
+/// latest [`SCOPED_SYNC_SERVING_HOLD`] after an attachment permit it
+/// granted. The session's own loop marks it; the session runtime reads it
+/// and never ends a session for another one's sake while it is in use.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ServingWindow(Arc<std::sync::Mutex<Option<tokio::time::Instant>>>);
+
+impl ServingWindow {
+    /// Marks the session in use for one more granted permit, from `now`.
+    pub(super) fn note_grant(&self, now: tokio::time::Instant) {
+        let until = now + SCOPED_SYNC_SERVING_HOLD;
+        let mut held = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *held = Some(held.map_or(until, |held| held.max(until)));
+    }
+
+    /// Whether the session still serves content at `now`.
+    pub(super) fn in_use(&self, now: tokio::time::Instant) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some_and(|until| until > now)
+    }
+}
 /// ADR 0055 plan slice S23c2a: hard ceiling on how many attachment-permit
 /// requests one session will hold answers pending for at once. Twice
 /// [`hub_core::channel_message_payload::CHANNEL_MESSAGE_ATTACHMENT_REFS`]
@@ -1262,6 +1301,9 @@ pub struct ScopedSyncHandle {
     /// [`ScopedAttachmentPermitGrant::provider_endpoint_id`] can never
     /// disagree with what this session actually authenticated.
     peer_endpoint_id: IrohEndpointId,
+    /// SW-18: until when this session serves its peer content -- see
+    /// [`Self::serving_window`].
+    serving: ServingWindow,
 }
 
 /// Local close accounting only; this does not grant transport authority.
@@ -1393,6 +1435,12 @@ impl ScopedSyncHandle {
         .await
     }
 
+    /// SW-18: until when this session serves its peer content, marked by
+    /// every attachment permit its loop grants ([`SCOPED_SYNC_SERVING_HOLD`]).
+    pub(super) fn serving_window(&self) -> &ServingWindow {
+        &self.serving
+    }
+
     /// ADR 0055 plan slice S37d: the peer's device, which tells the session
     /// runtime's same-pair double-dial rule the two ends of a session with
     /// another device of the local account apart.
@@ -1459,6 +1507,8 @@ pub fn spawn_scoped_sync(
     let (permit_tx, permit_rx) = mpsc::channel(SCOPED_SYNC_ATTACHMENT_PERMIT_COMMAND_CAPACITY);
     let queue = WriterQueue::new();
     let writer = queue.cut_handle();
+    let serving = ServingWindow::default();
+    let task_serving = serving.clone();
     let task = tokio::spawn(async move {
         let _completion = ScopedCompletion::new(&app, session.room_id);
         establish_and_drive(
@@ -1470,6 +1520,7 @@ pub fn spawn_scoped_sync(
             device,
             permit_rx,
             task_opening,
+            task_serving,
         )
         .await
     });
@@ -1482,9 +1533,11 @@ pub fn spawn_scoped_sync(
         permit_requests: permit_tx,
         peer_endpoint_id,
         peer_device,
+        serving,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn establish_and_drive(
     app: Arc<HubApp>,
     link: Arc<dyn ScopedLink>,
@@ -1494,6 +1547,7 @@ async fn establish_and_drive(
     device: Arc<DeviceKeyBundle>,
     permit_commands: mpsc::Receiver<SessionRequestCommand>,
     opening: Opening,
+    serving: ServingWindow,
 ) -> Result<(), ScopedSyncError> {
     let (send, recv) = establish_sync_stream(&link, &session).await?;
     run_scoped_sync_loop(
@@ -1508,6 +1562,7 @@ async fn establish_and_drive(
         &device,
         permit_commands,
         opening,
+        serving,
     )
     .await
 }
@@ -1562,6 +1617,8 @@ pub(super) fn spawn_from_established_stream(
     let (permit_tx, permit_rx) = mpsc::channel(SCOPED_SYNC_ATTACHMENT_PERMIT_COMMAND_CAPACITY);
     let queue = WriterQueue::new();
     let writer = queue.cut_handle();
+    let serving = ServingWindow::default();
+    let task_serving = serving.clone();
     let task = tokio::spawn(async move {
         let _completion = ScopedCompletion::new(&app, room_id);
         run_scoped_sync_loop(
@@ -1576,6 +1633,7 @@ pub(super) fn spawn_from_established_stream(
             &device,
             permit_rx,
             task_opening,
+            task_serving,
         )
         .await
     });
@@ -1588,6 +1646,7 @@ pub(super) fn spawn_from_established_stream(
         permit_requests: permit_tx,
         peer_endpoint_id,
         peer_device,
+        serving,
     }
 }
 
@@ -1786,6 +1845,7 @@ async fn run_scoped_sync_loop(
     device: &Arc<DeviceKeyBundle>,
     permit_commands: mpsc::Receiver<SessionRequestCommand>,
     opening: Opening,
+    serving: ServingWindow,
 ) -> Result<(), ScopedSyncError> {
     let (failure_tx, failure_rx) = mpsc::unbounded_channel();
     // SP-4: delivery evidence for a peer of another account leaves only once
@@ -1861,6 +1921,7 @@ async fn run_scoped_sync_loop(
                 &viewing,
                 &holders,
                 opening,
+                serving,
             )
             .await;
             (
@@ -1912,6 +1973,7 @@ async fn run_scoped_sync_loop_body(
     viewing: &viewing::SessionViewing,
     holders: &attachment_holders::SessionHolders,
     opening: Opening,
+    serving: ServingWindow,
 ) -> Result<(), ScopedSyncError> {
     // ADR 0055 plan slice S23c1: this session's own authenticated peer
     // endpoint, resolved once (the link's own identity never changes for
@@ -1943,6 +2005,7 @@ async fn run_scoped_sync_loop_body(
     }
     let history_wake = app.scoped_room_runtime.history_backfill().wake(room_id);
     peer.opening = opening;
+    peer.serving = serving;
     send_opening(app, room_id, peer_account_id, queue, gossip, &mut peer).await?;
     // SR-A1: this session's part in its room's repairs and topic pulls
     // (`super::repair`), which ask its peer for what they want of it, and
@@ -2383,14 +2446,18 @@ async fn handle_inbound_frame(
         RoomScopedFrameKind::OpsPush { ops, objects, ext } => {
             if let Some(catalog) = &ext.opening_catalog {
                 let before = peer.opening.status();
-                if !peer.opening.page(catalog) { return Err(ScopedSyncError::Protocol("invalid opening catalog sequence")); }
-                compare_opening_entries(app, room_id, gossip, peer,
-                    catalog.entries.as_slice().iter().map(|entry| (entry.topic, entry.digest)))?;
-                // Coalesce with any data received before the catalog; compare
-                // the actual store once before acknowledging this round.
-                peer.opening.request_refresh();
-                if peer.opening.status()!=before { app.scoped_room_runtime.runtime_events().publish(super::registry::ScopedRuntimeEvent::Room(room_id)); }
-                send_opening_ack(queue,peer)?;
+                let fresh = peer.opening.take_page(catalog).map_err(|()| {
+                    ScopedSyncError::Protocol("invalid opening catalog sequence")
+                })?;
+                if fresh {
+                    compare_opening_entries(app, room_id, gossip, peer,
+                        catalog.entries.as_slice().iter().map(|entry| (entry.topic, entry.digest)))?;
+                    // Coalesce with any data received before the catalog; compare
+                    // the actual store once before acknowledging this round.
+                    peer.opening.request_refresh();
+                    if peer.opening.status()!=before { app.scoped_room_runtime.runtime_events().publish(super::registry::ScopedRuntimeEvent::Room(room_id)); }
+                    send_opening_ack(queue,peer)?;
+                }
             }
             if let Some(round) = ext.opening_complete {
                 let before=peer.opening.status();
@@ -2453,6 +2520,7 @@ async fn handle_inbound_frame(
                 chunk_ranges,
                 nonce,
                 device,
+                &peer.serving,
             )
             .await?;
             Ok(LoopControl::Continue)
@@ -2746,7 +2814,7 @@ async fn handle_inbound_frame(
         // P-KEY-BUNDLE: the parts this device holds of a bundle, as its
         // sealer or a custodian; a part not held is not sent.
         RoomScopedFrameKind::KeyBundleFetch { hash, parts } => {
-            serve_key_bundle_parts(app, queue, hash, parts.as_slice())?;
+            serve_key_bundle_parts(app, room_id, peer_account_id, queue, hash, parts.as_slice())?;
             Ok(LoopControl::Continue)
         }
         // P-KEY-BUNDLE: this device asks for no part until a rotation seals
@@ -2963,6 +3031,7 @@ async fn serve_attachment_permit_request(
     chunk_ranges: SpaceBlobChunkRanges,
     nonce: RoomScopedAttachmentPermitNonce,
     device: &Arc<DeviceKeyBundle>,
+    serving: &ServingWindow,
 ) -> Result<(), ScopedSyncError> {
     let now_ms = system_now_ms()?;
     let result = match app.scoped_rooms().grant_scoped_attachment_permit(
@@ -2989,6 +3058,9 @@ async fn serve_attachment_permit_request(
         RoomScopedAttachmentPermitResult::Granted(_) => {
             tracing::info!(?room_id, peer = ?peer_account_id, origin = ?origin_operation_id,
                 "scoped attachment permit granted");
+            // SW-18: the session is in use for the transfer this admits,
+            // from before the requester can hear of the grant.
+            serving.note_grant(tokio::time::Instant::now());
         }
     }
     let frame = RoomScopedFrame {
@@ -4899,12 +4971,32 @@ fn want_objects(
 /// bundle `hash` names that this device holds as its sealer or a custodian,
 /// each as a bulk frame of its own; a part not held is not sent, and the
 /// asker tries its next holder. Every part is ciphertext to its devices.
+/// TH-37: the parts go only to a current member of `room_id`, judged as an
+/// `AuthorityRequest` is ([`serve_authority_request`]), and only for a
+/// bundle of `room_id` itself, as its header names it; anyone else is sent
+/// nothing, exactly as for a bundle not held.
 fn serve_key_bundle_parts(
     app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
     queue: &WriterQueue,
     hash: [u8; 32],
     parts: &[u16],
 ) -> Result<(), ScopedSyncError> {
+    if !governance::state(app, room_id)?.is_member(peer_account_id) {
+        return Ok(());
+    }
+    let header = app
+        .store()
+        .room_scoped_key_bundle_part(&hash, 0)
+        .map_err(ScopedRoomError::from)?
+        .and_then(|bytes| {
+            hub_core::codec::decode_canonical_body::<hub_core::key_bundle::KeyBundleHeader>(&bytes)
+                .ok()
+        });
+    if header.is_none_or(|header| header.room_id != room_id) {
+        return Ok(());
+    }
     for &index in parts {
         let Some(bytes) = app
             .store()
@@ -7197,6 +7289,9 @@ pub(super) struct AuthorityRelayState {
 #[derive(Default)]
 struct PeerKnowledge {
     opening: Opening,
+    /// SW-18: until when this session serves its peer content, marked on
+    /// each permit granted ([`serve_attachment_permit_request`]).
+    serving: ServingWindow,
     /// RH: the history pages served to this session beyond its rate.
     history_budget: HistoryBudget,
     history_session: Option<HistorySession>,
@@ -9214,11 +9309,13 @@ impl BundleReadProbe {
 #[cfg(test)]
 pub(super) fn serve_bundle_parts_for_test(
     app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
     queue: &WriterQueue,
     hash: [u8; 32],
     parts: &[u16],
 ) -> Result<(), ScopedSyncError> {
-    serve_key_bundle_parts(app, queue, hash, parts)
+    serve_key_bundle_parts(app, room_id, peer_account_id, queue, hash, parts)
 }
 
 struct HistorySession {

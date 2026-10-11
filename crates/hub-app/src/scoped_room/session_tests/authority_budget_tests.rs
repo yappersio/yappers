@@ -217,7 +217,9 @@ async fn concurrent_large_closures_stay_within_the_budget_and_a_small_one_still_
     for seed in 160..164 {
         links.push(dial_pair(&network, seed, RESPONDER_SEED).await);
     }
-    let (honest_dialer, honest_acceptor) = dial_pair(&network, 170, RESPONDER_SEED).await;
+    // TH-35: the honest member dials from its own endpoint to the owner's.
+    let (honest_dialer, honest_acceptor) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (release, released) = watch::channel(false);
     let budget = owner.app.scoped_room_runtime.authority_reception();
 

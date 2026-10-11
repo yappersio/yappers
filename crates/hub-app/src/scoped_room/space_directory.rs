@@ -91,7 +91,7 @@ use hub_viewbase::SpaceDirectoryReduction;
 
 use crate::{
     AccountCoreRecoveryError, HubApp, RebuildAccountViewError,
-    account_view_publication::prepare_rebuilt_account_view_with_authority,
+    account_view_publication::prepare_account_view_for_reading,
     sync::{
         AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
     },
@@ -246,20 +246,21 @@ pub(crate) fn local_space_directory(
     {
         let cached = cache.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(cached) = cached.as_ref()
+            && view_id.is_some()
             && cached.view_id == view_id
         {
             return Ok(Arc::clone(&cached.directory));
         }
     }
     // The account's cached authority, when its governance is the stored
-    // one, spares the fold validating it again.
+    // one, spares the fold validating it again. SW-23: a read, so a
+    // relationship publication in flight never refuses it.
     let authority = app.cached_current_authority(account_id).ok().flatten();
-    let prepared =
-        prepare_rebuilt_account_view_with_authority(store, account_id, authority.as_deref())
-            .map_err(|error| {
-                tracing::warn!(?error, "scoped rooms: folding the Space directory failed");
-                ScopedRoomError::SpaceDirectoryUnavailable
-            })?;
+    let prepared = prepare_account_view_for_reading(store, account_id, authority.as_deref())
+        .map_err(|error| {
+            tracing::warn!(?error, "scoped rooms: folding the Space directory failed");
+            ScopedRoomError::SpaceDirectoryUnavailable
+        })?;
     let directory = Arc::new(prepared.base.space_directory().clone());
     if directory.dropped() > 0 {
         tracing::warn!(
@@ -269,8 +270,10 @@ pub(crate) fn local_space_directory(
         );
     }
     let mut cached = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    *cached = Some(CachedSpaceDirectory {
-        view_id,
+    // No current checkpoint means no stable cache identity: evidence can
+    // change again while a publication gate holds, with view_id still None.
+    *cached = view_id.map(|view_id| CachedSpaceDirectory {
+        view_id: Some(view_id),
         directory: Arc::clone(&directory),
     });
     Ok(directory)
@@ -293,9 +296,9 @@ pub(super) fn directory_lists(directory: &SpaceDirectoryReduction, room_id: Room
 impl ScopedRoomUseCases {
     /// The local account's Space directory fold (ADR 0055 plan slice S37c):
     /// its live incarnations, and which ones a `LEFT` ended. Folded from the
-    /// account core's evidence, and cached while the account view this
-    /// device last published is the same one: every write of the account
-    /// core, account sync's and this module's own, publishes a new one.
+    /// account core's evidence, and cached only while a current account
+    /// checkpoint has the same ID. Evidence writes invalidate that
+    /// checkpoint; folds while no checkpoint is current are never cached.
     /// Refused with
     /// [`ScopedRoomError::SpaceDirectoryUnavailable`] when the account view
     /// cannot be read or folded. `pub(crate)` for account sync, which tells

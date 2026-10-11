@@ -98,28 +98,22 @@ impl TestAccount {
     fn account_id(&self) -> AccountId {
         self.identity.account_id()
     }
+
+    /// The iroh endpoint this device's manifest entry names (TH-35).
+    fn endpoint_id(&self) -> hub_core::ids::IrohEndpointId {
+        self.identity.iroh_endpoint_id()
+    }
 }
 
-/// Derives a valid Iroh endpoint identity from a byte seed, along with the
-/// raw `hub-core` identity `MemoryNetwork` keys endpoints by. Copied from
-/// `session_tests.rs`'s/`sync_tests.rs`'s own helper of the same name.
-fn endpoint_id_from_seed(seed: u8) -> (iroh::EndpointId, hub_core::ids::IrohEndpointId) {
-    let secret = iroh::SecretKey::from_bytes(&[seed; 32]);
-    let public = secret.public();
-    let core_id = hub_core::ids::IrohEndpointId::from_bytes(*public.as_bytes());
-    (public, core_id)
-}
-
-/// Establishes one connected pair of `ScopedLink`s over `network`: the
-/// dialer's own link and the corresponding link the listener accepted.
-/// Copied from `sync_tests.rs`'s own helper of the same name.
-async fn dial_pair(
+/// TH-35: one connected pair of `ScopedLink`s between two given endpoints --
+/// the ones two devices' manifest entries name, as a session requires.
+async fn dial_between(
     network: &MemoryNetwork,
-    dialer_seed: u8,
-    listener_seed: u8,
+    dialer_id: hub_core::ids::IrohEndpointId,
+    listener_id: hub_core::ids::IrohEndpointId,
 ) -> (Arc<dyn ScopedLink>, Arc<dyn ScopedLink>) {
-    let (listener_public, listener_id) = endpoint_id_from_seed(listener_seed);
-    let (_dialer_public, dialer_id) = endpoint_id_from_seed(dialer_seed);
+    let listener_public =
+        iroh::EndpointId::from_bytes(listener_id.as_bytes()).expect("a valid endpoint key");
     let listener = network.listen(listener_id, ROOM_SCOPED_SESSION_ALPN);
     let dialer = network.dialer(dialer_id);
     let (dial_result, accept_result) = tokio::join!(
@@ -237,7 +231,8 @@ async fn invitee_joins_over_session_and_receives_history() {
         owner_creates_space_with_history_and_invites(&owner, member_account, 1_000);
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 70, 71).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -302,7 +297,8 @@ async fn joined_member_continues_in_the_same_session() {
         owner_creates_space_with_history_and_invites(&owner, member_account, 1_000);
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 72, 73).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -385,7 +381,8 @@ async fn expired_invite_join_is_refused() {
         default_room_target_invite_expiry(1_010).expect("default invite expiry fits");
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 74, 75).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -472,7 +469,8 @@ async fn cancelled_invite_join_is_refused() {
         .expect("invite member");
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 78, 79).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -580,7 +578,8 @@ async fn cancelled_invite_is_refused_at_the_handshake() {
         .expect("owner cancels the invite before the member ever dials in");
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 80, 81).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -627,7 +626,8 @@ async fn invitee_cannot_send_ops_before_joining() {
         .expect("invite member");
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 76, 77).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -800,7 +800,8 @@ async fn issuer_with_invite_but_not_manage_channels_completes_a_join() {
         .invite(greeter.device(), room_id, joiner_account, 1_200)
         .expect("the greeter invites the joiner");
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 90, 91).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, joiner.endpoint_id(), greeter.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &joiner.app,
@@ -878,7 +879,8 @@ async fn a_ticket_issued_before_full_is_refused_before_acceptance_import() {
         owner_creates_space_with_history_and_invites(&owner, member.account_id(), 1_000);
     owner.app.scoped_rooms().set_member_cap_for_test(1);
     let network = MemoryNetwork::new();
-    let (dialer, acceptor) = dial_pair(&network, 201, 202).await;
+    let (dialer, acceptor) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(&member.app, dialer.clone(), room_id, member.device(), 2_000),
         scoped_session_accept(&owner.app, acceptor.clone(), owner.device(), 2_000)

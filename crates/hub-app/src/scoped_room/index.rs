@@ -1823,6 +1823,41 @@ fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
 
 const PERMISSION_PAIR_CHUNK: usize = 8;
 const PERMISSION_MARKER_TAG: u8 = 0x71;
+/// SW-1b: the room's edit-reference repair row among its index meta rows
+/// ([`IndexBatch::repair_edit_references`]): done, or where it resumes.
+const EDIT_REFERENCES_REPAIR_TAG: u8 = 0x75;
+const EDIT_REFERENCES_REPAIRED: &[u8] = &[1];
+const EDIT_REFERENCES_RESUME: u8 = 0;
+/// The timeline rows one decrypt-worker chunk walks for the repair.
+pub(super) const EDIT_REFERENCES_REPAIR_ROWS: usize = 256;
+fn edit_references_repair_key(room: RoomId) -> Vec<u8> {
+    let mut key = room.as_bytes().to_vec();
+    key.push(EDIT_REFERENCES_REPAIR_TAG);
+    key
+}
+/// `resume(1) ++ channel(32) ++ the last timeline key walked (72), if any`.
+fn encode_edit_references_cursor(channel: RoomChannelId, after: Option<&[u8]>) -> Vec<u8> {
+    let mut value = vec![EDIT_REFERENCES_RESUME];
+    value.extend(channel.as_bytes());
+    if let Some(after) = after {
+        value.extend(after);
+    }
+    value
+}
+/// A cursor [`encode_edit_references_cursor`] wrote; anything else starts the
+/// pass over, which only queues again what the worker judges afresh.
+fn decode_edit_references_cursor(value: &[u8]) -> Option<(RoomChannelId, Option<Vec<u8>>)> {
+    let (&[EDIT_REFERENCES_RESUME], rest) = value.split_at_checked(1)? else {
+        return None;
+    };
+    let (channel, after) = rest.split_at_checked(32)?;
+    let channel = RoomChannelId::from_bytes(channel.try_into().ok()?);
+    match after.len() {
+        0 => Some((channel, None)),
+        len if len == hub_store::TIMELINE_KEY_BYTES => Some((channel, Some(after.to_vec()))),
+        _ => None,
+    }
+}
 fn permission_marker_key(room: RoomId, channel: Option<RoomChannelId>) -> Vec<u8> {
     let mut key = room.as_bytes().to_vec();
     key.push(PERMISSION_MARKER_TAG);
@@ -3060,6 +3095,7 @@ impl<'a> IndexBatch<'a> {
                 &index_meta_key(self.room_id),
                 IndexMeta::ready(0).encode(),
             );
+            self.note_edit_references_current();
         }
 
         let operation_id = operation.unsigned.operation_id;
@@ -4129,7 +4165,10 @@ impl<'a> IndexBatch<'a> {
         let meta = match self.rows.get(Table::IndexMeta, &meta_key)? {
             Some(raw) => IndexMeta::decode(&raw).unwrap_or(IndexMeta::stale(0)),
             // Missing derived metadata is not evidence of an empty signed source.
-            None if empty_index_source(self.app.store(), self.room_id)? => IndexMeta::ready(0),
+            None if empty_index_source(self.app.store(), self.room_id)? => {
+                self.note_edit_references_current();
+                IndexMeta::ready(0)
+            }
             None => IndexMeta::stale(0),
         };
         let seqno = meta.fallout_seqno;
@@ -4192,6 +4231,7 @@ impl<'a> IndexBatch<'a> {
                 Ok(DecodedRoomScopedControlAction::SpaceCreated(action)) if action.kind == hub_core::room_scoped_control::RoomSpaceCreatedKind::GENESIS))
             && empty_index_source(self.app.store(), self.room_id)? {
             self.rows.put(Table::IndexMeta, &index_meta_key(self.room_id), IndexMeta::ready(0).encode());
+            self.note_edit_references_current();
         }
         self.release_named_seals(operations)?;
         for operation in operations
@@ -4430,7 +4470,10 @@ impl<'a> IndexBatch<'a> {
         let meta_key = index_meta_key(self.room_id);
         let meta = match self.rows.get(Table::IndexMeta, &meta_key)? {
             Some(raw) => IndexMeta::decode(&raw).unwrap_or(IndexMeta::stale(0)),
-            None if empty_index_source(self.app.store(), self.room_id)? => IndexMeta::ready(0),
+            None if empty_index_source(self.app.store(), self.room_id)? => {
+                self.note_edit_references_current();
+                IndexMeta::ready(0)
+            }
             None => IndexMeta::stale(0),
         };
         let revision = meta.fallout_seqno.checked_add(1).ok_or_else(corrupt)?;
@@ -5167,6 +5210,101 @@ impl<'a> IndexBatch<'a> {
             return self.derive(edit);
         }
         self.derive(operation_id)
+    }
+
+    /// SW-1b: queues for the worker, `budget` timeline rows at a time, the
+    /// winning edit of every message this room shows, once per room. A build
+    /// before an edit took its create's references derived a text-only edit
+    /// from its own empty attachment list and so left its message with no
+    /// reference: peers were refused its files (`NOT_LIVE`) until the message
+    /// was derived again. The worker derives each queued edit with today's
+    /// rule; a message whose references already stand is left as it is.
+    /// Resumes where the last chunk stopped (a cursor in the room's index
+    /// meta rows); a room this build indexed from its start needs none
+    /// ([`Self::note_edit_references_current`]). Returns whether the pass is
+    /// done.
+    pub(super) fn repair_edit_references(
+        &mut self,
+        budget: usize,
+    ) -> Result<bool, ScopedRoomError> {
+        let marker = edit_references_repair_key(self.room_id);
+        let resume = match self.rows.get(Table::IndexMeta, &marker)? {
+            Some(raw) if raw == EDIT_REFERENCES_REPAIRED => return Ok(true),
+            Some(raw) => decode_edit_references_cursor(&raw),
+            None => None,
+        };
+        let channels = projection::known_channel_ids(self.app, self.room_id)?;
+        let mut taken = 0_usize;
+        for channel_id in channels {
+            let after = match &resume {
+                Some((resume_channel, _)) if channel_id < *resume_channel => continue,
+                Some((resume_channel, after)) if channel_id == *resume_channel => after.clone(),
+                _ => None,
+            };
+            if taken >= budget {
+                self.rows.put(
+                    Table::IndexMeta,
+                    &marker,
+                    encode_edit_references_cursor(channel_id, after.as_deref()),
+                );
+                return Ok(false);
+            }
+            let topic = channel_topic(self.room_id, channel_id)?;
+            let start = match &after {
+                Some(key) => self::after(key),
+                None => timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)).to_vec(),
+            };
+            let end = timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID));
+            let left = budget - taken;
+            let rows = self.rows.range(Table::Timeline, &start, &end, left + 1)?;
+            for (key, _) in rows.iter().take(left) {
+                let create = key
+                    .get(40..72)
+                    .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+                    .map(RoomOperationId::from_bytes)
+                    .ok_or_else(corrupt)?;
+                if let Some(row) = self
+                    .content(create)?
+                    .filter(|row| row.kind == ContentKind::Create)
+                    && let Some((_, edit)) = self.message(create, &row)?.edit
+                {
+                    self.derive(edit)?;
+                }
+                taken += 1;
+            }
+            if rows.len() > left {
+                // `left` is at least one here, so a row was taken.
+                let last = &rows[left - 1].0;
+                self.rows.put(
+                    Table::IndexMeta,
+                    &marker,
+                    encode_edit_references_cursor(channel_id, Some(last)),
+                );
+                return Ok(false);
+            }
+        }
+        self.rows
+            .put(Table::IndexMeta, &marker, EDIT_REFERENCES_REPAIRED.to_vec());
+        Ok(true)
+    }
+
+    /// A room this build indexes from its start derives every edit with
+    /// today's rule: its edit-reference repair is done before it begins
+    /// ([`Self::repair_edit_references`]).
+    fn note_edit_references_current(&mut self) {
+        self.rows.put(
+            Table::IndexMeta,
+            &edit_references_repair_key(self.room_id),
+            EDIT_REFERENCES_REPAIRED.to_vec(),
+        );
+    }
+
+    /// Leaves the room as a store an older build indexed: its edit-reference
+    /// repair not yet run.
+    #[cfg(test)]
+    pub(super) fn forget_edit_references_repair(&mut self) {
+        self.rows
+            .delete(Table::IndexMeta, &edit_references_repair_key(self.room_id));
     }
 
     /// Queues `operation_id`, stored content that came to count on its
@@ -7002,6 +7140,28 @@ pub(super) fn indexed_attachment(
         account_id: row.chain.lane.account_id,
         membership_operation_id: row.chain.lane.membership,
     }))
+}
+
+/// SW-4b: the device that authored the attachment origin
+/// `origin_operation_id`, when this device stores it as one: one point read
+/// of its content row and one of the operation. Only what a fetch asks
+/// first; never an authorization.
+pub(super) fn attachment_origin_device(
+    store: &Store,
+    origin_operation_id: RoomOperationId,
+) -> Result<Option<DeviceId>, ScopedRoomError> {
+    let Some(raw) =
+        store.room_scoped_index_get(Table::Content, &content_key(origin_operation_id))?
+    else {
+        return Ok(None);
+    };
+    let row = ContentRow::decode(&raw)?;
+    if row.kind != ContentKind::Attachment {
+        return Ok(None);
+    }
+    Ok(store
+        .room_scoped_durable_operation(row.chain.lane_scope, origin_operation_id)?
+        .map(|origin| origin.unsigned.id_body.author_device_id))
 }
 
 pub(super) fn content_account(value: &[u8]) -> Result<AccountId, ScopedRoomError> {

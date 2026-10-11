@@ -15,13 +15,23 @@
 //! relayed denial removes a copy no newer than the request denied, so a
 //! fresh request from the same account stays. Only a peer holding `invite`
 //! is believed, and nothing is forwarded: each device relays its own book.
+//!
+//! TH-36: a relay carries each request exactly as its requester's device
+//! signed it, with the device's root-signed authorization, and a receiver
+//! takes an entry -- a request or a denial -- only once that checks out
+//! ([`requester_signed`]), so a member holding `invite` can neither add a
+//! request its requester never made nor deny one that was never asked. A
+//! request stored before requests were signed is not relayed. A denial is
+//! kept (`hub_store::RoomScopedJoinDenial`): a signed request of the same
+//! account and link no later than it is refused, by its signed time alone,
+//! however often a member relays it again.
 
 use std::sync::Arc;
 
 use hub_core::{
-    bounded::BoundedString,
     ids::{AccountId, RoomId, RoomScopeId},
     limits::ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES,
+    room_join_link::SignedRoomJoinLinkRequest,
     room_permissions::RoomPermissions,
     room_scope::derive_room_scope_id,
     room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind, RoomScopedRelayedJoinRequest},
@@ -32,27 +42,24 @@ use hub_store::RoomScopedJoinRequest;
 
 use crate::{HubApp, StateInvalidationScope};
 
-use super::{authoring, governance, sync::WriterQueue, voice_presence::presence_now_ms};
+use super::{
+    ScopedRoomError, authoring, governance, sync::WriterQueue, voice_presence::presence_now_ms,
+};
 
-/// `request`, as a relay carries it.
+/// `request`, as a relay carries it: its requester's signed request
+/// verbatim (TH-36). `None` for a request stored before requests were
+/// signed, which is never relayed.
 pub(super) fn relayed(
     request: &RoomScopedJoinRequest,
     denied: bool,
-) -> RoomScopedRelayedJoinRequest {
-    RoomScopedRelayedJoinRequest {
-        requester_account_id: request.requester_account_id,
-        requested_at_ms: request.requested_at_ms,
-        link_operation_id: request.link_operation_id,
-        display_name: request
-            .display_name
-            .clone()
-            .and_then(|name| BoundedString::new(name).ok()),
-        note: request
-            .note
-            .clone()
-            .and_then(|note| BoundedString::new(note).ok()),
-        denied,
-    }
+) -> Option<RoomScopedRelayedJoinRequest> {
+    request
+        .signed
+        .as_deref()
+        .map(|signed| RoomScopedRelayedJoinRequest {
+            request: signed.clone(),
+            denied,
+        })
 }
 
 /// Relays `entries` of `room_id` to every live session whose peer holds
@@ -97,7 +104,7 @@ pub(super) fn session_started(app: &HubApp, room_id: RoomId, peer: AccountId, qu
     };
     let entries = requests
         .iter()
-        .map(|request| relayed(request, false))
+        .filter_map(|request| relayed(request, false))
         .collect();
     let Ok(frames) = relay_frames(room_id, entries) else {
         return;
@@ -110,7 +117,11 @@ pub(super) fn session_started(app: &HubApp, room_id: RoomId, peer: AccountId, qu
 }
 
 /// Takes the peer's `JoinRequestRelay` of `topic` (see the module doc):
-/// nothing unless `topic` is the Space's and both accounts hold `invite`.
+/// nothing unless `topic` is the Space's and both accounts hold `invite`,
+/// and of the entries only those of this Space its requesters signed
+/// (TH-36), and of those no request a held denial covers. An entry that
+/// would change nothing here is passed over before any signature is
+/// checked.
 pub(super) fn received(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -136,22 +147,45 @@ pub(super) fn received(
     let store = app.store();
     let mut changed = false;
     for entry in entries {
-        let requester = entry.requester_account_id;
-        let outcome = if entry.denied {
-            store.remove_room_scoped_join_request_through(room_id, requester, entry.requested_at_ms)
-        } else if resolved(&state, requester, now_ms) {
+        let request = &entry.request;
+        let requester = request.statement.requester_account_id;
+        let requested_at_ms = request.statement.requested_at_ms;
+        if request.statement.room_id != room_id {
             continue;
+        }
+        let link = Some(request.statement.link_operation_id);
+        let book = store
+            .room_scoped_join_request(room_id, requester)
+            .and_then(|held| Ok((held, store.room_scoped_join_denial(room_id, requester)?)));
+        let (held, denial) = match book {
+            Ok(book) => book,
+            Err(error) => {
+                tracing::debug!(?error, "scoped join requests: the book did not read");
+                continue;
+            }
+        };
+        let covered = denial.is_some_and(|denial| denial.covers(link, requested_at_ms));
+        let changes = if entry.denied {
+            held.is_some_and(|held| held.requested_at_ms <= requested_at_ms) || !covered
         } else {
-            store.merge_room_scoped_join_request(
-                room_id,
-                &RoomScopedJoinRequest {
-                    requester_account_id: requester,
-                    requested_at_ms: entry.requested_at_ms,
-                    link_operation_id: entry.link_operation_id,
-                    display_name: entry.display_name.map(BoundedString::into_inner),
-                    note: entry.note.map(BoundedString::into_inner),
-                },
-            )
+            !resolved(&state, requester, now_ms)
+                && held.is_none_or(|held| held.requested_at_ms < requested_at_ms)
+                && !covered
+        };
+        if !changes {
+            continue;
+        }
+        if !requester_signed(app, room_id, request) {
+            tracing::debug!(
+                ?requester,
+                "scoped join requests: a relayed entry its requester did not sign was refused"
+            );
+            continue;
+        }
+        let outcome = if entry.denied {
+            store.deny_room_scoped_join_request(room_id, requester, link, requested_at_ms)
+        } else {
+            store.merge_room_scoped_join_request(room_id, request)
         };
         match outcome {
             Ok(written) => changed |= written,
@@ -165,6 +199,36 @@ pub(super) fn received(
     }
     if changed {
         let _ = app.publish_state_invalidation(local, [StateInvalidationScope::Space { room_id }]);
+    }
+}
+
+/// TH-36: whether `request` is its requester's own: signed by a device its
+/// account's root authorized (`hub_crypto::verify_join_link_request`), and,
+/// when this device holds that account's authority, by a device still active
+/// in its current manifest under the same key.
+fn requester_signed(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    request: &SignedRoomJoinLinkRequest,
+) -> bool {
+    let Ok(device) = hub_crypto::verify_join_link_request(request) else {
+        return false;
+    };
+    let requester = request.statement.requester_account_id;
+    match app.scoped_rooms().resolve_authority(room_id, requester) {
+        Ok(authority) => authority
+            .current_manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|active| {
+                active.device_id == device.device_id
+                    && active.device_generation == device.device_generation
+                    && active.signing_public_key == device.signing_public_key
+            }),
+        Err(ScopedRoomError::AuthorityUnavailable { .. }) => true,
+        Err(_) => false,
     }
 }
 
@@ -194,8 +258,8 @@ fn relay_frames(
     mut entries: Vec<RoomScopedRelayedJoinRequest>,
 ) -> Result<Vec<RoomScopedFrame>, hub_core::codec::CanonicalWireError> {
     let topic = space_topic(room_id)?;
-    entries.sort_by_key(|entry| entry.requester_account_id);
-    entries.dedup_by_key(|entry| entry.requester_account_id);
+    entries.sort_by_key(RoomScopedRelayedJoinRequest::requester_account_id);
+    entries.dedup_by_key(|entry| entry.requester_account_id());
     let mut frames = Vec::new();
     for page in entries.chunks(ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES) {
         let Ok(entries) = hub_core::bounded::BoundedVec::new(page.to_vec()) else {

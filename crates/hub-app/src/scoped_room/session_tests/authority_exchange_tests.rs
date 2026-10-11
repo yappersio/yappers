@@ -188,9 +188,10 @@ async fn handshake_progresses(
     initiator: &TestAccount,
     responder: &TestAccount,
     room_id: RoomId,
-    seeds: (u8, u8),
+    _seeds: (u8, u8),
 ) {
-    let (dialer_link, acceptor_link) = dial_pair(network, seeds.0, seeds.1).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(network, initiator.endpoint_id(), responder.endpoint_id()).await;
     let started = tokio::time::Instant::now();
     let (initiated, accepted) = tokio::join!(
         scoped_session_initiate(
@@ -368,15 +369,20 @@ async fn cancelling_the_initiator_mid_authority_exchange_fails_the_responder_at_
         .expect("the refused responder closes the transport");
 }
 
+/// `account`'s device key: its real endpoint's, as its manifest names it (TH-35).
+fn device_key(account: &TestAccount) -> iroh::SecretKey {
+    account.unlocked.iroh_secret_key()
+}
+
 /// A `LocalOnly`-shaped real Iroh endpoint (loopback only, no relay,
 /// discovery or port mapping) whose every QUIC stream advertises a receive
 /// window of `window` bytes.
-async fn bind_with_stream_window(seed: u8, window: u32) -> IrohEndpoint {
+async fn bind_with_stream_window(key: iroh::SecretKey, window: u32) -> IrohEndpoint {
     let transport = QuicTransportConfig::builder()
         .stream_receive_window(VarInt::from_u32(window))
         .build();
     let bind = iroh::Endpoint::builder(presets::Minimal)
-        .secret_key(iroh::SecretKey::from_bytes(&[seed; 32]))
+        .secret_key(key)
         .transport_config(transport)
         .portmapper_config(PortmapperConfig::Disabled)
         .clear_ip_transports()
@@ -405,10 +411,10 @@ async fn authority_exchange_progresses_over_real_quic_with_a_small_stream_window
         assert!(closure_bytes(account, room_id) > 4 * REAL_WINDOW_BYTES as usize);
     }
 
-    let owner_endpoint = bind_with_stream_window(150, REAL_WINDOW_BYTES).await;
+    let owner_endpoint = bind_with_stream_window(device_key(&owner), REAL_WINDOW_BYTES).await;
     let owner_addr = owner_endpoint.addr();
     let listener = IrohScopedListener::bind(owner_endpoint, ROOM_SCOPED_SESSION_ALPN);
-    let member_endpoint = bind_with_stream_window(151, REAL_WINDOW_BYTES).await;
+    let member_endpoint = bind_with_stream_window(device_key(&member), REAL_WINDOW_BYTES).await;
     let dialer = IrohScopedDialer::new(member_endpoint);
     let (dialed, accepted) = tokio::join!(
         tokio::time::timeout(

@@ -2432,5 +2432,8 @@ fn require_accepted_contact(
         Err(crate::account_view::AcceptedContactInWriteError::NotAccepted) => {
             Err(OutboxStoreError::ContactNotAccepted)
         }
+        Err(crate::account_view::AcceptedContactInWriteError::AccountViewUnavailable) => {
+            Err(OutboxStoreError::AccountViewUnavailable)
+        }
     }
 }

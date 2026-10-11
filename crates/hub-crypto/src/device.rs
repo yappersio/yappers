@@ -572,6 +572,18 @@ impl DeviceKeyBundle {
         sign_room_scoped_session_proof(&self.signing_key.0, unsigned)
     }
 
+    /// TH-36: this device's signature over its join-link request.
+    pub(crate) fn sign_join_link_request_statement(
+        &self,
+        statement: &hub_core::room_join_link::RoomJoinLinkRequestStatement,
+    ) -> Result<hub_core::wire::Ed25519Signature, CryptoError> {
+        crate::signing::sign_canonical(
+            &self.signing_key.0,
+            hub_core::domains::SignatureDomain::RoomJoinLinkRequest,
+            statement,
+        )
+    }
+
     pub(crate) fn sign_voice_link_proof(
         &self,
         unsigned: hub_core::voice_link::VoiceLinkProofUnsigned,

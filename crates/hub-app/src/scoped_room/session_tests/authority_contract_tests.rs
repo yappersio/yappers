@@ -225,13 +225,14 @@ async fn handshake_with(
     room_id: RoomId,
     authority: &AcceptedRoomAccountAuthority,
     pages: &[&[RootGovernanceEnvelope]],
-    seeds: (u8, u8),
+    _seeds: (u8, u8),
 ) -> (
     Result<super::super::EstablishedScopedSession, ScopedSessionError>,
     Result<usize, String>,
 ) {
     let network = MemoryNetwork::new();
-    let (dialer, acceptor) = dial_pair(&network, seeds.0, seeds.1).await;
+    let (dialer, acceptor) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     tokio::join!(
         scoped_session_accept(&owner.app, acceptor, owner.device(), 2_000),
         present_authority(dialer, room_id, member, authority.commitment(), pages),

@@ -655,29 +655,26 @@ pub const ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES: usize = 64;
 /// (`JoinLinkRequest`, field 2 of its extension region): its UTF-8 byte bound.
 pub const ROOM_SCOPED_JOIN_LINK_NOTE_BYTES: usize = 1_024;
 /// The extension region cap of a session frame: [`FRAME_EXTENSION_BYTES`] beside its largest
-/// known field, a join-link note's whole entry -- field (1), value length (2), the note's own
-/// length prefix (2) and `ROOM_SCOPED_JOIN_LINK_NOTE_BYTES` -- so a full note still leaves a
-/// newer build the frame cap = 1,024 + 1,029 = 2,053.
-pub const ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES: usize =
-    FRAME_EXTENSION_BYTES + 1 + 2 + 2 + ROOM_SCOPED_JOIN_LINK_NOTE_BYTES;
+/// known fields, a join-link request's note -- field (1), value length (2), the note's own
+/// length prefix (2) and `ROOM_SCOPED_JOIN_LINK_NOTE_BYTES` -- and its signed request (TH-36)
+/// -- field (1), value length (2) and `ROOM_JOIN_LINK_REQUEST_BYTES` -- so a full request
+/// still leaves a newer build the frame cap = 1,024 + 1,029 + 3,352 = 5,405.
+pub const ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES
+    + 1
+    + 2
+    + 2
+    + ROOM_SCOPED_JOIN_LINK_NOTE_BYTES
+    + 1
+    + 2
+    + ROOM_JOIN_LINK_REQUEST_BYTES;
 /// The same note's character bound, checked with its shape.
 pub const ROOM_SCOPED_JOIN_LINK_NOTE_CHARS: usize = 280;
 /// 6e E1 (R-SPACE-3): the most join requests one `JoinRequestRelay` carries.
 pub const ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES: usize = 16;
-/// One relayed join request at its largest: account (32), a `u64` varint (10), an optional
-/// link id (1 + 32), an optional display name (1 + 1 + 64), an optional note (1 + 2 + 1,024)
-/// and its flag (1) = 1,169.
-pub const ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRY_BYTES: usize = 32
-    + 10
-    + 1
-    + 32
-    + 1
-    + 1
-    + ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES
-    + 1
-    + 2
-    + ROOM_SCOPED_JOIN_LINK_NOTE_BYTES
-    + 1;
+/// One relayed join request at its largest: the request as its requester signed it
+/// (TH-36, [`ROOM_JOIN_LINK_REQUEST_BYTES`]) and the denial flag (1).
+pub const ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRY_BYTES: usize =
+    ROOM_JOIN_LINK_REQUEST_BYTES + 1;
 /// Exact maximum canonical `JoinRequestRelay` frame: V1 byte, tag byte, 32-byte topic, the
 /// list's one-byte length and its entries, and the frame's extension region.
 pub const ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_FRAME_BYTES: usize = 1
@@ -1636,6 +1633,29 @@ pub const ROOM_JOIN_LINK_CREATED_ACTION_BYTES: usize = 1 + 32 + 11 + 4 + 1 + SMA
 pub const ROOM_JOIN_LINK_REVOKED_ACTION_BYTES: usize = 1 + 32 + SMALL_EXTENSION_BYTES;
 /// Version byte, room id, link id and session transcript digest.
 pub const ROOM_JOIN_LINK_POSSESSION_BYTES: usize = 1 + 32 + 32 + 32;
+/// TH-36: a join-link request's signed statement at its largest: version (1), room, account
+/// and device (32 each), the device generation (5), the link (32), the time (10), an optional
+/// display name (1 + 1 + 64) and an optional note (1 + 2 + 1,024) = 1,237.
+pub const ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES: usize = 1
+    + 32
+    + 32
+    + 32
+    + 5
+    + 32
+    + 10
+    + 1
+    + 1
+    + ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES
+    + 1
+    + 2
+    + ROOM_SCOPED_JOIN_LINK_NOTE_BYTES;
+/// TH-36: the requester device's root-signed authorization a join-link request carries, at
+/// its largest. A real one, with a full list of 32 parents, is about 1.3 KiB.
+pub const ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES: usize = 2_048;
+/// TH-36: a signed join-link request at its largest: its statement, the device's signature
+/// (64) and the device's authorization.
+pub const ROOM_JOIN_LINK_REQUEST_BYTES: usize =
+    ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES + 64 + ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES;
 pub const DEFAULT_MAILBOX_COPY_TTL_MS: u64 = 604_800_000;
 pub const PAIRING_SESSION_CONTROL_TTL_MS: u64 = 300_000;
 // Applies only after an authenticated authorization proposal durably stages identity;

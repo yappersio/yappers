@@ -96,6 +96,34 @@ impl<'app> FriendPacketAuthoring<'app> {
         completes: Option<hub_store::PendingSendRequest>,
         entropy: &mut E,
     ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
+        self.enqueue_completing_send_attempt(
+            device,
+            local_manifest_authority,
+            peer_account,
+            content_type,
+            payload_class,
+            payload,
+            created_at_ms,
+            completes,
+            entropy,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue_completing_send_attempt<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        peer_account: AccountId,
+        content_type: ContentType,
+        payload_class: PayloadClass,
+        payload: &[u8],
+        created_at_ms: u64,
+        completes: Option<hub_store::PendingSendRequest>,
+        entropy: &mut E,
+        retry_view_invalidation: bool,
+    ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
         let _dm_content_operation =
             if content_type.as_str() == DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE {
                 Some(
@@ -184,7 +212,9 @@ impl<'app> FriendPacketAuthoring<'app> {
             Ok((envelope, source))
         };
         let deliveries = self.app.deliveries();
-        let delivery = if archive_text {
+        #[cfg(test)]
+        run_before_generic_enqueue_hook(self.app);
+        let queued = if archive_text {
             deliveries.enqueue_new_text_message_with_payload_source_at_governance_frontier(
                 sender,
                 peer_account,
@@ -206,7 +236,33 @@ impl<'app> FriendPacketAuthoring<'app> {
                 entropy,
                 build,
             )
-        }?;
+        };
+        let delivery = match queued {
+            Ok(delivery) => delivery,
+            Err(hub_store::OutboxStoreError::AccountViewUnavailable) if retry_view_invalidation => {
+                // SW-21: only an absent current view permits one retry. The
+                // rejected transaction committed no outbox/archive/activity
+                // or pending-intent receipt. Re-enter all preflight checks
+                // with current local and peer authority, then authorize in
+                // the final write again. A current block/unfriend refusal
+                // is never retried.
+                drop(_dm_content_operation);
+                let authority = self.app.current_manifest_authority(local_account)?;
+                return self.enqueue_completing_send_attempt(
+                    device,
+                    authority,
+                    peer_account,
+                    content_type,
+                    payload_class,
+                    payload,
+                    created_at_ms,
+                    completes,
+                    entropy,
+                    false,
+                );
+            }
+            Err(error) => return Err(error.into()),
+        };
         if crate::message_history::is_direct_message_packet(&delivery.envelope) {
             tracing::info!(
                 delivery = %crate::latency_trace::Short(delivery.envelope.delivery_id.as_bytes()),
@@ -363,6 +419,35 @@ impl<'app> FriendPacketAuthoring<'app> {
     }
 }
 
+#[cfg(test)]
+type BeforeGenericEnqueueHook = Box<dyn FnOnce(&HubApp) + Send + 'static>;
+
+#[cfg(test)]
+static BEFORE_GENERIC_ENQUEUE_HOOKS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::BTreeMap<usize, BeforeGenericEnqueueHook>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn set_before_generic_enqueue_hook(app: &HubApp, hook: BeforeGenericEnqueueHook) {
+    BEFORE_GENERIC_ENQUEUE_HOOKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .insert(app as *const HubApp as usize, hook);
+}
+
+#[cfg(test)]
+fn run_before_generic_enqueue_hook(app: &HubApp) {
+    let hook = BEFORE_GENERIC_ENQUEUE_HOOKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .remove(&(app as *const HubApp as usize));
+    if let Some(hook) = hook {
+        hook(app);
+    }
+}
+
 pub(crate) fn validate_local_device(
     app: &HubApp,
     manifest: &hub_core::manifest::DeviceManifest,
@@ -395,8 +480,9 @@ pub(crate) fn validate_local_device(
     Ok(())
 }
 
-/// SW-19: how long a send waits for the account view an evidence write just
-/// made stale to be rebuilt before it fails as unavailable (retryable).
+/// SW-19: how long a send waits to join another reader's account-view
+/// rebuild before it fails as unavailable (retryable). Its own synchronous
+/// rebuild has no end-to-end deadline.
 pub(crate) const ACCOUNT_VIEW_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(crate) fn require_accepted_contact(

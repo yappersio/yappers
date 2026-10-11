@@ -175,6 +175,11 @@ impl TestAccount {
         self.identity.account_id()
     }
 
+    /// The iroh endpoint this device's manifest entry names (TH-35).
+    fn endpoint_id(&self) -> hub_core::ids::IrohEndpointId {
+        self.identity.iroh_endpoint_id()
+    }
+
     /// Closes this account's `HubApp` and reopens it from the same
     /// directory, exactly like a process restart -- ADR 0055 plan slice
     /// S23c2a's own cold-cache test needs this: reopening constructs a
@@ -247,26 +252,15 @@ impl TestAccount {
     }
 }
 
-/// Derives a valid Iroh endpoint identity from a byte seed, along with the
-/// raw `hub-core` identity `MemoryNetwork` keys endpoints by. Copied from
-/// `session_tests.rs`'s own helper of the same name.
-fn endpoint_id_from_seed(seed: u8) -> (iroh::EndpointId, hub_core::ids::IrohEndpointId) {
-    let secret = iroh::SecretKey::from_bytes(&[seed; 32]);
-    let public = secret.public();
-    let core_id = hub_core::ids::IrohEndpointId::from_bytes(*public.as_bytes());
-    (public, core_id)
-}
-
-/// Establishes one connected pair of `ScopedLink`s over `network`: the
-/// dialer's own link and the corresponding link the listener accepted.
-/// Copied from `session_tests.rs`'s own helper of the same name.
-async fn dial_pair(
+/// TH-35: one connected pair of `ScopedLink`s between two given endpoints --
+/// the ones two devices' manifest entries name, as a session requires.
+async fn dial_between(
     network: &MemoryNetwork,
-    dialer_seed: u8,
-    listener_seed: u8,
+    dialer_id: hub_core::ids::IrohEndpointId,
+    listener_id: hub_core::ids::IrohEndpointId,
 ) -> (Arc<dyn ScopedLink>, Arc<dyn ScopedLink>) {
-    let (listener_public, listener_id) = endpoint_id_from_seed(listener_seed);
-    let (_dialer_public, dialer_id) = endpoint_id_from_seed(dialer_seed);
+    let listener_public =
+        iroh::EndpointId::from_bytes(listener_id.as_bytes()).expect("a valid endpoint key");
     let listener = network.listen(listener_id, ROOM_SCOPED_SESSION_ALPN);
     let dialer = network.dialer(dialer_id);
     let (dial_result, accept_result) = tokio::join!(
@@ -737,7 +731,8 @@ async fn member_catches_up_missing_history_on_connect() {
         .expect("owner sends text");
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 10, 11).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -802,7 +797,8 @@ async fn live_message_reaches_connected_peer() {
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 20, 21).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -855,10 +851,11 @@ async fn partition_then_heal_recovers_via_anti_entropy() {
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
     let network = MemoryNetwork::new();
-    let member_core_id = endpoint_id_from_seed(30).1;
-    let owner_core_id = endpoint_id_from_seed(31).1;
+    let member_core_id = member.endpoint_id();
+    let owner_core_id = owner.endpoint_id();
 
-    let (dialer_link, acceptor_link) = dial_pair(&network, 30, 31).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -915,7 +912,8 @@ async fn partition_then_heal_recovers_via_anti_entropy() {
     let _ = member_handle.stop().await;
 
     network.heal(member_core_id, owner_core_id);
-    let (dialer_link, acceptor_link) = dial_pair(&network, 30, 31).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -1007,7 +1005,8 @@ async fn owner_serves_three_inbound_member_sessions_at_once() {
     for (index, member) in members.iter().enumerate() {
         // Every member dials the same listener seed: one device accepting
         // every dial.
-        let (dialer_link, acceptor_link) = dial_pair(&network, 171 + index as u8, 170).await;
+        let (dialer_link, acceptor_link) =
+            dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
         let (init, acc) = tokio::join!(
             scoped_session_initiate(
                 &member.app,
@@ -1378,7 +1377,8 @@ async fn grant_after_connect_delivers_existing_channel_history_promptly() {
         .expect("owner sends text before member has any channel access");
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 70, 71).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -1513,7 +1513,8 @@ async fn maximum_plaintext_message_reaches_connected_peer() {
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 80, 81).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -1816,7 +1817,8 @@ async fn owner_burst_converges_under_flow_control_pressure() {
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
     let network = MemoryNetwork::with_stream_window(S26_STREAM_WINDOW_BYTES);
-    let (dialer_link, acceptor_link) = dial_pair(&network, 90, 91).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -1925,7 +1927,8 @@ async fn simultaneous_bursts_converge_under_flow_control_pressure() {
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
     let network = MemoryNetwork::with_stream_window(S26_STREAM_WINDOW_BYTES);
-    let (dialer_link, acceptor_link) = dial_pair(&network, 92, 93).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -2101,7 +2104,8 @@ async fn live_edit_and_delete_reach_connected_peer() {
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 60, 61).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -2947,6 +2951,193 @@ async fn attachment_permit_request_grants_with_provider_endpoint() {
     let _ = owner_handle.stop().await;
 }
 
+/// SW-18: a session that grants its peer an attachment permit is in use
+/// for the transfer it admits -- marked before the grant leaves, for
+/// [`sync::SCOPED_SYNC_SERVING_HOLD`] -- so the session runtime never ends
+/// it for another session's sake meanwhile; the requesting side's own
+/// session serves nothing.
+#[tokio::test(start_paused = true)]
+async fn a_granted_attachment_permit_marks_its_session_serving_until_its_hold_ends() {
+    let owner = TestAccount::create("sw18-serving-owner").await;
+    let member = TestAccount::create("sw18-serving-member").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
+    let staging_dir = tempfile::tempdir().unwrap();
+    let sent = send_attachment_message(
+        &owner,
+        &blobs,
+        staging_dir.path(),
+        room_id,
+        channel_id,
+        "a file",
+        b"hello attachment",
+        1_100,
+    )
+    .await;
+    let reference = attachment_reference(&owner, room_id, channel_id, sent.operation_id);
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &member, &owner).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+        owner.device_arc(),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+        member.device_arc(),
+    );
+    assert!(
+        !owner_handle
+            .serving_window()
+            .in_use(tokio::time::Instant::now()),
+        "a session serves nothing before a grant"
+    );
+
+    let before = tokio::time::Instant::now();
+    member_handle
+        .request_attachment_permit(reference.origin_operation_id, whole_blob_ranges())
+        .await
+        .expect("member's request for the owner's live attachment is granted");
+    let granted = tokio::time::Instant::now();
+    assert!(
+        owner_handle.serving_window().in_use(granted),
+        "the granting session is in use once its grant arrives"
+    );
+    assert!(
+        owner_handle
+            .serving_window()
+            .in_use(before + sync::SCOPED_SYNC_SERVING_HOLD - Duration::from_millis(1)),
+        "it stays in use for the transfer the permit admits"
+    );
+    assert!(
+        !owner_handle
+            .serving_window()
+            .in_use(granted + sync::SCOPED_SYNC_SERVING_HOLD),
+        "a transfer that asks no further permit lets the session go"
+    );
+    assert!(
+        !member_handle.serving_window().in_use(granted),
+        "the requesting side serves nothing"
+    );
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
+
+/// SW-18: the session runtime never ends a session busy serving its peer a
+/// transfer. At an outbound target of zero, the owner's runtime dials the
+/// member for a moment's service demand alone, which would end that session
+/// once the demand's grace passed (the off-screen excess path); the member
+/// asks a permit over it, and the owner's grant keeps it until the grant's
+/// own hold passes.
+#[tokio::test(start_paused = true)]
+async fn a_session_serving_its_peer_a_transfer_outlives_the_zero_target_reconcile() {
+    use super::session_runtime::{ScopedRoomSessionRuntime, ScopedSessionFanout};
+
+    let owner = TestAccount::create("sw18-busy-owner").await;
+    let member = TestAccount::create("sw18-busy-member").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
+    let staging_dir = tempfile::tempdir().unwrap();
+    let sent = send_attachment_message(
+        &owner,
+        &blobs,
+        staging_dir.path(),
+        room_id,
+        channel_id,
+        "a file",
+        b"hello attachment",
+        1_100,
+    )
+    .await;
+    let reference = attachment_reference(&owner, room_id, channel_id, sent.operation_id);
+
+    let network = MemoryNetwork::new();
+    let listener =
+        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>;
+    let member_app = Arc::clone(&member.app);
+    let member_device = member.device_arc();
+    let (handle_tx, handle_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let link = listener.accept().await.expect("the owner dials");
+        let now_ms = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        let accepted =
+            scoped_session_accept(&member_app, Arc::clone(&link), &member_device, now_ms)
+                .await
+                .expect("the member accepts");
+        let _ = handle_tx.send(sync::spawn_scoped_sync(
+            Arc::clone(&member_app),
+            link,
+            accepted,
+            member_device,
+        ));
+    });
+    let runtime = ScopedRoomSessionRuntime::spawn_with_fanout(
+        Arc::clone(&owner.app),
+        owner.identity,
+        owner.device_arc(),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        ScopedSessionFanout {
+            outbound_target_per_room: 0,
+            inbound_limit_per_room: 15,
+        },
+    );
+    settle().await;
+    assert!(
+        runtime
+            .ensure_session_with(room_id, member.account_id())
+            .await
+    );
+    let member_handle = handle_rx.await.expect("the member's session runs");
+    member_handle
+        .request_attachment_permit(reference.origin_operation_id, whole_blob_ranges())
+        .await
+        .expect("the owner grants the member's request");
+
+    tokio::time::advance(Duration::from_secs(6)).await;
+    settle().await;
+    assert_eq!(
+        runtime.outbound_session_count(room_id).await,
+        1,
+        "a session serving its peer a transfer outlives the demand that dialed it"
+    );
+    tokio::time::advance(sync::SCOPED_SYNC_SERVING_HOLD).await;
+    settle().await;
+    assert_eq!(
+        runtime.outbound_session_count(room_id).await,
+        0,
+        "a transfer past its own deadline keeps its session no longer"
+    );
+
+    let _ = member_handle.stop().await;
+    runtime.shutdown().await.unwrap();
+    server.abort();
+}
+
 #[tokio::test(start_paused = true)]
 async fn attachment_permit_request_returns_typed_refusal() {
     let owner = TestAccount::create("s23c2a-owner-2").await;
@@ -3751,7 +3942,8 @@ async fn relay_fetches_unmet_authors_authority_from_connected_peer() {
 
     // C's own session is only ever with B -- never with A.
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 60, 61).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, c.endpoint_id(), b.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(&c.app, dialer_link.clone(), room_id, c.device(), 2_000),
         scoped_session_accept(&b.app, acceptor_link.clone(), b.device(), 2_000),
@@ -4105,7 +4297,8 @@ async fn own_message_turns_delivered_once_the_peer_admits_it() {
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 170, 171).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -4474,7 +4667,8 @@ async fn message_the_peer_already_holds_turns_delivered_without_ops_admitted() {
 
     let _ = sync::take_written_frames();
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 172, 173).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -4539,7 +4733,8 @@ async fn ops_admitted_naming_nothing_of_the_owners_changes_nothing() {
         authoring::writer_scope(room_id, channel_id, member.account_id(), member_membership);
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 174, 175).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, owner.endpoint_id(), member.endpoint_id()).await;
     // The owner runs the real loop; the member is hand-driven.
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
@@ -4704,7 +4899,8 @@ async fn member_learns_a_channel_went_private_and_receives_none_of_its_later_con
     }
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 90, 91).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -4844,7 +5040,8 @@ async fn member_learns_its_grant_to_a_private_channel_was_revoked_and_receives_n
         .operation_id;
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 92, 93).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,

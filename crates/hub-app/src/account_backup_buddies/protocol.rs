@@ -102,19 +102,31 @@ impl BackupBuddyHandler {
 
     async fn serve(&self, connection: HubConnection) -> Result<(), BackupExchangeError> {
         let remote = IrohEndpointId::from_bytes(*connection.remote_id().as_bytes());
-        let mut stream = connection.accept_bi().await?;
+        // A connection that opens no stream frees its place within the control deadline.
+        let mut stream = tokio::time::timeout(CONTROL_TIMEOUT, connection.accept_bi())
+            .await
+            .map_err(|_| hub_net::FrameIoError::ReadTimeout)??;
         let request: BackupBuddyRequest =
             read_wire_body(stream.recv_mut(), CONTROL_TIMEOUT).await?;
+        let (local, local_endpoint) = (self.local, self.local_endpoint);
+        // TH-34: the requester's standing is judged from the authenticated endpoint and the
+        // small request alone, before a byte of any file is read. Store reads run off the
+        // networking task.
+        let app = Arc::clone(&self.app);
+        let asked = request.clone();
+        let admitted =
+            tokio::task::spawn_blocking(move || admit(&app, local, local_endpoint, remote, &asked))
+                .await
+                .map_err(|_| BackupExchangeError::State)??;
         let file = match request.file_len {
             0 => None,
             length => Some(read_file(&mut stream, length).await?),
         };
         stream.require_request_end(CONTROL_TIMEOUT).await?;
         let app = Arc::clone(&self.app);
-        let (local, local_endpoint) = (self.local, self.local_endpoint);
-        // Store reads and the possession hash run off the networking task.
+        // The possession hash runs off the networking task too.
         let (response, file) = tokio::task::spawn_blocking(move || {
-            answer(&app, local, local_endpoint, remote, request, file, now_ms())
+            answer(&app, local, admitted, request, file, now_ms())
         })
         .await
         .map_err(|_| BackupExchangeError::State)??;
@@ -135,55 +147,80 @@ impl HubProtocolHandler for BackupBuddyHandler {
     }
 }
 
-fn answer(
+/// Who a request comes from, as [`admit`] judged it before any file was read.
+enum Admitted {
+    /// A RETRIEVE the owner's root signed for this claimant and holder.
+    Retrieve { owner: AccountId },
+    /// A MEET or OFFER from a device of `requester`, an accepted and unblocked friend, whose
+    /// trust statement is recorded; `standing` is the trust between the two accounts after it.
+    Friend {
+        requester: AccountId,
+        standing: hub_store::BackupTrustStanding,
+    },
+}
+
+/// TH-34: judges `request` from the authenticated `remote` endpoint and the request alone:
+/// a RETRIEVE must carry the owner root's signature for this claimant and this holder; a MEET
+/// or OFFER must come from a device of an accepted, unblocked friend whose trust statement
+/// names this account, and an OFFER, the one request a file follows, needs trust both ways.
+/// Anything else is refused before a byte of the file is read.
+fn admit(
     app: &HubApp,
     local: AccountId,
     local_endpoint: IrohEndpointId,
     remote: IrohEndpointId,
-    request: BackupBuddyRequest,
-    file: Option<Vec<u8>>,
-    now_ms: u64,
-) -> Result<(BackupBuddyResponse, Option<Vec<u8>>), BackupExchangeError> {
-    let buddies = app.store().backup_buddies();
+    request: &BackupBuddyRequest,
+) -> Result<Admitted, BackupExchangeError> {
     if request.kind == BackupBuddyRequestKind::RETRIEVE {
-        let retrieve = request.retrieve.ok_or(BackupExchangeError::Invalid)?;
-        verify_backup_retrieve(&retrieve, remote, local_endpoint)
+        let retrieve = request
+            .retrieve
+            .as_ref()
+            .ok_or(BackupExchangeError::Invalid)?;
+        verify_backup_retrieve(retrieve, remote, local_endpoint)
             .map_err(|_| BackupExchangeError::Unauthorized)?;
-        let owner = retrieve.unsigned.owner;
-        // A device never serves its own account's copy to a claimant of that account.
-        let held = if owner == local {
-            None
-        } else {
-            buddies
-                .held_file(owner)
-                .map_err(|_| BackupExchangeError::State)?
-        };
-        return Ok(match held {
-            Some((held, file)) => (
-                response(
-                    BackupBuddyOutcome::OK,
-                    None,
-                    Some(held_copy(&held, owner, local, &request.nonce, &file)),
-                    file.len(),
-                ),
-                Some(file),
-            ),
-            None => (response(BackupBuddyOutcome::NOT_HELD, None, None, 0), None),
+        return Ok(Admitted::Retrieve {
+            owner: retrieve.unsigned.owner,
         });
     }
-    let trust = request.trust.ok_or(BackupExchangeError::Invalid)?;
+    let trust = request.trust.as_ref().ok_or(BackupExchangeError::Invalid)?;
     let requester = trust.unsigned.grantor;
     if trust.unsigned.grantee != local {
         return Err(BackupExchangeError::Invalid);
     }
     crate::profile_photo::authorize(app, local, local_endpoint, requester, remote)
         .map_err(|_| BackupExchangeError::Unauthorized)?;
+    let buddies = app.store().backup_buddies();
     buddies
-        .record_trust(local, &trust)
+        .record_trust(local, trust)
         .map_err(|_| BackupExchangeError::Invalid)?;
     let standing = buddies
         .trust(local, requester)
         .map_err(|_| BackupExchangeError::State)?;
+    if request.file_len != 0 && !standing.mutual() {
+        return Err(BackupExchangeError::Unauthorized);
+    }
+    Ok(Admitted::Friend {
+        requester,
+        standing,
+    })
+}
+
+fn answer(
+    app: &HubApp,
+    local: AccountId,
+    admitted: Admitted,
+    request: BackupBuddyRequest,
+    file: Option<Vec<u8>>,
+    now_ms: u64,
+) -> Result<(BackupBuddyResponse, Option<Vec<u8>>), BackupExchangeError> {
+    let buddies = app.store().backup_buddies();
+    let (requester, standing) = match admitted {
+        Admitted::Retrieve { owner } => return serve_retrieve(app, local, owner, &request),
+        Admitted::Friend {
+            requester,
+            standing,
+        } => (requester, standing),
+    };
     if !standing.mutual() {
         let refused = response(BackupBuddyOutcome::NOT_TRUSTED, standing.own, None, 0);
         return Ok((refused, None));
@@ -208,6 +245,36 @@ fn answer(
         response(BackupBuddyOutcome::OK, standing.own, held, 0),
         None,
     ))
+}
+
+/// Hands `owner`'s held copy to the claimant a verified RETRIEVE names.
+fn serve_retrieve(
+    app: &HubApp,
+    local: AccountId,
+    owner: AccountId,
+    request: &BackupBuddyRequest,
+) -> Result<(BackupBuddyResponse, Option<Vec<u8>>), BackupExchangeError> {
+    // A device never serves its own account's copy to a claimant of that account.
+    let held = if owner == local {
+        None
+    } else {
+        app.store()
+            .backup_buddies()
+            .held_file(owner)
+            .map_err(|_| BackupExchangeError::State)?
+    };
+    Ok(match held {
+        Some((held, file)) => (
+            response(
+                BackupBuddyOutcome::OK,
+                None,
+                Some(held_copy(&held, owner, local, &request.nonce, &file)),
+                file.len(),
+            ),
+            Some(file),
+        ),
+        None => (response(BackupBuddyOutcome::NOT_HELD, None, None, 0), None),
+    })
 }
 
 fn held_copy(
