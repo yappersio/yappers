@@ -389,7 +389,6 @@ mod tests {
                 };
                 let envelope = GovernanceEnvelope {
                     signer: crate::governance::GovernanceSigner::Root,
-                    version,
                     unsigned: GovernanceUnsigned {
                         version,
                         governance_op_id: derive_governance_op_id(&id_body).unwrap(),

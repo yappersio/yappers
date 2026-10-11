@@ -1120,7 +1120,6 @@ mod tests {
         };
         let operation = GovernanceEnvelope {
             signer: crate::governance::GovernanceSigner::Root,
-            version,
             unsigned: GovernanceUnsigned {
                 version,
                 governance_op_id: derive_governance_op_id(&id_body).unwrap(),
@@ -1465,7 +1464,6 @@ mod tests {
         };
         GovernanceEnvelope {
             signer: crate::governance::GovernanceSigner::Root,
-            version,
             unsigned: GovernanceUnsigned {
                 version,
                 governance_op_id: derive_governance_op_id(&id_body).unwrap(),
