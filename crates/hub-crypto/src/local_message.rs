@@ -727,6 +727,36 @@ mod reaction_seal_tests {
             Ok(())
         }
     }
+    #[test]
+    fn local_dm_text_accepts_exactly_sixteen_kib_of_utf8() {
+        let device = DeviceKeyBundle::generate(1, &mut Entropy(31)).unwrap();
+        let binding = LocalMessageBinding::new(
+            &device,
+            AccountId::from_bytes([1; 32]),
+            AccountId::from_bytes([2; 32]),
+            LocalMessageDirection::Outgoing,
+            DeliveryId::from_bytes([3; 16]),
+            PacketId::from_bytes([4; 32]),
+            1,
+            2,
+            1,
+        );
+        let text = "é".repeat(MAX_LOCAL_MESSAGE_BYTES / 2);
+        assert_eq!(text.len(), 16 * 1024);
+        let sealed =
+            seal_local_message(&device, &binding, text.as_bytes(), &mut Entropy(41)).unwrap();
+        assert_eq!(
+            open_local_message(&device, &binding, &sealed).unwrap(),
+            text
+        );
+        assert!(hub_core::direct_message::DirectMessageText::new(text.clone()).is_ok());
+        let over = text + "a";
+        assert!(hub_core::direct_message::DirectMessageText::new(over.clone()).is_err());
+        assert!(matches!(
+            seal_local_message(&device, &binding, over.as_bytes(), &mut Entropy(51)),
+            Err(LocalMessageError::MessageTooLarge)
+        ));
+    }
     fn fixture() -> (
         DeviceKeyBundle,
         LocalReactionSealScope,

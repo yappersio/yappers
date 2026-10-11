@@ -53,6 +53,9 @@ mod authority_budget;
 mod authority_cache;
 #[cfg(test)]
 mod authority_cache_tests;
+// AS-7 row 25, RV-10: a revoked local device authors nothing.
+#[cfg(test)]
+mod revoked_local_authoring_tests;
 // ADR 0055 plan slice B1a: the release-mode baseline measurement, run by
 // hand with `--ignored --exact`, one test at a time.
 #[cfg(test)]

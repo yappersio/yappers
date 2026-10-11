@@ -15,10 +15,10 @@ pub fn body<T: CanonicalBody>(data: &[u8]) {
         );
     }
     if let Ok(frame) = decode_frame(data) {
-        if let Ok(value) = decode_canonical_body::<T>(frame.body()) {
+        if let Ok(value) = decode_canonical_body::<T>(frame.body) {
             assert_eq!(
                 encode_canonical_body(&value).expect("accepted framed body re-encodes"),
-                frame.body()
+                frame.body
             );
         }
     }

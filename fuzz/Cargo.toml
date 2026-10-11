@@ -66,3 +66,38 @@ path = "fuzz_targets/account_core.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "voice_audio_hello"
+path = "fuzz_targets/voice_audio_hello.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "profile_photo"
+path = "fuzz_targets/profile_photo.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "backup_buddy"
+path = "fuzz_targets/backup_buddy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "join_preview"
+path = "fuzz_targets/join_preview.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mailbox_request"
+path = "fuzz_targets/mailbox_request.rs"
+test = false
+doc = false
+bench = false

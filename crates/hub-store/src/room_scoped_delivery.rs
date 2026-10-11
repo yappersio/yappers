@@ -53,6 +53,18 @@ pub struct RoomScopedDeliveryChain {
 }
 
 impl Store {
+    /// Deterministic fault fixture: discard this store's lossy delivery hints after
+    /// their commit. Models permitted `Durability::None` loss, not OS power-loss timing.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lose_room_scoped_delivery_watermarks_for_test(&self) -> Result<(), StoreError> {
+        let write = self.database().begin_write()?;
+        {
+            let mut table = write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
+            table.retain(|_, _| false)?;
+        }
+        write.commit()?;
+        Ok(())
+    }
     /// The delivery watermark of every chain in `chains` that has one, read
     /// in one transaction. A chain without a watermark is absent from the
     /// result: nothing of it is known delivered.
@@ -238,6 +250,58 @@ pub enum RoomScopedDeliveryError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_watermark_table_refuses_batch_atomically_but_existing_chains_advance() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let indexed = |index: usize| RoomScopedDeliveryChain {
+            author_device_generation: u32::try_from(index + 1).unwrap(),
+            ..chain(1, 2, 3)
+        };
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut table = write
+                .open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)
+                .unwrap();
+            for index in 0..MAX_ROOM_SCOPED_DELIVERY_WATERMARKS {
+                table
+                    .insert(
+                        encode_key(&indexed(index)).as_slice(),
+                        encode_value(1).as_slice(),
+                    )
+                    .unwrap();
+            }
+        }
+        write.commit().unwrap();
+        let held = indexed(0);
+        let fresh = indexed(MAX_ROOM_SCOPED_DELIVERY_WATERMARKS);
+        assert!(matches!(
+            store.raise_room_scoped_delivery_watermarks(&[(held, 2), (fresh, 1)]),
+            Err(RoomScopedDeliveryError::QuotaExceeded)
+        ));
+        assert_eq!(
+            store
+                .room_scoped_delivery_watermarks(&[held, fresh])
+                .unwrap(),
+            BTreeMap::from([(held, 1)])
+        );
+        assert_eq!(
+            store
+                .raise_room_scoped_delivery_watermarks(&[(held, 2)])
+                .unwrap(),
+            vec![held]
+        );
+        drop(store);
+        let store = Store::open(Some(directory.path())).unwrap();
+        assert!(
+            matches!(
+                store.raise_room_scoped_delivery_watermarks(&[(fresh, 1)]),
+                Err(RoomScopedDeliveryError::QuotaExceeded)
+            ),
+            "restart does not reclaim watermark capacity"
+        );
+    }
 
     fn chain(room: u8, scope: u8, device: u8) -> RoomScopedDeliveryChain {
         RoomScopedDeliveryChain {

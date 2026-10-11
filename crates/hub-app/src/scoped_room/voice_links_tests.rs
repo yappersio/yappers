@@ -810,6 +810,130 @@ async fn a_kick_closes_the_kicked_devices_links() {
     }
 }
 
+/// Pairs a second device to `account`, then revokes `account`'s own device,
+/// the one in the voice channel, with its account root, as the second device
+/// would: answers the account's governance with both, while the revoked device
+/// itself has not heard of them and keeps its own view.
+fn revoke_the_device_in_voice(
+    account: &TestAccount,
+    password: &str,
+) -> Vec<hub_core::governance::RootGovernanceEnvelope> {
+    use hub_core::governance::GovernanceRefs;
+    use hub_crypto::{OsEntropy, VaultRecordKind};
+
+    let store = account.app.store();
+    let governance =
+        crate::pairing_authorization::load_current_governance(store, account.account_id())
+            .expect("load the account's governance");
+    let parents = governance
+        .complete()
+        .reduction()
+        .governance_heads
+        .as_slice()
+        .to_vec();
+    let mailbox = governance
+        .complete()
+        .authority_snapshot()
+        .expect("the account's authority")
+        .manifest()
+        .id_body
+        .mailbox_inbox_id;
+    let root = store
+        .vault()
+        .unlock_root_password(
+            hub_store::VaultKey::new(account.account_id(), VaultRecordKind::Root),
+            &VaultPassword::new(password),
+            1,
+        )
+        .expect("unlock the account root");
+    let second = DeviceKeyBundle::generate(1, &mut OsEntropy).expect("a second device");
+    let paired = root
+        .root()
+        .authorize_device(
+            &second,
+            CoreEndpointId::from_bytes([0x5e; 32]),
+            mailbox,
+            GovernanceRefs::new(parents.clone()).expect("parents"),
+            1,
+        )
+        .expect("pair the second device");
+    let paired_id = paired.unsigned.governance_op_id;
+    let revoked = root
+        .root()
+        .revoke_device(
+            account.device.device_id(),
+            account.device.generation(),
+            0,
+            None,
+            GovernanceRefs::new(vec![paired_id]).expect("parents"),
+            2,
+        )
+        .expect("revoke the device in voice");
+    let mut operations = governance.operations().to_vec();
+    operations.extend([paired, revoked]);
+    operations
+}
+
+/// AS-7 row 15, VO-4 and RV-8 (`docs/design/protocol-guarantees.md`): a
+/// device its account revokes while it is in a Space voice channel loses its
+/// links there: once the other participants hold the account's governance
+/// that no longer lists the device, they close their links to it and do not
+/// link with it again, although the revoked device itself has not heard of
+/// its revocation and keeps dialing; they keep their own link.
+#[tokio::test(start_paused = true)]
+async fn a_device_revoked_in_a_voice_channel_loses_its_links() {
+    let a = TestAccount::create("as7-vo4-a").await;
+    let b = TestAccount::create("as7-vo4-b").await;
+    let c = TestAccount::create("as7-vo4-c").await;
+    let (room_id, _) = space_with_members(&b, &[&a, &c], 1_000);
+    let voice = open_voice_channel(&b, room_id, "lounge", 1_500);
+
+    let network = MemoryNetwork::new();
+    let (a_session, b_with_a) = session_with_owner(&network, &a, &b, room_id, (34, 35)).await;
+    let (c_session, b_with_c) = session_with_owner(&network, &c, &b, room_id, (36, 37)).await;
+    let sessions = [&c_session, &b_with_c];
+    wait_known(&[&a, &c], &sessions, room_id, voice).await;
+
+    let voice_network = MemoryVoiceNetwork::new();
+    let everyone = [&a, &b, &c];
+    for account in everyone {
+        attach_transport(&voice_network, account);
+    }
+    let _media = everyone.map(|account| join_with_media(account, room_id, voice));
+    assert!(
+        eventually(LINK_BOUND, &sessions, || fully_linked(&everyone)).await,
+        "the three devices never linked every pair"
+    );
+
+    let governance = revoke_the_device_in_voice(&a, "as7-vo4-a");
+    for peer in [&b, &c] {
+        peer.app
+            .store()
+            .peer_governance()
+            .merge_verified_closure(peer.account_id(), a.account_id(), &governance)
+            .expect("the peer holds A's revocation");
+    }
+    let unlinked = || link_to(&b, &a).is_none() && link_to(&c, &a).is_none();
+    assert!(
+        eventually(LIVE_BOUND, &sessions, unlinked).await,
+        "a link to the revoked device stayed open"
+    );
+    // It stays unlinked while the revoked device keeps trying.
+    assert!(
+        !eventually(LINK_BOUND, &sessions, || !unlinked()).await,
+        "a link to the revoked device came back"
+    );
+    assert_eq!(
+        connected(&b),
+        vec![(c.key(), b.key() < c.key())],
+        "B and C stay linked"
+    );
+
+    for session in [a_session, b_with_a, c_session, b_with_c] {
+        let _ = session.stop().await;
+    }
+}
+
 /// Plan slice V5b, owner decision 43: a participant whose standing is Listen
 /// is linked like any other and hears, but is server-muted -- it sends
 /// nothing -- and nothing it says is played.
