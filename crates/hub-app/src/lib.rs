@@ -314,8 +314,8 @@ pub use friend_ingress::{FriendIngressError, FriendRequestIngress};
 pub use friend_packet_authoring::{FriendPacketAuthoring, FriendPacketAuthoringError};
 pub use friend_packet_ingress::{FriendPacketIngress, FriendPacketIngressError};
 pub use friend_packet_outbound::{
-    FriendPacketDelivery, FriendPacketOutboundError, enqueue_friend_packet_for_retry,
-    retry_friend_deliveries, send_friend_packet,
+    FriendPacketDelivery, FriendPacketOutboundError, enqueue_friend_packet_completing_send,
+    enqueue_friend_packet_for_retry, retry_friend_deliveries, send_friend_packet,
 };
 pub use friend_private_decision::{
     FriendBlockOutcome, FriendPrivateDecisionAuthoring, FriendPrivateDecisionError,

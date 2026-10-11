@@ -66,6 +66,36 @@ impl<'app> FriendPacketAuthoring<'app> {
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
+        self.enqueue_completing_send(
+            device,
+            local_manifest_authority,
+            peer_account,
+            content_type,
+            payload_class,
+            payload,
+            created_at_ms,
+            None,
+            entropy,
+        )
+    }
+
+    /// [`Self::enqueue_with_payload_class`] for a DM that completes the send
+    /// request `completes` names, when given (FE-02): its enqueue drops the
+    /// request's unsent row and keeps the delivery as its receipt in the same
+    /// write. Only a DM the message archive keeps completes a request.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn enqueue_completing_send<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        peer_account: AccountId,
+        content_type: ContentType,
+        payload_class: PayloadClass,
+        payload: &[u8],
+        created_at_ms: u64,
+        completes: Option<hub_store::PendingSendRequest>,
+        entropy: &mut E,
+    ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
         let _dm_content_operation =
             if content_type.as_str() == DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE {
                 Some(
@@ -162,9 +192,12 @@ impl<'app> FriendPacketAuthoring<'app> {
                 device,
                 payload,
                 created_at_ms,
+                completes,
                 entropy,
                 build,
             )
+        } else if completes.is_some() {
+            return Err(FriendPacketAuthoringError::UnsupportedFriendPacketContent);
         } else {
             deliveries.enqueue_with_payload_source_at_governance_frontier(
                 sender,

@@ -114,6 +114,8 @@ impl<'store> DeliveryUseCases<'store> {
             )
     }
 
+    /// Completes the send request `completes` names in the same write when
+    /// given (FE-02, `hub_store::OutboxRepository::enqueue_new_text_message_completing_send`).
     #[allow(clippy::too_many_arguments)]
     pub fn enqueue_new_text_message_with_payload_source_at_governance_frontier<E, F>(
         &self,
@@ -123,6 +125,7 @@ impl<'store> DeliveryUseCases<'store> {
         local_device: &hub_crypto::DeviceKeyBundle,
         plaintext: &[u8],
         admitted_at_ms: u64,
+        completes: Option<hub_store::PendingSendRequest>,
         entropy: &mut E,
         build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
@@ -132,13 +135,14 @@ impl<'store> DeliveryUseCases<'store> {
     {
         self.store
             .outbox()
-            .enqueue_new_text_message_with_payload_source_at_governance_frontier(
+            .enqueue_new_text_message_completing_send(
                 sender,
                 to_account,
                 expected_frontier,
                 local_device,
                 plaintext,
                 admitted_at_ms,
+                completes,
                 entropy,
                 build,
             )

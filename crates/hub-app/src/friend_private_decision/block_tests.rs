@@ -859,3 +859,6 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
     );
     assert_eq!(contact_state(&alice, bob.account_id), None);
 }
+
+#[path = "block_send_request_tests.rs"]
+mod send_request_tests;

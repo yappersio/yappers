@@ -1040,6 +1040,13 @@ pub enum ScopedRoomError {
     Manifest(#[from] hub_store::ManifestStoreError),
     #[error(transparent)]
     Admission(#[from] hub_store::RoomScopedAdmissionError),
+    /// FE-02: this device's unsent-message rows could not be read.
+    #[error(transparent)]
+    PendingSend(#[from] hub_store::PendingSendError),
+    /// FE-02: the send request committed already, as a message other than
+    /// the one this send names.
+    #[error("the send request committed already as another message")]
+    SendRequestMismatch,
     #[error(transparent)]
     Durable(#[from] hub_store::RoomScopedDurableStoreError),
     /// ADR 0055 plan slice S7a: a fault from the local, per-device
@@ -2948,7 +2955,7 @@ impl ScopedRoomUseCases {
         text: &str,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
-        self.author_text(device, room_id, channel_id, text, None, now_ms)
+        self.author_text(device, room_id, channel_id, text, None, None, now_ms)
     }
 
     /// [`Self::send_text`] for a message answering the message
@@ -2967,11 +2974,59 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let reply_to = Some(target_operation_id);
-        self.author_text(device, room_id, channel_id, text, reply_to, now_ms)
+        self.author_text(device, room_id, channel_id, text, reply_to, None, now_ms)
+    }
+
+    /// [`Self::send_text`], or [`Self::send_reply`] when `reply_to` names the
+    /// message it answers, for the send request `request_id` this device's
+    /// user made (FE-02): the commit drops the request's unsent row and keeps
+    /// the message as its receipt, in one write. A request that committed
+    /// already answers with that message and commits nothing, so a retry --
+    /// after a crash between the commit and the answer, or after an answer
+    /// that was lost -- never sends a second message. A receipt for a
+    /// message elsewhere is [`ScopedRoomError::SendRequestMismatch`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_text_completing_send(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        text: &str,
+        reply_to: Option<RoomOperationId>,
+        request_id: hub_store::SendRequestId,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        let request = hub_store::PendingSendRequest {
+            owner: hub_store::PendingSendOwner {
+                account_id: self.local_account_authority(room_id)?.account_id(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+            },
+            request_id,
+        };
+        if let Some(receipt) = self.app.store().send_receipt(request.owner, request_id)? {
+            return sent_by_receipt(receipt, room_id, channel_id);
+        }
+        match self.author_text(
+            device,
+            room_id,
+            channel_id,
+            text,
+            reply_to,
+            Some(request),
+            now_ms,
+        ) {
+            Err(ScopedRoomError::Admission(hub_store::RoomScopedAdmissionError::PendingSend(
+                hub_store::PendingSendError::AlreadySent(receipt),
+            ))) => sent_by_receipt(receipt, room_id, channel_id),
+            result => result,
+        }
     }
 
     /// The one text-message authoring behind [`Self::send_text`] and
-    /// [`Self::send_reply`].
+    /// [`Self::send_reply`], completing `completes` in its commit when given
+    /// ([`Self::send_text_completing_send`]).
+    #[allow(clippy::too_many_arguments)]
     fn author_text(
         &self,
         device: &DeviceKeyBundle,
@@ -2979,6 +3034,7 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         text: &str,
         reply_to: Option<RoomOperationId>,
+        completes: Option<hub_store::PendingSendRequest>,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
@@ -3125,15 +3181,27 @@ impl ScopedRoomUseCases {
         // Space scope stands for (members, roles, moderation, channels), so
         // it names the channel alone; a reader refreshes the channel list's
         // unread counts on the channel's own scope.
-        self.commit_one(
+        self.commit_operations_inner(
             room_id,
-            signed,
+            vec![signed],
             vec![object],
             &authorities,
             vec![StateInvalidationScope::SpaceChannel {
                 room_id,
                 channel_id,
             }],
+            None,
+            completes.map(|request| {
+                (
+                    request,
+                    hub_store::SendReceipt::Space {
+                        room_id,
+                        channel_id,
+                        message_id,
+                        operation_id,
+                    },
+                )
+            }),
         )?;
 
         Ok(ScopedMessageSent {
@@ -4263,8 +4331,33 @@ impl ScopedRoomUseCases {
         operations: Vec<SignedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
         authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
+        invalidation_scopes: Vec<StateInvalidationScope>,
+        attachment_custody_at_ms: Option<u64>,
+    ) -> Result<(), ScopedRoomError> {
+        self.commit_operations_inner(
+            room_id,
+            operations,
+            objects,
+            authorities,
+            invalidation_scopes,
+            attachment_custody_at_ms,
+            None,
+        )
+    }
+
+    /// [`Self::commit_operations_with_custody`], completing the send request
+    /// `completes` names with its receipt in the same write when given
+    /// (FE-02, `hub_store::Store::commit_room_scoped_admission_completing_send`).
+    #[allow(clippy::too_many_arguments)]
+    fn commit_operations_inner(
+        &self,
+        room_id: RoomId,
+        operations: Vec<SignedRoomScopedOperation>,
+        objects: Vec<RoomScopedAdmissionObject>,
+        authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
         mut invalidation_scopes: Vec<StateInvalidationScope>,
         attachment_custody_at_ms: Option<u64>,
+        completes: Option<(hub_store::PendingSendRequest, hub_store::SendReceipt)>,
     ) -> Result<(), ScopedRoomError> {
         let Some(author_account_id) = operations
             .first()
@@ -4375,6 +4468,15 @@ impl ScopedRoomUseCases {
                     }
                     error => ScopedRoomError::Admission(error),
                 })?
+        } else if let Some((request, receipt)) = completes {
+            self.app
+                .store()
+                .commit_room_scoped_admission_completing_send(
+                    &batch,
+                    authoring::SCOPED_ROOM_WORK_LIMIT,
+                    request,
+                    receipt,
+                )?
         } else {
             self.app
                 .store()
@@ -4449,6 +4551,27 @@ impl ScopedRoomUseCases {
                 .publish_state_invalidation(author_account_id, scopes.iter().copied());
         }
         Ok(())
+    }
+}
+
+/// The message a committed send request names, when it was sent to
+/// `channel_id` of `room_id` (FE-02).
+fn sent_by_receipt(
+    receipt: hub_store::SendReceipt,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Result<ScopedMessageSent, ScopedRoomError> {
+    match receipt {
+        hub_store::SendReceipt::Space {
+            room_id: sent_room,
+            channel_id: sent_channel,
+            message_id,
+            operation_id,
+        } if sent_room == room_id && sent_channel == channel_id => Ok(ScopedMessageSent {
+            message_id,
+            operation_id,
+        }),
+        _ => Err(ScopedRoomError::SendRequestMismatch),
     }
 }
 
