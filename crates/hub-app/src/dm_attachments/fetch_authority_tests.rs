@@ -236,11 +236,12 @@ fn fetch_provider_uses_complete_current_peer_authority_instead_of_stale_card_dev
         provider_device_id: peer.device.device_id(),
         provider_device_generation: peer.device.generation(),
     };
-    let address = provider_address(
+    let address = peer_address(
         &local.app,
         local.root.account_id(),
         peer.root.account_id(),
-        &attachment,
+        attachment.provider_device_id,
+        attachment.provider_device_generation,
         system_now_ms(),
     )
     .unwrap();
@@ -288,13 +289,36 @@ fn fetch_provider_uses_complete_current_peer_authority_instead_of_stale_card_dev
         .merge_verified_closure(local.root.account_id(), peer.root.account_id(), &operations)
         .unwrap();
     assert!(
-        provider_address(
+        peer_address(
             &local.app,
             local.root.account_id(),
             peer.root.account_id(),
-            &attachment,
+            attachment.provider_device_id,
+            attachment.provider_device_generation,
             system_now_ms()
         )
         .is_err()
     );
+    // The revoked provider is not asked; the peer's current device is, in
+    // case it holds the file, and the provider's loss is what a fetch that
+    // finds no holder reports.
+    let (sources, provider_error) = fetch_sources(
+        &local.app,
+        &local.device,
+        local.root.account_id(),
+        peer.root.account_id(),
+        LocalMessageDirection::Incoming,
+        &attachment,
+    );
+    assert_eq!(
+        sources,
+        [FetchSource::Peer {
+            device_id: replacement.device_id(),
+            device_generation: replacement.generation(),
+        }]
+    );
+    assert!(matches!(
+        provider_error,
+        Some(DirectMessageAttachmentFetchError::ProviderDeviceGone)
+    ));
 }

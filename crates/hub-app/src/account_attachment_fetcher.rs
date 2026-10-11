@@ -150,11 +150,12 @@ impl AccountAttachmentFetcher {
         .await
     }
 
-    /// Test round 1, T29h: downloads one file of a DM this device received
-    /// -- `content_id` of the DM archived under `delivery_id` in the
-    /// conversation with `peer_account_id` -- from the sender's device that
-    /// holds it. See [`crate::dm_attachments`]'s module doc; the fetch shares
-    /// [`Self::fetch_scoped_attachment`]'s per-content-id guard.
+    /// Test round 1, T29h: downloads one file of a DM this device holds no
+    /// copy of -- `content_id` of the DM archived under `delivery_id` in the
+    /// conversation with `peer_account_id`, received or sent by this account
+    /// -- from the sending device, else another device of either account
+    /// that holds it. See [`crate::dm_attachments`]'s module doc; the fetch
+    /// shares [`Self::fetch_scoped_attachment`]'s per-content-id guard.
     pub async fn fetch_direct_message_attachment(
         &self,
         peer_account_id: AccountId,
