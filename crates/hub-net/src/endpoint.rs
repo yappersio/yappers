@@ -156,10 +156,12 @@ impl EndpointConfig {
                 ))
                 .expect("the static loopback bind address is valid"),
         };
-        let endpoint = with_relay_mode(self.tls.apply(builder), relay_mode)
-            .hooks(observer.clone())
-            .bind()
-            .await?;
+        let builder = with_relay_mode(self.tls.apply(builder), relay_mode).hooks(observer.clone());
+        // Test-only: the bot swarm's partition (`swarm_hooks`), refusing nobody
+        // until the swarm names peers.
+        #[cfg(feature = "swarm-hooks")]
+        let builder = builder.hooks(crate::swarm_hooks::DenyHook);
+        let endpoint = builder.bind().await?;
         observer.register(endpoint.id());
         // A fresh bind is a restart of this endpoint: it keeps no refusals (D7).
         crate::peer_protocol::forget_local_endpoint(endpoint.id());

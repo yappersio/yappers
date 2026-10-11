@@ -352,7 +352,12 @@ async fn meet_device(
         file.len(),
         None,
     );
-    let (response, _) = exchange(endpoint, address, &offer, Some(file.as_slice())).await?;
+    // Test-only: the bot swarm's corrupted newest backup (`swarm_hooks`).
+    #[cfg(feature = "swarm-hooks")]
+    let offered = crate::swarm_hooks::backup_offer(file);
+    #[cfg(not(feature = "swarm-hooks"))]
+    let offered = std::borrow::Cow::Borrowed(file.as_slice());
+    let (response, _) = exchange(endpoint, address, &offer, Some(offered.as_ref())).await?;
     // An installation is followed by a fresh challenge over the stored copy.
     Ok(
         if response.outcome == BackupBuddyOutcome::OK

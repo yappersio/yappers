@@ -94,6 +94,32 @@ impl FriendPacketClient {
         body: &FriendPacketBody,
         authority_plan: &ArtifactAuthorityPagePlan,
     ) -> Result<FriendReceipt, FriendPacketClientError> {
+        // Test-only: the bot swarm's delayed and duplicated sends
+        // (`swarm_hooks`); the receiver must keep one of each packet.
+        #[cfg(feature = "swarm-hooks")]
+        {
+            crate::swarm_hooks::delay_send().await;
+            let again = destination.clone();
+            let result = self
+                .send_once(endpoint, destination, body, authority_plan)
+                .await;
+            if result.is_ok() && crate::swarm_hooks::duplicate_this_send() {
+                let _ = self.send_once(endpoint, again, body, authority_plan).await;
+            }
+            result
+        }
+        #[cfg(not(feature = "swarm-hooks"))]
+        self.send_once(endpoint, destination, body, authority_plan)
+            .await
+    }
+
+    async fn send_once(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        body: &FriendPacketBody,
+        authority_plan: &ArtifactAuthorityPagePlan,
+    ) -> Result<FriendReceipt, FriendPacketClientError> {
         let outbound = OutboundArtifactAuthority::new(&body.authority, authority_plan)?;
         let request_wire_bytes = encoded_packet_request_bytes(body, outbound.exact_framed_bytes())?;
         let (connection, stream) = self.open_stream(endpoint, destination).await?;

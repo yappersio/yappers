@@ -27,6 +27,8 @@ pub mod scoped_link;
 pub mod short_code_registry;
 mod space_blob_request;
 pub mod streams;
+#[cfg(feature = "swarm-hooks")]
+pub mod swarm_hooks;
 pub mod voice_link;
 
 use hub_core::{

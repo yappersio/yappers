@@ -188,6 +188,8 @@ mod store_health;
 mod stream_resume;
 mod stream_resume_ticket;
 mod stream_session;
+#[cfg(feature = "swarm-hooks")]
+pub mod swarm_hooks;
 mod vault;
 
 pub use accepted_contact_manifest_adoption::{
