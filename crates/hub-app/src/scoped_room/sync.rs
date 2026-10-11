@@ -2437,14 +2437,18 @@ async fn handle_inbound_frame(
         RoomScopedFrameKind::OpsPush { ops, objects, ext } => {
             if let Some(catalog) = &ext.opening_catalog {
                 let before = peer.opening.status();
-                if !peer.opening.page(catalog) { return Err(ScopedSyncError::Protocol("invalid opening catalog sequence")); }
-                compare_opening_entries(app, room_id, gossip, peer,
-                    catalog.entries.as_slice().iter().map(|entry| (entry.topic, entry.digest)))?;
-                // Coalesce with any data received before the catalog; compare
-                // the actual store once before acknowledging this round.
-                peer.opening.request_refresh();
-                if peer.opening.status()!=before { app.scoped_room_runtime.runtime_events().publish(super::registry::ScopedRuntimeEvent::Room(room_id)); }
-                send_opening_ack(queue,peer)?;
+                let fresh = peer.opening.take_page(catalog).map_err(|()| {
+                    ScopedSyncError::Protocol("invalid opening catalog sequence")
+                })?;
+                if fresh {
+                    compare_opening_entries(app, room_id, gossip, peer,
+                        catalog.entries.as_slice().iter().map(|entry| (entry.topic, entry.digest)))?;
+                    // Coalesce with any data received before the catalog; compare
+                    // the actual store once before acknowledging this round.
+                    peer.opening.request_refresh();
+                    if peer.opening.status()!=before { app.scoped_room_runtime.runtime_events().publish(super::registry::ScopedRuntimeEvent::Room(room_id)); }
+                    send_opening_ack(queue,peer)?;
+                }
             }
             if let Some(round) = ext.opening_complete {
                 let before=peer.opening.status();

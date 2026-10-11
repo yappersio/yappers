@@ -2,7 +2,8 @@
 use hub_core::{
     ids::RoomScopeId,
     room_scoped_session::{
-        ROOM_SCOPED_OPENING_MAX_TOPICS, RoomScopedHeadsDigest, RoomScopedOpeningCatalogPage,
+        ROOM_SCOPED_OPENING_MAX_TOPICS, ROOM_SCOPED_OPENING_PAGE_ENTRIES, RoomScopedHeadsDigest,
+        RoomScopedOpeningCatalogPage,
     },
 };
 use std::{
@@ -57,6 +58,125 @@ mod tests {
         bounded::BoundedVec,
         room_scoped_session::{RoomScopedAuthorityRequestNonce, RoomScopedOpeningEntry},
     };
+
+    fn catalog_page(
+        index: u16,
+        markers: impl IntoIterator<Item = u64>,
+        last: bool,
+    ) -> RoomScopedOpeningCatalogPage {
+        RoomScopedOpeningCatalogPage {
+            round: RoomScopedAuthorityRequestNonce::from_bytes([1; 32]),
+            page: index,
+            last,
+            entries: BoundedVec::new(
+                markers
+                    .into_iter()
+                    .map(|marker| {
+                        let mut bytes = [0; 32];
+                        bytes[24..].copy_from_slice(&marker.to_be_bytes());
+                        RoomScopedOpeningEntry {
+                            topic: RoomScopeId::from_bytes(bytes),
+                            digest: RoomScopedHeadsDigest::from_bytes([4; 32]),
+                        }
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+        }
+    }
+
+    #[test]
+    fn catalog_repeats_require_exact_page_entries_and_final_flag() {
+        let first = catalog_page(0, 1..=8, false);
+        let last = catalog_page(1, 9..=10, true);
+        let mut altered = Vec::new();
+        let mut changed_final = first.clone();
+        changed_final.last = true;
+        altered.push(changed_final);
+        let mut unfinished_final = last.clone();
+        unfinished_final.last = false;
+        altered.push(unfinished_final);
+        altered.push(catalog_page(1, 9..=9, true)); // subset
+        altered.push(catalog_page(1, 1..=2, true)); // another page's entries
+        altered.push(catalog_page(1, [], true)); // empty subset
+        let mut reordered = last.clone();
+        reordered.entries =
+            BoundedVec::new(last.entries.as_slice().iter().copied().rev().collect()).unwrap();
+        altered.push(reordered);
+        let mut duplicated = last.clone();
+        duplicated.entries = BoundedVec::new(vec![last.entries.as_slice()[0]; 2]).unwrap();
+        altered.push(duplicated);
+        let mut gap = last.clone();
+        gap.page = 3;
+        altered.push(gap);
+        for page in altered {
+            let opening = Opening::default();
+            assert!(opening.page(&first));
+            assert!(opening.page(&last));
+            assert!(!opening.page(&page), "altered page was accepted: {page:?}");
+            assert_eq!(opening.status(), OpeningStatus::Invalid);
+        }
+    }
+
+    #[test]
+    fn exact_catalog_repeats_preserve_progress_and_do_not_cover_new_rounds() {
+        let opening = Opening::default();
+        let first = catalog_page(0, 1..=8, false);
+        let last = catalog_page(1, 9..=10, true);
+        assert_eq!(opening.take_page(&first), Ok(true));
+        let partial = opening.debug_for_test();
+        assert_eq!(opening.take_page(&first), Ok(false));
+        assert_eq!(opening.debug_for_test(), partial);
+        assert!(opening.page(&last));
+        let entries = first
+            .entries
+            .as_slice()
+            .iter()
+            .chain(last.entries.as_slice())
+            .copied()
+            .collect::<Vec<_>>();
+        let local_round = RoomScopedAuthorityRequestNonce::from_bytes([2; 32]);
+        assert!(opening.local_round(local_round, &entries));
+        for entry in &entries {
+            opening.matched(entry.topic, entry.digest);
+        }
+        opening.work_pending(false);
+        assert!(opening.acknowledge(local_round));
+        assert_eq!(opening.status(), OpeningStatus::Complete);
+        opening.acknowledgement_sent();
+        let complete = opening.debug_for_test();
+        for page in [&last, &first] {
+            assert_eq!(opening.take_page(page), Ok(false));
+            assert_eq!(opening.debug_for_test(), complete);
+            assert_eq!(opening.status(), OpeningStatus::Complete);
+            assert_eq!(opening.acknowledgement(), None);
+        }
+        let mut fresh_first = first.clone();
+        fresh_first.round = RoomScopedAuthorityRequestNonce::from_bytes([3; 32]);
+        assert!(opening.page(&fresh_first));
+        assert_eq!(opening.uncovered_entries().len(), first.entries.len());
+        assert_ne!(opening.status(), OpeningStatus::Complete);
+        assert!(
+            !opening.page(&last),
+            "an old round's delayed last page is a replay"
+        );
+        assert_eq!(opening.status(), OpeningStatus::Invalid);
+    }
+
+    #[test]
+    fn an_exact_empty_final_catalog_page_is_repeatable() {
+        for first in [None, Some(catalog_page(0, 1..=8, false))] {
+            let opening = Opening::default();
+            if let Some(first) = &first {
+                assert!(opening.page(first));
+            }
+            let empty = catalog_page(u16::from(first.is_some()), [], true);
+            assert!(opening.page(&empty));
+            let advertised = opening.debug_for_test();
+            assert!(opening.page(&empty));
+            assert_eq!(opening.debug_for_test(), advertised);
+        }
+    }
 
     /// SW-23: a catalog page the peer's writer sent twice -- each page of the
     /// current round, before and after its last -- is taken once and changes
@@ -501,31 +621,51 @@ impl Opening {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .ack_sent = true;
     }
-    pub(super) fn page(&self, page: &RoomScopedOpeningCatalogPage) -> bool {
+    #[cfg(test)]
+    fn page(&self, page: &RoomScopedOpeningCatalogPage) -> bool {
+        self.take_page(page).is_ok()
+    }
+
+    /// True for a new page, false for an exact repeat; invalid pages end
+    /// the opening. Callers must not schedule fresh work for a repeat.
+    pub(super) fn take_page(&self, page: &RoomScopedOpeningCatalogPage) -> Result<bool, ()> {
         let mut state = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.invalid {
-            return false;
+            return Err(());
         }
-        // SW-23: a page of the current round taken already, the same again
-        // -- a frame sent twice -- tells nothing new and changes nothing; it
-        // never ends the session. Anything else out of order still does.
+        if page.validate_shape().is_err() {
+            state.invalid = true;
+            return Err(());
+        }
+        // SW-23: only an exact page of the current round is a repeat. Every
+        // non-final page has exactly PAGE_ENTRIES sorted entries, so the
+        // catalog retains its page boundaries without extra replay storage.
+        // Match the final flag too: catalog membership alone would accept
+        // subsets, empty pages, and entries borrowed from another page.
         let repeated = state.round == Some(page.round)
             && page.page < state.next_page
-            && page
-                .entries
-                .as_slice()
+            && page.last == (state.ended && page.page + 1 == state.next_page)
+            && state
+                .catalog
                 .iter()
-                .all(|entry| state.catalog.get(&entry.topic) == Some(&entry.digest));
+                .skip(usize::from(page.page) * ROOM_SCOPED_OPENING_PAGE_ENTRIES)
+                .take(ROOM_SCOPED_OPENING_PAGE_ENTRIES)
+                .map(|(topic, digest)| (*topic, *digest))
+                .eq(page
+                    .entries
+                    .as_slice()
+                    .iter()
+                    .map(|entry| (entry.topic, entry.digest)));
         if repeated {
-            return true;
+            return Ok(false);
         }
         if page.page == 0 && state.round.is_some_and(|round| round != page.round) {
             if !state.ended || state.peer_rounds.contains(&page.round) {
                 state.invalid = true;
-                return false;
+                return Err(());
             }
             state.round = None;
             state.next_page = 0;
@@ -536,8 +676,7 @@ impl Opening {
             state.matched.clear();
             state.pulled.clear();
         }
-        if page.validate_shape().is_err()
-            || state.ended
+        if state.ended
             || page.page != state.next_page
             || state.round.is_some_and(|round| round != page.round)
             || state.catalog.len() + page.entries.len() > ROOM_SCOPED_OPENING_MAX_TOPICS
@@ -549,7 +688,7 @@ impl Opening {
             })
         {
             state.invalid = true;
-            return false;
+            return Err(());
         }
         state.round = Some(page.round);
         if page.page == 0 {
@@ -563,7 +702,7 @@ impl Opening {
             state.catalog.insert(entry.topic, entry.digest);
         }
         state.ended = page.last;
-        true
+        Ok(true)
     }
     pub(super) fn matched(&self, topic: RoomScopeId, digest: RoomScopedHeadsDigest) {
         let mut state = self
