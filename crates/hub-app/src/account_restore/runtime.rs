@@ -901,18 +901,16 @@ async fn attempt(
             .max()
             .and_then(|height| height.checked_add(1))
             .ok_or(Reason::InvalidHistory)?;
-        let authorization = keys
-            .root
-            .root()
-            .authorize_device(
-                keys.device.device(),
-                status.endpoint_id,
-                fetched.snapshot().manifest.id_body.mailbox_inbox_id,
-                GovernanceRefs::new(complete.reduction().governance_heads.as_slice().to_vec())
-                    .map_err(|_| Reason::InvalidHistory)?,
-                height,
-            )
-            .map_err(|_| Reason::InvalidHistory)?;
+        let (authorization, activation) = authorize_restored_device(
+            keys,
+            status.endpoint_id,
+            fetched.snapshot().manifest.id_body.mailbox_inbox_id,
+            GovernanceRefs::new(complete.reduction().governance_heads.as_slice().to_vec())
+                .map_err(|_| Reason::InvalidHistory)?,
+            height,
+            &fetched.snapshot().commitment,
+        )
+        .map_err(|_| Reason::InvalidHistory)?;
         *status = with_owned(app, owner, cancel, || {
             app.store().update_account_restore(
                 status.attempt_generation,
@@ -928,10 +926,11 @@ async fn attempt(
         }
         let binding = keys.device.opened_binding().ok_or(Reason::InvalidHistory)?;
         let finalized = with_owned(app, owner, cancel, || {
-            app.store().finalize_account_restore(
+            app.store().finalize_account_restore_with_activation(
                 status.attempt_generation,
                 &history,
                 &authorization,
+                &activation,
                 binding,
                 unix_now_ms_saturating(),
             )

@@ -107,7 +107,8 @@ pub type RootGovernanceEnvelope = GovernanceEnvelope;
 impl Serialize for GovernanceEnvelope {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeTuple;
-        let mut tuple = serializer.serialize_tuple(if matches!(self, Self::Root(_)) { 3 } else { 4 })?;
+        let mut tuple =
+            serializer.serialize_tuple(if matches!(self, Self::Root(_)) { 3 } else { 4 })?;
         match self {
             Self::Root(envelope) => {
                 tuple.serialize_element(&envelope.version)?;
@@ -133,22 +134,41 @@ impl<'de> Deserialize<'de> for GovernanceEnvelope {
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 formatter.write_str("a root or device governance envelope")
             }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
                 use serde::de::Error;
-                let code: u16 = seq.next_element()?.ok_or_else(|| A::Error::custom("missing governance discriminator"))?;
+                let code: u16 = seq
+                    .next_element()?
+                    .ok_or_else(|| A::Error::custom("missing governance discriminator"))?;
                 let signing_public_key = match code {
-                    0 => Some(seq.next_element()?.ok_or_else(|| A::Error::custom("missing device signing key"))?),
+                    0 => Some(
+                        seq.next_element()?
+                            .ok_or_else(|| A::Error::custom("missing device signing key"))?,
+                    ),
                     1 => None,
-                    _ => return Err(A::Error::custom("unknown governance envelope discriminator")),
+                    _ => {
+                        return Err(A::Error::custom(
+                            "unknown governance envelope discriminator",
+                        ));
+                    }
                 };
                 let envelope = GovernanceEnvelopeFields {
                     version: WireVersion::new(),
-                    unsigned: seq.next_element()?.ok_or_else(|| A::Error::custom("missing governance unsigned body"))?,
-                    root_signature: seq.next_element()?.ok_or_else(|| A::Error::custom("missing governance signature"))?,
+                    unsigned: seq
+                        .next_element()?
+                        .ok_or_else(|| A::Error::custom("missing governance unsigned body"))?,
+                    root_signature: seq
+                        .next_element()?
+                        .ok_or_else(|| A::Error::custom("missing governance signature"))?,
                 };
                 Ok(match signing_public_key {
                     Some(signing_public_key) => GovernanceEnvelope::Device {
-                        device: DeviceGovernanceEnvelope { signing_public_key, envelope },
+                        device: DeviceGovernanceEnvelope {
+                            signing_public_key,
+                            envelope,
+                        },
                     },
                     None => GovernanceEnvelope::Root(envelope),
                 })
@@ -184,6 +204,8 @@ pub struct DeviceActivatedPayload {
     pub device_id: DeviceId,
     pub device_generation: u32,
     pub authorization_op_id: GovernanceOpId,
+    /// Commitment to the installed pairing bootstrap, or the separately
+    /// domain-separated recovery installation when restoring from words.
     pub bootstrap_hash: crate::pairing_bootstrap::PairingBootstrapHash,
 }
 
@@ -507,6 +529,25 @@ pub fn derive_governance_op_id(
         IdentifierDomain::GovernanceOperation.as_str(),
         &canonical,
     )))
+}
+
+/// A word restore has no pairing bootstrap. Bind its self-activation to the
+/// exact pending authorization and authenticated history being installed.
+/// The opened vault provenance is checked by the Store's atomic installation.
+pub fn derive_device_restore_install_hash(
+    authorization: &RootGovernanceEnvelope,
+    history: &crate::manifest_authority::ManifestAuthorityCommitment,
+) -> Result<crate::pairing_bootstrap::PairingBootstrapHash, CanonicalWireError> {
+    let authorization = crate::codec::encode_canonical_body(authorization)?;
+    let history = crate::codec::encode_canonical_body(history)?;
+    let mut hash = blake3::Hasher::new_derive_key("hub.device-restore-install.v1");
+    hash.update(&(authorization.len() as u64).to_le_bytes());
+    hash.update(&authorization);
+    hash.update(&(history.len() as u64).to_le_bytes());
+    hash.update(&history);
+    Ok(crate::pairing_bootstrap::PairingBootstrapHash::from_bytes(
+        *hash.finalize().as_bytes(),
+    ))
 }
 
 pub fn derive_operation_id(body: &OperationIdBody) -> Result<OperationId, CanonicalWireError> {

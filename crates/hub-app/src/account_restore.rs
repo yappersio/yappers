@@ -22,6 +22,57 @@ pub(crate) struct RestoreCredentials {
     pub(crate) nonce: [u8; 32],
 }
 
+fn authorize_restored_device(
+    keys: &RestoreCredentials,
+    endpoint_id: IrohEndpointId,
+    inbox: hub_core::ids::MailboxInboxId,
+    parents: hub_core::governance::GovernanceRefs,
+    height: u64,
+    history: &hub_core::manifest_authority::ManifestAuthorityCommitment,
+) -> Result<
+    (
+        hub_core::governance::RootGovernanceEnvelope,
+        hub_core::governance::RootGovernanceEnvelope,
+    ),
+    hub_crypto::CryptoError,
+> {
+    use hub_core::governance::{DeviceActivatedPayload, DeviceAuthorizedPayload, GovernanceRefs};
+    let device = keys.device.device();
+    let authorization = keys.root.root().authorize_pending_device_payload(
+        DeviceAuthorizedPayload {
+            version: hub_core::wire::WireVersion::new(),
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            signing_public_key: device.signing_key().public_key(),
+            encryption_public_key: device.encryption_key().public_key(),
+            iroh_endpoint_id: endpoint_id,
+            mailbox_inbox_id: inbox,
+        },
+        parents,
+        height,
+    )?;
+    let activation = device.signing_key().activate_device(
+        DeviceActivatedPayload {
+            version: hub_core::wire::WireVersion::new(),
+            account_id: authorization.unsigned.id_body.account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            authorization_op_id: authorization.unsigned.governance_op_id,
+            bootstrap_hash: hub_core::governance::derive_device_restore_install_hash(
+                &authorization,
+                history,
+            )
+            .map_err(|_| hub_crypto::CryptoError::CanonicalTranscriptFailed)?,
+        },
+        GovernanceRefs::new(vec![authorization.unsigned.governance_op_id])
+            .map_err(|_| hub_crypto::CryptoError::InvalidProtocolBody)?,
+        height
+            .checked_add(1)
+            .ok_or(hub_crypto::CryptoError::InvalidProtocolBody)?,
+    )?;
+    Ok((authorization, activation))
+}
+
 pub(crate) struct AccountRestoreServiceOwner {
     generation: u64,
     identity: hub_store::LocalIdentity,
