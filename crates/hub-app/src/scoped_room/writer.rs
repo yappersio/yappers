@@ -94,6 +94,18 @@
 //! Either way, a frame the writer already took is finished first, so the
 //! stream is not left mid-frame.
 //!
+//! ## Delivery evidence waits for the disk
+//!
+//! SP-4: what makes the session's peer show its message delivered -- an
+//! `OpsAdmitted`, a heads round of one of the peer's writer lanes, a heads
+//! digest -- may name operations this device admitted from a peer, which
+//! reach its disk only with the relayed flusher's next flush
+//! (`super::relayed_flush`). Such a frame is stamped as it is queued with the
+//! relayed commits made so far, and the writer holds it aside, without
+//! holding up the frames behind it, until that many are on disk
+//! ([`WriterQueue::gate_evidence`]). A crash before then loses the frame with
+//! the operations, so the peer never shows delivered what this device lost.
+//!
 //! ## Dead peers
 //!
 //! A session closes only for a protocol or authorization violation, or for a
@@ -103,7 +115,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
     time::Duration,
 };
 
@@ -116,7 +128,7 @@ use hub_core::{
         ROOM_SCOPED_SESSION_OPS_PUSH_BYTES,
     },
     message::MessageType,
-    room_scope::{RoomScopeIdBody, derive_room_scope_id},
+    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_session::{
         RoomScopedAdmittedOpsList, RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind,
         RoomScopedGossipAnnouncement, RoomScopedGossipAnnouncements,
@@ -131,7 +143,7 @@ use tokio::{
     time::Instant,
 };
 
-use super::sync::ScopedSyncError;
+use super::{relayed_flush::DurabilityGate, sync::ScopedSyncError};
 
 /// The C2 bytes one peer's pushes may wait in before it counts as congested
 /// and hears of further operations by announcement only: about a second of
@@ -287,6 +299,10 @@ pub(super) struct QueuedFrame {
     class: FrameClass,
     key: Option<FrameKey>,
     expires_at: Option<Instant>,
+    /// SP-4: for delivery evidence, the relayed commits made when it was
+    /// queued, which must be on disk before it is written (module doc
+    /// "Delivery evidence waits for the disk").
+    durable_mark: Option<u64>,
 }
 
 impl QueuedFrame {
@@ -302,6 +318,7 @@ impl QueuedFrame {
             class,
             key,
             expires_at: None,
+            durable_mark: None,
         })
     }
 }
@@ -329,6 +346,9 @@ struct QueueState {
     /// Topics the peer may no longer read: no frame showing one is taken
     /// (module doc "Authority loss").
     withheld: BTreeSet<RoomScopeId>,
+    /// SP-4: delivery evidence taken before the relayed commits it waits
+    /// for were on disk, oldest first, still charged to its class.
+    held: VecDeque<QueuedFrame>,
 }
 
 impl QueueState {
@@ -413,10 +433,11 @@ impl QueueState {
         let Some(merged) = merged else {
             return false;
         };
-        let Ok(merged) = QueuedFrame::new(merged, queued.class) else {
+        let Ok(mut merged) = QueuedFrame::new(merged, queued.class) else {
             return false;
         };
         let waiting = &mut self.queues[index][position];
+        merged.durable_mark = waiting.durable_mark.max(queued.durable_mark);
         self.outstanding[index] -= waiting.encoded_len;
         self.outstanding[index] += merged.encoded_len;
         *waiting = merged;
@@ -438,9 +459,20 @@ impl QueueState {
     }
 
     /// The next frame to write at `now`, in the module doc's order; an
-    /// expired push on the way is dropped and announced instead. The close
-    /// frame comes last; `None` when nothing waits.
-    fn take(&mut self, now: Instant) -> Option<QueuedFrame> {
+    /// expired push on the way is dropped and announced instead, and
+    /// delivery evidence waiting for more than `durable` relayed commits is
+    /// held aside (module doc "Delivery evidence waits for the disk"), the
+    /// first of it then on disk taken first. The close frame comes last;
+    /// `None` when nothing waits.
+    fn take(&mut self, now: Instant, durable: u64) -> Option<QueuedFrame> {
+        if !self.closing
+            && let Some(position) = self
+                .held
+                .iter()
+                .position(|held| held.durable_mark.is_none_or(|mark| mark <= durable))
+        {
+            return self.held.remove(position);
+        }
         loop {
             let bulk_turn = self.since_bulk + 1 >= BULK_SHARE
                 && !self.queues[FrameClass::Bulk.index()].is_empty();
@@ -466,8 +498,17 @@ impl QueueState {
                 self.expire(queued);
                 continue;
             }
+            if queued.durable_mark.is_some_and(|mark| mark > durable) {
+                self.held.push_back(queued);
+                continue;
+            }
             return Some(queued);
         }
+    }
+
+    /// SP-4: the fewest relayed commits on disk that release held evidence.
+    fn held_until(&self) -> Option<u64> {
+        self.held.iter().filter_map(|held| held.durable_mark).min()
     }
 
     /// Drops `queued`, a push past its deadline, and queues the announcement
@@ -504,8 +545,17 @@ impl QueueState {
             self.queues[class.index()].clear();
             self.outstanding[class.index()] = 0;
         }
+        self.drop_held();
         self.live_congested = false;
         self.close = Some(close);
+    }
+
+    /// SP-4: drops the evidence held for the disk, as best-effort as every
+    /// piece of delivery evidence: the next session restates it.
+    fn drop_held(&mut self) {
+        for held in std::mem::take(&mut self.held) {
+            self.written(held.class, held.encoded_len);
+        }
     }
 
     /// Withholds `lost`, topics the peer may no longer read: every waiting
@@ -527,6 +577,13 @@ impl QueueState {
                 !touches
             });
         }
+        self.held.retain(|held| {
+            let touches = frame_touches(&held.frame, withheld);
+            if touches {
+                dropped[held.class.index()] += held.encoded_len;
+            }
+            !touches
+        });
         for class in TAKE_ORDER {
             self.written(class, dropped[class.index()]);
         }
@@ -553,9 +610,30 @@ impl QueueState {
             self.queues[class.index()].clear();
             self.outstanding[class.index()] = 0;
         }
+        self.held.clear();
         self.live_congested = false;
         self.close = Some(close);
     }
+}
+
+/// SP-4: whether `frame` makes `peer`, the session's peer, show one of its
+/// messages delivered (`super::delivery`'s evidence): an `OpsAdmitted`, a
+/// heads digest, or a heads round of one of `peer`'s writer lanes.
+fn is_delivery_evidence(frame: &RoomScopedFrame, peer: AccountId) -> bool {
+    match &frame.kind {
+        RoomScopedFrameKind::OpsAdmitted { .. } | RoomScopedFrameKind::HeadsDigest { .. } => true,
+        RoomScopedFrameKind::Heads { scope, .. } => {
+            scope.kind == RoomScopeKind::WRITER_LANE && scope.subject_account_id == Some(peer)
+        }
+        _ => false,
+    }
+}
+
+/// SP-4: how a session's queue holds delivery evidence for the disk: the
+/// relayed commits it waits for, and whose evidence it is.
+struct EvidenceGate {
+    durability: DurabilityGate,
+    peer_account_id: AccountId,
 }
 
 /// Whether `frame` shows anything of `topics` (module doc "Authority loss"):
@@ -633,6 +711,7 @@ fn close_frame(code: RoomScopedCloseCode) -> QueuedFrame {
         class: FrameClass::Control,
         key: None,
         expires_at: None,
+        durable_mark: None,
     }
 }
 
@@ -759,6 +838,9 @@ struct QueueShared {
     state: Mutex<QueueState>,
     ready: Notify,
     capacity: Notify,
+    /// SP-4: set once a session of another account starts its writer
+    /// ([`WriterQueue::gate_evidence`]).
+    gate: OnceLock<EvidenceGate>,
     #[cfg(test)]
     test_sink: Option<mpsc::UnboundedSender<QueuedFrame>>,
 }
@@ -769,7 +851,14 @@ impl QueueShared {
     }
 
     /// Takes `queued` (see [`QueueState::admit`]) and wakes the writer.
-    fn admit(&self, queued: QueuedFrame, requested: bool) -> bool {
+    /// Delivery evidence is stamped with the relayed commits it waits for
+    /// (module doc "Delivery evidence waits for the disk").
+    fn admit(&self, mut queued: QueuedFrame, requested: bool) -> bool {
+        if let Some(gate) = self.gate.get()
+            && is_delivery_evidence(&queued.frame, gate.peer_account_id)
+        {
+            queued.durable_mark = gate.durability.mark();
+        }
         let admitted = {
             let mut state = self.state();
             let admitted = state.admit(queued, requested);
@@ -787,21 +876,35 @@ impl QueueShared {
     /// was taken, or every handle is gone and nothing waits.
     async fn next(&self) -> Option<QueuedFrame> {
         loop {
-            {
+            let durable = self
+                .gate
+                .get()
+                .map_or(u64::MAX, |gate| gate.durability.durable());
+            let held_until = {
                 let mut state = self.state();
                 if state.finished {
                     return None;
                 }
-                if let Some(queued) = state.take(Instant::now()) {
+                if let Some(queued) = state.take(Instant::now(), durable) {
                     return Some(queued);
                 }
                 if state.released {
                     return None;
                 }
-            }
+                state.held_until()
+            };
             // `notify_one` keeps a permit for a wake-up that came between
-            // the look above and this wait.
-            self.ready.notified().await;
+            // the look above and this wait. Held evidence also wakes the
+            // writer once the relayed commits it waits for are on disk.
+            match (held_until, self.gate.get()) {
+                (Some(mark), Some(gate)) => {
+                    tokio::select! {
+                        () = self.ready.notified() => {}
+                        () = gate.durability.reached(mark) => {}
+                    }
+                }
+                _ => self.ready.notified().await,
+            }
         }
     }
 
@@ -840,7 +943,7 @@ impl QueueShared {
         let Some(sink) = &self.test_sink else {
             return;
         };
-        while let Some(queued) = state.take(Instant::now()) {
+        while let Some(queued) = state.take(Instant::now(), u64::MAX) {
             let _ = sink.send(queued);
         }
     }
@@ -892,6 +995,7 @@ impl WriterQueue {
             state: Mutex::default(),
             ready: Notify::new(),
             capacity: Notify::new(),
+            gate: OnceLock::new(),
             #[cfg(test)]
             test_sink: None,
         });
@@ -912,6 +1016,18 @@ impl WriterQueue {
         tokio::spawn(write_queued(send, shared, failure_tx))
     }
 
+    /// SP-4: from now on, delivery evidence for `peer_account_id`, the
+    /// session's peer, waits until the relayed commits made before it was
+    /// queued are on disk, as `durability` reports (module doc "Delivery
+    /// evidence waits for the disk"). Set once; a second call changes
+    /// nothing.
+    pub(super) fn gate_evidence(&self, durability: DurabilityGate, peer_account_id: AccountId) {
+        let _ = self.shared().gate.set(EvidenceGate {
+            durability,
+            peer_account_id,
+        });
+    }
+
     /// A queue with no writer task and no session behind it, so a test can
     /// call a `queue`-taking function directly and see what it queued: every
     /// frame reaches the returned receiver as the writer would take it, and
@@ -924,6 +1040,7 @@ impl WriterQueue {
             state: Mutex::default(),
             ready: Notify::new(),
             capacity: Notify::new(),
+            gate: OnceLock::new(),
             test_sink: Some(sink),
         });
         let handle = Arc::new(QueueHandle { shared });
@@ -1272,9 +1389,58 @@ mod history_cut_tests {
         ));
         queue.withhold(&[topic]);
         assert!(
-            queue.take(Instant::now()).is_none(),
+            queue.take(Instant::now(), u64::MAX).is_none(),
             "lost reader must not receive queued history"
         );
         assert!(!queue.admit(QueuedFrame::new(page, FrameClass::Bulk).unwrap(), true));
+    }
+}
+
+#[cfg(test)]
+mod evidence_gate_tests {
+    use super::*;
+    use hub_core::room_scoped_session::RoomScopedHeadsDigest;
+
+    fn digest(byte: u8) -> RoomScopedFrame {
+        RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::HeadsDigest {
+                topic: RoomScopeId::from_bytes([byte; 32]),
+                digest: RoomScopedHeadsDigest::from_bytes([byte; 32]),
+                request: false,
+            },
+        }
+    }
+
+    /// SP-4: delivery evidence waiting for relayed commits not on disk yet is
+    /// held aside -- the frames queued behind it are written meanwhile -- and
+    /// taken first once they are; a close drops it.
+    #[test]
+    fn evidence_waits_for_its_relayed_commits_without_holding_up_the_rest() {
+        let mut queue = QueueState::default();
+        let mut evidence = QueuedFrame::new(digest(1), FrameClass::Control).unwrap();
+        evidence.durable_mark = Some(5);
+        assert!(queue.admit(evidence, false));
+        let mut evidence = QueuedFrame::new(digest(2), FrameClass::Control).unwrap();
+        evidence.durable_mark = Some(7);
+        assert!(queue.admit(evidence, false));
+        assert!(queue.admit(
+            QueuedFrame::new(digest(3), FrameClass::Repair).unwrap(),
+            false
+        ));
+
+        let first = queue.take(Instant::now(), 4).expect("the plain frame goes");
+        assert_eq!(first.frame, digest(3));
+        assert!(queue.take(Instant::now(), 4).is_none());
+        assert_eq!(queue.held_until(), Some(5));
+
+        assert_eq!(queue.take(Instant::now(), 5).unwrap().frame, digest(1));
+        assert!(queue.take(Instant::now(), 6).is_none());
+        queue.close(close_frame(RoomScopedCloseCode::DONE));
+        assert!(matches!(
+            queue.take(Instant::now(), u64::MAX).unwrap().frame.kind,
+            RoomScopedFrameKind::Close { .. }
+        ));
+        assert_eq!(queue.held_until(), None);
     }
 }

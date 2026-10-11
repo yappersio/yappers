@@ -1674,6 +1674,15 @@ async fn run_scoped_sync_loop(
     opening: Opening,
 ) -> Result<(), ScopedSyncError> {
     let (failure_tx, failure_rx) = mpsc::unbounded_channel();
+    // SP-4: delivery evidence for a peer of another account leaves only once
+    // what it names is on this device's disk (`super::writer`). The local
+    // account's own devices never count it (`super::delivery`).
+    if app.scoped_room_runtime.local_account_id(app.store()).ok() != Some(peer_account_id) {
+        queue.gate_evidence(
+            super::relayed_flush::DurabilityGate::new(app),
+            peer_account_id,
+        );
+    }
     let mut writer_task = AbortOnDrop(queue.start(send, failure_tx));
     // Test round 1, T33: a session shows the peer reachable, so whatever this
     // account still owes it -- a friend request, an acceptance -- goes now,
@@ -6844,10 +6853,10 @@ fn note_delivery_evidence(result: Result<(), ScopedRoomError>) {
 /// when the peer is the local account itself.
 ///
 /// A relayed commit returns before its operations are on disk (ADR 0055
-/// plan slice PB-B), so an acknowledgement means admitted, and durable
-/// within the relayed flush window (`super::relayed_flush`): a crash inside
-/// it loses them, and the peer shows delivered for what this side lost
-/// until anti-entropy brings it back.
+/// plan slice PB-B), so the acknowledgement waits in the writer queue until
+/// the relayed flusher's next flush holds them (SP-4, `super::writer`): a
+/// crash before then loses the acknowledgement with them, and the peer never
+/// shows delivered what this side lost.
 fn send_ops_admitted(
     queue: &WriterQueue,
     delivery: &delivery::SessionDelivery,

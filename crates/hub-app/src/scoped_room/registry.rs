@@ -606,6 +606,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// holds back as dated ahead, as far as this app knows; see
     /// [`Self::note_content_due`].
     content_due: Mutex<BTreeMap<RoomId, u64>>,
+    /// SP-4: how many of the store's relayed commits are on disk, as the
+    /// relayed flusher last found; see [`Self::relayed_durable`].
+    relayed_durable: watch::Sender<u64>,
     /// ADR 0055 plan slice S37c: the local account's Space directory, folded
     /// from the account view it was read from; see
     /// [`super::ScopedRoomUseCases::space_directory`].
@@ -1186,6 +1189,23 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         drops.get(&room_id).copied().unwrap_or(0)
+    }
+
+    /// SP-4: publishes `durable`, how many of the store's relayed commits are
+    /// on disk now, waking every session holding delivery evidence back
+    /// (`super::writer`). It never goes down.
+    pub(super) fn publish_relayed_durable(&self, durable: u64) {
+        self.relayed_durable.send_if_modified(|published| {
+            let moved = durable > *published;
+            *published = (*published).max(durable);
+            moved
+        });
+    }
+
+    /// SP-4: how many of the store's relayed commits are on disk, as last
+    /// published, and every later publication.
+    pub(super) fn relayed_durable(&self) -> watch::Receiver<u64> {
+        self.relayed_durable.subscribe()
     }
 
     /// OR-3: `room_id`'s index holds content back until `created_at_ms`
