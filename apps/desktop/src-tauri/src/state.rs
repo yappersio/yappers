@@ -1608,7 +1608,10 @@ impl DesktopState {
         let degraded = match self.initialize_content_storage().await {
             Ok(report) => report.degraded(),
             Err(DesktopContentInitializationError::ShuttingDown) => return None,
-            Err(_) => true,
+            Err(error) => {
+                tracing::warn!(%error, detail = ?error, "content storage did not open");
+                true
+            }
         };
         self.set_content_storage_degraded_if_active(degraded)
             .or_else(|| {
@@ -2226,7 +2229,12 @@ impl DesktopState {
                 Ok(report) => {
                     self.set_content_storage_degraded_for_generation(generation, report.degraded());
                 }
-                Err(_) => {
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        detail = ?error,
+                        "desktop network: content storage did not open; the network stays stopped"
+                    );
                     self.set_content_storage_degraded_for_generation(generation, true);
                     return self.set_network_condition_for_generation(
                         generation,
