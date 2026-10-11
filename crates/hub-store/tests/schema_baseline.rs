@@ -70,7 +70,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 216] = [
+const EXPECTED_TABLES: [&str; 219] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -287,11 +287,14 @@ const EXPECTED_TABLES: [&str; 216] = [
     "content_pin_due",
     "content_pin_hashes",
     "physical_blob_eligible",
+    "pending_sends",
+    "pending_send_requests",
+    "pending_send_receipts",
 ];
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 124);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 125);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);

@@ -559,8 +559,16 @@ pub(crate) const RESTORE_RENDEZVOUS_GRANTS_HELD: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("restore_rendezvous_grants_held");
 pub(crate) const RESTORE_RENDEZVOUS_GRANTS_SENT: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("restore_rendezvous_grants_sent");
+// Schema 125 (FE-02): this device's unsent messages, each sealed to the device itself, the
+// request index naming each unsent row or committed receipt, and the newest receipts.
+pub(crate) const PENDING_SENDS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("pending_sends");
+pub(crate) const PENDING_SEND_REQUESTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("pending_send_requests");
+pub(crate) const PENDING_SEND_RECEIPTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("pending_send_receipts");
 
-pub(crate) const TABLE_NAMES: [&str; 216] = [
+pub(crate) const TABLE_NAMES: [&str; 219] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -777,6 +785,9 @@ pub(crate) const TABLE_NAMES: [&str; 216] = [
     "content_pin_due",
     "content_pin_hashes",
     "physical_blob_eligible",
+    "pending_sends",
+    "pending_send_requests",
+    "pending_send_receipts",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

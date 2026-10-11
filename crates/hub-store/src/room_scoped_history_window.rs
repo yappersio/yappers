@@ -266,6 +266,10 @@ mod tests {
             schema::CONTENT_PIN_DUE,
             schema::CONTENT_PIN_HASHES,
             schema::PHYSICAL_BLOB_ELIGIBLE,
+            // Schema 125 added the unsent messages.
+            schema::PENDING_SENDS,
+            schema::PENDING_SEND_REQUESTS,
+            schema::PENDING_SEND_RECEIPTS,
         ] {
             write.delete_table(table).unwrap();
         }

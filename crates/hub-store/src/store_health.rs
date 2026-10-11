@@ -317,6 +317,9 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     degraded("own_room_link_keys", |store| {
         crate::own_room_link_keys::audit(store.database()).map_err(reason)
     }),
+    degraded("pending_sends", |store| {
+        crate::pending_sends::audit(store.database()).map_err(reason)
+    }),
     degraded("governance", |store| {
         crate::governance::audit(store.database()).map_err(reason)
     }),

@@ -58,6 +58,7 @@ mod outbox;
 mod own_account_backup_versions;
 mod own_room_link_keys;
 mod packet_persistence;
+mod pending_sends;
 #[cfg(any(test, feature = "test-support"))]
 mod persisted_rows_fingerprint;
 mod restore_rendezvous_grants;
@@ -335,6 +336,11 @@ pub use peer_governance::{
 pub use peer_governance_refresh::{
     PeerGovernanceLeftoverCleanup, PeerGovernanceRefresh, PeerGovernanceRefreshRepository,
     PeerGovernanceRefreshState, PeerGovernanceRefreshStoreError,
+};
+pub use pending_sends::{
+    MAX_PENDING_SEND_ERROR_CODE_BYTES, MAX_PENDING_SEND_SEALED_BYTES, MAX_PENDING_SENDS_PER_OWNER,
+    MAX_SEND_RECEIPTS_PER_OWNER, PendingSendError, PendingSendOwner, PendingSendPut,
+    PendingSendRequest, PendingSendRow, PendingSendState, SendReceipt, SendRequestId,
 };
 pub use physical_blobs::{
     MAX_PHYSICAL_BLOB_CLAIMS_PAGE, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASE_TTL_MS,

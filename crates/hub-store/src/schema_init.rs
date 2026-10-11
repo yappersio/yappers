@@ -80,7 +80,9 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// Schema 124 (BE-02): the pins by refresh time and by ciphertext hash, and the physical records
 /// by collection time, derived once from the pin and record rows, so a collection reads only
 /// the rows it concerns.
-pub const CURRENT_SCHEMA_VERSION: u64 = 124;
+/// Schema 125 (FE-02): this device's unsent messages, their request index and the newest send
+/// receipts, all empty. The step reads no existing row.
+pub const CURRENT_SCHEMA_VERSION: u64 = 125;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -102,7 +104,7 @@ const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
 const PHYSICAL_OWNER_LOCATORS: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("physical_owner_locators");
 
-static MIGRATIONS: [Migration; 49] = [
+static MIGRATIONS: [Migration; 50] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -635,6 +637,22 @@ static MIGRATIONS: [Migration; 49] = [
             crate::physical_blobs::gc::fill_eligible_rows(write)
         },
     },
+    // 125: this device's unsent messages, empty; nothing existing is read.
+    Migration {
+        from: 124,
+        added_tables: &[
+            "pending_sends",
+            "pending_send_requests",
+            "pending_send_receipts",
+        ],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::PENDING_SENDS)?;
+            write.open_table(schema::PENDING_SEND_REQUESTS)?;
+            write.open_table(schema::PENDING_SEND_RECEIPTS)?;
+            Ok(())
+        },
+    },
 ];
 
 #[cfg(test)]
@@ -755,6 +773,9 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::CONTENT_PIN_DUE)?;
     write.open_table(schema::CONTENT_PIN_HASHES)?;
     write.open_table(schema::PHYSICAL_BLOB_ELIGIBLE)?;
+    write.open_table(schema::PENDING_SENDS)?;
+    write.open_table(schema::PENDING_SEND_REQUESTS)?;
+    write.open_table(schema::PENDING_SEND_RECEIPTS)?;
     Ok(())
 }
 
@@ -1249,7 +1270,7 @@ mod schema_114_cleanup_repair_tests {
         );
         initialize(&database).unwrap();
         let after = snapshot(&database);
-        assert_eq!(after.0.len(), 216);
+        assert_eq!(after.0.len(), 219);
         assert_eq!(
             after.1,
             vec![(
@@ -1286,7 +1307,7 @@ mod schema_114_cleanup_repair_tests {
         assert_eq!(snapshot(&database), before);
         initialize(&database).unwrap();
         let after = snapshot(&database);
-        assert_eq!(after.0.len(), 216);
+        assert_eq!(after.0.len(), 219);
         assert_eq!(
             after.1,
             vec![(
