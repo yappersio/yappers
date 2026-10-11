@@ -6,10 +6,11 @@
 //!
 //! - A deny set of remote endpoint ids ([`DenyHook`], installed on every
 //!   endpoint [`crate::endpoint::EndpointConfig::bind`] binds): a dial to
-//!   one is refused before any packet is sent, and a connection with one,
-//!   either direction, is closed once its handshake names the peer. Both
-//!   sides of a partition set the other side's endpoints, so neither reaches
-//!   the other by any path, relays included.
+//!   one is refused before any packet is sent, a connection with one,
+//!   either direction, is closed once its handshake names the peer, and the
+//!   connections already open with one when the set changes are closed.
+//!   Both sides of a partition set the other side's endpoints, so neither
+//!   reaches the other by any path, relays included.
 //! - Duplicated sends: every friend packet this process sends successfully
 //!   is sent once more on a fresh exchange
 //!   (`protocols::friend_packet::FriendPacketClient::send`), and hub-app
@@ -28,7 +29,10 @@ use std::{
 
 use iroh::{
     EndpointAddr, EndpointId,
-    endpoint::{AfterHandshakeOutcome, BeforeConnectOutcome, Connection, EndpointHooks, VarInt},
+    endpoint::{
+        AfterHandshakeOutcome, BeforeConnectOutcome, Connection, EndpointHooks, VarInt,
+        WeakConnectionHandle,
+    },
 };
 
 /// The close code of a connection the deny set refuses: no ALPN refusal, so
@@ -36,6 +40,10 @@ use iroh::{
 const PARTITION_CLOSE: u32 = 0x5717;
 
 static DENIED: Mutex<BTreeSet<[u8; 32]>> = Mutex::new(BTreeSet::new());
+/// Every connection the hook accepted, by remote endpoint, so a partition
+/// can cut the ones open before it (weak: they close when the app drops
+/// them, as without the hook).
+static LIVE: Mutex<Vec<([u8; 32], WeakConnectionHandle)>> = Mutex::new(Vec::new());
 static DUPLICATE_SENDS: AtomicBool = AtomicBool::new(false);
 static DELAY_MS: AtomicU64 = AtomicU64::new(0);
 static REFUSED_DIALS: AtomicU64 = AtomicU64::new(0);
@@ -52,10 +60,37 @@ pub struct NetworkFaultCounters {
     pub delayed_sends: u64,
 }
 
-/// Replaces the deny set with `endpoints`; empty heals the partition.
+/// Replaces the deny set with `endpoints` and closes the open connections
+/// with them; empty heals the partition.
 pub fn set_denied(endpoints: impl IntoIterator<Item = [u8; 32]>) {
-    let mut denied = DENIED.lock().unwrap_or_else(PoisonError::into_inner);
-    *denied = endpoints.into_iter().collect();
+    let denied: BTreeSet<[u8; 32]> = endpoints.into_iter().collect();
+    *DENIED.lock().unwrap_or_else(PoisonError::into_inner) = denied.clone();
+    let live = std::mem::take(&mut *LIVE.lock().unwrap_or_else(PoisonError::into_inner));
+    let mut kept = Vec::with_capacity(live.len());
+    for (id, handle) in live {
+        let Some(connection) = handle.upgrade() else {
+            continue;
+        };
+        if denied.contains(&id) {
+            REFUSED_CONNECTIONS.fetch_add(1, Ordering::AcqRel);
+            connection.close(VarInt::from_u32(PARTITION_CLOSE), b"swarm partition");
+        } else {
+            kept.push((id, handle));
+        }
+    }
+    LIVE.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend(kept);
+}
+
+/// Keeps a weak handle on an accepted connection; drops the closed ones
+/// now and then so the list stays the size of the open connections.
+fn remember(connection: &Connection) {
+    let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    if live.len() >= 256 {
+        live.retain(|(_, handle)| handle.upgrade().is_some());
+    }
+    live.push((*connection.remote_id().as_bytes(), connection.weak_handle()));
 }
 
 /// Turns duplicated sends on or off, and sets the delay before each send.
@@ -125,6 +160,7 @@ impl EndpointHooks for DenyHook {
                 reason: b"swarm partition".to_vec(),
             }
         } else {
+            remember(connection);
             AfterHandshakeOutcome::Accept
         }
     }
