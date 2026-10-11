@@ -7,7 +7,7 @@ use hub_core::{
         derive_account_governance_closure_id,
     },
     codec::decode_canonical_body,
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     manifest::{DeviceManifest, ManifestGovernanceProof},
     pairing::derive_pairing_transcript_digest,
     pairing_bootstrap::{
@@ -55,8 +55,9 @@ struct GovernanceProvider<'device> {
 
 impl PairingGovernanceProvider for GovernanceProvider<'_> {
     async fn accept_activation(&self, activation: &GovernanceEnvelope) -> bool {
-        self.activation_store.as_ref().is_some_and(|store|
-            crate::pairing_activation::accept_pairing_activation(store, activation).is_ok())
+        self.activation_store.as_ref().is_some_and(|store| {
+            crate::pairing_activation::accept_pairing_activation(store, activation).is_ok()
+        })
     }
 
     async fn governance_pages(
@@ -122,9 +123,17 @@ async fn bootstrap_crash_retry() {
     let approver_directory = tempfile::tempdir().unwrap();
     let activation_store = Arc::new(Store::open(Some(approver_directory.path())).unwrap());
     let mut catalog = hub_viewbase::ManifestCatalog::new();
-    catalog.validate_and_insert(&bundle.manifest, &governance).unwrap();
-    activation_store.merge_governance_with_manifest(&governance,
-        &catalog.validated_manifest(bundle.manifest.manifest_id).unwrap()).unwrap();
+    catalog
+        .validate_and_insert(&bundle.manifest, &governance)
+        .unwrap();
+    activation_store
+        .merge_governance_with_manifest(
+            &governance,
+            &catalog
+                .validated_manifest(bundle.manifest.manifest_id)
+                .unwrap(),
+        )
+        .unwrap();
     let governance_len = governance.len();
     let account_id = bundle.manifest.id_body.account_id;
     let directory = tempfile::tempdir().unwrap();
@@ -277,10 +286,33 @@ async fn bootstrap_crash_retry() {
             .unwrap();
     assert_eq!(install_event.account_id, account_id);
     assert_eq!(install_event.transcript, fixture.transcript);
-    assert_eq!(install_event.authority.manifest().id_body.active_devices.len(), 2);
-    assert_eq!(install_event.authority.operations().len(), governance_len + 1);
-    let local_activation = crate::pairing_activation::activate_installed_pairing(&store, account_id, &fixture.initiator).unwrap().0;
-    assert_eq!(activation_store.governance().get(account_id, local_activation.unsigned.governance_op_id).unwrap(), Some(local_activation));
+    assert_eq!(
+        install_event
+            .authority
+            .manifest()
+            .id_body
+            .active_devices
+            .len(),
+        2
+    );
+    assert_eq!(
+        install_event.authority.operations().len(),
+        governance_len + 1
+    );
+    let local_activation = crate::pairing_activation::activate_installed_pairing(
+        &store,
+        account_id,
+        &fixture.initiator,
+    )
+    .unwrap()
+    .0;
+    assert_eq!(
+        activation_store
+            .governance()
+            .get(account_id, local_activation.unsigned.governance_op_id)
+            .unwrap(),
+        Some(local_activation)
+    );
 
     assert!(
         service

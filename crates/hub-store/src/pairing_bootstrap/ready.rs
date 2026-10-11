@@ -280,10 +280,13 @@ fn prepare_writer_manifest_decision(
     {
         return Err(PairingBootstrapStoreError::WriterUnauthorized);
     }
-    let original = current.bundle.authorized_target()
+    let original = current
+        .bundle
+        .authorized_target()
         .map_err(|_| PairingBootstrapStoreError::WriterUnauthorized)?;
     if original.device_id != ready.writer_device_id
-        || original.device_generation != ready.writer_device_generation {
+        || original.device_generation != ready.writer_device_generation
+    {
         return Err(PairingBootstrapStoreError::WriterUnauthorized);
     }
     let target = target_manifest

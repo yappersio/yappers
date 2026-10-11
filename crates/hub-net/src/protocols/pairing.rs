@@ -1037,10 +1037,13 @@ async fn exchange_bootstrap<P: PairingGovernanceProvider>(
     let request = read_pairing_body(&mut stream, limits)
         .await?
         .decode_account_governance_request_for_bootstrap(transcript, &envelope, bundle)?;
-    let target = bundle.authorized_target().map_err(|_| PairingClientError::BootstrapBundleMismatch)?;
+    let target = bundle
+        .authorized_target()
+        .map_err(|_| PairingClientError::BootstrapBundleMismatch)?;
     if target.device_id != transcript.offer.initiator_device_id
         || target.device_generation != transcript.offer.proposed_device_generation
-        || target.iroh_endpoint_id != transcript.offer.initiator_endpoint_id {
+        || target.iroh_endpoint_id != transcript.offer.initiator_endpoint_id
+    {
         return Err(PairingClientError::BootstrapBundleMismatch);
     }
     verify_account_governance_request_signature(target.signing_public_key, &request)?;

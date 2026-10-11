@@ -657,25 +657,64 @@ fn pending_authorization_survives_reopen_and_never_grants_manifest_membership() 
     );
 }
 
-
 #[test]
 fn activation_closure_is_sorted_before_commit_even_when_activation_id_is_not_last() {
     use hub_core::{governance::DeviceActivatedPayload, pairing_bootstrap::PairingBootstrapHash};
     let fixture = Fixture::new();
     let (_directory, store) = fixture.store();
     let ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
-    let pending = authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
-    let largest_id = pending.governance().operations().last().unwrap().unsigned.governance_op_id;
-    let activation = (1..=255).find_map(|marker| {
-        let activation = fixture.new_device.signing_key().activate_device(DeviceActivatedPayload {
-            version: WireVersion::new(), account_id: fixture.root.account_id(), device_id: fixture.new_device.device_id(),
-            device_generation: fixture.new_device.generation(), authorization_op_id: pending.operation().unsigned.governance_op_id,
-            bootstrap_hash: PairingBootstrapHash::from_bytes([marker; 32]),
-        }, GovernanceRefs::new(pending.governance().frontier().to_vec()).unwrap(), 3).unwrap();
-        (activation.unsigned.governance_op_id < largest_id).then_some(activation)
-    }).expect("fixture must exercise an activation ID before an existing ID");
-    let authority = crate::pairing_activation::accept_pairing_activation(&store, &activation).unwrap();
-    assert!(authority.operations().windows(2).all(|pair| pair[0].unsigned.governance_op_id < pair[1].unsigned.governance_op_id));
-    assert_eq!(store.governance().frontier(fixture.root.account_id()).unwrap(), authority.governance().reduction().governance_heads);
-    assert!(authority.manifest().id_body.active_devices.as_slice().iter().any(|device| device.device_id == fixture.new_device.device_id()));
+    let pending =
+        authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
+    let largest_id = pending
+        .governance()
+        .operations()
+        .last()
+        .unwrap()
+        .unsigned
+        .governance_op_id;
+    let activation = (1..=255)
+        .find_map(|marker| {
+            let activation = fixture
+                .new_device
+                .signing_key()
+                .activate_device(
+                    DeviceActivatedPayload {
+                        version: WireVersion::new(),
+                        account_id: fixture.root.account_id(),
+                        device_id: fixture.new_device.device_id(),
+                        device_generation: fixture.new_device.generation(),
+                        authorization_op_id: pending.operation().unsigned.governance_op_id,
+                        bootstrap_hash: PairingBootstrapHash::from_bytes([marker; 32]),
+                    },
+                    GovernanceRefs::new(pending.governance().frontier().to_vec()).unwrap(),
+                    3,
+                )
+                .unwrap();
+            (activation.unsigned.governance_op_id < largest_id).then_some(activation)
+        })
+        .expect("fixture must exercise an activation ID before an existing ID");
+    let authority =
+        crate::pairing_activation::accept_pairing_activation(&store, &activation).unwrap();
+    assert!(
+        authority
+            .operations()
+            .windows(2)
+            .all(|pair| pair[0].unsigned.governance_op_id < pair[1].unsigned.governance_op_id)
+    );
+    assert_eq!(
+        store
+            .governance()
+            .frontier(fixture.root.account_id())
+            .unwrap(),
+        authority.governance().reduction().governance_heads
+    );
+    assert!(
+        authority
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|device| device.device_id == fixture.new_device.device_id())
+    );
 }

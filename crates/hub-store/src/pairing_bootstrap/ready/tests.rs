@@ -76,12 +76,28 @@ impl Fixture {
                 1,
             )
             .unwrap();
-        let activation = writer.signing_key().activate_device(hub_core::governance::DeviceActivatedPayload {
-            version: WireVersion::new(), account_id: root.account_id(), device_id: writer.device_id(), device_generation: writer.generation(),
-            authorization_op_id: writer_authorization.unsigned.governance_op_id,
-            bootstrap_hash: hub_core::pairing_bootstrap::PairingBootstrapHash::from_bytes([85; 32]),
-        }, GovernanceRefs::new(vec![writer_authorization.unsigned.governance_op_id]).unwrap(), 2).unwrap();
-        let governance = vec![responder_authorization, writer_authorization.clone(), activation];
+        let activation = writer
+            .signing_key()
+            .activate_device(
+                hub_core::governance::DeviceActivatedPayload {
+                    version: WireVersion::new(),
+                    account_id: root.account_id(),
+                    device_id: writer.device_id(),
+                    device_generation: writer.generation(),
+                    authorization_op_id: writer_authorization.unsigned.governance_op_id,
+                    bootstrap_hash: hub_core::pairing_bootstrap::PairingBootstrapHash::from_bytes(
+                        [85; 32],
+                    ),
+                },
+                GovernanceRefs::new(vec![writer_authorization.unsigned.governance_op_id]).unwrap(),
+                2,
+            )
+            .unwrap();
+        let governance = vec![
+            responder_authorization,
+            writer_authorization.clone(),
+            activation,
+        ];
         let manifest = validate_complete_governance(root.account_id(), &governance)
             .unwrap()
             .authority_snapshot()

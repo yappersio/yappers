@@ -363,9 +363,13 @@ where
                 .opened
                 .as_ref()
                 .ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?,
-            pending.activation.as_ref().ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?,
+            pending
+                .activation
+                .as_ref()
+                .ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?,
             &mut state.entropy,
-        ).map_err(PairingConfirmationServiceError::Crypto)
+        )
+        .map_err(PairingConfirmationServiceError::Crypto)
     }
 
     async fn install_verified_bootstrap(
@@ -404,8 +408,11 @@ where
             outcome => outcome?,
         };
         let (activation, active_authority) = crate::pairing_activation::activate_installed_pairing(
-            store, opened.bundle().manifest.id_body.account_id, &self.initiator,
-        ).map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;
+            store,
+            opened.bundle().manifest.id_body.account_id,
+            &self.initiator,
+        )
+        .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;
         pending.activation = Some(activation);
         pending.authority = Some(active_authority);
         pending.installed = true;

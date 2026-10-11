@@ -68,14 +68,26 @@ impl RootSigningKey {
     /// New pairings remain outside the active manifest until the exact device
     /// durably installs its bootstrap and signs its own activation.
     pub fn authorize_pending_device(
-        &self, device: &DeviceKeyBundle, iroh_endpoint_id: IrohEndpointId,
-        mailbox_inbox_id: MailboxInboxId, parents: GovernanceRefs, logical_height: u64,
+        &self,
+        device: &DeviceKeyBundle,
+        iroh_endpoint_id: IrohEndpointId,
+        mailbox_inbox_id: MailboxInboxId,
+        parents: GovernanceRefs,
+        logical_height: u64,
     ) -> Result<GovernanceEnvelope, CryptoError> {
-        self.authorize_pending_device_payload(DeviceAuthorizedPayload {
-            version: WireVersion::new(), device_id: device.device_id(), device_generation: device.generation(),
-            signing_public_key: device.signing_key().public_key(), encryption_public_key: device.encryption_key().public_key(),
-            iroh_endpoint_id, mailbox_inbox_id,
-        }, parents, logical_height)
+        self.authorize_pending_device_payload(
+            DeviceAuthorizedPayload {
+                version: WireVersion::new(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                signing_public_key: device.signing_key().public_key(),
+                encryption_public_key: device.encryption_key().public_key(),
+                iroh_endpoint_id,
+                mailbox_inbox_id,
+            },
+            parents,
+            logical_height,
+        )
     }
 
     pub fn authorize_pending_device_payload(
@@ -84,9 +96,17 @@ impl RootSigningKey {
         parents: GovernanceRefs,
         logical_height: u64,
     ) -> Result<GovernanceEnvelope, CryptoError> {
-        payload.validate_shape_without_account().map_err(|_| CryptoError::InvalidProtocolBody)?;
+        payload
+            .validate_shape_without_account()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
         validate_hpke_public_key(payload.encryption_public_key)?;
-        self.sign_action(GovernanceActionKind::AUTHORIZE, 2, &payload, parents, logical_height)
+        self.sign_action(
+            GovernanceActionKind::AUTHORIZE,
+            2,
+            &payload,
+            parents,
+            logical_height,
+        )
     }
 
     pub fn revoke_device(

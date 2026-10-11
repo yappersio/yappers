@@ -188,7 +188,13 @@ async fn recovery_handler_serves_account_recovery() {
     assert_eq!(session.governance_pages().len(), 1);
     assert!(!finalized.load(Ordering::SeqCst));
 
-    session.acknowledge(&fixture.requester, &pairing_activation::pairing_activation(&fixture.requester, &fixture.bundle, 2)).await.unwrap();
+    session
+        .acknowledge(
+            &fixture.requester,
+            &pairing_activation::pairing_activation(&fixture.requester, &fixture.bundle, 2),
+        )
+        .await
+        .unwrap();
     assert!(finalized.load(Ordering::SeqCst));
     client_endpoint.close().await;
     router.shutdown().await.unwrap();
@@ -400,10 +406,7 @@ impl Fixture {
             mailbox,
             2,
             vec![authorization.unsigned.governance_op_id],
-            vec![
-                entry(&source, source_endpoint_id),
-
-            ],
+            vec![entry(&source, source_endpoint_id)],
         );
         let bundle = PairingBootstrapBundle {
             version: WireVersion::new(),

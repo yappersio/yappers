@@ -94,11 +94,23 @@ impl Fixture {
                 1,
             )
             .unwrap();
-        let activation = requester.signing_key().activate_device(hub_core::governance::DeviceActivatedPayload {
-            version: WireVersion::new(), account_id: root.account_id(), device_id: requester.device_id(), device_generation: requester.generation(),
-            authorization_op_id: authorize_requester.unsigned.governance_op_id,
-            bootstrap_hash: hub_core::pairing_bootstrap::PairingBootstrapHash::from_bytes([85; 32]),
-        }, GovernanceRefs::new(vec![authorize_requester.unsigned.governance_op_id]).unwrap(), 2).unwrap();
+        let activation = requester
+            .signing_key()
+            .activate_device(
+                hub_core::governance::DeviceActivatedPayload {
+                    version: WireVersion::new(),
+                    account_id: root.account_id(),
+                    device_id: requester.device_id(),
+                    device_generation: requester.generation(),
+                    authorization_op_id: authorize_requester.unsigned.governance_op_id,
+                    bootstrap_hash: hub_core::pairing_bootstrap::PairingBootstrapHash::from_bytes(
+                        [85; 32],
+                    ),
+                },
+                GovernanceRefs::new(vec![authorize_requester.unsigned.governance_op_id]).unwrap(),
+                2,
+            )
+            .unwrap();
         let authorize_added = root
             .authorize_device(
                 &added,

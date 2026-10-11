@@ -194,7 +194,9 @@ impl PairingRecoveryRequestUnsigned {
         }
         if let Some(activation) = &self.activation {
             validate_activation(activation, self.requester, None)?;
-            let crate::governance::GovernanceSigner::Device { signing_public_key } = activation.signer else {
+            let crate::governance::GovernanceSigner::Device { signing_public_key } =
+                activation.signer
+            else {
                 return Err(PairingRecoveryShapeError::RequestMismatch);
             };
             if signing_public_key != proposal.signing_public_key {
@@ -331,7 +333,11 @@ impl PairingRecoveryInstalledUnsigned {
         {
             return Err(PairingRecoveryShapeError::InvalidInstalledBinding);
         }
-        validate_activation(&self.activation, self.requester, Some(self.authorization_operation_id))?;
+        validate_activation(
+            &self.activation,
+            self.requester,
+            Some(self.authorization_operation_id),
+        )?;
         Ok(())
     }
 }
@@ -341,14 +347,19 @@ fn validate_activation(
     requester: PairingRecoveryDeviceSelector,
     authorization_id: Option<GovernanceOpId>,
 ) -> Result<(), PairingRecoveryShapeError> {
-    activation.validate_integrity().map_err(|_| PairingRecoveryShapeError::RequestMismatch)?;
-    let payload: crate::governance::DeviceActivatedPayload = crate::codec::decode_canonical_body(
-        activation.unsigned.id_body.action_payload.as_slice(),
-    ).map_err(|_| PairingRecoveryShapeError::RequestMismatch)?;
-    if payload.account_id != requester.account_id || payload.device_id != requester.device_id
+    activation
+        .validate_integrity()
+        .map_err(|_| PairingRecoveryShapeError::RequestMismatch)?;
+    let payload: crate::governance::DeviceActivatedPayload =
+        crate::codec::decode_canonical_body(activation.unsigned.id_body.action_payload.as_slice())
+            .map_err(|_| PairingRecoveryShapeError::RequestMismatch)?;
+    if payload.account_id != requester.account_id
+        || payload.device_id != requester.device_id
         || payload.device_generation != requester.device_generation
         || authorization_id.is_some_and(|id| id != payload.authorization_op_id)
-    { return Err(PairingRecoveryShapeError::RequestMismatch); }
+    {
+        return Err(PairingRecoveryShapeError::RequestMismatch);
+    }
     Ok(())
 }
 

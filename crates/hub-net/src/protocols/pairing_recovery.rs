@@ -574,10 +574,12 @@ impl PairingRecoveryInstallSession {
     /// Sends no acknowledgement until the caller has durably installed the
     /// exact opened bootstrap and governance closure.
     pub async fn acknowledge(
-        mut self, requester: &DeviceKeyBundle,
+        mut self,
+        requester: &DeviceKeyBundle,
         activation: &hub_core::governance::GovernanceEnvelope,
     ) -> Result<PairingRecoveryInstalled, PairingRecoveryClientError> {
-        let installed = create_pairing_recovery_installed(requester, &self.request, &self.opened, activation)?;
+        let installed =
+            create_pairing_recovery_installed(requester, &self.request, &self.opened, activation)?;
         let body =
             PairingBody::from_recovery_installed(&self.request, &self.bootstrap, &installed)?;
         let mut stream = self

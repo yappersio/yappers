@@ -96,8 +96,13 @@ fn recovery_roundtrip_accepts_authorization_ancestor_and_alternate_active_source
     .unwrap();
     assert_eq!(opened.bundle(), &fixture.bundle);
 
-    let installed =
-        create_pairing_recovery_installed(&fixture.requester, &request, &opened, &pairing_activation::pairing_activation(&fixture.requester, &fixture.bundle, 3)).unwrap();
+    let installed = create_pairing_recovery_installed(
+        &fixture.requester,
+        &request,
+        &opened,
+        &pairing_activation::pairing_activation(&fixture.requester, &fixture.bundle, 3),
+    )
+    .unwrap();
     verify_pairing_recovery_installed(&request, &bootstrap, &installed).unwrap();
     assert_eq!(
         installed.unsigned.bootstrap_hash,
@@ -382,7 +387,6 @@ impl Fixture {
             vec![
                 entry(&approver, approver_endpoint),
                 entry(&source, source_endpoint),
-
                 entry(&newer_device, newer_endpoint),
             ],
         );

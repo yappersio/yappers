@@ -336,15 +336,26 @@ impl PendingPairingRecovery {
     }
 
     pub(super) async fn recover_bootstrap(&self) -> Result<(), PairingRecoveryError> {
-        let mut already_installed = self.app.store().pairing_bootstraps().get(self.account_id)?.is_some();
+        let mut already_installed = self
+            .app
+            .store()
+            .pairing_bootstraps()
+            .get(self.account_id)?
+            .is_some();
         let mut activation = if already_installed {
             let (activation, authority) = crate::pairing_activation::activate_installed_pairing(
-                self.app.store(), self.account_id, &self.device,
-            ).map_err(|_| PairingRecoveryError::BootstrapMissing)?;
-            self.app.install_current_authority(&authority)
+                self.app.store(),
+                self.account_id,
+                &self.device,
+            )
+            .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
+            self.app
+                .install_current_authority(&authority)
                 .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
             Some(activation)
-        } else { None };
+        } else {
+            None
+        };
         let sources = verified_staged_recovery_sources(
             &self.transcript,
             self.verified_approver_manifest.as_ref(),
@@ -384,7 +395,8 @@ impl PendingPairingRecovery {
                 source_selector,
                 source.iroh_endpoint_id,
                 &mut entropy,
-            )?.with_activation(activation.clone());
+            )?
+            .with_activation(activation.clone());
             let session = match client
                 .begin(
                     &self.endpoint,
@@ -418,29 +430,44 @@ impl PendingPairingRecovery {
             let governance = verified.into_assembled().envelopes;
             let outcome = if already_installed {
                 PairingBootstrapInstallOutcome::AlreadyInstalled
-            } else { self
-                .app
-                .store()
-                .pairing_bootstraps()
-                .install_opened_recovery_for_pending_identity_platform_user(
-                    session.opened(),
-                    &governance,
-                )
-                .await? };
+            } else {
+                self.app
+                    .store()
+                    .pairing_bootstraps()
+                    .install_opened_recovery_for_pending_identity_platform_user(
+                        session.opened(),
+                        &governance,
+                    )
+                    .await?
+            };
             match outcome {
                 PairingBootstrapInstallOutcome::Installed
                 | PairingBootstrapInstallOutcome::AlreadyInstalled => {
-                    let (installed_activation, authority) = crate::pairing_activation::activate_installed_pairing(
-                        self.app.store(), self.account_id, &self.device,
-                    ).map_err(|_| PairingRecoveryError::BootstrapMissing)?;
-                    self.app.install_current_authority(&authority)
+                    let (installed_activation, authority) =
+                        crate::pairing_activation::activate_installed_pairing(
+                            self.app.store(),
+                            self.account_id,
+                            &self.device,
+                        )
+                        .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
+                    self.app
+                        .install_current_authority(&authority)
                         .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
                     already_installed = true;
                     activation = Some(installed_activation);
-                    match session.acknowledge(&self.device, activation.as_ref().expect("durable installation holds activation")).await {
+                    match session
+                        .acknowledge(
+                            &self.device,
+                            activation
+                                .as_ref()
+                                .expect("durable installation holds activation"),
+                        )
+                        .await
+                    {
                         Ok(_) => return Ok(()),
                         Err(error) => {
-                            unavailable = Some(PairingRecoverySourceError::Recovery(Box::new(error)));
+                            unavailable =
+                                Some(PairingRecoverySourceError::Recovery(Box::new(error)));
                             continue;
                         }
                     }

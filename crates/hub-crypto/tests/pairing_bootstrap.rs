@@ -923,10 +923,7 @@ impl Fixture {
             mailbox,
             2,
             authorization.unsigned.governance_op_id,
-            vec![
-                entry(&approver, approver_endpoint),
-
-            ],
+            vec![entry(&approver, approver_endpoint)],
         );
         let governance_heads = current_manifest.id_body.governance_heads.clone();
         let governance = vec![authorize_approver.clone(), authorization.clone()];

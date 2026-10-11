@@ -724,14 +724,18 @@ impl PreparedBootstrap {
         opened: &OpenedBootstrapRef<'_>,
         governance: &[GovernanceEnvelope],
     ) -> Result<Self, PairingBootstrapStoreError> {
-        opened.bundle.validate_pairing_shape().map_err(|_| PairingBootstrapStoreError::InvalidBootstrap)?;
+        opened
+            .bundle
+            .validate_pairing_shape()
+            .map_err(|_| PairingBootstrapStoreError::InvalidBootstrap)?;
         Self::from_installed_artifact(opened, governance)
     }
 
     /// Validate an installed signed artifact's shape, exact closure and derived
     /// authority without re-running admission rules for a new pairing session.
     fn from_installed_artifact(
-        opened: &OpenedBootstrapRef<'_>, governance: &[GovernanceEnvelope],
+        opened: &OpenedBootstrapRef<'_>,
+        governance: &[GovernanceEnvelope],
     ) -> Result<Self, PairingBootstrapStoreError> {
         let bundle = opened.bundle;
         let bootstrap_hash = derive_pairing_bootstrap_hash(bundle)

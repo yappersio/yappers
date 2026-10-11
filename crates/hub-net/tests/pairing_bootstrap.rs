@@ -274,7 +274,9 @@ struct GovernanceProvider {
 }
 
 impl PairingGovernanceProvider for GovernanceProvider {
-    async fn accept_activation(&self, _activation: &GovernanceEnvelope) -> bool { true }
+    async fn accept_activation(&self, _activation: &GovernanceEnvelope) -> bool {
+        true
+    }
 
     async fn governance_pages(
         &self,
@@ -567,10 +569,7 @@ impl Fixture {
             mailbox,
             2,
             authorization.unsigned.governance_op_id,
-            vec![
-                entry(&approver, approver_endpoint),
-
-            ],
+            vec![entry(&approver, approver_endpoint)],
         );
         let bundle = PairingBootstrapBundle {
             version: WireVersion::new(),
