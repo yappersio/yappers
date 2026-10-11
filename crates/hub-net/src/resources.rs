@@ -383,11 +383,33 @@ pub struct ProtocolLimits {
     /// The connection-wide receive window a connection of this protocol
     /// keeps; `None` keeps the endpoint's.
     pub receive_window_bytes: Option<u32>,
+    /// The share of the inbound connections that peers the router does not
+    /// know (R-NET-1) may hold; `None` when they count like anyone else.
+    pub stranger_connections: Option<StrangerConnections>,
+    /// BE-01: the protocol grants [`Self::max_uni_streams`] and
+    /// [`Self::receive_window_bytes`] only once its handshake authenticated
+    /// the peer ([`HubConnection::handshake_succeeded`]); until then the
+    /// connection keeps the endpoint's, which allow no unidirectional stream.
+    pub streams_after_handshake: bool,
     pub post_alpn_accept_timeout: Duration,
     pub handler_timeout: Option<Duration>,
     pub connection_timeout: Duration,
     pub frame_read_timeout: Duration,
     pub frame_write_timeout: Duration,
+}
+
+/// What the strangers -- peers a router's known peers do not name -- may
+/// hold of one protocol's inbound connections together
+/// ([`ProtocolLimits::stranger_connections`]), so throwaway endpoint ids
+/// cannot keep the known peers out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StrangerConnections {
+    /// All strangers together.
+    pub total: usize,
+    /// Strangers from one source address prefix.
+    pub per_source: usize,
+    /// Relayed strangers together, which name no address.
+    pub relayed: usize,
 }
 
 impl ProtocolLimits {
@@ -519,6 +541,8 @@ impl ProtocolLimits {
             max_bi_streams: max_streams,
             max_uni_streams: 0,
             receive_window_bytes: None,
+            stranger_connections: None,
+            streams_after_handshake: false,
             post_alpn_accept_timeout: Duration::from_secs(handshake_seconds),
             handler_timeout: Some(Duration::from_secs(connection_seconds)),
             connection_timeout: Duration::from_secs(connection_seconds),
@@ -620,13 +644,22 @@ impl ProtocolLimits {
     /// [`STREAM_MAX_UNI_STREAMS`] frame streams of a share's video and
     /// sound each way while a screen share runs, all of a connection's
     /// streams buffering at most [`STREAM_CONNECTION_RECEIVE_WINDOW_BYTES`]
-    /// unread.
+    /// unread. BE-01: the frame streams and that window come only after the
+    /// call's handshake, and strangers -- a call comes from a contact, whom
+    /// the router knows -- hold at most four of the sixteen connections, two
+    /// from one place and two relayed.
     const fn live_audio() -> Self {
         let max_uni_streams = STREAM_MAX_UNI_STREAMS as usize;
         let mut limits = Self::new_long_lived(16, 2, 16 + 2 * max_uni_streams, 10, 7_200, 10, 10);
         limits.max_bi_streams = 1;
         limits.max_uni_streams = max_uni_streams;
         limits.receive_window_bytes = Some(STREAM_CONNECTION_RECEIVE_WINDOW_BYTES);
+        limits.stranger_connections = Some(StrangerConnections {
+            total: 4,
+            per_source: 2,
+            relayed: 2,
+        });
+        limits.streams_after_handshake = true;
         limits
     }
 }
@@ -670,6 +703,9 @@ pub struct ProtocolRuntime {
     inbound_connections: Arc<Mutex<HashMap<EndpointId, usize>>>,
     inbound_ips: Arc<Mutex<HashMap<IpAddr, usize>>>,
     inbound_sources: Option<Arc<SourceAddressBudget>>,
+    /// The strangers' share and its per-source budget, when the protocol
+    /// sets one.
+    strangers: Option<(Arc<Semaphore>, Arc<SourceAddressBudget>)>,
     streams: Arc<Semaphore>,
 }
 
@@ -684,6 +720,12 @@ impl ProtocolRuntime {
             inbound_sources: limits
                 .max_inbound_connections_per_source
                 .map(|limit| SourceAddressBudget::new(limit, limit)),
+            strangers: limits.stranger_connections.map(|strangers| {
+                (
+                    Arc::new(Semaphore::new(strangers.total)),
+                    SourceAddressBudget::new(strangers.per_source, strangers.relayed),
+                )
+            }),
             streams: Arc::new(Semaphore::new(limits.max_streams)),
         }
     }
@@ -701,11 +743,14 @@ impl ProtocolRuntime {
     }
 
     /// Acquires bounded inbound capacity after Iroh authenticated
-    /// `endpoint_id`, reached directly from `direct_ip` or relayed (`None`).
+    /// `endpoint_id`, reached directly from `direct_ip` or relayed (`None`);
+    /// a peer the router does not know (`known` false) also takes a place in
+    /// the strangers' share, when the protocol sets one.
     pub fn try_acquire_inbound_connection(
         &self,
         endpoint_id: EndpointId,
         direct_ip: Option<IpAddr>,
+        known: bool,
     ) -> Result<InboundConnectionPermit, ProtocolResourceError> {
         let connection = self.try_acquire_connection()?;
         let mut counts = self
@@ -717,6 +762,18 @@ impl ProtocolRuntime {
         {
             return Err(ProtocolResourceError::EndpointConnectionLimit);
         }
+        let stranger = match (&self.strangers, known) {
+            (Some((total, sources)), false) => {
+                let place = Arc::clone(total)
+                    .try_acquire_owned()
+                    .map_err(|_| ProtocolResourceError::StrangerConnectionLimit)?;
+                let source = sources
+                    .try_acquire(direct_ip)
+                    .ok_or(ProtocolResourceError::StrangerConnectionLimit)?;
+                Some((place, source))
+            }
+            _ => None,
+        };
         let source = match &self.inbound_sources {
             Some(budget) => Some(
                 budget
@@ -748,6 +805,7 @@ impl ProtocolRuntime {
             ip,
             inbound_ips: self.inbound_ips.clone(),
             _source: source,
+            _stranger: stranger,
         })
     }
 
@@ -768,6 +826,7 @@ pub struct InboundConnectionPermit {
     ip: Option<IpAddr>,
     inbound_ips: Arc<Mutex<HashMap<IpAddr, usize>>>,
     _source: Option<SourceAddressPermit>,
+    _stranger: Option<(OwnedSemaphorePermit, SourceAddressPermit)>,
 }
 
 impl Drop for InboundConnectionPermit {
@@ -1161,6 +1220,52 @@ mod source_address_budget_tests {
         );
     }
 
+    /// BE-01 follow-up: strangers hold at most their share of the live-audio
+    /// connections -- two from one place, two relayed, four in all -- and
+    /// known peers keep the rest.
+    #[test]
+    fn live_audio_strangers_keep_to_their_share_and_known_peers_keep_the_rest() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::LiveAudio);
+        assert!(limits.streams_after_handshake);
+        let runtime = ProtocolRuntime::new(limits);
+        let peer = |marker: u8| iroh::SecretKey::from_bytes(&[marker; 32]).public();
+        let stranger = |marker: u8, source: Option<IpAddr>| {
+            runtime.try_acquire_inbound_connection(peer(marker), source, false)
+        };
+        let first = stranger(1, ip("198.51.100.7")).unwrap();
+        let _second = stranger(2, ip("198.51.100.7")).unwrap();
+        assert_eq!(
+            stranger(3, ip("198.51.100.7")).unwrap_err(),
+            ProtocolResourceError::StrangerConnectionLimit
+        );
+        let _relayed = (stranger(4, None).unwrap(), stranger(5, None).unwrap());
+        assert_eq!(
+            stranger(6, None).unwrap_err(),
+            ProtocolResourceError::StrangerConnectionLimit
+        );
+        assert_eq!(
+            stranger(7, ip("203.0.113.7")).unwrap_err(),
+            ProtocolResourceError::StrangerConnectionLimit,
+            "four strangers fill their share"
+        );
+        let known = (0..limits.max_connections - 4)
+            .map(|index| {
+                runtime
+                    .try_acquire_inbound_connection(peer(20 + index as u8), None, true)
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            runtime
+                .try_acquire_inbound_connection(peer(60), None, true)
+                .unwrap_err(),
+            ProtocolResourceError::ConnectionLimit
+        );
+        drop(first);
+        assert!(stranger(7, ip("203.0.113.7")).is_ok());
+        drop(known);
+    }
+
     #[test]
     fn restore_rendezvous_admits_one_connection_per_source() {
         let limits = ProtocolLimits::for_protocol(HubProtocol::RestoreRendezvous);
@@ -1168,33 +1273,33 @@ mod source_address_budget_tests {
         let runtime = ProtocolRuntime::new(limits);
         let peer = |marker: u8| iroh::SecretKey::from_bytes(&[marker; 32]).public();
         let held = runtime
-            .try_acquire_inbound_connection(peer(10), ip("198.51.100.7"))
+            .try_acquire_inbound_connection(peer(10), ip("198.51.100.7"), true)
             .unwrap();
         assert_eq!(
             runtime
-                .try_acquire_inbound_connection(peer(11), ip("198.51.100.8"))
+                .try_acquire_inbound_connection(peer(11), ip("198.51.100.8"), true)
                 .unwrap_err(),
             ProtocolResourceError::SourceConnectionLimit,
             "a second endpoint id from the same place waits"
         );
         let relayed = runtime
-            .try_acquire_inbound_connection(peer(12), None)
+            .try_acquire_inbound_connection(peer(12), None, true)
             .unwrap();
         assert_eq!(
             runtime
-                .try_acquire_inbound_connection(peer(13), None)
+                .try_acquire_inbound_connection(peer(13), None, true)
                 .unwrap_err(),
             ProtocolResourceError::SourceConnectionLimit
         );
         assert!(
             runtime
-                .try_acquire_inbound_connection(peer(14), ip("203.0.113.7"))
+                .try_acquire_inbound_connection(peer(14), ip("203.0.113.7"), true)
                 .is_ok()
         );
         drop((held, relayed));
         assert!(
             runtime
-                .try_acquire_inbound_connection(peer(11), ip("198.51.100.8"))
+                .try_acquire_inbound_connection(peer(11), ip("198.51.100.8"), true)
                 .is_ok(),
             "a released slot admits the next one"
         );
@@ -1215,44 +1320,48 @@ mod source_address_budget_tests {
         let held = (0..per_source)
             .map(|index| {
                 runtime
-                    .try_acquire_inbound_connection(peer(10 + index as u8), ip("198.51.100.7"))
+                    .try_acquire_inbound_connection(
+                        peer(10 + index as u8),
+                        ip("198.51.100.7"),
+                        true,
+                    )
                     .unwrap()
             })
             .collect::<Vec<_>>();
         assert_eq!(
             runtime
-                .try_acquire_inbound_connection(peer(60), ip("198.51.100.8"))
+                .try_acquire_inbound_connection(peer(60), ip("198.51.100.8"), true)
                 .unwrap_err(),
             ProtocolResourceError::SourceConnectionLimit
         );
         let other = runtime
-            .try_acquire_inbound_connection(peer(61), ip("203.0.113.7"))
+            .try_acquire_inbound_connection(peer(61), ip("203.0.113.7"), true)
             .expect("a different address still gets a slot");
         // Released first, so the relayed checks below stay under the global cap.
         drop((held, other));
         let relayed = (0..per_source)
             .map(|index| {
                 runtime
-                    .try_acquire_inbound_connection(peer(70 + index as u8), None)
+                    .try_acquire_inbound_connection(peer(70 + index as u8), None, true)
                     .unwrap()
             })
             .collect::<Vec<_>>();
         assert_eq!(
             runtime
-                .try_acquire_inbound_connection(peer(90), None)
+                .try_acquire_inbound_connection(peer(90), None, true)
                 .unwrap_err(),
             ProtocolResourceError::SourceConnectionLimit
         );
         assert!(
             runtime
-                .try_acquire_inbound_connection(peer(91), ip("198.51.100.7"))
+                .try_acquire_inbound_connection(peer(91), ip("198.51.100.7"), true)
                 .is_ok(),
             "a full relayed bucket leaves direct sources their own slots"
         );
         drop(relayed);
         assert!(
             runtime
-                .try_acquire_inbound_connection(peer(92), None)
+                .try_acquire_inbound_connection(peer(92), None, true)
                 .is_ok()
         );
     }
@@ -1704,6 +1813,8 @@ pub enum ProtocolResourceError {
     IpConnectionLimit,
     #[error("protocol inbound connection limit reached for one source prefix or relayed sources")]
     SourceConnectionLimit,
+    #[error("protocol inbound connection limit reached for peers the router does not know")]
+    StrangerConnectionLimit,
     #[error("protocol stream limit reached")]
     StreamLimit,
     #[error("admitted pairing pre-authorization session limit reached")]
@@ -1814,15 +1925,7 @@ impl HubDialer {
         )
         .await
         .map_err(|_| HubConnectError::Timeout)??;
-        connection.set_max_concurrent_bi_streams(iroh::endpoint::VarInt::from_u32(
-            self.runtime.limits().max_bi_streams as u32,
-        ));
-        connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(
-            self.runtime.limits().max_uni_streams as u32,
-        ));
-        if let Some(window) = self.runtime.limits().receive_window_bytes {
-            connection.set_receive_window(iroh::endpoint::VarInt::from_u32(window));
-        }
+        apply_connection_limits(&connection, self.runtime.limits());
         if let Some(events) = &self.connection_events {
             events.emit(HubConnectionEvent::ConnectionEstablished {
                 remote_id: connection.remote_id(),
@@ -1871,6 +1974,27 @@ impl From<crate::AlpnConnectError> for HubConnectError {
             crate::AlpnConnectError::PeerLacksProtocol(refusal) => Self::PeerLacksProtocol(refusal),
             crate::AlpnConnectError::Connect(error) => Self::Connect(error),
         }
+    }
+}
+
+/// Sets `connection`'s stream limits and receive window from `limits`:
+/// all of them, or only its bidirectional streams for a protocol that grants
+/// the rest once its handshake succeeded.
+pub(crate) fn apply_connection_limits(connection: &Connection, limits: ProtocolLimits) {
+    connection.set_max_concurrent_bi_streams(iroh::endpoint::VarInt::from_u32(
+        limits.max_bi_streams as u32,
+    ));
+    if !limits.streams_after_handshake {
+        grant_streams(connection, limits);
+    }
+}
+
+fn grant_streams(connection: &Connection, limits: ProtocolLimits) {
+    connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(
+        limits.max_uni_streams as u32,
+    ));
+    if let Some(window) = limits.receive_window_bytes {
+        connection.set_receive_window(iroh::endpoint::VarInt::from_u32(window));
     }
 }
 
@@ -1930,6 +2054,16 @@ impl HubConnection {
     #[must_use]
     pub fn remote_id(&self) -> iroh::EndpointId {
         self.inner.remote_id()
+    }
+
+    /// BE-01: the protocol's handshake authenticated the peer. A protocol
+    /// that grants its unidirectional streams and receive window only then
+    /// ([`ProtocolLimits::streams_after_handshake`]) grants them now.
+    pub fn handshake_succeeded(&self) {
+        let limits = self.runtime.limits();
+        if limits.streams_after_handshake {
+            grant_streams(&self.inner, limits);
+        }
     }
 
     /// Waits until the authenticated Iroh connection closes.

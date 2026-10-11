@@ -32,7 +32,7 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
     EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener,
-    voice_link::MemoryVoiceNetwork,
+    voice_link::{MAX_PENDING_VOICE_LINKS, MemoryVoiceNetwork},
 };
 use hub_store::LocalIdentity;
 use tokio::{sync::mpsc, time::Instant};
@@ -286,10 +286,15 @@ async fn session_with_owner(
 
 fn attach_transport(network: &MemoryVoiceNetwork, account: &TestAccount) {
     let listener = network.listen(account.endpoint());
-    let (inbound, receiver) = mpsc::unbounded_channel();
+    let capacity = voice_links::voice_link_capacity(&account.app);
+    let (inbound, receiver) = mpsc::channel(MAX_PENDING_VOICE_LINKS);
     tokio::spawn(async move {
         while let Ok(link) = listener.accept().await {
-            if inbound.send(link).is_err() {
+            // As the router admits them: every test peer is a Space member.
+            let Some(link) = capacity.admit_inbound(link, true) else {
+                continue;
+            };
+            if inbound.send(link).await.is_err() {
                 return;
             }
         }

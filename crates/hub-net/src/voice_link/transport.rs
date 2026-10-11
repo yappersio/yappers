@@ -3,23 +3,27 @@
 //! reports its connection's current path and statistics, over real Iroh here
 //! and over [`super::MemoryVoiceNetwork`] in tests.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    net::IpAddr,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use hub_core::{
     limits::{STREAM_CONNECTION_RECEIVE_WINDOW_BYTES, STREAM_MAX_UNI_STREAMS},
-    voice_link::VOICE_LINK_ALPN,
+    voice_link::{VOICE_LINK_ALPN, VoiceLinkCloseReason},
 };
-use iroh::{
-    endpoint::{Connection, PathList, SendDatagramError, VarInt},
-    protocol::{AcceptError, ProtocolHandler},
-};
+use iroh::endpoint::{Connection, PathList, SendDatagramError, VarInt};
 use n0_future::StreamExt;
 use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
 };
 
-use super::video::{CONTROL_STREAM_PRIORITY, VideoSendStream};
+use super::{
+    InboundVoiceLink, MAX_PENDING_VOICE_LINKS, VoiceLinkCapacity,
+    video::{CONTROL_STREAM_PRIORITY, VideoSendStream},
+};
 use crate::{
     AuthenticatedTransportPeer, HubTransportPath, IrohEndpoint, IrohEndpointAddr,
     scoped_link::{
@@ -60,6 +64,11 @@ pub trait VoiceLinkTransport: ScopedLink {
 
     /// T13: the connection's path and its QUIC statistics, read now.
     fn stats(&self) -> VoiceLinkStats;
+
+    /// BE-01: the link's handshake succeeded. Only from now on may the peer
+    /// open [`STREAM_MAX_UNI_STREAMS`] frame streams on the connection, and
+    /// only now is its path followed: an unauthenticated peer gets neither.
+    fn opened(&self) {}
 }
 
 /// T13: what a voice link's connection reports of its selected path, read
@@ -115,88 +124,103 @@ impl VoiceLinkDialer for IrohVoiceLinkDialer {
         Box::pin(async move {
             let connection =
                 crate::peer_protocol::connect_alpn(&self.endpoint, remote, VOICE_LINK_ALPN).await?;
-            allow_video_streams(&connection);
             Ok(Arc::new(IrohVoiceLink::new(connection)) as Arc<dyn VoiceLinkTransport>)
         })
     }
 }
 
-/// An Iroh [`ProtocolHandler`] for [`VOICE_LINK_ALPN`] that hands every
-/// accepted connection to its paired channel, registered on the shared
-/// router with [`crate::HubRouterBuilder::accept_voice_link`]. Whoever holds
-/// the receiver must keep draining it and pass each link to
-/// [`super::accept_voice_link`], which applies the link cap; a link left
-/// queued holds its connection open, unanswered.
+/// The [`VOICE_LINK_ALPN`] handler a device registers on its shared router
+/// with [`crate::HubRouterBuilder::accept_voice_link`]. Every connection is
+/// first admitted into the device's [`VoiceLinkCapacity`] (BE-01,
+/// [`VoiceLinkCapacity::admit_inbound`]), before anything else is done for
+/// it; an admitted one goes to the paired channel, which holds no more than
+/// the pending links' budget. Whoever holds the receiver must keep draining
+/// it and pass each link to [`super::accept_voice_link`]. Dropping the
+/// receiver closes every connection it held or would have taken.
 #[derive(Debug)]
 pub struct IrohVoiceLinkAcceptHandler {
-    sender: mpsc::UnboundedSender<Arc<dyn VoiceLinkTransport>>,
+    sender: mpsc::Sender<InboundVoiceLink>,
+    capacity: VoiceLinkCapacity,
 }
 
 impl IrohVoiceLinkAcceptHandler {
+    /// A handler admitting into `capacity`, the one its device's dials and
+    /// accepts share, and the receiver of the links it admits.
     #[must_use]
-    pub fn channel() -> (Self, mpsc::UnboundedReceiver<Arc<dyn VoiceLinkTransport>>) {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        (Self { sender }, receiver)
+    pub fn channel(capacity: VoiceLinkCapacity) -> (Self, mpsc::Receiver<InboundVoiceLink>) {
+        let (sender, receiver) = mpsc::channel(MAX_PENDING_VOICE_LINKS);
+        (Self { sender, capacity }, receiver)
     }
-}
 
-impl ProtocolHandler for IrohVoiceLinkAcceptHandler {
-    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        allow_video_streams(&connection);
+    /// Admits `connection`, `known` when the router's owner knows its peer
+    /// (R-NET-1), queues it, and holds the router's handle to it for the
+    /// link's lifetime: until it closes or nobody drains the queue.
+    pub(crate) async fn accept_admitted(&self, connection: Connection, known: bool) {
         let link: Arc<dyn VoiceLinkTransport> = Arc::new(IrohVoiceLink::new(connection.clone()));
-        if self.sender.send(link).is_err() {
-            // Nobody accepts voice links; let the connection close.
-            return Ok(());
+        let Some(inbound) = self.capacity.admit_inbound(link, known) else {
+            return;
+        };
+        if self.sender.try_send(inbound).is_err() {
+            // Dropping the refused link closed its connection.
+            return;
         }
-        // Keep the router's handle, and with it the connection, for the
-        // link's whole lifetime.
-        let _ = connection.closed().await;
-        Ok(())
+        tokio::select! {
+            _ = connection.closed() => {}
+            () = self.sender.closed() => {
+                connection.close(
+                    VarInt::from_u32(u32::from(VoiceLinkCloseReason::DONE.code())),
+                    b"voice links closed",
+                );
+            }
+        }
     }
 }
 
 /// A voice link over one Iroh connection: the scoped link's streams, the
-/// connection's datagrams, and a task that follows its selected path.
+/// connection's datagrams, and, once open, a task that follows its selected
+/// path.
 struct IrohVoiceLink {
     link: IrohScopedLink,
-    path: watch::Receiver<HubTransportPath>,
-    path_task: JoinHandle<()>,
+    path: Arc<watch::Sender<HubTransportPath>>,
+    path_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl IrohVoiceLink {
     fn new(connection: Connection) -> Self {
-        let (sender, path) = watch::channel(selected_path(&connection.paths()));
-        let watched = connection.clone();
-        let path_task = tokio::spawn(async move {
-            // Ends when the connection closes.
-            let mut snapshots = watched.paths_stream();
-            while let Some(paths) = snapshots.next().await {
-                let current = selected_path(&paths);
-                sender.send_if_modified(|held| {
-                    let changed = *held != current;
-                    *held = current;
-                    changed
-                });
-            }
-        });
+        let path = watch::Sender::new(selected_path(&connection.paths()));
         Self {
             link: IrohScopedLink { connection },
-            path,
-            path_task,
+            path: Arc::new(path),
+            path_task: Mutex::new(None),
         }
     }
 }
 
 impl Drop for IrohVoiceLink {
     fn drop(&mut self) {
-        self.path_task.abort();
+        let task = self
+            .path_task
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(task) = task.take() {
+            task.abort();
+        }
     }
+}
+
+/// Sets `held` to `current`, telling its followers only of a change.
+fn publish_path(held: &watch::Sender<HubTransportPath>, current: HubTransportPath) {
+    held.send_if_modified(|held| {
+        let changed = *held != current;
+        *held = current;
+        changed
+    });
 }
 
 /// T13: lets the peer hold up to [`STREAM_MAX_UNI_STREAMS`] frame streams
 /// of a share open on `connection`, the endpoint allowing none by default,
-/// and bounds what all of the connection's streams buffer unread to
-/// [`STREAM_CONNECTION_RECEIVE_WINDOW_BYTES`].
+/// and raises what all of the connection's streams may buffer unread from
+/// the endpoint's window to [`STREAM_CONNECTION_RECEIVE_WINDOW_BYTES`].
 fn allow_video_streams(connection: &Connection) {
     connection.set_max_concurrent_uni_streams(VarInt::from_u32(STREAM_MAX_UNI_STREAMS));
     connection.set_receive_window(VarInt::from_u32(STREAM_CONNECTION_RECEIVE_WINDOW_BYTES));
@@ -262,6 +286,10 @@ impl ScopedLink for IrohVoiceLink {
     fn closed(&self) -> ScopedLinkFuture<'_, ScopedLinkClosed> {
         self.link.closed()
     }
+
+    fn source_ip(&self) -> Option<IpAddr> {
+        self.link.source_ip()
+    }
 }
 
 impl VoiceLinkTransport for IrohVoiceLink {
@@ -292,7 +320,7 @@ impl VoiceLinkTransport for IrohVoiceLink {
     }
 
     fn path(&self) -> watch::Receiver<HubTransportPath> {
-        self.path.clone()
+        self.path.subscribe()
     }
 
     fn open_uni(
@@ -344,5 +372,26 @@ impl VoiceLinkTransport for IrohVoiceLink {
                 sent_bytes: 0,
             },
         }
+    }
+
+    fn opened(&self) {
+        let mut task = self
+            .path_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if task.is_some() {
+            return;
+        }
+        allow_video_streams(&self.link.connection);
+        let watched = self.link.connection.clone();
+        publish_path(&self.path, selected_path(&watched.paths()));
+        let held = Arc::clone(&self.path);
+        *task = Some(tokio::spawn(async move {
+            // Ends when the connection closes.
+            let mut snapshots = watched.paths_stream();
+            while let Some(paths) = snapshots.next().await {
+                publish_path(&held, selected_path(&paths));
+            }
+        }));
     }
 }

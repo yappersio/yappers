@@ -53,19 +53,29 @@
 //!
 //! A device holds at most [`MAX_VOICE_LINKS`] links, dialed and accepted
 //! together, counted by one [`VoiceLinkCapacity`]: a dial beyond it fails
-//! locally and an inbound link beyond it is answered `BUSY` with a retry
-//! hint.
+//! locally and an inbound link beyond it is refused `BUSY`, which its
+//! initiator takes with a retry hint. Only an authorized peer takes a place:
+//! an inbound link waits for its handshake among a bounded number of pending
+//! links, by a deadline, with nothing allocated for it before its admission
+//! (BE-01, see [`VoiceLinkCapacity::admit_inbound`]).
 
+mod admission;
 mod link;
 mod memory;
 mod transport;
 mod video;
 
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 
+pub use admission::{
+    InboundVoiceLink, MAX_PENDING_VOICE_LINKS, MAX_PENDING_VOICE_LINKS_PER_ENDPOINT,
+    MAX_RELAYED_STRANGER_PENDING_VOICE_LINKS, MAX_STRANGER_PENDING_VOICE_LINKS,
+    MAX_STRANGER_PENDING_VOICE_LINKS_PER_ADDRESS, MEMBER_VOICE_LINK_DEADLINE,
+    STRANGER_VOICE_LINK_DEADLINE,
+};
 pub use link::{
     VOICE_LINK_HANDSHAKE_TIMEOUT, VoiceLink, VoiceLinkAuthority, VoiceLinkControl, VoiceLinkError,
     VoiceLinkParticipant, accept_voice_link, dial_voice_link,
@@ -88,11 +98,13 @@ pub use video::{
 /// call of 75 (P-VOICE-FORWARDERS), and one media forwarder.
 pub const MAX_VOICE_LINKS: usize = 75;
 
-/// Counts the voice links one device holds, dialed and accepted alike. Share
-/// one per device between its dials and its accepts.
+/// Counts the voice links one device holds, dialed and accepted alike, and
+/// (BE-01) the inbound links it admitted that are not open yet. Share one
+/// per device between its dials, its router and its accepts.
 #[derive(Clone, Debug, Default)]
 pub struct VoiceLinkCapacity {
     held: Arc<AtomicUsize>,
+    pending: Arc<Mutex<admission::PendingCounts>>,
 }
 
 impl VoiceLinkCapacity {

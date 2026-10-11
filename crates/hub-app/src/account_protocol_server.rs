@@ -231,7 +231,10 @@ impl AccountProtocolServer {
         let (join_preview_handler, join_preview_receiver) = IrohScopedAcceptHandler::channel();
         // Plan slice V5b: voice links get their own ALPN on the same router;
         // the app's voice links drain the receiver once the router runs.
-        let (voice_link_handler, voice_link_receiver) = IrohVoiceLinkAcceptHandler::channel();
+        // BE-01: the router admits each link into the device's capacity
+        // before anything is done for it.
+        let (voice_link_handler, voice_link_receiver) =
+            IrohVoiceLinkAcceptHandler::channel(crate::scoped_room::voice_link_capacity(&app));
         let manifest_refresh_route = prepared_card.map(|prepared| {
             let card = prepared.card();
             ManifestRefreshRoute::new(

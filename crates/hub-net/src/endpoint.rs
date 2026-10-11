@@ -22,6 +22,10 @@ use iroh::{
 use crate::relays::{RelayChoice, RelayTls};
 
 const TRANSPORT_MAX_BIDI_STREAMS: u32 = 8;
+/// One stream's receive window: QUIC's default, the bandwidth-delay product
+/// of 100 Mbit/s at a 100 ms round trip, pinned so the connection window
+/// below stays sized against it.
+const TRANSPORT_STREAM_RECEIVE_WINDOW_BYTES: u32 = 1_250_000;
 const TRANSPORT_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const TRANSPORT_DATAGRAM_RECEIVE_BUFFER_BYTES: usize = 64 * 1024;
 const TRANSPORT_DATAGRAM_SEND_BUFFER_BYTES: usize = 16 * 1024;
@@ -283,11 +287,18 @@ pub enum EndpointHintError {
 
 /// Every connection starts refusing unidirectional streams; a voice link or a
 /// live-audio connection raises its own limit to `STREAM_MAX_UNI_STREAMS`
-/// for a screen share's video frames (T13), and no other protocol does.
+/// for a screen share's video frames (T13), and no other protocol does, each
+/// only once its handshake authenticated the peer. BE-01: every connection
+/// buffers at most `CONNECTION_RECEIVE_WINDOW_BYTES` unread, all its streams
+/// together, until such a protocol raises it.
 fn hub_transport_config() -> QuicTransportConfig {
     QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(VarInt::from_u32(TRANSPORT_MAX_BIDI_STREAMS))
         .max_concurrent_uni_streams(VarInt::from_u32(0))
+        .stream_receive_window(VarInt::from_u32(TRANSPORT_STREAM_RECEIVE_WINDOW_BYTES))
+        .receive_window(VarInt::from_u32(
+            hub_core::limits::CONNECTION_RECEIVE_WINDOW_BYTES,
+        ))
         .datagram_receive_buffer_size(Some(TRANSPORT_DATAGRAM_RECEIVE_BUFFER_BYTES))
         .datagram_send_buffer_size(TRANSPORT_DATAGRAM_SEND_BUFFER_BYTES)
         .max_idle_timeout(Some(

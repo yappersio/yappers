@@ -129,12 +129,10 @@ async fn authenticated_media_and_command_flood_preserves_actual_playout_flush_re
                 &remote_authority
             ),
             async {
-                accept_voice_link(
-                    incoming.accept().await.unwrap(),
-                    &capacity,
-                    &local_authority,
-                )
-                .await
+                let inbound = capacity
+                    .admit_inbound(incoming.accept().await.unwrap(), true)
+                    .unwrap();
+                accept_voice_link(inbound, &local_authority).await
             }
         );
         pairs.push((Arc::new(accepted.unwrap()), Arc::new(dialed.unwrap())));

@@ -111,6 +111,8 @@ impl<S: LiveAudioResponderService> crate::HubProtocolHandler for LiveAudioProtoc
         )
         .await
         .map_err(AcceptError::from_err)?;
+        // BE-01: a share's frame streams only for an authenticated peer.
+        connection.handshake_succeeded();
         self.service
             .run_session(LiveAudioSession::new(connection, established))
             .await
@@ -162,6 +164,7 @@ impl<A: AudioSessionInitiatorAuth> LiveAudioClient<A> {
             self.auth.as_ref(),
         )
         .await?;
+        connection.handshake_succeeded();
         Ok(LiveAudioSession::new(connection, established))
     }
 }
