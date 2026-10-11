@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::{
-    DataDir, StoreError, StoreResult,
+    DataDir, StoreResult,
     data_dir::InstanceLock,
     room_scoped_admission::{RelayedDurability, RoomScopedClosureCache},
     schema_init,
@@ -15,7 +15,9 @@ const DATABASE_FILE: &str = "hub.redb";
 
 pub struct Store {
     data_dir: DataDir,
-    database: redb::Database,
+    /// The redb database, opened again in place after an I/O error (SW-16,
+    /// see [`crate::database_handle`]).
+    database: crate::database_handle::DatabaseHandle,
     pub(crate) vault_guard: Mutex<()>,
     pub(crate) account_backup_guard: Mutex<()>,
     pub(crate) mirror_source_observer:
@@ -60,7 +62,24 @@ impl Store {
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
         let data_dir = DataDir::resolve(data_dir)?;
         let instance_lock = data_dir.lock()?;
-        let database = open_database(&data_dir)?;
+        let database =
+            crate::database_handle::DatabaseHandle::open(data_dir.path().join(DATABASE_FILE))?;
+        Self::finish_open(data_dir, database, instance_lock)
+    }
+
+    /// Test-only: [`Self::open`], every database write failing as on a full
+    /// disk while `write_fault` is on.
+    #[cfg(test)]
+    pub(crate) fn open_with_write_fault(
+        data_dir: &Path,
+        write_fault: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> StoreResult<Self> {
+        let data_dir = DataDir::resolve(Some(data_dir))?;
+        let instance_lock = data_dir.lock()?;
+        let database = crate::database_handle::DatabaseHandle::open_with_write_fault(
+            data_dir.path().join(DATABASE_FILE),
+            write_fault,
+        )?;
         Self::finish_open(data_dir, database, instance_lock)
     }
 
@@ -70,7 +89,7 @@ impl Store {
     /// [`Self::run_deferred_audits`] after the open.
     fn finish_open(
         data_dir: DataDir,
-        database: redb::Database,
+        database: crate::database_handle::DatabaseHandle,
         instance_lock: InstanceLock,
     ) -> StoreResult<Self> {
         let store = Self {
@@ -96,8 +115,8 @@ impl Store {
         crate::account_restore::recover_pending(&store)?;
         crate::identity_init::marker::audit(&store)?;
         crate::account_backup::reconcile(&store)?;
-        crate::pairing_bootstrap::state::audit(&store.database)?;
-        crate::pairing_bootstrap::audit_pairing_bootstraps(&store.database)?;
+        crate::pairing_bootstrap::state::audit(store.database())?;
+        crate::pairing_bootstrap::audit_pairing_bootstraps(store.database())?;
         store.run_open_checks();
         store.recover_process_leases();
         Ok(store)
@@ -114,7 +133,7 @@ impl Store {
     }
 
     pub fn schema_version(&self) -> StoreResult<u64> {
-        schema_init::read_version(&self.database)
+        schema_init::read_version(self.database())
     }
 
     #[must_use]
@@ -283,7 +302,21 @@ impl Store {
     }
 
     pub(crate) fn database(&self) -> &redb::Database {
-        &self.database
+        self.database.get()
+    }
+
+    /// How many times the database was opened again in place after an I/O
+    /// error (a full disk, say) since the store opened (SW-16).
+    #[must_use]
+    pub fn database_reopens(&self) -> u64 {
+        self.database.reopens()
+    }
+
+    /// Why the last attempt to open the database again failed, while none
+    /// has succeeded since (the disk may still be full).
+    #[must_use]
+    pub fn database_reopen_error(&self) -> Option<String> {
+        self.database.last_reopen_error()
     }
 
     /// Test support: takes the store's one writer, says so on `held`, and keeps it until
@@ -294,8 +327,8 @@ impl Store {
         &self,
         held: &std::sync::mpsc::Sender<()>,
         release: &std::sync::mpsc::Receiver<()>,
-    ) -> Result<(), StoreError> {
-        let write = self.database.begin_write()?;
+    ) -> StoreResult<()> {
+        let write = self.database().begin_write()?;
         let _ = held.send(());
         let _ = release.recv_timeout(std::time::Duration::from_secs(30));
         write.abort()?;
@@ -307,9 +340,9 @@ impl Store {
     /// is reported degraded, never fatal.
     fn recover_process_leases(&self) {
         let now_ms = hub_core::time::unix_now_ms_saturating();
-        let content = crate::pins::persistence::recover_process_leases(&self.database, now_ms)
+        let content = crate::pins::persistence::recover_process_leases(self.database(), now_ms)
             .map_err(|error| error.to_string());
-        let physical = crate::physical_blobs::gc::recover_process_leases(&self.database, now_ms)
+        let physical = crate::physical_blobs::gc::recover_process_leases(self.database(), now_ms)
             .map_err(|error| error.to_string());
         let recoveries = [
             ("content_leases", content),
@@ -333,20 +366,4 @@ impl Store {
     pub(crate) fn content_lease_now_ms(&self) -> u64 {
         u64::try_from(self.content_lease_clock.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
-}
-
-fn open_database(data_dir: &DataDir) -> StoreResult<redb::Database> {
-    let database_path = data_dir.path().join(DATABASE_FILE);
-    // Test-only: the bot swarm's full disk (`swarm_hooks`), the same file
-    // backend behind a switch that refuses writes.
-    #[cfg(feature = "swarm-hooks")]
-    let database = crate::swarm_hooks::create_database(&database_path);
-    #[cfg(not(feature = "swarm-hooks"))]
-    let database = redb::Database::create(&database_path);
-    let database = database.map_err(|source| StoreError::DatabaseOpen {
-        path: database_path.clone(),
-        source,
-    })?;
-    schema_init::initialize(&database)?;
-    Ok(database)
 }

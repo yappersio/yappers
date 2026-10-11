@@ -35,6 +35,7 @@ mod content_provider_store;
 mod content_resource_policy;
 mod content_staging;
 mod data_dir;
+mod database_handle;
 mod db;
 mod device_route;
 mod document_recovery;
