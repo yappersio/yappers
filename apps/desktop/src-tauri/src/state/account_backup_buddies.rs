@@ -144,3 +144,29 @@ impl DesktopState {
         result
     }
 }
+
+#[cfg(feature = "swarm-hooks")]
+impl DesktopState {
+    /// Test-only (the bot swarm's backup fault, `swarm_hooks::faults`): every
+    /// backup copy this device holds, its own and its friends', as
+    /// `(owner, version counter, ciphertext hash, bytes)`.
+    pub(crate) fn swarm_held_backups(&self) -> Result<Vec<(String, u64, String, u32)>, String> {
+        let held = self
+            .app
+            .store()
+            .backup_buddies()
+            .held_copies()
+            .map_err(|error| format!("{error:?}"))?;
+        Ok(held
+            .into_iter()
+            .map(|meta| {
+                (
+                    encode_id(meta.owner.as_bytes()),
+                    meta.backup_version.counter,
+                    encode_id(&meta.ciphertext_hash),
+                    meta.file_len,
+                )
+            })
+            .collect())
+    }
+}

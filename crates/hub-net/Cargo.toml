@@ -6,6 +6,12 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# Test-only network faults for the bot swarm (`src/swarm_hooks.rs`): a deny set
+# of peers, duplicated and delayed sends. Off until the swarm sets them; no
+# shipped crate enables the feature.
+swarm-hooks = []
+
 [dependencies]
 bytes = "=1.12.1"
 blake3.workspace = true

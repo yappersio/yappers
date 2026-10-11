@@ -337,11 +337,16 @@ impl Store {
 
 fn open_database(data_dir: &DataDir) -> StoreResult<redb::Database> {
     let database_path = data_dir.path().join(DATABASE_FILE);
-    let database =
-        redb::Database::create(&database_path).map_err(|source| StoreError::DatabaseOpen {
-            path: database_path.clone(),
-            source,
-        })?;
+    // Test-only: the bot swarm's full disk (`swarm_hooks`), the same file
+    // backend behind a switch that refuses writes.
+    #[cfg(feature = "swarm-hooks")]
+    let database = crate::swarm_hooks::create_database(&database_path);
+    #[cfg(not(feature = "swarm-hooks"))]
+    let database = redb::Database::create(&database_path);
+    let database = database.map_err(|source| StoreError::DatabaseOpen {
+        path: database_path.clone(),
+        source,
+    })?;
     schema_init::initialize(&database)?;
     Ok(database)
 }

@@ -1229,7 +1229,7 @@ async fn write_queued(
     failure_tx: mpsc::UnboundedSender<ScopedSyncError>,
 ) {
     while let Some(queued) = shared.next().await {
-        let result = write_with_progress(&mut send, &queued.frame).await;
+        let result = write_queued_frame(&mut send, &queued.frame).await;
         #[cfg(test)]
         count_written(&queued.frame.kind, result.is_ok());
         shared.written(queued.class, queued.encoded_len);
@@ -1238,6 +1238,32 @@ async fn write_queued(
             return;
         }
     }
+}
+
+/// [`write_with_progress`]; with the bot swarm's fault switches
+/// (`hub_net::swarm_hooks`, test-only) a frame carrying ops waits the delay
+/// first and goes out twice, which every reader must keep once.
+async fn write_queued_frame(
+    send: &mut ScopedSendStream,
+    frame: &RoomScopedFrame,
+) -> Result<(), ScopedSyncError> {
+    #[cfg(feature = "swarm-hooks")]
+    {
+        let carries_ops = matches!(
+            frame.kind,
+            RoomScopedFrameKind::GossipPush { .. } | RoomScopedFrameKind::OpsPush { .. }
+        );
+        if carries_ops {
+            hub_net::swarm_hooks::delay_send().await;
+        }
+        write_with_progress(send, frame).await?;
+        if carries_ops && hub_net::swarm_hooks::duplicate_this_send() {
+            write_with_progress(send, frame).await?;
+        }
+        Ok(())
+    }
+    #[cfg(not(feature = "swarm-hooks"))]
+    write_with_progress(send, frame).await
 }
 
 /// Writes `frame` to `send`, failing only when the peer accepts no byte of

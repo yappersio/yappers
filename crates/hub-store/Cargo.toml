@@ -10,6 +10,9 @@ rust-version.workspace = true
 # Diagnostics only tests compile, such as the persisted-row fingerprint; no shipped crate
 # enables it.
 test-support = []
+# Test-only: the bot swarm's full disk (`src/swarm_hooks.rs`), every database
+# write refused while the swarm says so. No shipped crate enables it.
+swarm-hooks = []
 
 [dependencies]
 blake3.workspace = true
