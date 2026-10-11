@@ -7,16 +7,31 @@
 //!
 //! ## Handshake transcript
 //!
-//! `RoomScopedHello` (initiator) <-> `RoomScopedHello` (responder) ->
-//! `RoomScopedTranscript` -> `SignedRoomScopedProof` (initiator) <->
-//! `SignedRoomScopedProof` (responder) -> `AuthorityPage`* (initiator) <->
+//! `RoomScopedHello` (initiator) -> `RoomScopedHello` (responder) ->
+//! `RoomScopedTranscript` -> `SignedRoomScopedProof` (initiator) ->
+//! `SignedRoomScopedProof` (responder) -> `AuthorityPage`* (initiator) ->
 //! `AuthorityPage`* (responder) -> `RoomScopedReady` (responder only). Every
 //! read/write in that sequence happens on the one bidirectional stream
 //! [`ScopedLink::open_bi`]/[`ScopedLink::accept_bi`] returns; nothing here
-//! opens a second stream. The initiator always writes before it reads within
-//! one phase and the responder always reads before it writes, so the
-//! sequence above is safe over any transport buffer size, exactly like the
-//! existing legacy `room_session_transport` handshake this mirrors.
+//! opens a second stream.
+//!
+//! The exchange is half-duplex, in exactly that order: every message has
+//! one writer, and each role runs the sequence as written, so the other
+//! role is reading a message while it is written. The initiator writes
+//! first in every phase; the responder answers only once it has read the
+//! initiator's whole message -- its whole authority closure included, which
+//! it also checks before writing its own (so an unauthorized device never
+//! receives it). Hence at any moment the first message not yet fully
+//! delivered has its writer writing it and its reader reading it: every
+//! earlier message is delivered, so both ends are past it. A writer that
+//! outruns its flow-control window waits only for a reader that is reading,
+//! and the handshake progresses under any window, however small, whatever
+//! either closure's size. (Audit NET-01: both roles used to write their
+//! whole closure before reading the other's, which stalled both writers
+//! once each closure outgrew its window, until the page deadline failed the
+//! attempt; the retry repeated it.) A refusal's `Close` frame goes the one
+//! direction no message is using at that point, so it never queues behind
+//! one.
 //!
 //! The exporter label is [`hub_crypto::ROOM_SCOPED_SESSION_EXPORTER_LABEL`]
 //! and the exporter context is
@@ -339,6 +354,8 @@ pub async fn scoped_session_initiate(
         return Err(abort(&mut send, ScopedSessionError::Unauthorized).await);
     }
 
+    // Audit NET-01: the initiator's whole closure goes first, while the
+    // responder reads it; the responder's comes back only after it.
     write_authority_pages(
         &mut send,
         local_authority.commitment(),
@@ -576,13 +593,10 @@ async fn scoped_session_accept_inner(
     )
     .await?;
 
-    write_authority_pages(
-        &mut send,
-        local_authority.commitment(),
-        local_authority.governance_envelopes(),
-        SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT,
-    )
-    .await?;
+    // Audit NET-01: the responder reads the initiator's whole closure, and
+    // checks it, before it writes a byte of its own (module doc "Handshake
+    // transcript"); the initiator is writing it meanwhile and reads only
+    // once it is done.
     let (peer_commitment, peer_envelopes) =
         match read_authority_pages(&mut recv, SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT).await {
             Ok(value) => value,
@@ -608,6 +622,13 @@ async fn scoped_session_accept_inner(
     if let Err(error) = verify_peer_device(app, &peer_authority, &initiator_hello) {
         return Err(abort(&mut send, error).await);
     }
+    write_authority_pages(
+        &mut send,
+        local_authority.commitment(),
+        local_authority.governance_envelopes(),
+        SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT,
+    )
+    .await?;
     // R-SYNC-6: an account the Space has not admitted leaves nothing in the store; its
     // authority waits in memory for its join's admission.
     if matches!(
