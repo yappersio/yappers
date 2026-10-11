@@ -486,6 +486,10 @@ pub(crate) struct ScopedRoomRuntime {
     /// store, local or a peer's, while its inputs are unchanged; see
     /// [`Self::authority_cache`].
     authority_cache: super::authority_cache::AuthorityCache,
+    /// Audit NET-02 follow-up: the bytes of every account-authority closure
+    /// this app is receiving at once, handshakes and relays together; see
+    /// [`Self::authority_reception`].
+    authority_reception: super::authority_budget::AuthorityReceptionBudget,
     /// ADR 0055 plan slice P3: the local account id, once the store's
     /// identity names one; see [`Self::local_account_id`].
     local_account_id: OnceLock<AccountId>,
@@ -766,6 +770,14 @@ impl ScopedRoomRuntime {
     /// store goes through (`super::authority_cache`).
     pub(super) const fn authority_cache(&self) -> &super::authority_cache::AuthorityCache {
         &self.authority_cache
+    }
+
+    /// Audit NET-02 follow-up: the one budget every closure this app
+    /// receives reserves its declared bytes in (`super::authority_budget`).
+    pub(super) const fn authority_reception(
+        &self,
+    ) -> &super::authority_budget::AuthorityReceptionBudget {
+        &self.authority_reception
     }
 
     /// The local account id (ADR 0055 plan slice P3), read from `store`'s

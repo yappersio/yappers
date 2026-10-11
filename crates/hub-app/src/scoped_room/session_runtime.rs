@@ -360,7 +360,7 @@ use super::{
         establish_and_answer_join_link, establish_and_redeem_join_link, serve_removal_notice,
     },
     join_guard::{JoinWorkError, solve_join_work},
-    scoped_session_initiate,
+    session::{AuthorityAllowance, scoped_session_initiate_within},
     space_directory::{self, DirectoryRecordKey},
     spawn_scoped_sync,
     sweep::ScopedSweeps,
@@ -2176,6 +2176,9 @@ enum OutboundAttemptOutcome {
     /// session protocol with a confirmed refusal (P-FORWARD-COMPAT D7,
     /// `PeerLacksProtocol`): the pair waits out the shortest block left.
     OrdinaryPeerLacksProtocol(Duration),
+    /// An ordinary attempt the handshake refused `BUSY` (audit NET-02
+    /// follow-up): the pair waits at least its `retry_after`.
+    OrdinaryBusy(Duration),
     Redemption(Result<ScopedSyncHandle, ScopedInviteRedemptionError>),
     /// ADR 0055 plan slice S25b2: a caller-driven `redeem_join_link`
     /// attempt. Spawned onto this same `outbound_attempts` `JoinSet`, but
@@ -3071,7 +3074,8 @@ async fn run(
                             }
                             Some(
                                 failed @ (OutboundAttemptOutcome::Ordinary(None)
-                                | OutboundAttemptOutcome::OrdinaryPeerLacksProtocol(_)),
+                                | OutboundAttemptOutcome::OrdinaryPeerLacksProtocol(_)
+                                | OutboundAttemptOutcome::OrdinaryBusy(_)),
                             ) => {
                                 if visit_attempt { priorities.note_visit_end(key.0, false, Instant::now()); }
                                 #[cfg(any(test, feature = "scale-lab"))]
@@ -3079,9 +3083,8 @@ async fn run(
                                     super::metrics::SessionEvent::DialFailed,
                                 );
                                 let floor = match failed {
-                                    OutboundAttemptOutcome::OrdinaryPeerLacksProtocol(block) => {
-                                        Some(block)
-                                    }
+                                    OutboundAttemptOutcome::OrdinaryPeerLacksProtocol(block)
+                                    | OutboundAttemptOutcome::OrdinaryBusy(block) => Some(block),
                                     _ => None,
                                 };
                                 schedule_retry(&mut retries, key, Instant::now(), floor);
@@ -5164,6 +5167,10 @@ fn full_jitter(ceiling: Duration) -> Duration {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum OutboundAttemptFailure {
     PeerLacksProtocol(Duration),
+    /// Audit NET-02 follow-up: the handshake was refused `BUSY` -- the
+    /// peer had no room to receive this device's authority, or this device
+    /// none for the peer's -- asking for this long before the next dial.
+    Busy(Duration),
     Other,
 }
 
@@ -5240,11 +5247,17 @@ pub(super) async fn run_outbound_attempt(
         return Err(OutboundAttemptFailure::Other);
     }
 
+    // Audit NET-02: what the handshakes' authority exchanges earn stretches
+    // both the per-endpoint cap and the whole attempt's deadline.
+    let allowance = AuthorityAllowance::default();
     let dial_each = async {
         let last = endpoint_ids.len().saturating_sub(1);
         // Every endpoint dialed refused the session protocol with a confirmed
         // refusal: the shortest block left; `None` once one failed otherwise.
         let mut blocked: Option<Option<Duration>> = None;
+        // The longest `BUSY` refusal any endpoint answered, should no other
+        // establish a session.
+        let mut busy: Option<Duration> = None;
         for (index, endpoint_id) in endpoint_ids.into_iter().enumerate() {
             let remote = match (hint, peer) {
                 (None, SessionPeer::Member(peer_account_id)) => ordinary_member_destination(
@@ -5271,12 +5284,21 @@ pub(super) async fn run_outbound_attempt(
                     continue;
                 }
             };
-            let dial = dial_and_handshake(&app, &dialer, &device, local_account_id, key, remote);
+            let dial = dial_and_handshake(
+                &app,
+                &dialer,
+                &device,
+                local_account_id,
+                key,
+                remote,
+                &allowance,
+            );
             // An endpoint that never answers must not use up the deadline the
             // peer's other devices need: each but the last gets
             // `ENDPOINT_DIAL_CAP`, the last whatever the deadline leaves.
             let established = if index < last {
-                tokio::time::timeout(ENDPOINT_DIAL_CAP, dial)
+                allowance
+                    .bound(ENDPOINT_DIAL_CAP, dial)
                     .await
                     .unwrap_or(Err(OutboundAttemptFailure::Other))
             } else {
@@ -5290,20 +5312,27 @@ pub(super) async fn run_outbound_attempt(
                         OutboundAttemptFailure::PeerLacksProtocol(block) => {
                             so_far.map(|so_far| so_far.min(block))
                         }
+                        OutboundAttemptFailure::Busy(retry_after) => {
+                            busy = Some(busy.map_or(retry_after, |busy| busy.max(retry_after)));
+                            None
+                        }
                         OutboundAttemptFailure::Other => None,
                     });
                 }
             }
         }
-        Err(match blocked.flatten() {
-            Some(block) => OutboundAttemptFailure::PeerLacksProtocol(block),
-            None => OutboundAttemptFailure::Other,
+        Err(match (blocked.flatten(), busy) {
+            (Some(block), _) => OutboundAttemptFailure::PeerLacksProtocol(block),
+            (None, Some(retry_after)) => OutboundAttemptFailure::Busy(retry_after),
+            (None, None) => OutboundAttemptFailure::Other,
         })
     };
-    let outcome = tokio::time::timeout(SCOPED_SESSION_ESTABLISH_DEADLINE, dial_each).await;
+    let outcome = allowance
+        .bound(SCOPED_SESSION_ESTABLISH_DEADLINE, dial_each)
+        .await;
     match outcome {
-        Ok(Ok((link, session))) => Ok(spawn_scoped_sync(app, link, session, device)),
-        Ok(Err(failure)) => {
+        Some(Ok((link, session))) => Ok(spawn_scoped_sync(app, link, session, device)),
+        Some(Err(failure)) => {
             tracing::debug!(
                 account = ?local_account_id,
                 room = ?room_id,
@@ -5313,7 +5342,7 @@ pub(super) async fn run_outbound_attempt(
             );
             Err(failure)
         }
-        Err(_elapsed) => {
+        None => {
             tracing::debug!(
                 account = ?local_account_id,
                 room = ?room_id,
@@ -5410,6 +5439,7 @@ async fn dial_and_handshake(
     local_account_id: AccountId,
     key: SessionKey,
     remote: IrohEndpointAddr,
+    allowance: &AuthorityAllowance,
 ) -> Result<(Arc<dyn ScopedLink>, EstablishedScopedSession), OutboundAttemptFailure> {
     let link = match dialer.dial(remote, ALPN_ROOM_SCOPED_SESSION).await {
         Ok(link) => link,
@@ -5422,9 +5452,14 @@ async fn dial_and_handshake(
         Err(_) => return Err(OutboundAttemptFailure::Other),
     };
     let now_ms = current_time_ms().ok_or(OutboundAttemptFailure::Other)?;
-    let session = scoped_session_initiate(app, Arc::clone(&link), key.0, device, now_ms)
-        .await
-        .map_err(|_| OutboundAttemptFailure::Other)?;
+    let session =
+        scoped_session_initiate_within(app, Arc::clone(&link), key.0, device, now_ms, allowance)
+            .await
+            .map_err(|error| {
+                error
+                    .busy_retry_after()
+                    .map_or(OutboundAttemptFailure::Other, OutboundAttemptFailure::Busy)
+            })?;
     let answered = SessionPeer::of(
         session.peer_account_id,
         session.peer_device_id,
@@ -5460,6 +5495,9 @@ async fn ordinary_attempt_outcome(
         Ok(handle) => OutboundAttemptOutcome::Ordinary(Some(handle)),
         Err(OutboundAttemptFailure::PeerLacksProtocol(block)) => {
             OutboundAttemptOutcome::OrdinaryPeerLacksProtocol(block)
+        }
+        Err(OutboundAttemptFailure::Busy(retry_after)) => {
+            OutboundAttemptOutcome::OrdinaryBusy(retry_after)
         }
         Err(OutboundAttemptFailure::Other) => OutboundAttemptOutcome::Ordinary(None),
     }
@@ -5529,12 +5567,23 @@ async fn run_redemption_attempt(
         .as_ref()
         .ok_or(ScopedInviteRedemptionError::NoEndpointHint)?
         .endpoint_addr()?;
-    tokio::time::timeout(
-        SCOPED_SESSION_ESTABLISH_DEADLINE,
-        redeem_over_dial(&app, &dialer, device, issuer_account_id, ticket, remote),
-    )
-    .await
-    .map_err(|_elapsed| ScopedInviteRedemptionError::TimedOut)?
+    // Audit NET-02: the handshake's authority exchange stretches the deadline.
+    let allowance = AuthorityAllowance::default();
+    allowance
+        .bound(
+            SCOPED_SESSION_ESTABLISH_DEADLINE,
+            redeem_over_dial(
+                &app,
+                &dialer,
+                device,
+                issuer_account_id,
+                ticket,
+                remote,
+                &allowance,
+            ),
+        )
+        .await
+        .ok_or(ScopedInviteRedemptionError::TimedOut)?
 }
 
 /// The dial, handshake and join-exchange sequence [`run_redemption_attempt`]
@@ -5552,11 +5601,19 @@ async fn redeem_over_dial(
     issuer_account_id: AccountId,
     ticket: ScopedInviteTicket,
     remote: IrohEndpointAddr,
+    allowance: &AuthorityAllowance,
 ) -> Result<ScopedSyncHandle, ScopedInviteRedemptionError> {
     let link = dialer.dial(remote, ALPN_ROOM_SCOPED_SESSION).await?;
     let now_ms = current_time_ms().ok_or(ScopedInviteRedemptionError::ClockUnavailable)?;
-    let session =
-        scoped_session_initiate(app, Arc::clone(&link), ticket.room_id, &device, now_ms).await?;
+    let session = scoped_session_initiate_within(
+        app,
+        Arc::clone(&link),
+        ticket.room_id,
+        &device,
+        now_ms,
+        allowance,
+    )
+    .await?;
     // Defensive, exactly like `dial_and_handshake`'s own identical check:
     // only ever trust a handshake that authenticated as the exact account
     // this ticket names as its issuer, never merely whoever answered at the
@@ -5630,19 +5687,24 @@ async fn run_join_link_redemption_attempt(
             note: note.clone(),
             work,
         };
-        let attempt = tokio::time::timeout(
-            SCOPED_SESSION_ESTABLISH_DEADLINE,
-            redeem_join_link_over_dial(
-                &app,
-                &dialer,
-                Arc::clone(&device),
-                join_link.room_id(),
-                ask,
-                remote.clone(),
-            ),
-        )
-        .await
-        .map_err(|_elapsed| ScopedJoinLinkRedemptionError::TimedOut)?;
+        // Audit NET-02: the handshake's authority exchange stretches the
+        // deadline of the session it runs in.
+        let allowance = AuthorityAllowance::default();
+        let attempt = allowance
+            .bound(
+                SCOPED_SESSION_ESTABLISH_DEADLINE,
+                redeem_join_link_over_dial(
+                    &app,
+                    &dialer,
+                    Arc::clone(&device),
+                    join_link.room_id(),
+                    ask,
+                    remote.clone(),
+                    &allowance,
+                ),
+            )
+            .await
+            .ok_or(ScopedJoinLinkRedemptionError::TimedOut)?;
         let asked = match attempt {
             Err(ScopedJoinLinkRedemptionError::JoinRefused(ScopedJoinError::WorkRequired(
                 asked,
@@ -5680,10 +5742,13 @@ async fn redeem_join_link_over_dial(
     room_id: RoomId,
     ask: ScopedLinkAsk,
     remote: IrohEndpointAddr,
+    allowance: &AuthorityAllowance,
 ) -> Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError> {
     let link = dialer.dial(remote, ALPN_ROOM_SCOPED_SESSION).await?;
     let now_ms = current_time_ms().ok_or(ScopedJoinLinkRedemptionError::ClockUnavailable)?;
-    let session = scoped_session_initiate(app, Arc::clone(&link), room_id, &device, now_ms).await?;
+    let session =
+        scoped_session_initiate_within(app, Arc::clone(&link), room_id, &device, now_ms, allowance)
+            .await?;
     let peer_account_id = session.peer_account_id;
     // Plan slice S40: no join exchange with a device of a blocked account.
     if blocks::is_blocked(app, peer_account_id) {
@@ -5713,22 +5778,25 @@ async fn run_inbound_accept(
 ) -> Option<InboundEstablished> {
     let link = pending.link();
     let first_stream_deadline = pending.first_stream_deadline();
-    let result = tokio::time::timeout(
-        SCOPED_SESSION_ESTABLISH_DEADLINE,
-        run_inbound_accept_inner(
-            app,
-            device,
-            local_account_id,
-            link,
-            session_slots,
-            inbound_limit_per_room,
-            directory,
-            first_stream_deadline,
-        ),
-    )
-    .await
-    .ok()
-    .flatten();
+    // Audit NET-02: the handshake's authority exchange stretches the deadline.
+    let allowance = AuthorityAllowance::default();
+    let result = allowance
+        .bound(
+            SCOPED_SESSION_ESTABLISH_DEADLINE,
+            run_inbound_accept_inner(
+                app,
+                device,
+                local_account_id,
+                link,
+                session_slots,
+                inbound_limit_per_room,
+                directory,
+                first_stream_deadline,
+                &allowance,
+            ),
+        )
+        .await
+        .flatten();
     if result.is_some() {
         pending.established();
     }
@@ -5745,14 +5813,16 @@ async fn run_inbound_accept_inner(
     inbound_limit_per_room: usize,
     directory: SharedDirectory,
     first_stream_deadline: Duration,
+    allowance: &AuthorityAllowance,
 ) -> Option<InboundEstablished> {
     let now_ms = current_time_ms()?;
-    let session = match super::session::scoped_session_accept_with_first_stream_deadline(
+    let session = match super::session::scoped_session_accept_within(
         &app,
         Arc::clone(&link),
         &device,
         now_ms,
         first_stream_deadline,
+        allowance,
     )
     .await
     {

@@ -49,6 +49,7 @@ mod authoring;
 // ADR 0055 plan slice P3: accepted account authorities, cached while their
 // store inputs are unchanged, held by `registry::ScopedRoomRuntime`.
 mod action_capacity;
+mod authority_budget;
 mod authority_cache;
 #[cfg(test)]
 mod authority_cache_tests;
