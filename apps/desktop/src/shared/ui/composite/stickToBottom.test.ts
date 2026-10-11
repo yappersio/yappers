@@ -51,6 +51,15 @@ describe("stickOnScroll", () => {
     expect(grown.pinned).toBe(true);
   });
 
+  it("stays pinned when content shrank under it without the reader scrolling", () => {
+    // A group re-keyed by an older page starts at its placeholder height: the content collapses
+    // and the browser clamps scrollTop to 0. Nobody scrolled; the reader still follows the newest.
+    const pinned: StickState = { ...INITIAL_STICK, lastTop: 627 };
+    const clamped = { scrollTop: 0, scrollHeight: 1_847, clientHeight: 690 };
+    expect(stickOnScroll(pinned, clamped, false).pinned).toBe(true);
+    expect(stickOnScroll(pinned, clamped, true).pinned).toBe(false);
+  });
+
   it("re-pins and clears the count on reaching the bottom", () => {
     const away: StickState = { pinned: false, lastTop: 1_000, unseen: 4 };
     expect(stickOnScroll(away, at(bottom - 10))).toEqual({ pinned: true, lastTop: bottom - 10, unseen: 0 });

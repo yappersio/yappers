@@ -26,6 +26,36 @@ export function inView(element: HTMLElement, viewport: HTMLElement): boolean {
   return box.bottom > frame.top && box.top < frame.bottom;
 }
 
+const NAVIGATION_KEYS = new Set(["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End", " "]);
+
+/** A key that scrolls a scroller (outside a text field, where it edits instead). */
+export function isNavigationKey(event: KeyboardEvent): boolean {
+  if (!NAVIGATION_KEYS.has(event.key)) return false;
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return true;
+  return !(target.isContentEditable || target.closest("input, textarea, select") !== null);
+}
+
+/**
+ * The groups from the top of the list down to the viewport's bottom edge that still stand at
+ * their `content-visibility` placeholder height: skipped by the browser, and never `drawn`
+ * (a group drawn once keeps its height while skipped). Their real height is not known yet.
+ */
+export function placeholdersAbove(
+  viewport: HTMLElement,
+  list: HTMLElement,
+  drawn: (item: Element) => boolean,
+): number {
+  const bottom = viewport.getBoundingClientRect().bottom;
+  let count = 0;
+  for (const item of list.querySelectorAll<HTMLElement>(ITEM_SELECTOR)) {
+    if (item.getBoundingClientRect().top >= bottom) break;
+    const shown = item.firstElementChild?.checkVisibility?.({ contentVisibilityAuto: true });
+    if (shown === false && !drawn(item)) count += 1;
+  }
+  return count;
+}
+
 /** The last row inside one group's list item. */
 export function lastRowOf(item: HTMLElement | undefined): HTMLElement | null {
   if (item === undefined) return null;

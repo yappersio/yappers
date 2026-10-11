@@ -36,6 +36,7 @@ import { useAppearance } from "../../theme/useAppearance";
 import { announceMessage } from "../primitive/liveAnnouncer";
 import {
   INITIAL_STICK,
+  PIN_THRESHOLD_PX,
   bottomTop,
   distanceFromBottom,
   stickOnAppend,
@@ -53,6 +54,8 @@ import {
   AnchorKeeper,
   findRow,
   firstVisibleRow,
+  isNavigationKey,
+  placeholdersAbove,
   inView,
   lastFocusableOf,
   lastRowOf,
@@ -71,6 +74,7 @@ import {
   HIGHLIGHT_MS,
   HeightCache,
   OVERSCAN_GROUPS,
+  READER_INTENT_MS,
   allSlices,
   arrivalsToSettle,
   createAnnouncer,
@@ -224,6 +228,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const currentLook = useRef(effective.look);
   currentLook.current = effective.look;
   const elements = useRef(new Map<string, HTMLLIElement>());
+  /** Group elements the browser has drawn at least once: skipped later, they keep that height. */
+  const drawn = useRef(new WeakSet<Element>());
   const [pill, setPill] = useState({ visible: false, count: 0 });
   const pillState = useRef(pill);
   const [viewportWidth, setViewportWidth] = useState(0);
@@ -314,6 +320,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     getItemKey: itemKey,
     estimateSize: (index) => heightCache.estimate(estimateScopeRef.current, itemKey(index)),
     measureElement: (element, entry, instance) => {
+      drawn.current.add(element);
       const size = measureWithEngine(element, entry, instance);
       const key = element.dataset.key;
       if (key !== undefined) heightCache.set(liveScope(), key, size);
@@ -362,13 +369,14 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     return kept;
   }, [groups, groupKey, highlightIndex, keepMounted, focusedKey]);
 
+  // The group holding the reader's top row: kept mounted while windowed, drawn for real either way.
+  anchorIndex.current = resolveAnchorIndex(groups, anchor.current, groupKey, messageKeys);
   let slices: WindowSlice[];
   if (windowed) {
     const range = virtualizer.getVirtualItems().map((item) => item.index);
     // The reader's group stays mounted through a data commit, whatever the range, so the
     // snapshot finds its row after an older page lands (also on the commit that turns
     // windowing on); a pending focus keeps the newest group mounted.
-    anchorIndex.current = resolveAnchorIndex(groups, anchor.current, groupKey, messageKeys);
     const kept = [...keptIndexes, anchorIndex.current];
     if (pendingFocus.current) kept.push(groups.length - 1);
     const indexes = mountedIndexes(range, kept, groups.length);
@@ -441,9 +449,17 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const requestOlder = useCallback((metrics: ScrollMetrics) => {
     const { hasOlder: more, olderStatus: status } = older.current;
     if (olderRequested.current) return;
-    if (!shouldLoadOlder({ hasOlder: more, status, scrollTop: metrics.scrollTop, clientHeight: metrics.clientHeight })) {
-      return;
-    }
+    const { scrollTop, clientHeight } = metrics;
+    const input = { hasOlder: more, status, scrollTop, clientHeight };
+    if (!shouldLoadOlder(input)) return;
+    // Near the top by the layout's measure: only if no group there still stands at its placeholder
+    // height. When one is drawn, the content's resize asks again.
+    const viewport = viewportRef.current;
+    const list = listRef.current;
+    const wasDrawn = (item: Element) => drawn.current.has(item);
+    const placeholders =
+      viewport === null || list === null ? 0 : placeholdersAbove(viewport, list, wasDrawn);
+    if (!shouldLoadOlder({ ...input, placeholders })) return;
     olderRequested.current = true;
     loadOlder.current();
   }, []);
@@ -569,9 +585,17 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       const below = distanceFromBottom(metricsOf(viewport));
       if (below > 0) setSlack(Math.max(0, slack.current - below));
     }
-    const metrics = metricsOf(viewport);
+    let metrics = metricsOf(viewport);
     const wasPinned = stick.current.pinned;
-    stick.current = stickOnScroll(stick.current, metrics);
+    const byReader = performance.now() - intentAt.current <= READER_INTENT_MS;
+    stick.current = stickOnScroll(stick.current, metrics, byReader);
+    // Content shrank under a pinned reader (a group back at its placeholder height): back to the
+    // newest, before anything decides from a scroll position nobody chose.
+    if (stick.current.pinned && !byReader && distanceFromBottom(metrics) > PIN_THRESHOLD_PX) {
+      scrollToBottom();
+      metrics = metricsOf(viewport);
+      stick.current = { ...stick.current, lastTop: metrics.scrollTop };
+    }
     // Short of the newest message the bottom is not the newest: nothing to follow there.
     if (newer.current.hasNewer && !awaitingNewest.current) stick.current = stickRelease(stick.current);
     if (!stick.current.pinned) awaitingNewest.current = false;
@@ -582,7 +606,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (!wasPinned && stick.current.pinned) reachNewest.current?.();
     requestOlder(metrics);
     requestNewer(metrics);
-  }, [syncPill, requestOlder, requestNewer, recordAnchor, reportReader, setSlack]);
+  }, [syncPill, requestOlder, requestNewer, recordAnchor, reportReader, scrollToBottom, setSlack]);
 
   /**
    * Keeps the held row at its offset after a resize (inside the ResizeObserver callback, before
@@ -660,6 +684,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       recordAnchor(false);
       setViewportWidth(width);
       setListOrigin(list.offsetTop);
+      // A group drawn at last changes the content's height: the older-page decision runs again.
+      requestOlder(metricsOf(viewport));
     });
     observer.observe(viewport);
     observer.observe(content);
@@ -671,6 +697,11 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     for (const kind of ["wheel", "pointerdown", "touchstart", "keydown"]) {
       timeline?.addEventListener(kind, intent, { capture: true, passive: true });
     }
+    // A navigation key scrolls the last scroller clicked even while the focus is elsewhere.
+    const navigation = (event: KeyboardEvent) => {
+      if (isNavigationKey(event)) intentAt.current = performance.now();
+    };
+    window.addEventListener("keydown", navigation, { capture: true, passive: true });
     if (stick.current.pinned) {
       scrollToBottom();
       reachNewest.current?.();
@@ -685,6 +716,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       for (const kind of ["wheel", "pointerdown", "touchstart", "keydown"]) {
         timeline?.removeEventListener(kind, intent, true);
       }
+      window.removeEventListener("keydown", navigation, true);
       observer.disconnect();
     };
   }, [
@@ -695,6 +727,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     observeGeometryScope,
     stopGeometryRestore,
     reportReader,
+    requestOlder,
   ]);
 
   // Windowing turned on: hand the mounted groups to the engine.
@@ -865,6 +898,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
         if (key === undefined || size === undefined) continue;
         // content-visibility skips an item's contents, so its first child tells whether it rendered.
         if (element.firstElementChild?.checkVisibility({ contentVisibilityAuto: true }) !== true) continue;
+        drawn.current.add(element);
         heightCache.set(scope, key, Math.round(size));
       }
     });
@@ -1018,6 +1052,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
                     onArrivalEnd={settleArrival}
                     register={registerItem}
                     holdPosition={holdPosition}
+                    anchored={slice.index === anchorIndex.current}
                   />
                 );
               })}

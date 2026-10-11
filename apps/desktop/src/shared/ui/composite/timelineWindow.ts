@@ -124,18 +124,32 @@ export function allSlices(count: number): WindowSlice[] {
 
 export type OlderStatus = "idle" | "loading" | "error";
 
-/** Older pages load automatically within one viewport of the top; an error waits for Retry. */
+/**
+ * Older pages load automatically within one viewport of the top; an error waits for Retry.
+ * Only measured heights decide: while a group above the viewport's bottom still stands at its
+ * placeholder height (`content-visibility` has not drawn it yet -- every group of a newly opened
+ * conversation, and a group an older page re-keys), the content's height says nothing about
+ * whether the viewport is filled, and the decision waits for it to be drawn. Opening a
+ * conversation so loads what fills the viewport and one viewport above it, no more.
+ */
 export function shouldLoadOlder(input: {
   hasOlder: boolean;
   status: OlderStatus;
   scrollTop: number;
   clientHeight: number;
+  /** Groups above the viewport's bottom not drawn yet, at their placeholder height. */
+  placeholders?: number;
 }): boolean {
-  return input.hasOlder && input.status === "idle" && input.scrollTop <= input.clientHeight;
+  return (
+    input.hasOlder &&
+    input.status === "idle" &&
+    (input.placeholders ?? 0) === 0 &&
+    input.scrollTop <= input.clientHeight
+  );
 }
 
-/** A reader's wheel, touch, pointer or key this recently still counts as their own scrolling. */
-export const NEWER_INTENT_MS = 1_500;
+/** A reader's wheel, touch, pointer or navigation key this recently counts as their own scrolling. */
+export const READER_INTENT_MS = 1_500;
 
 /**
  * Newer pages (below the last group of a window that stops short of the newest message) load
@@ -153,7 +167,7 @@ export function shouldLoadNewer(input: {
     input.hasNewer &&
     input.status === "idle" &&
     input.distanceFromBottom <= input.clientHeight &&
-    input.sinceIntentMs <= NEWER_INTENT_MS
+    input.sinceIntentMs <= READER_INTENT_MS
   );
 }
 

@@ -63,6 +63,13 @@
   contain-intrinsic-size: auto 96px;
 }
 
+/* The group holding the reader's top row is drawn for real, even freshly mounted: an older page
+   re-keys the group it joins, and anchoring must find the reader's row at its real place, not
+   inside a 96 px placeholder (the reader would be left at the top, and the next page would load). */
+.hub-scope-timeline.hub-part-item[data-anchored] {
+  content-visibility: visible;
+}
+
 /* Windowed groups are measured, so they render for real, and the engine (not the browser's
    anchoring) holds the reader when a group above the viewport changes size. */
 .hub-scope-timeline.hub-part-root[data-windowed] .hub-scope-timeline.hub-part-item {
