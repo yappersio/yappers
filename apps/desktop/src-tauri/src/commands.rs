@@ -1534,12 +1534,15 @@ mod tests {
         assert!(!provenance.profile.is_empty());
         assert!(matches!(provenance.worktree_state, "clean" | "dirty"));
         assert!(provenance.features.windows(2).all(|pair| pair[0] < pair[1]));
-        assert!(provenance.features.len() <= 2);
+        assert!(provenance.features.len() <= 3);
+        // `swarm-hooks` appears only in a workspace build that also compiles the
+        // test-only bot swarm (feature unification); the desktop release builds
+        // `hub-desktop` alone.
         assert!(
             provenance
                 .features
                 .iter()
-                .all(|feature| matches!(*feature, "custom-protocol" | "webdriver"))
+                .all(|feature| matches!(*feature, "custom-protocol" | "webdriver" | "swarm-hooks"))
         );
         assert_eq!(provenance.frontend_dist_sha256.len(), 64);
         assert!(
