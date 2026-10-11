@@ -139,6 +139,7 @@ describe("sendScopedAttachmentsAction", () => {
       "caption",
       { selectionToken: "tok-1", generation: 1 },
       null,
+      [],
     );
     expect(result).toEqual({ ok: true });
   });
@@ -157,6 +158,7 @@ describe("sendScopedAttachmentsAction", () => {
       "look",
       { selectionToken: "tok-1", generation: 1 },
       answered,
+      [],
     );
   });
 
@@ -173,6 +175,27 @@ describe("sendScopedAttachmentsAction", () => {
       null,
       expect.objectContaining({ selectionToken: "tok-1" }),
       null,
+      [],
+    );
+  });
+
+  it("passes the mentions the picker picked to the send, as a text send does (FE-03)", async () => {
+    const store = createScopedSpaceQueryStore();
+    vi.mocked(scopedSendAttachments).mockResolvedValue({
+      messageId: "m".repeat(64),
+      operationId: "o".repeat(64),
+    });
+    const mentioned = "9".repeat(64);
+    await sendScopedAttachmentsAction(
+      store, SPACE_ID, CHANNEL_ID, "look @someone", selection("tok-1", 0, 1), null, [mentioned],
+    );
+    expect(scopedSendAttachments).toHaveBeenCalledWith(
+      SPACE_ID,
+      CHANNEL_ID,
+      "look @someone",
+      { selectionToken: "tok-1", generation: 0 },
+      null,
+      [mentioned],
     );
   });
 
@@ -234,6 +257,7 @@ describe("attach -> remove -> send (the composer's own full sequence)", () => {
       "caption",
       { selectionToken: "tok-1", generation: 1 },
       null,
+      [],
     );
     expect(sendOutcome).toEqual({ ok: true });
   });

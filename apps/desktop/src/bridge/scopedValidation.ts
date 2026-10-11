@@ -106,6 +106,15 @@ export function assertOptionalScopedId(
   if (value !== null) assertScopedId(value, field);
 }
 
+/**
+ * The accounts a mention picker picked for one message (P-PRESENCE-SCALE D4):
+ * at most eight account ids. A text send and an attachment send check them alike.
+ */
+export function assertScopedMentions(mentions: readonly string[]): void {
+  if (mentions.length > 8) throw new Error("mentions is invalid");
+  for (const accountId of mentions) assertScopedId(accountId, "mentions");
+}
+
 const SCOPED_CURSOR_PATTERN = /^[0-9a-f]+$/u;
 
 /**

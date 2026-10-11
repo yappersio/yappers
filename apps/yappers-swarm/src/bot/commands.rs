@@ -678,7 +678,7 @@ async fn send_space_files(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 .map_err(|error| CmdError::new("selection", error.to_string()))?;
         let response = bot
             .state
-            .scoped_send_attachments(space, channel, Some(text), None, selection)
+            .scoped_send_attachments(space, channel, Some(text), None, Vec::new(), selection)
             .await?;
         to_json(&response)
     }

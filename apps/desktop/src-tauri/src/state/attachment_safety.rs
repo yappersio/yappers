@@ -223,6 +223,7 @@ mod export_context_tests {
                     channel_id.clone(),
                     Some("file".into()),
                     None,
+                    Vec::new(),
                     selection,
                 )
                 .await

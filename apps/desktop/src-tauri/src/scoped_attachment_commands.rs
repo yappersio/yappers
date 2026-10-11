@@ -17,17 +17,27 @@ use crate::state::{
     ScopedFetchAttachmentResponse, ScopedSendAttachmentsResponse,
 };
 
+/// `mentions`, the account ids the mention picker picked, are told of the
+/// message as `scoped_send_message` tells them (FE-03).
 #[tauri::command]
 pub async fn scoped_send_attachments(
     space_id: String,
     channel_id: String,
     text: Option<String>,
     reply_to: Option<String>,
+    mentions: Option<Vec<String>>,
     attachment_selection: ScopedAttachmentSelectionRef,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedSendAttachmentsResponse, CommandError> {
     state
-        .scoped_send_attachments(space_id, channel_id, text, reply_to, attachment_selection)
+        .scoped_send_attachments(
+            space_id,
+            channel_id,
+            text,
+            reply_to,
+            mentions.unwrap_or_default(),
+            attachment_selection,
+        )
         .await
         .map_err(Into::into)
 }

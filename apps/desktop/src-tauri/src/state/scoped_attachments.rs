@@ -65,8 +65,8 @@ use super::attachment_selections::{
 };
 use super::scoped_spaces::{
     ScopedErrorKind, map_scoped_projection_error, map_scoped_room_error, parse_scoped_channel_id,
-    parse_scoped_operation_id, parse_scoped_room_id, scoped_invalid_input, scoped_room_error_kind,
-    scoped_stale_binding,
+    parse_scoped_mentions, parse_scoped_operation_id, parse_scoped_room_id, scoped_invalid_input,
+    scoped_room_error_kind, scoped_stale_binding,
 };
 use super::{DesktopState, DesktopStateError, NetworkOperationContext, encode_id, now_ms};
 
@@ -542,15 +542,20 @@ impl DesktopState {
     /// [`super::attachment_selections::AttachmentSelectionRegistry::finish`]),
     /// so a failed send can be retried; it is only ever consumed on a
     /// genuine send. The message commit is that send (BE-03): a pin not
-    /// named after it is repaired later and never fails the send. `reply_to`, a create operation id, makes the message a
-    /// reply (test round 1, T20), refused as `scoped_send_message` refuses
-    /// one.
+    /// named after it is repaired later and never fails the send.
+    /// `reply_to`, a create operation id, makes the message a reply (test
+    /// round 1, T20), refused as `scoped_send_message` refuses one.
+    /// `mentions`, the accounts the mention picker picked, are checked and
+    /// told of the message as `scoped_send_text` tells them (FE-03): an
+    /// invalid one refuses the send before the selection is touched, and the
+    /// notices, best effort, follow the commit.
     pub async fn scoped_send_attachments(
         &self,
         space_id: String,
         channel_id: String,
         text: Option<String>,
         reply_to: Option<String>,
+        mentions: Vec<String>,
         attachment_selection: ScopedAttachmentSelectionRef,
     ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
@@ -559,6 +564,7 @@ impl DesktopState {
             .as_deref()
             .map(parse_scoped_operation_id)
             .transpose()?;
+        let mentions = parse_scoped_mentions(&mentions)?;
         let text = text.unwrap_or_default();
         let now = now_ms()?;
 
@@ -592,6 +598,7 @@ impl DesktopState {
             .unwrap_or_else(PoisonError::into_inner)
             .finish(&lease.token, retain, now_ms().unwrap_or(now));
         let sent = result?;
+        self.notify_scoped_mentions(room_id, channel_id, sent.operation_id, &mentions);
         Ok(ScopedSendAttachmentsResponse {
             message_id: encode_id(sent.message_id.as_bytes()),
             operation_id: encode_id(sent.operation_id.as_bytes()),
@@ -1701,6 +1708,7 @@ mod tests {
                 channel_id.clone(),
                 Some("a caption".to_owned()),
                 None,
+                Vec::new(),
                 attachment_selection,
             )
             .await
@@ -1848,6 +1856,7 @@ mod tests {
                 channel_id.clone(),
                 Some(over),
                 None,
+                Vec::new(),
                 selection,
             )
             .await;
@@ -1876,6 +1885,7 @@ mod tests {
                 channel_id.clone(),
                 Some(exact.clone()),
                 None,
+                Vec::new(),
                 retry,
             )
             .await
@@ -1885,6 +1895,66 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0]["createOperationId"], sent["operationId"]);
         assert_eq!(messages[0]["content"]["text"], exact.as_str());
+    }
+
+    /// FE-03: an attachment send takes the mention picker's accounts as a
+    /// text send does. An invalid one refuses the send before the selection
+    /// is used, so the selection stays for a retry; valid ones are told of the
+    /// committed message best effort, here none (the only member is the
+    /// sender, and an account outside the Space is left out), which never
+    /// fails the send.
+    #[tokio::test]
+    async fn an_attachment_send_takes_the_picked_mentions_as_a_text_send_does() {
+        let (_directory, state) = ready_state().await;
+        let (space_id, channel_id) = create_space_channel(&state).await;
+        let source_directory = tempfile::tempdir().unwrap();
+        let source_path = source_directory.path().join("mentioned.txt");
+        std::fs::write(&source_path, b"a file for someone").unwrap();
+        let selection = register_selection(&state, &space_id, &channel_id, source_path);
+        let retry = ScopedAttachmentSelectionRef {
+            selection_token: selection.selection_token.clone(),
+            generation: selection.generation,
+        };
+        let own_account = encode_id(state.event_account_id().unwrap().as_bytes());
+
+        let refused = state
+            .scoped_send_attachments(
+                space_id.clone(),
+                channel_id.clone(),
+                Some("look".to_owned()),
+                None,
+                vec!["not-an-account".to_owned()],
+                selection,
+            )
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+            ),
+            "{refused:?}"
+        );
+        assert!(
+            channel_messages(&state, &space_id, &channel_id)
+                .await
+                .is_empty()
+        );
+
+        let sent = state
+            .scoped_send_attachments(
+                space_id.clone(),
+                channel_id.clone(),
+                Some("look".to_owned()),
+                None,
+                vec![own_account, "ab".repeat(32)],
+                retry,
+            )
+            .await
+            .expect("the kept selection sends; unreachable mentions never fail it");
+        let sent = serde_json::to_value(sent).unwrap();
+        let messages = channel_messages(&state, &space_id, &channel_id).await;
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["createOperationId"], sent["operationId"]);
     }
 
     /// The binding the origin `origin` of `channel_id` publishes.
@@ -1929,6 +1999,7 @@ mod tests {
                     channel_id.clone(),
                     Some("first".to_owned()),
                     None,
+                    Vec::new(),
                     first,
                 )
                 .await
@@ -1968,6 +2039,7 @@ mod tests {
                         send_channel,
                         Some("second".to_owned()),
                         None,
+                        Vec::new(),
                         second,
                     )
                     .await
@@ -2021,6 +2093,7 @@ mod tests {
                     channel_id.clone(),
                     Some("second".to_owned()),
                     None,
+                    Vec::new(),
                     retry,
                 )
                 .await;
@@ -2117,6 +2190,7 @@ mod tests {
                 channel_id.clone(),
                 Some("a caption".to_owned()),
                 None,
+                Vec::new(),
                 attachment_selection,
             )
             .await
@@ -2729,7 +2803,7 @@ mod tests {
         };
         assert!(matches!(
             state
-                .scoped_send_attachments(space_id, channel_id, None, None, bogus)
+                .scoped_send_attachments(space_id, channel_id, None, None, Vec::new(), bogus)
                 .await,
             Err(DesktopStateError::SpaceAttachmentSelectionInvalid)
         ));
@@ -2786,6 +2860,7 @@ mod tests {
                         send_channel_id,
                         Some("staged caption".to_owned()),
                         None,
+                        Vec::new(),
                         attachment_selection,
                     )
                     .await
