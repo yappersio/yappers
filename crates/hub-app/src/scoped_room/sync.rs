@@ -2565,7 +2565,7 @@ async fn handle_inbound_frame(
         // P-KEY-BUNDLE: the parts this device holds of a bundle, as its
         // sealer or a custodian; a part not held is not sent.
         RoomScopedFrameKind::KeyBundleFetch { hash, parts } => {
-            serve_key_bundle_parts(app, queue, hash, parts.as_slice())?;
+            serve_key_bundle_parts(app, room_id, peer_account_id, queue, hash, parts.as_slice())?;
             Ok(LoopControl::Continue)
         }
         // P-KEY-BUNDLE: this device asks for no part until a rotation seals
@@ -4688,12 +4688,32 @@ fn want_objects(
 /// bundle `hash` names that this device holds as its sealer or a custodian,
 /// each as a bulk frame of its own; a part not held is not sent, and the
 /// asker tries its next holder. Every part is ciphertext to its devices.
+/// TH-37: the parts go only to a current member of `room_id`, judged as an
+/// `AuthorityRequest` is ([`serve_authority_request`]), and only for a
+/// bundle of `room_id` itself, as its header names it; anyone else is sent
+/// nothing, exactly as for a bundle not held.
 fn serve_key_bundle_parts(
     app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
     queue: &WriterQueue,
     hash: [u8; 32],
     parts: &[u16],
 ) -> Result<(), ScopedSyncError> {
+    if !governance::state(app, room_id)?.is_member(peer_account_id) {
+        return Ok(());
+    }
+    let header = app
+        .store()
+        .room_scoped_key_bundle_part(&hash, 0)
+        .map_err(ScopedRoomError::from)?
+        .and_then(|bytes| {
+            hub_core::codec::decode_canonical_body::<hub_core::key_bundle::KeyBundleHeader>(&bytes)
+                .ok()
+        });
+    if header.is_none_or(|header| header.room_id != room_id) {
+        return Ok(());
+    }
     for &index in parts {
         let Some(bytes) = app
             .store()
@@ -9003,11 +9023,13 @@ impl BundleReadProbe {
 #[cfg(test)]
 pub(super) fn serve_bundle_parts_for_test(
     app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
     queue: &WriterQueue,
     hash: [u8; 32],
     parts: &[u16],
 ) -> Result<(), ScopedSyncError> {
-    serve_key_bundle_parts(app, queue, hash, parts)
+    serve_key_bundle_parts(app, room_id, peer_account_id, queue, hash, parts)
 }
 
 struct HistorySession {

@@ -956,6 +956,8 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
     // sealer after its bundle was copied into custody.
     super::sync::serve_bundle_parts_for_test(
         &custodian.app,
+        room,
+        reader.account_id(),
         &serve_queue,
         commitment.hash,
         wanted.as_slice(),
@@ -1060,8 +1062,15 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
     };
     assert_eq!(retried, hash);
     assert_eq!(parts.as_slice(), wanted.as_slice());
-    super::sync::serve_bundle_parts_for_test(&custodian.app, &serve_queue, hash, wanted.as_slice())
-        .unwrap();
+    super::sync::serve_bundle_parts_for_test(
+        &custodian.app,
+        room,
+        reader.account_id(),
+        &serve_queue,
+        hash,
+        wanted.as_slice(),
+    )
+    .unwrap();
     let RoomScopedFrameKind::KeyBundlePart { hash, index, bytes } =
         served.try_recv().unwrap().frame.kind
     else {
@@ -1405,4 +1414,77 @@ fn a_65_reader_rotation_is_a_bundle_own_fetch_survives_custody_and_pending_origi
             .is_some(),
         "restart opens only verified saved ciphertext, not the old plaintext cache"
     );
+}
+
+/// TH-37: the parts of a key bundle this device holds go to a current member
+/// of the bundle's Space alone, judged as for an authority request; a
+/// non-member's fetch is served nothing, though every part is ciphertext.
+#[test]
+fn key_bundle_parts_are_served_to_current_members_only() {
+    use hub_core::{
+        channel_epoch_key_grant::{CompactKeyGrantDevice, KeyGrantor},
+        ids::{DeviceId, ManifestId},
+        key_bundle::{KeyBundle, KeyBundleEntry, KeyBundleIdentity, derive_key_bundle_hash},
+        room_scoped_session::RoomScopedFrameKind,
+        wire::{ContentKeyCiphertext, HpkeEncapsulation},
+    };
+    let owner = TestAccount::create("th37-owner");
+    let member = TestAccount::create("th37-member");
+    let (room, channel) = room_with_members(&owner, &[&member], 1000);
+    let bundle = KeyBundle::assemble(
+        KeyBundleIdentity {
+            room_id: room,
+            line_id: channel,
+            epoch_id: ChannelKeyEpochId::from_bytes([1; 32]),
+            sealer: KeyGrantor {
+                account_id: owner.account_id(),
+                device_id: owner.device().device_id(),
+                device_generation: owner.device().generation(),
+                manifest_id: ManifestId::from_bytes([2; 32]),
+            },
+        },
+        vec![KeyBundleEntry {
+            target_account_id: member.account_id(),
+            recipient_membership_operation_id: RoomOperationId::from_bytes([3; 32]),
+            target_manifest_id: ManifestId::from_bytes([4; 32]),
+            device: CompactKeyGrantDevice {
+                device_id: DeviceId::from_bytes([5; 32]),
+                device_generation: 1,
+                hpke_enc: HpkeEncapsulation::from_bytes([6; 32]),
+                wrapped_key: ContentKeyCiphertext::from_bytes([7; 48]),
+                wrapped_history_key: None,
+            },
+        }],
+    )
+    .expect("a one-device bundle");
+    owner
+        .app
+        .store()
+        .put_room_scoped_key_bundle(room, channel, &bundle, 10_000)
+        .expect("hold the bundle");
+    let hash = derive_key_bundle_hash(&bundle.header_bytes);
+    let (queue, mut served) = super::sync::WriterQueue::new_for_test();
+
+    let stranger = AccountId::from_bytes([0x37; 32]);
+    super::sync::serve_bundle_parts_for_test(&owner.app, room, stranger, &queue, hash, &[0, 1])
+        .expect("a fetch is answered");
+    assert!(served.try_recv().is_err(), "a non-member is served no part");
+
+    super::sync::serve_bundle_parts_for_test(
+        &owner.app,
+        room,
+        member.account_id(),
+        &queue,
+        hash,
+        &[0, 1],
+    )
+    .expect("a fetch is answered");
+    for expected in [0, 1] {
+        let RoomScopedFrameKind::KeyBundlePart { index, .. } =
+            served.try_recv().expect("a member is served").frame.kind
+        else {
+            panic!("a bundle part");
+        };
+        assert_eq!(index, expected);
+    }
 }
