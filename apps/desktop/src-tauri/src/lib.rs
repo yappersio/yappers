@@ -349,6 +349,7 @@ pub fn run() {
             save_file_commands::import_account_backup,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::stage_restore_account_backup,
+            save_file_commands::resolve_restore_account_backup_selection,
             account_backup_commands::resume_account_backup_import,
             account_backup_commands::finish_account_backup_import,
             account_backup_commands::account_backup_status,

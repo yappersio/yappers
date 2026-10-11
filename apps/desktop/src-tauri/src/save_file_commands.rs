@@ -516,15 +516,20 @@ pub async fn import_account_backup(
     result.map(Some)
 }
 
-/// During a restore: picks a backup file to adopt once the restore finishes. Returns the
-/// file's version counter; nothing is decrypted yet.
+/// During a restore: picks a file, retaining the newest verified copy by default. An older
+/// choice returns a bounded confirmation token; no backup bytes or paths enter the webview.
 #[tauri::command]
 pub async fn stage_restore_account_backup(
     app: AppHandle,
     state: tauri::State<'_, crate::state::DesktopState>,
-) -> Result<Option<String>, crate::state::account_state_export::AccountExportCommandError> {
+    account_id: String,
+) -> Result<
+    Option<crate::state::restore_backup_selection::RestoreBackupStageResponse>,
+    crate::state::account_state_export::AccountExportCommandError,
+> {
     use crate::state::account_state_export::AccountExportCommandError as E;
     use tauri_plugin_dialog::DialogExt;
+    let binding = state.prepare_restore_backup(account_id).await?;
     let picked = {
         let _dialog = DialogGuard::take().map_err(|_| E {
             code: "save_file_busy",
@@ -549,5 +554,16 @@ pub async fn stage_restore_account_backup(
     let path = picked.into_path().map_err(|_| E {
         code: "save_file_unavailable",
     })?;
-    state.stage_restore_backup(&path).await.map(Some)
+    state.stage_restore_backup(binding, &path).await.map(Some)
+}
+
+#[tauri::command]
+pub async fn resolve_restore_account_backup_selection(
+    state: tauri::State<'_, crate::state::DesktopState>,
+    selection_id: String,
+    use_older: bool,
+) -> Result<Option<String>, crate::state::account_state_export::AccountExportCommandError> {
+    state
+        .resolve_restore_backup_selection(selection_id, use_older)
+        .await
 }

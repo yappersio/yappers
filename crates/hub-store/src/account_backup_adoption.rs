@@ -5,11 +5,10 @@
 //! Every adoption step is an idempotent merge of original signed records, so resuming repeats
 //! finished steps harmlessly. A row grants nothing: adoption verifies the file again.
 //!
-//! Two ways in. A file the person picked -- staged during a restore or adopted into the open
-//! account -- replaces whatever row is held, older or newer
-//! ([`AccountBackupAdoptionRepository::begin`]). A copy a friend served replaces only an older
-//! one, compared inside the same write transaction ([`AccountBackupAdoptionRepository::offer`]),
-//! so concurrent offers keep the newest copy whatever order they commit in.
+//! An adoption into the open account journals its exact file through `begin`. Restore file
+//! picks and friend offers use `offer` by default, keeping the newest verified copy in one
+//! transaction. An explicitly confirmed older restore file uses `confirm_older_selection`,
+//! bound to the exact newer row shown in its warning. No operation affects a remote copy.
 use hub_core::{account_backup::AccountBackupVersion, ids::AccountId};
 use hub_crypto::account_backup::verify_account_backup;
 use redb::{ReadableDatabase, ReadableTable};
@@ -99,10 +98,9 @@ impl AccountBackupAdoptionRepository<'_> {
         Ok(decode(owner, row.value()))
     }
 
-    /// The explicit manual-import contract: durably records the adoption of a file the person
-    /// picked, before any of its records is merged, replacing any unfinished one -- older or
-    /// newer, as the pick is deliberate. The file must verify as `owner`'s root-signed backup.
-    /// A copy a friend served goes through [`Self::offer`] instead.
+    /// Durably records the exact file of an adoption before any record is merged. Default
+    /// restore selection uses `offer`; deliberate older selection uses the warned-row CAS.
+    /// The file must verify as `owner`'s root-signed backup.
     pub fn begin(
         &self,
         owner: AccountId,
@@ -122,6 +120,50 @@ impl AccountBackupAdoptionRepository<'_> {
             .map_err(StoreError::from)?;
         write.commit().map_err(StoreError::from)?;
         Ok(pending)
+    }
+
+    /// An explicitly confirmed older local file replaces only the exact copy shown in the
+    /// warning. A concurrent newer offer, completed adoption or conflicting copy invalidates
+    /// that confirmation. This changes only the local pending journal, never a friend's copy.
+    pub fn confirm_older_selection(
+        &self,
+        owner: AccountId,
+        expected_ciphertext_hash: [u8; 32],
+        blob: &[u8],
+    ) -> Result<Option<PendingAccountBackupAdoption>, AccountBackupAdoptionError> {
+        let (selected, value) = prepare(owner, blob)?;
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        durable(&mut write)?;
+        let replaced = {
+            let mut table = write
+                .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)
+                .map_err(StoreError::from)?;
+            let held = table
+                .get(owner.as_bytes().as_slice())
+                .map_err(StoreError::from)?
+                .and_then(|row| decode(owner, row.value()));
+            let matches = held.is_some_and(|held| {
+                held.ciphertext_hash == expected_ciphertext_hash
+                    && selected.backup_version < held.backup_version
+            });
+            if matches {
+                table
+                    .insert(owner.as_bytes().as_slice(), value.as_slice())
+                    .map_err(StoreError::from)?;
+            }
+            matches
+        };
+        if replaced {
+            write.commit().map_err(StoreError::from)?;
+            Ok(Some(selected))
+        } else {
+            write.abort().map_err(StoreError::from)?;
+            Ok(None)
+        }
     }
 
     /// A copy of `owner`'s backup a friend served during a restore: journaled only over no

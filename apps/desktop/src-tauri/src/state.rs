@@ -136,6 +136,7 @@ pub(crate) mod account_backup_buddies;
 pub(crate) mod account_state_export;
 pub(crate) mod account_state_import;
 mod backup_production;
+pub(crate) mod restore_backup_selection;
 pub(crate) use backup_production::PRODUCTION_INTERVAL as BACKUP_PRODUCTION_INTERVAL;
 mod device_unlock;
 mod dm_attachments;
@@ -247,6 +248,7 @@ pub struct DesktopState {
     revision: AtomicU64,
     schema_version: u64,
     account: Mutex<StartupAccount>,
+    restore_backup_selections: Mutex<restore_backup_selection::RestoreBackupSelections>,
     operations: AsyncMutex<()>,
     joiner_pairing: Mutex<JoinerPairingState>,
     joiner_pairing_task: Mutex<Option<joiner_pairing::JoinerPairingTaskSlot>>,
@@ -1476,6 +1478,7 @@ impl DesktopState {
             revision: AtomicU64::new(0),
             schema_version,
             account: Mutex::new(account),
+            restore_backup_selections: Mutex::default(),
             operations: AsyncMutex::new(()),
             joiner_pairing: Mutex::new(joiner_pairing),
             joiner_pairing_task: Mutex::new(None),

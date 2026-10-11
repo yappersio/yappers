@@ -264,33 +264,6 @@ impl DesktopState {
         Ok(())
     }
 
-    /// During a restore: checks a picked file's root signature against the restoring account
-    /// and keeps it for adoption once the restore finishes. Returns its version counter.
-    pub(crate) async fn stage_restore_backup(&self, path: &Path) -> Result<String, Error> {
-        {
-            let _operation = self.operations.lock().await;
-            self.require_app_unlocked()
-                .map_err(|_| error("account_export_waiting_unlock"))?;
-            let account = *self
-                .account
-                .lock()
-                .map_err(|_| error("account_export_stale"))?;
-            if !matches!(
-                account,
-                StartupAccount::Restoring(_) | StartupAccount::RecoveryRequired(_)
-            ) {
-                return Err(error("account_export_stale"));
-            }
-        }
-        hub_app::run_store_work(|| {
-            let blob = hub_app::read_account_backup_file(path).map_err(map_import_error)?;
-            self.app
-                .stage_account_backup_for_restore(&blob)
-                .map_err(map_import_error)
-        })
-        .map(|pending| pending.backup_version.counter.to_string())
-    }
-
     /// Whether an import is waiting to be resumed or finished.
     pub(crate) fn backup_import_pending(&self) -> Result<bool, Error> {
         self.app
@@ -300,7 +273,7 @@ impl DesktopState {
     }
 }
 
-fn map_import_error(error_value: hub_app::AccountBackupImportError) -> Error {
+pub(super) fn map_import_error(error_value: hub_app::AccountBackupImportError) -> Error {
     use hub_app::AccountBackupImportError as E;
     error(match error_value {
         E::WaitingForUnlock => "account_export_waiting_unlock",

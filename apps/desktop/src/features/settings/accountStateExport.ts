@@ -213,15 +213,40 @@ export async function resumeAccountBackupImport(accountId: string, rootPassword:
   } catch (error) { return { kind: "failed", code: commandErrorCode(error) }; }
 }
 
-export type RestoreBackupStageResult = { kind: "cancelled" } | { kind: "staged" } | { kind: "failed"; code: string };
+export type RestoreBackupStageResult =
+  | { kind: "cancelled" }
+  | { kind: "staged" }
+  | { kind: "kept_newest" }
+  | { kind: "older"; selectionId: string; fileName: string; modifiedAtMs: number | null }
+  | { kind: "failed"; code: string };
 
 /** During a restore: picks the backup file to import once the restore finishes. */
-export async function stageRestoreAccountBackup(): Promise<RestoreBackupStageResult> {
+export async function stageRestoreAccountBackup(accountId: string): Promise<RestoreBackupStageResult> {
   try {
-    const result = await invoke<unknown>("stage_restore_account_backup");
+    const result = await invoke<unknown>("stage_restore_account_backup", { accountId });
     if (result === null) return { kind: "cancelled" };
-    if (typeof result !== "string" || !/^\d{1,20}$/.test(result)) throw { code: "account_import_invalid" };
-    return { kind: "staged" };
+    if (typeof result !== "object") throw { code: "account_import_invalid" };
+    const response = result as Record<string, unknown>;
+    if (response.kind === "staged" && typeof response.versionCounter === "string" && /^\d{1,20}$/.test(response.versionCounter)) {
+      return { kind: "staged" };
+    }
+    if (response.kind === "older" && typeof response.selectionId === "string" && /^\d{1,20}:\d{1,20}$/.test(response.selectionId)
+      && typeof response.fileName === "string" && response.fileName.length <= 1024
+      && (response.modifiedAtMs === null || (typeof response.modifiedAtMs === "number" && Number.isSafeInteger(response.modifiedAtMs)
+        && response.modifiedAtMs >= 0 && response.modifiedAtMs <= 8_640_000_000_000_000))) {
+      return { kind: "older", selectionId: response.selectionId, fileName: response.fileName, modifiedAtMs: response.modifiedAtMs as number | null };
+    }
+    throw { code: "account_import_invalid" };
+  } catch (error) { return { kind: "failed", code: commandErrorCode(error) }; }
+}
+
+/** Confirms only the exact locally warned choice; cancellation keeps default newest selection. */
+export async function resolveRestoreAccountBackupSelection(selectionId: string, useOlder: boolean): Promise<RestoreBackupStageResult> {
+  try {
+    const result = await invoke<unknown>("resolve_restore_account_backup_selection", { selectionId, useOlder });
+    if (!useOlder && result === null) return { kind: "kept_newest" };
+    if (useOlder && typeof result === "string" && /^\d{1,20}$/.test(result)) return { kind: "staged" };
+    throw { code: "account_import_invalid" };
   } catch (error) { return { kind: "failed", code: commandErrorCode(error) }; }
 }
 

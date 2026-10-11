@@ -21,7 +21,7 @@ import { utilityStore } from "../../state/utility/utilityStore";
 import { safeDiagnosticCode } from "../feedback/feedbackModel";
 import { createTargetRequestCoordinator } from "../feedback/targetRequestCoordinator";
 import { OnboardingCard } from "../onboarding/OnboardingCard";
-import { stageRestoreAccountBackup, type RestoreBackupStageResult } from "../settings/accountStateExport";
+import { resolveRestoreAccountBackupSelection, stageRestoreAccountBackup, type RestoreBackupStageResult } from "../settings/accountStateExport";
 
 type RecoveryAccount = Extract<AccountSnapshot, { state: "recovery_required" }>;
 
@@ -35,7 +35,7 @@ export function AccountRecoveryGate({
   /** The health row (degraded storage), shown above the explanation when present. */
   health?: ReactNode;
 }) {
-  const { messages } = useI18n();
+  const { messages, localeTag } = useI18n();
   const copy = messages.recovery;
   const restore = account.restoreStatus ?? null;
   const confirm = useConfirm();
@@ -45,13 +45,22 @@ export function AccountRecoveryGate({
   const refreshState = useCanonicalStore((state) => state.refreshState);
   const requests = useRef(createTargetRequestCoordinator());
   const [refreshing, setRefreshing] = useState(false);
-  const [backupFile, setBackupFile] = useState<Exclude<RestoreBackupStageResult, { kind: "cancelled" }> | null>(null);
+  const [backupFile, setBackupFile] = useState<Extract<RestoreBackupStageResult, { kind: "staged" | "kept_newest" | "failed" }> | null>(null);
   const [addingBackup, setAddingBackup] = useState(false);
+  const currentTarget = useRef("");
+  const olderSelection = useRef<{ id: string; targetKey: string } | null>(null);
   const restoreKey = restore === null ? "" : JSON.stringify(restore.binding);
   const target = {
     targetId: restoreKey || account.accountId || "unbound-account",
     generation: account.deviceGeneration ?? 0,
   };
+  // Retry/progress counters may change while the picker is open; ownership is the account,
+  // local restore device and native session, not the current retry attempt.
+  const backupTargetKey = restore === null ? "" : JSON.stringify([
+    restore.binding.accountId, restore.binding.localDeviceId,
+    restore.binding.localDeviceGeneration, restore.binding.sessionId,
+  ]);
+  currentTarget.current = backupTargetKey;
 
   useEffect(() => {
     utilityStore.getState().reset();
@@ -59,6 +68,19 @@ export function AccountRecoveryGate({
     requests.current.activate(target);
     return () => requests.current.activate(null);
   }, [account.accountId, account.deviceGeneration, restoreKey]);
+
+  useEffect(() => {
+    currentTarget.current = backupTargetKey;
+    setBackupFile(null);
+    setAddingBackup(false);
+    return () => {
+      if (currentTarget.current === backupTargetKey) currentTarget.current = "";
+      if (olderSelection.current?.targetKey === backupTargetKey) {
+        void resolveRestoreAccountBackupSelection(olderSelection.current.id, false);
+        olderSelection.current = null;
+      }
+    };
+  }, [backupTargetKey]);
 
   async function refresh() {
     setRefreshing(true);
@@ -71,11 +93,44 @@ export function AccountRecoveryGate({
   }
 
   async function addBackupFile() {
+    if (restore === null || addingBackup) return;
+    const key = backupTargetKey;
+    const isCurrent = () => currentTarget.current === key;
     setAddingBackup(true);
     setBackupFile(null);
-    const result = await stageRestoreAccountBackup();
-    setAddingBackup(false);
-    if (result.kind !== "cancelled") setBackupFile(result);
+    try {
+      let result = await stageRestoreAccountBackup(restore.binding.accountId);
+      if (!isCurrent()) {
+        if (result.kind === "older") void resolveRestoreAccountBackupSelection(result.selectionId, false);
+        return;
+      }
+      if (result.kind === "older") {
+        const selected = result;
+        olderSelection.current = { id: selected.selectionId, targetKey: key };
+        const modified = selected.modifiedAtMs === null ? copy.restoreBackupDateUnknown
+          : new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short" }).format(selected.modifiedAtMs);
+        const confirmed = await confirm<RestoreBackupStageResult>({
+          title: copy.restoreBackupOlderTitle,
+          description: copy.restoreBackupOlderDetail,
+          details: copy.restoreBackupFileDetail(selected.fileName, modified),
+          confirmLabel: copy.restoreBackupUseOlder,
+          cancelLabel: copy.restoreBackupKeepNewest,
+          tone: "danger",
+          initialFocus: "cancel",
+          target: { key, isCurrent },
+          action: async () => {
+            const choice = await resolveRestoreAccountBackupSelection(selected.selectionId, true);
+            return choice.kind === "failed" ? { ok: false, message: copy.restoreBackupFailed(choice.code) } : { ok: true, value: choice };
+          },
+        });
+        if (olderSelection.current?.id === selected.selectionId) olderSelection.current = null;
+        if (confirmed.status === "confirmed" && confirmed.value !== undefined) result = confirmed.value;
+        else result = await resolveRestoreAccountBackupSelection(selected.selectionId, false);
+      }
+      if (isCurrent() && result.kind !== "cancelled" && result.kind !== "older") setBackupFile(result);
+    } finally {
+      if (isCurrent()) setAddingBackup(false);
+    }
   }
 
   function startOver() {
@@ -159,12 +214,14 @@ export function AccountRecoveryGate({
           className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-note"
         >
           {copy.restoreBackupWarning}
+          {" "}{copy.restoreBackupNewestDefault}
         </p>
       ) : null}
       {backupFile !== null ? (
-        <HubCallout tone={backupFile.kind === "staged" ? "positive" : "danger"}
-          role={backupFile.kind === "staged" ? "status" : "alert"}
-          title={backupFile.kind === "staged" ? copy.restoreBackupAdded : copy.restoreBackupFailed(backupFile.code)}
+        <HubCallout tone={backupFile.kind === "failed" ? "danger" : "positive"}
+          role={backupFile.kind === "failed" ? "alert" : "status"}
+          title={backupFile.kind === "failed" ? copy.restoreBackupFailed(backupFile.code)
+            : backupFile.kind === "kept_newest" ? copy.restoreBackupNewestKept : copy.restoreBackupAdded}
         />
       ) : null}
     </OnboardingCard>

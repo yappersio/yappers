@@ -131,17 +131,66 @@ impl HubApp {
     /// During a recovery-word restore, before any root is unlocked: keeps a backup file of the
     /// restoring account in the journal. Only its root signature is checked now; it is
     /// decrypted and adopted once the restore installed the account and the root unlocks.
-    /// The person picked this file, so it replaces any held copy, older or newer (the
-    /// explicit manual-import contract); a newer copy a friend serves later still wins.
+    /// A file pick defaults to the newest valid locally available copy, just like friend
+    /// offers. An older pick needs a separate explicit confirmation before it replaces that
+    /// copy. Remember the highest verified version even if an older file is later selected:
+    /// its settings must never automatically overwrite newer known settings.
     pub fn stage_account_backup_for_restore(
         &self,
         blob: &[u8],
     ) -> Result<PendingAccountBackupAdoption, AccountBackupImportError> {
         let account = self.restoring_backup_owner(blob)?;
-        Ok(self
+        self.observe_restore_backup_floor(account, blob)?;
+        let offered = self
             .store()
             .account_backup_adoptions()
-            .begin(account, blob)?)
+            .offer(account, blob)?;
+        if offered == hub_store::AccountBackupOffer::HeldConflicting {
+            return Err(AccountBackupImportError::Conflict);
+        }
+        let pending = self
+            .store()
+            .account_backup_adoptions()
+            .pending(account)?
+            .ok_or(AccountBackupImportError::Changed)?;
+        // An existing journal may predate newest-default selection. Preserve its verified
+        // higher floor too before offering the older-file confirmation.
+        self.observe_restore_backup_floor(account, pending.blob())?;
+        Ok(pending)
+    }
+
+    /// Confirms an older file against the exact newer local copy presented in the warning.
+    /// A newer arrival invalidates the warning instead of being silently replaced. Future
+    /// friend offers still follow the default newest-valid selection rule.
+    pub fn confirm_older_account_backup_for_restore(
+        &self,
+        blob: &[u8],
+        expected_ciphertext_hash: [u8; 32],
+    ) -> Result<PendingAccountBackupAdoption, AccountBackupImportError> {
+        let account = self.restoring_backup_owner(blob)?;
+        self.observe_restore_backup_floor(account, blob)?;
+        if let Some(held) = self.store().account_backup_adoptions().pending(account)? {
+            self.observe_restore_backup_floor(account, held.blob())?;
+        }
+        self.store()
+            .account_backup_adoptions()
+            .confirm_older_selection(account, expected_ciphertext_hash, blob)?
+            .ok_or(AccountBackupImportError::Changed)
+    }
+
+    fn observe_restore_backup_floor(
+        &self,
+        owner: AccountId,
+        blob: &[u8],
+    ) -> Result<(), AccountBackupImportError> {
+        let verified = verify_account_backup(blob, owner)?;
+        if verified.envelope().unsigned.metadata.payload_schema != ACCOUNT_STATE_EXPORT_SCHEMA {
+            return Err(AccountBackupImportError::Unsupported);
+        }
+        self.store()
+            .own_account_backup_versions()
+            .observe_signed_floor(owner, &verified)?;
+        Ok(())
     }
 
     /// A copy a friend served while this device restores: kept for adoption unless the journal
@@ -163,6 +212,7 @@ impl HubApp {
         before_commit: impl FnOnce(),
     ) -> Result<bool, AccountBackupImportError> {
         let account = self.restoring_backup_owner(blob)?;
+        self.observe_restore_backup_floor(account, blob)?;
         before_commit();
         Ok(self
             .store()

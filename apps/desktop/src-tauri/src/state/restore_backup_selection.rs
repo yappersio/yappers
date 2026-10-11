@@ -1,0 +1,204 @@
+//! Local restore-backup selection: newest by default, exact warned older choice on confirmation.
+//! Provisional candidates are encrypted, session-owned and bounded to one backup file.
+use super::account_state_export::AccountExportCommandError as Error;
+use super::account_state_import::map_import_error;
+use super::{DesktopState, StartupAccount, encode_id};
+use serde::Serialize;
+use std::path::Path;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RestoreBackupBinding {
+    session_id: u64,
+    account_id: hub_core::ids::AccountId,
+    device_id: hub_core::ids::DeviceId,
+    device_generation: u32,
+    endpoint_id: hub_core::ids::IrohEndpointId,
+}
+
+/// One bounded, encrypted candidate per native session. No file path or backup bytes enter
+/// the webview; a fresh token binds confirmation to the exact bytes and warned journal row.
+#[derive(Default)]
+pub(super) struct RestoreBackupSelections {
+    next_id: u64,
+    pending: Option<RestoreBackupCandidate>,
+}
+
+struct RestoreBackupCandidate {
+    selection_id: String,
+    binding: RestoreBackupBinding,
+    expected_ciphertext_hash: [u8; 32],
+    blob: Vec<u8>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum RestoreBackupStageResponse {
+    Staged {
+        version_counter: String,
+    },
+    Older {
+        selection_id: String,
+        file_name: String,
+        /// Filesystem label only. Selection order comes from the signed backup version.
+        modified_at_ms: Option<u64>,
+    },
+}
+
+fn error(code: &'static str) -> Error {
+    Error { code }
+}
+
+impl DesktopState {
+    /// Captured before the OS picker, without retaining an operations lock across the dialog.
+    pub(crate) async fn prepare_restore_backup(
+        &self,
+        account_id: String,
+    ) -> Result<RestoreBackupBinding, Error> {
+        let _operation = self.operations.lock().await;
+        let binding = self.current_restore_backup_binding()?;
+        if encode_id(binding.account_id.as_bytes()) != account_id {
+            return Err(error("account_export_stale"));
+        }
+        Ok(binding)
+    }
+
+    fn current_restore_backup_binding(&self) -> Result<RestoreBackupBinding, Error> {
+        self.require_app_unlocked()
+            .map_err(|_| error("account_export_waiting_unlock"))?;
+        let account = *self
+            .account
+            .lock()
+            .map_err(|_| error("account_export_stale"))?;
+        if self
+            .shutting_down
+            .load(std::sync::atomic::Ordering::Acquire)
+            || !matches!(
+                account,
+                StartupAccount::Restoring(_) | StartupAccount::RecoveryRequired(_)
+            )
+        {
+            return Err(error("account_export_stale"));
+        }
+        let status = hub_app::run_store_work(|| self.app.account_restore_status())
+            .map_err(|_| error("account_export_stale"))?
+            .ok_or_else(|| error("account_export_stale"))?;
+        if matches!(account, StartupAccount::Restoring(owner) if owner != status.account_id)
+            || matches!(account, StartupAccount::RecoveryRequired(Some(identity)) if identity.account_id() != status.account_id)
+        {
+            return Err(error("account_export_stale"));
+        }
+        Ok(RestoreBackupBinding {
+            session_id: self.session_id,
+            account_id: status.account_id,
+            device_id: status.device_id,
+            device_generation: status.device_generation,
+            endpoint_id: status.endpoint_id,
+        })
+    }
+
+    pub(crate) async fn stage_restore_backup(
+        &self,
+        binding: RestoreBackupBinding,
+        path: &Path,
+    ) -> Result<RestoreBackupStageResponse, Error> {
+        let blob = hub_app::run_store_work(|| hub_app::read_account_backup_file(path))
+            .map_err(map_import_error)?;
+        let _operation = self.operations.lock().await;
+        if self.current_restore_backup_binding()? != binding {
+            return Err(error("account_export_stale"));
+        }
+        let pending = hub_app::run_store_work(|| self.app.stage_account_backup_for_restore(&blob))
+            .map_err(map_import_error)?;
+        let verified = hub_crypto::account_backup::verify_account_backup(&blob, binding.account_id)
+            .map_err(|_| error("account_import_invalid"))?;
+        let picked_version = verified.envelope().unsigned.metadata.backup_version;
+        drop(verified);
+        let mut selections = self
+            .restore_backup_selections
+            .lock()
+            .map_err(|_| error("account_import_failed"))?;
+        selections.pending = None;
+        if picked_version >= pending.backup_version {
+            return Ok(RestoreBackupStageResponse::Staged {
+                version_counter: pending.backup_version.counter.to_string(),
+            });
+        }
+        selections.next_id = selections
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| error("account_import_failed"))?;
+        let selection_id = format!("{}:{}", self.session_id, selections.next_id);
+        selections.pending = Some(RestoreBackupCandidate {
+            selection_id: selection_id.clone(),
+            binding,
+            expected_ciphertext_hash: pending.ciphertext_hash,
+            blob,
+        });
+        let modified_at_ms = std::fs::metadata(path)
+            .ok()
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+            .filter(|milliseconds| *milliseconds <= 8_640_000_000_000_000);
+        Ok(RestoreBackupStageResponse::Older {
+            selection_id,
+            file_name: path
+                .file_name()
+                .map(|name| name.to_string_lossy().chars().take(255).collect())
+                .unwrap_or_default(),
+            modified_at_ms,
+        })
+    }
+
+    /// Cancelling releases only the provisional encrypted candidate. Confirming revalidates
+    /// account/session and the exact warned journal row before any local selection changes.
+    pub(crate) async fn resolve_restore_backup_selection(
+        &self,
+        selection_id: String,
+        use_older: bool,
+    ) -> Result<Option<String>, Error> {
+        let _operation = self.operations.lock().await;
+        let selected = {
+            let mut registry = self
+                .restore_backup_selections
+                .lock()
+                .map_err(|_| error("account_import_failed"))?;
+            if !registry
+                .pending
+                .as_ref()
+                .is_some_and(|candidate| candidate.selection_id == selection_id)
+            {
+                return if use_older {
+                    Err(error("account_import_selection_changed"))
+                } else {
+                    Ok(None)
+                };
+            }
+            registry.pending.take().expect("matched pending selection")
+        };
+        if !use_older {
+            return Ok(None);
+        }
+        if self.current_restore_backup_binding()? != selected.binding {
+            return Err(error("account_export_stale"));
+        }
+        hub_app::run_store_work(|| {
+            self.app.confirm_older_account_backup_for_restore(
+                &selected.blob,
+                selected.expected_ciphertext_hash,
+            )
+        })
+        .map(|pending| Some(pending.backup_version.counter.to_string()))
+        .map_err(|failure| {
+            if matches!(failure, hub_app::AccountBackupImportError::Changed) {
+                error("account_import_selection_changed")
+            } else {
+                map_import_error(failure)
+            }
+        })
+    }
+}

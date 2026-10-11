@@ -548,7 +548,15 @@ fn restore_offers_keep_equal_conflicting_older_and_foreign_copies_out() {
     let picked = restoring
         .stage_account_backup_for_restore(&offers.older)
         .unwrap();
-    assert_eq!(picked.blob(), offers.older.as_slice());
+    assert_eq!(
+        picked.blob(),
+        offers.newer.as_slice(),
+        "older picks keep the default newest copy"
+    );
+    let confirmed = restoring
+        .confirm_older_account_backup_for_restore(&offers.older, picked.ciphertext_hash)
+        .unwrap();
+    assert_eq!(confirmed.blob(), offers.older.as_slice());
     assert!(
         restoring
             .offer_retrieved_backup_for_restore(&offers.newer)
@@ -557,5 +565,180 @@ fn restore_offers_keep_equal_conflicting_older_and_foreign_copies_out() {
     assert_eq!(
         held_restore_backup(restoring, owner).as_deref(),
         Some(offers.newer.as_slice())
+    );
+}
+
+#[test]
+fn older_restore_confirmation_is_exact_and_keeps_the_newest_settings_floor() {
+    let password = VaultPassword::new("restore-choice-floor");
+    let offers = restore_offers(&password);
+    let restoring = &offers.restoring;
+    let newest = restoring
+        .stage_account_backup_for_restore(&offers.newer)
+        .unwrap();
+    let picked = restoring
+        .stage_account_backup_for_restore(&offers.older)
+        .unwrap();
+    assert_eq!(picked, newest);
+    assert!(matches!(
+        restoring.confirm_older_account_backup_for_restore(&offers.older, [0; 32]),
+        Err(AccountBackupImportError::Changed)
+    ));
+    assert_eq!(
+        held_restore_backup(restoring, offers.owner),
+        Some(offers.newer.clone())
+    );
+    let floor = restoring
+        .store()
+        .own_account_backup_versions()
+        .state(offers.owner)
+        .unwrap()
+        .signed_floor
+        .unwrap();
+    assert_eq!(floor.version, newest.backup_version);
+    restoring
+        .confirm_older_account_backup_for_restore(&offers.older, newest.ciphertext_hash)
+        .unwrap();
+    assert_eq!(
+        held_restore_backup(restoring, offers.owner),
+        Some(offers.older.clone())
+    );
+    assert_eq!(
+        restoring
+            .store()
+            .own_account_backup_versions()
+            .state(offers.owner)
+            .unwrap()
+            .signed_floor,
+        Some(floor)
+    );
+
+    // A changed current selection invalidates a warning; it never overwrites an unseen offer.
+    restoring
+        .offer_retrieved_backup_for_restore(&offers.newer)
+        .unwrap();
+    let plaintext = offers
+        .source_root
+        .open_account_backup(&offers.newer)
+        .unwrap();
+    let latest = offers
+        .source_root
+        .seal_account_backup(
+            hub_core::account_backup::AccountBackupVersion {
+                counter: newest.backup_version.counter + 1,
+                author_device_id: newest.backup_version.author_device_id,
+            },
+            ACCOUNT_STATE_EXPORT_SCHEMA,
+            &plaintext,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    restoring
+        .offer_retrieved_backup_for_restore(&latest)
+        .unwrap();
+    assert!(matches!(
+        restoring.confirm_older_account_backup_for_restore(&offers.older, newest.ciphertext_hash),
+        Err(AccountBackupImportError::Changed)
+    ));
+    assert_eq!(
+        held_restore_backup(restoring, offers.owner),
+        Some(latest.clone())
+    );
+    let latest_floor = restoring
+        .store()
+        .own_account_backup_versions()
+        .state(offers.owner)
+        .unwrap()
+        .signed_floor;
+    let RestoreOffers {
+        restoring,
+        restore_dir,
+        owner,
+        _dirs,
+        ..
+    } = offers;
+    drop(restoring);
+    let reopened = HubApp::open(Some(&restore_dir)).unwrap();
+    assert_eq!(held_restore_backup(&reopened, owner), Some(latest));
+    assert_eq!(
+        reopened
+            .store()
+            .own_account_backup_versions()
+            .state(owner)
+            .unwrap()
+            .signed_floor,
+        latest_floor
+    );
+}
+
+#[test]
+fn a_known_newer_restore_copy_prevents_older_preferences_after_explicit_selection() {
+    let password = VaultPassword::new("restore-choice-preferences");
+    let offers = restore_offers(&password);
+    let directory = tempfile::tempdir().unwrap();
+    let target = HubApp::open(Some(directory.path())).unwrap();
+    target
+        .create_seeded_account_fixture(WORDS, InitialVaultProtector::Password(&password))
+        .unwrap();
+    let newest = target
+        .stage_account_backup_for_restore(&offers.newer)
+        .unwrap();
+    target
+        .confirm_older_account_backup_for_restore(&offers.older, newest.ciphertext_hash)
+        .unwrap();
+    let root = unlock_root(&target, &password);
+    let adopted = target
+        .adopt_account_backup(Some(&root), &offers.older)
+        .unwrap();
+    assert_eq!(adopted.relation, AccountBackupVersionRelation::Older);
+    assert_eq!(adopted.preferences, None);
+    let floor = target
+        .store()
+        .own_account_backup_versions()
+        .state(offers.owner)
+        .unwrap()
+        .signed_floor
+        .unwrap();
+    assert_eq!(floor.version, newest.backup_version);
+}
+
+#[test]
+fn unsupported_or_unverified_restore_files_never_replace_a_valid_newest_copy() {
+    let password = VaultPassword::new("restore-choice-admission");
+    let offers = restore_offers(&password);
+    let newest = offers
+        .restoring
+        .stage_account_backup_for_restore(&offers.newer)
+        .unwrap();
+    let unsupported = offers
+        .source_root
+        .seal_account_backup(
+            hub_core::account_backup::AccountBackupVersion {
+                counter: newest.backup_version.counter + 1,
+                author_device_id: newest.backup_version.author_device_id,
+            },
+            999,
+            b"unsupported schema",
+            &mut OsEntropy,
+        )
+        .unwrap();
+    assert!(matches!(
+        offers
+            .restoring
+            .stage_account_backup_for_restore(&unsupported),
+        Err(AccountBackupImportError::Unsupported)
+    ));
+    let mut tampered = offers.newer.clone();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 1;
+    assert!(
+        offers
+            .restoring
+            .stage_account_backup_for_restore(&tampered)
+            .is_err()
+    );
+    assert_eq!(
+        held_restore_backup(&offers.restoring, offers.owner),
+        Some(offers.newer)
     );
 }
