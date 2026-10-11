@@ -62,6 +62,7 @@ use super::{
     scoped_session_accept, scoped_session_initiate,
     session_runtime::ScopedJoinLinkRedemption,
     sweep::{SweepTarget, SweptChannels},
+    sync,
 };
 
 /// Generous in virtual time: a sweep of another account's devices waits up
@@ -3459,4 +3460,177 @@ async fn a_revoked_only_reader_bundle_recipient_rotates_without_a_space_device_l
             .any(|(_, loss)| loss.device_id == b.device_id()),
         "rotation must not fabricate a Room device-loss Original"
     );
+}
+
+/// One connected pair of `ScopedLink`s over `network` between two arbitrary
+/// endpoints derived from `seeds`: the dialer's link and the one accepted.
+/// Copied from `voice_presence_tests.rs`'s `dial_pair`.
+async fn seeded_link_pair(
+    network: &MemoryNetwork,
+    seeds: (u8, u8),
+) -> (Arc<dyn ScopedLink>, Arc<dyn ScopedLink>) {
+    let endpoint = |seed: u8| {
+        let public = iroh::SecretKey::from_bytes(&[seed; 32]).public();
+        (public, IrohEndpointId::from_bytes(*public.as_bytes()))
+    };
+    let (listener_public, listener_id) = endpoint(seeds.1);
+    let (_, dialer_id) = endpoint(seeds.0);
+    let listener = network.listen(listener_id, ROOM_SCOPED_SESSION_ALPN);
+    let dialer = network.dialer(dialer_id);
+    let (dialed, accepted) = tokio::join!(
+        dialer.dial(
+            iroh::EndpointAddr::new(listener_public),
+            ROOM_SCOPED_SESSION_ALPN
+        ),
+        listener.accept()
+    );
+    (
+        dialed.expect("dial scoped link"),
+        accepted.expect("accept scoped link"),
+    )
+}
+
+/// A sync session in `room_id` that `dialer` opens with `acceptor` by hand:
+/// both ends running, no session runtime choosing who talks to whom.
+async fn hand_session(
+    network: &MemoryNetwork,
+    dialer: &Device,
+    acceptor: &Device,
+    room_id: RoomId,
+    seeds: (u8, u8),
+) -> [sync::ScopedSyncHandle; 2] {
+    let (dialed, accepted) = seeded_link_pair(network, seeds).await;
+    let now_ms = test_now_ms();
+    let (initiated, acceptance) = tokio::join!(
+        scoped_session_initiate(&dialer.app, dialed.clone(), room_id, &dialer.device, now_ms),
+        scoped_session_accept(&acceptor.app, accepted.clone(), &acceptor.device, now_ms),
+    );
+    [
+        sync::spawn_scoped_sync(
+            Arc::clone(&dialer.app),
+            dialed,
+            initiated.expect("the dialer initiates"),
+            Arc::clone(&dialer.device),
+        ),
+        sync::spawn_scoped_sync(
+            Arc::clone(&acceptor.app),
+            accepted,
+            acceptance.expect("the acceptor accepts"),
+            Arc::clone(&acceptor.device),
+        ),
+    ]
+}
+
+/// The devices `device` lists in `voice_id`, the voice census the swarm
+/// reads.
+fn voice_devices(device: &Device, room_id: RoomId, voice_id: RoomChannelId) -> Vec<DeviceId> {
+    device
+        .app
+        .scoped_rooms()
+        .voice_participants(room_id, voice_id)
+        .map(|participants| {
+            participants
+                .into_iter()
+                .map(|participant| participant.device_id)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Swarm seed 3 (`voice_membership_mismatch`): a device sees another device
+/// of its own account join and leave a voice call although it holds no
+/// session with it -- a member of another account it holds one with forwards
+/// the states, as it forwards them to every other reader. The member used to
+/// forward a state to no device of the account it came from, so a sibling
+/// whose one sibling session (the session runtime keeps one per Space) went
+/// to a third device of the account never saw the call, nor its end.
+#[tokio::test(start_paused = true)]
+async fn a_sibling_sees_its_accounts_voice_call_through_a_member_of_another_account() {
+    let seed = fresh_seed();
+    let owner = Device::create("voice-sibling-owner").await;
+    let speaker = Device::import("voice-sibling-speaker", &seed).await;
+    let sibling = Device::import("voice-sibling-sibling", &seed).await;
+    pair(&speaker, &sibling);
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _) = room_with_members(&owner, &[&speaker], base);
+    register(&sibling, &owner, room_id);
+    register(&owner, &speaker, room_id);
+    import_room(&owner, &sibling, room_id, channel_id);
+    let voice_id = owner
+        .app
+        .scoped_rooms()
+        .create_voice_channel(
+            &owner.device,
+            room_id,
+            "lounge",
+            &[(
+                RoomChannelAccessGrantee::Everyone,
+                RoomChannelAccessMode::READ_WRITE,
+            )],
+            base + 1_000,
+        )
+        .expect("open a voice channel");
+    for device in [&speaker, &sibling] {
+        import_scope(&owner, device, room_id, authoring::space_scope(room_id));
+        import_scope(
+            &owner,
+            device,
+            room_id,
+            authoring::channel_scope(room_id, voice_id),
+        );
+    }
+
+    // The speaker and its sibling each hold a session with the owner, none
+    // with each other.
+    let network = MemoryNetwork::new();
+    let speaker_sessions = hand_session(&network, &speaker, &owner, room_id, (40, 41)).await;
+    let sibling_sessions = hand_session(&network, &sibling, &owner, room_id, (42, 43)).await;
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+
+    speaker
+        .app
+        .scoped_rooms()
+        .join_voice(&speaker.device, room_id, voice_id)
+        .expect("the speaker joins the call");
+    let speaker_id = speaker.device_id();
+    let within = Duration::from_secs(10);
+    let owner_sees = tokio::time::timeout(within, async {
+        while voice_devices(&owner, room_id, voice_id) != [speaker_id] {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(owner_sees.is_ok(), "the owner never saw the speaker join");
+    let sibling_sees = tokio::time::timeout(within, async {
+        while voice_devices(&sibling, room_id, voice_id) != [speaker_id] {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        sibling_sees.is_ok(),
+        "the sibling never saw its own account's device in the call"
+    );
+
+    speaker
+        .app
+        .scoped_rooms()
+        .leave_voice()
+        .expect("the speaker leaves the call");
+    let sibling_sees_leave = tokio::time::timeout(within, async {
+        while !voice_devices(&sibling, room_id, voice_id).is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        sibling_sees_leave.is_ok(),
+        "the sibling never saw the call end"
+    );
+
+    for handle in speaker_sessions.into_iter().chain(sibling_sessions) {
+        let _ = handle.stop().await;
+    }
 }
