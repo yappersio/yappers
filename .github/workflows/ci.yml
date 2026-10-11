@@ -1,18 +1,52 @@
 name: CI
 
-# Paused (owner, 2026-09-28): every job fails today (the docs check, clippy, the
-# Windows build script and the macOS vault compile), and the private repository's
-# Actions minutes are limited. Manual runs only; restore the push, pull_request
-# and schedule triggers once the jobs pass again.
+# Cheap automatic CI (owner decision, 2026-10-11, audit QA-01).
+#
+# - A push to master and a pull request to master run only the cheap Linux job
+#   (linux-compile). Docs-only changes (docs/**, *.md, .archive/**) run nothing.
+# - Every other job (Windows, macOS, Android, supply chain, fuzz, packaging) runs
+#   only when the `full` input is true: a manual run (the default) or a call from
+#   release.yml, which runs this whole workflow on the exact release commit for
+#   every v* tag and every manual release run, and packages only if it passes.
+# - This workflow has no tag trigger of its own; the tag run is the one Release calls.
 on:
-  workflow_dispatch: {}
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - ".archive/**"
+  pull_request:
+    branches:
+      - master
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - ".archive/**"
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run the full matrix (Windows, macOS, packaging, supply chain, fuzz)
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      full:
+        description: Run the full matrix (Windows, macOS, packaging, supply chain, fuzz)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# The group is deliberately not `github.workflow`: when release.yml calls this
+# workflow, `github.workflow` is "Release" and would equal the caller's own group,
+# which GitHub reports as a concurrency deadlock. A newer cheap run on the same ref
+# cancels the older one; a full run is never cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ inputs.full == true && 'full' || 'cheap' }}
+  cancel-in-progress: ${{ inputs.full != true }}
 
 env:
   # The growing workspace makes Windows link.exe exceed the MSVC program-database
@@ -53,7 +87,7 @@ jobs:
 
       - name: Install Rust 1.91.0
         run: |
-          rustup toolchain install 1.91.0 --profile minimal --component rustfmt
+          rustup toolchain install 1.91.0 --profile minimal --component rustfmt --component clippy
           rustup default 1.91.0
 
       - name: Set up Node.js 24
@@ -84,11 +118,15 @@ jobs:
       - name: Compile Linux desktop and development CLI
         run: cargo check --locked --all-targets -p hub-desktop -p dev-cli
 
+      - name: Lint hub-core
+        run: cargo clippy --locked -p hub-core --all-targets -- -D warnings
+
       - name: Test Linux vault behavior without a live keyring
         run: cargo test --locked -p hub-crypto --lib linux_secret_service_
 
   macos-vault:
     name: macOS vault
+    if: inputs.full == true
     runs-on: macos-latest
     steps:
       - name: Check out repository
@@ -109,6 +147,7 @@ jobs:
 
   windows-lint:
     name: Windows lint
+    if: inputs.full == true
     runs-on: windows-latest
     steps:
       - name: Check out repository
@@ -158,6 +197,7 @@ jobs:
 
   windows-test:
     name: Windows test
+    if: inputs.full == true
     runs-on: windows-latest
     env:
       # debug=0 still leaves the linker emitting a PDB for each MSVC test binary,
@@ -183,6 +223,7 @@ jobs:
 
   frontend-visual:
     name: Windows frontend visual evidence
+    if: inputs.full == true
     runs-on: windows-latest
     steps:
       - name: Check out repository
@@ -228,6 +269,7 @@ jobs:
 
   windows-package:
     name: Windows package
+    if: inputs.full == true
     needs: [windows-lint, windows-test]
     runs-on: windows-latest
     steps:
@@ -361,6 +403,7 @@ jobs:
 
   android-core:
     name: Android core
+    if: inputs.full == true
     runs-on: windows-latest
     steps:
       - name: Check out repository
@@ -381,6 +424,7 @@ jobs:
 
   supply-chain:
     name: Supply chain
+    if: inputs.full == true
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -398,7 +442,9 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+          cache-dependency-path: |
+            apps/desktop/package-lock.json
+            apps/website/package-lock.json
 
       - name: Install cargo-deny 0.20.2
         run: cargo install cargo-deny --version 0.20.2 --locked
@@ -407,6 +453,11 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
+      # The website audit needs only its lockfile; skipping install scripts keeps
+      # dependency code from running in this job.
+      - name: Install website dependencies
+        run: npm ci --ignore-scripts --prefix apps/website
+
       - name: Create dependency reports
         run: |
           mkdir -p supply-chain-reports
@@ -414,6 +465,8 @@ jobs:
           cargo metadata --format-version 1 --locked > supply-chain-reports/cargo-metadata.json
           npm ls --all --json --prefix apps/desktop > supply-chain-reports/npm-ls.json 2>&1 || true
           npm audit --audit-level=high --json --prefix apps/desktop > supply-chain-reports/npm-audit.json 2>&1 || true
+          npm ls --all --json --prefix apps/website > supply-chain-reports/npm-ls-website.json 2>&1 || true
+          npm audit --audit-level=high --json --prefix apps/website > supply-chain-reports/npm-audit-website.json 2>&1 || true
 
       - name: Check Rust advisories, bans, licenses, and sources
         run: cargo deny --locked -L error check advisories bans licenses sources
@@ -428,6 +481,11 @@ jobs:
         working-directory: apps/desktop
         run: npm audit --audit-level=high
 
+      # Fails only on high or critical advisories; low and moderate ones pass.
+      - name: Audit website npm dependencies
+        if: always()
+        run: npm audit --audit-level=high --prefix apps/website
+
       - name: Upload supply-chain reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -439,6 +497,7 @@ jobs:
 
   fuzz:
     name: Fuzz smoke
+    if: inputs.full == true
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
