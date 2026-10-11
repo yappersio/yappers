@@ -15,7 +15,7 @@ use hub_core::{
 use crate::{
     reducer::AccountReduction,
     relationship_pair::RelationshipPairReduction,
-    relationship_private::PrivateRelationshipPolicyReduction,
+    relationship_private::{BlockInterval, PrivateRelationshipPolicyReduction},
     relationship_projection::{
         RelationshipContactProjectionError, RelationshipContactProjectionInput,
         project_relationship_contact,
@@ -31,6 +31,7 @@ pub struct BuiltAccountView {
     live_friend_slots: usize,
     pending_inbound_slots: usize,
     retired_blocks: BTreeMap<AccountId, OperationId>,
+    block_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
 }
 
 impl BuiltAccountView {
@@ -57,6 +58,7 @@ pub struct ValidatedAccountViewCheckpoint {
     checkpoint: AccountViewCheckpoint,
     evidence_token: [u8; 32],
     blocks: BTreeMap<AccountId, OperationId>,
+    block_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
     retirements: BTreeMap<AccountId, OperationId>,
     live_friend_slots: usize,
     pending_inbound_slots: usize,
@@ -87,6 +89,14 @@ impl ValidatedAccountViewCheckpoint {
         &self.blocks
     }
 
+    /// Every block of a peer the view's account made that its signed policies still hold,
+    /// standing or lifted, by peer (see [`BlockInterval`]): the store keeps a bounded history of
+    /// them beside the block index, which outlives the policies.
+    #[must_use]
+    pub fn block_intervals(&self) -> &BTreeMap<AccountId, Vec<BlockInterval>> {
+        &self.block_intervals
+    }
+
     #[must_use]
     pub fn retirements(&self) -> &BTreeMap<AccountId, OperationId> {
         &self.retirements
@@ -100,6 +110,7 @@ pub struct AccountRelationshipView {
     relationship_heads: Vec<TrustedRelationshipLaneHead>,
     contact: Option<ContactView>,
     retired: Option<OperationId>,
+    block_intervals: Vec<BlockInterval>,
 }
 
 impl AccountRelationshipView {
@@ -112,6 +123,13 @@ impl AccountRelationshipView {
     #[must_use]
     pub fn retired(&self) -> Option<OperationId> {
         self.retired
+    }
+
+    /// The pair's blocks of the peer, standing or lifted
+    /// ([`PrivateRelationshipPolicyReduction::block_intervals`]).
+    #[must_use]
+    pub fn block_intervals(&self) -> &[BlockInterval] {
+        &self.block_intervals
     }
 }
 
@@ -130,6 +148,7 @@ pub fn project_account_relationship(
         relationship_heads: public_pair.relationship_heads().to_vec(),
         contact: projection.contact().cloned(),
         retired: retirement.retired(),
+        block_intervals: private_policies.block_intervals(),
     })
 }
 
@@ -149,6 +168,7 @@ pub fn build_account_view(
     let mut live_friend_slots = 0;
     let mut pending_inbound_slots = 0;
     let mut retired_blocks = BTreeMap::new();
+    let mut block_intervals = BTreeMap::new();
     let live_pairs = relationships
         .iter()
         .filter(|pair| pair.retired.is_none())
@@ -165,6 +185,12 @@ pub fn build_account_view(
         }
         if !peers.insert(relationship.peer_account) {
             return Err(AccountViewBuildError::DuplicatePeer);
+        }
+        if !relationship.block_intervals.is_empty() {
+            block_intervals.insert(
+                relationship.peer_account,
+                relationship.block_intervals.clone(),
+            );
         }
         if let Some(retired) = relationship.retired {
             retirements.insert(relationship.peer_account, retired);
@@ -277,6 +303,7 @@ pub fn build_account_view(
         live_friend_slots,
         pending_inbound_slots,
         retired_blocks,
+        block_intervals,
     })
 }
 
@@ -287,6 +314,22 @@ pub fn prepare_account_view_checkpoint(
     built: &BuiltAccountView,
     frontier: AccountEvidenceFrontier,
     unrelated_blocks: BTreeMap<AccountId, OperationId>,
+) -> Result<ValidatedAccountViewCheckpoint, AccountViewBuildError> {
+    prepare_account_view_checkpoint_with_intervals(
+        built,
+        frontier,
+        unrelated_blocks,
+        BTreeMap::new(),
+    )
+}
+
+/// [`prepare_account_view_checkpoint`], with the block intervals of the accounts blocked with
+/// no relationship between the two (`unrelated_intervals`) beside those `built` holds.
+pub fn prepare_account_view_checkpoint_with_intervals(
+    built: &BuiltAccountView,
+    frontier: AccountEvidenceFrontier,
+    unrelated_blocks: BTreeMap<AccountId, OperationId>,
+    unrelated_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
 ) -> Result<ValidatedAccountViewCheckpoint, AccountViewBuildError> {
     let checkpoint = AccountViewCheckpoint {
         version: WireVersion::new(),
@@ -320,10 +363,23 @@ pub fn prepare_account_view_checkpoint(
     if blocks.contains_key(&checkpoint.account_id) {
         return Err(AccountViewBuildError::InvalidCheckpoint);
     }
+    let mut block_intervals = built.block_intervals.clone();
+    for (peer, intervals) in unrelated_intervals {
+        if intervals.is_empty() {
+            continue;
+        }
+        if block_intervals.insert(peer, intervals).is_some() {
+            return Err(AccountViewBuildError::DuplicatePeer);
+        }
+    }
+    if block_intervals.contains_key(&checkpoint.account_id) {
+        return Err(AccountViewBuildError::InvalidCheckpoint);
+    }
     Ok(ValidatedAccountViewCheckpoint {
         checkpoint,
         evidence_token: built.evidence_token,
         blocks,
+        block_intervals,
         retirements: built.retirements.clone(),
         live_friend_slots: built.live_friend_slots,
         pending_inbound_slots: built.pending_inbound_slots,
@@ -486,6 +542,7 @@ mod tests {
                         private_policy_operation_id: None,
                     }),
                     retired: None,
+                    block_intervals: Vec::new(),
                 });
                 let descriptor = RelationshipDocumentIdBody {
                     version: WireVersion::new(),

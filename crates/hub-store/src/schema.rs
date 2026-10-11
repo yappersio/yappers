@@ -196,6 +196,10 @@ pub(crate) const ACCOUNT_VERIFIED_SIGNATURES: TableDefinition<&[u8], &[u8]> =
 /// P-NO-CAPS D2: the block index (`crate::account_blocks`).
 pub(crate) const ACCOUNT_BLOCKS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_blocks");
+/// The blocks' bounded history, standing and lifted, with their signed times
+/// (`crate::account_blocks`'s "Block intervals").
+pub(crate) const ACCOUNT_BLOCK_INTERVALS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_block_intervals");
 /// P-RANGED-HISTORY part 1: the floor each writer-lane chain is held from
 /// (`crate::room_scoped_lane_floor`).
 pub(crate) const ROOM_SCOPED_LANE_FLOORS: TableDefinition<&[u8], &[u8]> =
@@ -545,7 +549,7 @@ pub(crate) const RESTORE_RENDEZVOUS_GRANTS_HELD: TableDefinition<&[u8], &[u8]> =
 pub(crate) const RESTORE_RENDEZVOUS_GRANTS_SENT: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("restore_rendezvous_grants_sent");
 
-pub(crate) const TABLE_NAMES: [&str; 212] = [
+pub(crate) const TABLE_NAMES: [&str; 213] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -758,6 +762,7 @@ pub(crate) const TABLE_NAMES: [&str; 212] = [
     "own_room_link_keys",
     "restore_rendezvous_grants_held",
     "restore_rendezvous_grants_sent",
+    "account_block_intervals",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

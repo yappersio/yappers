@@ -39,7 +39,7 @@ use hub_viewbase::{
     RelationshipDocument, RelationshipDocumentError, RelationshipLaneInput,
     RelationshipLaneQuarantine, RelationshipLaneReduction, RelationshipLaneSelector,
     RelationshipPairInput, SourceReduceError, SourceReduction, ValidatedAccountViewCheckpoint,
-    blocked_policy_peers, build_account_view, prepare_account_view_checkpoint,
+    blocked_policy_peers, build_account_view, prepare_account_view_checkpoint_with_intervals,
     project_account_relationship, reduce_account, reduce_private_relationship_policies,
     reduce_relationship_direction, reduce_relationship_lane, reduce_relationship_pair,
     validate_complete_governance,
@@ -596,7 +596,7 @@ fn prepare_account_view_from_evidence(
         .flat_map(SourceReduction::accepted)
         .collect::<Vec<_>>();
     let peer_contexts = build_peer_contexts(evidence.peer_governance())?;
-    let (relationships, unrelated_blocks) = reduce_relationships(
+    let (relationships, unrelated_blocks, unrelated_intervals) = reduce_relationships(
         account_id,
         &evidence,
         local_governance,
@@ -610,7 +610,12 @@ fn prepare_account_view_from_evidence(
         built.snapshot().id_body.source_heads.clone(),
         finalize_publication,
     )?;
-    let checkpoint = prepare_account_view_checkpoint(&built, frontier, unrelated_blocks)?;
+    let checkpoint = prepare_account_view_checkpoint_with_intervals(
+        &built,
+        frontier,
+        unrelated_blocks,
+        unrelated_intervals,
+    )?;
     Ok(PreparedAccountViewPublication {
         evidence,
         checkpoint: Arc::new(checkpoint),
@@ -966,6 +971,7 @@ fn reduce_relationships(
     (
         Vec<AccountRelationshipView>,
         BTreeMap<AccountId, OperationId>,
+        BTreeMap<AccountId, Vec<hub_viewbase::BlockInterval>>,
     ),
     AccountViewPublicationError,
 > {
@@ -1044,6 +1050,7 @@ fn reduce_relationships(
         .map(|reservation| reservation.descriptor.peer_account)
         .collect();
     let mut unrelated_blocks = BTreeMap::new();
+    let mut unrelated_intervals = BTreeMap::new();
     for peer_account in blocked_policy_peers(local_account, source_operations) {
         if reserved.contains(&peer_account) {
             continue;
@@ -1073,6 +1080,9 @@ fn reduce_relationships(
             public_pair: &pair,
         })?;
         let view = project_account_relationship(&pair, &policies)?;
+        if !view.block_intervals().is_empty() {
+            unrelated_intervals.insert(peer_account, view.block_intervals().to_vec());
+        }
         if let Some(contact) = view.contact() {
             let block = contact
                 .private_policy_operation_id
@@ -1081,7 +1091,7 @@ fn reduce_relationships(
             unrelated_blocks.insert(peer_account, block);
         }
     }
-    Ok((views, unrelated_blocks))
+    Ok((views, unrelated_blocks, unrelated_intervals))
 }
 
 fn relationship_records(

@@ -9,25 +9,25 @@ use std::sync::Arc;
 
 use hub_core::{
     codec::encode_canonical_body,
-    friend::FriendDisplayName,
+    friend::{FriendDisplayName, FriendPacketBody},
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     manifest::{DirectAddresses, ManifestProofBytes, RelayUrls},
-    wire::{FriendSubmissionSecret, RelationshipEventKind, WireVersion},
+    wire::{ContentType, FriendSubmissionSecret, RelationshipEventKind, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
     RootSigningKey, VaultPassword, VaultRecord,
 };
 use hub_net::FriendControlBody;
-use hub_store::InitialIdentity;
+use hub_store::{InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE, OutboxDelivery};
 use hub_viewbase::validate_complete_governance;
 use tempfile::TempDir;
 
 use crate::{
-    AccountContactState, CurrentManifestAuthority, EndedFriendship, FriendPrivateDecisionError,
-    FriendPrivateDecisionWrite, FriendRequestIngress, HubApp,
+    AccountContactState, CurrentManifestAuthority, EndedFriendship, FriendPacketIngress,
+    FriendPrivateDecisionError, FriendPrivateDecisionWrite, FriendRequestIngress, HubApp,
     scoped_room::test_support::blocked_accounts_for_tests,
 };
 
@@ -67,7 +67,13 @@ struct Friends {
 async fn friends() -> Friends {
     let alice = local_account(ALICE_WORDS, "s40c-alice", 11).await;
     let bob = local_account(BOB_WORDS, "s40c-bob", 41).await;
+    befriend(&alice, &bob, 1_200, 90);
+    Friends { alice, bob }
+}
 
+/// `alice` asks `bob` at `at_ms`, `bob` accepts 300 ms later, and `alice` takes the acceptance;
+/// `entropy` seeds both.
+fn befriend(alice: &LocalAccount, bob: &LocalAccount, at_ms: u64, entropy: u8) {
     let requested = alice
         .app
         .friend_authoring()
@@ -78,8 +84,8 @@ async fn friends() -> Friends {
             &bob.card,
             FriendDisplayName::new("Alice".to_owned()).unwrap(),
             None,
-            1_200,
-            &mut PatternEntropy(90),
+            at_ms,
+            &mut PatternEntropy(entropy),
         )
         .unwrap();
     let request_authority =
@@ -106,8 +112,8 @@ async fn friends() -> Friends {
             &bob.card,
             alice.account_id,
             requested.request_id,
-            1_500,
-            &mut PatternEntropy(110),
+            at_ms + 300,
+            &mut PatternEntropy(entropy.wrapping_add(20)),
         )
         .unwrap();
     bob.app.rebuild_account_view(bob.account_id).unwrap();
@@ -115,15 +121,14 @@ async fn friends() -> Friends {
     trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
     let decision = FriendControlBody::Decision(accepted.decision);
     let decision_authority = finalized_authority(decision.authority(), &accepted.authority_plan);
-    receive_decision(&alice, decision, &decision_authority);
+    receive_decision(alice, decision, &decision_authority);
 
-    for (local, peer) in [(&alice, &bob), (&bob, &alice)] {
+    for (local, peer) in [(alice, bob), (bob, alice)] {
         assert_eq!(
             contact_state(local, peer.account_id),
             Some(AccountContactState::Accepted)
         );
     }
-    Friends { alice, bob }
 }
 
 /// Hands `ended`'s removal to `to`'s friend ingress as its mailbox copy
@@ -308,6 +313,177 @@ async fn a_space_member_who_is_no_contact_can_be_blocked_and_unblocked() {
         .unwrap();
     assert_eq!(contact_state(&alice, carol.account_id), None);
     assert!(!blocked_accounts_for_tests(&alice.app).contains(&carol.account_id));
+}
+
+/// `from` queues a DM to `to` written at `at_ms`, as its outbox holds it.
+fn queue_dm(from: &LocalAccount, to: &LocalAccount, text: &str, at_ms: u64) -> OutboxDelivery {
+    from.app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&from.device),
+            from.authority.clone(),
+            to.account_id,
+            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+            text.as_bytes(),
+            at_ms,
+            &mut PatternEntropy(u8::try_from(at_ms % 251).unwrap()),
+        )
+        .unwrap()
+}
+
+/// How `delivery` reaches its recipient.
+#[derive(Clone, Copy)]
+enum Path {
+    /// Straight from the sender's device, at `now_ms` by the recipient's clock.
+    Direct { now_ms: u64 },
+    /// As its mailbox copy.
+    Mailbox,
+}
+
+/// Hands `delivery`, one of `from`'s, to `to`'s packet ingress along `path`.
+fn deliver_dm(
+    from: &LocalAccount,
+    to: &LocalAccount,
+    delivery: &OutboxDelivery,
+    path: Path,
+) -> Result<hub_net::PreparedFriendReceipt, crate::FriendPacketIngressError> {
+    let authority = from
+        .app
+        .prepare_packet_authority(&delivery.envelope, &from.device)
+        .unwrap();
+    let body = FriendPacketBody {
+        version: WireVersion::new(),
+        authority: authority.carrier,
+        packet: delivery.envelope.clone(),
+    };
+    let finalized = finalized_authority(&body.authority, &authority.page_plan);
+    let ingress = FriendPacketIngress::new_with_authority(
+        Arc::clone(&to.app),
+        Arc::clone(&to.device),
+        to.authority.clone(),
+    )
+    .unwrap();
+    match path {
+        Path::Direct { now_ms } => {
+            let endpoint =
+                from.authority.manifest().id_body.active_devices.as_slice()[0].iroh_endpoint_id;
+            ingress.receive_at_with_finalized_authority_for_test(
+                hub_net::AuthenticatedTransportPeer::from_endpoint_id(endpoint),
+                body,
+                &finalized,
+                now_ms,
+            )
+        }
+        Path::Mailbox => ingress.receive_from_mailbox_with_finalized_authority(body, &finalized),
+    }
+}
+
+/// The texts of the DMs `local` shows in its conversation with `peer`, oldest first.
+fn shown_dms(local: &LocalAccount, peer: AccountId) -> Vec<String> {
+    let mut texts: Vec<String> = local
+        .app
+        .message_history()
+        .page(&local.device, local.account_id, peer, None, 50)
+        .unwrap()
+        .messages
+        .into_iter()
+        .map(|message| message.text)
+        .collect();
+    texts.reverse();
+    texts
+}
+
+/// Swarm finding (2026-10-11), as on Discord: a DM its sender wrote while the recipient blocked
+/// it is never shown, not even after the unblock and a new friendship, whether it arrives
+/// straight from the sender's device or as its mailbox copy. It is receipted all the same, so
+/// neither the sender's outbox nor the mailbox offers it forever. A DM written after the unblock
+/// -- past the clock skew a block's end allows -- shows as any other.
+#[tokio::test]
+async fn a_dm_written_during_a_block_never_shows_after_the_unblock() {
+    const BLOCKED_AT: u64 = 1_000_000;
+    const UNBLOCKED_AT: u64 = 1_600_000;
+    let Friends { alice, bob } = friends().await;
+    let decisions = alice.app.friend_private_decisions();
+    let mut blocked = decisions
+        .block_ending_friendship(&alice.device, bob.account_id, BLOCKED_AT)
+        .unwrap();
+    let removal = blocked.ended.remove(0);
+
+    // Bob, not yet told, writes twice while Alice blocks him.
+    let direct = queue_dm(
+        &bob,
+        &alice,
+        "written while blocked, direct",
+        BLOCKED_AT + 60_000,
+    );
+    let mailboxed = queue_dm(
+        &bob,
+        &alice,
+        "written while blocked, mailbox",
+        BLOCKED_AT + 70_000,
+    );
+    assert!(
+        deliver_dm(
+            &bob,
+            &alice,
+            &direct,
+            Path::Direct {
+                now_ms: BLOCKED_AT + 61_000
+            }
+        )
+        .is_err(),
+        "refused while the block stands"
+    );
+    deliver_removal(&bob, removal);
+
+    decisions
+        .unblock(&alice.device, bob.account_id, UNBLOCKED_AT)
+        .unwrap();
+    assert_eq!(
+        alice
+            .app
+            .store()
+            .account_block_intervals(alice.account_id, bob.account_id)
+            .unwrap()
+            .iter()
+            .map(|interval| (interval.blocked_at_ms, interval.unblocked_at_ms))
+            .collect::<Vec<_>>(),
+        vec![(BLOCKED_AT, Some(UNBLOCKED_AT))]
+    );
+    befriend(&alice, &bob, UNBLOCKED_AT + 1_000, 150);
+
+    // Both arrive once the two are friends again: receipted, never shown.
+    deliver_dm(
+        &bob,
+        &alice,
+        &direct,
+        Path::Direct {
+            now_ms: UNBLOCKED_AT + 3_000,
+        },
+    )
+    .expect("a DM written during the block is receipted");
+    deliver_dm(&bob, &alice, &direct, Path::Mailbox)
+        .expect("its mailbox copy is receipted as a duplicate");
+    deliver_dm(&bob, &alice, &mailboxed, Path::Mailbox)
+        .expect("a mailbox copy written during the block is receipted");
+    assert_eq!(shown_dms(&alice, bob.account_id), Vec::<String>::new());
+
+    // Written after the unblock, past the skew its end allows: shown.
+    let after_at = UNBLOCKED_AT + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 60_000;
+    let after = queue_dm(&bob, &alice, "written after the unblock", after_at);
+    deliver_dm(
+        &bob,
+        &alice,
+        &after,
+        Path::Direct {
+            now_ms: after_at + 1_000,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        shown_dms(&alice, bob.account_id),
+        vec!["written after the unblock".to_owned()]
+    );
 }
 
 fn finalized_authority(

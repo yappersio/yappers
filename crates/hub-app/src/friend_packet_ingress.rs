@@ -279,6 +279,27 @@ impl FriendPacketIngress {
         if let Some(hook) = &self.before_store_receive {
             hook();
         }
+        // A message its sender wrote while the receiving account blocked it is never shown, not
+        // even after the unblock (swarm finding, 2026-10-11): receipted and dropped, so neither
+        // the sender's outbox nor a mailbox offers it again. The time is the sender's signed one.
+        let dropped = shows_message_content(content)
+            && self
+                .app
+                .store()
+                .sent_while_blocked(
+                    envelope.to_account,
+                    envelope.from_account,
+                    envelope.created_at_ms,
+                )
+                .map_err(hub_store::InboxStoreError::Store)?;
+        if dropped {
+            tracing::info!(
+                delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
+                local = %crate::latency_trace::Short(envelope.to_account.as_bytes()),
+                peer = %crate::latency_trace::Short(envelope.from_account.as_bytes()),
+                "friend packet: written while its sender was blocked; receipted and dropped"
+            );
+        }
         let mut receipt_prepare_attempts = 0;
         let outcome = loop {
             receipt_prepare_attempts += 1;
@@ -349,6 +370,17 @@ impl FriendPacketIngress {
                 Ok(receipt)
             };
             let dispatch: Result<InboxReceiveOutcome, FriendPacketIngressError> = (|| {
+                if dropped {
+                    return Ok(self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_dropped_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            build_receipt,
+                        )?);
+                }
                 Ok(match content {
                     // P-MULTI-DEVICE-DM, D4: an edit or delete changes the archived DM it names,
                     // or waits for it.
@@ -516,7 +548,7 @@ impl FriendPacketIngress {
                 Err(error) => return Err(error),
             }
         };
-        if crate::message_history::is_direct_message_packet(&envelope) {
+        if crate::message_history::is_direct_message_packet(&envelope) && !dropped {
             tracing::info!(
                 delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
                 local = %crate::latency_trace::Short(envelope.to_account.as_bytes()),
@@ -527,7 +559,7 @@ impl FriendPacketIngress {
         }
         // The receipt's commit wrote the packet's activity row (P-ACCOUNT-LOG AL2), and a DM's
         // message, its edit or delete, or the placeholder row of one this build does not know.
-        if outcome.kind == InboxReceiveKind::NewDelivery {
+        if outcome.kind == InboxReceiveKind::NewDelivery && !dropped {
             if content == SupportedFriendPacketContent::DirectMessageDelete {
                 // A deleted DM's files lose their pins unless another DM names them.
                 self.app
@@ -696,6 +728,20 @@ impl FriendPacketService for FriendPacketIngress {
                 FriendPacketServiceError::Rejected("invalid or unauthorized friend packet")
             })
     }
+}
+
+/// Whether `content` shows something its sender wrote -- a DM, a reply, files, an edit or a
+/// reaction -- which a block keeps from ever showing. A delete only takes away, and a call, a
+/// stream or a profile card written during a block has expired or been replaced since.
+fn shows_message_content(content: SupportedFriendPacketContent) -> bool {
+    matches!(
+        content,
+        SupportedFriendPacketContent::TextPlain
+            | SupportedFriendPacketContent::DirectMessageReply
+            | SupportedFriendPacketContent::DirectMessageAttachments
+            | SupportedFriendPacketContent::DirectMessageEdit
+            | SupportedFriendPacketContent::DirectMessageReaction
+    )
 }
 
 fn unix_time_ms() -> u64 {

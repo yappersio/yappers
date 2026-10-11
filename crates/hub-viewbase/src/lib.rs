@@ -33,7 +33,7 @@ mod relationship_projection_tests;
 pub use account::{
     AccountRelationshipView, AccountViewBuildError, BuiltAccountView,
     ValidatedAccountViewCheckpoint, build_account_view, prepare_account_view_checkpoint,
-    project_account_relationship,
+    prepare_account_view_checkpoint_with_intervals, project_account_relationship,
 };
 pub use account_document::{
     AccountDocumentDescriptor, DocumentError, DocumentLimits, ExtractedDocument,
@@ -112,7 +112,7 @@ pub use relationship_pair::{
     reduce_relationship_pair,
 };
 pub use relationship_private::{
-    AcceptedPrivateRelationshipPolicy, BufferedPrivateRelationshipPolicy,
+    AcceptedPrivateRelationshipPolicy, BlockInterval, BufferedPrivateRelationshipPolicy,
     MAX_PRIVATE_RELATIONSHIP_POLICIES, MAX_PRIVATE_RELATIONSHIP_POLICY_EDGES,
     MAX_PRIVATE_RELATIONSHIP_POLICY_TRAVERSAL_STEPS, MAX_UNSCOPED_PRIVATE_POLICY_REJECTIONS,
     PrivateRelationshipOverflowPolicy, PrivateRelationshipPolicyBufferReason,

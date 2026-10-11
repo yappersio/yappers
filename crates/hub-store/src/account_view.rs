@@ -20,7 +20,7 @@ use hub_core::{
     wire::{ContactState, SyncDocumentDescriptorKind},
 };
 use hub_viewbase::{
-    AccountDocumentDescriptor, DocumentCatalog, DocumentLimits, ManifestCatalog,
+    AccountDocumentDescriptor, BlockInterval, DocumentCatalog, DocumentLimits, ManifestCatalog,
     ValidatedAccountViewCheckpoint, VerifiedSignatures,
     checkpoint::{RotatingCheckpointDocument, reduce_account_sources_with_rotation},
     extract_saved_account_document, validate_complete_governance,
@@ -99,6 +99,8 @@ pub(crate) struct PreparedProjectedAcceptedContact {
     checkpoint: AccountViewCheckpoint,
     /// P-NO-CAPS D2: the checkpoint's block index, installed beside it.
     blocks: BTreeMap<AccountId, OperationId>,
+    /// The checkpoint's block intervals, recorded beside the index.
+    block_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
     projected_peer_frontier: PeerGovernanceFrontier,
     projected_peer_evidence: AccountViewPeerGovernanceEvidence,
     digest: [u8; 32],
@@ -367,6 +369,7 @@ impl UntrustedAccountViewEvidence {
             evidence_token: self.evidence_token,
             checkpoint: checkpoint.clone(),
             blocks: validated.blocks().clone(),
+            block_intervals: validated.block_intervals().clone(),
             projected_peer_frontier,
             projected_peer_evidence,
             digest: [0; 32],
@@ -1095,6 +1098,11 @@ impl<'store> AccountViewRepository<'store> {
             )
             .map_err(StoreError::from)?;
         crate::account_blocks::replace_in_write(&write, candidate.account_id, validated.blocks())?;
+        crate::account_blocks::record_intervals_in_write(
+            &write,
+            candidate.account_id,
+            validated.block_intervals(),
+        )?;
         let revision = crate::account_evidence::revision_in_write(&write, candidate.account_id)?;
         let receipt = provenance.prepare(revision, validated)?;
         write.commit().map_err(StoreError::from)?;
@@ -1165,6 +1173,11 @@ impl<'store> AccountViewRepository<'store> {
             )
             .map_err(StoreError::from)?;
         crate::account_blocks::replace_in_write(&write, candidate.account_id, validated.blocks())?;
+        crate::account_blocks::record_intervals_in_write(
+            &write,
+            candidate.account_id,
+            validated.block_intervals(),
+        )?;
         let revision = crate::account_evidence::revision_in_write(&write, candidate.account_id)?;
         let receipt = provenance.prepare(revision, validated)?;
         write.commit().map_err(StoreError::from)?;
@@ -1216,6 +1229,7 @@ impl<'store> AccountViewRepository<'store> {
             checkpoint,
             checkpoint_bytes,
             validated.blocks(),
+            validated.block_intervals(),
         )?;
         if crate::pairing_bootstrap::bootstrap_snapshot_in_read(&read, candidate.account_id)
             .map_err(|_| StoreError::IdentityInitCorrupt("invalid pairing ready attempt"))?
@@ -1763,6 +1777,11 @@ pub(crate) fn install_prepared_projected_accepted_contact_in_write(
         )
         .map_err(StoreError::from)?;
     crate::account_blocks::replace_in_write(write, projected.local_account, &projected.blocks)?;
+    crate::account_blocks::record_intervals_in_write(
+        write,
+        projected.local_account,
+        &projected.block_intervals,
+    )?;
     Ok(())
 }
 
@@ -1784,6 +1803,7 @@ fn derive_prepared_projected_accepted_contact_digest(
         hasher.update(peer_account.as_bytes());
         hasher.update(block.as_bytes());
     }
+    crate::account_blocks::hash_intervals(&mut hasher, &prepared.block_intervals);
     hasher.update(&frontier);
     Ok(*hasher.finalize().as_bytes())
 }

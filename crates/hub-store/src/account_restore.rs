@@ -2407,7 +2407,7 @@ mod tests {
         let store = Store::open(Some(dir.path())).unwrap();
         assert_initialized_upgrade(&store, account, &root, &device, &authorization);
         let read = store.database().begin_read().unwrap();
-        assert_eq!(read.list_tables().unwrap().count(), 212);
+        assert_eq!(read.list_tables().unwrap().count(), 213);
         use redb::ReadableTableMetadata;
         for table in [
             schema::RELATIONSHIP_RETIREMENTS,

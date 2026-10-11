@@ -814,6 +814,28 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    /// Receipts a packet from an accepted contact and keeps nothing of it: what its sender wrote
+    /// while the receiving account blocked it (`crate::Store::sent_while_blocked`), which is
+    /// never shown, not even after the unblock. The receipt, the replay binding and the packet's
+    /// activity row are written as for any delivery, so the sender's outbox and a mailbox stop
+    /// offering it, and the sender learns no more than that it was delivered.
+    pub fn receive_dropped_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedAcceptedArtifactIngress,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        self.receive_with_prepared_authority_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
+            |_| Ok(()),
+        )
+    }
+
     /// P-FORWARD-COMPAT D9: receipts a packet from an accepted contact whose
     /// content type or schema version this build does not know, and parks
     /// its envelope as received at `parked_at_ms` in the receipt's own

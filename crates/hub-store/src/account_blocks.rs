@@ -9,6 +9,25 @@
 //! that goes stale and is dropped leaves the rows as they were -- a stale view never lifts a
 //! block -- until the rebuilt view replaces them. Schema 95 filled the index once from the
 //! blocked contacts of the checkpoints stored then.
+//!
+//! # Block intervals
+//!
+//! A message a peer wrote while the local account blocked it is never shown, not even after
+//! the unblock, as on Discord (swarm finding, 2026-10-11): a DM the blocked peer queued in a
+//! mailbox, or kept retrying directly, arrived once the two were friends again. The index above
+//! holds only the blocks that stand, so beside it `account_block_intervals` keeps each block's
+//! signed span -- from the block's signed time to the signed time of the unblock that lifted
+//! it, or still open -- as the account view's policies give it
+//! (`hub_viewbase::BlockInterval`), recorded in the transaction of every view checkpoint write
+//! ([`record_intervals_in_write`]). The rows outlive the policies, which the account log may
+//! prune: an interval is never dropped while it is among the [`MAX_BLOCK_INTERVALS_PER_PEER`]
+//! newest of its peer, and a lifted one stays lifted at the end first recorded. Ingress asks
+//! [`Store::sent_while_blocked`] whether a packet's signed authored time falls in one, widened
+//! by `ALLOWED_CLOCK_SKEW_MS` at both ends, since the peer's clock and the local account's may
+//! differ that much: a packet near either end is taken as written during the block.
+//!
+//! Schema 123 added the table empty: the signed times live in the policies, and each account's
+//! next view publication fills its intervals.
 
 use std::collections::BTreeMap;
 
@@ -16,13 +35,25 @@ use hub_core::{
     account_view::AccountViewCheckpoint,
     codec::decode_canonical_body,
     ids::{AccountId, OperationId},
+    limits::ALLOWED_CLOCK_SKEW_MS,
     wire::ContactState,
 };
+use hub_viewbase::BlockInterval;
 use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{Store, StoreError, schema};
 
 const KEY_BYTES: usize = AccountId::BYTE_LEN * 2;
+
+/// The most block intervals kept per blocked peer: past it, the oldest go.
+pub(crate) const MAX_BLOCK_INTERVALS_PER_PEER: usize = 16;
+
+/// An interval row's key: the account, the peer, the block's operation.
+const INTERVAL_KEY_BYTES: usize = AccountId::BYTE_LEN * 2 + OperationId::BYTE_LEN;
+/// An interval row's value: the block's signed time, then the unblock's, [`OPEN`] while none.
+const INTERVAL_VALUE_BYTES: usize = 16;
+/// The end of an interval no unblock lifted yet.
+const OPEN: u64 = u64::MAX;
 
 impl Store {
     /// Every account `account_id` blocks, with the block that stands, in account order: one
@@ -47,6 +78,187 @@ impl Store {
         let row = table.get(encode_key(account_id, peer_account).as_slice())?;
         row.map(|value| decode_value(value.value())).transpose()
     }
+
+    /// Every block interval of `peer_account` that `account_id` keeps, in block order: one
+    /// prefix scan of at most [`MAX_BLOCK_INTERVALS_PER_PEER`] rows.
+    pub fn account_block_intervals(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<Vec<BlockInterval>, StoreError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ACCOUNT_BLOCK_INTERVALS)?;
+        let mut intervals: Vec<BlockInterval> =
+            read_peer_intervals(&table, account_id, peer_account)?
+                .into_values()
+                .collect();
+        intervals.sort_by_key(|interval| (interval.blocked_at_ms, interval.block_operation_id));
+        Ok(intervals)
+    }
+
+    /// Whether `peer_account` wrote, at the signed time `authored_at_ms`, while `account_id`
+    /// blocked it: inside one of its block intervals widened by `ALLOWED_CLOCK_SKEW_MS` at both
+    /// ends (see the module doc's "Block intervals"). What it wrote then is never shown.
+    pub fn sent_while_blocked(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+        authored_at_ms: u64,
+    ) -> Result<bool, StoreError> {
+        Ok(self
+            .account_block_intervals(account_id, peer_account)?
+            .iter()
+            .any(|interval| interval_covers(interval, authored_at_ms)))
+    }
+}
+
+/// Whether `interval`, widened by `ALLOWED_CLOCK_SKEW_MS` at both ends, holds `authored_at_ms`.
+#[must_use]
+fn interval_covers(interval: &BlockInterval, authored_at_ms: u64) -> bool {
+    let start = interval.blocked_at_ms.saturating_sub(ALLOWED_CLOCK_SKEW_MS);
+    let end = interval
+        .unblocked_at_ms
+        .map_or(u64::MAX, |at| at.saturating_add(ALLOWED_CLOCK_SKEW_MS));
+    (start..=end).contains(&authored_at_ms)
+}
+
+/// Records `intervals`, the block intervals of `account_id`'s view by peer, writing only what
+/// changed: a new interval, or the end of one recorded open. A lifted interval keeps the end
+/// first recorded, and none recorded is dropped by an absence from `intervals` -- the policies
+/// behind them may be pruned. Per peer only the [`MAX_BLOCK_INTERVALS_PER_PEER`] newest stay;
+/// an interval older than all of them is not written at all.
+pub(crate) fn record_intervals_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    intervals: &BTreeMap<AccountId, Vec<BlockInterval>>,
+) -> Result<(), StoreError> {
+    if intervals.is_empty() {
+        return Ok(());
+    }
+    let mut table = write.open_table(schema::ACCOUNT_BLOCK_INTERVALS)?;
+    for (peer_account, offered) in intervals {
+        let held = read_peer_intervals(&table, account_id, *peer_account)?;
+        let mut merged = held.clone();
+        for interval in offered {
+            match merged.get_mut(&interval.block_operation_id) {
+                Some(kept) => {
+                    if kept.unblocked_at_ms.is_none() && interval.unblocked_at_ms.is_some() {
+                        kept.unblocked_at_ms = interval.unblocked_at_ms;
+                    }
+                }
+                None => {
+                    merged.insert(interval.block_operation_id, *interval);
+                }
+            }
+        }
+        let mut order: Vec<(u64, OperationId)> = merged
+            .values()
+            .map(|interval| (interval.blocked_at_ms, interval.block_operation_id))
+            .collect();
+        order.sort_unstable();
+        let excess = order.len().saturating_sub(MAX_BLOCK_INTERVALS_PER_PEER);
+        for (_, block) in &order[..excess] {
+            merged.remove(block);
+        }
+        for block in held.keys().filter(|block| !merged.contains_key(block)) {
+            table.remove(encode_interval_key(account_id, *peer_account, *block).as_slice())?;
+        }
+        for (block, interval) in &merged {
+            if held.get(block) != Some(interval) {
+                table.insert(
+                    encode_interval_key(account_id, *peer_account, *block).as_slice(),
+                    encode_interval_value(interval).as_slice(),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Hashes `intervals` into a prepared write's digest, after its block index.
+pub(crate) fn hash_intervals(
+    hasher: &mut blake3::Hasher,
+    intervals: &BTreeMap<AccountId, Vec<BlockInterval>>,
+) {
+    hasher.update(&(intervals.len() as u64).to_be_bytes());
+    for (peer_account, list) in intervals {
+        hasher.update(peer_account.as_bytes());
+        hasher.update(&(list.len() as u64).to_be_bytes());
+        for interval in list {
+            hasher.update(interval.block_operation_id.as_bytes());
+            hasher.update(&encode_interval_value(interval));
+        }
+    }
+}
+
+fn read_peer_intervals(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    account_id: AccountId,
+    peer_account: AccountId,
+) -> Result<BTreeMap<OperationId, BlockInterval>, StoreError> {
+    let start = encode_interval_key(account_id, peer_account, OperationId::from_bytes([0; 32]));
+    let end = encode_interval_key(
+        account_id,
+        peer_account,
+        OperationId::from_bytes([u8::MAX; 32]),
+    );
+    let mut intervals = BTreeMap::new();
+    for row in table.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = row?;
+        let interval = decode_interval(key.value(), value.value())?;
+        intervals.insert(interval.block_operation_id, interval);
+    }
+    Ok(intervals)
+}
+
+fn encode_interval_key(
+    account_id: AccountId,
+    peer_account: AccountId,
+    block: OperationId,
+) -> [u8; INTERVAL_KEY_BYTES] {
+    let mut key = [0; INTERVAL_KEY_BYTES];
+    key[..KEY_BYTES].copy_from_slice(&encode_key(account_id, peer_account));
+    key[KEY_BYTES..].copy_from_slice(block.as_bytes());
+    key
+}
+
+fn encode_interval_value(interval: &BlockInterval) -> [u8; INTERVAL_VALUE_BYTES] {
+    let mut value = [0; INTERVAL_VALUE_BYTES];
+    value[..8].copy_from_slice(&interval.blocked_at_ms.to_be_bytes());
+    value[8..].copy_from_slice(&interval.unblocked_at_ms.unwrap_or(OPEN).to_be_bytes());
+    value
+}
+
+fn decode_interval(key: &[u8], value: &[u8]) -> Result<BlockInterval, StoreError> {
+    let block = <[u8; OperationId::BYTE_LEN]>::try_from(key.get(KEY_BYTES..).unwrap_or_default())
+        .ok()
+        .filter(|_| key.len() == INTERVAL_KEY_BYTES)
+        .ok_or(StoreError::Corrupt("block interval key is invalid"))?;
+    let value = <[u8; INTERVAL_VALUE_BYTES]>::try_from(value)
+        .map_err(|_| StoreError::Corrupt("block interval value is invalid"))?;
+    let (blocked_at, unblocked_at) = value.split_at(8);
+    let read = |bytes: &[u8]| {
+        <[u8; 8]>::try_from(bytes)
+            .map(u64::from_be_bytes)
+            .map_err(|_| StoreError::Corrupt("block interval value is invalid"))
+    };
+    let unblocked_at_ms = read(unblocked_at)?;
+    Ok(BlockInterval {
+        block_operation_id: OperationId::from_bytes(block),
+        blocked_at_ms: read(blocked_at)?,
+        unblocked_at_ms: (unblocked_at_ms != OPEN).then_some(unblocked_at_ms),
+    })
+}
+
+/// The store-health audit of the intervals: every row decodes. Not repaired: dropping one would
+/// show what its peer wrote during that block.
+pub(crate) fn audit_intervals(database: &redb::Database) -> Result<(), StoreError> {
+    let read = database.begin_read()?;
+    for row in read.open_table(schema::ACCOUNT_BLOCK_INTERVALS)?.iter()? {
+        let (key, value) = row?;
+        decode_interval(key.value(), value.value())?;
+    }
+    Ok(())
 }
 
 /// Whether `account_id` blocks `peer_account`, read inside `write`.
@@ -160,10 +372,151 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use hub_core::ids::{AccountId, OperationId};
+    use hub_core::{
+        ids::{AccountId, OperationId},
+        limits::ALLOWED_CLOCK_SKEW_MS,
+    };
+    use hub_viewbase::BlockInterval;
 
-    use super::replace_in_write;
+    use super::{MAX_BLOCK_INTERVALS_PER_PEER, record_intervals_in_write, replace_in_write};
     use crate::Store;
+
+    fn interval(marker: u8, blocked_at_ms: u64, unblocked_at_ms: Option<u64>) -> BlockInterval {
+        BlockInterval {
+            block_operation_id: OperationId::from_bytes([marker; 32]),
+            blocked_at_ms,
+            unblocked_at_ms,
+        }
+    }
+
+    /// Swarm finding (2026-10-11): a block's span outlives the block. Each view write records
+    /// what its policies hold; a lifted block keeps the end first recorded and a policy the
+    /// view no longer holds keeps its interval; the newest few per peer stay; and a packet
+    /// signed inside an interval, widened by the clock skew at both ends, counts as written
+    /// during the block.
+    #[test]
+    fn block_intervals_outlive_the_block_and_cover_the_skew_at_both_ends() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (local, peer, other) = (
+            AccountId::from_bytes([1; 32]),
+            AccountId::from_bytes([2; 32]),
+            AccountId::from_bytes([3; 32]),
+        );
+        let record = |intervals: &[(AccountId, BlockInterval)]| {
+            let mut by_peer: BTreeMap<AccountId, Vec<BlockInterval>> = BTreeMap::new();
+            for (peer, interval) in intervals {
+                by_peer.entry(*peer).or_default().push(*interval);
+            }
+            let write = store.database().begin_write().unwrap();
+            record_intervals_in_write(&write, local, &by_peer).unwrap();
+            write.commit().unwrap();
+        };
+
+        // The block stands: open.
+        record(&[(peer, interval(9, 1_000_000, None))]);
+        assert_eq!(
+            store.account_block_intervals(local, peer).unwrap(),
+            vec![interval(9, 1_000_000, None)]
+        );
+        assert!(
+            store
+                .sent_while_blocked(local, peer, 1_000_000 - ALLOWED_CLOCK_SKEW_MS)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .sent_while_blocked(local, peer, 1_000_000 - ALLOWED_CLOCK_SKEW_MS - 1)
+                .unwrap()
+        );
+        assert!(store.sent_while_blocked(local, peer, u64::MAX).unwrap());
+
+        // The unblock lifts it; a later view still holding it open, or no longer holding it
+        // at all, leaves the end first recorded.
+        record(&[(peer, interval(9, 1_000_000, Some(1_600_000)))]);
+        record(&[(peer, interval(9, 1_000_000, None))]);
+        record(&[(other, interval(8, 5, Some(6)))]);
+        assert_eq!(
+            store.account_block_intervals(local, peer).unwrap(),
+            vec![interval(9, 1_000_000, Some(1_600_000))]
+        );
+        assert!(store.sent_while_blocked(local, peer, 1_300_000).unwrap());
+        assert!(
+            store
+                .sent_while_blocked(local, peer, 1_600_000 + ALLOWED_CLOCK_SKEW_MS)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .sent_while_blocked(local, peer, 1_600_000 + ALLOWED_CLOCK_SKEW_MS + 1)
+                .unwrap()
+        );
+        assert!(
+            !store.sent_while_blocked(other, peer, 1_300_000).unwrap(),
+            "another account's blocks are its own"
+        );
+
+        // Past the bound the oldest go, and an interval older than every kept one is never
+        // written.
+        let many: Vec<(AccountId, BlockInterval)> = (0..u8::try_from(MAX_BLOCK_INTERVALS_PER_PEER)
+            .unwrap())
+            .map(|index| {
+                let at = 2_000_000 + u64::from(index) * 10;
+                (peer, interval(20 + index, at, Some(at + 5)))
+            })
+            .collect();
+        record(&many);
+        let kept = store.account_block_intervals(local, peer).unwrap();
+        assert_eq!(kept.len(), MAX_BLOCK_INTERVALS_PER_PEER);
+        assert!(
+            kept.iter()
+                .all(|interval| interval.blocked_at_ms >= 2_000_000)
+        );
+        record(&[(peer, interval(9, 1_000_000, Some(1_600_000)))]);
+        assert_eq!(store.account_block_intervals(local, peer).unwrap(), kept);
+        super::audit_intervals(store.database()).unwrap();
+    }
+
+    /// Schema 123 adds the interval table empty to a 122 store and keeps its block index; a
+    /// failed step leaves the store at 122, opened again later.
+    #[test]
+    fn schema_123_adds_empty_block_intervals_and_keeps_the_index() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (local, peer) = (
+            AccountId::from_bytes([1; 32]),
+            AccountId::from_bytes([2; 32]),
+        );
+        let block = OperationId::from_bytes([9; 32]);
+        {
+            let write = store.database().begin_write().unwrap();
+            replace_in_write(&write, local, &BTreeMap::from([(peer, block)])).unwrap();
+            crate::schema_init::rewind_in_write(&write, 122);
+            write.commit().unwrap();
+        }
+        drop(store);
+        crate::schema_init::fail_next_migration();
+        assert!(Store::open(Some(directory.path())).is_err());
+
+        let store = Store::open(Some(directory.path())).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 123);
+        assert_eq!(store.account_block(local, peer).unwrap(), Some(block));
+        assert!(
+            store
+                .account_block_intervals(local, peer)
+                .unwrap()
+                .is_empty()
+        );
+        let write = store.database().begin_write().unwrap();
+        record_intervals_in_write(
+            &write,
+            local,
+            &BTreeMap::from([(peer, vec![interval(9, 10, None)])]),
+        )
+        .unwrap();
+        write.commit().unwrap();
+        assert!(store.sent_while_blocked(local, peer, 20).unwrap());
+    }
 
     #[test]
     fn block_index_answers_in_one_lookup_and_follows_each_replacement() {

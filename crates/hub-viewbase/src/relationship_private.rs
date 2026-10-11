@@ -48,6 +48,8 @@ pub enum PrivateRelationshipOverflowPolicy {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcceptedPrivateRelationshipPolicy {
     pub operation_id: OperationId,
+    /// The signed creation time of the policy's operation, by its author device's clock.
+    pub created_at_ms: u64,
     pub kind: PrivateRelationshipPolicyKind,
     pub request_id: Option<FriendRequestId>,
     pub relationship_reference: Option<RelationshipEventId>,
@@ -153,6 +155,47 @@ impl PrivateRelationshipPolicyReduction {
     pub fn unscoped_rejection_overflowed(&self) -> bool {
         self.unscoped_rejection_overflowed
     }
+
+    /// Every block of the peer this reduction accepts, each with the signed time it was made
+    /// and, once an accepted unblock names it, the signed time of the earliest such unblock:
+    /// when the local account blocked the peer, by its own devices' clocks. In block order.
+    #[must_use]
+    pub fn block_intervals(&self) -> Vec<BlockInterval> {
+        let mut unblocked: BTreeMap<OperationId, u64> = BTreeMap::new();
+        for policy in &self.accepted {
+            if policy.kind == PrivateRelationshipPolicyKind::Unblock
+                && let Some(block) = policy.operation_reference
+            {
+                unblocked
+                    .entry(block)
+                    .and_modify(|at| *at = (*at).min(policy.created_at_ms))
+                    .or_insert(policy.created_at_ms);
+            }
+        }
+        let mut intervals: Vec<BlockInterval> = self
+            .accepted
+            .iter()
+            .filter(|policy| policy.kind == PrivateRelationshipPolicyKind::Block)
+            .map(|policy| BlockInterval {
+                block_operation_id: policy.operation_id,
+                blocked_at_ms: policy.created_at_ms,
+                unblocked_at_ms: unblocked.get(&policy.operation_id).copied(),
+            })
+            .collect();
+        intervals.sort_by_key(|interval| (interval.blocked_at_ms, interval.block_operation_id));
+        intervals
+    }
+}
+
+/// One block of a peer as the local account's signed policies tell it (swarm finding,
+/// 2026-10-11): from the block's signed time to the signed time of the unblock that lifted it,
+/// or still standing. A message the peer wrote inside it is never shown, not even after the
+/// unblock, as on Discord.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockInterval {
+    pub block_operation_id: OperationId,
+    pub blocked_at_ms: u64,
+    pub unblocked_at_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -204,6 +247,7 @@ impl PolicyBody {
     fn summary(
         &self,
         operation_id: OperationId,
+        created_at_ms: u64,
         operation_parents: &[OperationId],
         relationship_parents: &[RelationshipEventId],
         source_policy_parent_id: Option<OperationId>,
@@ -255,6 +299,7 @@ impl PolicyBody {
         };
         Some(AcceptedPrivateRelationshipPolicy {
             operation_id,
+            created_at_ms,
             kind,
             request_id,
             relationship_reference,
@@ -270,6 +315,7 @@ impl PolicyBody {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Candidate {
     operation_id: OperationId,
+    created_at_ms: u64,
     operation_parents: Vec<OperationId>,
     relationship_parents: Vec<RelationshipEventId>,
     body: PolicyBody,
@@ -358,6 +404,7 @@ pub fn reduce_private_relationship_policies(
             let candidate = &candidates[operation_id];
             candidate.body.summary(
                 *operation_id,
+                candidate.created_at_ms,
                 &candidate.operation_parents,
                 &candidate.relationship_parents,
                 source_policy_parents.get(operation_id).copied(),
@@ -606,6 +653,7 @@ fn decode_candidate(
         .then_some(PrivateRelationshipPolicyRejectionReason::SelfOperationParent);
     Some(Ok(Candidate {
         operation_id: operation.unsigned.operation_id,
+        created_at_ms: id_body.created_at_ms,
         operation_parents: payload.operation_parents.into_inner(),
         relationship_parents: payload.relationship_parents.into_inner(),
         body,

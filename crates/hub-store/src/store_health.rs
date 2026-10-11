@@ -341,6 +341,10 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     degraded("account_blocks", |store| {
         crate::account_blocks::audit(store.database()).map_err(reason)
     }),
+    // Not repaired: dropping an interval would show what its peer wrote during that block.
+    degraded("account_block_intervals", |store| {
+        crate::account_blocks::audit_intervals(store.database()).map_err(reason)
+    }),
     // Checkpoints are derived: a bad one is dropped and the next read of the view rebuilds it.
     StoreCheck {
         table: "account_views",

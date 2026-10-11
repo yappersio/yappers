@@ -260,6 +260,8 @@ mod tests {
             // Schema 122 added the restore rendezvous grants.
             schema::RESTORE_RENDEZVOUS_GRANTS_HELD,
             schema::RESTORE_RENDEZVOUS_GRANTS_SENT,
+            // Schema 123 added the block intervals.
+            schema::ACCOUNT_BLOCK_INTERVALS,
         ] {
             write.delete_table(table).unwrap();
         }
