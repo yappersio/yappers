@@ -83,8 +83,27 @@ pub struct SpaceRecord {
     /// `(role id, target account, assigned at)`.
     pub roles: Vec<(String, String, u64)>,
     pub removed: BTreeMap<String, (String, u64)>,
+    /// Files of an author that members opened just before the author left
+    /// or was kicked, as people who saw them would hold them.
+    pub prefetched: Vec<PrefetchRecord>,
     /// Voice channel ids by name.
     pub voice_channels: BTreeMap<String, String>,
+    pub error: Option<String>,
+}
+
+/// One member device's fetch of a removed author's file, made just before
+/// the removal.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrefetchRecord {
+    pub author: String,
+    pub account: String,
+    pub device: String,
+    pub item: String,
+    pub file: String,
+    pub at: u64,
+    /// Fetched, exported and hashed to what was sent.
+    pub ok: bool,
     pub error: Option<String>,
 }
 

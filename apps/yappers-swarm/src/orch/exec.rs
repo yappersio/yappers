@@ -18,8 +18,8 @@ use tokio::{sync::Semaphore, time::Instant};
 use super::{
     ledger::{
         self, AccountRecord, ActionRecord, BlockRecord, ChangeRecord, ChurnRecord, EventLog,
-        FileRecord, FriendRecord, ItemRecord, MemberRecord, PairingRecord, ProcessIncident,
-        PropagationRecord, SharedLedger, SpaceRecord, VoiceCensus, VoiceSegment,
+        FileRecord, FriendRecord, ItemRecord, MemberRecord, PairingRecord, PrefetchRecord,
+        ProcessIncident, PropagationRecord, SharedLedger, SpaceRecord, VoiceCensus, VoiceSegment,
     },
     plan::{
         Plan, PlanAccount, PlanBlock, PlanChurn, PlanDm, PlanEdit, PlanFile, PlanFriendship,
@@ -29,6 +29,11 @@ use super::{
     procs::{Answer, BotSlot, CallError, Fleet},
 };
 use crate::{config::Config, now_ms};
+
+/// Files of a departing author that members open before it leaves or is
+/// kicked ([`Exec::prefetch_before_removal`]), and how many members do.
+const PREFETCH_FILES: usize = 3;
+const PREFETCH_MEMBERS: usize = 2;
 
 /// How an action may be retried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2028,6 +2033,13 @@ impl Exec {
                     let Some(target) = self.real_account(&removal.account) else {
                         continue;
                     };
+                    self.prefetch_before_removal(
+                        space,
+                        &space_id,
+                        &removal.account,
+                        if which == 200 { "kick" } else { "leave" },
+                    )
+                    .await;
                     let (kind, actor, cmd, args) = if which == 200 {
                         (
                             "kick",
@@ -2119,6 +2131,177 @@ impl Exec {
                     }
                 }
             }
+        }
+    }
+
+    /// Before `author` leaves `space` or is kicked from it, up to
+    /// [`PREFETCH_MEMBERS`] other members who stay open up to
+    /// [`PREFETCH_FILES`] of the author's files there, as people who saw
+    /// them would have: the Space then has holders besides the author, and
+    /// the file check expects those files to stay fetchable by members who
+    /// did not open them (`file_fetch_failed`), while a file nobody opened
+    /// before the removal has no holder left (`file_unheld_after_author_left`,
+    /// soft). Each fetch goes through the viewer's download, export and hash
+    /// (`fetch_verify`); what it gave lands in the Space's ledger record.
+    async fn prefetch_before_removal(
+        &self,
+        space: &PlanSpace,
+        space_id: &str,
+        author: &str,
+        kind: &str,
+    ) {
+        let Some(exec) = self.me.upgrade() else {
+            return;
+        };
+        let leaving: BTreeSet<&str> = [space.kick.as_ref(), space.leave.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|removal| removal.account.as_str())
+            .collect();
+        let mut fetchers: Vec<String> = std::iter::once(&space.owner)
+            .chain(space.members.iter().map(|member| &member.account))
+            .filter(|account| account.as_str() != author && !leaving.contains(account.as_str()))
+            .filter(|account| self.is_member_now(space, account))
+            .cloned()
+            .collect();
+        fetchers.sort();
+        fetchers.dedup();
+        crate::prng::Rng::stream(self.config.seed, &format!("prefetch-{}-{author}", space.id))
+            .shuffle(&mut fetchers);
+        fetchers.truncate(PREFETCH_MEMBERS);
+        let files: Vec<(String, String, String, String)> = {
+            let ledger = ledger::lock(&self.ledger);
+            let mut items: Vec<&ItemRecord> = ledger
+                .items
+                .values()
+                .filter(|item| {
+                    item.kind == "space"
+                        && item.space.as_deref() == Some(space.id.as_str())
+                        && item.from == author
+                        && item.outcome == "ok"
+                        && item.channel.is_some()
+                        && !item
+                            .changes
+                            .iter()
+                            .any(|change| change.kind == "delete" && change.outcome != "failed")
+                })
+                .collect();
+            items.sort_by_key(|item| item.sent_at);
+            items
+                .into_iter()
+                .flat_map(|item| {
+                    item.files.iter().map(|file| {
+                        (
+                            item.nonce.clone(),
+                            item.channel.clone().unwrap_or_default(),
+                            file.name.clone(),
+                            file.sha256.clone(),
+                        )
+                    })
+                })
+                .take(PREFETCH_FILES)
+                .collect()
+        };
+        if files.is_empty() || fetchers.is_empty() {
+            return;
+        }
+        self.progress(&format!(
+            "{} member(s) open {} of {author}'s files in {} before the {kind}",
+            fetchers.len(),
+            files.len(),
+            space.id
+        ));
+        let items: Vec<Value> = files
+            .iter()
+            .map(|(nonce, channel, file, _)| {
+                json!({
+                    "key": format!("{nonce}/{file}"),
+                    "kind": "space",
+                    "spaceId": space_id,
+                    "channelId": channel,
+                    "nonce": nonce,
+                    "fileName": file,
+                    "timeoutMs": 60_000,
+                })
+            })
+            .collect();
+        let mut tasks = tokio::task::JoinSet::new();
+        for account in fetchers {
+            let exec = Arc::clone(&exec);
+            let items = items.clone();
+            tasks.spawn(async move {
+                let Some(slot) = exec.pick_device(&account, 0, Duration::from_secs(30)).await
+                else {
+                    return (account, None, Err("bot_offline".to_owned()));
+                };
+                let answer = {
+                    let _permit = exec.slots.acquire().await;
+                    exec.fleet
+                        .call(
+                            &slot,
+                            "fetch_verify",
+                            json!({ "items": items }),
+                            Self::secs(exec.config.timeouts.attachment_s),
+                        )
+                        .await
+                };
+                let results = answer
+                    .map(|answer| {
+                        answer.result["results"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default()
+                    })
+                    .map_err(|error| error.code());
+                (account, Some(slot.id.clone()), results)
+            });
+        }
+        let at = now_ms();
+        let mut records = Vec::new();
+        while let Some(joined) = tasks.join_next().await {
+            let Ok((account, device, results)) = joined else {
+                continue;
+            };
+            for (index, (nonce, _, file, sha256)) in files.iter().enumerate() {
+                let (ok, error) = match &results {
+                    Err(error) => (false, Some(error.clone())),
+                    Ok(results) => match results.get(index) {
+                        Some(result) if result["ok"] == true => {
+                            if result["sha256"].as_str() == Some(sha256.as_str()) {
+                                (true, None)
+                            } else {
+                                (false, Some("hash_mismatch".to_owned()))
+                            }
+                        }
+                        Some(result) => (
+                            false,
+                            Some(format!(
+                                "{} {}",
+                                result["error"].as_str().unwrap_or_default(),
+                                result["detail"].as_str().unwrap_or_default()
+                            )),
+                        ),
+                        None => (false, Some("no_result".to_owned())),
+                    },
+                };
+                records.push(PrefetchRecord {
+                    author: author.to_owned(),
+                    account: account.clone(),
+                    device: device.clone().unwrap_or_default(),
+                    item: nonce.clone(),
+                    file: file.clone(),
+                    at,
+                    ok,
+                    error,
+                });
+            }
+        }
+        for record in &records {
+            self.log
+                .write(&json!({ "at": record.at, "event": "prefetch", "prefetch": record }));
+        }
+        if let Some(space) = ledger::lock(&self.ledger).spaces.get_mut(&space.id) {
+            space.prefetched.extend(records);
         }
     }
 
