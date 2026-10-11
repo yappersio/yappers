@@ -106,6 +106,19 @@ impl ScopedMentions {
     }
 }
 
+#[cfg(test)]
+impl ScopedMentions {
+    /// How many notices wait for `account_id` in `room_id`, whatever their time.
+    pub(super) fn waiting_for(&self, room_id: RoomId, account_id: AccountId) -> usize {
+        self.state().get(&room_id).map_or(0, |waiting| {
+            waiting
+                .iter()
+                .filter(|mention| mention.account_id == account_id)
+                .count()
+        })
+    }
+}
+
 /// A session with `peer` in `room_id` started: the notices waiting for it go
 /// out on `queue`.
 pub(super) fn session_started(

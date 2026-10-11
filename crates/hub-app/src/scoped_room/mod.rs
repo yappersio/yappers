@@ -548,6 +548,17 @@ pub struct ScopedMessageSent {
     pub operation_id: RoomOperationId,
 }
 
+/// What [`ScopedRoomUseCases::send_text_completing_send`] did for a send
+/// request (FE-02): the message the request committed, and whether this call
+/// authored it or a receipt of an earlier commit answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedRequestSent {
+    pub sent: ScopedMessageSent,
+    /// This call authored and committed the message; false when the request
+    /// had committed already and its receipt answered.
+    pub authored: bool,
+}
+
 /// The neighbour(s) a channel should land between after
 /// [`ScopedRoomUseCases::move_channel`] (ADR 0055 plan slice S20), naming
 /// siblings by id rather than a caller-computed
@@ -2985,6 +2996,10 @@ impl ScopedRoomUseCases {
     /// after a crash between the commit and the answer, or after an answer
     /// that was lost -- never sends a second message. A receipt for a
     /// message elsewhere is [`ScopedRoomError::SendRequestMismatch`].
+    ///
+    /// `mentions`, the accounts the mention picker picked, are told of the
+    /// message ([`Self::notify_mentions`], best effort) only when this call
+    /// authored it: a receipt's answer sends no notice again.
     #[allow(clippy::too_many_arguments)]
     pub fn send_text_completing_send(
         &self,
@@ -2993,9 +3008,10 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         text: &str,
         reply_to: Option<RoomOperationId>,
+        mentions: &[AccountId],
         request_id: hub_store::SendRequestId,
         now_ms: u64,
-    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+    ) -> Result<ScopedRequestSent, ScopedRoomError> {
         let request = hub_store::PendingSendRequest {
             owner: hub_store::PendingSendOwner {
                 account_id: self.local_account_authority(room_id)?.account_id(),
@@ -3004,10 +3020,16 @@ impl ScopedRoomUseCases {
             },
             request_id,
         };
+        let answered = |receipt| {
+            sent_by_receipt(receipt, room_id, channel_id).map(|sent| ScopedRequestSent {
+                sent,
+                authored: false,
+            })
+        };
         if let Some(receipt) = self.app.store().send_receipt(request.owner, request_id)? {
-            return sent_by_receipt(receipt, room_id, channel_id);
+            return answered(receipt);
         }
-        match self.author_text(
+        let sent = match self.author_text(
             device,
             room_id,
             channel_id,
@@ -3018,9 +3040,19 @@ impl ScopedRoomUseCases {
         ) {
             Err(ScopedRoomError::Admission(hub_store::RoomScopedAdmissionError::PendingSend(
                 hub_store::PendingSendError::AlreadySent(receipt),
-            ))) => sent_by_receipt(receipt, room_id, channel_id),
-            result => result,
+            ))) => return answered(receipt),
+            result => result?,
+        };
+        if !mentions.is_empty()
+            && let Err(error) =
+                self.notify_mentions(room_id, channel_id, sent.operation_id, mentions)
+        {
+            tracing::debug!(?error, "scoped send: the mention notices did not go out");
         }
+        Ok(ScopedRequestSent {
+            sent,
+            authored: true,
+        })
     }
 
     /// The one text-message authoring behind [`Self::send_text`] and

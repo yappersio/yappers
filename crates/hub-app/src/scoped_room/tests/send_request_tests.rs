@@ -6,6 +6,7 @@
 use hub_store::{PendingSendOwner, PendingSendPut, SendRequestId};
 
 use super::*;
+use crate::ScopedRequestSent;
 
 fn owner_of(account: &TestAccount) -> PendingSendOwner {
     PendingSendOwner {
@@ -79,10 +80,13 @@ fn a_space_message_for_a_send_request_commits_once_across_restarts() {
             channel_id,
             "first",
             None,
+            &[],
             first,
             2_000,
         )
         .unwrap();
+    assert!(sent.authored);
+    let sent = sent.sent;
     let kept = owner.app.store().pending_sends(owner_of(&owner)).unwrap();
     assert_eq!(
         kept.iter().map(|row| row.request_id).collect::<Vec<_>>(),
@@ -95,11 +99,18 @@ fn a_space_message_for_a_send_request_commits_once_across_restarts() {
             channel_id,
             "first",
             None,
+            &[],
             first,
             3_000,
         )
         .unwrap();
-    assert_eq!(again, sent);
+    assert_eq!(
+        again,
+        ScopedRequestSent {
+            sent,
+            authored: false
+        }
+    );
     assert_eq!(lane_messages(&owner, room_id, channel_id), 1);
     drop(scoped);
 
@@ -112,11 +123,18 @@ fn a_space_message_for_a_send_request_commits_once_across_restarts() {
             channel_id,
             "first",
             None,
+            &[],
             first,
             4_100,
         )
         .unwrap();
-    assert_eq!(after_restart, sent);
+    assert_eq!(
+        after_restart,
+        ScopedRequestSent {
+            sent,
+            authored: false
+        }
+    );
     assert_eq!(
         lane_messages(&owner, room_id, channel_id),
         1,
@@ -130,11 +148,13 @@ fn a_space_message_for_a_send_request_commits_once_across_restarts() {
             channel_id,
             "second",
             Some(sent.operation_id),
+            &[],
             second,
             4_200,
         )
         .unwrap();
-    assert_ne!(reply.operation_id, sent.operation_id);
+    assert!(reply.authored);
+    assert_ne!(reply.sent.operation_id, sent.operation_id);
     assert!(
         owner
             .app
@@ -151,6 +171,7 @@ fn a_space_message_for_a_send_request_commits_once_across_restarts() {
         other_channel,
         "first",
         None,
+        &[],
         first,
         4_300,
     );
@@ -158,4 +179,66 @@ fn a_space_message_for_a_send_request_commits_once_across_restarts() {
         matches!(elsewhere, Err(ScopedRoomError::SendRequestMismatch)),
         "{elsewhere:?}"
     );
+}
+
+/// A Space message for a send request tells the member it mentions once: the
+/// call that authors it holds the notice for them (no session with them is
+/// open), and a retry that a receipt answers holds no second one.
+#[test]
+fn a_receipt_answer_sends_no_mention_notice_again() {
+    let owner = TestAccount::create("fe02-notice-owner");
+    let named = TestAccount::create("fe02-notice-named");
+    let room_id = setup_space_membership(&owner, &named, 1_000);
+    let scoped = owner.app.scoped_rooms();
+    let channel_id = scoped
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .unwrap();
+    scoped
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_120)
+        .unwrap();
+    let request = SendRequestId::from_bytes([0x41; 16]);
+    let mentions = [named.account_id()];
+    let waiting = || {
+        owner
+            .app
+            .scoped_room_runtime
+            .mentions()
+            .waiting_for(room_id, named.account_id())
+    };
+    assert_eq!(waiting(), 0);
+
+    let first = scoped
+        .send_text_completing_send(
+            owner.device(),
+            room_id,
+            channel_id,
+            "hello @named",
+            None,
+            &mentions,
+            request,
+            2_000,
+        )
+        .unwrap();
+    assert!(first.authored);
+    assert_eq!(
+        waiting(),
+        1,
+        "the authoring call tells the mentioned member"
+    );
+
+    let again = scoped
+        .send_text_completing_send(
+            owner.device(),
+            room_id,
+            channel_id,
+            "hello @named",
+            None,
+            &mentions,
+            request,
+            3_000,
+        )
+        .unwrap();
+    assert!(!again.authored);
+    assert_eq!(again.sent, first.sent);
+    assert_eq!(waiting(), 1, "a receipt's answer tells nobody again");
 }
