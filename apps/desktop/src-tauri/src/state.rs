@@ -1159,7 +1159,7 @@ pub(crate) struct ContentStorageInitializationReport {
 
 impl ContentStorageInitializationReport {
     fn degraded(&self) -> bool {
-        self.gc_deferred
+        self.gc_deferred || self.content_pins.unrepaired > 0
     }
 }
 
