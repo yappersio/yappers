@@ -91,6 +91,57 @@ impl Fixture {
         self.app.as_ref().unwrap()
     }
 
+    /// An independent store with the same identity and authority, but no account documents,
+    /// local source rows or recovered state. Backup adoption must supply all signed state.
+    fn empty_backup_recipient(&self, password: &str) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let mut governance = load_governance(self.app().store(), self.account_id)
+            .unwrap()
+            .operations;
+        governance.sort_by_key(|operation| operation.unsigned.id_body.logical_height);
+        let initial = governance.remove(0);
+        let vault = self.app().store().vault();
+        let identity = hub_store::InitialIdentity::new(
+            vault
+                .load(VaultKey::new(self.account_id, VaultRecordKind::Root))
+                .unwrap()
+                .record()
+                .clone(),
+            vault
+                .load(VaultKey::new(self.account_id, VaultRecordKind::Device))
+                .unwrap()
+                .record()
+                .clone(),
+            initial,
+        )
+        .unwrap();
+        app.store().install_initial_identity(&identity).unwrap();
+        let recipient = Self {
+            directory,
+            password: VaultPassword::new(password),
+            app: Some(app),
+            account_id: self.account_id,
+            root: AccountMnemonic::import(MNEMONIC)
+                .unwrap()
+                .derive_root_signing_key()
+                .unwrap(),
+        };
+        for operation in governance {
+            recipient.append_governance(operation);
+        }
+        let identity = recipient.app().store().local_identity().unwrap().unwrap();
+        recipient
+            .app()
+            .recover_local_account_core_document(identity)
+            .unwrap();
+        recipient
+            .app()
+            .rebuild_account_view(self.account_id)
+            .unwrap();
+        recipient
+    }
+
     fn unlock(&self) -> UnlockedLocalDevice {
         self.app()
             .unlock_local_device_password(&self.password, 1)
@@ -1083,6 +1134,696 @@ fn a_backup_after_two_rotations_restores_profile_contacts_and_spaces() {
     );
     assert_eq!(fixture.profile_name(), "restored");
     holds_state(&prepared, &block);
+}
+
+#[test]
+fn a_backup_with_frozen_rotations_restores_into_generation_one() {
+    backup_with_frozen_rotations_restores_signed_state(false);
+}
+
+#[test]
+fn a_backup_with_frozen_rotations_restores_later_signed_origins() {
+    backup_with_frozen_rotations_restores_signed_state(true);
+}
+
+fn backup_with_frozen_rotations_restores_signed_state(later_origin: bool) {
+    let fixture = Fixture::new("as7-backup-no-applied");
+    let mut sibling = fixture.authorize_sibling();
+    fixture.declare_sibling(&mut sibling);
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.declare(device);
+    let (block, join) = sibling_state(&fixture, &mut sibling, "restored");
+    two_sibling_rotations(&fixture, &mut sibling);
+    let edit = later_origin.then(|| fixture.edit(device, "local survives"));
+    let expected_profile = if later_origin {
+        "local survives"
+    } else {
+        "restored"
+    };
+    let expected_generations = if later_origin { vec![1, 3] } else { vec![1] };
+    fixture.revoke(&sibling, &join);
+    assert!(fixture.prepared().applied_checkpoint.is_none());
+    assert_eq!(fixture.profile_name(), expected_profile);
+    let root = fixture
+        .app()
+        .store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(fixture.account_id, VaultRecordKind::Root),
+            &fixture.password,
+            NOW,
+        )
+        .unwrap();
+    let backup = fixture
+        .app()
+        .export_account_state(
+            Some(&root),
+            ExportPreferences {
+                language: BoundedString::new("en".to_owned()).unwrap(),
+                theme: BoundedString::new("dark".to_owned()).unwrap(),
+                requests_with_code: None,
+                requests_from_spaces: None,
+                protect_trusted_friends: None,
+                nicknames: BoundedVec::new(Vec::new()).unwrap(),
+                spaces: BoundedVec::new(Vec::new()).unwrap(),
+                desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
+                ext: Default::default(),
+            },
+            &mut OsEntropy,
+        )
+        .unwrap();
+
+    let plaintext = root.open_account_backup(backup.bytes()).unwrap();
+    let snapshot: hub_core::account_state_export::AccountStateExport =
+        decode_canonical_body(&plaintext).unwrap();
+    assert!(snapshot.applied_checkpoint.is_none());
+    if let Some(edit) = edit {
+        let carried_edit = snapshot
+            .account_carry
+            .as_slice()
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == edit)
+            .expect("the backup carries the accepted profile edit");
+        assert_eq!(
+            carried_edit.unsigned.id_body.document_id,
+            AccountDocumentDescriptor::account_core_generation(fixture.account_id, 3)
+                .unwrap()
+                .document_id
+        );
+    }
+
+    let mut recipient = fixture.empty_backup_recipient("as7-backup-no-applied");
+    assert_eq!(recipient.own_edits_named(device, "local survives"), 0);
+    assert!(recipient.prepared().applied_checkpoint.is_none());
+    assert!(recipient.prepared().base.profile().profile.is_none());
+    assert!(recipient.prepared().base.contacts().accepted.is_empty());
+    assert!(
+        recipient
+            .prepared()
+            .base
+            .space_directory()
+            .entries()
+            .is_empty()
+    );
+    let recipient_root = recipient
+        .app()
+        .store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(recipient.account_id, VaultRecordKind::Root),
+            &recipient.password,
+            NOW,
+        )
+        .unwrap();
+    let adoption = recipient
+        .app()
+        .adopt_account_backup(Some(&recipient_root), backup.bytes())
+        .unwrap();
+    assert!(adoption.account_records_merged > 0);
+    assert_eq!(recipient.core_generations(), expected_generations);
+    let prepared = recipient.prepared();
+    assert!(prepared.applied_checkpoint.is_none());
+    assert_eq!(recipient.profile_name(), expected_profile);
+    assert_eq!(adoption.account_records_left, 0);
+    holds_state(&prepared, &block);
+    recipient_root.lock();
+    recipient.reopen();
+    assert_eq!(recipient.core_generations(), expected_generations);
+    assert_eq!(recipient.profile_name(), expected_profile);
+    holds_state(&recipient.prepared(), &block);
+}
+
+/// A numeric generation is not a work budget. An original-only core remains bounded even at
+/// u32::MAX, across schema verification, backup validation, adoption and a cold restart.
+#[test]
+fn a_backup_restores_sparse_original_cores_without_inferring_generation_ranges() {
+    let fixture = Fixture::new("as7-backup-sparse-origin");
+    let mut sibling = fixture.authorize_sibling();
+    let unlocked = fixture.unlock();
+    fixture.declare(unlocked.signing_device());
+    let profile = fixture.sibling_operation(
+        &mut sibling,
+        u32::MAX,
+        AccountOperationKind::PROFILE_SET,
+        encode_canonical_body(&ProfileSet {
+            version: WireVersion::new(),
+            revision: 1,
+            profile_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+            display_name: BoundedString::new("sparse original".to_owned()).unwrap(),
+            about: None,
+            status: None,
+            small_avatar: None,
+            banner: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    let descriptor =
+        AccountDocumentDescriptor::account_core_generation(fixture.account_id, u32::MAX).unwrap();
+    let actor = DocumentActor::new(sibling.key.device_id(), sibling.key.generation()).unwrap();
+    let mut original = SignedOpDocument::create_with_operations(
+        descriptor.clone(),
+        actor.clone(),
+        DocumentLimits::production(),
+        std::slice::from_ref(&profile),
+    )
+    .unwrap();
+    let mut cold = SignedOpDocument::load(
+        descriptor.clone(),
+        actor,
+        &original.save().unwrap(),
+        DocumentLimits::production(),
+    )
+    .unwrap();
+    assert_eq!(cold.extract().unwrap().operations, vec![profile.clone()]);
+    fixture.deliver(u32::MAX, std::slice::from_ref(&profile));
+    assert_eq!(fixture.profile_name(), "sparse original");
+    let root = fixture
+        .app()
+        .store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(fixture.account_id, VaultRecordKind::Root),
+            &fixture.password,
+            NOW,
+        )
+        .unwrap();
+    let backup = fixture
+        .app()
+        .export_account_state(Some(&root), backup_test_preferences(), &mut OsEntropy)
+        .unwrap();
+    let plaintext = root.open_account_backup(backup.bytes()).unwrap();
+    let snapshot: hub_core::account_state_export::AccountStateExport =
+        decode_canonical_body(&plaintext).unwrap();
+    assert!(snapshot.applied_checkpoint.is_none());
+    let version =
+        hub_crypto::account_backup::verify_account_backup(backup.bytes(), fixture.account_id)
+            .unwrap()
+            .envelope()
+            .unsigned
+            .metadata
+            .backup_version;
+
+    let mut recipient = fixture.empty_backup_recipient("as7-backup-sparse-origin");
+    let recipient_root = recipient
+        .app()
+        .store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(recipient.account_id, VaultRecordKind::Root),
+            &recipient.password,
+            NOW,
+        )
+        .unwrap();
+    let adopted = recipient
+        .app()
+        .adopt_account_backup(Some(&recipient_root), backup.bytes())
+        .unwrap();
+    assert_eq!(adopted.account_records_left, 0);
+    assert_eq!(recipient.core_generations(), vec![1, u32::MAX]);
+    assert_eq!(recipient.profile_name(), "sparse original");
+    let saved = recipient
+        .app()
+        .store()
+        .documents()
+        .get(recipient.account_id, descriptor.document_id)
+        .unwrap()
+        .unwrap();
+    let (carried, _) = SignedOpDocument::extract_saved(
+        descriptor.clone(),
+        &saved.bytes,
+        DocumentLimits::production(),
+    )
+    .unwrap();
+    assert_eq!(
+        carried.operations,
+        vec![profile.clone()],
+        "the original signature and document binding survive"
+    );
+    recipient_root.lock();
+    recipient.reopen();
+    assert_eq!(recipient.core_generations(), vec![1, u32::MAX]);
+    assert_eq!(recipient.profile_name(), "sparse original");
+
+    // Signed backup metadata never substitutes another descriptor for a signed document id.
+    let mut malformed = descriptor.body.clone();
+    malformed.partition = 1;
+    let foreign = AccountDocumentDescriptor::account_core_generation(
+        AccountId::from_bytes([80; 32]),
+        u32::MAX,
+    )
+    .unwrap();
+    let noncore = AccountDocumentDescriptor::note(fixture.account_id, 0, u32::MAX).unwrap();
+    for wrong_origin in [malformed, foreign.body, noncore.body.clone()] {
+        let mut invalid = snapshot.clone();
+        invalid.origin_descriptors = BoundedVec::new(
+            invalid
+                .origin_descriptors
+                .as_slice()
+                .iter()
+                .map(|body| {
+                    if *body == descriptor.body {
+                        wrong_origin.clone()
+                    } else {
+                        body.clone()
+                    }
+                })
+                .collect(),
+        )
+        .unwrap();
+        assert_later_record_is_refused(&fixture, &root, version, &invalid);
+    }
+
+    // Even a correctly signed, descriptor-bound record must pass domain and source admission.
+    let manifest = profile.unsigned.id_body.author_manifest_id;
+    let invalid_body = source_inert_operation(&sibling.key, manifest, &descriptor, None);
+    let wrong_kind = build_operation(
+        &sibling.key,
+        manifest,
+        &noncore,
+        None,
+        AccountOperationKind::PROFILE_SET,
+        encode_canonical_body(&ProfileSet {
+            version: WireVersion::new(),
+            revision: 1,
+            profile_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+            display_name: BoundedString::new("not a core".to_owned()).unwrap(),
+            about: None,
+            status: None,
+            small_avatar: None,
+            banner: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+        NOW,
+    )
+    .unwrap();
+    for rejected in [invalid_body, wrong_kind] {
+        let mut invalid = snapshot.clone();
+        let mut records: Vec<_> = invalid
+            .account_carry
+            .as_slice()
+            .iter()
+            .filter(|record| record.unsigned.operation_id != profile.unsigned.operation_id)
+            .cloned()
+            .collect();
+        records.push(rejected);
+        records.sort_by_key(|record| record.unsigned.operation_id);
+        invalid.account_carry = BoundedVec::new(records).unwrap();
+        let mut origins = invalid.origin_descriptors.as_slice().to_vec();
+        origins.push(noncore.body.clone());
+        invalid.origin_descriptors = BoundedVec::new(origins).unwrap();
+        assert_later_record_is_refused(&fixture, &root, version, &invalid);
+    }
+    let (parents, height) = fixture.next_governance();
+    fixture.append_governance(
+        fixture
+            .root
+            .revoke_device(
+                sibling.key.device_id(),
+                sibling.key.generation(),
+                0,
+                None,
+                parents,
+                height,
+            )
+            .unwrap(),
+    );
+    assert_later_record_is_refused(&fixture, &root, version, &snapshot);
+}
+
+fn assert_later_record_is_refused(
+    source: &Fixture,
+    root: &hub_crypto::RootVaultSession,
+    version: hub_core::account_backup::AccountBackupVersion,
+    snapshot: &hub_core::account_state_export::AccountStateExport,
+) {
+    let canonical = encode_canonical_body(snapshot);
+    let malformed = canonical.is_err();
+    let bytes = canonical.unwrap_or_else(|_| postcard::to_allocvec(snapshot).unwrap());
+    let blob = root
+        .seal_account_backup(
+            version,
+            hub_core::account_state_export::ACCOUNT_STATE_EXPORT_SCHEMA,
+            &bytes,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    let mut recipient = source.empty_backup_recipient("as7-backup-sparse-origin");
+    let root = recipient
+        .app()
+        .store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(recipient.account_id, VaultRecordKind::Root),
+            &recipient.password,
+            NOW,
+        )
+        .unwrap();
+    let adoption = recipient.app().adopt_account_backup(Some(&root), &blob);
+    if malformed {
+        assert!(matches!(
+            adoption,
+            Err(crate::account_state_import::AccountBackupImportError::Malformed)
+        ));
+        assert!(recipient.core_generations().is_empty());
+        assert!(recipient.prepared().base.profile().profile.is_none());
+        return;
+    }
+    let adoption = adoption.unwrap();
+    assert_eq!(adoption.account_records_left, 1);
+    assert_eq!(
+        recipient.core_generations(),
+        vec![1],
+        "refused metadata never creates a later container"
+    );
+    assert!(recipient.prepared().base.profile().profile.is_none());
+    root.lock();
+    recipient.reopen();
+    assert_eq!(recipient.core_generations(), vec![1]);
+    assert!(recipient.prepared().base.profile().profile.is_none());
+}
+
+fn backup_test_preferences() -> ExportPreferences {
+    ExportPreferences {
+        language: BoundedString::new("en".to_owned()).unwrap(),
+        theme: BoundedString::new("dark".to_owned()).unwrap(),
+        requests_with_code: None,
+        requests_from_spaces: None,
+        protect_trusted_friends: None,
+        nicknames: BoundedVec::new(Vec::new()).unwrap(),
+        spaces: BoundedVec::new(Vec::new()).unwrap(),
+        desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    }
+}
+
+/// The source format intentionally treats the nested DOMAIN payload as opaque. The normal
+/// authoring builder rejects malformed payloads, so sign a canonical outer record explicitly
+/// to exercise source-accepted evidence that the domain decoder correctly folds into nothing.
+fn source_inert_operation(
+    device: &DeviceKeyBundle,
+    manifest: ManifestId,
+    descriptor: &AccountDocumentDescriptor,
+    head: Option<SourceHead>,
+) -> SignedOp {
+    let operation = build_operation(
+        device,
+        manifest,
+        descriptor,
+        head,
+        AccountOperationKind::DEVICE_FEATURES,
+        encode_canonical_body(&DeviceFeatures {
+            version: WireVersion::new(),
+            features: 0,
+            ext: Default::default(),
+        })
+        .unwrap(),
+        NOW,
+    )
+    .unwrap();
+    let payload = AccountOperationPayload {
+        version: WireVersion::new(),
+        operation_kind: AccountOperationKind::PROFILE_SET,
+        causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+        operation_body: AccountOperationBody::new(vec![0xff]).unwrap(),
+    };
+    sign_with_payload_bytes(device, operation, postcard::to_allocvec(&payload).unwrap())
+}
+
+fn sign_with_payload_bytes(
+    device: &DeviceKeyBundle,
+    operation: SignedOp,
+    payload: Vec<u8>,
+) -> SignedOp {
+    let mut unsigned = operation.unsigned;
+    unsigned.id_body.payload = DomainOperationPayload::new(payload).unwrap();
+    unsigned.operation_id = derive_operation_id(&unsigned.id_body).unwrap();
+    device.sign_operation(unsigned).unwrap()
+}
+
+#[test]
+fn a_later_backup_origin_keeps_the_checkpoint_gap_in_its_source_chain() {
+    let fixture = Fixture::new("as7-backup-checkpoint-gap");
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    fixture.declare(device);
+    let omitted = fixture.edit(device, "superseded one");
+    fixture.edit(device, "superseded two");
+    fixture.edit(device, "checkpoint current");
+    assert!(fixture.maintain(device).rotated.is_some());
+    let prepared = fixture.prepared();
+    assert_eq!(
+        prepared
+            .applied_checkpoint
+            .as_ref()
+            .unwrap()
+            .core_generation(),
+        2
+    );
+    let previous_profile = prepared.base.profile().profile.as_ref().unwrap();
+    let manifest = fixture
+        .app()
+        .current_manifest_authority(fixture.account_id)
+        .unwrap()
+        .manifest()
+        .manifest_id;
+    let head = fixture
+        .app()
+        .store()
+        .local_sources()
+        .head(SourceSelector {
+            account_id: fixture.account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+        })
+        .unwrap();
+    let future = build_operation(
+        device,
+        manifest,
+        &AccountDocumentDescriptor::account_core_generation(fixture.account_id, 3).unwrap(),
+        head,
+        AccountOperationKind::PROFILE_SET,
+        encode_canonical_body(&ProfileSet {
+            version: WireVersion::new(),
+            revision: previous_profile.revision + 1,
+            profile_parents: OperationCausalParents::new(vec![previous_profile.operation_id])
+                .unwrap(),
+            display_name: BoundedString::new("after compacted history".to_owned()).unwrap(),
+            about: None,
+            status: None,
+            small_avatar: None,
+            banner: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+        NOW,
+    )
+    .unwrap();
+    let mut payload: AccountOperationPayload =
+        decode_canonical_body(future.unsigned.id_body.payload.as_slice()).unwrap();
+    payload.causal_parents =
+        OperationCausalParents::new(vec![previous_profile.operation_id]).unwrap();
+    let future = sign_with_payload_bytes(device, future, encode_canonical_body(&payload).unwrap());
+    fixture.deliver(3, std::slice::from_ref(&future));
+    assert_eq!(fixture.profile_name(), "after compacted history");
+    let root = fixture
+        .app()
+        .store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(fixture.account_id, VaultRecordKind::Root),
+            &fixture.password,
+            NOW,
+        )
+        .unwrap();
+    let backup = fixture
+        .app()
+        .export_account_state(Some(&root), backup_test_preferences(), &mut OsEntropy)
+        .unwrap();
+    let snapshot: hub_core::account_state_export::AccountStateExport =
+        decode_canonical_body(&root.open_account_backup(backup.bytes()).unwrap()).unwrap();
+    assert!(snapshot.applied_checkpoint.is_some());
+    assert!(
+        !snapshot
+            .account_carry
+            .as_slice()
+            .iter()
+            .any(|record| record.unsigned.operation_id == omitted)
+    );
+    assert!(snapshot.account_carry.as_slice().contains(&future));
+    let mut recipient = fixture.empty_backup_recipient("as7-backup-checkpoint-gap");
+    let recipient_root = recipient
+        .app()
+        .store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(recipient.account_id, VaultRecordKind::Root),
+            &recipient.password,
+            NOW,
+        )
+        .unwrap();
+    let adopted = recipient
+        .app()
+        .adopt_account_backup(Some(&recipient_root), backup.bytes())
+        .unwrap();
+    assert_eq!(adopted.account_records_left, 0);
+    assert_eq!(recipient.core_generations(), vec![2, 3]);
+    assert_eq!(recipient.profile_name(), "after compacted history");
+    recipient_root.lock();
+    recipient.reopen();
+    assert_eq!(recipient.core_generations(), vec![2, 3]);
+    assert_eq!(recipient.profile_name(), "after compacted history");
+}
+
+#[test]
+fn a_later_backup_origin_retains_domain_inert_source_predecessors() {
+    let fixture = Fixture::new("as7-backup-inert-ancestor");
+    let mut sibling = fixture.authorize_sibling();
+    let unlocked = fixture.unlock();
+    fixture.declare(unlocked.signing_device());
+    let manifest = fixture
+        .app()
+        .current_manifest_authority(fixture.account_id)
+        .unwrap()
+        .manifest()
+        .manifest_id;
+    let note = AccountDocumentDescriptor::note(fixture.account_id, 1, 1).unwrap();
+    let anchor = build_operation(
+        &sibling.key,
+        manifest,
+        &note,
+        sibling.head,
+        AccountOperationKind::DEVICE_FEATURES,
+        encode_canonical_body(&DeviceFeatures {
+            version: WireVersion::new(),
+            features: 0,
+            ext: Default::default(),
+        })
+        .unwrap(),
+        NOW,
+    )
+    .unwrap();
+    sibling.head = Some(SourceHead {
+        source_seq: anchor.unsigned.id_body.source_seq,
+        operation_id: anchor.unsigned.operation_id,
+    });
+    let merged = fixture
+        .app()
+        .local_documents()
+        .merge_carried_operations(
+            note.clone(),
+            DocumentActor::new(sibling.key.device_id(), sibling.key.generation()).unwrap(),
+            DocumentLimits::production(),
+            std::slice::from_ref(&anchor),
+        )
+        .unwrap();
+    assert_eq!(merged.refused, 0);
+    let profile = fixture.sibling_operation(
+        &mut sibling,
+        3,
+        AccountOperationKind::PROFILE_SET,
+        encode_canonical_body(&ProfileSet {
+            version: WireVersion::new(),
+            revision: 1,
+            profile_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+            display_name: BoundedString::new("after inert predecessor".to_owned()).unwrap(),
+            about: None,
+            status: None,
+            small_avatar: None,
+            banner: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    fixture.deliver(3, std::slice::from_ref(&profile));
+    assert_eq!(fixture.profile_name(), "after inert predecessor");
+    let root = fixture
+        .app()
+        .store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(fixture.account_id, VaultRecordKind::Root),
+            &fixture.password,
+            NOW,
+        )
+        .unwrap();
+    let backup = fixture
+        .app()
+        .export_account_state(Some(&root), backup_test_preferences(), &mut OsEntropy)
+        .unwrap();
+    let mut snapshot: hub_core::account_state_export::AccountStateExport =
+        decode_canonical_body(&root.open_account_backup(backup.bytes()).unwrap()).unwrap();
+    assert!(snapshot.account_carry.as_slice().contains(&anchor));
+    assert!(snapshot.account_carry.as_slice().contains(&profile));
+    let mut recipient = fixture.empty_backup_recipient("as7-backup-inert-ancestor");
+    let recipient_root = recipient
+        .app()
+        .store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(recipient.account_id, VaultRecordKind::Root),
+            &recipient.password,
+            NOW,
+        )
+        .unwrap();
+    let adopted = recipient
+        .app()
+        .adopt_account_backup(Some(&recipient_root), backup.bytes())
+        .unwrap();
+    assert_eq!(adopted.account_records_left, 0);
+    assert_eq!(recipient.core_generations(), vec![1, 3]);
+    assert_eq!(recipient.profile_name(), "after inert predecessor");
+    recipient_root.lock();
+    recipient.reopen();
+    assert_eq!(recipient.core_generations(), vec![1, 3]);
+    assert_eq!(recipient.profile_name(), "after inert predecessor");
+
+    // Without legal metadata for the required original, refuse both it and the dependent state.
+    snapshot.origin_descriptors = BoundedVec::new(
+        snapshot
+            .origin_descriptors
+            .as_slice()
+            .iter()
+            .filter(|body| **body != note.body)
+            .cloned()
+            .collect(),
+    )
+    .unwrap();
+    let version =
+        hub_crypto::account_backup::verify_account_backup(backup.bytes(), fixture.account_id)
+            .unwrap()
+            .envelope()
+            .unsigned
+            .metadata
+            .backup_version;
+    let incomplete = root
+        .seal_account_backup(
+            version,
+            hub_core::account_state_export::ACCOUNT_STATE_EXPORT_SCHEMA,
+            &encode_canonical_body(&snapshot).unwrap(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+    let recipient = fixture.empty_backup_recipient("as7-backup-inert-ancestor");
+    let recipient_root = recipient
+        .app()
+        .store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(recipient.account_id, VaultRecordKind::Root),
+            &recipient.password,
+            NOW,
+        )
+        .unwrap();
+    let refused = recipient
+        .app()
+        .adopt_account_backup(Some(&recipient_root), &incomplete)
+        .unwrap();
+    assert_eq!(refused.account_records_left, 2);
+    assert_eq!(recipient.core_generations(), vec![1]);
+    assert!(recipient.prepared().base.profile().profile.is_none());
 }
 
 /// D9 cadence: in a two-device account the sibling does every threshold rotation, and this

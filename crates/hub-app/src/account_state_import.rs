@@ -22,7 +22,7 @@ use hub_core::{
     },
     codec::{CanonicalWireError, decode_canonical_body},
     governance::SignedOp,
-    ids::{AccountId, DocumentId, RelationshipEventId},
+    ids::{AccountId, DocumentId, OperationId, RelationshipEventId},
     relationship::SignedRelationshipEvent,
     wire::DocumentKind,
 };
@@ -31,7 +31,11 @@ use hub_store::{LocalIdentity, OwnAccountBackupSignedFloor, PendingAccountBackup
 use hub_viewbase::{
     CompleteGovernance, DocumentCatalog, ManifestCatalog, RelationshipLaneSelector,
 };
-use std::{collections::BTreeMap, io::Read, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Read,
+    path::Path,
+};
 
 /// How a backup's signed version compares with the newest one this device knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -312,12 +316,16 @@ impl HubApp {
     }
 
     /// Merges each verified carried operation as sibling sync would. Every account-core
-    /// operation goes into one container: the newer of the generation the backup's applied
+    /// operation normally goes into one container: the newer of the generation the backup's applied
     /// checkpoint opened and the one this device writes to. A rotated container carries the
     /// original operations of its earlier generations (AL6 B1), so a backup taken after any
     /// rotation restores whole, and that generation is never one this device detached, as a
     /// device detaches only below the generation it applies. Which generations are cores is
     /// derived from the account; the backup's own list only names the applied one's number.
+    /// If a surviving original names a later core (for example after its rotations freeze out),
+    /// restore it into that original container after source and domain validation. Moving it
+    /// backwards would violate B1. Explicit descriptors bind those origins without inferring a
+    /// range of generations from an untrusted generation number.
     /// Another account document is recreated only at its first generation.
     fn merge_backup_account_records(
         &self,
@@ -358,12 +366,18 @@ impl HubApp {
         }
         let mut core_operations = Vec::new();
         let mut by_document = BTreeMap::<DocumentId, Vec<SignedOp>>::new();
-        for operation in verified {
+        for operation in &verified {
+            let operation = *operation;
             let document_id = operation.unsigned.id_body.document_id;
-            if cores
+            if let Some(body) = cores
                 .descriptor(document_id)
-                .is_some_and(|body| body.document_kind == DocumentKind::ACCOUNT_CORE)
+                .filter(|body| body.document_kind == DocumentKind::ACCOUNT_CORE)
             {
+                let Ok(origin) = AccountDocumentDescriptor::new(owner, body.clone()) else {
+                    left += 1;
+                    continue;
+                };
+                origins.entry(document_id).or_insert(origin);
                 core_operations.push(operation.clone());
             } else {
                 by_document
@@ -372,15 +386,35 @@ impl HubApp {
                     .push(operation.clone());
             }
         }
+        let later_records = if by_document.keys().any(|id| {
+            origins.get(id).is_some_and(|descriptor| {
+                descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
+                    && descriptor.body.generation > generation
+            })
+        }) {
+            accepted_backup_core_records(owner, snapshot, &verified, &origins, evidence, generation)
+        } else {
+            BTreeSet::new()
+        };
         let mut merged = 0;
         let mut merges = vec![(core, core_operations)];
-        for (document_id, operations) in by_document {
-            match origins
-                .get(&document_id)
-                .filter(|descriptor| descriptor.body.generation == 1)
-            {
-                Some(descriptor) => merges.push((descriptor.clone(), operations)),
-                None => left += operations.len(),
+        for (document_id, mut operations) in by_document {
+            match origins.get(&document_id) {
+                Some(descriptor) if descriptor.body.generation == 1 => {
+                    merges.push((descriptor.clone(), operations));
+                }
+                Some(descriptor)
+                    if descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
+                        && descriptor.body.generation > generation =>
+                {
+                    let original_count = operations.len();
+                    operations.retain(|operation| {
+                        later_records.contains(&operation.unsigned.operation_id)
+                    });
+                    left += original_count - operations.len();
+                    merges.push((descriptor.clone(), operations));
+                }
+                _ => left += operations.len(),
             }
         }
         for (descriptor, operations) in merges {
@@ -508,6 +542,131 @@ impl AdoptionEvidence {
                         .is_ok()
                 })
     }
+}
+
+/// Admission for originals that cannot be carried backwards into the restore target. This is
+/// entirely a preview: metadata grants no authority, and no source or document is written here.
+/// Use the checkpoint-aware reducer so a legitimate post-checkpoint record does not require
+/// the superseded ancestry the backup already omitted.
+fn accepted_backup_core_records(
+    owner: AccountId,
+    snapshot: &AccountStateExport,
+    verified: &[&SignedOp],
+    origins: &BTreeMap<DocumentId, AccountDocumentDescriptor>,
+    evidence: &AdoptionEvidence,
+    baseline_generation: u32,
+) -> BTreeSet<OperationId> {
+    let descriptors: Vec<_> = origins.values().map(|origin| origin.body.clone()).collect();
+    let Ok(catalog) = DocumentCatalog::new_without_inferred_generations(owner, &descriptors) else {
+        return BTreeSet::new();
+    };
+    let mut chains = BTreeMap::new();
+    for operation in verified {
+        let body = &operation.unsigned.id_body;
+        chains
+            .entry((body.author_device_id, body.author_device_generation))
+            .or_insert_with(Vec::new)
+            .push((*operation).clone());
+    }
+    let mut rotations = BTreeMap::new();
+    if let Some(applied) = snapshot.applied_checkpoint.and_then(|id| {
+        verified
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == id)
+    }) {
+        let body = &applied.unsigned.id_body;
+        if let Some(container) = origins.get(&body.document_id).filter(|container| {
+            container.body.document_kind == DocumentKind::ACCOUNT_CORE
+                && container.body.scope_id == body.scope_id
+        }) {
+            // The backup contains typed, canonically decoded originals, not Automerge changes.
+            // Each included original is explicitly bound to this account's own/earlier core;
+            // the reducer must still validate the checkpoint's signature, freeze, set and digest.
+            let operations: Vec<_> = verified
+                .iter()
+                .filter(|operation| {
+                    let body = &operation.unsigned.id_body;
+                    origins.get(&body.document_id).is_some_and(|origin| {
+                        origin.body.document_kind == DocumentKind::ACCOUNT_CORE
+                            && origin.body.scope_id == body.scope_id
+                            && origin.body.generation <= container.body.generation
+                    })
+                })
+                .map(|operation| (*operation).clone())
+                .collect();
+            let extracted = hub_viewbase::account_document::ExtractedDocument {
+                operation_count: operations.len(),
+                operations,
+                rejected: Vec::new(),
+                change_count: 0,
+                canonical_bytes: 0,
+            };
+            if let Some(rotation) =
+                hub_viewbase::checkpoint::RotatingCheckpointDocument::from_extracted(
+                    container, &extracted,
+                )
+            {
+                rotations.insert(rotation.generation(), rotation);
+            }
+        }
+    }
+    let reduced = hub_viewbase::checkpoint::reduce_account_sources_with_rotation(
+        owner,
+        &evidence.governance,
+        &chains,
+        &evidence.manifests,
+        &hub_viewbase::source::VerifiedSignatures::default(),
+        &catalog,
+        &rotations,
+    );
+    let mut eligible = BTreeSet::new();
+    for source in reduced
+        .reductions()
+        .values()
+        .filter_map(|source| source.as_ref().ok())
+    {
+        let decoded =
+            hub_viewbase::domain::decode_domain_operations(owner, source.accepted(), &catalog);
+        let candidates: BTreeSet<_> = decoded
+            .decoded
+            .iter()
+            .filter(|operation| operation.document_descriptor().generation > baseline_generation)
+            .map(|operation| operation.operation().unsigned.operation_id)
+            .collect();
+        let mut chain: Vec<_> = source
+            .accepted()
+            .iter()
+            .map(|accepted| accepted.operation())
+            .collect();
+        chain.sort_by_key(|operation| operation.unsigned.id_body.source_seq);
+        let mut last_candidate = None;
+        for (index, operation) in chain.iter().enumerate() {
+            let body = &operation.unsigned.id_body;
+            if !origins.get(&body.document_id).is_some_and(|origin| {
+                body.account_id == owner
+                    && body.scope_id == origin.body.scope_id
+                    && (origin.body.document_kind == DocumentKind::ACCOUNT_CORE
+                        || origin.body.generation == 1)
+            }) {
+                // Do not place a decoded successor without its actual signed source anchors.
+                break;
+            }
+            if candidates.contains(&operation.unsigned.operation_id) {
+                last_candidate = Some(index);
+            }
+        }
+        if let Some(last) = last_candidate {
+            // Source reduction already proved this ordered chain, including covered gaps. Keep
+            // necessary source-accepted but domain-inert predecessors too: dropping an unknown
+            // payload above a covered head would otherwise strand the decoded successor on reload.
+            eligible.extend(
+                chain[..=last]
+                    .iter()
+                    .map(|operation| operation.unsigned.operation_id),
+            );
+        }
+    }
+    eligible
 }
 
 /// The account-core generation the backup's applied checkpoint opened, when that checkpoint is
