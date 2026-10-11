@@ -115,13 +115,15 @@ export function sendScoped(
   );
 }
 
-export const scopedSendQueue: SendQueue<ScopedSendTarget> = createSendQueue(
-  scopedSendDependencies(
+/** Held until the launch reload of the kept messages ends (`features/composer/durableSends.ts`). */
+export const scopedSendQueue: SendQueue<ScopedSendTarget> = createSendQueue({
+  ...scopedSendDependencies(
     sendScoped,
     (target) => void loadScopedChannelMessages(scopedSpaceQueryStore, target.spaceId, target.channelId),
     scopedSendDurability,
   ),
-);
+  heldAtStart: true,
+});
 
 const NO_ROWS: readonly ScopedPendingSend[] = [];
 

@@ -5,7 +5,10 @@
 // were written, a failed one still failed and holding the ones after it. When
 // another account becomes the ready one, the queues forget the previous
 // account's rows first, so nothing of one account is shown or sent under
-// another.
+// another. The queues send nothing until that reload ends -- they start held,
+// and an account switch holds them again -- so a kept row always goes out
+// before a row written meanwhile; the reload's end releases them, and so does
+// its failure, so this session's rows still go.
 
 import { useEffect } from "react";
 
@@ -31,9 +34,27 @@ export interface DurableSendSource {
 
 /**
  * Puts `accountId`'s kept messages back into `queues`, unless `active` says the
- * account changed meanwhile; a kept row that does not read is dropped.
+ * account changed meanwhile; a kept row that does not read is dropped. Then
+ * releases the queues -- also when the list failed -- unless the account
+ * changed, whose own reload releases them.
  */
 export async function hydrateDurableSends(
+  accountId: string,
+  source: DurableSendSource,
+  queues: DurableSendQueues,
+  active: () => boolean,
+): Promise<void> {
+  try {
+    await reloadDurableSends(accountId, source, queues, active);
+  } finally {
+    if (active()) {
+      queues.direct.release();
+      queues.scoped.release();
+    }
+  }
+}
+
+async function reloadDurableSends(
   accountId: string,
   source: DurableSendSource,
   queues: DurableSendQueues,
@@ -63,9 +84,14 @@ export async function hydrateDurableSends(
 /** The account whose rows the queues hold. */
 let queuedAccount: string | null = null;
 
-/** Forgets the queues' rows when `accountId` is not the account they hold (pure over `queues`). */
+/**
+ * Forgets the queues' rows and holds them when `accountId` is not the account
+ * they hold (pure over `queues`); the reload for `accountId` releases them.
+ */
 export function switchDurableSendAccount(accountId: string, queues: DurableSendQueues): void {
   if (queuedAccount === accountId) return;
+  queues.direct.hold();
+  queues.scoped.hold();
   if (queuedAccount !== null) {
     queues.direct.reset();
     queues.scoped.reset();

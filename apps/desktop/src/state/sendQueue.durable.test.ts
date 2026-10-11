@@ -61,14 +61,14 @@ function fakeDurability(keeps: (target: ScopedSendTarget) => boolean = () => tru
   };
 }
 
-function durableQueue(keeps?: (target: ScopedSendTarget) => boolean) {
+function durableQueue(keeps?: (target: ScopedSendTarget) => boolean, heldAtStart = false) {
   const calls: Pending[] = [];
   const send = (_target: ScopedSendTarget, text: string, requestId: string | null) =>
     new Promise<ScopedMessageSentResponse>((resolve, reject) => {
       calls.push({ text, requestId, resolve, reject });
     });
   const store = fakeDurability(keeps);
-  const queue = createSendQueue(scopedSendDependencies(send, vi.fn(), store.durability));
+  const queue = createSendQueue({ ...scopedSendDependencies(send, vi.fn(), store.durability), heldAtStart });
   const rows = () =>
     (queue.store.getState().rows[KEY] ?? []).map((row) => ({
       text: row.text,
@@ -198,6 +198,54 @@ describe("the durable send queue (FE-02)", () => {
       ["written after the restart", "r1"],
       ["failed before the quit", "k1"],
     ]);
+  });
+
+  it("sends nothing before the launch reload ends, then the kept rows first and this session's after", async () => {
+    const { queue, calls, store, rows } = durableQueue(undefined, true);
+    // Typed while the reload runs: kept and queued, so the composer clears, but not sent.
+    await queue.submit(TARGET, "typed at launch");
+    await settle();
+    expect(store.kept).toEqual([{ requestId: "r1", text: "typed at launch" }]);
+    expect(calls).toEqual([]);
+    const kept = (requestId: string, text: string): HydratedSend<ScopedSendTarget> => ({
+      requestId,
+      target: TARGET,
+      text,
+      createdAtMs: 1,
+      state: "queued",
+      errorCode: null,
+    });
+    queue.hydrate([kept("k1", "kept before the quit"), kept("k2", "kept behind it")]);
+    await settle();
+    expect(calls).toEqual([]);
+    expect(rows().map((row) => row.text)).toEqual(["kept before the quit", "kept behind it", "typed at launch"]);
+
+    queue.release();
+    for (let index = 0; index < 3; index += 1) {
+      await settle();
+      calls[index]?.resolve(sent(index));
+    }
+    await settle();
+    expect(calls.map((call) => [call.text, call.requestId])).toEqual([
+      ["kept before the quit", "k1"],
+      ["kept behind it", "k2"],
+      ["typed at launch", "r1"],
+    ]);
+  });
+
+  it("holds again while another account's reload runs; a send already on its way finishes", async () => {
+    const { queue, calls } = durableQueue();
+    await queue.submit(TARGET, "on its way");
+    await queue.submit(TARGET, "waiting");
+    await settle();
+    expect(calls).toHaveLength(1);
+    queue.hold();
+    calls[0]?.resolve(sent(0));
+    await settle();
+    expect(calls).toHaveLength(1);
+    queue.release();
+    await settle();
+    expect(calls.map((call) => call.text)).toEqual(["on its way", "waiting"]);
   });
 
   it("forgets every row when another account becomes the ready one", async () => {

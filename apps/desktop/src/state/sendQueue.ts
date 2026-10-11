@@ -17,6 +17,10 @@
 // sending another. A failure, a retry and a discard are recorded on the kept
 // row, and after a restart `hydrate` puts the kept rows back in their order with
 // their state: a failed first row still holds the ones after it, which wait.
+// A queue that starts `heldAtStart` sends nothing until `release`: the launch
+// reload of the kept messages ends first, so a kept row never goes out after a
+// row written meanwhile. Submitting still keeps and queues at once, so the
+// composer clears as always.
 //
 // Pure of React: a zustand vanilla store per queue, module-level in its
 // owners, so it outlives the composer and the timeline that show it.
@@ -92,6 +96,8 @@ export interface SendQueueDependencies<Target, Result> {
   trace?(event: string, fields: Record<string, unknown>): void;
   /** Keeps the messages natively (FE-02); without it, only this session holds them. */
   durability?: SendQueueDurability<Target>;
+  /** Sends nothing until `release` (FE-02: the launch reload of the kept messages comes first). */
+  heldAtStart?: boolean;
 }
 
 export interface SendQueue<Target> {
@@ -108,6 +114,10 @@ export interface SendQueue<Target> {
   hydrate(sends: readonly HydratedSend<Target>[]): void;
   /** Forgets every row (another account became the active one). */
   reset(): void;
+  /** Sends nothing more until `release`; a send already on its way finishes. Rows still queue. */
+  hold(): void;
+  /** Sends again, every target's rows in their order. */
+  release(): void;
   /** Sends a failed row again (and what waited behind it). */
   retry(localId: string): void;
   /** Drops a failed or waiting row; what waited behind it goes on. */
@@ -130,6 +140,7 @@ export function createSendQueue<Target, Result>(
 ): SendQueue<Target> {
   const store = createStore<SendQueueState<Target>>()(() => emptySendQueueState<Target>());
   const draining = new Set<string>();
+  let held = dependencies.heldAtStart === true;
 
   function setStatus(localId: string, status: SendStatus) {
     store.setState((state) => ({ status: { ...state.status, [localId]: status } }));
@@ -162,6 +173,7 @@ export function createSendQueue<Target, Result>(
     draining.add(key);
     try {
       for (;;) {
+        if (held) return;
         const { rows, status } = store.getState();
         const waiting = (rows[key] ?? NO_ROWS).filter((row) => {
           const state = status[row.localId]?.state;
@@ -278,6 +290,14 @@ export function createSendQueue<Target, Result>(
     },
     reset() {
       store.setState(emptySendQueueState<Target>());
+    },
+    hold() {
+      held = true;
+    },
+    release() {
+      if (!held) return;
+      held = false;
+      for (const key of Object.keys(store.getState().rows)) void drain(key);
     },
     retry(localId) {
       const row = rowOf(localId);

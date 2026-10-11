@@ -23,12 +23,25 @@ const PEER = "c".repeat(64);
 const SPACE = "d".repeat(64);
 const CHANNEL = "e".repeat(64);
 
-function queues(): DurableSendQueues {
-  const never = () => new Promise<never>(() => undefined);
-  return {
-    direct: createSendQueue(directSendDependencies(never as () => Promise<PacketDeliveryResponse>, vi.fn())),
-    scoped: createSendQueue(scopedSendDependencies(never as () => Promise<ScopedMessageSentResponse>, vi.fn())),
+function queues(sent: string[] = []): DurableSendQueues {
+  const never = <T,>(_target: unknown, text: string) => {
+    sent.push(text);
+    return new Promise<T>(() => undefined);
   };
+  return {
+    direct: createSendQueue({
+      ...directSendDependencies(never<PacketDeliveryResponse>, vi.fn()),
+      heldAtStart: true,
+    }),
+    scoped: createSendQueue({
+      ...scopedSendDependencies(never<ScopedMessageSentResponse>, vi.fn()),
+      heldAtStart: true,
+    }),
+  };
+}
+
+async function settle() {
+  for (let round = 0; round < 8; round += 1) await Promise.resolve();
 }
 
 function record(requestId: string, intent: string, state: "queued" | "failed" = "queued"): PendingSendRecord {
@@ -65,6 +78,41 @@ describe("the kept messages a restart puts back (FE-02)", () => {
     expect(discard).toHaveBeenCalledWith("03");
   });
 
+  it("go out before what was written during the reload, which waits for it", async () => {
+    const sent: string[] = [];
+    const target = queues(sent);
+    target.scoped.enqueue({ spaceId: SPACE, channelId: CHANNEL }, "written during the reload");
+    let finish: (records: PendingSendRecord[]) => void = () => undefined;
+    const reload = hydrateDurableSends(
+      ACCOUNT,
+      { list: () => new Promise((resolve) => (finish = resolve)), discard: async () => true },
+      target,
+      () => true,
+    );
+    await settle();
+    expect(sent).toEqual([]);
+    finish([record("01", encodeSendIntent({ kind: "space", spaceId: SPACE, channelId: CHANNEL, text: "kept" }))]);
+    await reload;
+    await settle();
+    expect(sent).toEqual(["kept"]);
+  });
+
+  it("release the queues even when the reload fails, so this session's rows still go", async () => {
+    const sent: string[] = [];
+    const target = queues(sent);
+    target.scoped.enqueue({ spaceId: SPACE, channelId: CHANNEL }, "this session's");
+    await expect(
+      hydrateDurableSends(
+        ACCOUNT,
+        { list: async () => Promise.reject(new Error("storage")), discard: async () => true },
+        target,
+        () => true,
+      ),
+    ).rejects.toThrow("storage");
+    await settle();
+    expect(sent).toEqual(["this session's"]);
+  });
+
   it("are not put back once another account became the ready one meanwhile", async () => {
     const target = queues();
     await hydrateDurableSends(
@@ -88,5 +136,19 @@ describe("the kept messages a restart puts back (FE-02)", () => {
     switchDurableSendAccount(OTHER_ACCOUNT, target);
     expect(target.scoped.store.getState().rows).toEqual({});
     expect(target.direct.store.getState().rows).toEqual({});
+  });
+
+  it("hold the queues from an account switch until that account's reload ends", async () => {
+    const sent: string[] = [];
+    const target = queues(sent);
+    target.scoped.release();
+    target.direct.release();
+    switchDurableSendAccount("f".repeat(64), target);
+    target.scoped.enqueue({ spaceId: SPACE, channelId: CHANNEL }, "after the switch");
+    await settle();
+    expect(sent).toEqual([]);
+    await hydrateDurableSends("f".repeat(64), { list: async () => [], discard: async () => true }, target, () => true);
+    await settle();
+    expect(sent).toEqual(["after the switch"]);
   });
 });

@@ -148,13 +148,15 @@ export function directSendDependencies(
   };
 }
 
-export const directSendQueue: SendQueue<DirectSendTarget> = createSendQueue(
-  directSendDependencies(
+/** Held until the launch reload of the kept messages ends (`features/composer/durableSends.ts`). */
+export const directSendQueue: SendQueue<DirectSendTarget> = createSendQueue({
+  ...directSendDependencies(
     sendDirect,
     (target) => void conversationQueryAdapter.refreshAfterSend(target.accountId, target.peerAccountId),
     directSendDurability,
   ),
-);
+  heldAtStart: true,
+});
 
 const NO_ROWS: readonly DirectPendingSend[] = [];
 
