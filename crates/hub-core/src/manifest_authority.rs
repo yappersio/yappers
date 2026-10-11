@@ -1118,7 +1118,7 @@ mod tests {
             action_schema_version: 1,
             action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };
-        let operation = RootGovernanceEnvelope {
+        let operation = RootGovernanceEnvelope::Root(crate::governance::GovernanceEnvelopeFields {
             version,
             unsigned: RootGovernanceUnsigned {
                 version,
@@ -1126,7 +1126,7 @@ mod tests {
                 id_body,
             },
             root_signature: Ed25519Signature::from_bytes([8; 64]),
-        };
+        });
         let manifest_body = ManifestIdBody {
             version,
             account_id,
@@ -1462,7 +1462,7 @@ mod tests {
             action_schema_version: 1,
             action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };
-        RootGovernanceEnvelope {
+        RootGovernanceEnvelope::Root(crate::governance::GovernanceEnvelopeFields {
             version,
             unsigned: RootGovernanceUnsigned {
                 version,
@@ -1470,6 +1470,6 @@ mod tests {
                 id_body,
             },
             root_signature: Ed25519Signature::from_bytes([8; 64]),
-        }
+        })
     }
 }

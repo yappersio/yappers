@@ -75,10 +75,130 @@ pub struct RootGovernanceUnsigned {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RootGovernanceEnvelope {
+#[serde(deny_unknown_fields)]
+pub struct GovernanceEnvelopeFields {
     pub version: WireVersion,
     pub unsigned: RootGovernanceUnsigned,
     pub root_signature: Ed25519Signature,
+}
+
+/// Root rows keep their original untagged encoding. Device nodes have an explicit
+/// discriminator and an independently verified signing key. The reducer binds that
+/// key to the selected root authorization; possession alone grants no authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GovernanceEnvelope {
+    Device { device: DeviceGovernanceEnvelope },
+    Root(GovernanceEnvelopeFields),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceGovernanceEnvelope {
+    pub signing_public_key: Ed25519PublicKey,
+    pub envelope: GovernanceEnvelopeFields,
+}
+
+// Existing APIs retain their source name while carrying both explicit forms.
+pub type RootGovernanceEnvelope = GovernanceEnvelope;
+
+// Postcard has no deserialize_any. Dispatch on the first u16 directly: old root
+// rows begin with wire version 1; 0 is reserved for the new device-only form.
+// Each visitor consumes exactly its own fields even when nested in a vector.
+impl Serialize for GovernanceEnvelope {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeTuple;
+        let mut tuple = serializer.serialize_tuple(if matches!(self, Self::Root(_)) { 3 } else { 4 })?;
+        match self {
+            Self::Root(envelope) => {
+                tuple.serialize_element(&envelope.version)?;
+                tuple.serialize_element(&envelope.unsigned)?;
+                tuple.serialize_element(&envelope.root_signature)?;
+            }
+            Self::Device { device } => {
+                tuple.serialize_element(&0_u16)?;
+                tuple.serialize_element(&device.signing_public_key)?;
+                tuple.serialize_element(&device.envelope.unsigned)?;
+                tuple.serialize_element(&device.envelope.root_signature)?;
+            }
+        }
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for GovernanceEnvelope {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct EnvelopeVisitor;
+        impl<'de> serde::de::Visitor<'de> for EnvelopeVisitor {
+            type Value = GovernanceEnvelope;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a root or device governance envelope")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                use serde::de::Error;
+                let code: u16 = seq.next_element()?.ok_or_else(|| A::Error::custom("missing governance discriminator"))?;
+                let signing_public_key = match code {
+                    0 => Some(seq.next_element()?.ok_or_else(|| A::Error::custom("missing device signing key"))?),
+                    1 => None,
+                    _ => return Err(A::Error::custom("unknown governance envelope discriminator")),
+                };
+                let envelope = GovernanceEnvelopeFields {
+                    version: WireVersion::new(),
+                    unsigned: seq.next_element()?.ok_or_else(|| A::Error::custom("missing governance unsigned body"))?,
+                    root_signature: seq.next_element()?.ok_or_else(|| A::Error::custom("missing governance signature"))?,
+                };
+                Ok(match signing_public_key {
+                    Some(signing_public_key) => GovernanceEnvelope::Device {
+                        device: DeviceGovernanceEnvelope { signing_public_key, envelope },
+                    },
+                    None => GovernanceEnvelope::Root(envelope),
+                })
+            }
+        }
+        deserializer.deserialize_tuple(4, EnvelopeVisitor)
+    }
+}
+
+impl std::ops::Deref for GovernanceEnvelope {
+    type Target = GovernanceEnvelopeFields;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Root(envelope) => envelope,
+            Self::Device { device } => &device.envelope,
+        }
+    }
+}
+
+impl std::ops::DerefMut for GovernanceEnvelope {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Root(envelope) => envelope,
+            Self::Device { device } => &mut device.envelope,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceActivatedPayload {
+    pub version: WireVersion,
+    pub account_id: AccountId,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub authorization_op_id: GovernanceOpId,
+    pub bootstrap_hash: crate::pairing_bootstrap::PairingBootstrapHash,
+}
+
+impl DeviceActivatedPayload {
+    pub fn validate_shape(&self) -> Result<(), GovernanceShapeError> {
+        if self.device_generation == 0
+            || !require_nonzero(self.account_id.as_bytes())
+            || !require_nonzero(self.device_id.as_bytes())
+            || !require_nonzero(self.authorization_op_id.as_bytes())
+            || !require_nonzero(self.bootstrap_hash.as_bytes())
+        {
+            return Err(GovernanceShapeError::InvalidActionPayload);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,7 +334,10 @@ impl GovernanceOpIdBody {
         if !is_strictly_sorted(self.parents.as_slice()) {
             return Err(GovernanceShapeError::GovernanceParentsNotSortedUnique);
         }
-        if self.action_schema_version != 1 {
+        if self.action_schema_version != 1
+            && !(self.action_kind == GovernanceActionKind::AUTHORIZE
+                && self.action_schema_version == 2)
+        {
             return Err(GovernanceShapeError::UnsupportedActionSchema);
         }
         if (self.parents.is_empty() && self.logical_height != 0)
@@ -241,6 +364,15 @@ impl GovernanceOpIdBody {
                     self.action_payload.as_slice(),
                 )
                 .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
+            }
+            GovernanceActionKind::DEVICE_ACTIVATED => {
+                let payload = crate::codec::decode_canonical_body::<DeviceActivatedPayload>(
+                    self.action_payload.as_slice(),
+                )
+                .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
+                if payload.account_id != self.account_id || self.parents.is_empty() {
+                    return Err(GovernanceShapeError::InvalidActionPayload);
+                }
             }
             _ => return Err(GovernanceShapeError::InvalidActionPayload),
         }
@@ -293,7 +425,13 @@ impl RootGovernanceUnsigned {
 
 impl RootGovernanceEnvelope {
     pub fn validate_integrity(&self) -> Result<(), GovernanceShapeError> {
-        self.unsigned.validate_integrity()
+        self.unsigned.validate_integrity()?;
+        if matches!(self, Self::Device { .. })
+            != (self.unsigned.id_body.action_kind == GovernanceActionKind::DEVICE_ACTIVATED)
+        {
+            return Err(GovernanceShapeError::InvalidActionPayload);
+        }
+        Ok(())
     }
 }
 
@@ -418,6 +556,12 @@ macro_rules! canonical_body {
     };
 }
 
+canonical_body!(
+    DeviceActivatedPayload,
+    "device-activated-v1",
+    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+    DeviceActivatedPayload::validate_shape
+);
 canonical_body!(
     DeviceAuthorizedPayload,
     "device-authorized-v1",

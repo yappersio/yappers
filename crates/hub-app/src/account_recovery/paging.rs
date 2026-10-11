@@ -285,7 +285,7 @@ async fn receive_fragment(
             {
                 return Err(AccountRecoveryError::InvalidClaim);
             }
-            verify_root_governance(context.account_id, &operation)?;
+            verify_governance_operation_crypto(context.account_id, &operation)?;
             bytes = bytes
                 .checked_add(
                     encode_canonical_body(&operation)

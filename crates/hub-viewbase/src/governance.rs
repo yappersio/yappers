@@ -9,7 +9,7 @@ use std::cell::Cell;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
-        DeviceAuthorizedPayload, DeviceRevokedPayload, DeviceRevokedWithLanesPayload,
+        DeviceActivatedPayload, DeviceAuthorizedPayload, DeviceRevokedPayload, DeviceRevokedWithLanesPayload,
         RootGovernanceEnvelope,
     },
     ids::{AccountId, DeviceId, GovernanceOpId, MailboxInboxId, ManifestId, OperationId},
@@ -82,6 +82,8 @@ pub struct DeviceGenerationState {
     pub conflicting_authorizations: bool,
     pub conflict_resolved: bool,
     pub freezes: Vec<FreezeConstraint>,
+    pub activation_id: Option<GovernanceOpId>,
+    pub pending: bool,
     pub active: bool,
 }
 
@@ -223,6 +225,7 @@ enum Action {
     Authorize(Box<DeviceAuthorizedPayload>),
     Revoke(DeviceRevokedPayload),
     RevokeWithLanes(DeviceRevokedWithLanesPayload),
+    Activate(DeviceActivatedPayload),
 }
 
 #[derive(Clone)]
@@ -311,6 +314,8 @@ fn reduce_semantic_governance(
     #[cfg(test)]
     record_reduction();
     reduce_dag(nodes, &mut statuses);
+    let mut ancestry_steps = 0;
+    validate_device_activations(nodes, &mut statuses, limits.max_ancestry_steps, &mut ancestry_steps)?;
 
     let mut accepted_ids: Vec<_> = statuses
         .iter()
@@ -334,6 +339,7 @@ fn reduce_semantic_governance(
         nodes,
         mailbox_inbox_id,
         limits.max_ancestry_steps,
+        &mut ancestry_steps,
     )?;
     let manifest = derive_manifest(
         account_id,
@@ -371,6 +377,7 @@ fn enforce_governance_operation_limit(
 fn consume_ancestry_step(
     steps: &mut usize,
     max_ancestry_steps: usize,
+    steps: &mut usize,
 ) -> Result<(), GovernanceReduceError> {
     *steps = steps
         .checked_add(1)
@@ -708,11 +715,65 @@ fn decode_action(operation: &RootGovernanceEnvelope) -> Option<Action> {
         decode_canonical_body(body.action_payload.as_slice())
             .ok()
             .map(Action::Revoke)
+    } else if body.action_kind == GovernanceActionKind::DEVICE_ACTIVATED {
+        decode_canonical_body(body.action_payload.as_slice())
+            .ok()
+            .map(Action::Activate)
     } else {
         decode_canonical_body(body.action_payload.as_slice())
             .ok()
             .map(Action::RevokeWithLanes)
     }
+}
+
+/// Device signatures confer only possession. Authority comes from the selected
+/// schema-2 authorization in this node's causal past, before any generation freeze.
+fn validate_device_activations(
+    nodes: &BTreeMap<GovernanceOpId, Node<'_>>,
+    statuses: &mut BTreeMap<GovernanceOpId, DagStatus>,
+    max_ancestry_steps: usize,
+) -> Result<(), GovernanceReduceError> {
+    let mut ordered: Vec<_> = nodes.keys().copied().collect();
+    ordered.sort_by_key(|id| (nodes[id].envelope.unsigned.id_body.logical_height, *id));
+    for id in ordered {
+        if !matches!(statuses.get(&id), Some(DagStatus::Accepted)) { continue; }
+        if let Some(parent) = nodes[&id].envelope.unsigned.id_body.parents.as_slice().iter()
+            .find(|parent| matches!(statuses.get(parent), Some(DagStatus::Rejected(_))))
+        {
+            statuses.insert(id, DagStatus::Rejected(GovernanceRejectionReason::InvalidParent { parent: *parent }));
+            continue;
+        }
+        let Action::Activate(payload) = &nodes[&id].action else { continue; };
+        let RootGovernanceEnvelope::Device { device: signed } = nodes[&id].envelope else {
+            statuses.insert(id, DagStatus::Rejected(GovernanceRejectionReason::InvalidActivation));
+            continue;
+        };
+        let mut causal = BTreeSet::new();
+        let mut pending = nodes[&id].envelope.unsigned.id_body.parents.as_slice().to_vec();
+        while let Some(parent) = pending.pop() {
+            if !causal.insert(parent) { continue; }
+            consume_ancestry_step(steps, max_ancestry_steps)?;
+            pending.extend(nodes[&parent].envelope.unsigned.id_body.parents.as_slice());
+        }
+        let causal_ids: Vec<_> = causal.into_iter().collect();
+        let mailbox = establish_mailbox(&causal_ids, nodes);
+        let devices = reduce_devices(&causal_ids, nodes, mailbox, max_ancestry_steps, steps)?;
+        let selected = devices.iter().find(|device| device.device_id == payload.device_id)
+            .and_then(|device| device.generations.last());
+        let valid = selected.is_some_and(|generation| {
+            generation.device_generation == payload.device_generation
+                && !generation.conflicting_authorizations
+                && generation.freezes.is_empty()
+                && generation.selected_authorization_id == Some(payload.authorization_op_id)
+                && generation.authorization.as_ref().is_some_and(|authorization|
+                    authorization.signing_public_key == signed.signing_public_key)
+                && nodes[&payload.authorization_op_id].envelope.unsigned.id_body.action_schema_version == 2
+        });
+        if !valid {
+            statuses.insert(id, DagStatus::Rejected(GovernanceRejectionReason::InvalidActivation));
+        }
+    }
+    Ok(())
 }
 
 fn reduce_dag(
@@ -860,12 +921,14 @@ fn reduce_devices(
     nodes: &BTreeMap<GovernanceOpId, Node<'_>>,
     mailbox: Option<MailboxInboxId>,
     max_ancestry_steps: usize,
+    work: &mut usize,
 ) -> Result<Vec<DeviceGovernanceState>, GovernanceReduceError> {
     let Some(mailbox) = mailbox else {
         return Ok(Vec::new());
     };
     let accepted: BTreeSet<_> = accepted_ids.iter().copied().collect();
     let mut reachability = Reachability::new(nodes, &accepted, max_ancestry_steps);
+    reachability.steps = *work;
     let mut authorizations: BTreeMap<
         (DeviceId, u32),
         Vec<(GovernanceOpId, DeviceAuthorizedPayload)>,
@@ -903,7 +966,7 @@ fn reduce_devices(
                         room_lane_map_root: payload.room_lane_map_root,
                     });
             }
-            Action::Authorize(_) => {}
+            Action::Authorize(_) | Action::Activate(_) => {}
         }
     }
 
@@ -978,6 +1041,14 @@ fn reduce_devices(
             prior_evidence.extend(freezes.iter().map(|freeze| freeze.governance_op_id));
             prior_evidence.sort_unstable();
             prior_evidence.dedup();
+            let activation_id = selected_authorization_id.and_then(|authorization_id| {
+                accepted_ids.iter().copied().filter(|id| {
+                    matches!(&nodes[id].action, Action::Activate(payload)
+                        if payload.device_id == device_id
+                            && payload.device_generation == expected_generation
+                            && payload.authorization_op_id == authorization_id)
+                }).min()
+            });
             generations.push(DeviceGenerationState {
                 device_generation: expected_generation,
                 authorization_ids,
@@ -986,6 +1057,8 @@ fn reduce_devices(
                 conflicting_authorizations,
                 conflict_resolved,
                 freezes,
+                activation_id,
+                pending: false,
                 active: false,
             });
             if generations
@@ -1001,9 +1074,13 @@ fn reduce_devices(
         }
 
         if let Some(last) = generations.last_mut() {
-            last.active = last.authorization.is_some()
+            let eligible = last.authorization.is_some()
                 && !last.conflicting_authorizations
                 && last.freezes.is_empty();
+            let requires_activation = last.selected_authorization_id.is_some_and(|id|
+                nodes[&id].envelope.unsigned.id_body.action_schema_version == 2);
+            last.pending = eligible && requires_activation && last.activation_id.is_none();
+            last.active = eligible && (!requires_activation || last.activation_id.is_some());
         }
         if !generations.is_empty() {
             devices.push(DeviceGovernanceState {
@@ -1012,6 +1089,7 @@ fn reduce_devices(
             });
         }
     }
+    *work = reachability.steps;
     Ok(devices)
 }
 

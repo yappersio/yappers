@@ -142,11 +142,11 @@ impl FixtureGraph {
                 .expect("fixture governance id must derive"),
             id_body: governance_id_body.clone(),
         };
-        let root_governance = RootGovernanceEnvelope {
+        let root_governance = RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
             version,
             unsigned: root_governance_unsigned.clone(),
             root_signature: signature_bytes(9),
-        };
+        });
 
         let manifest_id_body = ManifestIdBody {
             version,

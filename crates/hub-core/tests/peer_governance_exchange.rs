@@ -42,7 +42,7 @@ fn envelope(peer_account: AccountId, marker: u8) -> RootGovernanceEnvelope {
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&revoked).unwrap()).unwrap(),
     };
-    RootGovernanceEnvelope {
+    RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
         version: WireVersion::new(),
         unsigned: RootGovernanceUnsigned {
             version: WireVersion::new(),
@@ -50,7 +50,7 @@ fn envelope(peer_account: AccountId, marker: u8) -> RootGovernanceEnvelope {
             id_body,
         },
         root_signature: Ed25519Signature::from_bytes([marker + 10; 64]),
-    }
+    })
 }
 
 fn closure() -> (PeerGovernanceClosureIdBody, Vec<RootGovernanceEnvelope>) {

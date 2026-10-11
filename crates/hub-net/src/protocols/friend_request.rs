@@ -816,7 +816,7 @@ mod authority_page_tests {
             action_schema_version: 1,
             action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };
-        RootGovernanceEnvelope {
+        RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
             version: WireVersion::new(),
             unsigned: RootGovernanceUnsigned {
                 version: WireVersion::new(),
@@ -824,7 +824,7 @@ mod authority_page_tests {
                 id_body,
             },
             root_signature: Ed25519Signature::from_bytes([4; 64]),
-        }
+        })
     }
 
     fn carrier_and_page() -> (ManifestAuthorityCarrier, ManifestAuthorityPage) {

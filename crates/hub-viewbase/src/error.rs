@@ -12,6 +12,7 @@ pub enum GovernanceReduceError {
 pub enum GovernanceRejectionReason {
     WrongAccount,
     InvalidCryptography,
+    InvalidActivation,
     InvalidParent { parent: GovernanceOpId },
     InvalidLogicalHeight { expected: u64, actual: u64 },
     LogicalHeightOverflow,

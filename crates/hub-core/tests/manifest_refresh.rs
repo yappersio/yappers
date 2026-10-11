@@ -45,7 +45,7 @@ fn governance_envelope(account: AccountId, marker: u8) -> RootGovernanceEnvelope
         )
         .unwrap(),
     };
-    RootGovernanceEnvelope {
+    RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
         version: WireVersion::new(),
         unsigned: RootGovernanceUnsigned {
             version: WireVersion::new(),
@@ -53,7 +53,7 @@ fn governance_envelope(account: AccountId, marker: u8) -> RootGovernanceEnvelope
             id_body,
         },
         root_signature: Ed25519Signature::from_bytes([marker + 40; 64]),
-    }
+    })
 }
 
 fn route_card(

@@ -745,7 +745,7 @@ fn challenge() -> PairingApproverChallenge {
         action_payload: BoundedBytes::new(encode_canonical_body(&authorization_payload).unwrap())
             .unwrap(),
     };
-    let authorization_operation = RootGovernanceEnvelope {
+    let authorization_operation = RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
         version: WireVersion::new(),
         unsigned: RootGovernanceUnsigned {
             version: WireVersion::new(),
@@ -753,7 +753,7 @@ fn challenge() -> PairingApproverChallenge {
             id_body: governance_id_body,
         },
         root_signature: Ed25519Signature::from_bytes([17; 64]),
-    };
+    });
     let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
@@ -829,7 +829,7 @@ fn unrelated_authority_page() -> ManifestAuthorityPage {
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
     };
-    let operation = RootGovernanceEnvelope {
+    let operation = RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
         version: WireVersion::new(),
         unsigned: RootGovernanceUnsigned {
             version: WireVersion::new(),
@@ -837,7 +837,7 @@ fn unrelated_authority_page() -> ManifestAuthorityPage {
             id_body,
         },
         root_signature: Ed25519Signature::from_bytes([47; 64]),
-    };
+    });
     let manifest_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,

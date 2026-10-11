@@ -1149,7 +1149,7 @@ mod tests {
                 note: None,
             },
             device_signature: Ed25519Signature::from_bytes([14; 64]),
-            device_authorization: RootGovernanceEnvelope {
+            device_authorization: RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
                 version: WireVersion::new(),
                 unsigned: RootGovernanceUnsigned {
                     version: WireVersion::new(),
@@ -1165,7 +1165,7 @@ mod tests {
                     },
                 },
                 root_signature: Ed25519Signature::from_bytes([16; 64]),
-            },
+            }),
         }
     }
 

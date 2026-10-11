@@ -694,6 +694,7 @@ closed_u16_registry!(
         AUTHORIZE = 1,
         REVOKE = 2,
         REVOKE_WITH_LANES = 3,
+        DEVICE_ACTIVATED = 4,
     }
 );
 closed_u16_registry!(

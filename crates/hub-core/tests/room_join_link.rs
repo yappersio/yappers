@@ -91,7 +91,7 @@ fn authorization(account: AccountId, parents: usize) -> RootGovernanceEnvelope {
     let parents = (0..parents)
         .map(|index| GovernanceOpId::from_bytes([u8::try_from(index).unwrap(); 32]))
         .collect();
-    RootGovernanceEnvelope {
+    RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
         version: WireVersion::new(),
         unsigned: RootGovernanceUnsigned {
             version: WireVersion::new(),
@@ -107,7 +107,7 @@ fn authorization(account: AccountId, parents: usize) -> RootGovernanceEnvelope {
             },
         },
         root_signature: Ed25519Signature::from_bytes([13; 64]),
-    }
+    })
 }
 
 /// TH-36: a join request of `account` as its device would sign it. The signatures are shapes

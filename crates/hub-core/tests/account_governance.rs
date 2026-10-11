@@ -55,7 +55,7 @@ fn envelope_with_parents(
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
     };
-    RootGovernanceEnvelope {
+    RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
         version: WireVersion::new(),
         unsigned: RootGovernanceUnsigned {
             version: WireVersion::new(),
@@ -63,7 +63,7 @@ fn envelope_with_parents(
             id_body,
         },
         root_signature: Ed25519Signature::from_bytes([marker.wrapping_add(20); 64]),
-    }
+    })
 }
 
 struct Fixture {

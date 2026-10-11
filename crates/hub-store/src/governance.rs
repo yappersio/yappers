@@ -7,7 +7,7 @@ use hub_core::{
     limits::GOVERNANCE_SIGNED_OP_BODY_BYTES,
     wire::GovernanceActionKind,
 };
-use hub_crypto::verify_root_governance;
+use hub_crypto::verify_governance_operation_crypto;
 use hub_viewbase::validate_complete_governance;
 use redb::{ReadableDatabase, ReadableTable};
 
@@ -316,8 +316,21 @@ pub(crate) fn append_in_write(
         .map_err(|_| GovernanceStoreError::InvalidOperation)?;
     let body = &envelope.unsigned.id_body;
     let account_id = body.account_id;
-    verify_root_governance(account_id, envelope)
+    verify_governance_operation_crypto(account_id, envelope)
         .map_err(|_| GovernanceStoreError::InvalidOperation)?;
+    if matches!(envelope, RootGovernanceEnvelope::Device { .. }) {
+        let snapshot = snapshot_in_write(write, account_id)?;
+        let mut candidate = snapshot.operations;
+        candidate.push(envelope.clone());
+        let complete = validate_complete_governance(account_id, &candidate)
+            .map_err(|_| GovernanceStoreError::InvalidOperation)?;
+        if !complete.reduction().rejected.is_empty()
+            || !complete.reduction().accepted.iter().any(|node|
+                node.governance_op_id == envelope.unsigned.governance_op_id)
+        {
+            return Err(GovernanceStoreError::InvalidOperation);
+        }
+    }
     reject_unpublished_room_freeze(envelope)?;
     let operation_id = envelope.unsigned.governance_op_id;
     let canonical = encode_canonical_body(envelope)?;
@@ -466,7 +479,7 @@ pub(crate) fn merge_closure_in_write(
         if operation.unsigned.id_body.account_id != account_id {
             return Err(GovernanceStoreError::InvalidOperation);
         }
-        verify_root_governance(account_id, operation)
+        verify_governance_operation_crypto(account_id, operation)
             .map_err(|_| GovernanceStoreError::InvalidOperation)?;
         reject_unpublished_room_freeze(operation)?;
 
@@ -906,7 +919,7 @@ fn decode_operation(
             "governance storage key mismatch",
         ));
     }
-    verify_root_governance(account_id, &envelope)
+    verify_governance_operation_crypto(account_id, &envelope)
         .map_err(|_| GovernanceStoreError::Corrupt("governance root signature is invalid"))?;
     Ok(envelope)
 }

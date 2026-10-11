@@ -1557,7 +1557,7 @@ fn sign_with_payload_bytes(
     operation: SignedOp,
     payload: Vec<u8>,
 ) -> SignedOp {
-    let mut unsigned = operation.unsigned;
+    let mut unsigned = operation.unsigned.clone();
     unsigned.id_body.payload = DomainOperationPayload::new(payload).unwrap();
     unsigned.operation_id = derive_operation_id(&unsigned.id_body).unwrap();
     device.sign_operation(unsigned).unwrap()

@@ -64,6 +64,21 @@ impl RootSigningKey {
         )
     }
 
+    /// New pairings remain outside the active manifest until the exact device
+    /// durably installs its bootstrap and signs its own activation.
+    pub fn authorize_pending_device_payload(
+        &self,
+        payload: DeviceAuthorizedPayload,
+        parents: GovernanceRefs,
+        logical_height: u64,
+    ) -> Result<RootGovernanceEnvelope, CryptoError> {
+        let mut operation = self.authorize_device_payload(payload, parents, logical_height)?;
+        operation.unsigned.id_body.action_schema_version = 2;
+        operation.unsigned.governance_op_id = derive_governance_op_id(&operation.unsigned.id_body)
+            .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
+        self.sign_governance(operation.unsigned.clone())
+    }
+
     pub fn revoke_device(
         &self,
         device_id: DeviceId,
@@ -213,6 +228,10 @@ pub fn verify_governance_operation_crypto(
     account_id: hub_core::ids::AccountId,
     operation: &RootGovernanceEnvelope,
 ) -> Result<(), CryptoError> {
+    if matches!(operation, RootGovernanceEnvelope::Device { .. }) {
+        crate::signing::verify_device_activation_signature(account_id, operation)?;
+        return Ok(());
+    }
     verify_root_governance(account_id, operation)?;
     verify_governance_action_crypto(operation)
 }

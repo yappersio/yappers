@@ -349,7 +349,7 @@ fn prepare_in_read(
         if operation.unsigned.id_body.account_id != account_id {
             return Err(GovernanceDeltaPrepareError::InvalidClosure);
         }
-        hub_crypto::verify_root_governance(account_id, operation)
+        hub_crypto::verify_governance_operation_crypto(account_id, operation)
             .map_err(|_| GovernanceDeltaPrepareError::InvalidClosure)?;
         reject_unpublished_room_freeze(operation).map_err(map_prepare_store_error)?;
         if incoming_by_id

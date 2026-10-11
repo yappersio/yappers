@@ -15,7 +15,7 @@ use hub_core::{
 };
 use hub_crypto::{
     AccountRecoveryMaterial, EntropySource, create_recovery_probe_proof, create_recovery_proof,
-    verify_recovery_probe_proof, verify_recovery_proof, verify_root_governance,
+    verify_recovery_probe_proof, verify_recovery_proof, verify_governance_operation_crypto,
 };
 use hub_net::{
     HubConnection, HubDialer, HubProtocol, HubProtocolHandler, IrohEndpoint, IrohEndpointAddr,
@@ -378,7 +378,7 @@ fn validate_claim(
     }
     verify_recovery_proof(context.material.capability(), &claim.body, claim.proof)?;
     for operation in claim.body.governance.as_slice() {
-        verify_root_governance(context.account_id, operation)?;
+        verify_governance_operation_crypto(context.account_id, operation)?;
     }
     let authorization = claim
         .body
