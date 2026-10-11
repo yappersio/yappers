@@ -1,21 +1,49 @@
-// Fetch actions for one channel's paginated message page cache (ADR 0055
-// plan slice S7b2a): load the newest page (a refresh merges it into the
-// loaded pages), load an older page onto the end of it, and apply a
-// mark-read's own local effect to the cached unread count.
+// Fetch actions for one channel's message window (ADR 0055 plan slice S7b2a; audit FE-01 and
+// FE-04, `scopedMessageWindow.ts`): load the newest page (a refresh merges it into the
+// window), load an older page below it, load newer rows above a window that stops short of
+// the newest message, show the newest messages again, read again the rows around one changed
+// message or around the reader, and apply a mark-read's own local effect to the cached unread
+// count.
 //
-// The newest page coalesces (MC3 finding F1-a, `coalesceLoad`): one load
-// in flight per channel plus one trailing load, and every finished load is
-// applied, merged into whatever the entry holds then (an older page the
-// reader loaded meanwhile included), so a stream of events never starves
-// the view. Only an account switch drops a result.
-// `loadOlderScopedChannelMessages` keeps the request-generation guard of
-// `scopedSpaceQueries.ts` and refuses a second older load while one runs.
+// Every read merges by G9 position, so it replaces exactly the rows of its own range, and every
+// merge is followed by a trim back under the window's bound, at the end away from the reader.
+// A change notice for the channel (each newest-page load) marks every row read before it stale;
+// the newest page is read at once, and the rows around the reader's top row are read again when
+// they are stale (`noteScopedReader`), so a change anywhere in the window shows once the reader
+// looks at it, at the cost of one bounded read.
+//
+// The newest page coalesces (MC3 finding F1-a, `coalesceLoad`): one load in flight per channel
+// plus one trailing load, and every finished load is applied, merged into whatever the entry
+// holds then (an older page the reader loaded meanwhile included), so a stream of events never
+// starves the view. Only an account switch drops a result. Older and newer loads keep the
+// request-generation guard of `scopedSpaceQueries.ts`, and one of them runs at a time.
 
-import type { ScopedMessage } from "../../bridge/scopedMessageDto";
-import { scopedChannelMessages, scopedMarkChannelRead } from "../../bridge/scopedMessagesBridge";
+import {
+  scopedChannelMessages,
+  scopedChannelMessagesAround,
+  scopedMarkChannelRead,
+} from "../../bridge/scopedMessagesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { id8, TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 
+import {
+  combineScopedReads,
+  markScopedWindowChanged,
+  mergeScopedRead,
+  NO_SCOPED_PINS,
+  SCOPED_MESSAGE_PAGE_LIMIT,
+  scopedReadConnects,
+  scopedRowsStale,
+  scopedTrimSide,
+  scopedWindowFields,
+  scopedWindowFromRead,
+  scopedWindowOf,
+  scopedWindowOverBound,
+  trimScopedWindow,
+  type ScopedMessageWindow,
+  type ScopedWindowPins,
+  type ScopedWindowRead,
+} from "./scopedMessageWindow";
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
 import {
   coalesceLoad,
@@ -25,19 +53,128 @@ import {
   scopedChannelMessagesKey,
   scopedChannelsKey,
 } from "./scopedSpaceQueryRuntime";
-import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import type { ScopedChannelMessagesEntry, ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
-const DEFAULT_SCOPED_MESSAGE_PAGE_LIMIT = 50;
+const DEFAULT_SCOPED_MESSAGE_PAGE_LIMIT = SCOPED_MESSAGE_PAGE_LIMIT;
+/** Newer rows are read around the window's top row: up to half of this many are newer. */
+export const SCOPED_NEWER_READ_LIMIT = 100;
+/** The rows read again around the reader's top row: half newer (the screen below it), half older. */
+export const SCOPED_READER_READ_LIMIT = 60;
+/** The rows read again around one message after the reader edited, deleted, reacted to or pinned it. */
+export const SCOPED_TARGET_READ_LIMIT = 40;
+
+// ---------------------------------------------------------------------------
+// The reader: the timeline's top row (null while it follows the newest message) and the rows a
+// trim must keep (the message being edited, a highlighted jump target), per store and channel.
+
+interface ScopedReaderNote {
+  row: string | null;
+  keep: ReadonlySet<string>;
+}
+
+const NO_READER: ScopedReaderNote = { row: null, keep: new Set() };
+/** Notes kept per store: the channels read most recently. */
+const MAX_READER_NOTES = 64;
+const readers = new WeakMap<ScopedSpaceQueryStore, Map<string, ScopedReaderNote>>();
+
+function readerNote(store: ScopedSpaceQueryStore, key: string): ScopedReaderNote {
+  return readers.get(store)?.get(key) ?? NO_READER;
+}
+
+function setReaderNote(store: ScopedSpaceQueryStore, key: string, note: ScopedReaderNote): void {
+  let perStore = readers.get(store);
+  if (perStore === undefined) {
+    perStore = new Map();
+    readers.set(store, perStore);
+  }
+  perStore.delete(key);
+  perStore.set(key, note);
+  if (perStore.size > MAX_READER_NOTES) {
+    const oldest = perStore.keys().next();
+    if (oldest.done !== true) perStore.delete(oldest.value);
+  }
+}
+
+function pinsOf(store: ScopedSpaceQueryStore, key: string): ScopedWindowPins {
+  const note = readers.get(store)?.get(key);
+  return note === undefined ? NO_SCOPED_PINS : { reader: note.row, keep: note.keep };
+}
 
 /**
- * Loads (or refreshes) the newest page of a channel's messages. A first load
- * caches the page; a refresh merges the newest page into what is cached
- * (`mergeNewestPage`), so the older pages the reader loaded (and their
- * cursor) survive an invalidation, a send, an edit or a delete. When more
- * than a page arrived since, older pages are fetched until they reach the
- * cached list (at most the loaded window's worth); otherwise the window
- * fetched so far replaces it. Coalesced per channel: a call while a load
- * runs returns that load's promise, which settles after one trailing load.
+ * The reader's top row in a channel's timeline (`HubTimeline`'s `onReaderRow`), or null while
+ * the timeline follows the newest message. A window still over its bound is trimmed away from
+ * the new row, and stale rows around it are read again.
+ */
+export function noteScopedReader(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+  row: string | null,
+): void {
+  const key = scopedChannelMessagesKey(spaceId, channelId);
+  const note = readerNote(store, key);
+  if (note.row === row) return;
+  setReaderNote(store, key, { ...note, row });
+  if (row === null) return;
+  const current = messagesEntry(store, key);
+  if (current !== null) {
+    const window = scopedWindowOf(current);
+    if (scopedWindowOverBound(window)) {
+      const pins = pinsOf(store, key);
+      const bounded = trimScopedWindow(window, scopedTrimSide(window, row), pins);
+      if (bounded !== window) writeWindow(store, key, current, bounded);
+    }
+  }
+  void revalidateScopedReaderRows(store, spaceId, channelId);
+}
+
+/** Rows a trim keeps while they are shown (the message being edited, a highlighted target). */
+export function keepScopedRows(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+  messageIds: readonly string[],
+): void {
+  const key = scopedChannelMessagesKey(spaceId, channelId);
+  setReaderNote(store, key, { ...readerNote(store, key), keep: new Set(messageIds) });
+}
+
+function messagesEntry(store: ScopedSpaceQueryStore, key: string): ScopedChannelMessagesEntry | null {
+  const entry = store.getState().entries[key];
+  return entry?.kind === "messages" ? entry : null;
+}
+
+/** Writes a window into the entry it was read from, keeping its status and generation. */
+function writeWindow(
+  store: ScopedSpaceQueryStore,
+  key: string,
+  entry: ScopedChannelMessagesEntry,
+  window: ScopedMessageWindow,
+): void {
+  store.getState().replace(key, { ...entry, ...scopedWindowFields(window) });
+}
+
+function trimForReader(
+  store: ScopedSpaceQueryStore,
+  key: string,
+  window: ScopedMessageWindow,
+): ScopedMessageWindow {
+  const pins = pinsOf(store, key);
+  return trimScopedWindow(window, scopedTrimSide(window, pins.reader), pins);
+}
+
+// ---------------------------------------------------------------------------
+// The newest page.
+
+/**
+ * Loads (or refreshes) the newest page of a channel's messages; every caller that knows the
+ * channel changed calls this (an invalidation, a send, an edit, a delete). A first load caches
+ * the page; a refresh marks the window's rows stale, merges the newest page into it (reading
+ * older pages until they meet the window when more than a page arrived, at most the window's
+ * worth), trims it back under its bound, then reads again the stale rows around the reader. A
+ * window that stops short of the newest message reads only the rows around the reader.
+ * Coalesced per channel: a call while a load runs returns that load's promise, which settles
+ * after one trailing load.
  */
 export function loadScopedChannelMessages(
   store: ScopedSpaceQueryStore,
@@ -59,106 +196,125 @@ async function loadNewestOnce(
   const key = scopedChannelMessagesKey(spaceId, channelId);
   const account = store.getState().accountId;
   const started = TRACE_LATENCY ? performance.now() : 0;
-  const current = store.getState().entries[key];
-  const messages = current?.kind === "messages" ? current.messages : [];
-  const nextCursor = current?.kind === "messages" ? current.nextCursor : null;
+  const changedAt = nextRequestGeneration();
+  const current = messagesEntry(store, key);
+  const changed =
+    current === null ? null : markScopedWindowChanged(scopedWindowOf(current), changedAt);
+  if (current !== null && changed !== null && changed.hasNewer) {
+    // The newest page is not shown: only the rows around the reader are read again.
+    writeWindow(store, key, current, changed);
+    await revalidateScopedReaderRows(store, spaceId, channelId);
+    return;
+  }
   // The marker keeps an older load's generation (and its `loadingMore`), so neither drops the other.
-  if (current?.kind !== "messages") {
+  if (current === null || changed === null) {
     store.getState().replace(key, {
       kind: "messages",
       spaceId,
       channelId,
       status: "loading",
-      messages,
-      nextCursor,
+      messages: [],
+      nextCursor: null,
+      changedAt,
       requestGeneration: nextRequestGeneration(),
       errorCode: null,
     });
   } else if (current.status !== "loadingMore") {
-    const status = messages.length > 0 ? "refreshing" : "loading";
-    store.getState().replace(key, { ...current, status, errorCode: null });
+    const status = current.messages.length > 0 ? "refreshing" : "loading";
+    store.getState().replace(key, {
+      ...current,
+      ...scopedWindowFields(changed),
+      status,
+      errorCode: null,
+    });
+  } else {
+    writeWindow(store, key, current, changed);
   }
+  const window = changed ?? scopedWindowOf(null);
   const sameAccount = () => store.getState().accountId === account;
   try {
-    let response = await scopedChannelMessages(spaceId, channelId, null, limit);
+    const reads: ScopedWindowRead[] = [];
+    const read = async (before: string | null) => {
+      const readAt = nextRequestGeneration();
+      const response = await scopedChannelMessages(spaceId, channelId, before, limit);
+      reads.push({ ...response, reachesNewest: before === null, readAt });
+      return response;
+    };
+    let response = await read(null);
     if (!sameAccount()) return;
-    let window: ScopedMessage[] = response.messages;
-    let merged = mergeNewestPage(messages, nextCursor, window, response.nextCursor);
-    // More than a page arrived: fetch older pages until they meet the cached list.
-    const budget = Math.ceil(messages.length / limit) + 1;
-    for (let page = 0; merged === null && response.nextCursor !== null && page < budget; page += 1) {
-      response = await scopedChannelMessages(spaceId, channelId, response.nextCursor, limit);
+    // More than a page arrived: read older pages until they meet the window.
+    const budget = Math.ceil(window.messages.length / limit) + 1;
+    const joined = () => scopedReadConnects(window, combineScopedReads(reads), "newest");
+    for (let page = 0; !joined() && response.nextCursor !== null && page < budget; page += 1) {
+      response = await read(response.nextCursor);
       if (!sameAccount()) return;
-      window = [...window, ...response.messages];
-      merged = mergeNewestPage(messages, nextCursor, window, response.nextCursor);
     }
+    const fresh = combineScopedReads(reads);
     if (TRACE_LATENCY) {
-      traceLatency("q.resp", { key, newest: id8(window[0]?.createOperationId), ms: performance.now() - started });
+      const newest = id8(fresh.messages[0]?.createOperationId);
+      traceLatency("q.resp", { key, newest, ms: performance.now() - started });
     }
     // Applied onto what the entry holds now (an older page may have landed meanwhile).
-    const latest = store.getState().entries[key];
-    const latestMessages = latest?.kind === "messages" ? latest.messages : messages;
-    const latestCursor = latest?.kind === "messages" ? latest.nextCursor : nextCursor;
-    const result = mergeNewestPage(latestMessages, latestCursor, window, response.nextCursor) ??
-      merged ?? { messages: window, nextCursor: response.nextCursor };
+    const latest = messagesEntry(store, key);
+    const latestWindow = scopedWindowOf(latest ?? { messages: [], nextCursor: null, changedAt });
+    if (latest !== null && latestWindow.hasNewer) {
+      // An older page trimmed the newest end meanwhile: the reader paged away from it.
+      if (latest.status === "refreshing" || latest.status === "loading") {
+        store.getState().replace(key, { ...latest, status: "ready" });
+      }
+      return;
+    }
+    const merged = scopedReadConnects(latestWindow, fresh, "newest")
+      ? mergeScopedRead(latestWindow, fresh, "newest")
+      : scopedWindowFromRead(fresh, latestWindow.changedAt);
+    const bounded = trimForReader(store, key, merged);
+    const paging = latest?.status === "loadingMore" ? latest.paging : undefined;
     store.getState().replace(key, {
       kind: "messages",
       spaceId,
       channelId,
       status: latest?.status === "loadingMore" ? "loadingMore" : "ready",
-      messages: result.messages,
-      nextCursor: result.nextCursor,
+      ...scopedWindowFields(bounded),
+      ...(paging === undefined ? {} : { paging }),
       requestGeneration: latest?.requestGeneration ?? nextRequestGeneration(),
       errorCode: null,
     });
-    if (TRACE_LATENCY) traceLatency("q.apply", { key, newest: id8(result.messages[0]?.createOperationId) });
+    if (TRACE_LATENCY) {
+      traceLatency("q.apply", { key, newest: id8(bounded.messages[0]?.createOperationId) });
+    }
   } catch (error) {
     if (!sameAccount()) return;
-    const latest = store.getState().entries[key];
-    store.getState().replace(key, {
-      kind: "messages",
-      spaceId,
-      channelId,
-      status: "error",
-      messages: latest?.kind === "messages" ? latest.messages : messages,
-      nextCursor: latest?.kind === "messages" ? latest.nextCursor : nextCursor,
-      requestGeneration: latest?.requestGeneration ?? nextRequestGeneration(),
-      errorCode: commandErrorCode(error),
-    });
+    const latest = messagesEntry(store, key);
+    const errorCode = commandErrorCode(error);
+    store.getState().replace(
+      key,
+      latest === null
+        ? {
+            kind: "messages",
+            spaceId,
+            channelId,
+            status: "error",
+            messages: [],
+            nextCursor: null,
+            requestGeneration: nextRequestGeneration(),
+            errorCode,
+          }
+        : { ...latest, status: "error", errorCode },
+    );
+    return;
   }
+  void revalidateScopedReaderRows(store, spaceId, channelId);
 }
 
-/**
- * Merges a refreshed newest-first window into the cached newest-first list
- * (pure). The window is authoritative for its own range (edits, deletions,
- * new messages); the cached messages older than the window's oldest message
- * that the cache also holds are kept, with the cached cursor. A window that
- * reaches the channel's start (`windowCursor` null) is the whole history.
- * Null when the window and the cache do not meet (the gap must be fetched).
- */
-export function mergeNewestPage(
-  cached: readonly ScopedMessage[],
-  cachedCursor: string | null,
-  window: readonly ScopedMessage[],
-  windowCursor: string | null,
-): { messages: ScopedMessage[]; nextCursor: string | null } | null {
-  if (cached.length === 0 || windowCursor === null) return { messages: [...window], nextCursor: windowCursor };
-  const cachedIndex = new Map(cached.map((message, index) => [message.messageId, index]));
-  for (let index = window.length - 1; index >= 0; index -= 1) {
-    const overlap = cachedIndex.get(window[index].messageId);
-    if (overlap === undefined) continue;
-    const inWindow = new Set(window.map((message) => message.messageId));
-    const older = cached.slice(overlap + 1).filter((message) => !inWindow.has(message.messageId));
-    return { messages: [...window, ...older], nextCursor: cachedCursor };
-  }
-  return null;
-}
+// ---------------------------------------------------------------------------
+// Older and newer pages.
 
 /**
- * Appends the next-older page onto the end of an already-loaded newest-first
- * list. A no-op when nothing is cached yet (call `loadScopedChannelMessages`
- * first), the oldest message is already loaded (`nextCursor === null`), or a
- * load for this key is already in flight.
+ * Loads the next-older page below the window. A no-op when nothing is cached yet (call
+ * `loadScopedChannelMessages` first), the oldest message is already loaded (`nextCursor ===
+ * null`), or a load for this key is already in flight. The reader is at the window's oldest
+ * end, so a window over its bound gives up rows at its newest end (it then stops short of the
+ * newest message, `hasNewer`).
  */
 export async function loadOlderScopedChannelMessages(
   store: ScopedSpaceQueryStore,
@@ -167,9 +323,9 @@ export async function loadOlderScopedChannelMessages(
   limit: number = DEFAULT_SCOPED_MESSAGE_PAGE_LIMIT,
 ): Promise<void> {
   const key = scopedChannelMessagesKey(spaceId, channelId);
-  const current = store.getState().entries[key];
+  const current = messagesEntry(store, key);
   if (
-    current?.kind !== "messages" ||
+    current === null ||
     current.nextCursor === null ||
     current.status === "loading" ||
     current.status === "loadingMore"
@@ -178,24 +334,31 @@ export async function loadOlderScopedChannelMessages(
   }
   const cursor = current.nextCursor;
   const generation = nextRequestGeneration();
-  store.getState().replace(key, { ...current, status: "loadingMore", requestGeneration: generation, errorCode: null });
+  store.getState().replace(key, {
+    ...current,
+    status: "loadingMore",
+    paging: "older",
+    requestGeneration: generation,
+    errorCode: null,
+  });
+  const readAt = nextRequestGeneration();
   try {
     const response = await scopedChannelMessages(spaceId, channelId, cursor, limit);
     if (!isLatestGeneration(store, key, generation)) return;
-    const latest = store.getState().entries[key];
+    const latest = messagesEntry(store, key) ?? current;
     // A newest load that replaced the whole list moved the cursor: this older page no longer joins it.
-    if (latest?.kind === "messages" && latest.nextCursor !== cursor) {
-      store.getState().replace(key, { ...latest, status: "ready" });
+    if (latest.nextCursor !== cursor) {
+      store.getState().replace(key, { ...latest, status: "ready", paging: undefined });
       return;
     }
-    const previousMessages = latest?.kind === "messages" ? latest.messages : current.messages;
+    const read: ScopedWindowRead = { ...response, reachesNewest: false, readAt };
+    const merged = mergeScopedRead(scopedWindowOf(latest), read, "older");
+    const bounded = trimScopedWindow(merged, "newest", pinsOf(store, key));
     store.getState().replace(key, {
-      kind: "messages",
-      spaceId,
-      channelId,
+      ...latest,
+      ...scopedWindowFields(bounded),
       status: "ready",
-      messages: [...previousMessages, ...response.messages],
-      nextCursor: response.nextCursor,
+      paging: undefined,
       requestGeneration: generation,
       errorCode: null,
     });
@@ -203,8 +366,8 @@ export async function loadOlderScopedChannelMessages(
     if (!isLatestGeneration(store, key, generation)) return;
     // A newest-page refresh may have landed meanwhile. Keep its live messages and cursor;
     // only the older page this call tried to fetch is missing.
-    const latest = store.getState().entries[key];
-    if (latest?.kind !== "messages") return;
+    const latest = messagesEntry(store, key);
+    if (latest === null) return;
     store.getState().replace(key, {
       ...latest,
       status: "error",
@@ -213,6 +376,216 @@ export async function loadOlderScopedChannelMessages(
     });
   }
 }
+
+/**
+ * Loads the rows above a window that stops short of the newest message: the page around its
+ * top row, up to half of `SCOPED_NEWER_READ_LIMIT` newer. The reader is at the window's newest
+ * end, so a window over its bound gives up rows at its oldest end. A top row the backend no
+ * longer holds shows the newest messages again instead.
+ */
+export async function loadNewerScopedChannelMessages(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+): Promise<void> {
+  const key = scopedChannelMessagesKey(spaceId, channelId);
+  const current = messagesEntry(store, key);
+  // A window short of the newest message is "refreshing" only while the newest is on its way back.
+  if (
+    current === null ||
+    current.hasNewer !== true ||
+    current.status === "loading" ||
+    current.status === "loadingMore" ||
+    current.status === "refreshing"
+  ) {
+    return;
+  }
+  const top = current.messages[0];
+  if (top === undefined) {
+    await attachScopedChannelNewest(store, spaceId, channelId);
+    return;
+  }
+  const generation = nextRequestGeneration();
+  store.getState().replace(key, {
+    ...current,
+    status: "loadingMore",
+    paging: "newer",
+    requestGeneration: generation,
+    errorCode: null,
+  });
+  const readAt = nextRequestGeneration();
+  try {
+    const response = await scopedChannelMessagesAround(
+      spaceId,
+      channelId,
+      top.createOperationId,
+      SCOPED_NEWER_READ_LIMIT,
+    );
+    if (!isLatestGeneration(store, key, generation)) return;
+    const latest = messagesEntry(store, key) ?? current;
+    const window = scopedWindowOf(latest);
+    const read: ScopedWindowRead = { ...response, reachesNewest: !response.hasNewer, readAt };
+    const bounded = scopedReadConnects(window, read, "around")
+      ? trimScopedWindow(mergeScopedRead(window, read, "around"), "oldest", pinsOf(store, key))
+      : window;
+    store.getState().replace(key, {
+      ...latest,
+      ...scopedWindowFields(bounded),
+      status: "ready",
+      paging: undefined,
+      requestGeneration: generation,
+      errorCode: null,
+    });
+  } catch (error) {
+    if (!isLatestGeneration(store, key, generation)) return;
+    const latest = messagesEntry(store, key);
+    if (latest === null) return;
+    const errorCode = commandErrorCode(error);
+    if (errorCode === "scoped_not_found") {
+      store.getState().replace(key, { ...latest, status: "ready", paging: undefined, errorCode: null });
+      await attachScopedChannelNewest(store, spaceId, channelId);
+      return;
+    }
+    store.getState().replace(key, {
+      ...latest,
+      status: "error",
+      requestGeneration: generation,
+      errorCode,
+    });
+  }
+}
+
+/**
+ * Shows the newest messages again in a window that stops short of them (the jump to the
+ * newest, a send while older messages were shown): the window becomes the newest page. A
+ * no-op for a window that already holds the newest message.
+ */
+export async function attachScopedChannelNewest(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+  limit: number = DEFAULT_SCOPED_MESSAGE_PAGE_LIMIT,
+): Promise<void> {
+  const key = scopedChannelMessagesKey(spaceId, channelId);
+  const current = messagesEntry(store, key);
+  if (current === null) {
+    await loadScopedChannelMessages(store, spaceId, channelId, limit);
+    return;
+  }
+  if (current.hasNewer !== true) return;
+  const generation = nextRequestGeneration();
+  store.getState().replace(key, {
+    ...current,
+    status: "refreshing",
+    paging: undefined,
+    requestGeneration: generation,
+    errorCode: null,
+  });
+  const readAt = nextRequestGeneration();
+  try {
+    const response = await scopedChannelMessages(spaceId, channelId, null, limit);
+    if (!isLatestGeneration(store, key, generation)) return;
+    const latest = messagesEntry(store, key) ?? current;
+    const read: ScopedWindowRead = { ...response, reachesNewest: true, readAt };
+    const window = scopedWindowFromRead(read, latest.changedAt ?? 0);
+    store.getState().replace(key, {
+      ...latest,
+      ...scopedWindowFields(window),
+      status: "ready",
+      requestGeneration: generation,
+      errorCode: null,
+    });
+  } catch (error) {
+    if (!isLatestGeneration(store, key, generation)) return;
+    const latest = messagesEntry(store, key);
+    if (latest === null) return;
+    store.getState().replace(key, { ...latest, status: "error", errorCode: commandErrorCode(error) });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Reading rows again.
+
+/** One message of the window: by its `messageId`, or by the operation that created it. */
+export type ScopedWindowTarget = { messageId: string } | { createOperationId: string };
+
+/**
+ * After the reader changed one message (an edit, a delete, a reaction, a pin): reads again the
+ * rows around it when the newest page does not hold them. Callers read the newest page first
+ * (`loadScopedChannelMessages`). A message not in the window, or no longer held, is left alone.
+ */
+export async function revalidateScopedChannelMessage(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+  target: ScopedWindowTarget,
+): Promise<void> {
+  const current = messagesEntry(store, scopedChannelMessagesKey(spaceId, channelId));
+  if (current === null) return;
+  const index = current.messages.findIndex((message) =>
+    "messageId" in target
+      ? message.messageId === target.messageId
+      : message.createOperationId === target.createOperationId,
+  );
+  if (index < 0) return;
+  if (current.hasNewer !== true && index < DEFAULT_SCOPED_MESSAGE_PAGE_LIMIT) return;
+  const { createOperationId } = current.messages[index];
+  await readAround(store, spaceId, channelId, createOperationId, SCOPED_TARGET_READ_LIMIT);
+}
+
+/**
+ * Reads again the rows around the reader's top row when any of them was read before the
+ * channel's last change notice. Coalesced per channel; nothing while the reader follows the
+ * newest message (the newest page is read with every notice).
+ */
+export function revalidateScopedReaderRows(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+): Promise<void> {
+  const key = scopedChannelMessagesKey(spaceId, channelId);
+  return coalesceLoad(store, `${key}|reader`, async () => {
+    const row = readerNote(store, key).row;
+    const current = messagesEntry(store, key);
+    if (row === null || current === null) return;
+    const window = scopedWindowOf(current);
+    const index = window.messages.findIndex((message) => message.messageId === row);
+    const half = SCOPED_READER_READ_LIMIT / 2;
+    if (index < 0 || !scopedRowsStale(window, index, half, half - 1)) return;
+    const { createOperationId } = window.messages[index];
+    await readAround(store, spaceId, channelId, createOperationId, SCOPED_READER_READ_LIMIT);
+  });
+}
+
+/** One page around a message, merged into the window by position; status and generation stay. */
+async function readAround(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+  createOperationId: string,
+  limit: number,
+): Promise<void> {
+  const key = scopedChannelMessagesKey(spaceId, channelId);
+  const account = store.getState().accountId;
+  const readAt = nextRequestGeneration();
+  let response;
+  try {
+    response = await scopedChannelMessagesAround(spaceId, channelId, createOperationId, limit);
+  } catch {
+    // Gone, or not readable now: the next read of its range tells.
+    return;
+  }
+  if (store.getState().accountId !== account) return;
+  const latest = messagesEntry(store, key);
+  if (latest === null) return;
+  const window = scopedWindowOf(latest);
+  const read: ScopedWindowRead = { ...response, reachesNewest: !response.hasNewer, readAt };
+  if (!scopedReadConnects(window, read, "around")) return;
+  writeWindow(store, key, latest, trimForReader(store, key, mergeScopedRead(window, read, "around")));
+}
+
+// ---------------------------------------------------------------------------
+// Mark read.
 
 /**
  * Marks a channel read on the backend, then patches the cached channels

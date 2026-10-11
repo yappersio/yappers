@@ -20,12 +20,8 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     domain::{ProfileDisplayName, ProfileSmallAvatar},
     friend_invite::FriendInvite,
-    hub_card::{HubCard, HubCardUnsigned},
-    ids::{
-        AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId, RoomId, RoomOperationId,
-        RoomScopeId,
-    },
-    manifest::{DirectAddresses, RelayUrls},
+    hub_card::HubCard,
+    ids::{AccountId, RoomId, RoomOperationId, RoomScopeId},
     message::MessageType,
     room_member_profile_card::{
         MemberCardExt, MemberPhoto, RoomMemberProfileCard, RoomMemberProfileCardUnsigned,
@@ -36,18 +32,20 @@ use hub_core::{
         RoomScopedMemberProfileCards, RoomScopedWantOpsList, RoomScopedWantedCard,
         RoomScopedWantedCards,
     },
-    wire::{Ed25519PublicKey, Ed25519Signature, FriendSubmissionSecret, WireVersion},
+    wire::{Ed25519Signature, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
     EndpointMode, FilesystemBlobStore, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener,
-    ScopedSendStream, read_frame_generic, short_code_registry::MemoryShortCodeRegistry,
-    write_frame_generic,
+    ScopedSendStream, read_frame_generic, write_frame_generic,
 };
 use hub_store::LocalIdentity;
 use tokio::sync::mpsc;
 
-use crate::{HubApp, InitialVaultProtector, ProfileAvatarUpdate, ProfileUpdate};
+use crate::{
+    DefaultMailboxRoute, FriendRequestSources, HubApp, InitialVaultProtector, ProfileAvatarUpdate,
+    ProfileUpdate, friend_request_policy::SourceVerdict,
+};
 
 use super::{
     EstablishedScopedSession, ScopedInviteTicket, ScopedMemberPhoto,
@@ -532,7 +530,7 @@ fn signed_photo_card(
             profile_revision: revision,
             display_name: ProfileDisplayName::new(name.to_owned()).expect("a name"),
             issued_at_ms: voice_presence::presence_now_ms().expect("the presence clock"),
-            friend_code: None,
+            retired_friend_code: None,
             ext: MemberCardExt {
                 photo,
                 ..MemberCardExt::default()
@@ -989,86 +987,93 @@ async fn the_rows_on_screen_ask_for_their_cards_once_a_minute() {
     peer.stop().await;
 }
 
-/// A friend invite of `account`, well formed but signed by no one: what the
-/// friend code stands for does not matter to the member cards.
-fn friend_invite_of(account: &TestAccount) -> FriendInvite {
-    FriendInvite::new(HubCard {
-        version: WireVersion::new(),
-        unsigned: HubCardUnsigned {
-            version: WireVersion::new(),
-            account_id: account.account_id(),
-            rotation_epoch: 1,
-            signer_device_id: DeviceId::from_bytes([2; 32]),
-            signer_device_generation: 1,
-            signer_public_key: Ed25519PublicKey::from_bytes([3; 32]),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
-            route: None,
-            manifest_id: ManifestId::from_bytes([6; 32]),
-            manifest_generation: 1,
-            inline_manifest_proof: None,
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([7; 32]),
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).expect("empty"),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).expect("empty"),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([8; 32]),
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([9; 16]),
-        },
-        device_signature: Ed25519Signature::from_bytes([10; 64]),
-    })
-    .expect("a well-formed invite")
+/// Installs a current local HubCard for `account`, whose vault opens with
+/// `password`, so its device has a friend invite to hand out.
+async fn install_local_card(account: &TestAccount, password: &str) {
+    let node = account
+        .app
+        .unlock_local_device_password(&VaultPassword::new(password), 1)
+        .expect("unlock device")
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .expect("bind an endpoint");
+    let mailbox =
+        DefaultMailboxRoute::from_endpoint_addr(node.endpoint().addr()).expect("a mailbox route");
+    node.prepare_local_hub_card(&account.app, &mailbox, system_now_ms())
+        .expect("install the local card");
 }
 
-/// Plan slice FF1: a member's short friend code reaches its peers in its
-/// member card without a rename -- the same profile revision with another
-/// code, issued later, supersedes the stored card -- so any member can send
-/// it a friend request.
+/// The system clock, which the local card and the member invite read.
+fn system_now_ms() -> u64 {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock after the epoch");
+    u64::try_from(elapsed.as_millis()).expect("milliseconds in range")
+}
+
+/// R-FRIEND-1: a member asks another for its friend invite over their
+/// session, and the other's device hands it out only while its account lets
+/// members of Spaces it shares send it requests; with only "people who have
+/// my code" on it refuses, and a request from the member would be refused
+/// too, since a co-member's request is the Spaces source whatever it
+/// carried. It never hands its own account or a stranger anything.
 #[tokio::test(start_paused = true)]
-async fn a_member_s_friend_code_reaches_its_peers_without_a_rename() {
-    let owner = TestAccount::create("ff1-code-owner", "Owner").await;
-    let joiner = TestAccount::create("ff1-code-joiner", "Joiner").await;
+async fn a_member_hands_its_friend_invite_only_while_spaces_may_send() {
+    let owner = TestAccount::create("rf1-invite-owner", "Owner").await;
+    let joiner = TestAccount::create("rf1-invite-joiner", "Joiner").await;
+    install_local_card(&owner, "rf1-invite-owner").await;
     let (room_id, ticket) = space_inviting(&owner, &joiner);
-    let joiner_id = joiner.account_id();
+    let (owner_id, joiner_id) = (owner.account_id(), joiner.account_id());
 
     let network = MemoryNetwork::new();
     let (owner_session, joiner_session) =
-        fresh_join(&network, &owner, &joiner, room_id, &ticket, (82, 83)).await;
-    let named = || name_of(&owner, room_id, joiner_id).as_deref() == Some("Joiner");
-    assert!(
-        eventually(LIVE_BOUND, named).await,
-        "the owner never showed the joiner's name"
+        fresh_join(&network, &owner, &joiner, room_id, &ticket, (84, 85)).await;
+    let requester = joiner_session.member_invite_requester();
+    let bytes = requester
+        .request()
+        .await
+        .expect("the owner's device hands out its invite");
+    let card = decode_canonical_body::<HubCard>(bytes.as_slice()).expect("a HubCard");
+    let invite = FriendInvite::new(card).expect("a friend invite");
+    assert_eq!(invite.card().unsigned.account_id, owner_id);
+
+    let code_only = FriendRequestSources {
+        with_code: true,
+        from_spaces: false,
+    };
+    owner
+        .app
+        .set_friend_request_sources(code_only)
+        .expect("keep the setting");
+    assert_eq!(
+        requester.request().await,
+        Err(sync::ScopedMemberInviteError::Refused),
+        "code only hands a member no invite"
     );
-    let shared = || {
+    let now_ms = system_now_ms();
+    assert!(
         owner
             .app
             .scoped_rooms()
-            .member_friend_code(room_id, joiner_id)
-            .expect("read the member's card")
-    };
-    assert_eq!(shared(), None);
-
-    // The new card must be issued later than the one the join sent.
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let registry = MemoryShortCodeRegistry::default();
-    let code = joiner
-        .app
-        .short_codes()
-        .friend_code(
-            &registry,
-            &friend_invite_of(&joiner),
-            voice_presence::presence_now_ms().expect("the presence clock"),
-        )
-        .await
-        .expect("publish the friend code");
-    joiner
-        .app
-        .scoped_rooms()
-        .announce_member_profile(&joiner.device);
-    assert!(
-        eventually(LIVE_BOUND, || shared() == Some(code)).await,
-        "the owner never held the joiner's friend code"
+            .shares_space_with(owner_id, joiner_id, now_ms),
+        "the joiner is a co-member"
     );
+    assert_eq!(code_only.verdict(true, 0), SourceVerdict::Refuse);
+    assert_eq!(code_only.verdict(false, 0), SourceVerdict::Admit);
+
+    owner
+        .app
+        .set_friend_request_sources(FriendRequestSources::default())
+        .expect("keep the setting");
+    let rooms = owner.app.scoped_rooms();
+    let device = &owner.device;
+    let invite_for = |peer| rooms.member_invite_for(room_id, peer, device, now_ms);
+    assert!(invite_for(joiner_id).is_some());
+    assert_eq!(invite_for(owner_id), None, "never to its own account");
     assert_eq!(
-        name_of(&owner, room_id, joiner_id).as_deref(),
-        Some("Joiner")
+        invite_for(AccountId::from_bytes([0x5a; 32])),
+        None,
+        "never to a non-member"
     );
 
     let _ = joiner_session.stop().await;

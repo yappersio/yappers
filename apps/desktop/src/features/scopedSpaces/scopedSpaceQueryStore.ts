@@ -124,14 +124,29 @@ export interface ScopedVoiceParticipantsEntry extends ScopedEntryBase {
   participants: ScopedVoiceParticipant[];
 }
 
+/**
+ * One channel's bounded message window (`scopedMessageWindow.ts`, audit FE-01/FE-04). The
+ * per-row fields are optional so an entry written with `messages` alone still reads: such
+ * rows count as never read, and only the oldest carries `nextCursor` below it.
+ */
 export interface ScopedChannelMessagesEntry extends ScopedEntryBase {
   kind: "messages";
   spaceId: string;
   channelId: string;
-  /** Newest-first, joined across pages; `loadOlderScopedChannelMessages` appends an older page onto the end. */
+  /** Newest-first, in G9 order; at most `SCOPED_WINDOW_MAX_ROWS` rows once trimmed. */
   messages: ScopedMessage[];
   /** The cursor for the next *older* page; `null` means the oldest message is already loaded. */
   nextCursor: string | null;
+  /** Per row: the generation of the read that last returned it. */
+  readAt?: readonly number[];
+  /** Per row: a cursor for the rows strictly older than it, where a read ended at it. */
+  below?: readonly (string | null)[];
+  /** The window stops short of the newest message (the reader paged far up, or jumped). */
+  hasNewer?: boolean;
+  /** The generation of the channel's last change notice: rows read before it may be stale. */
+  changedAt?: number;
+  /** Which way a `loadingMore` load pages. */
+  paging?: "older" | "newer";
 }
 
 export type ScopedQueryEntry =
@@ -162,7 +177,10 @@ export interface ScopedSpaceQueryState {
 
 export type ScopedSpaceQueryStore = StoreApi<ScopedSpaceQueryState>;
 
-/** The cache target. The pinned list and visible leases can exceed it until readers leave. */
+/**
+ * The cache target. The pinned list and visible leases can exceed it until readers leave.
+ * It counts entries; each channel's message window bounds its own rows and bytes.
+ */
 export const MAX_SCOPED_QUERY_ENTRIES = 64;
 
 export function createScopedSpaceQueryStore(): ScopedSpaceQueryStore {

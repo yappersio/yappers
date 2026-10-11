@@ -303,6 +303,7 @@ describe("a pending row (a send the queue still holds, MC3 finding F2)", () => {
   const row = pendingScopedMessage(
     {
       localId: "local-1",
+      requestId: null,
       key: `${SPACE_ID}:${CHANNEL_ID}`,
       target: { spaceId: SPACE_ID, channelId: CHANNEL_ID },
       text: "on my way",

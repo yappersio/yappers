@@ -247,14 +247,24 @@ impl DesktopState {
     /// `hub_core::direct_message::DirectMessageReply`. A reply to a DM of
     /// another conversation is `direct_message_reply_outside_conversation`;
     /// one too long is `packet_payload_too_large`.
-    pub async fn send_direct_message(
+    ///
+    /// FE-02: `request_id`, when given, names the send request of this
+    /// device's user that the DM commits; see `send_packet_for_request`. A
+    /// text-only DM's draft is exactly what the composer would hand
+    /// `send_packet`.
+    pub async fn send_direct_message_for_request(
         &self,
         peer_account_id: String,
         text: String,
         reply_to: Option<String>,
+        request_id: Option<String>,
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         let reply_to = reply_to.as_deref().map(parse_delivery_id).transpose()?;
+        let request_id = request_id
+            .as_deref()
+            .map(super::pending_sends::parse_send_request_id)
+            .transpose()?;
         let draft = {
             let _operation = self.operations.lock().await;
             let StartupAccount::Ready(identity) = self.ready_account()? else {
@@ -271,10 +281,11 @@ impl DesktopState {
                     _ => DesktopStateError::MessageHistory,
                 })?
         };
-        self.send_packet(
+        self.send_packet_for_request(
             peer_account_id,
             draft.content_type.as_str().to_owned(),
             draft.payload,
+            request_id,
         )
         .await
     }

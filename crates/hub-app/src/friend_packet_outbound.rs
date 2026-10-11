@@ -65,7 +65,7 @@ pub fn enqueue_friend_packet_for_retry(
         now_ms,
         &mut entropy,
     )?;
-    app.signal_delivery_retry(local_account, peer_account);
+    app.signal_delivery_retry_for_new_work(local_account, peer_account);
     Ok(FriendPacketDelivery {
         peer_account,
         delivery_id: delivery.envelope.delivery_id,
@@ -73,6 +73,83 @@ pub fn enqueue_friend_packet_for_retry(
         path: FriendDeliveryPath::Deferred,
         delivery_state_degraded: false,
     })
+}
+
+/// [`enqueue_friend_packet_for_retry`] for the DM the send request
+/// `request_id` of this device's user names (FE-02): the enqueue drops the
+/// request's unsent row and keeps the delivery as its receipt in one write. A
+/// request that committed already answers with that delivery and enqueues
+/// nothing, so a retry never sends a second DM; a receipt for a message
+/// elsewhere is [`FriendPacketOutboundError::SendRequestMismatch`].
+#[allow(clippy::too_many_arguments)]
+pub fn enqueue_friend_packet_completing_send(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    local_account: AccountId,
+    peer_account: AccountId,
+    content_type: ContentType,
+    payload: &[u8],
+    now_ms: u64,
+    request_id: hub_store::SendRequestId,
+) -> Result<FriendPacketDelivery, FriendPacketOutboundError> {
+    let request = hub_store::PendingSendRequest {
+        owner: hub_store::PendingSendOwner {
+            account_id: local_account,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+        },
+        request_id,
+    };
+    if let Some(receipt) = app.store().send_receipt(request.owner, request_id)? {
+        return delivered_by_receipt(receipt, peer_account);
+    }
+    let mut entropy = OsEntropy;
+    let local_authority = app.current_manifest_authority(local_account)?;
+    let delivery = match app.friend_packet_authoring().enqueue_completing_send(
+        device,
+        local_authority,
+        peer_account,
+        content_type,
+        PayloadClass::INLINE,
+        payload,
+        now_ms,
+        Some(request),
+        &mut entropy,
+    ) {
+        Err(FriendPacketAuthoringError::Outbox(hub_store::OutboxStoreError::PendingSend(
+            hub_store::PendingSendError::AlreadySent(receipt),
+        ))) => return delivered_by_receipt(receipt, peer_account),
+        result => result?,
+    };
+    app.signal_delivery_retry_for_new_work(local_account, peer_account);
+    Ok(FriendPacketDelivery {
+        peer_account,
+        delivery_id: delivery.envelope.delivery_id,
+        packet_id: delivery.envelope.packet_id,
+        path: FriendDeliveryPath::Deferred,
+        delivery_state_degraded: false,
+    })
+}
+
+/// The DM a committed send request names, when it went to `peer_account`.
+fn delivered_by_receipt(
+    receipt: hub_store::SendReceipt,
+    peer_account: AccountId,
+) -> Result<FriendPacketDelivery, FriendPacketOutboundError> {
+    match receipt {
+        hub_store::SendReceipt::Direct {
+            peer_account_id,
+            delivery_id,
+            packet_id,
+        } if peer_account_id == peer_account => Ok(FriendPacketDelivery {
+            peer_account,
+            delivery_id,
+            packet_id,
+            path: FriendDeliveryPath::Deferred,
+            delivery_state_degraded: false,
+        }),
+        _ => Err(FriendPacketOutboundError::SendRequestMismatch),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -373,6 +450,13 @@ pub enum FriendPacketOutboundError {
     Entropy(#[from] EntropyError),
     #[error(transparent)]
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
+    /// FE-02: this device's unsent-message rows could not be read.
+    #[error(transparent)]
+    PendingSend(#[from] hub_store::PendingSendError),
+    /// FE-02: the send request committed already, as a message other than
+    /// the one this send names.
+    #[error("the send request committed already as another message")]
+    SendRequestMismatch,
 }
 
 impl From<FriendPacketAuthoringError> for FriendPacketOutboundError {

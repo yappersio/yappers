@@ -113,6 +113,41 @@ impl<'store> OutboxRepository<'store> {
         plaintext: &[u8],
         admitted_at_ms: u64,
         entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+    {
+        self.enqueue_new_text_message_completing_send(
+            sender,
+            to_account,
+            expected_frontier,
+            local_device,
+            plaintext,
+            admitted_at_ms,
+            None,
+            entropy,
+            build,
+        )
+    }
+
+    /// [`Self::enqueue_new_text_message_with_payload_source_at_governance_frontier`]
+    /// completing the send request `completes` when given (FE-02): the same
+    /// write drops its unsent row and keeps the delivery as its receipt. A
+    /// request that committed already is refused with
+    /// [`crate::PendingSendError::AlreadySent`] and nothing is written.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_new_text_message_completing_send<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: AccountId,
+        expected_frontier: &[GovernanceOpId],
+        local_device: &DeviceKeyBundle,
+        plaintext: &[u8],
+        admitted_at_ms: u64,
+        completes: Option<crate::PendingSendRequest>,
+        entropy: &mut E,
         mut build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
@@ -134,6 +169,7 @@ impl<'store> OutboxRepository<'store> {
                 local_device,
                 plaintext,
                 admitted_at_ms,
+                completes,
             }),
         )
     }
@@ -697,6 +733,17 @@ impl<'store> OutboxRepository<'store> {
             &write,
             &crate::PacketActivityRecord::sent(&delivery.envelope)?,
         )?;
+        if let Some(request) = message_archive.and_then(|hook| hook.completes) {
+            crate::pending_sends::complete_pending_send_in_write(
+                &write,
+                request,
+                crate::SendReceipt::Direct {
+                    peer_account_id: to_account,
+                    delivery_id: delivery.envelope.delivery_id,
+                    packet_id: delivery.envelope.packet_id,
+                },
+            )?;
+        }
         if let Some((local_account, target_event_id, verified_lane, records, admission)) = authored
         {
             crate::relationship::publish_authored_relationship_in_write(
@@ -708,12 +755,15 @@ impl<'store> OutboxRepository<'store> {
                 admission,
             )?;
         }
+        // A control this device authors carries its own clock reading as its creation time; the
+        // session stores judge their rows' retention horizons against it.
         if let Some(control) = stream_control {
             crate::stream_session::record_control_in_write(
                 &write,
                 sender.account_id,
                 &delivery.envelope,
                 control,
+                delivery.envelope.created_at_ms,
             )?;
         }
         if let Some(control) = audio_control {
@@ -722,6 +772,7 @@ impl<'store> OutboxRepository<'store> {
                 sender.account_id,
                 &delivery.envelope,
                 control,
+                delivery.envelope.created_at_ms,
             )?;
         }
         write.commit().map_err(StoreError::from)?;

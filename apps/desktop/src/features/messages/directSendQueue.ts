@@ -14,6 +14,11 @@
 // A message that answers another (test round 1, T20) carries it in its target: the send passes its
 // delivery id as `replyTo` (`send_direct_message`, or `dm_send_attachments` with files), and the
 // pending row quotes it until the conversation holds the message.
+//
+// FE-02: a text message is kept on this device before the composer clears (`directSendDurability`,
+// `state/sendQueue.ts`), and goes out through `send_direct_message` naming its send request, whose
+// enqueue drops the kept row. A message with files is not kept: its picked files are this
+// session's own.
 
 import { useStore } from "zustand";
 
@@ -26,13 +31,21 @@ import {
   type PacketDeliveryResponse,
 } from "../../bridge/backend";
 import { dmSendAttachments } from "../../bridge/dmAttachmentsBridge";
+import {
+  discardPendingSend,
+  markPendingSend,
+  newSendRequestId,
+  putPendingSend,
+} from "../../bridge/pendingSendsBridge";
 import { TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
+import { encodeSendIntent } from "../../state/sendIntents";
 import {
   createSendQueue,
   nextLocalSendId,
   type PendingSend,
   type SendQueue,
   type SendQueueDependencies,
+  type SendQueueDurability,
   type SendStatus,
 } from "../../state/sendQueue";
 
@@ -69,10 +82,14 @@ export function onDirectSent(listener: SentListener): () => void {
 /**
  * Sends one queued message: a caption with its files through `dm_send_attachments` (an empty
  * caption is none), else the text as `send_packet` takes it, or as `send_direct_message` when it
- * answers another; a draft that does not encode is refused. An answer passes the delivery id of
- * the DM it answers.
+ * answers another or is kept under a send request (FE-02); a draft that does not encode is
+ * refused. An answer passes the delivery id of the DM it answers.
  */
-export async function sendDirect(target: DirectSendTarget, text: string): Promise<PacketDeliveryResponse> {
+export async function sendDirect(
+  target: DirectSendTarget,
+  text: string,
+  requestId: string | null = null,
+): Promise<PacketDeliveryResponse> {
   const replyTo = target.replyTo?.targetId ?? null;
   if (target.files !== undefined) {
     return dmSendAttachments(
@@ -84,14 +101,35 @@ export async function sendDirect(target: DirectSendTarget, text: string): Promis
   }
   const payload = encodeMessageDraft(text);
   if (payload.kind === "invalid") throw { code: `message_${payload.reason}` };
-  if (replyTo !== null) return sendDirectMessage(target.peerAccountId, text, replyTo);
+  if (replyTo !== null || requestId !== null) {
+    return sendDirectMessage(target.peerAccountId, text, replyTo, requestId);
+  }
   return sendPacket(target.peerAccountId, MESSAGE_TEXT_CONTENT_TYPE, payload.payload);
 }
 
-/** The conversation queue's wiring (tests pass their own `send` and `refresh`). */
+/** FE-02: a text DM is kept natively until it commits; one with files is this session's alone. */
+export const directSendDurability: SendQueueDurability<DirectSendTarget> = {
+  keeps: (target) => target.files === undefined,
+  newRequestId: newSendRequestId,
+  put: (requestId, target, text) =>
+    putPendingSend(
+      requestId,
+      encodeSendIntent({
+        kind: "direct",
+        peerAccountId: target.peerAccountId,
+        text,
+        ...(target.replyTo === undefined ? {} : { replyTo: target.replyTo }),
+      }),
+    ),
+  mark: markPendingSend,
+  discard: discardPendingSend,
+};
+
+/** The conversation queue's wiring (tests pass their own `send`, `refresh` and durability). */
 export function directSendDependencies(
-  send: (target: DirectSendTarget, text: string) => Promise<PacketDeliveryResponse>,
+  send: (target: DirectSendTarget, text: string, requestId: string | null) => Promise<PacketDeliveryResponse>,
   refresh: (target: DirectSendTarget) => void,
+  durability?: SendQueueDurability<DirectSendTarget>,
 ): SendQueueDependencies<DirectSendTarget, PacketDeliveryResponse> {
   return {
     keyOf: (target) => directSendKey(target.accountId, target.peerAccountId),
@@ -106,15 +144,19 @@ export function directSendDependencies(
     now: () => Date.now(),
     newLocalId: nextLocalSendId,
     ...(TRACE_LATENCY ? { trace: traceLatency } : {}),
+    ...(durability === undefined ? {} : { durability }),
   };
 }
 
-export const directSendQueue: SendQueue<DirectSendTarget> = createSendQueue(
-  directSendDependencies(
+/** Held until the launch reload of the kept messages ends (`features/composer/durableSends.ts`). */
+export const directSendQueue: SendQueue<DirectSendTarget> = createSendQueue({
+  ...directSendDependencies(
     sendDirect,
     (target) => void conversationQueryAdapter.refreshAfterSend(target.accountId, target.peerAccountId),
+    directSendDurability,
   ),
-);
+  heldAtStart: true,
+});
 
 const NO_ROWS: readonly DirectPendingSend[] = [];
 

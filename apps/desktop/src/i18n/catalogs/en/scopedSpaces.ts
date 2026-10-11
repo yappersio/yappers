@@ -105,6 +105,7 @@ export const scopedSpacesMessages = {
   timelineLabel: (channelName: string) => `Messages in ${channelName}`,
   loadOlder: "Load older messages",
   loadingOlder: "Loading older messages…",
+  loadingNewer: "Loading newer messages…",
 
   editedMarker: "(edited)",
   // The Space double tick (plan slice M07e2, owner decision 57): never a
@@ -589,6 +590,7 @@ export const scopedSpacesMessages = {
   newMessagesDivider: "New messages",
   newMessagesAnnouncement: (count: number) => (count === 1 ? "1 new message" : `${count} new messages`),
   olderFailed: "Couldn't load older messages.",
+  newerFailed: "Couldn't load newer messages.",
   messageActions: "Message actions",
   copyText: "Copy text",
   deleteMessageTitle: "Delete this message?",
@@ -705,7 +707,10 @@ export const scopedSpacesMessages = {
       case "peer_needs_update":
         return "The other side needs to update Yappers for this.";
       case "scoped_storage_unavailable":
+      case "pending_send_storage_failed":
         return "Local storage is unavailable on this device right now.";
+      case "pending_sends_full":
+        return "Too many messages are waiting to send. Send or discard some first.";
       case "scoped_audio_unavailable":
         return "This device's microphones and speakers can't be listed right now. Check that one is connected, then try again.";
       case "scoped_word_filter_blocked":

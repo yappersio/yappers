@@ -810,7 +810,7 @@ impl GrantIssuer {
                     let _ = app
                         .store()
                         .record_restore_rendezvous_grant_sent(peer, locator_key);
-                    app.signal_delivery_retry(local, peer);
+                    app.signal_delivery_retry_for_new_work(local, peer);
                     queued.push(delivery);
                     false
                 }

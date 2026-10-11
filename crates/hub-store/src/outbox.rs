@@ -167,6 +167,8 @@ struct MessageArchiveHook<'message> {
     local_device: &'message DeviceKeyBundle,
     plaintext: &'message [u8],
     admitted_at_ms: u64,
+    /// FE-02: the send request this DM completes, in the same write.
+    completes: Option<crate::PendingSendRequest>,
 }
 
 pub struct OutboxRepository<'store> {
@@ -250,6 +252,10 @@ pub enum OutboxStoreError {
     MessageArchive(#[from] crate::MessageArchiveStoreError),
     #[error(transparent)]
     HubCard(#[from] crate::HubCardStoreError),
+    /// FE-02: the send request this enqueue completes committed already, or
+    /// its rows could not be read; nothing was written.
+    #[error(transparent)]
+    PendingSend(#[from] crate::PendingSendError),
     #[error("outbox sender selector is invalid")]
     InvalidSender,
     #[error("outbox delivery does not exist")]

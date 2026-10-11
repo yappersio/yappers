@@ -2,9 +2,9 @@
 //! name and photo each member of a Space shows the others, as a redacted
 //! room member profile card (`hub_core::room_member_profile_card`) its own
 //! device signed for that Space. About and status stay with accepted
-//! contacts (`crate::profile_publication`); a card carries the name, the
-//! friend code (plan slice FF1) and, in its extension region, the photo's
-//! hash and length -- never the photo itself.
+//! contacts (`crate::profile_publication`); a card carries the name and, in
+//! its extension region, the photo's hash and length -- never the photo
+//! itself, and no friend code (owner decision R-FRIEND-1).
 //!
 //! ## This device's card
 //!
@@ -31,8 +31,7 @@
 //! Space, is not this account's own, names a current member, verifies
 //! against the exact manifest of that member's accepted authority
 //! (`hub_crypto::verify_room_member_profile_card`) and carries a higher
-//! profile revision than the stored one, or the same revision with another
-//! friend code, issued later
+//! profile revision than the stored one
 //! (`hub_store::Store::put_room_scoped_member_profile`). A card taken
 //! unasked -- a greeting, or one forwarded -- goes at once to every session
 //! of every other peer that reads the Space topic, so a rename crosses the
@@ -66,16 +65,16 @@
 //! verified, which it serves in turn
 //! (`crate::AccountAttachmentFetcher::fetch_scoped_member_photo`).
 //!
-//! ## The friend code
+//! ## The friend invite
 //!
-//! Plan slice FF1: this device's card carries its current short friend
-//! code when it keeps a live one (`crate::short_codes`), so any member can
-//! send it a friend request in one click, as on Discord
-//! ([`ScopedRoomUseCases::member_friend_code`]). Anyone in a shared Space
-//! can therefore ask to be its friend; the code opens only the friend
-//! invite it already hands out, is bound to this device's publisher key
-//! (R-FRIEND-1), and lives a day: the republisher makes it anew and sends
-//! the card again. The permanent friend code is never on a card.
+//! Owner decision R-FRIEND-1 (2026-10-06): a card carries no friend code,
+//! so a request a member sends from a Space counts as one from a Space we
+//! share, never as one from someone holding our code. A member asks this
+//! device for the account's friend invite over their session, in one
+//! click, as on Discord (`super::sync`'s "Member invite requests"), and this
+//! device hands it out only to a current member past its newcomer
+//! probation while the account lets members of Spaces it shares send it
+//! requests ([`ScopedRoomUseCases::member_invite_for`]).
 //!
 //! Backlog item 7h: whether a request from a member counts as from a Space
 //! shared with the recipient, and whether a newcomer on probation may send
@@ -108,23 +107,24 @@ use std::{
 };
 
 use hub_core::{
+    codec::encode_canonical_body,
     domain::ProfileSmallAvatar,
     ids::{AccountId, CiphertextBlobHash, ContentId, RoomId, RoomOperationId, RoomScopeId},
     limits::{ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS},
     profile_avatar::inspect_small_avatar,
     room_member_profile_card::{
-        MemberCardExt, MemberFriendCode, MemberPhoto, RoomMemberProfileCard,
-        RoomMemberProfileCardUnsigned, derive_member_photo_content_id,
+        MemberCardExt, MemberPhoto, RoomMemberProfileCard, RoomMemberProfileCardUnsigned,
+        derive_member_photo_content_id,
     },
     room_scope::derive_room_scope_id,
     room_scoped_session::{
-        RoomScopedFrame, RoomScopedFrameKind, RoomScopedMemberProfileCards, RoomScopedWantedCard,
-        RoomScopedWantedCards,
+        RoomScopedFrame, RoomScopedFrameKind, RoomScopedMemberInviteCard,
+        RoomScopedMemberProfileCards, RoomScopedWantedCard, RoomScopedWantedCards,
     },
     view::ProfileView,
     wire::WireVersion,
 };
-use hub_crypto::{DeviceKeyBundle, ShortCode, verify_room_member_profile_card};
+use hub_crypto::{DeviceKeyBundle, verify_room_member_profile_card};
 use hub_net::FilesystemBlobStore;
 use hub_room::{GovernanceState, within_newcomer_probation};
 use hub_store::{
@@ -133,7 +133,7 @@ use hub_store::{
 };
 use tokio::{io::AsyncReadExt, time::Instant};
 
-use crate::{HubApp, StateInvalidationScope};
+use crate::{HubApp, StateInvalidationScope, account_friendship::friend_invite_of_card};
 
 use super::{
     ScopedRoomError, ScopedRoomUseCases, authoring, gossip, governance, index,
@@ -612,27 +612,36 @@ impl ScopedMemberPhotoReference {
 }
 
 impl ScopedRoomUseCases {
-    /// Plan slice FF1: the personal friend code the current member
-    /// `account_id` of `room_id` shares in its stored card, if it shares one
-    /// (see the module doc's "The friend code").
-    pub fn member_friend_code(
+    /// R-FRIEND-1: the friend invite this device hands `peer`, its session
+    /// peer in `room_id`, as the canonical bytes of the HubCard it carries
+    /// (see the module doc's "The friend invite"): only while the local
+    /// account lets members of Spaces it shares send it friend requests and
+    /// both are current members of the Space, `peer` past its newcomer
+    /// probation ([`on_newcomer_probation`]) and not the local account
+    /// itself, and only while this device holds a current card signed by
+    /// `device`, or one small enough for an invite. `None` for every
+    /// refusal alike, so the answer never tells the setting.
+    pub(crate) fn member_invite_for(
         &self,
         room_id: RoomId,
-        account_id: AccountId,
-    ) -> Result<Option<ShortCode>, ScopedRoomError> {
-        let state = governance::state(&self.app, room_id)?;
-        if !state.is_member(account_id) {
-            return Ok(None);
+        peer: AccountId,
+        device: &DeviceKeyBundle,
+        now_ms: u64,
+    ) -> Option<RoomScopedMemberInviteCard> {
+        let local = self.local_account_id().ok()?;
+        if peer == local || !self.app.friend_request_sources().from_spaces {
+            return None;
         }
-        let cards = self
-            .app
-            .store()
-            .room_scoped_member_cards(room_id, &[account_id])?;
-        Ok(cards
-            .into_iter()
-            .next()
-            .and_then(|card| card.unsigned.friend_code)
-            .and_then(|code| ShortCode::parse(code.as_str()).ok()))
+        let state = governance::state(&self.app, room_id).ok()?;
+        if !state.is_member(local)
+            || !state.is_member(peer)
+            || on_newcomer_probation(&state, peer, now_ms)
+        {
+            return None;
+        }
+        let prepared = self.app.prepared_local_hub_card(now_ms).ok().flatten()?;
+        let invite = friend_invite_of_card(prepared.card(), device).ok()?;
+        RoomScopedMemberInviteCard::new(encode_canonical_body(invite.card()).ok()?).ok()
     }
 
     /// Backlog item 7h: whether `peer` is a current member of a Space the
@@ -1137,7 +1146,7 @@ fn local_card(
         profile_revision: profile.revision,
         display_name: profile.display_name,
         issued_at_ms: now_ms,
-        friend_code: local_friend_code(app, now_ms),
+        retired_friend_code: None,
         ext: MemberCardExt {
             photo,
             ..MemberCardExt::default()
@@ -1161,17 +1170,6 @@ fn local_photo(app: &HubApp, account_id: AccountId) -> Option<(ProfileSmallAvata
     let avatar = app.profile_avatar(account_id).ok().flatten()?;
     let photo = MemberPhoto::of(avatar.as_slice())?;
     Some((avatar, photo))
-}
-
-/// Plan slice FF1: the short friend code this device keeps, live at
-/// `now_ms`, as a card carries it.
-fn local_friend_code(app: &HubApp, now_ms: u64) -> Option<MemberFriendCode> {
-    let code = app
-        .short_codes()
-        .current_friend_code(now_ms)
-        .ok()
-        .flatten()?;
-    MemberFriendCode::new(code.as_str().as_bytes().try_into().ok()?)
 }
 
 /// The local account's current profile, kept by this app's member profile

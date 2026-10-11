@@ -1,8 +1,14 @@
 //! Plan slice S47b (ADR 0039): the redacted, device-signed profile one
-//! member shows the other members of one Space -- its display name, since
-//! plan slice FF1 its personal short friend code, so any member can send it
-//! a friend request in one click, and since test round 1, T9 its small
-//! profile photo, as on Discord (owner decision, 2026-09-28).
+//! member shows the other members of one Space -- its display name and,
+//! since test round 1, T9 its small profile photo, as on Discord (owner
+//! decision, 2026-09-28).
+//!
+//! Owner decision R-FRIEND-1 (2026-10-06): a card carries no friend code.
+//! Plan slice FF1 had put the member's short friend code in it; the slot
+//! stays, retired ([`RoomMemberProfileCardUnsigned::retired_friend_code`]),
+//! so cards signed by older builds still decode and verify. A member asks
+//! another for its friend invite over the Space session instead
+//! (`RoomScopedFrameKind::MemberInviteRequest`).
 //!
 //! P-PRESENCE-SCALE section 3: the photo left the card. Its extension region
 //! ([`MemberCardExt`]) names the photo ([`MemberPhoto`]): the BLAKE3 hash of
@@ -116,17 +122,17 @@ pub struct RoomMemberProfileCardUnsigned {
     pub display_name: ProfileDisplayName,
     /// The signing device's clock when it made this card.
     pub issued_at_ms: u64,
-    /// Plan slice FF1: the member's current short friend code, when it has
-    /// a live one: the code other members resolve to send it a friend
-    /// request. Since R-FRIEND-1 it lives a day and is bound to its owner's
-    /// publisher key; a card never carries the permanent friend code.
-    pub friend_code: Option<MemberFriendCode>,
+    /// R-FRIEND-1 took the friend code out of member cards: this build
+    /// always writes `None` and never reads it. The slot stays so cards
+    /// signed by older builds (plan slice FF1) still decode and verify byte
+    /// for byte.
+    pub retired_friend_code: Option<MemberFriendCode>,
     pub ext: MemberCardExt,
 }
 
-/// Plan slice FF1: a short friend code as a member card carries it: ten
-/// characters of Crockford base32, normalized (`0-9`, `A-Z` without
-/// `I`, `L`, `O` and `U`).
+/// Plan slice FF1: a short friend code as a member card signed by an older
+/// build carries it in its retired slot: ten characters of Crockford
+/// base32, normalized (`0-9`, `A-Z` without `I`, `L`, `O` and `U`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberFriendCode([u8; MEMBER_FRIEND_CODE_CHARS]);
 
@@ -181,7 +187,10 @@ impl RoomMemberProfileCardUnsigned {
         if self.issued_at_ms == 0 {
             return Err(RoomMemberProfileCardShapeError::ZeroIssueTime);
         }
-        if self.friend_code.is_some_and(|code| !code.is_valid()) {
+        if self
+            .retired_friend_code
+            .is_some_and(|code| !code.is_valid())
+        {
             return Err(RoomMemberProfileCardShapeError::InvalidFriendCode);
         }
         if self.ext.photo.is_some_and(|photo| !photo.is_valid()) {

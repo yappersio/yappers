@@ -18,6 +18,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
+import { isSendRequestId } from "./pendingSendsBridge";
 import { parseScopedMessageArray, type ScopedMessage } from "./scopedMessageDto";
 import {
   array,
@@ -195,18 +196,22 @@ export async function scopedSendMessage(
   text: string,
   replyTo: string | null = null,
   mentions: readonly string[] = [],
+  requestId: string | null = null,
 ): Promise<ScopedMessageSentResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
   assertOptionalScopedId(replyTo, "replyTo");
   // P-PRESENCE-SCALE D4: the accounts the mention picker picked, each told of the message.
   assertScopedMentions(mentions);
+  if (requestId !== null && !isSendRequestId(requestId)) throw new Error("requestId is invalid");
   return invoke<unknown>("scoped_send_message", {
     spaceId,
     channelId,
     text,
     replyTo,
     ...(mentions.length === 0 ? {} : { mentions: [...mentions] }),
+    // FE-02: the kept send request this message commits; a request sent already answers with it.
+    ...(requestId === null ? {} : { requestId }),
   }).then(parseScopedMessageSentResponse);
 }
 

@@ -6,9 +6,12 @@
 // where they are and count towards the jump pill.
 //
 // Only the reader unpins: a scroll event unpins when it moved up (scrollTop
-// decreased) and ended farther than the threshold. Content growth and the
-// timeline's own writes never decrease scrollTop, so a scroll event that
-// lands between an append and its correction cannot unpin by accident.
+// decreased) and ended farther than the threshold, and the reader was
+// scrolling (`byReader`: a wheel, touch, pointer or navigation key just
+// before). Content growth and the timeline's own writes never decrease
+// scrollTop; content that shrinks under a pinned reader does -- a group
+// re-keyed by an older page starts at its placeholder height and clamps the
+// scroll position -- and that must not read as the reader leaving the newest.
 
 export const PIN_THRESHOLD_PX = 24;
 
@@ -37,11 +40,11 @@ export function bottomTop(metrics: ScrollMetrics): number {
   return Math.max(0, metrics.scrollHeight - metrics.clientHeight);
 }
 
-export function stickOnScroll(state: StickState, metrics: ScrollMetrics): StickState {
+export function stickOnScroll(state: StickState, metrics: ScrollMetrics, byReader = true): StickState {
   if (distanceFromBottom(metrics) <= PIN_THRESHOLD_PX) {
     return { pinned: true, lastTop: metrics.scrollTop, unseen: 0 };
   }
-  const movedUp = metrics.scrollTop < state.lastTop - 0.5;
+  const movedUp = byReader && metrics.scrollTop < state.lastTop - 0.5;
   return { pinned: state.pinned && !movedUp, lastTop: metrics.scrollTop, unseen: state.unseen };
 }
 

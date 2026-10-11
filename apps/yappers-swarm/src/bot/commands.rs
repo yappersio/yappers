@@ -429,7 +429,7 @@ fn delivery_summary(response: &Value) -> Value {
 async fn send_dm(bot: &Bot, a: &Args<'_>) -> CmdResult {
     let response = bot
         .state
-        .send_direct_message(a.str("peer")?, a.str("text")?, None)
+        .send_direct_message_for_request(a.str("peer")?, a.str("text")?, None, None)
         .await?;
     Ok(delivery_summary(&to_json(&response)?))
 }

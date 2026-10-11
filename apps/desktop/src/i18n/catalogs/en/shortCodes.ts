@@ -21,7 +21,7 @@ export function shortCodeErrorMessage(code: string): string | null {
     case "space_codes_full":
       return "You share too many invite codes. Revoke one you no longer need.";
     case "member_friend_code_unavailable":
-      return "They don't share a friend code yet. Ask them for their code.";
+      return "They can't get a friend request from here right now.";
     case "short_code_failed":
       return "The code couldn't be used. Try again.";
     default:

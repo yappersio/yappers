@@ -116,6 +116,9 @@ pub async fn scoped_channel_messages_around(
 /// `reply_to`, a create operation id, makes the message a reply (test round
 /// 1, T20); `mentions`, the account ids the mention picker picked, are told
 /// of it (P-PRESENCE-SCALE D4).
+///
+/// FE-02: `request_id` names the send request whose unsent row the commit
+/// drops; a request sent already answers with its message.
 #[tauri::command]
 pub async fn scoped_send_message(
     space_id: String,
@@ -123,15 +126,17 @@ pub async fn scoped_send_message(
     text: String,
     reply_to: Option<String>,
     mentions: Option<Vec<String>>,
+    request_id: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedMessageSentResponse, CommandError> {
     state
-        .scoped_send_text(
+        .scoped_send_text_for_request(
             space_id,
             channel_id,
             text,
             reply_to,
             mentions.unwrap_or_default(),
+            request_id,
         )
         .await
         .map_err(Into::into)

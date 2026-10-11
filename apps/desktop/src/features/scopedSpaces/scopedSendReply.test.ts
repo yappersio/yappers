@@ -52,13 +52,13 @@ describe("a channel message that answers another (test round 1, T20)", () => {
   it("is sent with the create operation id of the message it answers", async () => {
     vi.mocked(scopedSendMessage).mockResolvedValue(sent("1"));
     await sendScoped({ ...TARGET, replyTo: REPLY }, "yes, noon");
-    expect(scopedSendMessage).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID, "yes, noon", REPLY.targetId, []);
+    expect(scopedSendMessage).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID, "yes, noon", REPLY.targetId, [], null);
   });
 
   it("is sent as no answer without one, as it always was", async () => {
     vi.mocked(scopedSendMessage).mockResolvedValue(sent("1"));
     await sendScoped(TARGET, "hello");
-    expect(scopedSendMessage).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID, "hello", null, []);
+    expect(scopedSendMessage).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID, "hello", null, [], null);
   });
 
   it("keeps its answer through the queue, in its place among the other messages, and through a retry", async () => {
@@ -86,6 +86,7 @@ describe("a channel message that answers another (test round 1, T20)", () => {
   it("shows the pending row quoting the message it answers, as the confirmed one will", () => {
     const row = {
       localId: "local-1",
+      requestId: null,
       key: scopedSendKey(SPACE_ID, CHANNEL_ID),
       target: { ...TARGET, replyTo: REPLY },
       text: "yes, noon",
@@ -107,6 +108,7 @@ describe("a channel message that answers another (test round 1, T20)", () => {
     const own: ComposerReply = { ...REPLY, authorAccountId: SELF, authorName: "", own: true };
     const row = {
       localId: "local-2",
+      requestId: null,
       key: scopedSendKey(SPACE_ID, CHANNEL_ID),
       target: { ...TARGET, replyTo: own },
       text: "correction",

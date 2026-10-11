@@ -62,6 +62,16 @@ export interface ScopedChannelTimelineProps {
   hasOlder: boolean;
   olderStatus: OlderStatus;
   onLoadOlder(): void;
+  /** The page list stops short of the newest message (audit FE-04): newer pages load below. */
+  hasNewer?: boolean;
+  newerStatus?: OlderStatus;
+  onLoadNewer?(): void;
+  /** The jump pill while `hasNewer`: show the newest messages again. */
+  onJumpToNewest?(): void;
+  /** The reader's top row, or null while the timeline follows the newest message. */
+  onReaderRow?(messageId: string | null): void;
+  /** Each change scrolls to the newest message (a send while older messages were shown). */
+  followToken?: number;
   onReachNewest(): void;
   /** The beginning of the channel (`ChannelStart` and its sentence), shown once the oldest page is loaded. */
   head: ReactNode;
@@ -107,6 +117,12 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   hasOlder,
   olderStatus,
   onLoadOlder,
+  hasNewer = false,
+  newerStatus = "idle",
+  onLoadNewer,
+  onJumpToNewest,
+  onReaderRow,
+  followToken = 0,
   onReachNewest,
   head,
   newDividerId,
@@ -276,6 +292,10 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
     () => ({ loading: text.loadingOlder, failed: text.olderFailed, retry: text.retry }),
     [text.loadingOlder, text.olderFailed, text.retry],
   );
+  const newerCopy = useMemo(
+    () => ({ loading: text.loadingNewer, failed: text.newerFailed, retry: text.retry }),
+    [text.loadingNewer, text.newerFailed, text.retry],
+  );
 
   return (
     <MentionEnvironmentProvider names={mentionNames} selfNames={mentionSelf}>
@@ -301,6 +321,13 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
         olderCopy={olderCopy}
         announce={text.newMessagesAnnouncement}
         keepMounted={keepMounted}
+        hasNewer={hasNewer}
+        newerStatus={newerStatus}
+        onLoadNewer={onLoadNewer}
+        newerCopy={newerCopy}
+        onJumpToNewest={onJumpToNewest}
+        onReaderRow={onReaderRow}
+        followToken={followToken}
       />
     </MentionEnvironmentProvider>
   );

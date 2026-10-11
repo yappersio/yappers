@@ -213,5 +213,8 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
 
 [dev-dependencies]
 redb.workspace = true
+# Tests stand for another writer's route commit during the network start
+# (`hub_store::local_route_install_hooks`), which only this feature compiles.
+hub-store = { workspace = true, features = ["test-support"] }
 hub-viewbase = { path = "../../../crates/hub-viewbase" }
 tempfile = "=3.20.0"

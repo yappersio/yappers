@@ -942,6 +942,8 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         // `updateRequired` for the banner, and authoring is refused meanwhile.
         E::UpdateRequired { .. } => ScopedErrorKind::UpdateRequired,
         E::LossBatchTooLarge { .. } => ScopedErrorKind::ChangeTooLarge,
+        E::PendingSend(_) => ScopedErrorKind::StorageUnavailable,
+        E::SendRequestMismatch => ScopedErrorKind::InvalidInput,
         E::Limit(_)
         | E::ControlShape(_)
         | E::Reaction(_)
@@ -1452,7 +1454,29 @@ impl DesktopState {
         reply_to: Option<String>,
         mentions: Vec<String>,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
+        self.scoped_send_text_for_request(space_id, channel_id, text, reply_to, mentions, None)
+            .await
+    }
+
+    /// [`Self::scoped_send_text`] for the send request `request_id` of this
+    /// device's user, when given (FE-02): the commit drops the request's
+    /// unsent row and keeps the message as its receipt in one write, and a
+    /// request that committed already answers with its message and commits
+    /// nothing (`ScopedRoomUseCases::send_text_completing_send`).
+    pub async fn scoped_send_text_for_request(
+        &self,
+        space_id: String,
+        channel_id: String,
+        text: String,
+        reply_to: Option<String>,
+        mentions: Vec<String>,
+        request_id: Option<String>,
+    ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
         let mut trace = CommandTrace::start("send_message");
+        let request_id = request_id
+            .as_deref()
+            .map(super::pending_sends::parse_send_request_id)
+            .transpose()?;
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let reply_to = reply_to
@@ -1475,13 +1499,24 @@ impl DesktopState {
             let scoped = self.app.scoped_rooms();
             let signing = device.signing_device();
             scoped.ensure_writer_lane(signing, room_id, channel_id, now)?;
-            match reply_to {
-                Some(target) => scoped.send_reply(signing, room_id, channel_id, &text, target, now),
-                None => scoped.send_text(signing, room_id, channel_id, &text, now),
+            // A request's send tells its mentions itself, and only when it
+            // authored the message: a receipt's answer tells nobody again.
+            match (request_id, reply_to) {
+                (Some(request_id), reply_to) => scoped
+                    .send_text_completing_send(
+                        signing, room_id, channel_id, &text, reply_to, &mentions, request_id, now,
+                    )
+                    .map(|done| (done.sent, true)),
+                (None, Some(target)) => scoped
+                    .send_reply(signing, room_id, channel_id, &text, target, now)
+                    .map(|sent| (sent, false)),
+                (None, None) => scoped
+                    .send_text(signing, room_id, channel_id, &text, now)
+                    .map(|sent| (sent, false)),
             }
         })();
         device.lock();
-        let sent = result.map_err(map_scoped_room_error)?;
+        let (sent, mentions_told) = result.map_err(map_scoped_room_error)?;
         trace.operation(sent.operation_id.as_bytes());
         // Plan slice S45c: sending ends this device's typing there, best
         // effort.
@@ -1489,7 +1524,9 @@ impl DesktopState {
             .app
             .scoped_rooms()
             .set_typing(room_id, channel_id, false);
-        self.notify_scoped_mentions(room_id, channel_id, sent.operation_id, &mentions);
+        if !mentions_told {
+            self.notify_scoped_mentions(room_id, channel_id, sent.operation_id, &mentions);
+        }
         Ok(ScopedMessageSentResponse {
             message_id: encode_id(sent.message_id.as_bytes()),
             operation_id: encode_id(sent.operation_id.as_bytes()),

@@ -299,7 +299,7 @@ fn additive_migration_preserves_existing_rows_and_retries_an_uncommitted_step() 
     crate::schema_init::fail_next_migration();
     assert!(Store::open(Some(dir.path())).is_err());
     let store = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(crate::CURRENT_SCHEMA_VERSION, 124);
+    assert_eq!(crate::CURRENT_SCHEMA_VERSION, 125);
     assert_eq!(
         store.own_account_backup_versions().state(owner()).unwrap(),
         OwnAccountBackupVersionState::default()

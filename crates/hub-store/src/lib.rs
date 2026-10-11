@@ -58,6 +58,7 @@ mod outbox;
 mod own_account_backup_versions;
 mod own_room_link_keys;
 mod packet_persistence;
+mod pending_sends;
 #[cfg(any(test, feature = "test-support"))]
 mod persisted_rows_fingerprint;
 mod restore_rendezvous_grants;
@@ -244,12 +245,14 @@ pub use governance::{
     MAX_GOVERNANCE_FRONTIER, MAX_GOVERNANCE_OPERATIONS, MAX_GOVERNANCE_PAGE_BYTES,
     PreparedGovernanceDelta, PreparedGovernanceOperation,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use hub_card::local_route_install_hooks;
 pub use hub_card::{
     HubCardPutOutcome, HubCardRepository, HubCardSnapshot, HubCardStoreError,
-    LocalRouteInstallOutcome, LocalTransportRouteInstallReport, MAILBOX_ROUTE_GRACE_MS,
-    MAX_HUB_CARD_BYTES_PER_ACCOUNT, MAX_HUB_CARD_BYTES_TOTAL, MAX_HUB_CARDS_PER_ACCOUNT,
-    MAX_HUB_CARDS_TOTAL, MailboxGraceRouteSnapshot, MailboxPollRoutesSnapshot,
-    PreparedHubCardContact,
+    LOCAL_ROUTE_INSTALL_ATTEMPTS, LocalRouteInstallOutcome, LocalTransportRouteInstallReport,
+    MAILBOX_ROUTE_GRACE_MS, MAX_HUB_CARD_BYTES_PER_ACCOUNT, MAX_HUB_CARD_BYTES_TOTAL,
+    MAX_HUB_CARDS_PER_ACCOUNT, MAX_HUB_CARDS_TOTAL, MailboxGraceRouteSnapshot,
+    MailboxPollRoutesSnapshot, PreparedHubCardContact,
 };
 pub use identity_init::{
     InitialIdentity, LocalIdentity, LocalIdentityKind, PairedIdentity,
@@ -334,6 +337,11 @@ pub use peer_governance_refresh::{
     PeerGovernanceLeftoverCleanup, PeerGovernanceRefresh, PeerGovernanceRefreshRepository,
     PeerGovernanceRefreshState, PeerGovernanceRefreshStoreError,
 };
+pub use pending_sends::{
+    MAX_PENDING_SEND_ERROR_CODE_BYTES, MAX_PENDING_SEND_SEALED_BYTES, MAX_PENDING_SENDS_PER_OWNER,
+    MAX_SEND_RECEIPTS_PER_OWNER, PendingSendError, PendingSendOwner, PendingSendPut,
+    PendingSendRequest, PendingSendRow, PendingSendState, SendReceipt, SendRequestId,
+};
 pub use physical_blobs::{
     MAX_PHYSICAL_BLOB_CLAIMS_PAGE, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
     MAX_PHYSICAL_BLOB_LEASES, MAX_PHYSICAL_BLOB_OWNERS, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM,
@@ -413,12 +421,12 @@ pub use stream_resume_ticket::{
 };
 pub use stream_session::{
     MAX_STREAM_RESUME_TRANSPORT_LEASE_MS, MAX_STREAM_SESSION_PAGE, MAX_STREAM_SESSION_RECORDS,
-    MAX_STREAM_START_LEASE_MS, StreamControl, StreamResumeTransportAttemptLease,
-    StreamResumeTransportLeaseId, StreamResumeTransportLeaseRequest,
-    StreamResumeTransportLeaseToken, StreamSessionAcceptance, StreamSessionPage,
-    StreamSessionRecord, StreamSessionRejection, StreamSessionRepository, StreamSessionRole,
-    StreamSessionState, StreamSessionStop, StreamSessionStoreError, StreamStartAttemptLease,
-    StreamStartLeaseId, StreamStartLeaseToken,
+    MAX_STREAM_SESSION_RECORDS_PER_PEER, MAX_STREAM_START_LEASE_MS, StreamControl,
+    StreamResumeTransportAttemptLease, StreamResumeTransportLeaseId,
+    StreamResumeTransportLeaseRequest, StreamResumeTransportLeaseToken, StreamSessionAcceptance,
+    StreamSessionPage, StreamSessionRecord, StreamSessionRejection, StreamSessionRepository,
+    StreamSessionRole, StreamSessionState, StreamSessionStop, StreamSessionStoreError,
+    StreamStartAttemptLease, StreamStartLeaseId, StreamStartLeaseToken,
 };
 pub use vault::{
     VaultAccessError, VaultKey, VaultRepository, VaultSnapshot, read_vault_records,
@@ -442,7 +450,7 @@ pub use account_view::{
 pub use audio_session::{
     AudioControl, AudioSessionAcceptance, AudioSessionRecord, AudioSessionRejection,
     AudioSessionRepository, AudioSessionRole, AudioSessionState, AudioSessionStop,
-    AudioSessionStoreError, MAX_AUDIO_SESSION_RECORDS,
+    AudioSessionStoreError, MAX_AUDIO_SESSION_RECORDS, MAX_AUDIO_SESSION_RECORDS_PER_PEER,
 };
 pub use local_diagnostics::{
     LocalDiagnosticDirection, LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation,

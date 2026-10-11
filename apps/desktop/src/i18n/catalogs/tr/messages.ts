@@ -310,6 +310,8 @@ export const messagesMessages: MessageCatalog["messages"] = {
         return "Mesaj çok büyük.";
       case "packet_network_unavailable":
         return "Mesaj bu cihazda sıraya alınamadı.";
+      case "pending_sends_full":
+        return "Gönderilmeyi bekleyen çok fazla mesaj var. Önce bazılarını gönder ya da sil.";
       case "packet_delivery_failed":
         return "Mesajın gönderilemedi; taslağın hâlâ burada.";
       default:

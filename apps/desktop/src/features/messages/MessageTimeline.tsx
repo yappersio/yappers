@@ -409,6 +409,13 @@ export function MessageTimeline({
     [peer.name, text],
   );
 
+  // The reader's top row: stale DMs there are read again after a change (audit FE-01).
+  const readerRow = useCallback(
+    (deliveryId: string | null) =>
+      conversationQueryAdapter.noteReader(accountId, peer.accountId, deliveryId),
+    [accountId, peer.accountId],
+  );
+
   // The two people a "@name" can name here, and the reader's own name (a message that mentions it
   // is tinted).
   const mentionNames = useMemo(() => [selfName, peer.name], [peer.name, selfName]);
@@ -441,6 +448,7 @@ export function MessageTimeline({
         announce={announce}
         highlightKey={highlightKey}
         onHighlightEnd={onHighlightEnd}
+        onReaderRow={readerRow}
       />
     </MentionEnvironmentProvider>
   );
@@ -690,6 +698,11 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const refreshConversation = useCallback(() => {
     void conversationQueryAdapter.refreshNewest(accountId, message.peerAccountId);
   }, [accountId, message.peerAccountId]);
+  // An edit shows on an older page too: the page around the DM is read again (audit FE-01).
+  const refreshEdited = useCallback(() => {
+    const { deliveryId, peerAccountId } = message;
+    void conversationQueryAdapter.refreshAfterChange(accountId, peerAccountId, deliveryId);
+  }, [accountId, message.deliveryId, message.peerAccountId]);
   const requestDelete = useCallback(
     (from?: { shiftKey: boolean }) => {
       void confirm(
@@ -816,7 +829,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
         peerAccountId={message.peerAccountId}
         deliveryId={message.deliveryId}
         initial={message.text}
-        onSaved={refreshConversation}
+        onSaved={refreshEdited}
         onDone={endEdit}
       />
     ) : (

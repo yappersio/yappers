@@ -34,7 +34,14 @@ import { ScopedChannelStart } from "./ScopedChannelStart";
 import { ScopedChannelTimeline } from "./ScopedChannelTimeline";
 import { ScopedComposer } from "./ScopedComposer";
 import { ScopedErrorCode } from "./ScopedSpacesEmpty";
-import { loadOlderScopedChannelMessages, loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
+import {
+  attachScopedChannelNewest,
+  keepScopedRows,
+  loadNewerScopedChannelMessages,
+  loadOlderScopedChannelMessages,
+  loadScopedChannelMessages,
+  noteScopedReader,
+} from "./scopedChannelMessagesQuery";
 import {
   pendingScopedMessage,
   scopedSendKey,
@@ -53,6 +60,8 @@ import { scopedLastEditable, scopedNewDividerId } from "./scopedTimelineAdapter"
 export const SKELETON_DELAY_MS = 150;
 
 const SKELETON_GROUPS = 8;
+
+const NO_PENDING: readonly ScopedMessage[] = [];
 
 /**
  * How an experience's concept draws an empty channel: Sky's welcome under a
@@ -117,6 +126,15 @@ export interface ScopedChannelViewProps {
  * holds them; a confirmed message keeps its pending row's key, so the row
  * stays where it is.
  *
+ * The page list is a bounded window (audit FE-04, `scopedMessageWindow.ts`).
+ * After paging far up it stops short of the newest message (`hasNewer`): newer
+ * pages load below as the reader scrolls down, the jump pill shows the newest
+ * again, nothing is marked read and no pending row shows until it does, and a
+ * send shows the newest at once. The view reports the reader's top row and
+ * the rows a trim must keep (the edit, a highlighted jump target), so a trim
+ * never takes what the reader sees and the rows there are read again when a
+ * change makes them stale (audit FE-01).
+ *
  * The floating composers of some concepts sit over the history: the view
  * publishes the composer's height (`--space-composer-block`), so the
  * skins inset the history by it and a growing composer (the edit strip,
@@ -148,6 +166,10 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   const channelId = channel.channelId;
   const data = entry?.kind === "messages" ? entry : null;
   const pages = useMemo(() => data?.messages ?? [], [data]);
+  // The window stops short of the newest message (the reader paged far up).
+  const detached = data?.hasNewer === true;
+  // Which way a page is loading, if one is.
+  const paging = entry?.status === "loadingMore" ? (data?.paging === "newer" ? "newer" : "older") : null;
 
   // The sends the backend has not confirmed yet, until the page holds them.
   const pendingRows = useScopedPendingRows(spaceId, channelId);
@@ -162,6 +184,8 @@ export const ScopedChannelView = memo(function ScopedChannelView({
     // `shownRows` follows `shownKey`.
     [accountId, shownKey],
   );
+  // Pending rows belong at the newest end, which a window short of it does not show.
+  const timelinePending = detached ? NO_PENDING : pending;
   useEffect(() => {
     scopedSendQueue.settle(scopedSendKey(spaceId, channelId), pageIds);
   }, [channelId, pageIds, spaceId]);
@@ -172,7 +196,8 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   const [olderStatus, setOlderStatus] = useState<OlderStatus>("idle");
   const [editingId, setEditingId] = useState<string | null>(null);
   const lastMarked = useRef<string | null>(null);
-  const newestOperationId = pages[0]?.createOperationId ?? null;
+  // Short of the newest message, nothing shown is the newest: nothing is marked read.
+  const newestOperationId = detached ? null : (pages[0]?.createOperationId ?? null);
   useLayoutEffect(() => {
     if (!TRACE_LATENCY || newestOperationId === null) return;
     const newest = id8(newestOperationId);
@@ -236,10 +261,51 @@ export const ScopedChannelView = memo(function ScopedChannelView({
       setOlderStatus(latest?.status === "error" ? "error" : "idle");
     });
   }, [channelId, spaceId]);
-  const retry = useCallback(() => void loadScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId), [
-    channelId,
-    spaceId,
-  ]);
+  const [newerStatus, setNewerStatus] = useState<OlderStatus>("idle");
+  const loadNewer = useCallback(() => {
+    setNewerStatus("loading");
+    void loadNewerScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId).then(() => {
+      const latest = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
+      setNewerStatus(latest?.status === "error" ? "error" : "idle");
+    });
+  }, [channelId, spaceId]);
+  // The jump pill while the window stops short of the newest message (the timeline follows).
+  const jumpToNewest = useCallback(
+    () => void attachScopedChannelNewest(scopedSpaceQueryStore, spaceId, channelId),
+    [channelId, spaceId],
+  );
+  // A send while older messages are shown, a channel opened again on such a window (the
+  // timeline opens at the bottom), a retry there: the newest messages, followed to the bottom.
+  const [followToken, setFollowToken] = useState(0);
+  const showNewest = useCallback(() => {
+    jumpToNewest();
+    setFollowToken((token) => token + 1);
+  }, [jumpToNewest]);
+  const retry = useCallback(() => {
+    const latest = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
+    if (latest?.kind === "messages" && latest.hasNewer === true) showNewest();
+    else void loadScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId);
+  }, [channelId, showNewest, spaceId]);
+  useLayoutEffect(() => {
+    const cached = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
+    if (cached?.kind === "messages" && cached.hasNewer === true) showNewest();
+  }, [channelId, showNewest, spaceId]);
+  const pendingCount = pendingRows.length;
+  const seenPending = useRef(pendingCount);
+  const detachedRef = useRef(detached);
+  detachedRef.current = detached;
+  useLayoutEffect(() => {
+    const grew = pendingCount > seenPending.current;
+    seenPending.current = pendingCount;
+    if (grew && detachedRef.current) showNewest();
+  }, [pendingCount, showNewest]);
+
+  // The reader's top row: a trim keeps clear of it, and stale rows there are read again. The
+  // note outlives a hidden scene (its scroll position comes back with it).
+  const readerRow = useCallback(
+    (messageId: string | null) => noteScopedReader(scopedSpaceQueryStore, spaceId, channelId, messageId),
+    [channelId, spaceId],
+  );
 
   const editing: ScopedMessage | null =
     editingId === null ? null : (pages.find((message) => message.messageId === editingId) ?? null);
@@ -247,6 +313,12 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   useEffect(() => {
     if (editingId !== null && editing === null && phase === "ready") setEditingId(null);
   }, [editing, editingId, phase]);
+  // The message being edited and a highlighted jump target stay through a trim.
+  useEffect(() => {
+    const kept = [editingId, highlightId].filter((id): id is string => id !== null);
+    keepScopedRows(scopedSpaceQueryStore, spaceId, channelId, kept);
+    return () => keepScopedRows(scopedSpaceQueryStore, spaceId, channelId, []);
+  }, [channelId, editingId, highlightId, spaceId]);
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
   const edit = useCallback((message: ScopedMessage) => setEditingId(message.messageId), []);
@@ -287,7 +359,8 @@ export const ScopedChannelView = memo(function ScopedChannelView({
     return () => observer.disconnect();
   }, [phase]);
 
-  const degraded = entry?.status === "error" && pages.length > 0 && olderStatus !== "error";
+  const degraded =
+    entry?.status === "error" && pages.length > 0 && olderStatus !== "error" && newerStatus !== "error";
   // Space channel messages are end-to-end encrypted with the channel's keys and sync between members' devices.
   const securityNote = useMemo<ChatSecurityWording>(
     () => ({
@@ -343,11 +416,17 @@ export const ScopedChannelView = memo(function ScopedChannelView({
             canPin={canPin}
             canReact={canReact}
             messages={pages}
-            pending={pending}
+            pending={timelinePending}
             rowKeys={sendAliases}
             hasOlder={data?.nextCursor !== null && data?.nextCursor !== undefined}
-            olderStatus={entry?.status === "loadingMore" ? "loading" : olderStatus}
+            olderStatus={paging === "older" ? "loading" : olderStatus}
             onLoadOlder={loadOlder}
+            hasNewer={detached}
+            newerStatus={paging === "newer" ? "loading" : newerStatus}
+            onLoadNewer={loadNewer}
+            onJumpToNewest={jumpToNewest}
+            onReaderRow={readerRow}
+            followToken={followToken}
             onReachNewest={markRead}
             head={head}
             newDividerId={divider?.id ?? null}

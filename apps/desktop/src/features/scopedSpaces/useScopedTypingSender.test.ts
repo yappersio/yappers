@@ -14,6 +14,7 @@ function row(channelId: string, localId: string): PendingSend<ScopedSendTarget> 
   const target = { spaceId: SPACE, channelId };
   return {
     localId,
+    requestId: null,
     key: scopedSendKey(SPACE, channelId),
     target,
     text: localId,

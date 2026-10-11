@@ -998,6 +998,47 @@ impl Store {
         commit_room_scoped_admission_inner(self, batch, work_limit, AdmissionFault::None)
     }
 
+    /// [`Self::commit_room_scoped_admission`] for the message a send request
+    /// commits (FE-02): the same write drops the request's unsent row and
+    /// keeps `receipt` as its answer. A request that committed already is
+    /// refused with [`crate::PendingSendError::AlreadySent`] and writes
+    /// nothing, so no request commits a second message.
+    pub fn commit_room_scoped_admission_completing_send(
+        &self,
+        batch: &RoomScopedAdmissionBatch,
+        work_limit: u64,
+        request: crate::PendingSendRequest,
+        receipt: crate::SendReceipt,
+    ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
+        check_work_limit(batch, work_limit)?;
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        configure_durable_write(&mut write)?;
+        let committed =
+            commit_batch_in_transaction(&write, batch, AdmissionFault::None).and_then(|outcome| {
+                crate::pending_sends::complete_pending_send_in_write(&write, request, receipt)?;
+                Ok(outcome)
+            });
+        match committed {
+            Ok(outcome) => {
+                commit_durable_write(self, write)?;
+                if !batch.index.is_empty()
+                    || outcome
+                        .operations
+                        .iter()
+                        .chain(&outcome.objects)
+                        .any(|item| *item == RoomScopedAdmissionItem::Inserted)
+                {
+                    self.note_mirror_source_change(Some(batch.room_id));
+                }
+                Ok(outcome)
+            }
+            Err(error) => {
+                write.abort().map_err(StoreError::from)?;
+                Err(error)
+            }
+        }
+    }
+
     /// Local attachment-origin admission and its exact own custody commit in
     /// one writer. The caller retains a verified filesystem TempTag throughout.
     pub fn commit_room_scoped_attachment_origin(
@@ -2006,6 +2047,10 @@ pub enum RoomScopedAdmissionError {
     Governance(#[from] crate::GovernanceStoreError),
     #[error(transparent)]
     Physical(#[from] crate::PhysicalBlobStoreError),
+    /// FE-02: the send request this commit completes committed already, or
+    /// its rows could not be read; nothing was written.
+    #[error(transparent)]
+    PendingSend(#[from] crate::PendingSendError),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]

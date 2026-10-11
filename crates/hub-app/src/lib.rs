@@ -314,8 +314,8 @@ pub use friend_ingress::{FriendIngressError, FriendRequestIngress};
 pub use friend_packet_authoring::{FriendPacketAuthoring, FriendPacketAuthoringError};
 pub use friend_packet_ingress::{FriendPacketIngress, FriendPacketIngressError};
 pub use friend_packet_outbound::{
-    FriendPacketDelivery, FriendPacketOutboundError, enqueue_friend_packet_for_retry,
-    retry_friend_deliveries, send_friend_packet,
+    FriendPacketDelivery, FriendPacketOutboundError, enqueue_friend_packet_completing_send,
+    enqueue_friend_packet_for_retry, retry_friend_deliveries, send_friend_packet,
 };
 pub use friend_private_decision::{
     FriendBlockOutcome, FriendPrivateDecisionAuthoring, FriendPrivateDecisionError,
@@ -486,15 +486,15 @@ pub use scoped_room::{
     ScopedModerationLogPage, ScopedModerationLogRow, ScopedNewcomerRestriction,
     ScopedOutgoingAttachment, ScopedPeerLink, ScopedProjectionError, ScopedPrunePreview,
     ScopedPurgePreview, ScopedPurgeWindow, ScopedReactionSummary, ScopedReadMarkerError,
-    ScopedReplyState, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases,
-    ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError, ScopedSessionVisibility,
-    ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan, ScopedSpaceCreated,
-    ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage, ScopedSpaceModeration,
-    ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle,
-    ScopedSyncingSpace, ScopedSyncingState, ScopedTypingChange, ScopedVoiceLinkRetry,
-    ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
-    establish_and_join_scoped_session, scoped_attachment_caption, scoped_session_accept,
-    scoped_session_initiate, spawn_scoped_sync,
+    ScopedReplyState, ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError,
+    ScopedRoomUseCases, ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError,
+    ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan,
+    ScopedSpaceCreated, ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage,
+    ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError,
+    ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTypingChange,
+    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError,
+    ScopedVoiceParticipant, establish_and_join_scoped_session, scoped_attachment_caption,
+    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
 };
 pub use scoped_room::{
     MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,

@@ -108,6 +108,7 @@ const NETWORK_COLD_START_MS = 5_000;
 const SCOPED_READ_FAILURES = {
   scoped_space_channels: "scoped_storage_unavailable",
   scoped_channel_messages: "scoped_internal",
+  scoped_channel_messages_around: "scoped_internal",
   scoped_space_members_page: "scoped_not_member",
   scoped_space_roles: "scoped_rejected",
   scoped_space_moderation: "scoped_rejected",

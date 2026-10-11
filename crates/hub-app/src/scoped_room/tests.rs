@@ -4970,3 +4970,5 @@ fn an_authored_commit_is_durable_at_once_and_flushes_what_was_relayed() {
     assert_eq!(store.relayed_dirty_since(), None);
     assert_eq!(store.relayed_unflushed_commits(), 0);
 }
+
+mod send_request_tests;

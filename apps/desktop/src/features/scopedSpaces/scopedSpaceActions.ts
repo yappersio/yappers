@@ -7,6 +7,9 @@
 // synthetic row themselves (the frontend rule "Optimistic UI may express pending
 // intent, never unproven durable outcome"; the brief's own "never render a
 // sent message before the backend confirms it and the store refetches").
+// An edit or a delete also reads again the rows around its message when the
+// newest page does not hold them (audit FE-01): an older loaded page shows
+// the new text or the tombstone as soon as the action completes.
 // Callers track their own local pending/error UI state around the returned
 // result; nothing here touches component state.
 
@@ -26,6 +29,7 @@ import { uiSound } from "../../app/sounds/uiSounds";
 import {
   loadScopedChannelMessages,
   markScopedChannelRead,
+  revalidateScopedChannelMessage,
 } from "./scopedChannelMessagesQuery";
 import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "./scopedSpaceQueries";
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
@@ -84,7 +88,7 @@ export async function editScopedMessageAction(
 ): Promise<ScopedActionResult> {
   try {
     await scopedEditMessage(spaceId, channelId, createOperationId, text);
-    await loadScopedChannelMessages(store, spaceId, channelId);
+    await refreshScopedMessage(store, spaceId, channelId, createOperationId);
     return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };
@@ -99,12 +103,23 @@ export async function deleteScopedMessageAction(
 ): Promise<ScopedActionResult> {
   try {
     await scopedDeleteMessage(spaceId, channelId, createOperationId);
-    await loadScopedChannelMessages(store, spaceId, channelId);
+    await refreshScopedMessage(store, spaceId, channelId, createOperationId);
     uiSound("deleted");
     return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };
   }
+}
+
+/** The newest page, then the rows around one changed message when that page does not hold them. */
+async function refreshScopedMessage(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+  createOperationId: string,
+): Promise<void> {
+  await loadScopedChannelMessages(store, spaceId, channelId);
+  await revalidateScopedChannelMessage(store, spaceId, channelId, { createOperationId });
 }
 
 /**

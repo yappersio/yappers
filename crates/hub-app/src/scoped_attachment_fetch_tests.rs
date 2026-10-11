@@ -633,6 +633,15 @@ mod sibling_avatar_tests;
 #[path = "scoped_attachment_fetch_tests/departed_author_tests.rs"]
 mod departed_author_tests;
 
+#[path = "scoped_attachment_fetch_tests/author_device_tests.rs"]
+mod author_device_tests;
+
+#[path = "scoped_attachment_fetch_tests/edited_message_tests.rs"]
+mod edited_message_tests;
+
+#[path = "scoped_attachment_fetch_tests/own_device_tests.rs"]
+mod own_device_tests;
+
 /// `create_operation_id`'s current first attachment reference, as `app`'s
 /// own account currently resolves it -- `None` if the message itself is not
 /// yet known, not yet resolvable, or carries no attachments at all.

@@ -278,7 +278,13 @@ impl Degradations {
 /// half of it to all of it, so devices that failed together do not retry in
 /// step.
 pub(crate) fn optional_retry_delay(failures: u32) -> Duration {
-    let base = capped_doubling(failures, OPTIONAL_RETRY_BASE, 16, OPTIONAL_RETRY_CAP);
+    jittered_retry_delay(failures, OPTIONAL_RETRY_BASE, OPTIONAL_RETRY_CAP)
+}
+
+/// The wait before the `failures`th retry: doubling from `first` up to
+/// `cap`, then somewhere from half of it to all of it.
+pub(crate) fn jittered_retry_delay(failures: u32, first: Duration, cap: Duration) -> Duration {
+    let base = capped_doubling(failures, first, 16, cap);
     let half_ms = u64::try_from(base.as_millis() / 2).unwrap_or(u64::MAX);
     let mut bytes = [0_u8; 8];
     let jitter_ms = if OsEntropy.fill(&mut bytes).is_ok() {
@@ -956,6 +962,13 @@ impl AccountNetworkRuntime {
     /// failure is theirs to see.
     pub(crate) fn scoped_sessions(&self) -> AccountScopedSessions {
         AccountScopedSessions::new(ScopedRoomSessionClient::clone(&self.scoped_room_sessions))
+    }
+
+    /// R-FRIEND-1: a cheap clone of this runtime's scoped session client, which
+    /// short codes ask a Space member's device for its friend invite through
+    /// (`crate::AccountShortCodeClient::member_friend_invite`).
+    pub(crate) fn scoped_room_session_client(&self) -> ScopedRoomSessionClient {
+        ScopedRoomSessionClient::clone(&self.scoped_room_sessions)
     }
 
     /// Test round 1, T8: the Space-name display hint a link to `room_id`

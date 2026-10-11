@@ -140,6 +140,22 @@ export function wordFilterHandlers(context, messages) {
     return message.authorAccountId === context.localAccountId() || canModerate(space);
   }
 
+  /** A page as the local account reads it: held messages only where it may see them, masks applied. */
+  function readable(args, page) {
+    const space = context.memberSpace(args.spaceId);
+    const rule = ruleOf(space.spaceId);
+    return {
+      ...page,
+      messages: page.messages
+        .filter((message) => visibleTo(space, message))
+        .map((message) =>
+          message.content.kind === "available" && message.content.text !== null
+            ? { ...message, content: { ...message.content, text: masked(rule, message.content.text) } }
+            : message,
+        ),
+    };
+  }
+
   function screen(space, text) {
     const matches = matchesOf(ruleOf(space.spaceId), text);
     return { blocked: labelsOf(matches, "block"), held: labelsOf(matches, "hold") };
@@ -276,19 +292,10 @@ export function wordFilterHandlers(context, messages) {
 
     // The messages a device reads: held ones only for their author and moderators, masks applied.
     async scoped_channel_messages(args) {
-      const page = await messages.scoped_channel_messages(args);
-      const space = context.memberSpace(args.spaceId);
-      const rule = ruleOf(space.spaceId);
-      return {
-        ...page,
-        messages: page.messages
-          .filter((message) => visibleTo(space, message))
-          .map((message) =>
-            message.content.kind === "available" && message.content.text !== null
-              ? { ...message, content: { ...message.content, text: masked(rule, message.content.text) } }
-              : message,
-          ),
-      };
+      return readable(args, await messages.scoped_channel_messages(args));
+    },
+    async scoped_channel_messages_around(args) {
+      return readable(args, await messages.scoped_channel_messages_around(args));
     },
 
     // A send the filter blocks is refused whichever command it comes through; one it holds is sent held.

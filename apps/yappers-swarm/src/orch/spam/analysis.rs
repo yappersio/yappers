@@ -411,7 +411,11 @@ fn sybil(inputs: &Inputs<'_>) -> VectorReport {
             ))
             .or_insert((0, 0, 0, request.expected.clone()));
         entry.0 += 1;
-        if request.outcome != "sent" {
+        // R-FRIEND-1: a Space path request whose target's device handed out
+        // no friend invite was stopped on the target's side, by the gate the
+        // plan names, not by the spammer's client.
+        let refused_by_target = request.outcome.contains("member_friend_code_unavailable");
+        if request.outcome != "sent" && !refused_by_target {
             *client_refused
                 .entry(format!(
                     "{} ({})",
@@ -427,16 +431,19 @@ fn sybil(inputs: &Inputs<'_>) -> VectorReport {
                 .or_default() += 1;
             continue;
         }
-        entry.1 += 1;
+        if !refused_by_target {
+            entry.1 += 1;
+        }
         report.attempts += 1;
         cpu_ms += request.cpu_ms.unwrap_or(0);
         first = first.min(request.started_at.unwrap_or(u64::MAX));
         last = last.max(request.finished_at.unwrap_or(0));
         let spammer_id = inputs.account(&request.spammer).unwrap_or_default();
-        let arrived = request.arrived_at.is_some()
-            || listed
-                .get(&request.target)
-                .is_some_and(|listed| listed.contains(spammer_id));
+        let arrived = !refused_by_target
+            && (request.arrived_at.is_some()
+                || listed
+                    .get(&request.target)
+                    .is_some_and(|listed| listed.contains(spammer_id)));
         if arrived {
             entry.2 += 1;
             report.delivered += 1;
@@ -470,7 +477,7 @@ fn sybil(inputs: &Inputs<'_>) -> VectorReport {
     let planned = inputs.record.requests.len() as u64;
     if planned == 0 || report.attempts * 2 < planned {
         report.failures.push(format!(
-            "not measured: the spammers' clients sent {} of {planned} planned requests",
+            "not measured: {} of {planned} planned requests reached a target's gate",
             report.attempts
         ));
     }

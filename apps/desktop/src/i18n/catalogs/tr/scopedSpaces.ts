@@ -83,6 +83,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   timelineLabel: (channelName: string) => `${channelName} kanalındaki mesajlar`,
   loadOlder: "Eskileri yükle",
   loadingOlder: "Daha eski mesajlar yükleniyor…",
+  loadingNewer: "Daha yeni mesajlar yükleniyor…",
 
   editedMarker: "(düzenlendi)",
   // Space'in çift tiki (plan dilimi M07e2, sahip kararı 57): mesajın
@@ -564,6 +565,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   newMessagesDivider: "Yeni mesajlar",
   newMessagesAnnouncement: (count: number) => `${count} yeni mesaj`,
   olderFailed: "Eski mesajlar yüklenemedi.",
+  newerFailed: "Yeni mesajlar yüklenemedi.",
   messageActions: "Mesaj işlemleri",
   copyText: "Metni kopyala",
   deleteMessageTitle: "Bu mesaj silinsin mi?",
@@ -676,7 +678,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
       case "peer_needs_update":
         return "Karşı taraf bunun için Yappers'ı güncellemeli.";
       case "scoped_storage_unavailable":
+      case "pending_send_storage_failed":
         return "Yerel depolama şu anda bu cihazda kullanılamıyor.";
+      case "pending_sends_full":
+        return "Gönderilmeyi bekleyen çok fazla mesaj var. Önce bazılarını gönder ya da sil.";
       case "scoped_audio_unavailable":
         return "Bu cihazın mikrofonları ve hoparlörleri şu anda listelenemiyor. Birinin bağlı olduğunu kontrol et, sonra yeniden dene.";
       case "scoped_word_filter_blocked":
