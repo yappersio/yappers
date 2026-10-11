@@ -47,6 +47,8 @@ use super::{
 
 const THUMBS_UP: &str = "\u{1f44d}";
 
+#[path = "equivocation_peer_tests.rs"]
+mod equivocation_peer_tests;
 #[path = "moderation_log_tests.rs"]
 mod moderation_log_tests;
 #[path = "targeted_invites_tests.rs"]
