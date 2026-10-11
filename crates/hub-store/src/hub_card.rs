@@ -336,19 +336,42 @@ impl<'store> HubCardRepository<'store> {
         Ok(outcome)
     }
 
+    /// Installs this device's own HubCard with its device route in one write.
+    ///
+    /// The install is prepared from a read and applied in a later write that
+    /// checks nothing it read changed. Every route row shares one table
+    /// state, so another writer's commit in between -- a peer's or a
+    /// sibling's route taken in from the mailbox, a dial's expiry tombstone
+    /// -- fails that check although this install is still valid. Such a
+    /// concurrent change is prepared again from the current rows, up to
+    /// [`LOCAL_ROUTE_INSTALL_ATTEMPTS`] times (swarm spam run 3: a device
+    /// restarting into a full mailbox failed its network start on it).
     pub fn put_current_local_route_with_route(
         &self,
         validated_manifest: &ValidatedManifest,
         verified_card: &CryptographicallyVerifiedHubCard,
         now_ms: u64,
     ) -> Result<LocalTransportRouteInstallReport, HubCardStoreError> {
-        let prepared = prepare_local_transport_route_install(
-            self.store,
-            validated_manifest,
-            verified_card,
-            now_ms,
-        )?;
-        apply_local_transport_route_install(self.store, &prepared, false)
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let prepared = prepare_local_transport_route_install(
+                self.store,
+                validated_manifest,
+                verified_card,
+                now_ms,
+            )?;
+            #[cfg(any(test, feature = "test-support"))]
+            local_route_install_hooks::run_before_apply(
+                self.store,
+                verified_card.card().unsigned.account_id,
+            );
+            match apply_local_transport_route_install(self.store, &prepared, false) {
+                Err(error)
+                    if error.is_concurrent_change() && attempts < LOCAL_ROUTE_INSTALL_ATTEMPTS => {}
+                applied => return applied,
+            }
+        }
     }
 
     /// Persist a peer HubCard whose authority was derived from a bounded
@@ -805,6 +828,58 @@ impl<'store> HubCardRepository<'store> {
         local_route::apply_checked_removal_in_write(checked_route)?;
         write.commit().map_err(StoreError::from)?;
         Ok(removed)
+    }
+}
+
+/// How often [`HubCardRepository::put_current_local_route_with_route`]
+/// prepares an install again after another writer's concurrent commit.
+pub const LOCAL_ROUTE_INSTALL_ATTEMPTS: usize = 4;
+
+/// Test seam: runs a hook between preparing and applying a local route
+/// install, standing for another writer's commit in that window.
+#[cfg(any(test, feature = "test-support"))]
+pub mod local_route_install_hooks {
+    use std::{
+        collections::BTreeMap,
+        sync::{Mutex, MutexGuard, OnceLock, PoisonError},
+    };
+
+    use hub_core::ids::AccountId;
+
+    use crate::Store;
+
+    type Hook = Box<dyn FnMut(&Store) + Send>;
+    type Hooks = BTreeMap<AccountId, (usize, Hook)>;
+
+    static HOOKS: OnceLock<Mutex<Hooks>> = OnceLock::new();
+
+    fn hooks() -> MutexGuard<'static, Hooks> {
+        HOOKS
+            .get_or_init(|| Mutex::new(BTreeMap::new()))
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `hook` before each of the next `times` applies of `account_id`'s
+    /// own route install.
+    pub fn set_before_apply(account_id: AccountId, times: usize, hook: Hook) {
+        hooks().insert(account_id, (times, hook));
+    }
+
+    /// How many runs of `account_id`'s hook are left.
+    #[must_use]
+    pub fn remaining(account_id: AccountId) -> usize {
+        hooks().get(&account_id).map_or(0, |(times, _)| *times)
+    }
+
+    pub(crate) fn run_before_apply(store: &Store, account_id: AccountId) {
+        let Some((times, mut hook)) = hooks().remove(&account_id) else {
+            return;
+        };
+        hook(store);
+        if times > 1 {
+            hooks().insert(account_id, (times - 1, hook));
+        }
     }
 }
 
@@ -3017,6 +3092,19 @@ pub enum HubCardStoreError {
     Corrupt(&'static str),
 }
 
+impl HubCardStoreError {
+    /// Whether another writer's commit invalidated a prepared install after
+    /// it was prepared: preparing it again from the current rows may succeed.
+    #[must_use]
+    pub const fn is_concurrent_change(&self) -> bool {
+        match self {
+            Self::PreparedStateChanged => true,
+            Self::DeviceRoute(error) => error.is_concurrent_change(),
+            _ => false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3050,13 +3138,20 @@ mod tests {
         account_id: AccountId,
         root: RootSigningKey,
         device_a: DeviceKeyBundle,
+        device_b: DeviceKeyBundle,
         governance: Vec<RootGovernanceEnvelope>,
         manifest: ValidatedManifest,
     }
 
     impl LocalInstallFixture {
         fn new() -> Self {
-            let root = AccountMnemonic::generate(&mut PatternEntropy(80))
+            Self::with_root(80)
+        }
+
+        /// A fixture whose account comes from `root_seed`: tests that hook an
+        /// account's installs keep their own account.
+        fn with_root(root_seed: u8) -> Self {
+            let root = AccountMnemonic::generate(&mut PatternEntropy(root_seed))
                 .expect("mnemonic")
                 .derive_root_signing_key()
                 .expect("root");
@@ -3100,6 +3195,7 @@ mod tests {
                 account_id: root.account_id(),
                 root,
                 device_a,
+                device_b,
                 governance,
                 manifest,
             }
@@ -4016,6 +4112,88 @@ mod tests {
         ));
         assert_eq!(fixture.selected(&store), old_binding);
         assert_eq!(fixture.raw_route(&store), old_route);
+    }
+
+    /// Swarm spam run 3: another writer's route commit between the install's
+    /// prepare and apply -- here a sibling's route, as the mailbox brings
+    /// peers' and siblings' routes in while the network starts -- makes the
+    /// install prepare again from the current rows instead of failing with
+    /// `RouteChanged`; a change on every attempt still fails after the bound.
+    #[test]
+    fn local_transport_route_install_prepares_again_after_a_concurrent_route_commit() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = LocalInstallFixture::with_root(140);
+        let store = Store::open(Some(temp.path())).expect("store");
+        fixture.install(&store);
+        let authority = validate_complete_governance(fixture.account_id, &fixture.governance)
+            .expect("governance")
+            .authority_snapshot()
+            .expect("authority");
+        let sibling_routes = (1..=u64::try_from(LOCAL_ROUTE_INSTALL_ATTEMPTS).unwrap() + 1)
+            .map(|generation| {
+                LocalInstallFixture::binding(&fixture.account_id, &fixture.device_b, generation)
+            })
+            .collect::<Vec<_>>();
+        let sibling_selector = crate::DeviceRouteSelector {
+            account_id: fixture.account_id,
+            device_id: fixture.device_b.device_id(),
+            device_generation: fixture.device_b.generation(),
+        };
+
+        let concurrent = {
+            let authority = authority.clone();
+            let mut routes = sibling_routes.clone().into_iter();
+            move |store: &Store| {
+                let route = routes.next().expect("one sibling route per apply");
+                store
+                    .device_routes()
+                    .admit(&authority, &route, 2)
+                    .expect("concurrent sibling route");
+            }
+        };
+        local_route_install_hooks::set_before_apply(fixture.account_id, 1, Box::new(concurrent));
+        let rotated_binding =
+            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 2);
+        let rotated = fixture.card(rotated_binding.clone(), 2, 89);
+        let report = store
+            .hub_cards()
+            .put_current_local_route_with_route(&fixture.manifest, &rotated, 2)
+            .expect("the install prepares again after the concurrent commit");
+        assert_eq!(local_route_install_hooks::remaining(fixture.account_id), 0);
+        assert_eq!(
+            report.route,
+            LocalRouteInstallOutcome::Installed(HubCardPutOutcome::Updated)
+        );
+        assert_eq!(fixture.selected(&store), rotated_binding);
+        assert_eq!(
+            store
+                .device_routes()
+                .state(sibling_selector)
+                .expect("sibling read")
+                .expect("sibling route")
+                .selected_envelope(),
+            Some(&sibling_routes[0])
+        );
+
+        // A writer that commits before every apply is not waited out forever.
+        let mut later = sibling_routes.into_iter().skip(1);
+        local_route_install_hooks::set_before_apply(
+            fixture.account_id,
+            LOCAL_ROUTE_INSTALL_ATTEMPTS,
+            Box::new(move |store: &Store| {
+                store
+                    .device_routes()
+                    .admit(&authority, &later.next().expect("route"), 3)
+                    .expect("concurrent sibling route");
+            }),
+        );
+        let error = store
+            .hub_cards()
+            .put_current_local_route_with_route(&fixture.manifest, &rotated, 3)
+            .expect_err("a change before every apply exhausts the attempts");
+        assert!(error.is_concurrent_change(), "{error:?}");
+        assert_eq!(local_route_install_hooks::remaining(fixture.account_id), 0);
+        assert_eq!(fixture.selected(&store), rotated_binding);
     }
 
     #[test]

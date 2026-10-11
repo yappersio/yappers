@@ -113,6 +113,29 @@ impl<'store> DeviceRouteRepository<'store> {
         Ok(outcome)
     }
 
+    /// Test seam: commits a new table state over the same rows, as another
+    /// writer's route commit (a peer's route taken in, a dial's expiry
+    /// tombstone) leaves it for any prepared or token-checked decision.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn commit_foreign_change_for_test(&self) -> Result<(), DeviceRouteStoreError> {
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        configure_durable_write(&mut write)?;
+        {
+            let mut table = write
+                .open_table(schema::DEVICE_ROUTES)
+                .map_err(StoreError::from)?;
+            let (current, _) = state::audit_table(&table)?;
+            let next = state::state_after_foreign_commit(&current)?;
+            state::write_state(&mut table, &current, &next)?;
+        }
+        write.commit().map_err(StoreError::from)?;
+        Ok(())
+    }
+
     /// Return durable state for diagnostics. This does not authorize dialing.
     pub fn state(
         &self,
@@ -1231,4 +1254,14 @@ pub enum DeviceRouteStoreError {
     GlobalByteQuotaExceeded,
     #[error("device route storage is corrupt: {0}")]
     Corrupt(&'static str),
+}
+
+impl DeviceRouteStoreError {
+    /// Whether another writer's commit invalidated a prepared or token-checked
+    /// decision after it was made: preparing it again from the current rows
+    /// may succeed.
+    #[must_use]
+    pub const fn is_concurrent_change(&self) -> bool {
+        matches!(self, Self::RouteChanged | Self::GovernanceChanged)
+    }
 }

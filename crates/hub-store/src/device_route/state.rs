@@ -265,6 +265,19 @@ where
     decode_state(raw.value())
 }
 
+/// Test seam: the same rows under the next revision, as any other writer's
+/// commit leaves the table's state.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn state_after_foreign_commit(
+    state: &DeviceRouteTableState,
+) -> Result<DeviceRouteTableState, DeviceRouteStoreError> {
+    let revision = state
+        .revision
+        .checked_add(1)
+        .ok_or(DeviceRouteStoreError::GlobalRowQuotaExceeded)?;
+    DeviceRouteTableState::new(state.rows.clone(), state.bytes, revision)
+}
+
 pub(super) fn state_after_row_change(
     state: &DeviceRouteTableState,
     key: &[u8],
