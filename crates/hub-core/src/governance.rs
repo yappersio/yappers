@@ -98,6 +98,8 @@ pub struct DeviceActivatedPayload {
     pub device_id: DeviceId,
     pub device_generation: u32,
     pub authorization_op_id: GovernanceOpId,
+    /// Installed pairing bootstrap commitment; word restore uses the
+    /// separately domain-separated `derive_device_restore_install_hash`.
     pub bootstrap_hash: crate::pairing_bootstrap::PairingBootstrapHash,
 }
 

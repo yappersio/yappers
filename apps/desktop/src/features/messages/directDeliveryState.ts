@@ -36,7 +36,7 @@ export interface DirectTick {
   label: DirectDeliveryLabel;
 }
 
-/** A row the send queue still holds: nothing of it is saved on this device yet. */
+/** A queued intent is distinct from an accepted DM; text intents may already be sealed natively. */
 export function pendingDirectTick(state: SendItemState): DirectTick {
   switch (state) {
     case "queued":
