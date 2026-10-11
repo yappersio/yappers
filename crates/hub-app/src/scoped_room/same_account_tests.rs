@@ -2507,7 +2507,7 @@ async fn a_healed_authenticated_session_repairs_the_cross_device_dag_before_reca
     let CrossDeviceDag {
         d1,
         d2,
-        d3,
+        d3: _d3,
         reader,
         room,
         channel,
