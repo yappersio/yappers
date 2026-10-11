@@ -2120,7 +2120,49 @@ enum Fit {
     Yes,
     /// It fits once the session of this extra device ends.
     Evict(SessionSlot),
-    No,
+    No(Refusal),
+}
+
+/// Why a member device finds no place in its room on this device
+/// ([`RoomSessionSlots::fits`]); each refusal logs its own cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Refusal {
+    /// The room holds sessions with as many member accounts as its cap.
+    Accounts,
+    /// Every member place is taken, and the device's account already holds
+    /// the two it is sure of.
+    ExtraDevice,
+    /// Every member place is taken by accounts' first two devices, or is
+    /// already given to another admission.
+    Places,
+    /// Every member place is taken, and each extra device's session that
+    /// could give way serves or fetches content.
+    InUse,
+}
+
+impl Refusal {
+    const fn cause(self) -> &'static str {
+        match self {
+            Self::Accounts => "accounts_full",
+            Self::ExtraDevice => "extra_device",
+            Self::Places => "places_full",
+            Self::InUse => "places_in_use",
+        }
+    }
+
+    const fn describe(self) -> &'static str {
+        match self {
+            Self::Accounts => "the room holds sessions with as many member accounts as it may",
+            Self::ExtraDevice => {
+                "the member's account already holds its two places and the room has none spare"
+            }
+            Self::Places => "every member place in the room is taken and none can give way",
+            Self::InUse => {
+                "every member place in the room is taken and each that could give way serves or \
+                 fetches content"
+            }
+        }
+    }
 }
 
 impl RoomSessionSlots {
@@ -2189,14 +2231,14 @@ impl RoomSessionSlots {
         let count = |held: &(BTreeSet<DeviceId>, usize)| held.0.len() + held.1;
         let own = places.get(&account).map_or(0, count);
         if own == 0 && places.len() >= limit {
-            return Fit::No;
+            return Fit::No(Refusal::Accounts);
         }
         let devices: usize = places.values().map(count).sum();
         if devices < limit.saturating_mul(MAX_MEMBER_DEVICE_SESSIONS) {
             return Fit::Yes;
         }
         if own >= MAX_MEMBER_DEVICE_SESSIONS {
-            return Fit::No;
+            return Fit::No(Refusal::ExtraDevice);
         }
         // A full room: an extra device of the account holding the most --
         // its highest live session neither claimed nor in use -- gives way.
@@ -2206,20 +2248,30 @@ impl RoomSessionSlots {
             .map(|(peer, held)| (count(held), *peer))
             .collect();
         crowded.sort_unstable_by(|a, b| b.cmp(a));
-        crowded
-            .into_iter()
-            .find_map(|(_, peer)| {
-                let peer = SessionPeer::Member(peer);
-                self.tracked
-                    .get(&key.0)?
-                    .get(&peer)?
-                    .devices
-                    .keys()
-                    .rev()
-                    .map(|device| (key.0, peer, *device))
-                    .find(|slot| !self.claimed.contains(slot) && !in_use(*slot))
-            })
-            .map_or(Fit::No, Fit::Evict)
+        let mut busy = false;
+        let victim = crowded.into_iter().find_map(|(_, peer)| {
+            let peer = SessionPeer::Member(peer);
+            self.tracked
+                .get(&key.0)?
+                .get(&peer)?
+                .devices
+                .keys()
+                .rev()
+                .map(|device| (key.0, peer, *device))
+                .find(|slot| {
+                    if self.claimed.contains(slot) {
+                        return false;
+                    }
+                    let free = !in_use(*slot);
+                    busy |= !free;
+                    free
+                })
+        });
+        match victim {
+            Some(victim) => Fit::Evict(victim),
+            None if busy => Fit::No(Refusal::InUse),
+            None => Fit::No(Refusal::Places),
+        }
     }
 
     /// Counts a live session toward `slot` in `tracked`, with its serving
@@ -2283,17 +2335,17 @@ impl InboundSlot {
     /// Admits one more member session toward `key`'s `device` if it fits in
     /// its room on this device ([`RoomSessionSlots::fits`]), counting it at
     /// once; with the session of the extra device it takes the place of,
-    /// when the room is full, claimed at once. `fetching` tells a peer this
-    /// device fetches content from (the run loop's service demand); with a
-    /// session serving content ([`RoomSessionSlots::serves`]), its sessions
-    /// keep their places.
+    /// when the room is full, claimed at once; or why it does not fit.
+    /// `fetching` tells a peer this device fetches content from (the run
+    /// loop's service demand); with a session serving content
+    /// ([`RoomSessionSlots::serves`]), its sessions keep their places.
     pub(super) fn admit(
         slots: &Arc<Mutex<RoomSessionSlots>>,
         key: SessionKey,
         device: DeviceId,
         limit: usize,
         fetching: impl Fn(SessionKey) -> bool,
-    ) -> Option<(Self, Option<SessionSlot>)> {
+    ) -> Result<(Self, Option<SessionSlot>), Refusal> {
         let now = Instant::now();
         let mut guard = slots.lock().unwrap_or_else(PoisonError::into_inner);
         let fit = guard.fits(key, Some(device), limit, |slot| {
@@ -2302,7 +2354,7 @@ impl InboundSlot {
         let evict = match fit {
             Fit::Yes => None,
             Fit::Evict(victim) => Some(victim),
-            Fit::No => return None,
+            Fit::No(refusal) => return Err(refusal),
         };
         guard
             .admitting
@@ -2314,7 +2366,7 @@ impl InboundSlot {
         if let Some(victim) = evict {
             guard.claimed.insert(victim);
         }
-        Some((
+        Ok((
             Self {
                 slots: Arc::clone(slots),
                 key,
@@ -6161,15 +6213,17 @@ async fn run_inbound_accept_inner(
             inbound_limit_per_room,
             |key| serving.needed(key, Instant::now()),
         ) {
-            Some(admitted) => Some(admitted),
-            None => {
+            Ok(admitted) => Some(admitted),
+            Err(refusal) => {
                 tracing::info!(
                     account = ?local_account_id,
                     room = ?room_id,
                     peer = ?peer_account_id,
+                    device = ?session.peer_device_id,
                     reason = "busy",
-                    "scoped session runtime: the room holds as many sessions as it may; \
-                     refusing an inbound member"
+                    cause = refusal.cause(),
+                    "scoped session runtime: {}; refusing an inbound member",
+                    refusal.describe()
                 );
                 if let Err(error) = sync::refuse_inbound_member_busy(&link).await {
                     tracing::debug!(

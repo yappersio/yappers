@@ -2485,7 +2485,7 @@ fn slot_device(marker: u8) -> hub_core::ids::DeviceId {
 /// bounds the room.
 #[test]
 fn a_members_extra_devices_fill_spare_places_and_its_account_takes_one_place() {
-    use session_runtime::{InboundSlot, RoomSessionSlots, SessionPeer};
+    use session_runtime::{InboundSlot, Refusal, RoomSessionSlots, SessionPeer};
 
     let room_id = RoomId::from_bytes([0x41; 32]);
     let crowded = (
@@ -2516,13 +2516,14 @@ fn a_members_extra_devices_fill_spare_places_and_its_account_takes_one_place() {
         room_id,
         SessionPeer::Member(AccountId::from_bytes([0x45; 32])),
     );
-    assert!(
-        InboundSlot::admit(&slots, late, slot_device(0x45), limit, |_| false).is_none(),
+    assert_eq!(
+        InboundSlot::admit(&slots, late, slot_device(0x45), limit, |_| false).err(),
+        Some(Refusal::Accounts),
         "three accounts fill a cap of three"
     );
     drop(admitted);
     assert!(
-        InboundSlot::admit(&slots, late, slot_device(0x45), limit, |_| false).is_some(),
+        InboundSlot::admit(&slots, late, slot_device(0x45), limit, |_| false).is_ok(),
         "a dropped admission frees its place"
     );
 }
@@ -2532,7 +2533,7 @@ fn a_members_extra_devices_fill_spare_places_and_its_account_takes_one_place() {
 /// room is: one place per peer device.
 #[test]
 fn a_device_holding_a_place_is_admitted_again_in_a_full_room() {
-    use session_runtime::{InboundSlot, RoomSessionSlots, SessionPeer};
+    use session_runtime::{InboundSlot, Refusal, RoomSessionSlots, SessionPeer};
 
     let room_id = RoomId::from_bytes([0x51; 32]);
     let member = (
@@ -2545,8 +2546,9 @@ fn a_device_holding_a_place_is_admitted_again_in_a_full_room() {
         InboundSlot::admit(&slots, member, slot_device(1), limit, |_| false).expect("first");
     let second =
         InboundSlot::admit(&slots, member, slot_device(2), limit, |_| false).expect("second");
-    assert!(
-        InboundSlot::admit(&slots, member, slot_device(3), limit, |_| false).is_none(),
+    assert_eq!(
+        InboundSlot::admit(&slots, member, slot_device(3), limit, |_| false).err(),
+        Some(Refusal::ExtraDevice),
         "a cap of one account holds two of its devices"
     );
     let again = InboundSlot::admit(&slots, member, slot_device(1), limit, |_| false)
@@ -2562,7 +2564,7 @@ fn a_device_holding_a_place_is_admitted_again_in_a_full_room() {
 /// of the local account is never refused.
 #[test]
 fn a_full_room_gives_an_extra_devices_place_to_a_member_holding_fewer() {
-    use session_runtime::{InboundSlot, RoomSessionSlots, SessionPeer};
+    use session_runtime::{InboundSlot, Refusal, RoomSessionSlots, SessionPeer};
 
     let room_id = RoomId::from_bytes([0x61; 32]);
     let crowded = SessionPeer::Member(AccountId::from_bytes([0x62; 32]));
@@ -2598,13 +2600,14 @@ fn a_full_room_gives_an_extra_devices_place_to_a_member_holding_fewer() {
         Some((room_id, crowded, slot_device(4))),
         "a place already given away is never given twice"
     );
-    assert!(
-        InboundSlot::admit(&slots, (room_id, crowded), slot_device(6), limit, |_| false).is_none(),
+    assert_eq!(
+        InboundSlot::admit(&slots, (room_id, crowded), slot_device(6), limit, |_| false).err(),
+        Some(Refusal::ExtraDevice),
         "an extra device never takes another's place"
     );
     let sibling = (room_id, SessionPeer::Sibling(slot_device(0x66)));
     assert!(
-        InboundSlot::admit(&slots, sibling, slot_device(0x66), limit, |_| false).is_some(),
+        InboundSlot::admit(&slots, sibling, slot_device(0x66), limit, |_| false).is_ok(),
         "a sibling is never refused"
     );
 }
@@ -2617,7 +2620,7 @@ fn a_full_room_gives_an_extra_devices_place_to_a_member_holding_fewer() {
 /// newcomer is refused.
 #[tokio::test(start_paused = true)]
 async fn a_full_room_never_takes_the_place_of_a_session_busy_with_content() {
-    use session_runtime::{InboundSlot, RoomSessionSlots, SessionPeer};
+    use session_runtime::{InboundSlot, Refusal, RoomSessionSlots, SessionPeer};
 
     let room_id = RoomId::from_bytes([0x71; 32]);
     let crowded = SessionPeer::Member(AccountId::from_bytes([0x72; 32]));
@@ -2647,11 +2650,12 @@ async fn a_full_room_never_takes_the_place_of_a_session_busy_with_content() {
     );
     drop(admitted);
 
-    assert!(
+    assert_eq!(
         InboundSlot::admit(&slots, newcomer, slot_device(0x73), limit, |key| {
             key == (room_id, crowded)
         })
-        .is_none(),
+        .err(),
+        Some(Refusal::InUse),
         "no session of an account this device fetches content from gives way"
     );
 
