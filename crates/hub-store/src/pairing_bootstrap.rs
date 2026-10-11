@@ -679,10 +679,13 @@ fn verify_ready_install_in_read(
         .ok_or(PairingBootstrapStoreError::Corrupt(
             "pairing ready state is missing",
         ))?;
-    let original = bootstrap.bundle.authorized_target()
+    let original = bootstrap
+        .bundle
+        .authorized_target()
         .map_err(|_| PairingBootstrapStoreError::WriterUnauthorized)?;
     if original.device_id != ready.writer_device_id
-        || original.device_generation != ready.writer_device_generation {
+        || original.device_generation != ready.writer_device_generation
+    {
         return Err(PairingBootstrapStoreError::WriterUnauthorized);
     }
     let current_writer = manifest

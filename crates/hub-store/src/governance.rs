@@ -325,8 +325,11 @@ pub(crate) fn append_in_write(
         let complete = validate_complete_governance(account_id, &candidate)
             .map_err(|_| GovernanceStoreError::InvalidOperation)?;
         if !complete.reduction().rejected.is_empty()
-            || !complete.reduction().accepted.iter().any(|node|
-                node.governance_op_id == envelope.unsigned.governance_op_id)
+            || !complete
+                .reduction()
+                .accepted
+                .iter()
+                .any(|node| node.governance_op_id == envelope.unsigned.governance_op_id)
         {
             return Err(GovernanceStoreError::InvalidOperation);
         }
@@ -470,7 +473,10 @@ pub(crate) fn merge_closure_in_write(
     )?;
 
     let account_id = incoming[0].unsigned.id_body.account_id;
-    if incoming.iter().any(|node| matches!(node, RootGovernanceEnvelope::Device { .. })) {
+    if incoming
+        .iter()
+        .any(|node| matches!(node, RootGovernanceEnvelope::Device { .. }))
+    {
         let complete = validate_complete_governance(account_id, incoming)
             .map_err(|_| GovernanceStoreError::InvalidOperation)?;
         if !complete.reduction().rejected.is_empty()

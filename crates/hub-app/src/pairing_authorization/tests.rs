@@ -5,7 +5,7 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{DeviceAuthorizedPayload, GovernanceRefs, RootGovernanceEnvelope},
     ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
-    limits::{DIRECT_ADDRESS_STRING_BYTES, ACTIVE_DEVICES},
+    limits::{ACTIVE_DEVICES, DIRECT_ADDRESS_STRING_BYTES},
     manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
     pairing::{
         PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
@@ -68,7 +68,16 @@ fn ceremony_uses_current_heads_height_and_mailbox_not_stale_pairing_proof() {
         fixture.verified.proposal().transcript_digest
     );
     assert_eq!(operation.unsigned.id_body.action_schema_version, 2);
-    assert!(prepared.governance().complete().reduction().devices.iter().any(|device| device.device_id == fixture.new_device.device_id() && device.generations.last().unwrap().pending));
+    assert!(
+        prepared
+            .governance()
+            .complete()
+            .reduction()
+            .devices
+            .iter()
+            .any(|device| device.device_id == fixture.new_device.device_id()
+                && device.generations.last().unwrap().pending)
+    );
     assert!(
         !prepared
             .manifest()
@@ -170,38 +179,78 @@ fn pairing_after_five_active_devices_is_authorized_pending() {
     authorize_more_devices(&fixture, &store, 5, fixture.current_head, 2);
     assert_eq!(active_devices(&fixture, &store), 7);
     let ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
-    let pending = authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
+    let pending =
+        authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
     assert_eq!(pending.manifest().id_body.active_devices.len(), 7);
-    assert!(pending.governance().complete().reduction().devices.iter().any(|device|
-        device.device_id == fixture.new_device.device_id() && device.generations.last().unwrap().pending));
+    assert!(
+        pending
+            .governance()
+            .complete()
+            .reduction()
+            .devices
+            .iter()
+            .any(|device| device.device_id == fixture.new_device.device_id()
+                && device.generations.last().unwrap().pending)
+    );
 }
 
 #[test]
 fn wire_capacity_is_refused_before_root_unlock_and_revocation_frees_a_slot() {
     let fixture = Fixture::new();
     let (_directory, store) = fixture.store();
-    let (devices, head, height) = authorize_more_devices(&fixture, &store, (ACTIVE_DEVICES - 2) as u8, fixture.current_head, 2);
+    let (devices, head, height) = authorize_more_devices(
+        &fixture,
+        &store,
+        (ACTIVE_DEVICES - 2) as u8,
+        fixture.current_head,
+        2,
+    );
     assert_eq!(active_devices(&fixture, &store), ACTIVE_DEVICES);
-    assert!(matches!(prepare_pairing_authorization(&fixture.verified, &store),
-        Err(PairingRootAuthorizationError::DeviceLimitReached { active: ACTIVE_DEVICES, limit: ACTIVE_DEVICES })));
-    let revoke = fixture.root.revoke_device(devices[0].device_id(), devices[0].generation(), 0, None,
-        GovernanceRefs::new(vec![head]).unwrap(), height).unwrap();
+    assert!(matches!(
+        prepare_pairing_authorization(&fixture.verified, &store),
+        Err(PairingRootAuthorizationError::DeviceLimitReached {
+            active: ACTIVE_DEVICES,
+            limit: ACTIVE_DEVICES
+        })
+    ));
+    let revoke = fixture
+        .root
+        .revoke_device(
+            devices[0].device_id(),
+            devices[0].generation(),
+            0,
+            None,
+            GovernanceRefs::new(vec![head]).unwrap(),
+            height,
+        )
+        .unwrap();
     store.governance().append(&revoke, &[head]).unwrap();
     let ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
-    let pending = authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
-    assert_eq!(pending.manifest().id_body.active_devices.len(), ACTIVE_DEVICES - 1);
+    let pending =
+        authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
+    assert_eq!(
+        pending.manifest().id_body.active_devices.len(),
+        ACTIVE_DEVICES - 1
+    );
 }
 
 #[test]
 fn pending_reserves_wire_capacity_and_its_exact_replay_needs_no_extra_slot() {
     let fixture = Fixture::new();
     let (_directory, store) = fixture.store();
-    authorize_more_devices(&fixture, &store, (ACTIVE_DEVICES - 3) as u8, fixture.current_head, 2);
+    authorize_more_devices(
+        &fixture,
+        &store,
+        (ACTIVE_DEVICES - 3) as u8,
+        fixture.current_head,
+        2,
+    );
     let ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
     let first = authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
     assert_eq!(active_devices(&fixture, &store), ACTIVE_DEVICES - 1);
     let replay = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
-    let replayed = authorize_prepared_pairing_device(unlock_root_session(), replay, &store).unwrap();
+    let replayed =
+        authorize_prepared_pairing_device(unlock_root_session(), replay, &store).unwrap();
     assert_eq!(replayed.operation(), first.operation());
     let other = DeviceKeyBundle::generate(1, &mut PatternEntropy(201)).unwrap();
     let mut transcript = fixture.transcript.clone();
@@ -211,8 +260,13 @@ fn pending_reserves_wire_capacity_and_its_exact_replay_needs_no_extra_slot() {
     transcript.offer.initiator_endpoint_id = IrohEndpointId::from_bytes([202; 32]);
     let proposal = create_pairing_authorization_proposal(&other, &transcript, None).unwrap();
     let verified = verify_pairing_authorization_proposal(&proposal, &transcript).unwrap();
-    assert!(matches!(prepare_pairing_authorization(&verified, &store),
-        Err(PairingRootAuthorizationError::DeviceLimitReached { active: ACTIVE_DEVICES, limit: ACTIVE_DEVICES })));
+    assert!(matches!(
+        prepare_pairing_authorization(&verified, &store),
+        Err(PairingRootAuthorizationError::DeviceLimitReached {
+            active: ACTIVE_DEVICES,
+            limit: ACTIVE_DEVICES
+        })
+    ));
 }
 
 #[test]
@@ -558,23 +612,47 @@ pub(crate) fn unlock_root_session() -> hub_crypto::RootVaultSession {
         .unwrap()
 }
 
-
 #[test]
 fn pending_authorization_survives_reopen_and_never_grants_manifest_membership() {
     let fixture = Fixture::new();
     let (directory, store) = fixture.store();
     let ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
-    let output = authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
+    let output =
+        authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
     let expected = output.manifest().clone();
     let expected_id = output.operation().unsigned.governance_op_id;
     drop(store);
     let reopened = Store::open(Some(directory.path())).unwrap();
     let current = load_current_governance(&reopened, fixture.root.account_id()).unwrap();
-    assert_eq!(current.complete().authority_snapshot().unwrap().manifest(), &expected);
-    let generation = &current.complete().reduction().devices.iter().find(|device| device.device_id == fixture.new_device.device_id()).unwrap().generations[0];
+    assert_eq!(
+        current.complete().authority_snapshot().unwrap().manifest(),
+        &expected
+    );
+    let generation = &current
+        .complete()
+        .reduction()
+        .devices
+        .iter()
+        .find(|device| device.device_id == fixture.new_device.device_id())
+        .unwrap()
+        .generations[0];
     assert!(generation.pending);
     assert!(!generation.active);
     assert_eq!(generation.selected_authorization_id, Some(expected_id));
-    assert!(expected.id_body.active_devices.as_slice().iter().all(|entry| entry.device_id != fixture.new_device.device_id()));
-    assert!(super::super::pairing_activation::activate_installed_pairing(&reopened, fixture.root.account_id(), &fixture.new_device).is_err());
+    assert!(
+        expected
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .all(|entry| entry.device_id != fixture.new_device.device_id())
+    );
+    assert!(
+        super::super::pairing_activation::activate_installed_pairing(
+            &reopened,
+            fixture.root.account_id(),
+            &fixture.new_device
+        )
+        .is_err()
+    );
 }

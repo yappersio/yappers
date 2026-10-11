@@ -406,8 +406,11 @@ where
             outcome => outcome?,
         };
         let (activation, active_authority) = crate::pairing_activation::activate_installed_pairing(
-            store, opened.bundle().manifest.id_body.account_id, &self.initiator,
-        ).map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;
+            store,
+            opened.bundle().manifest.id_body.account_id,
+            &self.initiator,
+        )
+        .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;
         pending.activation = activation;
         pending.authority = Some(active_authority);
         pending.installed = true;

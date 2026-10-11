@@ -585,7 +585,12 @@ impl PairingRecoveryInstallSession {
         requester: &DeviceKeyBundle,
         activation: Option<hub_core::governance::RootGovernanceEnvelope>,
     ) -> Result<PairingRecoveryInstalled, PairingRecoveryClientError> {
-        let installed = create_pairing_recovery_installed_with_activation(requester, &self.request, &self.opened, activation)?;
+        let installed = create_pairing_recovery_installed_with_activation(
+            requester,
+            &self.request,
+            &self.opened,
+            activation,
+        )?;
         let body =
             PairingBody::from_recovery_installed(&self.request, &self.bootstrap, &installed)?;
         let mut stream = self

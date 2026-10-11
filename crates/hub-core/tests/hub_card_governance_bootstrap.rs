@@ -117,15 +117,17 @@ fn governance_chain(
         };
         let operation_id = derive_governance_op_id(&id_body).unwrap();
         root.get_or_insert(operation_id);
-        envelopes.push(RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-            version: WireVersion::new(),
-            unsigned: RootGovernanceUnsigned {
+        envelopes.push(RootGovernanceEnvelope::Root(
+            hub_core::governance::GovernanceEnvelopeFields {
                 version: WireVersion::new(),
-                governance_op_id: operation_id,
-                id_body,
+                unsigned: RootGovernanceUnsigned {
+                    version: WireVersion::new(),
+                    governance_op_id: operation_id,
+                    id_body,
+                },
+                root_signature: Ed25519Signature::from_bytes([marker; 64]),
             },
-            root_signature: Ed25519Signature::from_bytes([marker; 64]),
-        }));
+        ));
         parent = Some(operation_id);
     }
     let head = parent.unwrap();

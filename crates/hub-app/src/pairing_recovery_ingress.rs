@@ -84,18 +84,29 @@ impl PairingRecoveryIngress {
         // Validate the current active source and the exact pending authorization
         // before any activation changes durable account governance.
         let mut source = PairingBootstrapSource::prepare_recovery(
-            &request, Arc::clone(&self.local_device), self.app.store(),
-        ).map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+            &request,
+            Arc::clone(&self.local_device),
+            self.app.store(),
+        )
+        .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
         if let Some(activation) = &request.unsigned.activation {
-            let authority = crate::pairing_activation::accept_pairing_activation(self.app.store(), activation)
-                .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
-            source.admit_target_route(self.app.store(), &authority,
-                crate::PairingClock::now(&crate::SystemPairingClock::new()).wall_ms());
-            self.app.install_current_authority(&authority)
+            let authority =
+                crate::pairing_activation::accept_pairing_activation(self.app.store(), activation)
+                    .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+            source.admit_target_route(
+                self.app.store(),
+                &authority,
+                crate::PairingClock::now(&crate::SystemPairingClock::new()).wall_ms(),
+            );
+            self.app
+                .install_current_authority(&authority)
                 .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
             source = PairingBootstrapSource::prepare_recovery(
-                &request, Arc::clone(&self.local_device), self.app.store(),
-            ).map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+                &request,
+                Arc::clone(&self.local_device),
+                self.app.store(),
+            )
+            .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
         }
         let bootstrap = seal_pairing_recovery_bootstrap(
             &self.local_device,
@@ -158,15 +169,29 @@ impl PairingRecoveryService for PairingRecoveryIngress {
             .source
             .ensure_current_governance(self.app.store())
             .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
-        if pending.source.bundle().authorization_operation.unsigned.id_body.action_schema_version == 2
+        if pending
+            .source
+            .bundle()
+            .authorization_operation
+            .unsigned
+            .id_body
+            .action_schema_version
+            == 2
             && installed.unsigned.activation.is_none()
-        { return Err(PairingRecoveryServiceError::Unavailable); }
+        {
+            return Err(PairingRecoveryServiceError::Unavailable);
+        }
         if let Some(activation) = &installed.unsigned.activation {
-            let authority = crate::pairing_activation::accept_pairing_activation(self.app.store(), activation)
-                .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
-            pending.source.admit_target_route(self.app.store(), &authority,
-                crate::PairingClock::now(&crate::SystemPairingClock::new()).wall_ms());
-            self.app.install_current_authority(&authority)
+            let authority =
+                crate::pairing_activation::accept_pairing_activation(self.app.store(), activation)
+                    .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+            pending.source.admit_target_route(
+                self.app.store(),
+                &authority,
+                crate::PairingClock::now(&crate::SystemPairingClock::new()).wall_ms(),
+            );
+            self.app
+                .install_current_authority(&authority)
                 .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
         }
         // SW-17: the new device acknowledged its installed recovery: it holds its credentials.

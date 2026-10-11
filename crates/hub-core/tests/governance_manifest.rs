@@ -665,20 +665,36 @@ fn canonical_identifier_vectors() -> [(&'static str, Vec<u8>); 10] {
     ]
 }
 
-
 #[test]
 fn governance_root_encoding_keeps_stored_bytes_and_device_form_round_trips_nested() {
-    use hub_core::{codec::{encode_canonical_body, decode_canonical_body}, governance::{GovernanceEnvelope, DeviceGovernanceEnvelope}, ids::AccountId, wire::Ed25519PublicKey};
-    let root = root_envelope(AccountId::from_bytes([1; 32]), DeviceId::from_bytes([2; 32]));
+    use hub_core::{
+        codec::{decode_canonical_body, encode_canonical_body},
+        governance::{DeviceGovernanceEnvelope, GovernanceEnvelope},
+        ids::AccountId,
+        wire::Ed25519PublicKey,
+    };
+    let root = root_envelope(
+        AccountId::from_bytes([1; 32]),
+        DeviceId::from_bytes([2; 32]),
+    );
     let legacy_bytes = postcard::to_allocvec(&*root).unwrap();
     assert_eq!(encode_canonical_body(&root).unwrap(), legacy_bytes);
-    assert_eq!(decode_canonical_body::<RootGovernanceEnvelope>(&legacy_bytes).unwrap(), root);
+    assert_eq!(
+        decode_canonical_body::<RootGovernanceEnvelope>(&legacy_bytes).unwrap(),
+        root
+    );
     // Raw serializer coverage: the activation shape itself is checked separately by core/crypto.
-    let device = GovernanceEnvelope::Device { device: DeviceGovernanceEnvelope {
-        signing_public_key: Ed25519PublicKey::from_bytes([3; 32]), envelope: (*root).clone(),
-    }};
+    let device = GovernanceEnvelope::Device {
+        device: DeviceGovernanceEnvelope {
+            signing_public_key: Ed25519PublicKey::from_bytes([3; 32]),
+            envelope: (*root).clone(),
+        },
+    };
     let mixed = vec![root.clone(), device.clone(), root];
     let encoded = postcard::to_allocvec(&mixed).unwrap();
-    assert_eq!(postcard::from_bytes::<Vec<RootGovernanceEnvelope>>(&encoded).unwrap(), mixed);
+    assert_eq!(
+        postcard::from_bytes::<Vec<RootGovernanceEnvelope>>(&encoded).unwrap(),
+        mixed
+    );
     assert_eq!(postcard::to_allocvec(&device).unwrap()[0], 0);
 }

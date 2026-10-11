@@ -243,9 +243,18 @@ impl PairingBootstrapSource {
         self.source.encryption_key()
     }
 
-    pub(crate) fn admit_target_route(&self, store: &Store, authority: &crate::CurrentManifestAuthority, now_ms: u64) {
-        let Some(route) = &self.target_route else { return; };
-        let Ok(snapshot) = authority.governance().authority_snapshot() else { return; };
+    pub(crate) fn admit_target_route(
+        &self,
+        store: &Store,
+        authority: &crate::CurrentManifestAuthority,
+        now_ms: u64,
+    ) {
+        let Some(route) = &self.target_route else {
+            return;
+        };
+        let Ok(snapshot) = authority.governance().authority_snapshot() else {
+            return;
+        };
         let _ = store.device_routes().admit(&snapshot, route, now_ms);
     }
 
@@ -323,7 +332,10 @@ impl PairingBootstrapSource {
         let requester = self.bundle.authorized_target().ok()?;
         if requester.device_id != unsigned.requester_device_id
             || requester.device_generation != unsigned.requester_device_generation
-            || requester.iroh_endpoint_id != unsigned.initiator_endpoint_id { return None; }
+            || requester.iroh_endpoint_id != unsigned.initiator_endpoint_id
+        {
+            return None;
+        }
         verify_account_governance_request_signature(requester.signing_public_key, request).ok()?;
         Some(())
     }

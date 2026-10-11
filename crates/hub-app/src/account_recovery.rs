@@ -15,7 +15,7 @@ use hub_core::{
 };
 use hub_crypto::{
     AccountRecoveryMaterial, EntropySource, create_recovery_probe_proof, create_recovery_proof,
-    verify_recovery_probe_proof, verify_recovery_proof, verify_governance_operation_crypto,
+    verify_governance_operation_crypto, verify_recovery_probe_proof, verify_recovery_proof,
 };
 use hub_net::{
     HubConnection, HubDialer, HubProtocol, HubProtocolHandler, IrohEndpoint, IrohEndpointAddr,

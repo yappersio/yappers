@@ -221,11 +221,13 @@ pub(crate) fn sign_root_governance(
         .validate_integrity()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let root_signature = sign_canonical(signing_key, SignatureDomain::RootGovernance, &unsigned)?;
-    Ok(RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-        version: WireVersion::new(),
-        unsigned,
-        root_signature,
-    }))
+    Ok(RootGovernanceEnvelope::Root(
+        hub_core::governance::GovernanceEnvelopeFields {
+            version: WireVersion::new(),
+            unsigned,
+            root_signature,
+        },
+    ))
 }
 
 pub fn verify_root_governance(
@@ -256,7 +258,9 @@ pub(crate) fn sign_device_activation(
     if unsigned.id_body.action_kind != hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED {
         return Err(CryptoError::InvalidProtocolBody);
     }
-    unsigned.validate_integrity().map_err(|_| CryptoError::InvalidProtocolBody)?;
+    unsigned
+        .validate_integrity()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let signature = sign_canonical(signing_key, SignatureDomain::DeviceActivation, &unsigned)?;
     Ok(RootGovernanceEnvelope::Device {
         device: hub_core::governance::DeviceGovernanceEnvelope {
@@ -277,12 +281,18 @@ pub(crate) fn verify_device_activation_signature(
     let RootGovernanceEnvelope::Device { device } = envelope else {
         return Err(CryptoError::InvalidProtocolBody);
     };
-    envelope.validate_integrity().map_err(|_| CryptoError::InvalidProtocolBody)?;
+    envelope
+        .validate_integrity()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
     if envelope.unsigned.id_body.account_id != account_id {
         return Err(CryptoError::SigningIdentityMismatch);
     }
-    verify_canonical(device.signing_public_key, SignatureDomain::DeviceActivation,
-        &envelope.unsigned, envelope.root_signature)
+    verify_canonical(
+        device.signing_public_key,
+        SignatureDomain::DeviceActivation,
+        &envelope.unsigned,
+        envelope.root_signature,
+    )
 }
 
 pub(crate) fn sign_manifest_checkpoint(

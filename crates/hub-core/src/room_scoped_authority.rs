@@ -389,15 +389,16 @@ mod tests {
                     action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap())
                         .unwrap(),
                 };
-                let envelope = RootGovernanceEnvelope::Root(crate::governance::GovernanceEnvelopeFields {
-                    version,
-                    unsigned: RootGovernanceUnsigned {
+                let envelope =
+                    RootGovernanceEnvelope::Root(crate::governance::GovernanceEnvelopeFields {
                         version,
-                        governance_op_id: derive_governance_op_id(&id_body).unwrap(),
-                        id_body,
-                    },
-                    root_signature: Ed25519Signature::from_bytes([8; 64]),
-                });
+                        unsigned: RootGovernanceUnsigned {
+                            version,
+                            governance_op_id: derive_governance_op_id(&id_body).unwrap(),
+                            id_body,
+                        },
+                        root_signature: Ed25519Signature::from_bytes([8; 64]),
+                    });
                 parent = envelope.unsigned.governance_op_id;
                 envelope
             })

@@ -1037,10 +1037,13 @@ async fn exchange_bootstrap<P: PairingGovernanceProvider>(
     let request = read_pairing_body(&mut stream, limits)
         .await?
         .decode_account_governance_request_for_bootstrap(transcript, &envelope, bundle)?;
-    let target = bundle.authorized_target().map_err(|_| PairingClientError::BootstrapBundleMismatch)?;
+    let target = bundle
+        .authorized_target()
+        .map_err(|_| PairingClientError::BootstrapBundleMismatch)?;
     if target.device_id != transcript.offer.initiator_device_id
         || target.device_generation != transcript.offer.proposed_device_generation
-        || target.iroh_endpoint_id != transcript.offer.initiator_endpoint_id {
+        || target.iroh_endpoint_id != transcript.offer.initiator_endpoint_id
+    {
         return Err(PairingClientError::BootstrapBundleMismatch);
     }
     verify_account_governance_request_signature(target.signing_public_key, &request)?;
@@ -1071,8 +1074,16 @@ async fn exchange_bootstrap<P: PairingGovernanceProvider>(
         &envelope,
         &confirmation,
     )?;
-    if bundle.authorization_operation.unsigned.id_body.action_schema_version == 2 {
-        let activation = confirmation.activation.as_ref()
+    if bundle
+        .authorization_operation
+        .unsigned
+        .id_body
+        .action_schema_version
+        == 2
+    {
+        let activation = confirmation
+            .activation
+            .as_ref()
             .ok_or(PairingClientError::GovernanceProviderRejected)?;
         if !provider.accept_activation(activation).await {
             return Err(PairingClientError::GovernanceProviderRejected);

@@ -745,15 +745,16 @@ fn challenge() -> PairingApproverChallenge {
         action_payload: BoundedBytes::new(encode_canonical_body(&authorization_payload).unwrap())
             .unwrap(),
     };
-    let authorization_operation = RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-        version: WireVersion::new(),
-        unsigned: RootGovernanceUnsigned {
+    let authorization_operation =
+        RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
             version: WireVersion::new(),
-            governance_op_id: derive_governance_op_id(&governance_id_body).unwrap(),
-            id_body: governance_id_body,
-        },
-        root_signature: Ed25519Signature::from_bytes([17; 64]),
-    });
+            unsigned: RootGovernanceUnsigned {
+                version: WireVersion::new(),
+                governance_op_id: derive_governance_op_id(&governance_id_body).unwrap(),
+                id_body: governance_id_body,
+            },
+            root_signature: Ed25519Signature::from_bytes([17; 64]),
+        });
     let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,

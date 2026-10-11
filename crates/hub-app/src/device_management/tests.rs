@@ -84,12 +84,19 @@ fn revoke_empty_generation(pending: bool) {
     };
     let root = unlock_root(&app, account_id, &password);
     let authorization = if pending {
-        root.root().authorize_pending_device_payload(payload,
-            GovernanceRefs::new(current.frontier().to_vec()).unwrap(), 1)
+        root.root().authorize_pending_device_payload(
+            payload,
+            GovernanceRefs::new(current.frontier().to_vec()).unwrap(),
+            1,
+        )
     } else {
-        root.root().authorize_device_payload(payload,
-            GovernanceRefs::new(current.frontier().to_vec()).unwrap(), 1)
-    }.unwrap();
+        root.root().authorize_device_payload(
+            payload,
+            GovernanceRefs::new(current.frontier().to_vec()).unwrap(),
+            1,
+        )
+    }
+    .unwrap();
     root.lock();
     let mut operations = current.operations().to_vec();
     operations.push(authorization.clone());
@@ -119,7 +126,12 @@ fn revoke_empty_generation(pending: bool) {
     assert_eq!(before.devices.len(), 2);
     assert!(before.devices.iter().any(|device| {
         device.device_id == target.device_id()
-            && device.status == if pending { DeviceAuthorityStatus::Pending } else { DeviceAuthorityStatus::Active }
+            && device.status
+                == if pending {
+                    DeviceAuthorityStatus::Pending
+                } else {
+                    DeviceAuthorityStatus::Active
+                }
             && !device.is_local
     }));
 

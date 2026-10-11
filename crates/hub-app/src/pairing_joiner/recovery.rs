@@ -235,7 +235,15 @@ impl PendingPairingRecovery {
             .pairing_bootstraps()
             .get(self.account_id)?
             .ok_or(PairingRecoveryError::BootstrapMissing)?;
-        if was_installed && bootstrap.bundle.authorization_operation.unsigned.id_body.action_schema_version == 2 {
+        if was_installed
+            && bootstrap
+                .bundle
+                .authorization_operation
+                .unsigned
+                .id_body
+                .action_schema_version
+                == 2
+        {
             // Also resumes the crash window after local activation but before its
             // delivery. A sibling accepts the durable operation without root unlock.
             self.recover_bootstrap().await?;
@@ -336,15 +344,26 @@ impl PendingPairingRecovery {
     }
 
     pub(super) async fn recover_bootstrap(&self) -> Result<(), PairingRecoveryError> {
-        let mut already_installed = self.app.store().pairing_bootstraps().get(self.account_id)?.is_some();
+        let mut already_installed = self
+            .app
+            .store()
+            .pairing_bootstraps()
+            .get(self.account_id)?
+            .is_some();
         let mut activation = if already_installed {
             let (activation, authority) = crate::pairing_activation::activate_installed_pairing(
-                self.app.store(), self.account_id, &self.device,
-            ).map_err(|_| PairingRecoveryError::BootstrapMissing)?;
-            self.app.install_current_authority(&authority)
+                self.app.store(),
+                self.account_id,
+                &self.device,
+            )
+            .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
+            self.app
+                .install_current_authority(&authority)
                 .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
             activation
-        } else { None };
+        } else {
+            None
+        };
         let sources = verified_staged_recovery_sources(
             &self.transcript,
             self.verified_approver_manifest.as_ref(),
@@ -384,7 +403,8 @@ impl PendingPairingRecovery {
                 source_selector,
                 source.iroh_endpoint_id,
                 &mut entropy,
-            )?.with_activation(activation.clone());
+            )?
+            .with_activation(activation.clone());
             let session = match client
                 .begin(
                     &self.endpoint,
@@ -418,29 +438,39 @@ impl PendingPairingRecovery {
             let governance = verified.into_assembled().envelopes;
             let outcome = if already_installed {
                 PairingBootstrapInstallOutcome::AlreadyInstalled
-            } else { self
-                .app
-                .store()
-                .pairing_bootstraps()
-                .install_opened_recovery_for_pending_identity_platform_user(
-                    session.opened(),
-                    &governance,
-                )
-                .await? };
+            } else {
+                self.app
+                    .store()
+                    .pairing_bootstraps()
+                    .install_opened_recovery_for_pending_identity_platform_user(
+                        session.opened(),
+                        &governance,
+                    )
+                    .await?
+            };
             match outcome {
                 PairingBootstrapInstallOutcome::Installed
                 | PairingBootstrapInstallOutcome::AlreadyInstalled => {
-                    let (installed_activation, authority) = crate::pairing_activation::activate_installed_pairing(
-                        self.app.store(), self.account_id, &self.device,
-                    ).map_err(|_| PairingRecoveryError::BootstrapMissing)?;
-                    self.app.install_current_authority(&authority)
+                    let (installed_activation, authority) =
+                        crate::pairing_activation::activate_installed_pairing(
+                            self.app.store(),
+                            self.account_id,
+                            &self.device,
+                        )
+                        .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
+                    self.app
+                        .install_current_authority(&authority)
                         .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
                     already_installed = true;
                     activation = installed_activation;
-                    match session.acknowledge_activation(&self.device, activation.clone()).await {
+                    match session
+                        .acknowledge_activation(&self.device, activation.clone())
+                        .await
+                    {
                         Ok(_) => return Ok(()),
                         Err(error) => {
-                            unavailable = Some(PairingRecoverySourceError::Recovery(Box::new(error)));
+                            unavailable =
+                                Some(PairingRecoverySourceError::Recovery(Box::new(error)));
                             continue;
                         }
                     }

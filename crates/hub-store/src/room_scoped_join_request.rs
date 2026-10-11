@@ -1149,23 +1149,25 @@ mod tests {
                 note: None,
             },
             device_signature: Ed25519Signature::from_bytes([14; 64]),
-            device_authorization: RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-                version: WireVersion::new(),
-                unsigned: RootGovernanceUnsigned {
+            device_authorization: RootGovernanceEnvelope::Root(
+                hub_core::governance::GovernanceEnvelopeFields {
                     version: WireVersion::new(),
-                    governance_op_id: GovernanceOpId::from_bytes([15; 32]),
-                    id_body: GovernanceOpIdBody {
+                    unsigned: RootGovernanceUnsigned {
                         version: WireVersion::new(),
-                        account_id,
-                        parents: BoundedVec::new(Vec::new()).unwrap(),
-                        logical_height: 1,
-                        action_kind: GovernanceActionKind::AUTHORIZE,
-                        action_schema_version: 1,
-                        action_payload: BoundedBytes::new(payload).unwrap(),
+                        governance_op_id: GovernanceOpId::from_bytes([15; 32]),
+                        id_body: GovernanceOpIdBody {
+                            version: WireVersion::new(),
+                            account_id,
+                            parents: BoundedVec::new(Vec::new()).unwrap(),
+                            logical_height: 1,
+                            action_kind: GovernanceActionKind::AUTHORIZE,
+                            action_schema_version: 1,
+                            action_payload: BoundedBytes::new(payload).unwrap(),
+                        },
                     },
+                    root_signature: Ed25519Signature::from_bytes([16; 64]),
                 },
-                root_signature: Ed25519Signature::from_bytes([16; 64]),
-            }),
+            ),
         }
     }
 

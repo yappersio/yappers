@@ -91,7 +91,10 @@ pub struct PreparedPairingRecoveryRequest {
 }
 
 impl PreparedPairingRecoveryRequest {
-    pub fn with_activation(mut self, activation: Option<hub_core::governance::RootGovernanceEnvelope>) -> Self {
+    pub fn with_activation(
+        mut self,
+        activation: Option<hub_core::governance::RootGovernanceEnvelope>,
+    ) -> Self {
         self.activation = activation;
         self
     }
@@ -445,7 +448,10 @@ pub fn create_pairing_recovery_installed_with_activation(
         if device.signing_public_key != requester.signing_key().public_key() {
             return Err(CryptoError::PairingRecoveryFailed);
         }
-        crate::verify_governance_operation_crypto(request.unsigned.requester.account_id, activation)?;
+        crate::verify_governance_operation_crypto(
+            request.unsigned.requester.account_id,
+            activation,
+        )?;
     }
     let mut installed = create_pairing_recovery_installed(requester, request, opened)?;
     installed.unsigned.activation = activation;

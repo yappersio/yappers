@@ -9,8 +9,8 @@ use std::cell::Cell;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
-        DeviceActivatedPayload, DeviceAuthorizedPayload, DeviceRevokedPayload, DeviceRevokedWithLanesPayload,
-        RootGovernanceEnvelope,
+        DeviceActivatedPayload, DeviceAuthorizedPayload, DeviceRevokedPayload,
+        DeviceRevokedWithLanesPayload, RootGovernanceEnvelope,
     },
     ids::{AccountId, DeviceId, GovernanceOpId, MailboxInboxId, ManifestId, OperationId},
     limits::{ACTIVE_DEVICES, GOVERNANCE_HEADS_PARENTS},
@@ -315,7 +315,12 @@ fn reduce_semantic_governance(
     record_reduction();
     reduce_dag(nodes, &mut statuses);
     let mut ancestry_steps = 0;
-    validate_device_activations(nodes, &mut statuses, limits.max_ancestry_steps, &mut ancestry_steps)?;
+    validate_device_activations(
+        nodes,
+        &mut statuses,
+        limits.max_ancestry_steps,
+        &mut ancestry_steps,
+    )?;
 
     let mut accepted_ids: Vec<_> = statuses
         .iter()
@@ -650,20 +655,25 @@ fn validate_and_dedupe<'a>(
     // key can sign the same activation body/id and win the first-copy choice,
     // making acceptance depend on arrival order even when the valid copy exists.
     let known_ids: BTreeSet<_> = grouped.keys().copied().collect();
-    let authorization_bindings: BTreeMap<_, _> = grouped.iter().filter_map(|(id, copies)| {
-        copies.iter().find_map(|operation| {
-            if !matches!(operation, RootGovernanceEnvelope::Root(_))
-                || operation.unsigned.id_body.account_id != account_id
-                || operation.unsigned.id_body.action_kind != GovernanceActionKind::AUTHORIZE
-                || operation.unsigned.id_body.action_schema_version != 2
-                || operation.validate_integrity().is_err()
-            { return None; }
-            let payload: DeviceAuthorizedPayload = decode_canonical_body(
-                operation.unsigned.id_body.action_payload.as_slice(),
-            ).ok()?;
-            Some((*id, payload))
+    let authorization_bindings: BTreeMap<_, _> = grouped
+        .iter()
+        .filter_map(|(id, copies)| {
+            copies.iter().find_map(|operation| {
+                if !matches!(operation, RootGovernanceEnvelope::Root(_))
+                    || operation.unsigned.id_body.account_id != account_id
+                    || operation.unsigned.id_body.action_kind != GovernanceActionKind::AUTHORIZE
+                    || operation.unsigned.id_body.action_schema_version != 2
+                    || operation.validate_integrity().is_err()
+                {
+                    return None;
+                }
+                let payload: DeviceAuthorizedPayload =
+                    decode_canonical_body(operation.unsigned.id_body.action_payload.as_slice())
+                        .ok()?;
+                Some((*id, payload))
+            })
         })
-    }).collect();
+        .collect();
     let mut nodes = BTreeMap::new();
     let mut statuses = BTreeMap::new();
     for (id, copies) in grouped {
@@ -678,13 +688,18 @@ fn validate_and_dedupe<'a>(
             if let RootGovernanceEnvelope::Device { device } = operation {
                 let payload = decode_canonical_body::<DeviceActivatedPayload>(
                     operation.unsigned.id_body.action_payload.as_slice(),
-                ).ok();
-                if payload.as_ref().is_none_or(|payload| known_ids.contains(&payload.authorization_op_id)
-                    && authorization_bindings.get(&payload.authorization_op_id)
-                    .is_none_or(|authorization| authorization.signing_public_key != device.signing_public_key
-                        || authorization.device_id != payload.device_id
-                        || authorization.device_generation != payload.device_generation))
-                {
+                )
+                .ok();
+                if payload.as_ref().is_none_or(|payload| {
+                    known_ids.contains(&payload.authorization_op_id)
+                        && authorization_bindings
+                            .get(&payload.authorization_op_id)
+                            .is_none_or(|authorization| {
+                                authorization.signing_public_key != device.signing_public_key
+                                    || authorization.device_id != payload.device_id
+                                    || authorization.device_generation != payload.device_generation
+                            })
+                }) {
                     saw_wrong_activation_key = true;
                     continue;
                 }
@@ -772,41 +787,86 @@ fn validate_device_activations(
     let mut ordered: Vec<_> = nodes.keys().copied().collect();
     ordered.sort_by_key(|id| (nodes[id].envelope.unsigned.id_body.logical_height, *id));
     for id in ordered {
-        if !matches!(statuses.get(&id), Some(DagStatus::Accepted)) { continue; }
-        if let Some(parent) = nodes[&id].envelope.unsigned.id_body.parents.as_slice().iter()
-            .find(|parent| matches!(statuses.get(parent), Some(DagStatus::Rejected(_))))
-        {
-            statuses.insert(id, DagStatus::Rejected(GovernanceRejectionReason::InvalidParent { parent: *parent }));
+        if !matches!(statuses.get(&id), Some(DagStatus::Accepted)) {
             continue;
         }
-        let Action::Activate(payload) = &nodes[&id].action else { continue; };
+        if let Some(parent) = nodes[&id]
+            .envelope
+            .unsigned
+            .id_body
+            .parents
+            .as_slice()
+            .iter()
+            .find(|parent| matches!(statuses.get(parent), Some(DagStatus::Rejected(_))))
+        {
+            statuses.insert(
+                id,
+                DagStatus::Rejected(GovernanceRejectionReason::InvalidParent { parent: *parent }),
+            );
+            continue;
+        }
+        let Action::Activate(payload) = &nodes[&id].action else {
+            continue;
+        };
         let RootGovernanceEnvelope::Device { device: signed } = nodes[&id].envelope else {
-            statuses.insert(id, DagStatus::Rejected(GovernanceRejectionReason::InvalidActivation));
+            statuses.insert(
+                id,
+                DagStatus::Rejected(GovernanceRejectionReason::InvalidActivation),
+            );
             continue;
         };
         let mut causal = BTreeSet::new();
-        let mut pending = nodes[&id].envelope.unsigned.id_body.parents.as_slice().to_vec();
+        let mut pending = nodes[&id]
+            .envelope
+            .unsigned
+            .id_body
+            .parents
+            .as_slice()
+            .to_vec();
         while let Some(parent) = pending.pop() {
-            if !causal.insert(parent) { continue; }
+            if !causal.insert(parent) {
+                continue;
+            }
             consume_ancestry_step(steps, max_ancestry_steps)?;
             pending.extend(nodes[&parent].envelope.unsigned.id_body.parents.as_slice());
         }
         let causal_ids: Vec<_> = causal.into_iter().collect();
         let mailbox = establish_mailbox(&causal_ids, nodes);
-        let devices = reduce_devices(&causal_ids, nodes, mailbox, max_ancestry_steps, steps, Some(payload.device_id))?;
-        let selected = devices.iter().find(|device| device.device_id == payload.device_id)
+        let devices = reduce_devices(
+            &causal_ids,
+            nodes,
+            mailbox,
+            max_ancestry_steps,
+            steps,
+            Some(payload.device_id),
+        )?;
+        let selected = devices
+            .iter()
+            .find(|device| device.device_id == payload.device_id)
             .and_then(|device| device.generations.last());
         let valid = selected.is_some_and(|generation| {
             generation.device_generation == payload.device_generation
                 && !generation.conflicting_authorizations
                 && generation.freezes.is_empty()
                 && generation.selected_authorization_id == Some(payload.authorization_op_id)
-                && generation.authorization.as_ref().is_some_and(|authorization|
-                    authorization.signing_public_key == signed.signing_public_key)
-                && nodes[&payload.authorization_op_id].envelope.unsigned.id_body.action_schema_version == 2
+                && generation
+                    .authorization
+                    .as_ref()
+                    .is_some_and(|authorization| {
+                        authorization.signing_public_key == signed.signing_public_key
+                    })
+                && nodes[&payload.authorization_op_id]
+                    .envelope
+                    .unsigned
+                    .id_body
+                    .action_schema_version
+                    == 2
         });
         if !valid {
-            statuses.insert(id, DagStatus::Rejected(GovernanceRejectionReason::InvalidActivation));
+            statuses.insert(
+                id,
+                DagStatus::Rejected(GovernanceRejectionReason::InvalidActivation),
+            );
         }
     }
     Ok(())
@@ -973,14 +1033,18 @@ fn reduce_devices(
     let mut revocations: BTreeMap<(DeviceId, u32), Vec<Revocation>> = BTreeMap::new();
     for id in accepted_ids {
         match &nodes[id].action {
-            Action::Authorize(payload) if payload.mailbox_inbox_id == mailbox
-                && only_device.is_none_or(|device| device == payload.device_id) => {
+            Action::Authorize(payload)
+                if payload.mailbox_inbox_id == mailbox
+                    && only_device.is_none_or(|device| device == payload.device_id) =>
+            {
                 authorizations
                     .entry((payload.device_id, payload.device_generation))
                     .or_default()
                     .push((*id, payload.as_ref().clone()));
             }
-            Action::Revoke(payload) if only_device.is_none_or(|device| device == payload.device_id) => {
+            Action::Revoke(payload)
+                if only_device.is_none_or(|device| device == payload.device_id) =>
+            {
                 revocations
                     .entry((payload.device_id, payload.device_generation))
                     .or_default()
@@ -992,7 +1056,9 @@ fn reduce_devices(
                         room_lane_map_root: None,
                     });
             }
-            Action::RevokeWithLanes(payload) if only_device.is_none_or(|device| device == payload.device_id) => {
+            Action::RevokeWithLanes(payload)
+                if only_device.is_none_or(|device| device == payload.device_id) =>
+            {
                 revocations
                     .entry((payload.device_id, payload.device_generation))
                     .or_default()
@@ -1004,7 +1070,10 @@ fn reduce_devices(
                         room_lane_map_root: payload.room_lane_map_root,
                     });
             }
-            Action::Authorize(_) | Action::Activate(_) | Action::Revoke(_) | Action::RevokeWithLanes(_) => {}
+            Action::Authorize(_)
+            | Action::Activate(_)
+            | Action::Revoke(_)
+            | Action::RevokeWithLanes(_) => {}
         }
     }
 
@@ -1080,12 +1149,16 @@ fn reduce_devices(
             prior_evidence.sort_unstable();
             prior_evidence.dedup();
             let activation_id = selected_authorization_id.and_then(|authorization_id| {
-                accepted_ids.iter().copied().filter(|id| {
-                    matches!(&nodes[id].action, Action::Activate(payload)
+                accepted_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        matches!(&nodes[id].action, Action::Activate(payload)
                         if payload.device_id == device_id
                             && payload.device_generation == expected_generation
                             && payload.authorization_op_id == authorization_id)
-                }).min()
+                    })
+                    .min()
             });
             generations.push(DeviceGenerationState {
                 device_generation: expected_generation,
@@ -1115,8 +1188,9 @@ fn reduce_devices(
             let eligible = last.authorization.is_some()
                 && !last.conflicting_authorizations
                 && last.freezes.is_empty();
-            let requires_activation = last.selected_authorization_id.is_some_and(|id|
-                nodes[&id].envelope.unsigned.id_body.action_schema_version == 2);
+            let requires_activation = last
+                .selected_authorization_id
+                .is_some_and(|id| nodes[&id].envelope.unsigned.id_body.action_schema_version == 2);
             last.pending = eligible && requires_activation && last.activation_id.is_none();
             last.active = eligible && (!requires_activation || last.activation_id.is_some());
         }

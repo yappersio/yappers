@@ -296,7 +296,8 @@ fn plan_authorization(
     let parents = GovernanceRefs::new(reduction.governance_heads.clone())
         .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?;
     let logical_height = next_logical_height(reduction)?;
-    let operation = root.authorize_pending_device_payload(payload.clone(), parents, logical_height)?;
+    let operation =
+        root.authorize_pending_device_payload(payload.clone(), parents, logical_height)?;
     let mut candidate = current_operations.to_vec();
     candidate.push(operation.clone());
     candidate.sort_by_key(|operation| operation.unsigned.governance_op_id);
@@ -311,7 +312,12 @@ fn plan_authorization(
         return Err(PairingRootAuthorizationError::AuthorizationRejected);
     }
     let manifest = updated.authority_snapshot()?.manifest().clone();
-    if !updated.reduction().devices.iter().any(|device| device.device_id == payload.device_id && device.generations.last().is_some_and(|generation| generation.pending && generation.selected_authorization_id == Some(operation_id))) {
+    if !updated.reduction().devices.iter().any(|device| {
+        device.device_id == payload.device_id
+            && device.generations.last().is_some_and(|generation| {
+                generation.pending && generation.selected_authorization_id == Some(operation_id)
+            })
+    }) {
         return Err(PairingRootAuthorizationError::AuthorizationRejected);
     }
     let frontier = updated.reduction().governance_heads.clone();
@@ -385,7 +391,9 @@ pub(crate) fn selected_authorization_for_proposal(
     else {
         return Ok(None);
     };
-    if !(generation.active || generation.pending) || generation.conflicting_authorizations || !generation.conflict_resolved
+    if !(generation.active || generation.pending)
+        || generation.conflicting_authorizations
+        || !generation.conflict_resolved
     {
         return Err(PairingRootAuthorizationError::DeviceGenerationConflict);
     }
@@ -489,12 +497,17 @@ fn validate_new_device(
         return Err(PairingRootAuthorizationError::DeviceGenerationConflict);
     }
 
-    if reduction.devices.iter().filter_map(|device| device.generations.last())
+    if reduction
+        .devices
+        .iter()
+        .filter_map(|device| device.generations.last())
         .filter(|generation| generation.active || generation.pending)
         .filter_map(|generation| generation.authorization.as_ref())
-        .any(|entry| entry.signing_public_key == proposal.signing_public_key
-            || entry.encryption_public_key == proposal.encryption_public_key
-            || entry.iroh_endpoint_id == proposal.stable_device_proof.unsigned.iroh_endpoint_id)
+        .any(|entry| {
+            entry.signing_public_key == proposal.signing_public_key
+                || entry.encryption_public_key == proposal.encryption_public_key
+                || entry.iroh_endpoint_id == proposal.stable_device_proof.unsigned.iroh_endpoint_id
+        })
     {
         return Err(PairingRootAuthorizationError::ActiveIdentityReuse);
     }
@@ -507,13 +520,30 @@ fn require_device_place(
     reduction: &GovernanceReduction,
     proposal: &hub_core::pairing::PairingAuthorizationProposal,
 ) -> Result<(), PairingRootAuthorizationError> {
-    reduction.manifest.as_ref().map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?;
-    let current = reduction.devices.iter().filter_map(|device| device.generations.last().map(|generation| (device.device_id, generation)))
-        .filter(|(_, generation)| generation.active || generation.pending).collect::<Vec<_>>();
-    let already_authorized = current.iter().any(|(id, generation)|
-        *id == proposal.initiator_device_id && generation.device_generation == proposal.proposed_device_generation);
+    reduction
+        .manifest
+        .as_ref()
+        .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?;
+    let current = reduction
+        .devices
+        .iter()
+        .filter_map(|device| {
+            device
+                .generations
+                .last()
+                .map(|generation| (device.device_id, generation))
+        })
+        .filter(|(_, generation)| generation.active || generation.pending)
+        .collect::<Vec<_>>();
+    let already_authorized = current.iter().any(|(id, generation)| {
+        *id == proposal.initiator_device_id
+            && generation.device_generation == proposal.proposed_device_generation
+    });
     if !already_authorized && current.len() >= ACTIVE_DEVICES {
-        return Err(PairingRootAuthorizationError::DeviceLimitReached { active: current.len(), limit: ACTIVE_DEVICES });
+        return Err(PairingRootAuthorizationError::DeviceLimitReached {
+            active: current.len(),
+            limit: ACTIVE_DEVICES,
+        });
     }
     Ok(())
 }

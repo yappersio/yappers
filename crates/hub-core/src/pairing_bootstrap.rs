@@ -137,8 +137,13 @@ impl PairingBootstrapBundle {
     /// active; complete governance admission later proves this selected root op.
     pub fn authorized_target(&self) -> Result<DeviceAuthorizedPayload, PairingBootstrapShapeError> {
         crate::codec::decode_canonical_body::<DeviceAuthorizedPayload>(
-            self.authorization_operation.unsigned.id_body.action_payload.as_slice(),
-        ).map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)
+            self.authorization_operation
+                .unsigned
+                .id_body
+                .action_payload
+                .as_slice(),
+        )
+        .map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)
     }
     pub fn validate_shape(&self) -> Result<(), PairingBootstrapShapeError> {
         validate_public_binding(
@@ -354,10 +359,13 @@ impl PairingBootstrapConfirmation {
             return Err(PairingBootstrapShapeError::InvalidCiphertext);
         }
         if let Some(activation) = &self.activation {
-            activation.validate_integrity().map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
-            let payload = crate::codec::decode_canonical_body::<crate::governance::DeviceActivatedPayload>(
-                activation.unsigned.id_body.action_payload.as_slice(),
-            ).map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
+            activation
+                .validate_integrity()
+                .map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
+            let payload = crate::codec::decode_canonical_body::<
+                crate::governance::DeviceActivatedPayload,
+            >(activation.unsigned.id_body.action_payload.as_slice())
+            .map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
             if payload.authorization_op_id != self.authorization_operation_id
                 || payload.bootstrap_hash != self.bootstrap_hash
             {

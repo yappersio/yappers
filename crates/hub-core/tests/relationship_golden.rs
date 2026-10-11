@@ -174,11 +174,12 @@ fn append_governance_vectors(output: &mut Vec<(&'static str, Vec<u8>)>) {
         governance_op_id: derive_governance_op_id(&room_id_body).unwrap(),
         id_body: room_id_body,
     };
-    let room_envelope = RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-        version: WireVersion::new(),
-        unsigned: room_unsigned.clone(),
-        root_signature: Ed25519Signature::from_bytes([0xa5; 64]),
-    });
+    let room_envelope =
+        RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
+            version: WireVersion::new(),
+            unsigned: room_unsigned.clone(),
+            root_signature: Ed25519Signature::from_bytes([0xa5; 64]),
+        });
     output.extend([
         (
             "legacy-code-two-payload",
