@@ -328,7 +328,14 @@ async fn a_send_request_racing_view_invalidation_rebuilds_and_commits_once() {
         .send_receipt(owner, request_id)
         .unwrap()
         .unwrap();
-    assert_eq!(receipt.delivery_id, delivery.delivery_id);
+    assert_eq!(
+        receipt,
+        hub_store::SendReceipt::Direct {
+            peer_account_id: bob.account_id,
+            delivery_id: delivery.delivery_id,
+            packet_id: delivery.packet_id,
+        }
+    );
     let again = enqueue_friend_packet_completing_send(
         &alice.app,
         &alice.device,
