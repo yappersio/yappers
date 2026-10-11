@@ -33,7 +33,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -211,6 +211,7 @@ fn open_generation(
         .map_err(|error| open_error(error.into()))?;
     let control = Arc::new(BackendControl {
         file: FileBackend::new(file).map_err(open_error)?,
+        operations: RwLock::new(()),
         failed: AtomicBool::new(false),
         released: AtomicBool::new(false),
     });
@@ -230,6 +231,9 @@ fn open_generation(
 /// [`WatchedBackend`]) and the handle, which may let its lock go.
 pub(crate) struct BackendControl {
     file: FileBackend,
+    /// Releasing the file lock joins every operation that already passed
+    /// its live check. Later operations see `released` under this same gate.
+    operations: RwLock<()>,
     /// Set at the backend's first error, when redb poisons the database.
     failed: AtomicBool,
     /// Set once the file's lock was let go; the backend does nothing more.
@@ -243,6 +247,10 @@ impl BackendControl {
 
     /// Unlocks the file for the next generation, once.
     fn release(&self) -> io::Result<()> {
+        let _operations = self
+            .operations
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.released.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
@@ -282,6 +290,16 @@ impl WatchedBackend {
         result
     }
 
+    fn with_operation<T>(&self, operation: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let _operation = self
+            .control
+            .operations
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.live()?;
+        self.watch(operation())
+    }
+
     /// The test and bot-swarm full disk.
     fn refuse_write(&self) -> io::Result<()> {
         #[cfg(test)]
@@ -303,37 +321,32 @@ impl WatchedBackend {
 
 impl StorageBackend for WatchedBackend {
     fn len(&self) -> io::Result<u64> {
-        self.live()?;
-        self.watch(self.control.file.len())
+        self.with_operation(|| self.control.file.len())
     }
 
     fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
-        self.live()?;
-        self.watch(self.control.file.read(offset, out))
+        self.with_operation(|| self.control.file.read(offset, out))
     }
 
     fn set_len(&self, len: u64) -> io::Result<()> {
-        self.live()?;
-        let result = self
-            .refuse_write()
-            .and_then(|()| self.control.file.set_len(len));
-        self.watch(result)
+        self.with_operation(|| {
+            self.refuse_write()
+                .and_then(|()| self.control.file.set_len(len))
+        })
     }
 
     fn sync_data(&self) -> io::Result<()> {
-        self.live()?;
-        let result = self
-            .refuse_write()
-            .and_then(|()| self.control.file.sync_data());
-        self.watch(result)
+        self.with_operation(|| {
+            self.refuse_write()
+                .and_then(|()| self.control.file.sync_data())
+        })
     }
 
     fn write(&self, offset: u64, data: &[u8]) -> io::Result<()> {
-        self.live()?;
-        let result = self
-            .refuse_write()
-            .and_then(|()| self.control.file.write(offset, data));
-        self.watch(result)
+        self.with_operation(|| {
+            self.refuse_write()
+                .and_then(|()| self.control.file.write(offset, data))
+        })
     }
 
     fn close(&self) -> io::Result<()> {
@@ -357,6 +370,95 @@ mod tests {
     };
 
     const ACCOUNT: AccountId = AccountId::from_bytes([7; 32]);
+
+    /// A reopen may not unlock the old file while an operation that passed
+    /// its live check can still write it, including the gap before the new
+    /// generation acquires the file lock. Exercise the real operation wrapper
+    /// with the write deliberately held in that gap.
+    #[test]
+    fn a_backend_release_waits_for_its_in_flight_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("backend.bin");
+        let control = Arc::new(BackendControl {
+            file: FileBackend::new(
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(&path)
+                    .unwrap(),
+            )
+            .unwrap(),
+            operations: RwLock::new(()),
+            failed: AtomicBool::new(false),
+            released: AtomicBool::new(false),
+        });
+        let backend = Arc::new(WatchedBackend {
+            control: Arc::clone(&control),
+            write_fault: None,
+        });
+        let (entered, entered_rx) = std::sync::mpsc::channel();
+        let (resume, resume_rx) = std::sync::mpsc::channel();
+        let writing = Arc::clone(&backend);
+        let writer = std::thread::spawn(move || {
+            writing.with_operation(|| {
+                entered.send(()).unwrap();
+                resume_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+                writing.control.file.write(0, b"old1")
+            })
+        });
+        entered_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        // A concurrent read reports an I/O failure while this write has
+        // already passed its live check. That is when get() permits a reopen.
+        assert!(
+            backend
+                .watch::<()>(Err(io::Error::other("read failed")))
+                .is_err()
+        );
+        assert!(control.failed());
+        let (released, released_rx) = std::sync::mpsc::channel();
+        let releasing = Arc::clone(&control);
+        let closer = std::thread::spawn(move || {
+            released.send(releasing.release()).unwrap();
+        });
+        let unlocked_before_write = match released_rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(result) => {
+                result.unwrap();
+                true
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
+            Err(error) => panic!("the release worker disappeared: {error:?}"),
+        };
+        // Unblock and join both workers even on the old, unsafe ordering.
+        resume.send(()).unwrap();
+        writer.join().unwrap().unwrap();
+        if !unlocked_before_write {
+            released_rx
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap()
+                .unwrap();
+        }
+        closer.join().unwrap();
+        assert!(
+            !unlocked_before_write,
+            "the old file was unlocked while an admitted write could still touch it"
+        );
+        assert!(backend.write(0, b"late").is_err());
+        let replacement = FileBackend::new(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap(),
+        )
+        .unwrap();
+        replacement.write(0, b"new1").unwrap();
+        let mut bytes = [0; 4];
+        replacement.read(0, &mut bytes).unwrap();
+        assert_eq!(&bytes, b"new1");
+        replacement.close().unwrap();
+    }
 
     /// One small committed write: a local diagnostic record stamped `key`.
     fn write(store: &Store, key: u64) -> Result<(), StoreError> {
