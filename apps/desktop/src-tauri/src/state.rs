@@ -40,6 +40,11 @@ const MAX_SEED_INPUT_BYTES: usize = 512;
 const MAX_BACKUP_WORD_INPUT_BYTES: usize = 32;
 const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
 const CONTENT_BLOB_DIRECTORY: &str = "content-blobs";
+/// SW-22: the first wait before opening content storage again after it did
+/// not open.
+const CONTENT_STORAGE_FIRST_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+/// The longest wait between attempts that keep failing.
+const CONTENT_STORAGE_LAST_RETRY: std::time::Duration = std::time::Duration::from_secs(300);
 const EMBEDDED_MAILBOX_DIRECTORY: &str = "embedded-mailbox";
 const CONTENT_OPERATION_DRAIN_TIMEOUT: Duration = Duration::from_secs(4);
 /// R-DESK-2: how many attachment downloads run at once.
@@ -1620,6 +1625,67 @@ impl DesktopState {
             })
     }
 
+    /// SW-22: opens content storage, and when it does not open, tries again
+    /// in the background ([`CONTENT_STORAGE_FIRST_RETRY`] doubling to
+    /// [`CONTENT_STORAGE_LAST_RETRY`]) until it opens or the app shuts down;
+    /// the network runs without it meanwhile (`start_network`). Once it
+    /// opens, a network that started without it restarts to serve and fetch
+    /// files again. `published` gets every revision this publishes.
+    pub(crate) async fn keep_opening_content_storage(&self, mut published: impl FnMut(u64)) {
+        let mut delay = CONTENT_STORAGE_FIRST_RETRY;
+        loop {
+            if let Some(revision) = self.start_content_storage().await {
+                published(revision);
+            }
+            if self.shutting_down.load(Ordering::Acquire) {
+                return;
+            }
+            if self.content_blobs.lock().await.is_some() {
+                break;
+            }
+            if self
+                .until_shutdown(tokio::time::sleep(delay))
+                .await
+                .is_none()
+            {
+                return;
+            }
+            delay = (delay * 2).min(CONTENT_STORAGE_LAST_RETRY);
+        }
+        if let Some(revision) = self.restart_network_for_content().await {
+            published(revision);
+        }
+    }
+
+    /// Restarts a network that started without content storage, now that it
+    /// opened, so files are served and fetched again.
+    async fn restart_network_for_content(&self) -> Option<u64> {
+        let before = self.revision.load(Ordering::Acquire);
+        let restarted = {
+            let generation = self.network_generation_value.load(Ordering::Acquire);
+            let _transition = self.network_owner_transition.lock().await;
+            let mut network = self.network.lock().await;
+            if self.shutting_down.load(Ordering::Acquire) || !network.runs_without_content() {
+                return None;
+            }
+            tracing::info!(
+                "desktop network: content storage opened; restarting the network to serve files"
+            );
+            let restarted = self
+                .restart_network_for_settings(&mut network, generation)
+                .await;
+            if restarted {
+                self.note_mailbox_applied(&network);
+            }
+            restarted
+        };
+        if restarted {
+            let _ = self.prepare_friend_invite_if_network_running().await;
+        }
+        let after = self.revision.load(Ordering::Acquire);
+        (after != before).then_some(after)
+    }
+
     async fn ensure_embedded_mailbox(&self) -> Result<(), DesktopStateError> {
         self.ensure_embedded_mailbox_for_generation(
             self.network_generation_value.load(Ordering::Acquire),
@@ -2230,16 +2296,17 @@ impl DesktopState {
                     self.set_content_storage_degraded_for_generation(generation, report.degraded());
                 }
                 Err(error) => {
+                    // SW-22: DMs, Spaces and presence do not wait for file
+                    // storage. The network starts without it (files are
+                    // refused as unavailable meanwhile), and
+                    // `keep_opening_content_storage` opens it later.
                     tracing::warn!(
                         %error,
                         detail = ?error,
-                        "desktop network: content storage did not open; the network stays stopped"
+                        "desktop network: content storage did not open; the network starts without it"
                     );
                     self.set_content_storage_degraded_for_generation(generation, true);
-                    return self.set_network_condition_for_generation(
-                        generation,
-                        NetworkCondition::failed(DesktopNetworkFailure::ContentStorage),
-                    );
+                    self.network.lock().await.allow_start_without_content();
                 }
             }
         }
@@ -4218,6 +4285,9 @@ pub(crate) fn encode_id(bytes: &[u8]) -> String {
 #[cfg(test)]
 #[path = "state/account_lifecycle_lock_tests.rs"]
 mod account_lifecycle_lock_tests;
+#[cfg(test)]
+#[path = "state/content_storage_recovery_tests.rs"]
+mod content_storage_recovery_tests;
 #[cfg(test)]
 #[path = "state/device_unlock_lock_tests.rs"]
 mod device_unlock_lock_tests;

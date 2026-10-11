@@ -145,6 +145,12 @@ impl DesktopNetworkConfig {
 pub struct DesktopNetwork {
     config: Option<DesktopNetworkConfig>,
     content: Option<AccountContentRuntimeConfig>,
+    /// SW-22: content storage did not open, so a start goes ahead without it
+    /// rather than wait for it ([`Self::allow_start_without_content`]).
+    start_without_content: bool,
+    /// The running network started without content storage, and restarts
+    /// once it opens ([`Self::runs_without_content`]).
+    started_without_content: bool,
     owner: Option<DesktopNetworkOwner>,
     cleanup: CleanupLatch,
     lifecycle_generation: u64,
@@ -418,6 +424,8 @@ impl DesktopNetwork {
         Self {
             config,
             content: None,
+            start_without_content: false,
+            started_without_content: false,
             owner: None,
             cleanup: CleanupLatch::new(process_session),
             lifecycle_generation: 0,
@@ -466,11 +474,23 @@ impl DesktopNetwork {
 
     pub fn install_content_runtime(&mut self, content: AccountContentRuntimeConfig) {
         self.content = Some(content);
+        self.start_without_content = false;
+    }
+
+    /// SW-22: content storage did not open; the network starts without it
+    /// (no content served or fetched) instead of not at all.
+    pub fn allow_start_without_content(&mut self) {
+        self.start_without_content = true;
     }
 
     #[cfg(test)]
     pub fn has_content_runtime(&self) -> bool {
         self.content.is_some()
+    }
+
+    /// Whether the running network started without content storage.
+    pub fn runs_without_content(&self) -> bool {
+        self.is_running() && self.started_without_content
     }
 
     pub const fn is_configured(&self) -> bool {
@@ -796,8 +816,11 @@ impl DesktopNetwork {
                 Err(AccountNetworkSupervisorError::Stopped)
             }
             None => {
-                let Some(content) = self.content.clone() else {
-                    return Err(AccountNetworkSupervisorError::Stopped);
+                let content = match self.content.clone() {
+                    Some(content) => Some(content),
+                    // SW-22: content storage did not open; the rest runs.
+                    None if self.start_without_content => None,
+                    None => return Err(AccountNetworkSupervisorError::Stopped),
                 };
                 // R2-04: a lazy start (the join preview, scoped and short-code commands) never
                 // brings back the network a revocation stopped.
@@ -823,6 +846,7 @@ impl DesktopNetwork {
                 // The poll never dials this process's own mailbox as a grace route.
                 let mailbox_poll = MailboxPollRuntimeConfig::default()
                     .with_local_mailbox(config.mailbox.destination().id);
+                let without_content = content.is_none();
                 // Keep supervisor lifecycle futures off every enclosing IPC future.
                 let result = match config.adopted.clone() {
                     // Plan slice M07i: the card adopts the chosen mailbox.
@@ -843,23 +867,38 @@ impl DesktopNetwork {
                         .await
                     }
                     None => {
-                        Box::pin(AccountNetworkSupervisor::start_with_content(
-                            app,
-                            config.mode,
-                            config.mailbox.clone(),
-                            AccountNetworkRuntimeConfig {
-                                mailbox_poll,
-                                relays: config.relays.clone(),
-                                relay_status: config.relay_status.clone(),
-                                ..AccountNetworkRuntimeConfig::default()
-                            },
-                            content,
-                        ))
-                        .await
+                        let runtime_config = AccountNetworkRuntimeConfig {
+                            mailbox_poll,
+                            relays: config.relays.clone(),
+                            relay_status: config.relay_status.clone(),
+                            ..AccountNetworkRuntimeConfig::default()
+                        };
+                        match content {
+                            Some(content) => {
+                                Box::pin(AccountNetworkSupervisor::start_with_content(
+                                    app,
+                                    config.mode,
+                                    config.mailbox.clone(),
+                                    runtime_config,
+                                    content,
+                                ))
+                                .await
+                            }
+                            None => {
+                                Box::pin(AccountNetworkSupervisor::start_with_config(
+                                    app,
+                                    config.mode,
+                                    config.mailbox.clone(),
+                                    runtime_config,
+                                ))
+                                .await
+                            }
+                        }
                     }
                 };
                 guard.complete_start(&result);
                 let supervisor = result?;
+                self.started_without_content = without_content;
                 self.full_owner_generation = attempted_generation;
                 self.owner = Some(DesktopNetworkOwner::Full(Box::new(supervisor)));
                 self.notify_dm_history_lifecycle();
