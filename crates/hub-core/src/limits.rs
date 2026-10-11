@@ -693,27 +693,90 @@ const _: () = assert!(
     "a full join-request relay must fit one scoped frame"
 );
 
-/// `AuthorityPage` bounds one page of the S11a peer account-authority
-/// exchange (owner decision/gap G11): root-governance envelopes for one
-/// exchanged account. Reuses the existing 512-envelope/262,000-byte
-/// governance-page convention already established for peer-governance and
-/// manifest-refresh pages (`MAX_PEER_GOVERNANCE_PAGE_ENVELOPES`/
-/// `MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES`,
-/// `MAX_MANIFEST_REFRESH_PAGE_ENVELOPES`/`MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES`)
-/// rather than inventing a new page-size convention.
+/// Audit NET-02: the scoped authority contract -- the one set of bounds on
+/// an account's root-governance closure that every scoped protocol moving
+/// one applies at both ends (the S11a handshake's `AuthorityPage`s, the S27a
+/// relay's `AuthorityResponsePage`s); `crate::room_scoped_authority` holds
+/// the packing and the checks. A closure is exchangeable exactly when the
+/// accepted-authority format admits it, the bounds
+/// `ManifestAuthorityCommitment::validate_shape` holds every page's
+/// commitment to: at most this many envelopes ...
+pub const ROOM_SCOPED_AUTHORITY_MAX_OPERATIONS: usize =
+    crate::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS;
+/// ... of at most this many canonical bytes in all
+/// (`derive_manifest_authority_aggregate_closure_byte_count`'s measure).
+pub const ROOM_SCOPED_AUTHORITY_MAX_CLOSURE_BYTES: usize =
+    crate::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES;
+/// One authority page holds at most this many envelopes (owner
+/// decision/gap G11) ...
 pub const ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES: usize = 512;
-pub const ROOM_SCOPED_SESSION_AUTHORITY_PAGE_BYTES: usize = 262_000_usize
-    .checked_add(1_024)
-    .expect("room scoped authority-page byte budget overflowed");
-
-/// ADR 0055 plan slice S27a: bound on the number of `AuthorityResponsePage`
-/// frames one relayed account-authority response may span, independent of
-/// each page's own bounded envelope count -- the in-session relay's own
-/// analogue of the S11a handshake's page-count ceiling
-/// (`hub_app::scoped_room::session`'s own `SCOPED_SESSION_MAX_AUTHORITY_PAGES`),
-/// reused here since a relayed authority's governance closure is exactly as
-/// large as a handshake-exchanged one.
-pub const ROOM_SCOPED_SESSION_AUTHORITY_RELAY_PAGES: u32 = 64;
+/// ... of at most this many canonical bytes together: the 512-envelope /
+/// 262,000-byte governance-page convention peer-governance and
+/// manifest-refresh pages already use (`MAX_PEER_GOVERNANCE_PAGE_ENVELOPES`/
+/// `MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES`,
+/// `MAX_MANIFEST_REFRESH_PAGE_ENVELOPES`/`MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES`).
+pub const ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPE_BYTES: usize =
+    crate::manifest_refresh::MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES;
+const _: () = assert!(
+    GOVERNANCE_SIGNED_OP_BODY_BYTES <= ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPE_BYTES,
+    "any one governance envelope must fit an authority page, so every page progresses"
+);
+/// Worst-case canonical bytes of one `AuthorityPage` frame kind: its
+/// envelope budget plus the commitment (at most about 1.2 KiB with
+/// `GOVERNANCE_HEADS_PARENTS` heads), the envelope count, page index and
+/// `last` flag.
+pub const ROOM_SCOPED_SESSION_AUTHORITY_PAGE_BYTES: usize =
+    ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPE_BYTES
+        .checked_add(4_096)
+        .expect("room scoped authority-page byte budget overflowed");
+/// The most pages one closure of `operation_count` envelopes and
+/// `closure_bytes` canonical bytes spans when packed greedily by the two
+/// page bounds above (`crate::room_scoped_authority::authority_page_lengths`).
+/// A page closed by its envelope bound holds
+/// [`ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES`] envelopes, so there are
+/// at most `operation_count / 512` of those. A page closed by its byte bound
+/// left no room for the next page's first envelope, so it and the next page
+/// together hold more than [`ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPE_BYTES`];
+/// summed over every such page that counts each page at most twice, so
+/// there are fewer than `2 * closure_bytes / 262,000` of those. One last
+/// page ends the closure, and no page is empty.
+#[must_use]
+pub const fn room_scoped_authority_max_pages(operation_count: u32, closure_bytes: u32) -> u32 {
+    if operation_count == 0 {
+        return 0;
+    }
+    let envelope_closed =
+        operation_count as u64 / ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES as u64;
+    let byte_closed = (2 * closure_bytes as u64).saturating_sub(1)
+        / ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPE_BYTES as u64;
+    let bound = envelope_closed + byte_closed + 1;
+    if bound < operation_count as u64 {
+        bound as u32
+    } else {
+        operation_count
+    }
+}
+/// [`room_scoped_authority_max_pages`] of the largest closure the contract
+/// admits: 708 pages.
+pub const ROOM_SCOPED_AUTHORITY_MAX_PAGES: u32 = room_scoped_authority_max_pages(
+    ROOM_SCOPED_AUTHORITY_MAX_OPERATIONS as u32,
+    ROOM_SCOPED_AUTHORITY_MAX_CLOSURE_BYTES as u32,
+);
+/// The slowest transfer one closure is given time for, the rate `hub-net`'s
+/// own authority exchanges admit (`AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND`):
+/// both ends of a scoped authority exchange allow a closure
+/// [`room_scoped_authority_transfer_ms`] of its declared bytes on top of
+/// their fixed deadlines, which covers its checking as well, far faster per
+/// byte.
+pub const ROOM_SCOPED_AUTHORITY_MIN_RATE_BYTES_PER_SECOND: u64 = 128 * 1_024;
+/// The time, in milliseconds, one closure of `closure_bytes` canonical bytes
+/// takes at [`ROOM_SCOPED_AUTHORITY_MIN_RATE_BYTES_PER_SECOND`]: 512 s for
+/// the largest the contract admits, well under a second for a real
+/// account's few kilobytes.
+#[must_use]
+pub const fn room_scoped_authority_transfer_ms(closure_bytes: u32) -> u64 {
+    (closure_bytes as u64 * 1_000).div_ceil(ROOM_SCOPED_AUTHORITY_MIN_RATE_BYTES_PER_SECOND)
+}
 /// ADR 0055 plan slice S27a: bound on how many `AuthorityRequest`s one
 /// scoped sync session holds outstanding -- awaiting a response, a refusal
 /// or a local retry timeout -- at once. At most one request per distinct

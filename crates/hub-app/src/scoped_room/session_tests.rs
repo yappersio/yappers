@@ -53,6 +53,7 @@ use super::{
     scoped_session_initiate,
 };
 
+mod authority_contract_tests;
 mod authority_exchange_tests;
 
 const TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);

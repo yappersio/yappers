@@ -58,19 +58,23 @@
 //! `RoomScopedFrameKind::AuthorityPage` (added in `hub-core`'s
 //! `room_scoped_session` for this slice) carries one page of the sender's
 //! own complete root-governance closure, bound to a `ManifestAuthorityCommitment`
-//! (whose own `account_id` names the exchanged account). Pages are chunked
-//! at `ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES` (512) envelopes each; a
-//! real account's closure is small enough today that one page (`last =
-//! true`) is the common case, but this module pages regardless. A receiver
-//! accumulates pages by strictly increasing `page_index` until `last`, then
-//! builds `hub_room::AcceptedRoomAccountAuthority` from the concatenated
-//! envelopes -- the same full-closure validation
-//! (`ManifestAuthorityCommitment::validate_envelopes`, complete-governance
-//! replay, current-manifest derivation) [`ScopedRoomUseCases::local_account_authority`]
-//! already runs for the local account. [`SCOPED_SESSION_MAX_AUTHORITY_PAGES`]
-//! bounds the number of pages one handshake will ever read from a peer,
-//! independent of each page's own bound, so a misbehaving peer cannot force
-//! an unbounded read loop.
+//! (whose own `account_id` names the exchanged account). Both ends hold the
+//! exchange to the scoped authority contract `hub_core::room_scoped_authority`
+//! defines (audit NET-02), the one the S27a relay shares: every closure the
+//! accepted-authority format admits -- up to 100,000 envelopes and 64 MiB --
+//! crosses, and nothing larger. The writer packs its closure with
+//! [`authority_pages`] (512 envelopes or 262,000 bytes a page, whichever
+//! comes first; a real account's closure is one page, `last = true`). The
+//! reader assembles pages with a [`RoomScopedAuthorityAssembly`], which
+//! refuses at the first page out of order, under another commitment, over a
+//! page bound, past what the first page's commitment declares, or past the
+//! page count that declaration allows -- so a misbehaving peer can force
+//! neither an unbounded read loop nor more memory than the closure it
+//! declared, itself within the format. The completed closure then faces the
+//! same full validation (`ManifestAuthorityCommitment::validate_envelopes`,
+//! complete-governance replay, current-manifest derivation)
+//! [`ScopedRoomUseCases::local_account_authority`] already runs for the local
+//! account, building `hub_room::AcceptedRoomAccountAuthority`.
 //!
 //! ## Visibility (G12)
 //!
@@ -124,6 +128,21 @@
 //! one total deadline including its first `accept_bi`; cancellation and any
 //! refusal before establishment close its transport.
 //!
+//! One closure's pages also share one deadline, the same at both ends (audit
+//! NET-02): [`SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT`] plus the contract's
+//! transfer allowance of its declared bytes
+//! (`hub_core::room_scoped_authority::room_scoped_authority_transfer_allowance`,
+//! 128 KiB/s), counted by the writer from its first page and by the reader
+//! from the first page it reads. The initiator's wait for the responder's
+//! first page gets its own closure's allowance on top, since the responder
+//! reads and checks that closure first. Each closure moved grants the same
+//! allowance to an [`AuthorityAllowance`] the handshake's total deadlines --
+//! [`SCOPED_SESSION_ACCEPT_DEADLINE`] and the session runtime's own --
+//! stretch by: a closure the contract admits always has the time it needs
+//! at that rate, a handshake moving no closure keeps its fixed deadlines,
+//! and every deadline stays finite (at most 2 x 512 s more for two maximal
+//! closures).
+//!
 //! ## Close-code mapping
 //!
 //! A frame whose leading `WireVersion` does not match the current wire
@@ -140,7 +159,11 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    future::Future,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -149,11 +172,15 @@ use hub_core::{
     codec::{CanonicalWireError, WireBody, decode_canonical_body, encode_canonical_body},
     governance::RootGovernanceEnvelope,
     ids::{AccountId, DeviceId, GovernanceOpId, ManifestId, RoomId},
-    limits::ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES,
+    limits::ROOM_SCOPED_AUTHORITY_MAX_OPERATIONS,
     manifest::DeviceManifest,
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
     room_scope::{RoomScopeIdBody, RoomScopeKind},
+    room_scoped_authority::{
+        RoomScopedAuthorityAssembly, RoomScopedAuthorityContractError, authority_pages,
+        room_scoped_authority_transfer_allowance,
+    },
     room_scoped_control::RoomScopedJoinPolicy,
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
@@ -187,15 +214,16 @@ pub const SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT: Duration = Duration::from_secs
 /// Bound on reading or writing one G11 `AuthorityPage` frame. Larger than
 /// the plain handshake bound because one page can carry up to
 /// [`hub_core::limits::ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES`]
-/// governance envelopes.
+/// governance envelopes. Also the fixed part of one closure's whole
+/// deadline (module doc "Timeouts").
 pub const SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT: Duration = Duration::from_secs(20);
-/// One deadline for the whole inbound handshake, including the first stream.
+/// One deadline for the whole inbound handshake, including the first stream,
+/// stretched only by the [`AuthorityAllowance`] its closures earn.
 pub(super) const SCOPED_SESSION_ACCEPT_DEADLINE: Duration = Duration::from_secs(20);
-/// Hard ceiling on the number of `AuthorityPage` frames one handshake will
-/// read from a peer, independent of each page's own bounded envelope count:
-/// bounds a misbehaving peer's page count even though every individual page
-/// is itself bounded.
-const SCOPED_SESSION_MAX_AUTHORITY_PAGES: u32 = 64;
+// The contract carries every closure the replay accepts (audit NET-02).
+const _: () = assert!(
+    ROOM_SCOPED_AUTHORITY_MAX_OPERATIONS == hub_viewbase::governance::MAX_GOVERNANCE_OPERATIONS
+);
 /// `RoomScopedHello.issued_at_ms`/`expires_at_ms` window this module issues
 /// its own Hellos with. Bounded well inside the carrier's own
 /// `ROOM_SCOPED_SESSION_CONTROL_TTL_MS` (30s) so a slow peer still has time
@@ -263,6 +291,11 @@ pub enum ScopedSessionError {
     Authority(#[from] RoomAccountAuthorityError),
     #[error(transparent)]
     Limit(#[from] LimitError),
+    /// An authority closure, or a page of one, fell outside the scoped
+    /// authority contract (audit NET-02): this device's own closure before
+    /// any page of it was written, or a peer's page, which closes `PROTOCOL`.
+    #[error(transparent)]
+    AuthorityContract(#[from] RoomScopedAuthorityContractError),
     /// The peer closed the handshake with a typed `RoomScopedFrame::Close`.
     #[error("scoped session peer closed with code {code} (retry_after_ms {retry_after_ms:?})")]
     ClosedByPeer {
@@ -280,6 +313,47 @@ pub enum ScopedSessionError {
     Unauthorized,
 }
 
+/// Audit NET-02: the time one handshake's authority exchange has earned on
+/// top of the fixed deadlines that bound it -- the contract's transfer
+/// allowance of each closure it moves, granted alike at both ends once that
+/// closure's size is known (module doc "Timeouts"). Clones share one
+/// account, so the deadlines a caller nests around one handshake all
+/// stretch by the same grants.
+#[derive(Clone, Debug, Default)]
+pub(super) struct AuthorityAllowance(Arc<AtomicU64>);
+
+impl AuthorityAllowance {
+    /// Adds the transfer allowance of one closure of `closure_bytes`
+    /// declared canonical bytes; the contract bounds both how much one
+    /// closure earns and how many one handshake moves (two).
+    pub(super) fn grant(&self, closure_bytes: u32) {
+        let allowance = room_scoped_authority_transfer_allowance(closure_bytes);
+        let millis = u64::try_from(allowance.as_millis()).unwrap_or(u64::MAX);
+        self.0.fetch_add(millis, Ordering::Relaxed);
+    }
+
+    /// Everything granted so far.
+    pub(super) fn granted(&self) -> Duration {
+        Duration::from_millis(self.0.load(Ordering::Relaxed))
+    }
+
+    /// Runs `future` until `base` from now plus whatever this allowance is
+    /// granted meanwhile; `None` once that passes first. Every grant is
+    /// finite, so is the deadline.
+    pub(super) async fn bound<F: Future>(&self, base: Duration, future: F) -> Option<F::Output> {
+        let start = tokio::time::Instant::now();
+        let mut future = std::pin::pin!(future);
+        loop {
+            let deadline = start + base + self.granted();
+            match tokio::time::timeout_at(deadline, future.as_mut()).await {
+                Ok(output) => return Some(output),
+                Err(_) if start + base + self.granted() > deadline => {}
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
 /// Initiates a scoped session for `room_id` as `device`, over an already
 /// established `link`. See the module doc for the full transcript and
 /// close-code mapping.
@@ -289,6 +363,27 @@ pub async fn scoped_session_initiate(
     room_id: RoomId,
     device: &DeviceKeyBundle,
     now_ms: u64,
+) -> Result<EstablishedScopedSession, ScopedSessionError> {
+    scoped_session_initiate_within(
+        app,
+        link,
+        room_id,
+        device,
+        now_ms,
+        &AuthorityAllowance::default(),
+    )
+    .await
+}
+
+/// [`scoped_session_initiate`], granting what its authority exchange earns
+/// to `allowance`, which a caller's own deadline around it stretches by.
+pub(super) async fn scoped_session_initiate_within(
+    app: &Arc<HubApp>,
+    link: Arc<dyn ScopedLink>,
+    room_id: RoomId,
+    device: &DeviceKeyBundle,
+    now_ms: u64,
+    allowance: &AuthorityAllowance,
 ) -> Result<EstablishedScopedSession, ScopedSessionError> {
     let use_cases = app.scoped_rooms();
     let local_authority = use_cases.local_account_authority(room_id)?;
@@ -355,19 +450,29 @@ pub async fn scoped_session_initiate(
     }
 
     // Audit NET-01: the initiator's whole closure goes first, while the
-    // responder reads it; the responder's comes back only after it.
+    // responder reads it; the responder's comes back only after it, once
+    // the responder has read and checked this one -- which its first page
+    // waits on, within this closure's own allowance (NET-02).
     write_authority_pages(
         &mut send,
         local_authority.commitment(),
         local_authority.governance_envelopes(),
-        SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT,
+        allowance,
     )
     .await?;
-    let (peer_commitment, peer_envelopes) =
-        match read_authority_pages(&mut recv, SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT).await {
-            Ok(value) => value,
-            Err(error) => return Err(abort(&mut send, error).await),
-        };
+    let own_allowance = room_scoped_authority_transfer_allowance(
+        local_authority.commitment().aggregate_closure_byte_count,
+    );
+    let (peer_commitment, peer_envelopes) = match read_authority_pages(
+        &mut recv,
+        SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT + own_allowance,
+        allowance,
+    )
+    .await
+    {
+        Ok(value) => value,
+        Err(error) => return Err(abort(&mut send, error).await),
+    };
     if peer_commitment.account_id != responder_hello.account_id {
         let error = ScopedSessionError::Protocol(
             "authority page commitment account does not match the peer hello",
@@ -445,15 +550,46 @@ pub(super) async fn scoped_session_accept_with_first_stream_deadline(
     now_ms: u64,
     first_stream_deadline: Duration,
 ) -> Result<EstablishedScopedSession, ScopedSessionError> {
-    let mut pending = PendingScopedLink::new(Arc::clone(&link));
-    let result = tokio::time::timeout(
-        SCOPED_SESSION_ACCEPT_DEADLINE,
-        scoped_session_accept_inner(app, link, device, now_ms, first_stream_deadline),
+    scoped_session_accept_within(
+        app,
+        link,
+        device,
+        now_ms,
+        first_stream_deadline,
+        &AuthorityAllowance::default(),
     )
     .await
-    .unwrap_or(Err(ScopedSessionError::Frame(
-        GenericFrameIoError::ReadTimeout,
-    )));
+}
+
+/// [`scoped_session_accept_with_first_stream_deadline`], whose total
+/// deadline -- [`SCOPED_SESSION_ACCEPT_DEADLINE`] -- stretches by what its
+/// authority exchange grants `allowance`, as a caller's own deadline around
+/// it may too (module doc "Timeouts").
+pub(super) async fn scoped_session_accept_within(
+    app: &Arc<HubApp>,
+    link: Arc<dyn ScopedLink>,
+    device: &DeviceKeyBundle,
+    now_ms: u64,
+    first_stream_deadline: Duration,
+    allowance: &AuthorityAllowance,
+) -> Result<EstablishedScopedSession, ScopedSessionError> {
+    let mut pending = PendingScopedLink::new(Arc::clone(&link));
+    let result = allowance
+        .bound(
+            SCOPED_SESSION_ACCEPT_DEADLINE,
+            scoped_session_accept_inner(
+                app,
+                link,
+                device,
+                now_ms,
+                first_stream_deadline,
+                allowance,
+            ),
+        )
+        .await
+        .unwrap_or(Err(ScopedSessionError::Frame(
+            GenericFrameIoError::ReadTimeout,
+        )));
     if result.is_ok() {
         pending.established();
     } else if let Err(error) = &result
@@ -495,6 +631,7 @@ async fn scoped_session_accept_inner(
     device: &DeviceKeyBundle,
     now_ms: u64,
     first_stream_deadline: Duration,
+    allowance: &AuthorityAllowance,
 ) -> Result<EstablishedScopedSession, ScopedSessionError> {
     // `first_stream_deadline` covers the first stream and the whole Hello on
     // it (R03): opening a stream and sending one byte buys no more time.
@@ -598,7 +735,9 @@ async fn scoped_session_accept_inner(
     // transcript"); the initiator is writing it meanwhile and reads only
     // once it is done.
     let (peer_commitment, peer_envelopes) =
-        match read_authority_pages(&mut recv, SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT).await {
+        match read_authority_pages(&mut recv, SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT, allowance)
+            .await
+        {
             Ok(value) => value,
             Err(error) => return Err(abort(&mut send, error).await),
         };
@@ -626,7 +765,7 @@ async fn scoped_session_accept_inner(
         &mut send,
         local_authority.commitment(),
         local_authority.governance_envelopes(),
-        SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT,
+        allowance,
     )
     .await?;
     // R-SYNC-6: an account the Space has not admitted leaves nothing in the store; its
@@ -982,7 +1121,9 @@ fn close_code_for(error: &ScopedSessionError) -> Option<RoomScopedCloseCode> {
     match error {
         ScopedSessionError::VersionMismatch => Some(RoomScopedCloseCode::VERSION),
         ScopedSessionError::Unauthorized => Some(RoomScopedCloseCode::UNAUTHORIZED),
-        ScopedSessionError::Protocol(_) => Some(RoomScopedCloseCode::PROTOCOL),
+        ScopedSessionError::Protocol(_) | ScopedSessionError::AuthorityContract(_) => {
+            Some(RoomScopedCloseCode::PROTOCOL)
+        }
         _ => None,
     }
 }
@@ -998,50 +1139,77 @@ async fn abort(send: &mut ScopedSendStream, error: ScopedSessionError) -> Scoped
     error
 }
 
+/// Writes this device's own closure as the contract packs it (audit
+/// NET-02), every page within [`SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT`] and
+/// all of them within one deadline: that timeout plus the closure's transfer
+/// allowance, which `allowance` is granted first. A closure outside the
+/// contract is refused before a page is written.
 async fn write_authority_pages(
     send: &mut ScopedSendStream,
     commitment: &ManifestAuthorityCommitment,
     envelopes: &[RootGovernanceEnvelope],
-    deadline: Duration,
+    allowance: &AuthorityAllowance,
 ) -> Result<(), ScopedSessionError> {
-    if envelopes.is_empty() {
-        return Err(ScopedSessionError::Protocol(
-            "local account authority has no governance envelopes to exchange",
-        ));
-    }
-    let chunks: Vec<&[RootGovernanceEnvelope]> = envelopes
-        .chunks(ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES)
-        .collect();
-    let last_index = chunks.len().saturating_sub(1);
-    for (index, chunk) in chunks.into_iter().enumerate() {
+    let pages = authority_pages(envelopes)?;
+    allowance.grant(commitment.aggregate_closure_byte_count);
+    let deadline = tokio::time::Instant::now()
+        + SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT
+        + room_scoped_authority_transfer_allowance(commitment.aggregate_closure_byte_count);
+    let last_index = pages.len() - 1;
+    for (index, page) in pages.into_iter().enumerate() {
         let page_index = u32::try_from(index)
             .map_err(|_| ScopedSessionError::Protocol("authority page index overflowed"))?;
         let frame = RoomScopedFrame {
             version: WireVersion::new(),
             kind: RoomScopedFrameKind::AuthorityPage {
                 commitment: commitment.clone(),
-                envelopes: RoomScopedAuthorityEnvelopes::new(chunk.to_vec())?,
+                envelopes: RoomScopedAuthorityEnvelopes::new(page.to_vec())?,
                 page_index,
                 last: index == last_index,
             },
         };
-        write_body(send, &frame, deadline).await?;
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return Err(ScopedSessionError::Frame(GenericFrameIoError::WriteTimeout));
+        }
+        write_body(
+            send,
+            &frame,
+            left.min(SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT),
+        )
+        .await?;
     }
     Ok(())
 }
 
+/// Reads the peer's closure page by page, held to the contract by a
+/// [`RoomScopedAuthorityAssembly`] (audit NET-02). The first page has
+/// `first_page_timeout`; from it on, every page has
+/// [`SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT`] and all of them one deadline:
+/// that timeout plus the transfer allowance of the closure the first page
+/// declares, which `allowance` is granted once the page is admitted.
 async fn read_authority_pages(
     recv: &mut ScopedRecvStream,
-    deadline: Duration,
+    first_page_timeout: Duration,
+    allowance: &AuthorityAllowance,
 ) -> Result<(ManifestAuthorityCommitment, Vec<RootGovernanceEnvelope>), ScopedSessionError> {
-    let mut commitment: Option<ManifestAuthorityCommitment> = None;
-    let mut envelopes = Vec::new();
-    let mut expected_index: u32 = 0;
+    let mut assembly = RoomScopedAuthorityAssembly::new();
+    let mut deadline: Option<tokio::time::Instant> = None;
     loop {
-        let frame: RoomScopedFrame = read_expected(recv, deadline).await?;
+        let wait = match deadline {
+            None => first_page_timeout,
+            Some(deadline) => {
+                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if left.is_zero() {
+                    return Err(ScopedSessionError::Frame(GenericFrameIoError::ReadTimeout));
+                }
+                left.min(SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT)
+            }
+        };
+        let frame: RoomScopedFrame = read_expected(recv, wait).await?;
         let RoomScopedFrameKind::AuthorityPage {
-            commitment: page_commitment,
-            envelopes: page_envelopes,
+            commitment,
+            envelopes,
             page_index,
             last,
         } = frame.kind
@@ -1050,41 +1218,18 @@ async fn read_authority_pages(
                 "expected an authority-page frame",
             ));
         };
-        if page_index != expected_index {
-            return Err(ScopedSessionError::Protocol(
-                "authority page arrived out of order",
-            ));
+        let declared_bytes = commitment.aggregate_closure_byte_count;
+        let assembled = assembly.push_page(commitment, envelopes.into_inner(), page_index, last)?;
+        if deadline.is_none() {
+            allowance.grant(declared_bytes);
+            deadline = Some(
+                tokio::time::Instant::now()
+                    + SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT
+                    + room_scoped_authority_transfer_allowance(declared_bytes),
+            );
         }
-        match &commitment {
-            None => commitment = Some(page_commitment),
-            Some(existing) => {
-                if existing.account_id != page_commitment.account_id
-                    || existing.target_manifest_id != page_commitment.target_manifest_id
-                    || existing.operation_count != page_commitment.operation_count
-                {
-                    return Err(ScopedSessionError::Protocol(
-                        "authority page commitment changed mid-exchange",
-                    ));
-                }
-            }
-        }
-        envelopes.extend(page_envelopes.into_inner());
-        expected_index = expected_index
-            .checked_add(1)
-            .ok_or(ScopedSessionError::Protocol(
-                "authority page count overflowed",
-            ))?;
-        if last {
-            break;
-        }
-        if expected_index >= SCOPED_SESSION_MAX_AUTHORITY_PAGES {
-            return Err(ScopedSessionError::Protocol(
-                "authority page count exceeded this handshake's bound",
-            ));
+        if let Some(closure) = assembled {
+            return Ok(closure);
         }
     }
-    let commitment = commitment.ok_or(ScopedSessionError::Protocol(
-        "no authority pages were received",
-    ))?;
-    Ok((commitment, envelopes))
 }

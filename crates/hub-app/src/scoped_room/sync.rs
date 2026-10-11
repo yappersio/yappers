@@ -561,22 +561,20 @@ use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    governance::RootGovernanceEnvelope,
     ids::{
         AccountId, ChainRef, ChannelObjectCommitmentDigest, DeviceId, IrohEndpointId,
         RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
     },
     limits::{
-        ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES, ROOM_SCOPED_SESSION_AUTHORITY_RELAY_PAGES,
         ROOM_SCOPED_SESSION_AUTHORITY_REQUESTS_PER_SESSION, ROOM_SCOPED_SESSION_HEADS_PER_PAGE,
         ROOM_SCOPED_SESSION_NOT_HELD_CHAINS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
         ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS,
         ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
-    manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scoped_authority::{RoomScopedAuthorityAssembly, authority_pages},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
         OpsPushExt, RoomScopedAttachmentPermitGrant, RoomScopedAttachmentPermitRefusal,
@@ -2882,12 +2880,12 @@ fn send_authority_unavailable(
 }
 
 /// Sends `authority`'s complete governance closure as paged
-/// `AuthorityResponsePage` frames, chunked exactly like `session.rs`'s own
-/// `write_authority_pages` chunks the S11a handshake's `AuthorityPage`
-/// frames -- same per-page envelope bound
-/// ([`ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES`]), same "every page
-/// carries the full commitment" shape. Every page is must-deliver, never a
-/// droppable live push.
+/// `AuthorityResponsePage` frames, packed exactly as `session.rs`'s own
+/// `write_authority_pages` packs the S11a handshake's `AuthorityPage`
+/// frames -- the scoped authority contract's
+/// ([`hub_core::room_scoped_authority::authority_pages`], audit NET-02),
+/// same "every page carries the full commitment" shape. Every page is
+/// must-deliver, never a droppable live push.
 fn send_authority_response_pages(
     queue: &WriterQueue,
     account_id: AccountId,
@@ -2926,9 +2924,11 @@ pub(super) fn authority_response_frames(
             kind: RoomScopedFrameKind::AuthorityUnavailable { account_id, nonce },
         }]);
     }
-    let chunks: Vec<&[RootGovernanceEnvelope]> = envelopes
-        .chunks(ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES)
-        .collect();
+    // An accepted authority is within the contract by construction, as
+    // every commitment is within the format's bounds.
+    let chunks = authority_pages(envelopes).map_err(|_| {
+        ScopedSyncError::Protocol("local account authority falls outside the authority contract")
+    })?;
     let last_index = chunks.len().saturating_sub(1);
     let mut frames = Vec::with_capacity(chunks.len());
     for (index, chunk) in chunks.into_iter().enumerate() {
@@ -3116,60 +3116,33 @@ pub(super) fn handle_authority_response_page(
         authority_relay.requests.insert(account_id, pending);
         return Ok(false);
     }
-    if page.page_index != pending.expected_page_index {
-        return Err(ScopedSyncError::Protocol(
-            "authority response page arrived out of order",
-        ));
-    }
-    match &pending.accumulated_commitment {
-        None => pending.accumulated_commitment = Some(page.commitment.clone()),
-        Some(existing) => {
-            if existing.account_id != page.commitment.account_id
-                || existing.target_manifest_id != page.commitment.target_manifest_id
-                || existing.operation_count != page.commitment.operation_count
-            {
-                return Err(ScopedSyncError::Protocol(
-                    "authority response page commitment changed mid-transfer",
-                ));
-            }
-        }
-    }
-    pending
-        .accumulated_envelopes
-        .extend(page.envelopes.into_inner());
-    pending.expected_page_index =
-        pending
-            .expected_page_index
-            .checked_add(1)
-            .ok_or(ScopedSyncError::Protocol(
-                "authority response page count overflowed",
-            ))?;
-    if !page.last {
-        if pending.expected_page_index >= ROOM_SCOPED_SESSION_AUTHORITY_RELAY_PAGES {
-            return Err(ScopedSyncError::Protocol(
-                "authority response page count exceeded this session's bound",
-            ));
-        }
+    // Audit NET-02: held to the scoped authority contract page by page, the
+    // same assembly the handshake reads its peer's closure with.
+    let assembled = pending
+        .assembly
+        .push_page(
+            page.commitment,
+            page.envelopes.into_inner(),
+            page.page_index,
+            page.last,
+        )
+        .map_err(|_| {
+            ScopedSyncError::Protocol("authority response page breaks the authority contract")
+        })?;
+    let Some((commitment, envelopes)) = assembled else {
         authority_relay.requests.insert(account_id, pending);
         return Ok(false);
-    }
+    };
 
-    // Every page has arrived. `pending` (and its own accumulated state) is
-    // never put back from here on, error or success: a forged or invalid
-    // response must not leave a half-built entry a later, legitimately
-    // different response for the same account could get confused with.
-    let commitment = pending
-        .accumulated_commitment
-        .expect("set on the first page above, which this call always reaches before `last`");
-
-    let authority = AcceptedRoomAccountAuthority::new(
-        room_id,
-        account_id,
-        commitment,
-        pending.accumulated_envelopes,
-        Vec::new(),
-    )
-    .map_err(|_invalid| ScopedSyncError::Protocol("relayed account authority failed validation"))?;
+    // Every page has arrived. `pending` is never put back from here on,
+    // error or success: a forged or invalid response must not leave a
+    // half-built entry a later, legitimately different response for the
+    // same account could get confused with.
+    let authority =
+        AcceptedRoomAccountAuthority::new(room_id, account_id, commitment, envelopes, Vec::new())
+            .map_err(|_invalid| {
+            ScopedSyncError::Protocol("relayed account authority failed validation")
+        })?;
 
     app.scoped_rooms()
         .persist_peer_account_authority(&authority)
@@ -6940,9 +6913,8 @@ impl ChaseBudget {
 #[derive(Debug, Clone)]
 pub(super) struct PendingAuthorityRequest {
     pub(super) nonce: RoomScopedAuthorityRequestNonce,
-    pub(super) accumulated_commitment: Option<ManifestAuthorityCommitment>,
-    pub(super) accumulated_envelopes: Vec<RootGovernanceEnvelope>,
-    pub(super) expected_page_index: u32,
+    /// The answer's pages so far, held to the scoped authority contract.
+    pub(super) assembly: RoomScopedAuthorityAssembly,
 }
 
 impl PendingAuthorityRequest {
@@ -6953,9 +6925,7 @@ impl PendingAuthorityRequest {
     pub(super) fn new(nonce: RoomScopedAuthorityRequestNonce) -> Self {
         Self {
             nonce,
-            accumulated_commitment: None,
-            accumulated_envelopes: Vec::new(),
-            expected_page_index: 0,
+            assembly: RoomScopedAuthorityAssembly::new(),
         }
     }
 }
