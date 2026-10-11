@@ -287,6 +287,19 @@ impl Faults {
     /// Sends a DM from `device` (of main account `from`) to main account
     /// `to`, records it in the main ledger and answers its nonce.
     async fn main_dm(&self, key: &str, device: &str, from: &str, to: &str, words: &str) -> String {
+        self.main_dm_with(key, device, from, to, words, None).await
+    }
+
+    /// [`Self::main_dm`], with a file of `file` bytes when given.
+    async fn main_dm_with(
+        &self,
+        key: &str,
+        device: &str,
+        from: &str,
+        to: &str,
+        words: &str,
+        file: Option<u64>,
+    ) -> String {
         let nonce = crate::nonce::item_nonce(self.config.seed, key);
         let text = format!("{} {words}", crate::nonce::item_marker(&nonce));
         let mut item = ItemRecord {
@@ -306,9 +319,33 @@ impl Faults {
             return nonce;
         };
         let started = now_ms();
-        let sent = self
-            .call(device, "send_dm", json!({ "peer": peer, "text": text }))
-            .await;
+        let sent = match file {
+            Some(size) => {
+                let seed = crate::prng::fnv1a(key.as_bytes());
+                let name = format!("{nonce}-0.bin");
+                item.files.push(super::ledger::FileRecord {
+                    name: name.clone(),
+                    size,
+                    sha256: crate::files::random_sha256(seed, size),
+                });
+                self.call_device(
+                    device,
+                    "send_dm_files",
+                    json!({
+                        "peer": peer,
+                        "text": text,
+                        "files": [{ "name": name, "size": size, "seed": seed }],
+                    }),
+                    Duration::from_secs(self.config.timeouts.attachment_s),
+                    Duration::from_secs(60),
+                )
+                .await
+            }
+            None => {
+                self.call(device, "send_dm", json!({ "peer": peer, "text": text }))
+                    .await
+            }
+        };
         item.attempts = 1;
         fill_outcome(&mut item, sent.as_ref(), started);
         self.record_main_item(item);

@@ -50,7 +50,8 @@ pub struct KillBurstFault {
     /// DMs sent at once.
     pub burst: u32,
     pub attachment_bytes: u64,
-    /// The kill comes this long after the burst started.
+    /// The kill comes once a third of the sends answered, this long after
+    /// the burst started at the latest.
     pub kill_after_ms: u64,
     pub down_s: u64,
 }
@@ -176,7 +177,7 @@ impl Default for KillBurstFault {
             at_share: 0.3,
             burst: 12,
             attachment_bytes: 3 * 1024 * 1024,
-            kill_after_ms: 400,
+            kill_after_ms: 2_000,
             down_s: 15,
         }
     }

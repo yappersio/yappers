@@ -276,26 +276,58 @@ impl Faults {
                     .await
             });
         }
-        if let Some(space) = space {
+        // A file upload in flight too: into a Space, or else to a friend.
+        {
             let faults = Arc::clone(self);
             let device = device.clone();
             let account = account.clone();
             let size = config.attachment_bytes;
+            let friend = friends.first().cloned();
             sends.spawn(async move {
-                faults
-                    .main_space_message(
-                        "fault/kill_burst/file",
-                        &device,
-                        &account,
-                        &space,
-                        0,
-                        "file in flight at the kill",
-                        Some(size),
-                    )
-                    .await
+                match (space, friend) {
+                    (Some(space), _) => {
+                        faults
+                            .main_space_message(
+                                "fault/kill_burst/file",
+                                &device,
+                                &account,
+                                &space,
+                                0,
+                                "file in flight at the kill",
+                                Some(size),
+                            )
+                            .await
+                    }
+                    (None, Some(friend)) => {
+                        faults
+                            .main_dm_with(
+                                "fault/kill_burst/file",
+                                &device,
+                                &account,
+                                &friend,
+                                "file in flight at the kill",
+                                Some(size),
+                            )
+                            .await
+                    }
+                    (None, None) => String::new(),
+                }
             });
         }
-        tokio::time::sleep_until(started + Duration::from_millis(config.kill_after_ms)).await;
+        // The kill lands once a third of the sends answered, the rest in
+        // flight; `kill_after_ms` at the latest.
+        let total = sends.len();
+        let deadline = started + Duration::from_millis(config.kill_after_ms);
+        while record.items.len() * 3 < total {
+            tokio::select! {
+                joined = sends.join_next() => match joined {
+                    Some(Ok(nonce)) => record.items.push(nonce),
+                    Some(Err(_)) => {}
+                    None => break,
+                },
+                () = tokio::time::sleep_until(deadline) => break,
+            }
+        }
         let killed_at = now_ms();
         self.kill(&device).await;
         while let Some(joined) = sends.join_next().await {
@@ -303,6 +335,7 @@ impl Faults {
                 record.items.push(nonce);
             }
         }
+        record.items.retain(|nonce| !nonce.is_empty());
         let (acked, unknown) = {
             let ledger = ledger::lock(&self.ledger);
             record.items.iter().fold((0, 0), |(acked, unknown), nonce| {
@@ -699,6 +732,7 @@ impl Faults {
                 .await
                 .ok();
             let started = now_ms();
+            record.data.insert(format!("{step}At"), json!(started));
             let changed = self.call(&device, "fault_relays", setting).await;
             record.check(
                 &format!("restart_{step}"),
@@ -742,8 +776,11 @@ impl Faults {
                     )
                     .await;
                 record.items.push(nonce);
+                // Spread over the relay fallback's 20 s grace, so the
+                // record shows when sends work again.
+                tokio::time::sleep(Duration::from_secs(8)).await;
             }
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            tokio::time::sleep(Duration::from_secs(20)).await;
         }
         record
     }

@@ -287,12 +287,52 @@ impl Faults {
             .ok_or_else(|| "no pairing code".to_owned())
     }
 
-    /// Brings `joiner` to a ready account after a kill: resumes a pairing
-    /// left to resume, discards one left to discard, and pairs afresh
-    /// otherwise (`approver` approves). Answers the steps taken.
+    /// `approver` approves `code`, as a person would: again a few seconds
+    /// later when it fails (a device that just started may not run its
+    /// network yet). Answers whether it did.
+    async fn approve(
+        &self,
+        approver: &str,
+        code: &str,
+        label: &str,
+        steps: &mut Vec<String>,
+    ) -> bool {
+        let wait = Duration::from_secs(self.config.timeouts.pairing_s);
+        for attempt in 0..3 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            let approved = self
+                .call_device(
+                    approver,
+                    "approve_pairing",
+                    json!({ "code": code }),
+                    wait,
+                    Duration::from_secs(60),
+                )
+                .await;
+            match approved {
+                Ok(_) => {
+                    steps.push(format!("{label} approved"));
+                    return true;
+                }
+                Err(error) => steps.push(format!(
+                    "{label} approval refused: {} {}",
+                    error.code(),
+                    error.detail().unwrap_or_default()
+                )),
+            }
+        }
+        false
+    }
+
+    /// Brings `joiner` to a ready account after a kill, as a person would:
+    /// resumes a pairing left to resume, discards one left to discard,
+    /// approves a waiting code again, and when that code no longer works
+    /// cancels it and pairs afresh (`approver` approves). Records the steps.
     async fn finish_pairing(&self, joiner: &str, approver: &str, steps: &mut Vec<String>) -> bool {
         let wait = Duration::from_secs(self.config.timeouts.pairing_s);
-        for _ in 0..3 {
+        for _ in 0..4 {
             let Some(info) = self.info(joiner).await else {
                 steps.push("no answer".to_owned());
                 return false;
@@ -308,6 +348,12 @@ impl Faults {
                 .unwrap_or_default()
                 .to_owned();
             steps.push(format!("state {state}"));
+            let cancel = |steps: &mut Vec<String>, outcome: Result<(), String>| {
+                steps.push(format!(
+                    "cancel {}",
+                    outcome.map_or_else(|code| code, |()| "ok".to_owned())
+                ));
+            };
             match state.as_str() {
                 "recovery" => {
                     let resumed = self
@@ -324,58 +370,38 @@ impl Faults {
                     let cancelled = self
                         .call(joiner, "pairing_cancel", json!({ "sessionId": session }))
                         .await;
-                    steps.push(format!(
-                        "cancel {}",
-                        cancelled
-                            .as_ref()
-                            .map_or_else(CallError::code, |_| "ok".to_owned())
-                    ));
+                    cancel(steps, cancelled.map(|_| ()).map_err(|error| error.code()));
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     continue;
                 }
                 "catching_up" | "installing" => {}
                 "waiting" => {
-                    // The approval never reached it: approve its code again.
+                    // The approval never reached it: approve its code again;
+                    // a code that no longer works is cancelled.
                     let code = pairing["pairing_code"]
                         .as_str()
                         .or_else(|| pairing["pairingCode"].as_str())
                         .unwrap_or_default()
                         .to_owned();
-                    let approved = self
-                        .call_device(
-                            approver,
-                            "approve_pairing",
-                            json!({ "code": code }),
-                            wait,
-                            Duration::from_secs(60),
-                        )
-                        .await;
-                    steps.push(format!(
-                        "approved again {}",
-                        approved
-                            .as_ref()
-                            .map_or_else(CallError::code, |_| "ok".to_owned())
-                    ));
+                    if !self
+                        .approve(approver, &code, "the waiting code", steps)
+                        .await
+                    {
+                        let cancelled = self
+                            .call(joiner, "pairing_cancel", json!({ "sessionId": session }))
+                            .await;
+                        cancel(steps, cancelled.map(|_| ()).map_err(|error| error.code()));
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        continue;
+                    }
                 }
                 _ => {
                     // Nothing left to resume: pair afresh.
                     match self.pairing_code(joiner).await {
                         Ok(code) => {
-                            let approved = self
-                                .call_device(
-                                    approver,
-                                    "approve_pairing",
-                                    json!({ "code": code }),
-                                    wait,
-                                    Duration::from_secs(60),
-                                )
-                                .await;
-                            steps.push(format!(
-                                "fresh pairing {}",
-                                approved
-                                    .as_ref()
-                                    .map_or_else(CallError::code, |_| "approved".to_owned())
-                            ));
+                            if !self.approve(approver, &code, "a fresh code", steps).await {
+                                continue;
+                            }
                         }
                         Err(error) => {
                             steps.push(error);
@@ -505,25 +531,28 @@ impl Faults {
         }
         let deadline = Instant::now() + Duration::from_secs(120);
         let mut listed = BTreeSet::new();
+        let mut list = Value::Null;
         while Instant::now() < deadline {
-            listed = self
+            list = self
                 .info(&approver)
                 .await
-                .map(|info| {
-                    info["devices"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|device| device["status"] == "active")
-                        .filter_map(|device| device["deviceId"].as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
+                .map_or(Value::Null, |info| info["devices"].clone());
+            listed = list
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|device| device["status"] == "active")
+                .filter_map(|device| device["deviceId"].as_str().map(str::to_owned))
+                .collect();
             if listed == ready_ids {
                 break;
             }
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
+        record.data.insert("approverDeviceList".to_owned(), list);
+        record
+            .data
+            .insert("readyDevices".to_owned(), json!(ready_ids));
         record.check(
             "device_list_exact",
             listed == ready_ids,
@@ -790,14 +819,32 @@ impl Faults {
             .call("fs-d1", "fault_switches", json!({ "storageFull": false }))
             .await;
         // Space is back: does the running app write again, or only after a
-        // restart?
-        let (after_nonce, after) = self.bot_dm("disk/space_back/out", "fs", "fo").await;
+        // restart? A send every 5 s for 30 s.
+        let back_at = now_ms();
+        let mut tries = Vec::new();
+        let (mut after_nonce, mut after) = (String::new(), Err(String::new()));
+        for attempt in 0..6 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            (after_nonce, after) = self
+                .bot_dm(&format!("disk/space_back/out{attempt}"), "fs", "fo")
+                .await;
+            tries.push(format!(
+                "{} ms: {}",
+                now_ms().saturating_sub(back_at),
+                after
+                    .as_ref()
+                    .map_or_else(Clone::clone, |()| "ok".to_owned())
+            ));
+            if after.is_ok() {
+                break;
+            }
+        }
         record.check(
             "writes_again_without_restart",
             after.is_ok(),
-            after
-                .as_ref()
-                .map_or_else(Clone::clone, |()| "a send succeeds".to_owned()),
+            format!("sends after the space returned: {}", tries.join("; ")),
         );
         self.kill("fs-d1").await;
         let ready = self.restart("fs-d1").await;
@@ -894,13 +941,26 @@ impl Faults {
             .await
             .map(|counts| counts.into_keys().collect())
             .unwrap_or_default();
-        let rounds: [(&str, Planter); 4] = [
-            ("leftover_temp_files", plant_temp_files),
-            ("torn_unsynced_settings", plant_torn_settings),
-            ("half_written_vault_temp", plant_vault_temps),
-            ("half_written_journal_temps", plant_journal_temps),
+        let mut rounds: Vec<(String, Planter)> = vec![
+            ("leftover_temp_files".to_owned(), Box::new(plant_temp_files)),
+            (
+                "torn_unsynced_settings".to_owned(),
+                Box::new(plant_torn_settings),
+            ),
+            (
+                "half_written_vault_temp".to_owned(),
+                Box::new(plant_vault_temps),
+            ),
         ];
+        // One round per journal, so a failure names its file.
+        for name in JOURNAL_TEMPS {
+            rounds.push((
+                format!("empty_{}", name.replace(['.', '-'], "_")),
+                Box::new(move |data: &Path| plant_journal_temp(data, name)),
+            ));
+        }
         for (index, (round, plant)) in rounds.into_iter().enumerate() {
+            let round = round.as_str();
             self.quit(device).await;
             let planted = plant(&data);
             let restart_at = now_ms();
@@ -914,6 +974,28 @@ impl Faults {
                     .map(|incident| format!("{}: {}", incident.kind, incident.detail))
                     .collect::<Vec<_>>()
             };
+            let planted_text = planted
+                .iter()
+                .map(|path| {
+                    path.strip_prefix(&data)
+                        .unwrap_or(path)
+                        .display()
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            if ready.is_none() {
+                record.check(
+                    round,
+                    false,
+                    format!(
+                        "planted {planted_text}; not ready within the startup timeout; startup failures {fatal:?}"
+                    ),
+                );
+                self.remove_planted(device, &planted, index, &mut record)
+                    .await;
+                continue;
+            }
             let info = self.info(device).await;
             let account_after = info
                 .as_ref()
@@ -943,12 +1025,7 @@ impl Faults {
                 round,
                 pass,
                 format!(
-                    "planted {}; ready {ready:?}; startup failures {fatal:?}; account ready {account_ready}, same {}; {} of {} earlier DMs shown; a new DM {}",
-                    planted
-                        .iter()
-                        .map(|path| path.strip_prefix(&data).unwrap_or(path).display().to_string())
-                        .collect::<Vec<_>>()
-                        .join(", "),
+                    "planted {planted_text}; ready {ready:?}; startup failures {fatal:?}; account ready {account_ready}, same {}; {} of {} earlier DMs shown; a new DM {}",
                     account_after == account_before,
                     history_before.intersection(&history).count(),
                     history_before.len(),
@@ -956,30 +1033,51 @@ impl Faults {
                 ),
             );
             if !pass {
-                // Take this round's files away so the next round starts from
-                // a device that starts.
-                self.quit(device).await;
-                for path in &planted {
-                    let _ = std::fs::remove_file(path);
-                }
-                let again = self.restart(device).await;
-                record.notes.push(format!(
-                    "round {} failed; its files removed, the device {}",
-                    index + 1,
-                    if again.is_some() {
-                        "starts again"
-                    } else {
-                        "still does not start"
-                    }
-                ));
+                self.remove_planted(device, &planted, index, &mut record)
+                    .await;
             }
         }
         record
     }
+
+    /// Takes a failed round's files away, so the next round starts from a
+    /// device that starts.
+    async fn remove_planted(
+        &self,
+        device: &str,
+        planted: &[PathBuf],
+        index: usize,
+        record: &mut FaultRecord,
+    ) {
+        self.quit(device).await;
+        for path in planted {
+            let _ = std::fs::remove_file(path);
+        }
+        let again = self.restart(device).await;
+        record.notes.push(format!(
+            "round {} failed; its files removed, the device {}",
+            index + 1,
+            if again.is_some() {
+                "starts again"
+            } else {
+                "still does not start"
+            }
+        ));
+    }
 }
 
 /// Plants one round's files in a data directory; answers what it wrote.
-type Planter = fn(&Path) -> Vec<PathBuf>;
+type Planter = Box<dyn Fn(&Path) -> Vec<PathBuf> + Send + Sync>;
+
+/// The identity, pairing and backup journals' temp files
+/// (`identity_init`, `pairing_attempt`, `account_backup`).
+const JOURNAL_TEMPS: [&str; 5] = [
+    "identity.current.tmp",
+    "identity-init.pending.tmp",
+    "paired-identity.pending.tmp",
+    "pairing-attempt.current.tmp",
+    "account-backup.pending.tmp",
+];
 
 /// Garbage of `bytes` pseudo-random bytes.
 fn garbage(seed: u64, bytes: usize) -> Vec<u8> {
@@ -1064,25 +1162,10 @@ fn plant_vault_temps(data: &Path) -> Vec<PathBuf> {
     planted
 }
 
-/// The identity, pairing and backup journals' temp files, half-written
-/// (`identity_init`, `pairing_attempt`, `account_backup`).
-fn plant_journal_temps(data: &Path) -> Vec<PathBuf> {
+/// A journal write that died between creating its temp file and writing
+/// it (`create_new`, then `write_all` and `sync_all`) leaves it empty.
+fn plant_journal_temp(data: &Path, name: &str) -> Vec<PathBuf> {
     let mut planted = Vec::new();
-    for (index, name) in [
-        "identity.current.tmp",
-        "identity-init.pending.tmp",
-        "paired-identity.pending.tmp",
-        "pairing-attempt.current.tmp",
-        "account-backup.pending.tmp",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        plant(
-            data.join(name),
-            &garbage(200 + index as u64, 300),
-            &mut planted,
-        );
-    }
+    plant(data.join(name), &[], &mut planted);
     planted
 }

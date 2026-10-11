@@ -67,11 +67,29 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
         "backup_now" => {
             async {
                 let account = text("accountId")?;
+                // The webview's capture: every preference store it must
+                // name (defaults), plus a layout that changes each time so
+                // every backup is a new one.
+                let mut documents: Vec<Value> = [
+                    "appearance",
+                    "notifications",
+                    "notification-levels",
+                    "interface-sounds",
+                    "idle-lock",
+                    "link-policy",
+                ]
+                .iter()
+                .map(|key| json!({ "key": key, "value": "{}" }))
+                .collect();
+                documents.push(json!({
+                    "key": "ui-layout",
+                    "value": json!({ "swarmBackupAt": crate::now_ms() }).to_string(),
+                }));
                 let input = json!({
                     "accountId": account,
                     "language": "en",
                     "theme": "default",
-                    "documents": [],
+                    "documents": documents,
                     "spaces": [],
                 });
                 faults::backup_now(&bot.state, input)

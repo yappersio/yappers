@@ -193,10 +193,13 @@ fn judge(record: &FaultRecord, ledger: &Ledger, verification: &Verification) -> 
             })
             .map(|item| {
                 format!(
-                    "{} {} ({})",
+                    "{} {} ({}, {} ms into the fault)",
                     item.key,
                     item.outcome,
-                    item.error.as_deref().unwrap_or("no error")
+                    item.error.as_deref().unwrap_or("no error"),
+                    item.sent_at
+                        .unwrap_or(0)
+                        .saturating_sub(record.started_at.unwrap_or(0))
                 )
             })
             .collect();
@@ -254,11 +257,20 @@ fn judge(record: &FaultRecord, ledger: &Ledger, verification: &Verification) -> 
             ));
         }
     }
+    // A main device's later trouble may still be the fault's; a fault bot
+    // runs several faults one after another, each owning its own span.
     let started = record.started_at.unwrap_or(0);
+    let ended = if MAIN_KINDS.contains(&record.kind.as_str()) {
+        u64::MAX
+    } else {
+        record.ended_at.unwrap_or(u64::MAX)
+    };
     let incidents: Vec<String> = ledger
         .incidents
         .iter()
-        .filter(|incident| incident.at >= started && record.devices.contains(&incident.device))
+        .filter(|incident| {
+            (started..=ended).contains(&incident.at) && record.devices.contains(&incident.device)
+        })
         .map(|incident| {
             format!(
                 "{} on {}: {}",
