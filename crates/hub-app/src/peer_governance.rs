@@ -85,12 +85,13 @@ impl PeerGovernanceIngress {
             .governance()
             .persisted_frontier_token(unsigned.local_account)?;
         let current_manifest = current_manifest(&self.app, unsigned.local_account)?;
-        if current_manifest.manifest_id != self.local_manifest.manifest_id
+        if unsigned.local_account != self.local_manifest.id_body.account_id
             || unsigned.requester_manifest_id != current_manifest.manifest_id
             || unsigned.initiator_endpoint_id != peer.endpoint_id()
         {
             return Err(PeerGovernanceError::Unauthorized);
         }
+        require_device(&current_manifest, &self.local_device)?;
         validate_request_authority(
             request,
             manifest_authority,

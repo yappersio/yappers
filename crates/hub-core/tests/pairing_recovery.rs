@@ -285,7 +285,12 @@ fn recovery_canonical_fingerprints_are_frozen() {
 #[test]
 #[ignore = "manual recovery vector regeneration"]
 fn print_recovery_vectors() {
-    print!("{}", render_recovery_vectors());
+    let output = render_recovery_vectors();
+    if let Ok(path) = std::env::var("HUB_GOLDEN_OUTPUT") {
+        std::fs::write(path, output).unwrap();
+    } else {
+        print!("{output}");
+    }
 }
 
 fn recovery_vectors() -> BTreeMap<&'static str, String> {

@@ -430,6 +430,28 @@ pub fn create_pairing_recovery_installed(
         .map_err(|_| CryptoError::PairingRecoveryFailed)
 }
 
+/// Bind a previously durable self-activation to this authenticated recovery
+/// acknowledgement, without exposing a general device-signing surface.
+pub fn create_pairing_recovery_installed_with_activation(
+    requester: &DeviceKeyBundle,
+    request: &PairingRecoveryRequest,
+    opened: &OpenedPairingRecoveryBootstrap,
+    activation: Option<hub_core::governance::RootGovernanceEnvelope>,
+) -> Result<PairingRecoveryInstalled, CryptoError> {
+    if let Some(activation) = &activation {
+        let hub_core::governance::RootGovernanceEnvelope::Device { device } = activation else {
+            return Err(CryptoError::PairingRecoveryFailed);
+        };
+        if device.signing_public_key != requester.signing_key().public_key() {
+            return Err(CryptoError::PairingRecoveryFailed);
+        }
+        crate::verify_governance_operation_crypto(request.unsigned.requester.account_id, activation)?;
+    }
+    let mut installed = create_pairing_recovery_installed(requester, request, opened)?;
+    installed.unsigned.activation = activation;
+    requester.sign_pairing_recovery_installed(installed.unsigned)
+}
+
 pub fn verify_pairing_recovery_installed(
     request: &PairingRecoveryRequest,
     bootstrap: &PairingRecoveryBootstrap,

@@ -76,6 +76,7 @@ struct CurrentPairingGovernanceProvider<'source, 'store> {
     source: &'source PairingBootstrapSource,
     store: &'store hub_store::Store,
     app: &'store HubApp,
+    observed_now_ms: u64,
 }
 
 impl PairingGovernanceProvider for CurrentPairingGovernanceProvider<'_, '_> {
@@ -92,6 +93,7 @@ impl PairingGovernanceProvider for CurrentPairingGovernanceProvider<'_, '_> {
             || payload.device_generation != self.source.transcript().offer.proposed_device_generation
         { return false; }
         let Ok(authority) = crate::pairing_activation::accept_pairing_activation(self.store, activation) else { return false; };
+        self.source.admit_target_route(self.store, &authority, self.observed_now_ms);
         self.app.install_current_authority(&authority).is_ok()
     }
     async fn governance_pages(
@@ -247,6 +249,7 @@ impl<'app> PairingApprovalUseCases<'app> {
             source,
             store: self.app.store(),
             app: self.app,
+            observed_now_ms: prepared.clock.now().wall_ms(),
         };
         let bundle = source.bundle();
         let report = PairingBootstrapReport {

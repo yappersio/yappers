@@ -515,14 +515,10 @@ fn id(operation: &SignedOp) -> OperationId {
 }
 
 fn no_freeze() -> DeviceGenerationState {
-        activation_id: None,
-        pending: false,
     state(Vec::new())
 }
 
 fn frozen(frozen_seq: u64, frozen_head: Option<OperationId>) -> DeviceGenerationState {
-        activation_id: None,
-        pending: false,
     state(vec![FreezeConstraint {
         governance_op_id: GovernanceOpId::from_bytes([1; 32]),
         frozen_seq,
@@ -533,8 +529,6 @@ fn frozen(frozen_seq: u64, frozen_head: Option<OperationId>) -> DeviceGeneration
 }
 
 fn state(freezes: Vec<FreezeConstraint>) -> DeviceGenerationState {
-        activation_id: None,
-        pending: false,
     DeviceGenerationState {
         activation_id: None,
         pending: false,

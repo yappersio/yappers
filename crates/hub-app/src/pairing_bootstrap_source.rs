@@ -49,6 +49,7 @@ pub(crate) struct PairingBootstrapSource {
     bootstrap_hash: PairingBootstrapHash,
     governance: GovernanceSnapshot,
     source: Arc<DeviceKeyBundle>,
+    target_route: Option<hub_core::manifest::DeviceRouteEnvelope>,
 }
 
 impl PairingBootstrapSource {
@@ -149,6 +150,7 @@ impl PairingBootstrapSource {
             .map_err(|_| PairingBootstrapSourceError::InvalidBootstrap)?;
 
         let source = Self {
+            target_route: authorization.initial_route().cloned(),
             transcript,
             bundle,
             bootstrap_hash,
@@ -217,6 +219,7 @@ impl PairingBootstrapSource {
         let bootstrap_hash = derive_pairing_bootstrap_hash(&bundle)
             .map_err(|_| PairingBootstrapSourceError::InvalidBootstrap)?;
         let prepared = Self {
+            target_route: proposal.initial_route.clone(),
             transcript,
             bundle,
             bootstrap_hash,
@@ -238,6 +241,12 @@ impl PairingBootstrapSource {
 
     pub(crate) fn approver_encryption_key(&self) -> &DeviceEncryptionKey {
         self.source.encryption_key()
+    }
+
+    pub(crate) fn admit_target_route(&self, store: &Store, authority: &crate::CurrentManifestAuthority, now_ms: u64) {
+        let Some(route) = &self.target_route else { return; };
+        let Ok(snapshot) = authority.governance().authority_snapshot() else { return; };
+        let _ = store.device_routes().admit(&snapshot, route, now_ms);
     }
 
     pub(crate) fn ensure_current_governance(

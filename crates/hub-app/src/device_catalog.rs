@@ -125,13 +125,17 @@ impl DeviceCatalogIngress {
             .persisted_frontier_token(unsigned.account_id)?;
         let (current_manifest, summaries, accepted_contacts) =
             current_manifest_summaries_and_contacts(&self.app, unsigned.account_id)?;
-        if current_manifest.manifest_id != self.local_manifest.manifest_id
+        if unsigned.account_id != self.local_manifest.id_body.account_id
             || unsigned.account_id != current_manifest.id_body.account_id
             || unsigned.requester_manifest_id != current_manifest.manifest_id
             || unsigned.initiator_endpoint_id != peer.endpoint_id()
         {
             return Err(DeviceCatalogError::Unauthorized);
         }
+        // Pairing may activate after this ingress was constructed. Its account
+        // binding stays fixed; fresh complete governance must still authorize the
+        // exact local keys and the requester's exact active manifest.
+        require_device(&current_manifest, &self.local_device)?;
         validate_request_authority(
             request,
             manifest_authority,

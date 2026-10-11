@@ -89,6 +89,8 @@ impl PairingRecoveryIngress {
         if let Some(activation) = &request.unsigned.activation {
             let authority = crate::pairing_activation::accept_pairing_activation(self.app.store(), activation)
                 .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+            source.admit_target_route(self.app.store(), &authority,
+                crate::PairingClock::now(&crate::SystemPairingClock::new()).wall_ms());
             self.app.install_current_authority(&authority)
                 .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
             source = PairingBootstrapSource::prepare_recovery(
@@ -162,6 +164,8 @@ impl PairingRecoveryService for PairingRecoveryIngress {
         if let Some(activation) = &installed.unsigned.activation {
             let authority = crate::pairing_activation::accept_pairing_activation(self.app.store(), activation)
                 .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+            pending.source.admit_target_route(self.app.store(), &authority,
+                crate::PairingClock::now(&crate::SystemPairingClock::new()).wall_ms());
             self.app.install_current_authority(&authority)
                 .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
         }

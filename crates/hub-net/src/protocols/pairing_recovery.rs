@@ -20,7 +20,7 @@ use hub_core::{
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropyError, EntropySource, OpenedPairingRecoveryBootstrap,
     PairingRecoveryExporterSecret, PreparedPairingRecoveryRequest,
-    create_pairing_recovery_installed, create_pairing_recovery_request,
+    create_pairing_recovery_installed_with_activation, create_pairing_recovery_request,
     open_pairing_recovery_bootstrap, pairing_recovery_exporter_context,
     verify_account_governance_page_signature, verify_account_governance_request_signature,
     verify_pairing_recovery_bootstrap_signature, verify_pairing_recovery_installed,
@@ -585,9 +585,7 @@ impl PairingRecoveryInstallSession {
         requester: &DeviceKeyBundle,
         activation: Option<hub_core::governance::RootGovernanceEnvelope>,
     ) -> Result<PairingRecoveryInstalled, PairingRecoveryClientError> {
-        let mut installed = create_pairing_recovery_installed(requester, &self.request, &self.opened)?;
-        installed.unsigned.activation = activation;
-        let installed = requester.sign_pairing_recovery_installed(installed.unsigned)?;
+        let installed = create_pairing_recovery_installed_with_activation(requester, &self.request, &self.opened, activation)?;
         let body =
             PairingBody::from_recovery_installed(&self.request, &self.bootstrap, &installed)?;
         let mut stream = self
