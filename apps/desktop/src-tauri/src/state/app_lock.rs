@@ -25,7 +25,8 @@
 //! - Setting, changing or removing the password needs the app unlocked, and
 //!   changing or removing it needs the current one. Each is one atomic re-seal
 //!   of this device's vault; another device of the account keeps its own
-//!   password, or none.
+//!   password, or none. A lock made while a password is set or changed stays:
+//!   the change finishing never opens the app again.
 //!
 //! Every change goes out as the `app-lock-changed` event
 //! (`app_lock_commands.rs`) with the whole [`AppLockStatusResponse`]; its
@@ -40,7 +41,10 @@
 //! A lock records the moment the app stopped being unlocked, which the
 //! inactivity timer counts from.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{
+    Mutex, MutexGuard, PoisonError,
+    atomic::{AtomicU64, Ordering},
+};
 
 use hub_app::{AppPasswordEntry, AppPasswordError, HubApp};
 use hub_crypto::VaultPassword;
@@ -54,8 +58,15 @@ pub(crate) const MAX_APP_PASSWORD_BYTES: usize = 1024;
 
 /// The UI lock, and the order of its changes.
 pub(super) struct DesktopAppLock {
-    locked: AtomicBool,
+    state: Mutex<LockState>,
     seq: AtomicU64,
+}
+
+struct LockState {
+    locked: bool,
+    /// Every lock of this process counts: a password change that began
+    /// before the newest lock leaves it in place.
+    locks: u64,
 }
 
 impl DesktopAppLock {
@@ -65,13 +76,42 @@ impl DesktopAppLock {
             .app_password_status()
             .is_ok_and(|status| status.password_set());
         Self {
-            locked: AtomicBool::new(locked),
+            state: Mutex::new(LockState { locked, locks: 0 }),
             seq: AtomicU64::new(0),
         }
     }
 
+    fn state(&self) -> MutexGuard<'_, LockState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn locked(&self) -> bool {
+        self.state().locked
+    }
+
     fn set_locked(&self, locked: bool) {
-        self.locked.store(locked, Ordering::Release);
+        let mut state = self.state();
+        state.locked = locked;
+        if locked {
+            state.locks = state.locks.wrapping_add(1);
+        }
+        self.seq.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// How many locks this process made so far: a password change takes it
+    /// before it checks that the app is unlocked.
+    fn locks(&self) -> u64 {
+        self.state().locks
+    }
+
+    /// Ends a password change that began after `locks` locks: the app is
+    /// unlocked unless a lock was made since, which stays (IPC-01). The order
+    /// moves on either way, as the password changed.
+    fn settle_password_change(&self, locks: u64) {
+        let mut state = self.state();
+        if state.locks == locks {
+            state.locked = false;
+        }
         self.seq.fetch_add(1, Ordering::AcqRel);
     }
 }
@@ -194,7 +234,7 @@ impl DesktopState {
         let keys_sealed = status.is_some_and(|status| status.keys_sealed());
         Ok(AppLockStatusResponse {
             password_set,
-            locked: password_set && (keys_sealed || self.app_lock.locked.load(Ordering::Acquire)),
+            locked: password_set && (keys_sealed || self.app_lock.locked()),
             keys_sealed,
             retry_at_ms: status
                 .map(|status| status.retry_not_before_ms())
@@ -209,7 +249,7 @@ impl DesktopState {
     pub fn app_lock(&self) -> Result<AppLockStatusResponse, DesktopStateError> {
         let status = self.require_app_password()?;
         if !status.keys_sealed()
-            && !self.app_lock.locked.load(Ordering::Acquire)
+            && !self.app_lock.locked()
             && let Ok(now) = now_ms()
         {
             self.record_deadhand_presence(now);
@@ -267,20 +307,37 @@ impl DesktopState {
     }
 
     /// Seals the device keys with `new_password`, or changes the password
-    /// from `current_password`. The app stays unlocked.
+    /// from `current_password`. The app stays unlocked, unless it was locked
+    /// while the change ran: that lock stays.
     pub async fn app_password_set(
         &self,
         current_password: Option<String>,
         new_password: String,
     ) -> Result<AppLockStatusResponse, DesktopStateError> {
+        self.app_password_set_gated(current_password, new_password, std::future::ready(()))
+            .await
+    }
+
+    /// [`Self::app_password_set`]; `committed` is awaited once the new
+    /// sealing is in place and before the lock is settled (tests hold the
+    /// change there).
+    async fn app_password_set_gated(
+        &self,
+        current_password: Option<String>,
+        new_password: String,
+        committed: impl std::future::Future<Output = ()>,
+    ) -> Result<AppLockStatusResponse, DesktopStateError> {
         let current_password = current_password.map(app_password_input).transpose()?;
         let new_password = app_password_input(new_password)?;
+        // Taken before the check: any lock from here on outlives this change.
+        let locks = self.app_lock.locks();
         self.require_app_unlocked()?;
         self.app
             .set_app_password(current_password, new_password, now_ms()?)
             .await
             .map_err(map_app_password_error)?;
-        self.app_lock.set_locked(false);
+        committed.await;
+        self.app_lock.settle_password_change(locks);
         self.deadhand_moved();
         self.app_lock_status()
     }
@@ -323,7 +380,7 @@ impl DesktopState {
         let status = self.app.app_password_status().ok()?;
         status
             .password_set()
-            .then(|| status.keys_sealed() || self.app_lock.locked.load(Ordering::Acquire))
+            .then(|| status.keys_sealed() || self.app_lock.locked())
     }
 
     /// Locks the UI for a wipe: nothing stays on screen behind it.

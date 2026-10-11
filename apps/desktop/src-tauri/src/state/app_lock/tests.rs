@@ -199,6 +199,63 @@ async fn a_lock_keeps_the_keys_open_and_the_password_changes_wait_for_the_unlock
     assert_device_opens(&state).await;
 }
 
+/// IPC-01: Ctrl+L or the idle timer locks while a password is being set or
+/// changed. The change finishing afterwards never opens the app: its status is
+/// newer than the lock's and still locked, and the new password unlocks.
+#[tokio::test]
+async fn a_lock_made_during_a_password_change_outlives_the_change() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state.create_account().await.unwrap();
+
+    for (current, next) in [
+        (None, "first password"),
+        (Some("first password"), "second password"),
+    ] {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let change =
+            state.app_password_set_gated(current.map(str::to_owned), next.to_owned(), async move {
+                entered_tx.send(()).unwrap();
+                release_rx.await.unwrap();
+            });
+        let lock = async {
+            entered_rx.await.unwrap();
+            let locked = state.app_lock().unwrap();
+            release_tx.send(()).unwrap();
+            locked
+        };
+        let (changed, locked) = tokio::join!(change, lock);
+        let changed = changed.unwrap();
+        assert!(locked.locked);
+        // The UI takes the higher `seq`: the change's status, which must stay locked.
+        assert!(changed.seq > locked.seq);
+        assert!(changed.password_set && changed.locked, "{changed:?}");
+        assert!(state.app_lock_status().unwrap().locked);
+        assert_refused(state.require_app_unlocked(), AppLockErrorKind::Locked);
+
+        let AppUnlock::Unlocked {
+            status: unlocked,
+            keys_opened,
+        } = state.app_unlock(next.to_owned()).await.unwrap()
+        else {
+            panic!("the new app password must unlock");
+        };
+        assert!(!unlocked.locked && !keys_opened);
+        assert!(unlocked.seq > changed.seq);
+    }
+
+    // Without a lock meanwhile, a change leaves the app unlocked.
+    let changed = state
+        .app_password_set(
+            Some("second password".to_owned()),
+            "third password".to_owned(),
+        )
+        .await
+        .unwrap();
+    assert!(changed.password_set && !changed.locked);
+}
+
 #[tokio::test]
 async fn a_refused_password_input_creates_no_account() {
     let directory = tempfile::tempdir().unwrap();
