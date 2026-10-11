@@ -11,6 +11,7 @@ mod resources;
 mod spam;
 mod verify;
 mod voice;
+mod voice_policy;
 
 use std::{
     collections::BTreeMap,
