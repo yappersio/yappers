@@ -157,6 +157,8 @@ mod relay_settings;
 use relay_settings::DesktopRelaySettings;
 pub(crate) use relay_settings::RelayStatusDto;
 pub use relay_settings::{RelaySetting, RelaySettingsResponse, RelayTestResponse};
+mod pending_sends;
+pub use pending_sends::PendingSendSnapshot;
 mod scoped_attachments;
 mod scoped_channel_access;
 mod scoped_channel_permissions;
@@ -737,6 +739,14 @@ pub enum DesktopStateError {
     ContentTypeTooLong,
     InvalidContentType,
     PacketPayloadTooLarge,
+    /// FE-02: a send request id or intent the app handed over is malformed.
+    InvalidSendRequest,
+    /// FE-02: this device keeps its most unsent messages already.
+    PendingSendsFull,
+    /// FE-02: this device's unsent messages could not be kept or read.
+    PendingSendStorage,
+    /// FE-02: the send request committed already as another message.
+    SendRequestMismatch,
     PacketNetworkUnavailable,
     PacketDelivery,
     ActivityProjection,

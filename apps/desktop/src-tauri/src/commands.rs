@@ -97,6 +97,10 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ContentTypeTooLong => "content_type_too_long",
             DesktopStateError::InvalidContentType => "invalid_content_type",
             DesktopStateError::PacketPayloadTooLarge => "packet_payload_too_large",
+            DesktopStateError::InvalidSendRequest => "invalid_send_request",
+            DesktopStateError::PendingSendsFull => "pending_sends_full",
+            DesktopStateError::PendingSendStorage => "pending_send_storage_failed",
+            DesktopStateError::SendRequestMismatch => "send_request_mismatch",
             DesktopStateError::PacketNetworkUnavailable => "packet_network_unavailable",
             DesktopStateError::PacketDelivery => "packet_delivery_failed",
             DesktopStateError::ActivityProjection => "activity_projection_failed",
@@ -1240,16 +1244,67 @@ pub async fn get_conversation_page_around(
 
 /// Test round 1, T20: a DM saying `text`, answering the DM delivered as
 /// `reply_to` when given; emits the new revision as `send_packet` does.
+/// FE-02: keeps the send intent of `request_id` sealed on this device before
+/// the composer clears; see `DesktopState::pending_sends_put`.
+#[tauri::command]
+pub async fn pending_sends_put(
+    request_id: String,
+    intent: String,
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
+    state
+        .pending_sends_put(request_id, intent)
+        .await
+        .map_err(Into::into)
+}
+
+/// FE-02: this device's unsent messages for the ready account, in order.
+#[tauri::command]
+pub async fn pending_sends_list(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<crate::state::PendingSendSnapshot>, CommandError> {
+    state.pending_sends_list().await.map_err(Into::into)
+}
+
+/// FE-02: whether an unsent message waits or failed, and why.
+#[tauri::command]
+pub async fn pending_sends_mark(
+    request_id: String,
+    failed: bool,
+    error_code: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<bool, CommandError> {
+    state
+        .pending_sends_mark(request_id, failed, error_code)
+        .await
+        .map_err(Into::into)
+}
+
+/// FE-02: drops an unsent message the user discarded.
+#[tauri::command]
+pub async fn pending_sends_discard(
+    request_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<bool, CommandError> {
+    state
+        .pending_sends_discard(request_id)
+        .await
+        .map_err(Into::into)
+}
+
+/// FE-02: `request_id` names the send request whose unsent row the enqueue
+/// drops; a request sent already answers with its delivery.
 #[tauri::command]
 pub async fn send_direct_message(
     peer_account_id: String,
     text: String,
     reply_to: Option<String>,
+    request_id: Option<String>,
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
-        .send_direct_message(peer_account_id, text, reply_to)
+        .send_direct_message_for_request(peer_account_id, text, reply_to, request_id)
         .await;
     match result {
         Ok(response) => {

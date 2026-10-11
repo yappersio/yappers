@@ -3,7 +3,7 @@ use std::sync::{Arc, atomic::Ordering};
 use hub_app::{
     ActivityQueryCursor, DeliveryCancelReport, DeliveryRetryRuntimeReport, FriendPacketDelivery,
     MailboxDeleteResult, NetworkActivityItem, NetworkActivityReason, NetworkActivityState,
-    enqueue_friend_packet_for_retry,
+    enqueue_friend_packet_completing_send, enqueue_friend_packet_for_retry,
 };
 use hub_core::{
     limits::INLINE_PLAINTEXT_PAYLOAD_BYTES,
@@ -212,6 +212,22 @@ impl DesktopState {
         content_type: String,
         payload: Vec<u8>,
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        self.send_packet_for_request(peer_account_id, content_type, payload, None)
+            .await
+    }
+
+    /// [`Self::send_packet`] for the send request `request_id` of this
+    /// device's user, when given (FE-02): the enqueue drops the request's
+    /// unsent row and keeps the delivery as its receipt in one write, and a
+    /// request that committed already answers with its delivery and queues
+    /// nothing.
+    pub(super) async fn send_packet_for_request(
+        &self,
+        peer_account_id: String,
+        content_type: String,
+        payload: Vec<u8>,
+        request_id: Option<hub_store::SendRequestId>,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         if content_type.len() > ContentType::MAX_BYTES {
             return Err(DesktopStateError::ContentTypeTooLong);
@@ -270,8 +286,8 @@ impl DesktopState {
             return Err(DesktopStateError::PacketNetworkUnavailable);
         }
         // R-DESK-1: the enqueue writes the outbox and its index on the store.
-        let delivery = hub_app::run_store_work(|| {
-            enqueue_friend_packet_for_retry(
+        let delivery = hub_app::run_store_work(|| match request_id {
+            Some(request_id) => enqueue_friend_packet_completing_send(
                 &self.app,
                 device.signing_device(),
                 binding.account_id,
@@ -279,10 +295,25 @@ impl DesktopState {
                 content_type,
                 &payload,
                 authored_at_ms,
-            )
+                request_id,
+            ),
+            None => enqueue_friend_packet_for_retry(
+                &self.app,
+                device.signing_device(),
+                binding.account_id,
+                binding.peer_account,
+                content_type,
+                &payload,
+                authored_at_ms,
+            ),
         });
         device.lock();
-        let delivery = delivery.map_err(|_| DesktopStateError::PacketDelivery)?;
+        let delivery = delivery.map_err(|error| match error {
+            hub_app::FriendPacketOutboundError::SendRequestMismatch => {
+                DesktopStateError::SendRequestMismatch
+            }
+            _ => DesktopStateError::PacketDelivery,
+        })?;
         Ok(self.packet_delivery_response(binding.account_id, account, delivery))
     }
 
