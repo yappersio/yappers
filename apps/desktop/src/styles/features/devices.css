@@ -220,6 +220,7 @@
 .device-state-cue[data-device-state="inactive"] { color: var(--hub-text-tertiary); }
 .device-state-cue[data-device-state="conflict"] { color: var(--hub-accent-strong); }
 .device-state-cue[data-device-state="revoked"] { color: var(--hub-text-muted); }
+.device-state-cue[data-device-state="never-connected"] { color: var(--hub-accent-strong); }
 
 /* ------------------------------------------------------------------ */
 /* Device inspector (C): a SheetPanel, so its text starts on the panel inset of the sheet in every

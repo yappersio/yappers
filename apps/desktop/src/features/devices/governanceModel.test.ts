@@ -34,6 +34,14 @@ describe("device governance model", () => {
     expect(revokeNote(device("active", false), false)).toBe("needs-admin");
   });
 
+  it("offers a device that never finished pairing for removal, through the same revocation", () => {
+    const ghost = { ...device("active", false), neverConnected: true };
+    expect(revokeNote(ghost, true)).toBe("remove");
+    expect(canRevokeDevice(ghost, true)).toBe(true);
+    expect(revokeNote(ghost, false)).toBe("needs-admin");
+    expect(revokeNote({ ...device("revoked", false), neverConnected: true }, true)).toBe("revoked");
+  });
+
   it("matches revoke response by device id and generation together", () => {
     const response = revokeResponse();
     expect(

@@ -10,7 +10,7 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     document::{PersistedDocumentDescriptor, RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::{DocumentIdBody, ScopeIdBody, derive_document_id, derive_scope_id},
-    ids::{AccountId, DocumentId, GovernanceOpId},
+    ids::{AccountId, DeviceId, DocumentId, GovernanceOpId},
     wire::{DocumentKind, WireVersion},
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
@@ -946,6 +946,37 @@ impl<'store> DocumentRepository<'store> {
             .as_deref()
             .map(|value| peer_state::decode_value(key, value))
             .transpose()
+    }
+
+    /// SW-17: whether this store holds sync state with the peer device for any of `documents`,
+    /// that is whether the device ever synced one of them with this device. One read, one key
+    /// lookup per document, stopping at the first held.
+    pub fn synced_with_peer(
+        &self,
+        account_id: AccountId,
+        peer_device_id: DeviceId,
+        peer_generation: u32,
+        documents: &[DocumentId],
+    ) -> Result<bool, DocumentStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let states = read
+            .open_table(schema::PEER_SYNC_STATES)
+            .map_err(StoreError::from)?;
+        for document_id in documents {
+            let key = PeerSyncKey::new(account_id, *document_id, peer_device_id, peer_generation)?;
+            if states
+                .get(peer_state::encode_key(key).as_slice())
+                .map_err(StoreError::from)?
+                .is_some()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn list_page(

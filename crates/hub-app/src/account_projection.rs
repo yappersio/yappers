@@ -2,7 +2,7 @@
 
 use hub_core::{
     codec::decode_canonical_body,
-    ids::{AccountId, FriendRequestId, ManifestId},
+    ids::{AccountId, DeviceId, FriendRequestId, ManifestId},
     relationship::RelationshipContactRequested,
     view::{ContactView, ProfileView},
     wire::{ContactState, RelationshipEventKind},
@@ -12,7 +12,9 @@ use hub_store::{
     RelationshipStoreError, StoreError,
 };
 
-use crate::{AccountDeviceList, DeviceManagementError, HubApp, LocalHubCardError};
+use crate::{
+    AccountDeviceList, DeviceAuthorityStatus, DeviceManagementError, HubApp, LocalHubCardError,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountProjection {
@@ -26,6 +28,9 @@ pub struct AccountProjection {
 pub struct ReadyAccountProjection {
     pub account: AccountProjection,
     pub devices: AccountDeviceList,
+    /// SW-17: the active devices of other machines this device has no sign of since their
+    /// authorization (see [`HubApp::unseen_devices`]).
+    pub unseen_devices: Vec<(DeviceId, u32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,8 +104,6 @@ impl HubApp {
             return Err(AccountProjectionError::AccountMismatch);
         }
         let source = self.current_projection_source(account_id)?;
-        let account =
-            self.project_account_from_checkpoint(account_id, now_ms, source.checkpoint)?;
         let devices = self
             .devices()
             .list_from_projection_source(
@@ -109,13 +112,92 @@ impl HubApp {
                 &source.governance_operations,
             )
             .map_err(|error| AccountProjectionError::Device(Box::new(error)))?;
+        let unseen_devices = self.unseen_devices(&identity, &devices, source.checkpoint.as_ref());
+        let account =
+            self.project_account_from_checkpoint(account_id, now_ms, source.checkpoint)?;
         if account
             .manifest_id
             .is_some_and(|manifest_id| manifest_id != devices.manifest_id)
         {
             return Err(AccountProjectionError::ProjectionSourceMismatch);
         }
-        Ok(ReadyAccountProjection { account, devices })
+        Ok(ReadyAccountProjection {
+            account,
+            devices,
+            unseen_devices,
+        })
+    }
+
+    /// SW-17: the active devices of other machines this device has no sign of: nothing they
+    /// wrote reached the account view, no account document was ever synced with them here, and
+    /// in this run they never contacted this device holding their credentials (the bootstrap or
+    /// recovery acknowledgement of their pairing, a catalog this device served them, an account
+    /// sync with them; `last_successful_device_contact_at`). A device whose pairing never
+    /// finished shows none of these. The run's contacts are RAM facts: the app keeps "seen
+    /// once" across restarts itself (the desktop's device book).
+    ///
+    /// Only this device's own evidence: a device that only ever met another device of the
+    /// account, and never wrote, is unseen here. Without an account view nothing is reported.
+    pub fn unseen_devices(
+        &self,
+        identity: &hub_store::LocalIdentity,
+        devices: &AccountDeviceList,
+        checkpoint: Option<&hub_core::account_view::AccountViewCheckpoint>,
+    ) -> Vec<(DeviceId, u32)> {
+        let Some(checkpoint) = checkpoint else {
+            return Vec::new();
+        };
+        let account_id = devices.account_id;
+        let account_documents = checkpoint
+            .frontier
+            .documents
+            .as_slice()
+            .iter()
+            .filter(|entry| entry.descriptor.account.is_some())
+            .map(|entry| entry.document_id)
+            .collect::<Vec<_>>();
+        let snapshot = &checkpoint.snapshot.id_body;
+        let wrote = |device_id: DeviceId, device_generation: u32| {
+            snapshot.source_heads.as_slice().iter().any(|head| {
+                head.device_id == device_id && head.device_generation == device_generation
+            }) || snapshot.relationship_heads.as_slice().iter().any(|head| {
+                head.event_account == account_id
+                    && head.device_id == device_id
+                    && head.device_generation == device_generation
+            })
+        };
+        devices
+            .devices
+            .iter()
+            .filter(|device| device.status == DeviceAuthorityStatus::Active && !device.is_local)
+            .filter(|device| !wrote(device.device_id, device.device_generation))
+            .filter(|device| {
+                self.last_successful_device_contact_at(
+                    account_id,
+                    identity.device_id(),
+                    identity.device_generation(),
+                    device.device_id,
+                    device.device_generation,
+                )
+                .is_none()
+            })
+            .filter(|device| {
+                match self.store().documents().synced_with_peer(
+                    account_id,
+                    device.device_id,
+                    device.device_generation,
+                    &account_documents,
+                ) {
+                    Ok(synced) => !synced,
+                    // Unknown is not unseen: the mark asks for evidence of absence.
+                    Err(error) => {
+                        tracing::debug!(?error, "account projection: device sync state unread");
+                        false
+                    }
+                }
+            })
+            .map(|device| (device.device_id, device.device_generation))
+            .collect()
     }
 
     /// Plan slice S47: the projection source with the account view as it

@@ -2889,6 +2889,16 @@ impl DesktopState {
                 .await
                 .map_err(|_| DesktopStateError::PairingUnavailable)?;
         }
+        // SW-17: booked as the approval starts, before it commits the device, so an approval that
+        // crashes after its commit still leaves this machine knowing it approved the device: the
+        // device list marks it "Never connected" if it never finishes pairing.
+        if let Ok(approving_at_ms) = now_ms() {
+            self.device_book.note_approving(
+                &encode_id(qr.offer.initiator_device_id.as_bytes()),
+                qr.offer.proposed_device_generation,
+                approving_at_ms,
+            );
+        }
         let (result, configured, running, failure) = {
             let _network_owner = self.network_owner_transition.lock().await;
             if !self.network_operation_is_current(context) {

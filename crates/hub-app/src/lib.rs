@@ -1579,6 +1579,40 @@ impl HubApp {
         )
     }
 
+    /// SW-17: another device of this account just proved to this one that it holds its
+    /// credentials -- it acknowledged the bootstrap or recovery of its pairing, or this device
+    /// served it a catalog its device key signed for. A RAM fact, as every contact here; the
+    /// first one of a device in this run refreshes the account projection, whose device list
+    /// then shows it seen.
+    pub(crate) fn note_sibling_contact(
+        &self,
+        account: hub_core::ids::AccountId,
+        local_device: (hub_core::ids::DeviceId, u32),
+        peer_device: (hub_core::ids::DeviceId, u32),
+    ) {
+        let Ok(now_ms) = hub_core::time::unix_now_ms() else {
+            return;
+        };
+        let owner = device_connection_observations::ObservationOwner {
+            account_id: account,
+            local_device_id: local_device.0,
+            local_device_generation: local_device.1,
+        };
+        let first = self
+            .device_connection_observations
+            .last_seen(owner, peer_device.0, peer_device.1)
+            .is_none();
+        if self.device_connection_observations.note_live(
+            owner,
+            peer_device.0,
+            peer_device.1,
+            now_ms,
+        ) && first
+        {
+            self.notify_account_projection_changed(account);
+        }
+    }
+
     /// The native observer calls this only after current reader/authority and physical connection checks.
     /// The input is local observation metadata and grants no networking, presence, or content right.
     pub fn observe_current_sibling_connections(

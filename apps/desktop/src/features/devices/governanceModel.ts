@@ -10,6 +10,7 @@ import type { DeviceTarget } from "./deviceModel";
  */
 export type RevokeNote =
   | "revoke"
+  | "remove"
   | "local"
   | "revoked"
   | "unavailable"
@@ -22,14 +23,17 @@ export function revokeNote(
   if (device.isLocal) return "local";
   if (device.status === "revoked") return "revoked";
   if (device.status !== "active") return "unavailable";
-  return isAdmin ? "revoke" : "needs-admin";
+  if (!isAdmin) return "needs-admin";
+  // SW-17: a device that never finished pairing is removed through the same revocation.
+  return device.neverConnected === true ? "remove" : "revoke";
 }
 
 export function canRevokeDevice(
   device: DeviceSnapshot,
   isAdmin: boolean,
 ): boolean {
-  return revokeNote(device, isAdmin) === "revoke";
+  const note = revokeNote(device, isAdmin);
+  return note === "revoke" || note === "remove";
 }
 
 export function revokeResponseMatchesTarget(

@@ -232,6 +232,7 @@ impl AccountNetworkSupervisor {
             task,
             reconciled: false,
         })??;
+        let local_device = (identity.device_id(), identity.device_generation());
         let mut attempt = 1;
         let bootstrap = loop {
             match approval
@@ -254,6 +255,12 @@ impl AccountNetworkSupervisor {
                 Err(error) => return Err(error.into()),
             }
         };
+        // SW-17: the joiner acknowledged its installed bootstrap: it holds its credentials.
+        app.note_sibling_contact(
+            bootstrap.account_id,
+            local_device,
+            (bootstrap.device_id, bootstrap.device_generation),
+        );
         Ok(AccountPairingApprovalReport {
             bootstrap,
             network_refresh,

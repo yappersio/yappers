@@ -128,6 +128,15 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
         crash(approver);
 
         let approver = reopen(approver_directory.path()).await;
+        // The account lists the device, and nothing shows it was ever seen: no account document
+        // synced with it and nothing it wrote.
+        assert_eq!(
+            approver
+                .project_ready_account(account_id, wall_ms())
+                .unwrap()
+                .unseen_devices,
+            vec![(joined_device, qr.offer.proposed_device_generation)],
+        );
         let mut supervisor = AccountNetworkSupervisor::start(
             Arc::clone(&approver),
             EndpointMode::LocalOnly,
@@ -152,6 +161,14 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
             .expect("the joiner holds the device the approver added");
         assert_eq!(joined.identity.account_id(), account_id);
         assert_eq!(joined.identity.device_id(), joined_device);
+        // Its catch-up synced the account's documents with the approver: it has been seen.
+        assert!(
+            approver
+                .project_ready_account(account_id, wall_ms())
+                .unwrap()
+                .unseen_devices
+                .is_empty()
+        );
 
         // One new device, held by the joiner: no second one, no ghost.
         let devices = approver.devices().list().unwrap();
