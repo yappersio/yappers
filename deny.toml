@@ -1,13 +1,22 @@
 [graph]
+# Every target Yappers ships on: Windows, macOS, Linux, Android and iOS.
 targets = [
     "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
     "aarch64-linux-android",
+    "aarch64-apple-ios",
 ]
 all-features = true
 
 [advisories]
 yanked = "deny"
+# Fail on unsound advisories in transitive crates too. The default scope only
+# covers workspace members, which hid RUSTSEC-2026-0221 and RUSTSEC-2026-0253.
+unsound = "all"
 ignore = [
+    { id = "RUSTSEC-2024-0429", reason = "glib 0.18.5 is only in the Linux GTK3 stack (tauri, tao, wry, webkit2gtk). Nothing in the graph or in Hub calls glib::VariantStrIter (Variant::array_iter_str), the only affected API, and the GTK3 bindings have no release on glib >= 0.20. Not built on Windows, macOS, Android or iOS. Revisit when Tauri leaves GTK3; see docs/operations/dependency-advisories.md" },
     { id = "RUSTSEC-2024-0370", reason = "Iroh Blobs bao-tree transitively uses unmaintained genawaiter/proc-macro-error; no maintained upstream release exists" },
     { id = "RUSTSEC-2024-0436", reason = "Iroh netlink transitively uses unmaintained paste; no safe upstream replacement is available" },
     { id = "RUSTSEC-2025-0075", reason = "Tauri urlpattern transitively uses the unmaintained rust-unic family; no safe upstream replacement is available" },
