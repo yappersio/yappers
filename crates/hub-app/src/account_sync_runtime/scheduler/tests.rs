@@ -1,17 +1,24 @@
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::SocketAddr,
+    sync::Arc,
+    time::Duration,
+};
 
 use hub_core::ids::{AccountId, DeviceId};
 use hub_crypto::VaultPassword;
 use iroh::{EndpointAddr, SecretKey};
+use tokio::time::Instant;
 
 use super::{
-    AccountSyncFailureClass, PendingRoutes, classify_sync_failure, failure_detail,
-    initial_route_map, run_with_attempt_timeout, runtime_task_failure_report,
+    AccountSyncFailureClass, FAILED_ROUTE_WAKE_SPACING, FAILURE_RETRY_BASE, FAILURE_RETRY_CAP,
+    PendingRoutes, RouteKey, SIBLING_WAKE_SPACING, WAKE_DEBOUNCE, classify_sync_failure,
+    failure_detail, initial_route_map, run_with_attempt_timeout, runtime_task_failure_report,
 };
 use crate::{
     AccountSyncError, AccountSyncRoute, AccountSyncRuntime, AccountSyncRuntimeConfig,
-    AccountSyncRuntimeError, HubApp, InitialVaultProtector, MAX_ACCOUNT_SYNC_ROUTES,
-    sync::DeviceSyncNetworkError,
+    AccountSyncRuntimeError, AccountSyncTrigger, HubApp, InitialVaultProtector,
+    MAX_ACCOUNT_SYNC_ROUTES, sync::DeviceSyncNetworkError,
 };
 
 fn route(index: u8) -> AccountSyncRoute {
@@ -23,34 +30,52 @@ fn route(index: u8) -> AccountSyncRoute {
     )
 }
 
+/// The routes `take_available` starts, without the wakes that started them.
+fn take(
+    pending: &mut PendingRoutes,
+    routes: &BTreeMap<RouteKey, AccountSyncRoute>,
+    active: &BTreeSet<RouteKey>,
+) -> Vec<AccountSyncRoute> {
+    pending
+        .take_available(routes, active)
+        .into_iter()
+        .map(|(route, _)| route)
+        .collect()
+}
+
 #[tokio::test(start_paused = true)]
-async fn healthy_idle_routes_wait_five_minutes_and_activity_resets_them() {
+async fn quiet_routes_resync_every_five_minutes_and_wakes_never_wait_for_it() {
     let routes = initial_route_map(vec![route(1)]).unwrap();
     let key = route(1).key();
-    let active = std::collections::BTreeSet::new();
+    let active = BTreeSet::new();
     let mut pending = PendingRoutes::default();
-    pending.completed(key, 0, true, Duration::from_secs(30));
-    pending.queue([key]);
-    assert!(pending.take_available(&routes, &active).is_empty());
-    tokio::time::advance(Duration::from_secs(299)).await;
-    assert!(pending.take_available(&routes, &active).is_empty());
-    tokio::time::advance(Duration::from_secs(1)).await;
-    assert_eq!(pending.take_available(&routes, &active), vec![route(1)]);
+    for _ in 0..3 {
+        // However many quiet passes in a row, the anti-entropy delay stays five minutes.
+        let generation = pending.activity_generation(key);
+        pending.completed(key, generation, true, Duration::from_secs(30));
+        pending.queue([key]);
+        assert!(take(&mut pending, &routes, &active).is_empty());
+        tokio::time::advance(Duration::from_secs(299)).await;
+        assert!(take(&mut pending, &routes, &active).is_empty());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(take(&mut pending, &routes, &active), vec![route(1)]);
+    }
     let generation = pending.activity_generation(key);
     pending.completed(key, generation, true, Duration::from_secs(30));
-    pending.queue([key]);
-    pending.reset_idle(key);
+    pending.wake(key, Instant::now(), AccountSyncTrigger::AccountMutation);
+    assert!(take(&mut pending, &routes, &active).is_empty());
+    tokio::time::advance(WAKE_DEBOUNCE).await;
     assert_eq!(
         pending.take_available(&routes, &active),
-        vec![route(1)],
-        "an account mutation must wake an idle route immediately"
+        vec![(route(1), Some(AccountSyncTrigger::AccountMutation))],
+        "an account change wakes a quiet route after the debounce"
     );
     let generation = pending.activity_generation(key);
     pending.completed(key, generation, true, Duration::from_secs(30));
     pending.queue([key]);
     pending.succeeded(key);
     assert_eq!(
-        pending.take_available(&routes, &active),
+        take(&mut pending, &routes, &active),
         vec![route(1)],
         "a changed destination clears both idle and failed-attempt delays"
     );
@@ -63,17 +88,17 @@ async fn old_idle_completion_does_not_delay_a_mutation_queued_in_flight() {
     let mut pending = PendingRoutes::default();
     pending.queue([key]);
     assert_eq!(
-        pending.take_available(&routes, &std::collections::BTreeSet::new()),
+        take(&mut pending, &routes, &BTreeSet::new()),
         vec![route(1)]
     );
     let started_generation = pending.activity_generation(key);
-    let active = std::collections::BTreeSet::from([key]);
-    pending.reset_idle(key);
-    pending.queue([key]);
-    assert!(pending.take_available(&routes, &active).is_empty());
+    let active = BTreeSet::from([key]);
+    pending.wake(key, Instant::now(), AccountSyncTrigger::AccountMutation);
+    tokio::time::advance(WAKE_DEBOUNCE).await;
+    assert!(take(&mut pending, &routes, &active).is_empty());
     pending.completed(key, started_generation, true, Duration::from_secs(30));
     assert_eq!(
-        pending.take_available(&routes, &std::collections::BTreeSet::new()),
+        take(&mut pending, &routes, &BTreeSet::new()),
         vec![route(1)],
         "the newer mutation rerun must not wait for an older pass's five-minute idle timer"
     );
@@ -98,11 +123,11 @@ fn route_bounds_duplicates_and_batches_are_deterministic() {
     let mut pending = PendingRoutes::default();
     pending.queue(routes.keys().copied());
     assert_eq!(
-        pending.take_available(&routes, &std::collections::BTreeSet::new()),
+        take(&mut pending, &routes, &BTreeSet::new()),
         (1..=4).map(route).collect::<Vec<_>>()
     );
     assert_eq!(
-        pending.take_available(&routes, &std::collections::BTreeSet::new()),
+        take(&mut pending, &routes, &BTreeSet::new()),
         (5..=6).map(route).collect::<Vec<_>>()
     );
 }
@@ -118,7 +143,7 @@ fn pending_routes_coalesce_and_skip_removed_routes() {
     pending.remove(first);
 
     assert_eq!(
-        pending.take_available(&routes, &std::collections::BTreeSet::new()),
+        take(&mut pending, &routes, &BTreeSet::new()),
         vec![route(2)]
     );
     assert!(pending.membership.is_empty());
@@ -132,21 +157,17 @@ fn pending_routes_retain_one_rerun_queued_during_an_active_attempt() {
     pending.queue([key]);
 
     assert_eq!(
-        pending.take_available(&routes, &std::collections::BTreeSet::new()),
+        take(&mut pending, &routes, &BTreeSet::new()),
         vec![route(1)]
     );
-    let active = std::collections::BTreeSet::from([key]);
+    let active = BTreeSet::from([key]);
     pending.queue([key, key]);
-    assert!(pending.take_available(&routes, &active).is_empty());
+    assert!(take(&mut pending, &routes, &active).is_empty());
     assert_eq!(
-        pending.take_available(&routes, &std::collections::BTreeSet::new()),
+        take(&mut pending, &routes, &BTreeSet::new()),
         vec![route(1)]
     );
-    assert!(
-        pending
-            .take_available(&routes, &std::collections::BTreeSet::new())
-            .is_empty()
-    );
+    assert!(take(&mut pending, &routes, &BTreeSet::new()).is_empty());
 }
 
 #[test]
@@ -154,15 +175,15 @@ fn one_completed_owner_refills_one_slot_without_waiting_for_others() {
     let routes = initial_route_map((1..=6).map(route).collect()).unwrap();
     let mut pending = PendingRoutes::default();
     pending.queue(routes.keys().copied());
-    let first = pending.take_available(&routes, &std::collections::BTreeSet::new());
+    let first = take(&mut pending, &routes, &BTreeSet::new());
     let mut active = first
         .iter()
         .map(AccountSyncRoute::key)
-        .collect::<std::collections::BTreeSet<_>>();
+        .collect::<BTreeSet<_>>();
     assert_eq!(active.len(), 4);
 
     active.remove(&route(2).key());
-    let refill = pending.take_available(&routes, &active);
+    let refill = take(&mut pending, &routes, &active);
 
     assert_eq!(refill, vec![route(5)]);
     assert!(active.contains(&route(1).key()));
@@ -173,26 +194,27 @@ async fn failing_route_upserts_coalesce_without_bypassing_exponential_backoff() 
     let routes = initial_route_map(vec![route(1), route(2)]).unwrap();
     let key = route(1).key();
     let mut pending = PendingRoutes::default();
-    pending.failed(key, Duration::from_secs(30));
+    pending.failed(key);
     for _ in 0..100 {
         pending.queue([key]);
     }
     pending.queue([route(2).key()]);
-    let active = std::collections::BTreeSet::new();
-    assert_eq!(pending.take_available(&routes, &active), vec![route(2)]);
-    tokio::time::advance(Duration::from_secs(29)).await;
-    assert!(pending.take_available(&routes, &active).is_empty());
-    tokio::time::advance(Duration::from_secs(1)).await;
-    assert_eq!(pending.take_available(&routes, &active), vec![route(1)]);
-    pending.failed(key, Duration::from_secs(30));
+    let active = BTreeSet::new();
+    assert_eq!(take(&mut pending, &routes, &active), vec![route(2)]);
+    // The first retry comes after two seconds and a per-route spread of at most a quarter.
+    tokio::time::advance(FAILURE_RETRY_BASE - Duration::from_millis(1)).await;
+    assert!(take(&mut pending, &routes, &active).is_empty());
+    tokio::time::advance(FAILURE_RETRY_BASE / 4 + Duration::from_millis(1)).await;
+    assert_eq!(take(&mut pending, &routes, &active), vec![route(1)]);
+    pending.failed(key);
     pending.queue([key]);
-    tokio::time::advance(Duration::from_secs(59)).await;
-    assert!(pending.take_available(&routes, &active).is_empty());
-    tokio::time::advance(Duration::from_secs(1)).await;
-    assert_eq!(pending.take_available(&routes, &active), vec![route(1)]);
+    tokio::time::advance(FAILURE_RETRY_BASE * 2 - Duration::from_millis(1)).await;
+    assert!(take(&mut pending, &routes, &active).is_empty());
+    tokio::time::advance(FAILURE_RETRY_BASE / 2 + Duration::from_millis(1)).await;
+    assert_eq!(take(&mut pending, &routes, &active), vec![route(1)]);
     pending.succeeded(key);
     pending.queue([key]);
-    assert_eq!(pending.take_available(&routes, &active), vec![route(1)]);
+    assert_eq!(take(&mut pending, &routes, &active), vec![route(1)]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -201,14 +223,176 @@ async fn failed_route_backoff_is_capped_and_a_changed_destination_can_retry() {
     let key = route(1).key();
     let mut pending = PendingRoutes::default();
     for _ in 0..20 {
-        pending.failed(key, Duration::from_secs(30));
+        pending.failed(key);
     }
+    assert!(pending.ready_at(key).unwrap() <= Instant::now() + FAILURE_RETRY_CAP);
     pending.queue([key]);
-    let active = std::collections::BTreeSet::new();
-    tokio::time::advance(Duration::from_secs(299)).await;
-    assert!(pending.take_available(&routes, &active).is_empty());
+    let active = BTreeSet::new();
+    tokio::time::advance(Duration::from_secs(250)).await;
+    assert!(take(&mut pending, &routes, &active).is_empty());
     pending.succeeded(key);
-    assert_eq!(pending.take_available(&routes, &active), vec![route(1)]);
+    assert_eq!(take(&mut pending, &routes, &active), vec![route(1)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_that_did_not_fail_resets_the_backoff_to_its_first_step() {
+    let routes = initial_route_map(vec![route(1)]).unwrap();
+    let key = route(1).key();
+    let active = BTreeSet::new();
+    let mut pending = PendingRoutes::default();
+    for _ in 0..6 {
+        pending.failed(key);
+    }
+    assert!(pending.ready_at(key).unwrap() >= Instant::now() + Duration::from_secs(64));
+    // Changed and quiet passes both clear the failures.
+    for idle in [false, true] {
+        let generation = pending.activity_generation(key);
+        pending.completed(key, generation, idle, Duration::from_secs(30));
+        assert!(pending.failures.is_empty());
+        pending.failed(key);
+        pending.queue([key]);
+        tokio::time::advance(FAILURE_RETRY_BASE + FAILURE_RETRY_BASE / 4).await;
+        assert_eq!(
+            take(&mut pending, &routes, &active),
+            vec![route(1)],
+            "the first failure after a good pass retries after the first step"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_skips_a_long_backoff_but_spaces_dials_to_a_failing_sibling() {
+    let routes = initial_route_map(vec![route(1)]).unwrap();
+    let key = route(1).key();
+    let active = BTreeSet::new();
+    let mut pending = PendingRoutes::default();
+    for _ in 0..8 {
+        pending.queue([key]);
+        let wait = pending
+            .ready_at(key)
+            .map_or(Duration::ZERO, |at| at - Instant::now());
+        tokio::time::advance(wait).await;
+        assert_eq!(take(&mut pending, &routes, &active), vec![route(1)]);
+        pending.failed(key);
+    }
+    let started = Instant::now();
+    assert!(pending.ready_at(key).unwrap() >= started + Duration::from_secs(128));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for _ in 0..100 {
+        pending.wake(key, Instant::now(), AccountSyncTrigger::AccountMutation);
+    }
+    assert_eq!(
+        pending.ready_at(key),
+        Some(started + FAILED_ROUTE_WAKE_SPACING),
+        "a burst of changes dials a failing sibling once, spaced from its last attempt"
+    );
+    tokio::time::advance(FAILED_ROUTE_WAKE_SPACING - Duration::from_secs(1)).await;
+    assert_eq!(
+        pending.take_available(&routes, &active),
+        vec![(route(1), Some(AccountSyncTrigger::AccountMutation))]
+    );
+    assert!(take(&mut pending, &routes, &active).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_burst_of_changes_takes_one_pass_and_at_most_one_rerun_per_route() {
+    let routes = initial_route_map((1..=4).map(route).collect()).unwrap();
+    let mut pending = PendingRoutes::default();
+    let mut passes = 0_usize;
+    let mut active = BTreeSet::new();
+    // A thousand changes, one a millisecond, while passes run and complete.
+    for change in 0..1000_u32 {
+        for key in routes.keys().copied() {
+            pending.wake(key, Instant::now(), AccountSyncTrigger::AccountMutation);
+        }
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let started = take(&mut pending, &routes, &active);
+        passes += started.len();
+        active.extend(started.iter().map(AccountSyncRoute::key));
+        if change == 600 {
+            // The first passes complete mid-burst; later changes queue one rerun each.
+            for key in std::mem::take(&mut active) {
+                let generation = pending.activity_generation(key);
+                pending.completed(key, generation, false, Duration::from_secs(30));
+            }
+        }
+    }
+    for key in std::mem::take(&mut active) {
+        let generation = pending.activity_generation(key);
+        pending.completed(key, generation, false, Duration::from_secs(30));
+    }
+    tokio::time::advance(WAKE_DEBOUNCE).await;
+    loop {
+        let started = take(&mut pending, &routes, &BTreeSet::new());
+        if started.is_empty() {
+            break;
+        }
+        passes += started.len();
+    }
+    assert!(
+        passes <= routes.len() * 3,
+        "a burst of a thousand changes took {passes} passes over {} routes",
+        routes.len()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upsert_starts_a_pass_at_once_covering_a_waiting_wake_but_not_a_backoff() {
+    let routes = initial_route_map(vec![route(1)]).unwrap();
+    let key = route(1).key();
+    let active = BTreeSet::new();
+    let mut pending = PendingRoutes::default();
+    pending.wake(key, Instant::now(), AccountSyncTrigger::AccountMutation);
+    pending.prompt(key);
+    assert_eq!(
+        pending.take_available(&routes, &active),
+        vec![(route(1), None)],
+        "the upsert's own pass starts now and covers the debounced wake"
+    );
+    assert!(take(&mut pending, &routes, &active).is_empty());
+    pending.failed(key);
+    pending.prompt(key);
+    assert!(
+        take(&mut pending, &routes, &active).is_empty(),
+        "an unchanged upsert never skips a failure backoff"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn sibling_wakes_pull_at_once_spaced_per_route_and_never_lost() {
+    let routes = initial_route_map(vec![route(1)]).unwrap();
+    let key = route(1).key();
+    let active = BTreeSet::new();
+    let mut pending = PendingRoutes::default();
+    // A quiet route pulls at once when a sibling shows it is ahead.
+    let generation = pending.activity_generation(key);
+    pending.completed(key, generation, true, Duration::from_secs(30));
+    pending.wake(key, Instant::now(), AccountSyncTrigger::SiblingAhead);
+    tokio::time::advance(WAKE_DEBOUNCE).await;
+    assert_eq!(
+        pending.take_available(&routes, &active),
+        vec![(route(1), Some(AccountSyncTrigger::SiblingAhead))]
+    );
+    let started = Instant::now();
+    // Wakes landing while the pull runs queue one rerun, spaced from the pull's start
+    // however many arrive.
+    for _ in 0..100 {
+        pending.wake(key, Instant::now(), AccountSyncTrigger::SiblingAhead);
+    }
+    let generation = pending.activity_generation(key);
+    pending.completed(key, generation, true, Duration::from_secs(30));
+    assert_eq!(pending.ready_at(key), Some(started + SIBLING_WAKE_SPACING));
+    tokio::time::advance(SIBLING_WAKE_SPACING - Duration::from_millis(1)).await;
+    assert!(take(&mut pending, &routes, &active).is_empty());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert_eq!(take(&mut pending, &routes, &active), vec![route(1)]);
+    assert!(take(&mut pending, &routes, &active).is_empty());
+    // A local change is not held to a sibling's spacing.
+    let generation = pending.activity_generation(key);
+    pending.completed(key, generation, true, Duration::from_secs(30));
+    pending.wake(key, Instant::now(), AccountSyncTrigger::AccountMutation);
+    tokio::time::advance(WAKE_DEBOUNCE).await;
+    assert_eq!(take(&mut pending, &routes, &active), vec![route(1)]);
 }
 
 #[test]

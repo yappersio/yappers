@@ -87,6 +87,8 @@ impl DeviceSyncHandler {
             Ok(result) => result?,
             Err(_) => return Err(DeviceSyncNetworkError::ConnectionTimeout),
         };
+        // The account of an authorized sibling's relationship-document push, if this is one.
+        let mut relationship_push = None;
         let result = async {
             let remote_open = read_record(&mut stream, limits, report)
                 .await?
@@ -107,6 +109,9 @@ impl DeviceSyncHandler {
                 remote_open.device_generation,
                 peer.endpoint_id(),
             )?;
+            if matches!(descriptor, SelectedDocument::Relationship(_)) {
+                relationship_push = Some(account_id);
+            }
             let local_open = match &descriptor {
                 SelectedDocument::Account(descriptor) => {
                     self.app.validate_sync_open(
@@ -183,9 +188,34 @@ impl DeviceSyncHandler {
         .await;
         if let Err(error) = &result {
             let _ = write_session_error(&mut stream, error, limits, report).await;
+            // A sibling's relationship lane this device cannot take by push -- it holds no
+            // reservation or peer authority for that contact yet -- arrives only when this
+            // device pulls, which prepares both first (P-SIBLING-SYNC).
+            if let Some(account_id) = relationship_push
+                && relationship_needs_local_pull(error)
+            {
+                self.app.wake_account_sync_from_sibling(account_id);
+            }
         }
         result
     }
+}
+
+/// Whether a pushed relationship document failed for want of this device's own relationship
+/// evidence, which its own pull from the sibling prepares.
+fn relationship_needs_local_pull(error: &DeviceSyncNetworkError) -> bool {
+    let registry = match error {
+        DeviceSyncNetworkError::RelationshipSession(error) => match error.as_ref() {
+            RelationshipSyncSessionError::Registry(error) => error.as_ref(),
+            _ => return false,
+        },
+        DeviceSyncNetworkError::RelationshipRegistry(error) => error.as_ref(),
+        _ => return false,
+    };
+    matches!(
+        registry,
+        super::RelationshipDocumentRegistryError::RelationshipStore(_)
+    )
 }
 
 impl std::fmt::Debug for DeviceSyncHandler {

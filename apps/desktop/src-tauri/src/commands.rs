@@ -611,6 +611,7 @@ pub async fn get_account_sync_diagnostic(
             hub_app::AccountSyncTrigger::Interval => "interval",
             hub_app::AccountSyncTrigger::RouteUpsert => "route_upsert",
             hub_app::AccountSyncTrigger::RecoveryCoalesced => "recovery_coalesced",
+            hub_app::AccountSyncTrigger::SiblingAhead => "sibling_ahead",
         },
         routes,
         report: AccountSyncDiagnosticReport {
