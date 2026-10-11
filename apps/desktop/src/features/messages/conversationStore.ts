@@ -13,6 +13,8 @@ import {
   appendConversationOlder,
   emptyConversationWindow,
   dropDeletedConversationMessage,
+  markConversationChanged,
+  mergeConversationAround,
   refreshConversationTail,
   replaceConversationWindow,
   type ConversationWindow,
@@ -73,6 +75,19 @@ interface ConversationState {
   applyReactionTarget(
     key: string, expected: ConversationEntry, deliveryId: string, page: ConversationAroundResponse,
   ): boolean;
+  /**
+   * A change notice for the conversation (audit FE-01): every loaded row read before it is stale,
+   * so the rows around the reader are read again (`ConversationQueryAdapter.revalidateReader`).
+   */
+  markChanged(key: string): void;
+  /** The generation a read of the rows around one DM starts at; null while a clear is pending. */
+  beginRevalidate(key: string): number | null;
+  /**
+   * Merges the page around one DM, read from `beginRevalidate`'s generation, into the window by
+   * position: the rows in its range become its rows, status and loads stay. Refused when the
+   * conversation was cleared after the read began.
+   */
+  applyRevalidation(key: string, generation: number, page: ConversationAroundResponse): boolean;
   failNewest(key: string, generation: number, code: string): boolean;
   cancelNewest(key: string): void;
   beginOlder(key: string, cursor: string): number | null;
@@ -221,8 +236,8 @@ export function createConversationStore(): ConversationStore {
       }
       const window =
         strategy === "replace"
-          ? replaceConversationWindow(page)
-          : refreshConversationTail(current.window, page);
+          ? replaceConversationWindow(page, generation, current.window.changedAt)
+          : refreshConversationTail(current.window, page, generation);
       const frontierChanged =
         current.nextBeforeSeq !== window.nextBeforeSeq;
       set((state) => ({
@@ -261,7 +276,7 @@ export function createConversationStore(): ConversationStore {
       ) {
         return false;
       }
-      const window = aroundConversationWindow(page);
+      const window = aroundConversationWindow(page, generation, current.window.changedAt);
       set((state) => ({
         entries: {
           ...state.entries,
@@ -303,6 +318,47 @@ export function createConversationStore(): ConversationStore {
       set({ entries: { ...state.entries, [key]: {
         ...current, revision: Math.max(current.revision, page.revision), window, messages: window.messages,
       } } });
+      return true;
+    },
+    markChanged: (key) => {
+      const current = get().entries[key];
+      if (current === undefined) return;
+      const window = markConversationChanged(current.window, nextOperationId());
+      set((state) => ({ entries: { ...state.entries, [key]: { ...current, window } } }));
+    },
+    beginRevalidate: (key) => {
+      const current = get().entries[key];
+      if (current === undefined || current.clear.status === "pending") return null;
+      return nextOperationId();
+    },
+    applyRevalidation: (key, generation, page) => {
+      const current = get().entries[key];
+      if (
+        current === undefined ||
+        current.clear.status === "pending" ||
+        current.clearGeneration > generation
+      ) {
+        return false;
+      }
+      const window = mergeConversationAround(current.window, page, generation);
+      if (window === current.window) return false;
+      set((state) => ({
+        entries: {
+          ...state.entries,
+          [key]: {
+            ...current,
+            revision: Math.max(current.revision, page.revision),
+            window,
+            messages: window.messages,
+            nextBeforeSeq: window.nextBeforeSeq,
+            readThroughSeq: furthestSequence(current.readThroughSeq, page.readThroughSeq),
+            readThroughCreatedAtMs: furthestReadTime(
+              current.readThroughCreatedAtMs,
+              page.readThroughCreatedAtMs,
+            ),
+          },
+        },
+      }));
       return true;
     },
     failNewest: (key, generation, code) => {
@@ -388,7 +444,7 @@ export function createConversationStore(): ConversationStore {
         }));
         return false;
       }
-      const window = appendConversationOlder(current.window, page);
+      const window = appendConversationOlder(current.window, page, generation);
       set((state) => ({
         entries: {
           ...state.entries,

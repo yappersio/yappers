@@ -9,9 +9,15 @@ import {
   dropDeletedConversationMessage,
   aroundConversationWindow,
   CONVERSATION_MAX_LOADED_PAGES,
+  CONVERSATION_MAX_RETAINED_BYTES,
   CONVERSATION_MAX_RETAINED_MESSAGES,
+  CONVERSATION_MIN_RETAINED_MESSAGES,
+  conversationRowsStale,
+  markConversationChanged,
+  mergeConversationAround,
   refreshConversationTail,
   replaceConversationWindow,
+  retainedConversationBytes,
 } from "./conversationWindow";
 
 describe("conversation window", () => {
@@ -239,6 +245,89 @@ describe("conversation window", () => {
     expect(
       new Set(refreshed.messages.map((item) => item.archiveSeq)).size,
     ).toBe(refreshed.messages.length);
+  });
+});
+
+describe("the page around a DM, merged by position (audit FE-01)", () => {
+  /** Rows `from` down to `to`, newest first. */
+  const rows = (from: number, to: number) =>
+    Array.from({ length: from - to + 1 }, (_, index) => message(from - index));
+  const around = (
+    messages: ConversationMessageSnapshot[],
+    nextBeforeSeq: string | null,
+    hasNewer: boolean,
+  ) => ({ ...page(messages, nextBeforeSeq), hasNewer });
+
+  it("replaces the rows of its range in place: an edit shows, a deleted DM goes", () => {
+    const window = replaceConversationWindow(page(rows(20, 1), null), 1);
+    const edited = { ...message(8), text: "edited", editedAtMs: 9 };
+    const merged = mergeConversationAround(
+      window,
+      around([message(10), message(9), edited, message(6), message(5)], "5", true),
+      4,
+    );
+    expect(merged.messages.map((row) => Number(row.archiveSeq))).toEqual(
+      [20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 6, 5, 4, 3, 2, 1],
+    );
+    expect(merged.messages.find((row) => row.archiveSeq === "8")).toBe(edited);
+    expect(merged.readAt?.get("delivery-8")).toBe(4);
+    expect(merged.readAt?.get("delivery-20")).toBe(1);
+    expect(merged.nextBeforeSeq).toBeNull();
+  });
+
+  it("changes nothing for a page that does not overlap the window (a gap)", () => {
+    const window = replaceConversationWindow(page(rows(20, 11), "11"), 1);
+    expect(mergeConversationAround(window, around(rows(5, 1), null, true), 2)).toBe(window);
+  });
+
+  it("never grows the window past its ends: an archive stays one, its cursor stays", () => {
+    const window = aroundConversationWindow(around(rows(15, 6), "6", true), 1);
+    expect(window.mode).toBe("archive");
+    const edited = { ...message(14), text: "edited" };
+    const reachingNewest = around([...rows(18, 15), edited, ...rows(13, 12)], "12", false);
+    const merged = mergeConversationAround(window, reachingNewest, 2);
+    expect(merged.mode).toBe("archive");
+    expect(merged.messages.map((row) => row.archiveSeq)).toEqual(
+      ["15", "14", "13", "12", "11", "10", "9", "8", "7", "6"],
+    );
+    expect(merged.messages[1]).toBe(edited);
+    expect(merged.nextBeforeSeq).toBe("6");
+    const below = mergeConversationAround(window, around(rows(8, 1), null, true), 3);
+    expect(below.messages.at(-1)?.archiveSeq).toBe("6");
+    expect(below.nextBeforeSeq).toBe("6");
+  });
+
+  it("marks rows read before a change notice stale, and fresh once read again", () => {
+    const window = markConversationChanged(replaceConversationWindow(page(rows(20, 1), null), 1), 2);
+    expect(conversationRowsStale(window, 10, 2, 2)).toBe(true);
+    const fresh = mergeConversationAround(window, around(rows(14, 6), "6", true), 3);
+    expect(conversationRowsStale(fresh, 10, 2, 2)).toBe(false);
+    expect(conversationRowsStale(fresh, 0, 1, 1)).toBe(true);
+  });
+});
+
+describe("the conversation window's byte bound", () => {
+  it("keeps long DMs under the byte bound, a page at least, at either end", () => {
+    const long = (sequence: number) => ({ ...message(sequence), text: "x".repeat(16_000) });
+    const tail = replaceConversationWindow(
+      page(Array.from({ length: 200 }, (_, index) => long(200 - index)), "1"),
+    );
+    const bound = CONVERSATION_MAX_RETAINED_BYTES;
+    expect(retainedConversationBytes(tail.messages)).toBeLessThanOrEqual(bound);
+    expect(tail.messages.length).toBeGreaterThanOrEqual(CONVERSATION_MIN_RETAINED_MESSAGES);
+    expect(tail.messages[0]?.archiveSeq).toBe("200");
+    // The cursor left is the one below the new oldest row.
+    expect(tail.nextBeforeSeq).toBe(tail.messages.at(-1)?.pageCursor);
+    let older = tail;
+    for (let index = 0; index < 3; index += 1) {
+      const from = Number(older.messages.at(-1)?.archiveSeq) - 1;
+      older = appendConversationOlder(
+        older,
+        page(Array.from({ length: 50 }, (_, offset) => long(from - offset)), String(from - 49)),
+      );
+    }
+    expect(retainedConversationBytes(older.messages)).toBeLessThanOrEqual(bound);
+    expect(older.mode).toBe("archive");
   });
 });
 
