@@ -137,6 +137,8 @@ mod stream_control_authoring;
 mod stream_progress;
 mod stream_runtime;
 mod supported_friend_content;
+#[cfg(feature = "swarm-hooks")]
+pub mod swarm_hooks;
 pub mod sync;
 
 pub use attachment_fetch_intent::{

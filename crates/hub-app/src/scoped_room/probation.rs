@@ -73,6 +73,10 @@ fn refuse_on_probation(
     restriction: ScopedNewcomerRestriction,
     now_ms: u64,
 ) -> Result<(), ScopedRoomError> {
+    #[cfg(feature = "swarm-hooks")]
+    if crate::swarm_hooks::skips(crate::swarm_hooks::SKIP_NEWCOMER_CONTENT) {
+        return Ok(());
+    }
     if !on_newcomer_probation(state, account_id, now_ms) {
         return Ok(());
     }

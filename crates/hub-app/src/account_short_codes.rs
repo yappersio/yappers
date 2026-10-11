@@ -207,10 +207,15 @@ impl AccountShortCodeClient {
         account_id: AccountId,
         now_ms: u64,
     ) -> Result<MemberFriendInvite, AccountShortCodeError> {
-        if !self
-            .app
-            .scoped_rooms()
-            .may_request_member(room_id, account_id, now_ms)?
+        #[cfg(feature = "swarm-hooks")]
+        let modified = crate::swarm_hooks::skips(crate::swarm_hooks::SKIP_NEWCOMER_FRIEND_REQUEST);
+        #[cfg(not(feature = "swarm-hooks"))]
+        let modified = false;
+        if !modified
+            && !self
+                .app
+                .scoped_rooms()
+                .may_request_member(room_id, account_id, now_ms)?
         {
             return Err(AccountShortCodeError::NewcomerProbation);
         }
