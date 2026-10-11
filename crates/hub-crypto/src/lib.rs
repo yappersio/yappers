@@ -152,7 +152,8 @@ pub use restore_rendezvous::{
 };
 pub use room_join_link::{
     RoomJoinLinkKey, RoomJoinLinkSeal, RoomJoinLinkSealScope, open_join_link_key,
-    seal_join_link_key, verify_join_link_possession,
+    seal_join_link_key, sign_join_link_request, verify_join_link_possession,
+    verify_join_link_request,
 };
 pub use room_scoped_session::{
     ROOM_SCOPED_SESSION_EXPORTER_LABEL, RoomScopedSessionExporterSecret,

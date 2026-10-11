@@ -4,14 +4,22 @@
 //! request's work field.
 
 use hub_core::{
-    bounded::{BoundedString, BoundedVec},
+    bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{
         CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body,
         encode_canonical_body,
     },
-    ids::{AccountId, RoomId, RoomOperationId},
+    governance::{
+        DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
+        RootGovernanceUnsigned,
+    },
+    ids::{
+        AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId, RoomId,
+        RoomOperationId,
+    },
     limits::{
-        ROOM_JOIN_LINK_MAX_USES, ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES,
+        GOVERNANCE_HEADS_PARENTS, ROOM_JOIN_LINK_MAX_USES,
+        ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES, ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES,
         ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_FRAME_BYTES,
     },
     request_work::RequestWork,
@@ -25,7 +33,10 @@ use hub_core::{
         JoinLinkRequestExt, RoomScopedFrame, RoomScopedFrameKind, RoomScopedJoinLinkResult,
         RoomScopedRelayedJoinRequest,
     },
-    wire::{Ed25519PublicKey, Ed25519Signature, RoomScopedSessionTranscriptDigest, WireVersion},
+    wire::{
+        Ed25519PublicKey, Ed25519Signature, GovernanceActionKind,
+        RoomScopedSessionTranscriptDigest, WireVersion, X25519PublicKey,
+    },
 };
 
 fn created(expires_at_ms: Option<u64>, max_uses: Option<u16>) -> RoomJoinLinkCreatedAction {
@@ -64,13 +75,65 @@ fn space_topic() -> hub_core::ids::RoomScopeId {
     .unwrap()
 }
 
+/// TH-36: the root-signed authorization of device `[7; 32]` of `account`, with `parents`
+/// parents. Its signature is a shape only.
+fn authorization(account: AccountId, parents: usize) -> RootGovernanceEnvelope {
+    let payload = encode_canonical_body(&DeviceAuthorizedPayload {
+        version: WireVersion::new(),
+        device_id: DeviceId::from_bytes([7; 32]),
+        device_generation: 1,
+        signing_public_key: Ed25519PublicKey::from_bytes([8; 32]),
+        encryption_public_key: X25519PublicKey::from_bytes([9; 32]),
+        iroh_endpoint_id: IrohEndpointId::from_bytes([10; 32]),
+        mailbox_inbox_id: MailboxInboxId::from_bytes([11; 32]),
+    })
+    .unwrap();
+    let parents = (0..parents)
+        .map(|index| GovernanceOpId::from_bytes([u8::try_from(index).unwrap(); 32]))
+        .collect();
+    RootGovernanceEnvelope {
+        version: WireVersion::new(),
+        unsigned: RootGovernanceUnsigned {
+            version: WireVersion::new(),
+            governance_op_id: GovernanceOpId::from_bytes([12; 32]),
+            id_body: GovernanceOpIdBody {
+                version: WireVersion::new(),
+                account_id: account,
+                parents: GovernanceRefs::new(parents).unwrap(),
+                logical_height: u64::MAX,
+                action_kind: GovernanceActionKind::AUTHORIZE,
+                action_schema_version: u16::MAX,
+                action_payload: BoundedBytes::new(payload).unwrap(),
+            },
+        },
+        root_signature: Ed25519Signature::from_bytes([13; 64]),
+    }
+}
+
+/// TH-36: a join request of `account` as its device would sign it. The signatures are shapes
+/// only; `hub_crypto` checks them.
+fn signed(account: u8, note: Option<&str>) -> SignedRoomJoinLinkRequest {
+    let account = AccountId::from_bytes([account; 32]);
+    SignedRoomJoinLinkRequest {
+        statement: RoomJoinLinkRequestStatement {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([1; 32]),
+            requester_account_id: account,
+            device_id: DeviceId::from_bytes([7; 32]),
+            device_generation: 1,
+            link_operation_id: RoomOperationId::from_bytes([6; 32]),
+            requested_at_ms: 1_000,
+            display_name: Some(BoundedString::new("Ada".to_owned()).unwrap()),
+            note: note.map(|note| BoundedString::new(note.to_owned()).unwrap()),
+        },
+        device_signature: Ed25519Signature::from_bytes([14; 64]),
+        device_authorization: authorization(account, 1),
+    }
+}
+
 fn relayed(account: u8, note: Option<&str>) -> RoomScopedRelayedJoinRequest {
     RoomScopedRelayedJoinRequest {
-        requester_account_id: AccountId::from_bytes([account; 32]),
-        requested_at_ms: 1_000,
-        link_operation_id: Some(RoomOperationId::from_bytes([6; 32])),
-        display_name: Some(BoundedString::new("Ada".to_owned()).unwrap()),
-        note: note.map(|note| BoundedString::new(note.to_owned()).unwrap()),
+        request: signed(account, note),
         denied: false,
     }
 }
@@ -275,6 +338,31 @@ fn a_join_link_request_carries_its_proof_in_field_five() {
     assert!(encode_canonical_body(&unsigned).is_err());
 }
 
+/// TH-36: a join-link request carries its signed request in field 7, which
+/// is critical, and only a request of its own shape.
+#[test]
+fn a_join_link_request_carries_its_signed_request_in_field_seven() {
+    let request = |signed: SignedRoomJoinLinkRequest| RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::JoinLinkRequest {
+            display_name: Some(BoundedString::new("Ada".to_owned()).unwrap()),
+            ext: JoinLinkRequestExt {
+                request: Some(Box::new(signed)),
+                ..JoinLinkRequestExt::default()
+            },
+        },
+    };
+    let frame = request(signed(2, Some("hello")));
+    let encoded = encode_canonical_body(&frame).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+        frame
+    );
+    let mut unsigned = signed(2, None);
+    unsigned.device_signature = Ed25519Signature::from_bytes([0; 64]);
+    assert!(encode_canonical_body(&request(unsigned)).is_err());
+}
+
 #[test]
 fn join_work_travels_as_an_answer_and_in_field_six() {
     let work = RoomJoinLinkWork {
@@ -351,17 +439,46 @@ fn a_join_request_relay_round_trips_and_refuses_bad_lists() {
     assert!(encode_canonical_body(&relay(vec![relayed(2, None), relayed(2, None)])).is_err());
     assert!(encode_canonical_body(&relay(vec![relayed(0, None)])).is_err());
     let mut zero_link = relayed(2, None);
-    zero_link.link_operation_id = Some(RoomOperationId::from_bytes([0; 32]));
+    zero_link.request.statement.link_operation_id = RoomOperationId::from_bytes([0; 32]);
     assert!(encode_canonical_body(&relay(vec![zero_link])).is_err());
     assert!(encode_canonical_body(&relay(vec![relayed(2, Some(" padded"))])).is_err());
     let mut unnamed = relayed(2, None);
-    unnamed.display_name = Some(BoundedString::new(String::new()).unwrap());
+    unnamed.request.statement.display_name = Some(BoundedString::new(String::new()).unwrap());
     assert!(encode_canonical_body(&relay(vec![unnamed])).is_err());
+    // TH-36: an entry is its requester's signed request, carrying the root's
+    // authorization of the very device that signed, of the very account.
+    let mut unsigned = relayed(2, None);
+    unsigned.request.device_signature = Ed25519Signature::from_bytes([0; 64]);
+    assert!(encode_canonical_body(&relay(vec![unsigned])).is_err());
+    let mut elsewhere = relayed(2, None);
+    elsewhere.request.device_authorization = authorization(AccountId::from_bytes([3; 32]), 1);
+    assert!(encode_canonical_body(&relay(vec![elsewhere])).is_err());
+    let mut other_device = relayed(2, None);
+    other_device.request.statement.device_id = DeviceId::from_bytes([8; 32]);
+    assert!(encode_canonical_body(&relay(vec![other_device])).is_err());
+    let mut revoking = relayed(2, None);
+    revoking
+        .request
+        .device_authorization
+        .unsigned
+        .id_body
+        .action_kind = GovernanceActionKind::REVOKE;
+    assert!(encode_canonical_body(&relay(vec![revoking])).is_err());
 
+    // The largest authorization a device may carry, with every parent.
+    let widest = authorization(AccountId::from_bytes([2; 32]), GOVERNANCE_HEADS_PARENTS);
+    assert!(
+        postcard::to_allocvec(&widest).unwrap().len() <= ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES
+    );
     let longest_note = "n".repeat(280);
     let full: Vec<RoomScopedRelayedJoinRequest> = (1
         ..=ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES)
-        .map(|account| relayed(u8::try_from(account).unwrap(), Some(&longest_note)))
+        .map(|account| {
+            let mut entry = relayed(u8::try_from(account).unwrap(), Some(&longest_note));
+            let requester = entry.request.statement.requester_account_id;
+            entry.request.device_authorization = authorization(requester, GOVERNANCE_HEADS_PARENTS);
+            entry
+        })
         .collect();
     let encoded = encode_canonical_body(&relay(full)).unwrap();
     assert!(encoded.len() <= ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_FRAME_BYTES);

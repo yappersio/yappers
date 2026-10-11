@@ -17,6 +17,7 @@ use std::{collections::BTreeMap, sync::PoisonError};
 use hub_core::{
     ids::{AccountId, RoomId, RoomOperationId},
     limits::ROOM_JOIN_LINK_INVITE_LIFETIME_MS,
+    room_join_link::SignedRoomJoinLinkRequest,
     room_permissions::RoomPermissions,
     room_scoped_control::{
         RoomScopedControlAction, RoomScopedJoinPolicy, RoomSpaceJoinPolicySetAction,
@@ -232,6 +233,29 @@ impl ScopedRoomUseCases {
     /// reads the book again, and returns [`ScopedJoinRequestRecorded::Stored`];
     /// `OPEN` through a link that asks for none stores nothing and returns
     /// [`ScopedJoinRequestRecorded::ApproveNow`].
+    ///
+    /// TH-36: `request` is the request as its requester's device signed it,
+    /// which the link device checked; it is stored, and relayed, verbatim.
+    pub(crate) fn record_signed_join_request(
+        &self,
+        room_id: RoomId,
+        request: &SignedRoomJoinLinkRequest,
+        link: &GovernanceJoinLink,
+        now_ms: u64,
+    ) -> Result<ScopedJoinRequestRecorded, ScopedJoinRequestError> {
+        self.record_join_request_with(
+            room_id,
+            request.statement.requester_account_id,
+            link,
+            now_ms,
+            |store| store.put_signed_room_scoped_join_request(room_id, request),
+        )
+    }
+
+    /// [`Self::record_signed_join_request`] for a request no device signed,
+    /// which a test of the request book records: it is stored but never
+    /// relayed.
+    #[cfg(test)]
     pub(crate) fn record_join_request(
         &self,
         room_id: RoomId,
@@ -240,6 +264,31 @@ impl ScopedRoomUseCases {
         note: Option<&str>,
         link: &GovernanceJoinLink,
         now_ms: u64,
+    ) -> Result<ScopedJoinRequestRecorded, ScopedJoinRequestError> {
+        self.record_join_request_with(room_id, requester_account_id, link, now_ms, |store| {
+            store.put_room_scoped_join_request(
+                room_id,
+                requester_account_id,
+                display_name,
+                note,
+                Some(link.operation_id),
+                now_ms,
+            )
+        })
+    }
+
+    fn record_join_request_with(
+        &self,
+        room_id: RoomId,
+        requester_account_id: AccountId,
+        link: &GovernanceJoinLink,
+        now_ms: u64,
+        put: impl FnOnce(
+            &hub_store::Store,
+        ) -> Result<
+            hub_store::RoomScopedJoinRequestPut,
+            hub_store::RoomScopedJoinRequestError,
+        >,
     ) -> Result<ScopedJoinRequestRecorded, ScopedJoinRequestError> {
         let store = self.app.store();
         let state = governance::state(&self.app, room_id)?;
@@ -277,20 +326,11 @@ impl ScopedRoomUseCases {
         if !approval {
             return Ok(ScopedJoinRequestRecorded::ApproveNow);
         }
-        store.put_room_scoped_join_request(
-            room_id,
-            requester_account_id,
-            display_name,
-            note,
-            Some(link.operation_id),
-            now_ms,
-        )?;
-        if let Some(stored) = store.room_scoped_join_request(room_id, requester_account_id)? {
-            join_request_relay::relay(
-                &self.app,
-                room_id,
-                vec![join_request_relay::relayed(&stored, false)],
-            );
+        put(store)?;
+        if let Some(stored) = store.room_scoped_join_request(room_id, requester_account_id)?
+            && let Some(entry) = join_request_relay::relayed(&stored, false)
+        {
+            join_request_relay::relay(&self.app, room_id, vec![entry]);
         }
         // A stored request, new or refreshed, is what an approval list
         // already open on this device shows: the Space scope asks it to read
@@ -467,11 +507,10 @@ impl ScopedRoomUseCases {
             return Ok(false);
         };
         let removed = store.remove_room_scoped_join_request(room_id, requester_account_id)?;
-        join_request_relay::relay(
-            &self.app,
-            room_id,
-            vec![join_request_relay::relayed(&request, true)],
-        );
+        // A request stored before requests were signed is denied here alone.
+        if let Some(entry) = join_request_relay::relayed(&request, true) {
+            join_request_relay::relay(&self.app, room_id, vec![entry]);
+        }
         Ok(removed)
     }
 

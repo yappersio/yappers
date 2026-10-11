@@ -109,7 +109,9 @@ use crate::{
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
     presence_state::SignedPresenceState,
-    room_join_link::{RoomJoinLinkProof, RoomJoinLinkWork, RoomJoinLinkWorkAsk},
+    room_join_link::{
+        RoomJoinLinkProof, RoomJoinLinkWork, RoomJoinLinkWorkAsk, SignedRoomJoinLinkRequest,
+    },
     room_member_profile_card::RoomMemberProfileCard,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
@@ -181,24 +183,31 @@ extensions! {
         /// 6e E2: the proof of work the link device asked for, ignorable: a device that asks
         /// none has no use for it.
         6 => work: RoomJoinLinkWork,
+        /// TH-36: the request as the requester's device signed it, critical: a link device
+        /// stores, and every device holding `invite` relays, only a signed request.
+        7 => request: Box<SignedRoomJoinLinkRequest>,
     }
 }
 
 /// 6e E1 (R-SPACE-3): one join request a device holding `invite` stored,
 /// relayed to the other devices that may decide it -- see
-/// [`RoomScopedFrameKind::JoinRequestRelay`]. `link_operation_id` names the
-/// join link the request came through, which the device that stored it
-/// checked the requester holds. `denied` relays a denial: a receiver drops
-/// its own copy of the request, unless it holds a newer one. The name and
-/// note are the requester's own unverified claim.
+/// [`RoomScopedFrameKind::JoinRequestRelay`]. TH-36: `request` is the request
+/// exactly as its requester's device signed it, with that device's
+/// root-signed authorization, so a receiver checks the requester's own
+/// words, never the relaying member's. `denied` relays a denial: a receiver
+/// drops its own copy of the request, unless it holds a newer one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedRelayedJoinRequest {
-    pub requester_account_id: AccountId,
-    pub requested_at_ms: u64,
-    pub link_operation_id: Option<RoomOperationId>,
-    pub display_name: Option<RoomScopedJoinLinkDisplayName>,
-    pub note: Option<RoomScopedJoinLinkNote>,
+    pub request: SignedRoomJoinLinkRequest,
     pub denied: bool,
+}
+
+impl RoomScopedRelayedJoinRequest {
+    /// The account that asked.
+    #[must_use]
+    pub const fn requester_account_id(&self) -> AccountId {
+        self.request.statement.requester_account_id
+    }
 }
 
 /// The requests one [`RoomScopedFrameKind::JoinRequestRelay`] carries,
@@ -550,6 +559,13 @@ pub fn derive_room_scoped_session_transcript_digest(
     Ok(RoomScopedSessionTranscriptDigest::from_bytes(
         blake3::derive_key("hub.room-scoped-session-transcript-digest.v1", &canonical),
     ))
+}
+
+/// TH-36: a join-link display name as a signed request carries it: nonempty, trimmed and
+/// free of control characters (its bytes are bounded by its type).
+#[must_use]
+pub fn is_join_link_display_name(name: &str) -> bool {
+    !name.is_empty() && name.trim() == name && !name.chars().any(char::is_control)
 }
 
 /// Whether `note` is a well-shaped [`RoomScopedJoinLinkNote`]: nonempty, already trimmed, within
@@ -2266,6 +2282,10 @@ impl RoomScopedFrameKind {
                 }
                 if ext.proof.is_some_and(|proof| !proof.is_well_formed())
                     || ext.work.is_some_and(|work| !work.is_well_formed())
+                    || ext
+                        .request
+                        .as_ref()
+                        .is_some_and(|request| request.validate_shape().is_err())
                 {
                     return Err(RoomScopedSessionShapeError::InvalidSelector);
                 }
@@ -2553,32 +2573,15 @@ impl RoomScopedFrameKind {
                 }
                 if entries
                     .windows(2)
-                    .any(|pair| pair[0].requester_account_id >= pair[1].requester_account_id)
+                    .any(|pair| pair[0].requester_account_id() >= pair[1].requester_account_id())
                 {
                     return Err(RoomScopedSessionShapeError::InvalidSelector);
                 }
-                for entry in entries {
-                    if all_zero(entry.requester_account_id.as_bytes())
-                        || entry
-                            .link_operation_id
-                            .is_some_and(|link| all_zero(link.as_bytes()))
-                    {
-                        return Err(RoomScopedSessionShapeError::InvalidSelector);
-                    }
-                    if let Some(display_name) = &entry.display_name {
-                        let display_name = display_name.as_str();
-                        if display_name.is_empty()
-                            || display_name.trim() != display_name
-                            || display_name.chars().any(char::is_control)
-                        {
-                            return Err(RoomScopedSessionShapeError::InvalidJoinLinkDisplayName);
-                        }
-                    }
-                    if let Some(note) = &entry.note
-                        && !is_join_link_note(note.as_str())
-                    {
-                        return Err(RoomScopedSessionShapeError::InvalidJoinLinkNote);
-                    }
+                if entries
+                    .iter()
+                    .any(|entry| entry.request.validate_shape().is_err())
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
                 }
                 Ok(())
             }

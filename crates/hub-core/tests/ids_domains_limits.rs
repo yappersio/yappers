@@ -453,6 +453,11 @@ fn signature_domain_registry_is_exact() {
             b"hub.room-join-link-possession-signature.v1".as_slice(),
             MessageType::RoomScoped,
         ),
+        (
+            SignatureDomain::RoomJoinLinkRequest,
+            b"hub.room-join-link-request-signature.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
     ];
 
     for (domain, expected_bytes, expected_type) in registry {

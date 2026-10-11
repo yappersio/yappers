@@ -24,11 +24,16 @@
 //! (version 2, 6e E1) a presence byte and the join link the request came
 //! through, followed by the note (a 2-byte length, then its bytes) only when
 //! it has one. A version 1 row, written before join links, has no link and
-//! still reads.
+//! still reads. TH-36: a version 3 row is the request as its requester's
+//! device signed it ([`SignedRoomJoinLinkRequest`], canonical), which a relay
+//! carries verbatim; a version 1 or 2 row, stored before requests were
+//! signed, still reads, stays in its book and is never relayed.
 
 use hub_core::{
+    codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, RoomId, RoomOperationId},
     limits::ROOM_SCOPED_JOIN_LINK_NOTE_BYTES,
+    room_join_link::SignedRoomJoinLinkRequest,
     room_scoped_session::is_join_link_note,
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
@@ -39,6 +44,8 @@ const KEY_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN;
 const VALUE_VERSION: u16 = 2;
 /// A row written before join links: no presence byte, no link.
 const VALUE_VERSION_WITHOUT_LINK: u16 = 1;
+/// TH-36: a row holding the request as its requester signed it.
+const VALUE_VERSION_SIGNED: u16 = 3;
 /// version(2) + requested_at_ms(8) + display_name length prefix(1).
 const VALUE_HEADER_BYTES: usize = 2 + 8 + 1;
 /// The note's length prefix, present only with a note.
@@ -70,6 +77,10 @@ pub struct RoomScopedJoinRequest {
     pub display_name: Option<String>,
     /// The requester's optional, self-asserted note to whoever decides.
     pub note: Option<String>,
+    /// TH-36: the request as its requester's device signed it, which a relay
+    /// carries verbatim; `None` for a row stored before requests were
+    /// signed, which stays in the book but is never relayed.
+    pub signed: Option<Box<SignedRoomJoinLinkRequest>>,
 }
 
 /// Outcome of [`Store::put_room_scoped_join_request`]: whether this call
@@ -115,26 +126,36 @@ impl Store {
             .map(|written| written.unwrap_or(RoomScopedJoinRequestPut::Refreshed))
     }
 
+    /// TH-36: stores `request`, as its requester's device signed it (the
+    /// caller checked the signatures), in place of any request of the same
+    /// requester: the signed form of [`Self::put_room_scoped_join_request`],
+    /// with the same quotas. A request of another room, or of no request's
+    /// shape, is refused.
+    pub fn put_signed_room_scoped_join_request(
+        &self,
+        room_id: RoomId,
+        request: &SignedRoomJoinLinkRequest,
+    ) -> Result<RoomScopedJoinRequestPut, RoomScopedJoinRequestError> {
+        let value = encode_signed_value(room_id, request)?;
+        let key = encode_key(room_id, request.statement.requester_account_id);
+        self.write_join_request(room_id, &key, &value, |_| true)
+            .map(|written| written.unwrap_or(RoomScopedJoinRequestPut::Refreshed))
+    }
+
     /// 6e E1 (R-SPACE-3): keeps `request`, relayed by another device holding
-    /// the invite permission, unless this book holds the same requester's
-    /// request as new or newer. Whether the book changed. The quotas hold
-    /// as for [`Self::put_room_scoped_join_request`].
+    /// the invite permission (TH-36: signed by its requester, which the
+    /// caller checked), unless this book holds the same requester's request
+    /// as new or newer. Whether the book changed. The quotas hold as for
+    /// [`Self::put_room_scoped_join_request`].
     pub fn merge_room_scoped_join_request(
         &self,
         room_id: RoomId,
-        request: &RoomScopedJoinRequest,
+        request: &SignedRoomJoinLinkRequest,
     ) -> Result<bool, RoomScopedJoinRequestError> {
-        let display_name = validate_display_name(request.display_name.as_deref())?;
-        let note = validate_note(request.note.as_deref())?;
-        let requester_account_id = request.requester_account_id;
+        let value = encode_signed_value(room_id, request)?;
+        let requester_account_id = request.statement.requester_account_id;
         let key = encode_key(room_id, requester_account_id);
-        let value = encode_value(
-            request.requested_at_ms,
-            display_name.as_deref(),
-            request.link_operation_id,
-            note,
-        );
-        let incoming = request.requested_at_ms;
+        let incoming = request.statement.requested_at_ms;
         let written = self.write_join_request(room_id, &key, &value, |stored| {
             decode_value(requester_account_id, stored)
                 .is_ok_and(|stored| stored.requested_at_ms < incoming)
@@ -390,18 +411,60 @@ fn encode_value(
     value
 }
 
+/// A version 3 row: its version, then `request` in its canonical form.
+fn encode_signed_value(
+    room_id: RoomId,
+    request: &SignedRoomJoinLinkRequest,
+) -> Result<Vec<u8>, RoomScopedJoinRequestError> {
+    if request.statement.room_id != room_id {
+        return Err(RoomScopedJoinRequestError::InvalidRequest);
+    }
+    let body =
+        encode_canonical_body(request).map_err(|_| RoomScopedJoinRequestError::InvalidRequest)?;
+    let mut value = Vec::with_capacity(2 + body.len());
+    value.extend_from_slice(&VALUE_VERSION_SIGNED.to_be_bytes());
+    value.extend_from_slice(&body);
+    Ok(value)
+}
+
+/// A version 3 row's request, which must be `requester_account_id`'s.
+fn decode_signed_value(
+    requester_account_id: AccountId,
+    body: &[u8],
+) -> Result<RoomScopedJoinRequest, RoomScopedJoinRequestError> {
+    let signed = decode_canonical_body::<SignedRoomJoinLinkRequest>(body)
+        .map_err(|_| RoomScopedJoinRequestError::Corrupt)?;
+    let statement = &signed.statement;
+    if statement.requester_account_id != requester_account_id {
+        return Err(RoomScopedJoinRequestError::Corrupt);
+    }
+    Ok(RoomScopedJoinRequest {
+        requester_account_id,
+        requested_at_ms: statement.requested_at_ms,
+        link_operation_id: Some(statement.link_operation_id),
+        display_name: statement
+            .display_name
+            .as_ref()
+            .map(|name| name.as_str().to_owned()),
+        note: statement.note.as_ref().map(|note| note.as_str().to_owned()),
+        signed: Some(Box::new(signed)),
+    })
+}
+
 fn decode_value(
     requester_account_id: AccountId,
     value: &[u8],
 ) -> Result<RoomScopedJoinRequest, RoomScopedJoinRequestError> {
+    let (version, body) = value
+        .split_first_chunk::<2>()
+        .ok_or(RoomScopedJoinRequestError::Corrupt)?;
+    let version = u16::from_be_bytes(*version);
+    if version == VALUE_VERSION_SIGNED {
+        return decode_signed_value(requester_account_id, body);
+    }
     if value.len() < VALUE_HEADER_BYTES {
         return Err(RoomScopedJoinRequestError::Corrupt);
     }
-    let version = u16::from_be_bytes(
-        value[..2]
-            .try_into()
-            .map_err(|_| RoomScopedJoinRequestError::Corrupt)?,
-    );
     if version != VALUE_VERSION && version != VALUE_VERSION_WITHOUT_LINK {
         return Err(RoomScopedJoinRequestError::Corrupt);
     }
@@ -434,6 +497,7 @@ fn decode_value(
         link_operation_id,
         display_name,
         note: decode_note(rest)?,
+        signed: None,
     })
 }
 
@@ -501,6 +565,9 @@ pub enum RoomScopedJoinRequestError {
     InvalidDisplayName,
     #[error("room-scoped join request note is invalid")]
     InvalidNote,
+    /// TH-36: a signed request of another room, or of no request's shape.
+    #[error("room-scoped signed join request is invalid")]
+    InvalidRequest,
     #[error("room {room_id:?} join-request book is full")]
     RoomQuotaExceeded { room_id: RoomId },
     #[error("room-scoped join request table is full")]
@@ -540,6 +607,7 @@ mod tests {
             link_operation_id: None,
             display_name: Some("Ada".to_owned()),
             note: None,
+            signed: None,
         };
         assert_eq!(
             store.room_scoped_join_request(room_id, account_id).unwrap(),
@@ -861,6 +929,98 @@ mod tests {
         );
     }
 
+    /// TH-36: a request shaped as its requester would sign it. The store
+    /// keeps its shape only; the signatures are the caller's to check.
+    fn signed(
+        room_id: RoomId,
+        account_id: AccountId,
+        requested_at_ms: u64,
+        name: &str,
+    ) -> SignedRoomJoinLinkRequest {
+        use hub_core::{
+            bounded::{BoundedBytes, BoundedString, BoundedVec},
+            governance::{
+                DeviceAuthorizedPayload, GovernanceOpIdBody, RootGovernanceEnvelope,
+                RootGovernanceUnsigned,
+            },
+            ids::{DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId},
+            room_join_link::RoomJoinLinkRequestStatement,
+            wire::{
+                Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, WireVersion,
+                X25519PublicKey,
+            },
+        };
+        let device_id = DeviceId::from_bytes([9; 32]);
+        let payload = encode_canonical_body(&DeviceAuthorizedPayload {
+            version: WireVersion::new(),
+            device_id,
+            device_generation: 1,
+            signing_public_key: Ed25519PublicKey::from_bytes([10; 32]),
+            encryption_public_key: X25519PublicKey::from_bytes([11; 32]),
+            iroh_endpoint_id: IrohEndpointId::from_bytes([12; 32]),
+            mailbox_inbox_id: MailboxInboxId::from_bytes([13; 32]),
+        })
+        .unwrap();
+        SignedRoomJoinLinkRequest {
+            statement: RoomJoinLinkRequestStatement {
+                version: WireVersion::new(),
+                room_id,
+                requester_account_id: account_id,
+                device_id,
+                device_generation: 1,
+                link_operation_id: RoomOperationId::from_bytes([7; 32]),
+                requested_at_ms,
+                display_name: Some(BoundedString::new(name.to_owned()).unwrap()),
+                note: None,
+            },
+            device_signature: Ed25519Signature::from_bytes([14; 64]),
+            device_authorization: RootGovernanceEnvelope {
+                version: WireVersion::new(),
+                unsigned: RootGovernanceUnsigned {
+                    version: WireVersion::new(),
+                    governance_op_id: GovernanceOpId::from_bytes([15; 32]),
+                    id_body: GovernanceOpIdBody {
+                        version: WireVersion::new(),
+                        account_id,
+                        parents: BoundedVec::new(Vec::new()).unwrap(),
+                        logical_height: 1,
+                        action_kind: GovernanceActionKind::AUTHORIZE,
+                        action_schema_version: 1,
+                        action_payload: BoundedBytes::new(payload).unwrap(),
+                    },
+                },
+                root_signature: Ed25519Signature::from_bytes([16; 64]),
+            },
+        }
+    }
+
+    /// TH-36: a signed request reads back with its signature, and one of
+    /// another room is refused.
+    #[test]
+    fn a_signed_request_keeps_its_signature_and_only_its_room_takes_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (room_id, account_id) = scope();
+        let request = signed(room_id, account_id, 2_000, "Ada");
+        assert_eq!(
+            store
+                .put_signed_room_scoped_join_request(room_id, &request)
+                .unwrap(),
+            RoomScopedJoinRequestPut::Inserted
+        );
+        let stored = store
+            .room_scoped_join_request(room_id, account_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.requested_at_ms, 2_000);
+        assert_eq!(stored.display_name.as_deref(), Some("Ada"));
+        assert_eq!(stored.signed.as_deref(), Some(&request));
+        assert!(matches!(
+            store.put_signed_room_scoped_join_request(RoomId::from_bytes([3; 32]), &request),
+            Err(RoomScopedJoinRequestError::InvalidRequest)
+        ));
+    }
+
     /// 6e E1 (R-SPACE-3): a relayed request is kept unless the book holds
     /// the same requester's as new or newer, and a relayed denial removes
     /// only a request made no later than the denied one.
@@ -869,14 +1029,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
         let (room_id, account_id) = scope();
-        let link = RoomOperationId::from_bytes([7; 32]);
-        let relayed = |requested_at_ms, name: &str| RoomScopedJoinRequest {
-            requester_account_id: account_id,
-            requested_at_ms,
-            link_operation_id: Some(link),
-            display_name: Some(name.to_owned()),
-            note: None,
-        };
+        let relayed =
+            |requested_at_ms, name: &str| signed(room_id, account_id, requested_at_ms, name);
         assert!(
             store
                 .merge_room_scoped_join_request(room_id, &relayed(2_000, "Ada"))
@@ -893,8 +1047,11 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(
-            store.room_scoped_join_request(room_id, account_id).unwrap(),
-            Some(relayed(2_000, "Ada"))
+            store
+                .room_scoped_join_request(room_id, account_id)
+                .unwrap()
+                .and_then(|stored| stored.signed),
+            Some(Box::new(relayed(2_000, "Ada")))
         );
         assert!(
             !store

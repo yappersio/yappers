@@ -11,10 +11,14 @@
 use std::fmt;
 
 use hub_core::{
+    codec::decode_canonical_body,
     domains::SignatureDomain,
+    governance::{DeviceAuthorizedPayload, RootGovernanceEnvelope},
     ids::{AccountId, DeviceId, RoomId, RoomOperationId},
-    room_join_link::RoomJoinLinkPossession,
-    wire::{Ed25519PublicKey, Ed25519Signature},
+    room_join_link::{
+        RoomJoinLinkPossession, RoomJoinLinkRequestStatement, SignedRoomJoinLinkRequest,
+    },
+    wire::{Ed25519PublicKey, Ed25519Signature, GovernanceActionKind},
 };
 use zeroize::Zeroizing;
 
@@ -111,6 +115,72 @@ pub fn verify_join_link_possession(
         possession,
         signature,
     )
+}
+
+/// TH-36: signs `statement` -- a join-link request -- with `device`, which
+/// `device_authorization` authorizes, and carries that authorization with it.
+/// Refused when the statement names another device, or the authorization
+/// names another key, account or device.
+pub fn sign_join_link_request(
+    device: &DeviceKeyBundle,
+    statement: RoomJoinLinkRequestStatement,
+    device_authorization: RootGovernanceEnvelope,
+) -> Result<SignedRoomJoinLinkRequest, CryptoError> {
+    if statement.device_id != device.device_id()
+        || statement.device_generation != device.generation()
+        || authorized_device(&device_authorization)?.signing_public_key
+            != device.signing_key().public_key()
+    {
+        return Err(CryptoError::SigningIdentityMismatch);
+    }
+    statement
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let request = SignedRoomJoinLinkRequest {
+        device_signature: device.sign_join_link_request_statement(&statement)?,
+        statement,
+        device_authorization,
+    };
+    request
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    Ok(request)
+}
+
+/// TH-36: checks a join-link request on its own, as any device holding
+/// `invite` may: its shape, the requester account's root signature on the
+/// device's authorization (the account id is the root key), and that
+/// device's signature over the statement. Returns the authorized device.
+/// Whether the device is still active, and the statement's room, link and
+/// time, are the caller's checks.
+pub fn verify_join_link_request(
+    request: &SignedRoomJoinLinkRequest,
+) -> Result<DeviceAuthorizedPayload, CryptoError> {
+    request
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    crate::signing::verify_root_governance(
+        request.statement.requester_account_id,
+        &request.device_authorization,
+    )?;
+    let device = authorized_device(&request.device_authorization)?;
+    crate::signing::verify_canonical(
+        device.signing_public_key,
+        SignatureDomain::RoomJoinLinkRequest,
+        &request.statement,
+        request.device_signature,
+    )?;
+    Ok(device)
+}
+
+fn authorized_device(
+    authorization: &RootGovernanceEnvelope,
+) -> Result<DeviceAuthorizedPayload, CryptoError> {
+    if authorization.unsigned.id_body.action_kind != GovernanceActionKind::AUTHORIZE {
+        return Err(CryptoError::InvalidProtocolBody);
+    }
+    decode_canonical_body(authorization.unsigned.id_body.action_payload.as_slice())
+        .map_err(|_| CryptoError::InvalidProtocolBody)
 }
 
 /// What a sealed link seed is bound to: the account and device that keep
@@ -247,6 +317,89 @@ mod tests {
         assert!(verify_join_link_possession(key.public_key(), &moved, signature).is_err());
         assert_eq!(RoomJoinLinkKey::from_seed(key.seed()), key);
         assert!(!format!("{key:?}").contains(&format!("{:?}", &key.seed()[..])));
+    }
+
+    /// TH-36: the root's authorization of `device`, as its account's
+    /// governance holds it.
+    fn authorization(
+        root: &crate::RootSigningKey,
+        device: &DeviceKeyBundle,
+    ) -> RootGovernanceEnvelope {
+        root.authorize_device_payload(
+            DeviceAuthorizedPayload {
+                version: WireVersion::new(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                signing_public_key: device.signing_key().public_key(),
+                encryption_public_key: device.encryption_key().public_key(),
+                iroh_endpoint_id: hub_core::ids::IrohEndpointId::from_bytes([4; 32]),
+                mailbox_inbox_id: hub_core::ids::MailboxInboxId::from_bytes([5; 32]),
+            },
+            hub_core::governance::GovernanceRefs::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap()
+    }
+
+    fn statement(account: AccountId, device: &DeviceKeyBundle) -> RoomJoinLinkRequestStatement {
+        RoomJoinLinkRequestStatement {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([1; 32]),
+            requester_account_id: account,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            link_operation_id: RoomOperationId::from_bytes([2; 32]),
+            requested_at_ms: 1_000,
+            display_name: None,
+            note: None,
+        }
+    }
+
+    /// TH-36: a join-link request verifies as its requester's device signed
+    /// it under its root's authorization, and not once its statement, its
+    /// account or its authorization is changed.
+    #[test]
+    fn a_join_link_request_verifies_only_as_its_requester_signed_it() {
+        let root = crate::RootSigningKey::from_seed(zeroize::Zeroizing::new([31; 32]));
+        let account = root.account_id();
+        let signer = device(41);
+        let request = sign_join_link_request(
+            &signer,
+            statement(account, &signer),
+            authorization(&root, &signer),
+        )
+        .unwrap();
+        let verified = verify_join_link_request(&request).unwrap();
+        assert_eq!(verified.device_id, signer.device_id());
+
+        let mut later = request.clone();
+        later.statement.requested_at_ms += 1;
+        assert!(verify_join_link_request(&later).is_err());
+
+        // A device another root authorized cannot speak for this account.
+        let other_root = crate::RootSigningKey::from_seed(zeroize::Zeroizing::new([32; 32]));
+        let mut foreign = request.clone();
+        foreign.device_authorization = authorization(&other_root, &signer);
+        assert!(verify_join_link_request(&foreign).is_err());
+
+        // A device signs only for itself, under its own authorization.
+        let other = device(42);
+        assert!(matches!(
+            sign_join_link_request(
+                &other,
+                statement(account, &signer),
+                authorization(&root, &signer)
+            ),
+            Err(CryptoError::SigningIdentityMismatch)
+        ));
+        assert!(matches!(
+            sign_join_link_request(
+                &signer,
+                statement(account, &signer),
+                authorization(&root, &other)
+            ),
+            Err(CryptoError::SigningIdentityMismatch)
+        ));
     }
 
     #[test]
