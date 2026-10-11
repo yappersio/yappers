@@ -1301,6 +1301,35 @@ fn exact_authority_in_read(
     authority_from_governance(manifest, &governance.operations)
 }
 
+/// The startup audit's view of a stored card's authority: the exact current one, or (SW-17) a
+/// stale one, which names a trusted manifest the account's current manifest descends from. A
+/// governance change the device had no time to follow with its card leaves one -- an approver
+/// killed between its commit of a new device and its route refresh -- and the next refresh
+/// replaces it. Any other mismatch stays corrupt.
+fn audited_authority_in_read(
+    read: &redb::ReadTransaction,
+    card: &HubCard,
+) -> Result<RouteAuthority, HubCardStoreError> {
+    match exact_authority_in_read(read, card) {
+        Err(HubCardStoreError::AuthorityMismatch) => {}
+        exact => return exact,
+    }
+    let stored = historical_authority_in_read(read, card)?;
+    let governance = governance::snapshot_in_read(read, card.unsigned.account_id)?;
+    let current_manifest =
+        validate_complete_governance(card.unsigned.account_id, &governance.operations)
+            .map_err(|_| HubCardStoreError::AuthorityMismatch)?
+            .authority_snapshot()
+            .map_err(|_| HubCardStoreError::AuthorityMismatch)?
+            .manifest()
+            .clone();
+    let current = authority_from_governance(current_manifest, &governance.operations)?;
+    match manifest_relation(&stored, &current) {
+        super::state::ManifestRelation::ExistingAncestor => Ok(stored),
+        _ => Err(HubCardStoreError::AuthorityMismatch),
+    }
+}
+
 fn historical_authority_in_read(
     read: &redb::ReadTransaction,
     card: &HubCard,
@@ -1499,13 +1528,11 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), crate::StoreError> 
             .map_err(|_| StoreError::Corrupt("local mailbox grace startup audit failed"))?
     };
     for (account_id, card) in &routes {
-        exact_authority_in_read(&read, card)
+        let current = audited_authority_in_read(&read, card)
             .map_err(|_| StoreError::Corrupt("local mailbox route authority audit failed"))?;
         if let Some(grace_card) = local_grace.get(account_id) {
             validate_grace_shape(card, &grace_card.card)
                 .map_err(|_| StoreError::Corrupt("local mailbox grace relation is invalid"))?;
-            let current = exact_authority_in_read(&read, card)
-                .map_err(|_| StoreError::Corrupt("local mailbox route authority audit failed"))?;
             let grace = historical_authority_in_read(&read, &grace_card.card)
                 .map_err(|_| StoreError::Corrupt("local mailbox grace authority is invalid"))?;
             if !matches!(
@@ -1826,5 +1853,57 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// SW-17: a governance change the device had no time to follow with its card -- an approver
+    /// killed between its commit of a new device and its route refresh -- leaves the card naming
+    /// the manifest before. That card is stale and the next refresh replaces it; the startup audit
+    /// must not report it as a corrupt table.
+    #[test]
+    fn a_card_a_later_governance_change_left_behind_audits_as_stale_not_corrupt() {
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new();
+        let store = crate::Store::open(Some(temp.path())).unwrap();
+        install_authority(&store, &fixture);
+        commit(&store, &prepare(&store, &fixture, &fixture.first, 10));
+        audit(store.database()).unwrap();
+
+        let root = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let joined = DeviceKeyBundle::generate(
+            1,
+            &mut ScriptEntropy {
+                values: [[21; 32], [22; 32], [23; 32]],
+                index: 0,
+            },
+        )
+        .unwrap();
+        let mut governance = fixture.governance.clone();
+        governance.push(
+            root.authorize_device(
+                &joined,
+                IrohEndpointId::from_bytes([24; 32]),
+                MailboxInboxId::from_bytes([15; 32]),
+                GovernanceRefs::new(vec![fixture.governance[0].unsigned.governance_op_id]).unwrap(),
+                1,
+            )
+            .unwrap(),
+        );
+        let complete = validate_complete_governance(fixture.account_id, &governance).unwrap();
+        let manifest = complete.authority_snapshot().unwrap().manifest().clone();
+        let mut catalog = ManifestCatalog::new();
+        catalog.validate_and_insert(&manifest, &governance).unwrap();
+        store
+            .governance()
+            .merge_closure(&governance, manifest.id_body.governance_heads.as_slice())
+            .unwrap();
+        store
+            .manifests()
+            .put_trusted(&catalog.validated_manifest(manifest.manifest_id).unwrap())
+            .unwrap();
+
+        audit(store.database()).expect("a stale card is not a corrupt table");
     }
 }
