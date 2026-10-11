@@ -341,7 +341,7 @@ mod tests {
     fn macos_default_uses_user_application_support() {
         let home = env::var_os("HOME").expect("macOS user has HOME");
         assert_eq!(
-            platform_default().unwrap(),
+            platform_default_resolution().unwrap().0,
             PathBuf::from(home)
                 .join("Library")
                 .join("Application Support")
