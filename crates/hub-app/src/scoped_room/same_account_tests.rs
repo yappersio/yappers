@@ -203,6 +203,36 @@ impl Device {
     fn device_id(&self) -> DeviceId {
         self.device.device_id()
     }
+
+    /// Closes this device's app and opens it again from the same data
+    /// directory, as a process restart does: only durable state survives.
+    async fn restart(self) -> Self {
+        let Self {
+            _dir: dir,
+            app,
+            identity,
+            device,
+            password,
+        } = self;
+        drop(device);
+        drop(app);
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("reopen the app"));
+        let unlocked = app
+            .unlock_local_device_password(&VaultPassword::new(&password), test_now_ms())
+            .expect("unlock the device again");
+        let node = unlocked
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .expect("bind a throwaway endpoint for its device key bundle");
+        let device = node.shared_signing_device();
+        Self {
+            _dir: dir,
+            app,
+            identity,
+            device,
+            password,
+        }
+    }
 }
 
 /// Unlocks `device`'s root vault with its own test password.
@@ -1581,6 +1611,74 @@ async fn a_pending_acceptance_is_fetched_after_a_restart() {
 
     let _ = second_run.shutdown().await;
     let _ = a1_runtime.shutdown().await;
+}
+
+/// SW-14: a device that learned a Space only from its account's directory,
+/// and died before any of the Space reached it -- its links cut as a killed
+/// process's are -- fetches the Space once it starts again after a process
+/// restart, which keeps only durable state. Its two siblings hold the Space
+/// and keep their own sibling sessions, so the restarted device has to dial
+/// for it itself.
+#[tokio::test(start_paused = true)]
+async fn a_space_known_only_from_the_directory_is_fetched_after_a_restart() {
+    let seed = fresh_seed();
+    let owner = Device::create("sw14-owner").await;
+    let member = Device::create("sw14-member").await;
+    let a1 = Device::import("sw14-a1", &seed).await;
+    let a2 = Device::import("sw14-a2", &seed).await;
+    let a3 = Device::import("sw14-a3", &seed).await;
+    pair_all(&[&a1, &a2, &a3]);
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _) = room_with_members(&owner, &[&member, &a1], base);
+    send(
+        &owner,
+        room_id,
+        channel_id,
+        "before the sibling knew",
+        base + 300,
+    );
+    import_room(&owner, &a1, room_id, channel_id);
+    import_room(&owner, &a3, room_id, channel_id);
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let member_runtime = spawn_runtime(&member, &network);
+    let a1_runtime = spawn_runtime(&a1, &network);
+    let a3_runtime = spawn_runtime(&a3, &network);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    // The third device learns the Space from the directory alone and dies
+    // before any of it arrives.
+    let first_run = spawn_runtime(&a2, &network);
+    record_directory(&a1);
+    sync_account_core(&a1, &a2);
+    network.restart_links(a2.endpoint_id());
+    let _ = first_run.shutdown().await;
+    assert!(!lists_space(&a2, room_id));
+    assert_eq!(
+        a2.app
+            .scoped_rooms()
+            .syncing_spaces()
+            .expect("list the syncing Spaces")
+            .iter()
+            .map(|space| space.room_id)
+            .collect::<Vec<_>>(),
+        vec![room_id],
+        "known from the directory alone"
+    );
+    tokio::time::sleep(Duration::from_secs(50)).await;
+
+    let a2 = a2.restart().await;
+    let second_run = spawn_runtime(&a2, &network);
+    wait_for(|| {
+        lists_space(&a2, room_id) && shows_text(&a2, room_id, channel_id, "before the sibling knew")
+    })
+    .await;
+
+    let _ = second_run.shutdown().await;
+    let _ = a3_runtime.shutdown().await;
+    let _ = a1_runtime.shutdown().await;
+    let _ = member_runtime.shutdown().await;
+    let _ = owner_runtime.shutdown().await;
 }
 
 /// ADR 0055 plan slice S37d (C3-5): revoking a sibling ends its live session
