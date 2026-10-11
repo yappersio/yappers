@@ -60,10 +60,15 @@ fn only_proven_physical_preflight_or_retry_errors_are_nonterminal() {
         hub_net::BlobStoreError::ContentPinChanged(ContentId::from_bytes([24; 32])),
         hub_net::BlobStoreError::PhysicalPinSetIncomplete,
         hub_net::BlobStoreError::GcBusy,
+        hub_net::BlobStoreError::GcContentInUse,
         hub_net::BlobStoreError::GcTargetStillPresent,
     ] {
         assert!(!ContentGcError::BlobStore(error).is_terminal());
     }
+    assert!(
+        ContentGcError::BlobStore(hub_net::BlobStoreError::GcContentInUse).is_deferred_by_use()
+    );
+    assert!(!ContentGcError::BlobStore(hub_net::BlobStoreError::GcBusy).is_deferred_by_use());
     assert!(ContentGcError::BlobStore(hub_net::BlobStoreError::GcPoisoned).is_terminal());
     assert!(
         ContentGcError::ContentPin(hub_store::ContentPinStoreError::GcClaimMismatch).is_terminal()
@@ -176,19 +181,25 @@ async fn cancellation_after_physical_claim_is_recoverable() {
     let (app, blobs, hash, eligible_at_ms) = eligible_content(&directory, content_id, 10).await;
     let lease = blobs.acquire_ciphertext_lease(hash).await.unwrap();
 
-    let result = tokio::time::timeout(
-        // The lease blocks collection, so it never finishes; the bound only has to let it reach
-        // its claim on a loaded machine.
-        std::time::Duration::from_millis(2_000),
-        collect_next_content_gc_with_token(
-            &app,
-            &blobs,
-            eligible_at_ms,
-            PhysicalBlobGcClaimToken::from_bytes([11; 16]),
-        ),
-    )
-    .await;
-    assert!(result.is_err());
+    // The lease holds the collection back after its claim. It is cancelled there, once the
+    // claim is durable and before the collection gives way to the lease.
+    let mut collection = Box::pin(collect_next_content_gc_with_token(
+        &app,
+        &blobs,
+        eligible_at_ms,
+        PhysicalBlobGcClaimToken::from_bytes([11; 16]),
+    ));
+    let claimed = async {
+        while app.store().physical_blobs().claims(1).unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = claimed => {}
+        result = &mut collection => panic!("the lease holds the collection back: {result:?}"),
+    }
+    drop(collection);
     assert_eq!(app.store().physical_blobs().claims(1).unwrap().len(), 1);
     drop(lease);
 
@@ -198,6 +209,43 @@ async fn cancellation_after_physical_claim_is_recoverable() {
     assert!(reports.failures.is_empty());
     assert_eq!(reports.completed.len(), 1);
     assert!(reports.completed[0].recovered_claim);
+    assert_eq!(
+        blobs.ciphertext_status(hash).await.unwrap(),
+        CiphertextBlobStatus::Missing
+    );
+    blobs.shutdown().await.unwrap();
+}
+
+/// A collection never queues for the store's exclusive access behind a serve (a queued writer
+/// would hold every later read behind that serve); it gives way, releases its claim, and the
+/// blob is collected on a later pass.
+#[tokio::test]
+async fn a_collection_gives_way_to_a_serve_and_runs_on_a_later_pass() {
+    let directory = tempfile::tempdir().unwrap();
+    let content_id = ContentId::from_bytes([30; 32]);
+    let (app, blobs, hash, eligible_at_ms) = eligible_content(&directory, content_id, 31).await;
+    let lease = blobs.acquire_ciphertext_lease(hash).await.unwrap();
+
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        collect_next_content_gc(&app, &blobs, eligible_at_ms),
+    )
+    .await
+    .expect("a collection waits a bounded time for content in use")
+    .expect_err("the blob is being served");
+    assert!(error.is_deferred_by_use(), "{error:?}");
+    assert!(!error.is_terminal());
+    assert!(app.store().physical_blobs().claims(1).unwrap().is_empty());
+    assert_eq!(
+        blobs.ciphertext_status(hash).await.unwrap(),
+        CiphertextBlobStatus::Complete { size: 32 }
+    );
+
+    drop(lease);
+    collect_next_content_gc(&app, &blobs, eligible_at_ms)
+        .await
+        .unwrap()
+        .expect("the next pass collects it");
     assert_eq!(
         blobs.ciphertext_status(hash).await.unwrap(),
         CiphertextBlobStatus::Missing

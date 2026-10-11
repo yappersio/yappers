@@ -239,7 +239,8 @@ fn scoped_attachment_fetch_error_kind(error: &ScopedAttachmentFetchError) -> Sco
         E::EveryTransferFailed(ScopedAttachmentTransferError::PeerLacksProtocol) => {
             ScopedErrorKind::PeerNeedsUpdate
         }
-        E::EveryTransferFailed(_) => ScopedErrorKind::AttachmentTransfersFailed,
+        // A step that outlived its deadline ended the fetch: retry it.
+        E::EveryTransferFailed(_) | E::Stalled(_) => ScopedErrorKind::AttachmentTransfersFailed,
         E::MessageNotFound | E::AttachmentNotReferenced => ScopedErrorKind::NotFound,
         E::MessageDeleted
         | E::ReferenceUnresolved
@@ -1478,6 +1479,21 @@ mod tests {
                 state.require_scoped_attachment_origin_reference(room, channel, &wrong),
                 Err(DesktopStateError::AttachmentSaveIntentChanged)
             ));
+        }
+    }
+
+    /// A fetch step that outlived its deadline reads as failed transfers,
+    /// which the person retries.
+    #[test]
+    fn a_stalled_space_file_fetch_reads_as_failed_transfers() {
+        for phase in [
+            hub_app::AttachmentFetchPhase::Connect,
+            hub_app::AttachmentFetchPhase::Plan,
+            hub_app::AttachmentFetchPhase::Persist,
+        ] {
+            let kind =
+                scoped_attachment_fetch_error_kind(&ScopedAttachmentFetchError::Stalled(phase));
+            assert_eq!(kind.code(), "scoped_attachment_transfers_failed");
         }
     }
 

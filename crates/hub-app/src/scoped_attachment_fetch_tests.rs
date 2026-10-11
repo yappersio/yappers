@@ -2151,3 +2151,232 @@ async fn member_fetches_owner_attachment_through_a_targeted_dial_when_no_connect
     with_timeout(fetcher.endpoint.close()).await;
     with_timeout(owner.mailbox_endpoint.close()).await;
 }
+
+/// A provider that takes a fetch's connection and GET and never answers.
+#[derive(Debug)]
+struct NeverSends;
+
+impl iroh::protocol::ProtocolHandler for NeverSends {
+    async fn accept(
+        &self,
+        _connection: iroh::endpoint::Connection,
+    ) -> Result<(), iroh::protocol::AcceptError> {
+        std::future::pending().await
+    }
+}
+
+/// Bot swarm bug 6, end to end over real iroh: a device whose own fetch is
+/// stalled on a peer that never sends -- holding its store's share for as
+/// long as that fetch's idle deadline -- while another of its fetches
+/// persists under the blob barrier, still serves a member's GET promptly.
+/// Before the fix the persist's store write queued behind the stalled
+/// fetch, holding the barrier, and the provider loop waited on that barrier
+/// inline, so the member's fetch failed and nothing on the device was served
+/// until the stalled fetch was dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owner_serves_a_member_while_its_own_fetch_stalls_on_a_silent_peer() {
+    let base_ms = test_now_ms();
+
+    let owner = with_timeout(spawn_real_iroh_owner(0xB6)).await;
+    let member = with_timeout(spawn_real_iroh_member("bug6-member")).await;
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Bug 6 Space", base_ms)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "general", base_ms + 10)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&owner.device, room_id, channel_id, base_ms + 20)
+        .unwrap();
+    let source_dir = tempfile::tempdir().unwrap();
+    let source_bytes: Vec<u8> = (0..9_000_u32).map(|index| (index % 241) as u8).collect();
+    let attachment = outgoing_attachment(
+        source_dir.path(),
+        "served.bin",
+        "application/octet-stream",
+        &source_bytes,
+    );
+    let sent = with_timeout(owner.app.scoped_rooms().send_with_attachments(
+        &owner.device,
+        &owner.blobs,
+        room_id,
+        channel_id,
+        "a file to serve",
+        vec![attachment],
+        owner.staging_dir.path(),
+        base_ms + 30,
+    ))
+    .await
+    .expect("owner authors a message with one attachment");
+    let owner_reference = message_attachment(
+        &owner.app,
+        &owner.device,
+        room_id,
+        channel_id,
+        sent.operation_id,
+    )
+    .expect("owner resolves its own attachment");
+    let accept_op = bootstrap_mutual_membership(&owner, &member, room_id, base_ms);
+    owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            &owner.device,
+            room_id,
+            channel_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member.account_id,
+                membership_operation_id: accept_op.unsigned.operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            base_ms + 60,
+        )
+        .unwrap();
+    let owner_handle =
+        establish_real_scoped_session(&owner, &member, room_id, base_ms + 1_000).await;
+    with_timeout(wait_for(|| {
+        message_attachment(
+            &member.app,
+            &member.device,
+            room_id,
+            channel_id,
+            sent.operation_id,
+        )
+        .is_some_and(|reference| reference.state == ScopedAttachmentState::NotDownloaded)
+    }))
+    .await;
+
+    // ---- The owner's own fetch stalls on a peer that never sends.
+    let silent = with_timeout(
+        EndpointConfig::new(SecretKey::from_bytes(&[0xB7; 32]), EndpointMode::LocalOnly).bind(),
+    )
+    .await
+    .expect("bind the silent provider");
+    let silent = iroh::protocol::Router::builder(silent)
+        .accept(iroh_blobs::ALPN, NeverSends)
+        .spawn();
+    let connection = with_timeout(hub_net::connect_alpn(
+        owner.server.endpoint(),
+        silent.endpoint().addr(),
+        iroh_blobs::ALPN,
+    ))
+    .await
+    .expect("the owner reaches the silent provider");
+    let hub_net::SpaceBlobFetchPreparation::Remote(prepared) =
+        with_timeout(owner.blobs.prepare_space_blob_fetch(
+            hub_core::ids::CiphertextBlobHash::from_bytes([0xB8; 32]),
+            64 * 1_024,
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("a blob the owner never held is fetched");
+    };
+    let stalled_store = owner.blobs.clone();
+    let stalled = tokio::spawn(async move {
+        stalled_store
+            .execute_space_blob_fetch(connection, prepared)
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(!stalled.is_finished(), "the silent provider never answers");
+
+    // ---- Meanwhile another fetch of the owner's persists, under the blob
+    // barrier as a DM file's fetch does.
+    let fetched_path = write_source_file(source_dir.path(), "fetched.bin", &[0xB9; 4_096]);
+    let fetched = with_timeout(owner.blobs.import_pinned_ciphertext(
+        &fetched_path,
+        hub_core::ids::ContentId::from_bytes([0xBA; 32]),
+    ))
+    .await
+    .unwrap();
+    let hub_net::SpaceBlobFetchPreparation::Local(verified) = with_timeout(
+        owner
+            .blobs
+            .prepare_space_blob_fetch(fetched.hash, fetched.ciphertext_size),
+    )
+    .await
+    .unwrap() else {
+        panic!("an imported blob is complete locally");
+    };
+    let persist_app = Arc::clone(&owner.app);
+    let persist_store = owner.blobs.clone();
+    let persist = tokio::spawn(async move {
+        let _barrier = persist_app.acquire_physical_blob_operation().await;
+        persist_store
+            .install_verified_content_pin(
+                &verified,
+                hub_core::ids::ContentId::from_bytes([0xBB; 32]),
+            )
+            .await
+    });
+
+    // ---- The member's GET is served promptly all the same.
+    let started = std::time::Instant::now();
+    let member_fetch_guards = ScopedAttachmentFetchGuards::default();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(20),
+        fetch_scoped_attachment_ciphertext(
+            Arc::clone(&member.app),
+            &member.endpoint,
+            &member.blobs,
+            &member.sessions,
+            &member_fetch_guards,
+            &member.device,
+            room_id,
+            channel_id,
+            sent.operation_id,
+            owner_reference.origin_operation_id,
+            &crate::AttachmentFetchIntent::manual(crate::AttachmentFetchMetadata::from(
+                &owner_reference,
+            )),
+        ),
+    )
+    .await
+    .expect("the member's fetch must not wait for the owner's stalled fetch")
+    .expect("the owner serves the member while its own fetch stalls");
+    assert_eq!(outcome.provider_account_id, Some(owner.account_id));
+    assert!(
+        started.elapsed() < hub_net::SPACE_BLOB_GET_IDLE_TIMEOUT,
+        "served in {:?}, before the stalled fetch could end",
+        started.elapsed()
+    );
+    assert!(
+        with_timeout(persist)
+            .await
+            .unwrap()
+            .expect("the persist completes while the fetch stalls")
+    );
+    assert!(!stalled.is_finished(), "the owner's fetch is still stalled");
+    let export_dir = tempfile::tempdir().unwrap();
+    let destination = export_dir.path().join("served.bin");
+    with_timeout(member.app.scoped_rooms().export_scoped_attachment(
+        &member.device,
+        &member.blobs,
+        room_id,
+        channel_id,
+        owner_reference.origin_operation_id,
+        &destination,
+    ))
+    .await
+    .expect("the member exports the served attachment");
+    assert_eq!(std::fs::read(&destination).unwrap(), source_bytes);
+
+    // ---- Cleanup.
+    stalled.abort();
+    let _ = stalled.await;
+    let _ = owner_handle.stop().await;
+    let _ = member.sessions.shutdown().await;
+    owner.content_runtime.shutdown().await;
+    owner.server.shutdown().await.unwrap();
+    let _ = silent.shutdown().await;
+    with_timeout(member.endpoint.close()).await;
+    with_timeout(owner.mailbox_endpoint.close()).await;
+}

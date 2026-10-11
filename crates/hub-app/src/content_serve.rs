@@ -26,7 +26,7 @@ use iroh_blobs::provider::events::{
     RequestUpdate, ThrottleMode,
 };
 use tokio::{
-    sync::{Mutex, watch},
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore, watch},
     task::{JoinHandle, JoinSet},
     time::{Instant, MissedTickBehavior},
 };
@@ -43,7 +43,18 @@ mod pacing;
 use pacing::BandwidthPacer;
 
 const EVENT_CAPACITY: usize = 64;
+/// Throttle answers in flight. A transfer waits on its one throttle before it
+/// sends on, and the blob protocol runs at most 32 transfers at once, so this
+/// bound is not reached in practice.
 const MAX_PENDING_THROTTLES: usize = EVENT_CAPACITY;
+/// GET admissions in flight. The blob protocol keeps at most 16 requests
+/// waiting for admission at once; the rest of this bound covers admissions
+/// still finishing after their deadline.
+const MAX_CONCURRENT_ADMISSIONS: usize = 32;
+/// How long one GET's admission may take before its request is refused as
+/// rate limited, which the requester retries: under the 3 s the blob protocol
+/// keeps a request open before it is admitted.
+const ADMISSION_DEADLINE: Duration = Duration::from_millis(2_500);
 const LEASE_HEARTBEAT_MS: u64 = 60_000;
 /// How long a scoped attachment transfer may keep sending between two checks
 /// that the authority it was admitted under still stands. The throttle hook
@@ -176,6 +187,25 @@ impl ContentServePolicyRuntime {
     }
 }
 
+/// What every request task of one provider runtime shares.
+struct ServeShared {
+    app: Arc<HubApp>,
+    account_id: AccountId,
+    dm_context: Arc<DmServeContext>,
+    blobs: FilesystemBlobStore,
+    signals: watch::Receiver<ContentResourceSignals>,
+    active_policy_serves: Arc<AtomicU16>,
+    active_requests: ActiveRequests,
+    /// [`MAX_CONCURRENT_ADMISSIONS`] slots, one per admission in flight.
+    admissions: Arc<Semaphore>,
+}
+
+/// The provider's event loop. It never waits on the store, the blob barrier
+/// or a peer: every running transfer needs it to answer its next throttle, so
+/// a wait here stalls every serve at once -- and a serve's lease is what a
+/// blob write waits on, so such a wait can close a cycle that only a dropped
+/// fetch breaks. A GET's admission and the holding of its transfer run on a
+/// task per request, throttles on bounded tasks of their own.
 async fn run(
     app: Arc<HubApp>,
     account_id: AccountId,
@@ -185,26 +215,39 @@ async fn run(
     mut messages: tokio::sync::mpsc::Receiver<ProviderMessage>,
     cancel: CancellationToken,
 ) {
+    // Loads the outbox's pending DMs into the audience beside the loop: only a DM file's
+    // admission waits for it, within that admission's own deadline.
     let cold = Arc::clone(&dm_context);
-    let _ = tokio::task::spawn_blocking(move || cold.hydrate()).await;
+    drop(tokio::task::spawn_blocking(move || cold.hydrate()));
     // Indexes the files of DMs archived before the audience index existed. Detached: a fetch
     // never waits on the walk, only on the step it needs, and the walk ends when it is done or
     // this context is replaced.
     let backfill = Arc::clone(&dm_context);
     drop(tokio::task::spawn_blocking(move || backfill.backfill()));
-    let active_policy_serves = Arc::new(AtomicU16::new(0));
-    let active_requests = ActiveRequests::default();
+    let shared = Arc::new(ServeShared {
+        app,
+        account_id,
+        dm_context,
+        blobs,
+        signals,
+        active_policy_serves: Arc::new(AtomicU16::new(0)),
+        active_requests: ActiveRequests::default(),
+        admissions: Arc::new(Semaphore::new(MAX_CONCURRENT_ADMISSIONS)),
+    });
     let mut connections = BTreeMap::new();
     let bandwidth_cursor = Arc::new(BandwidthPacer::new());
     let mut holders = JoinSet::new();
     let mut pacing = JoinSet::new();
+    let mut checks = JoinSet::new();
     loop {
         reap_completed_tasks(&mut holders);
         reap_completed_tasks(&mut pacing);
+        reap_completed_tasks(&mut checks);
         tokio::select! {
             () = cancel.cancelled() => break,
             _ = holders.join_next(), if !holders.is_empty() => {},
             _ = pacing.join_next(), if !pacing.is_empty() => {},
+            _ = checks.join_next(), if !checks.is_empty() => {},
             message = messages.recv() => {
                 let Some(message) = message else { break };
                 match message {
@@ -216,164 +259,146 @@ async fn run(
                         connections.remove(&message.connection_id);
                     }
                     ProviderMessage::GetRequestReceived(message) => {
-                        let request_key = (message.inner.connection_id, message.inner.request_id);
-                        let hash = CiphertextBlobHash::from_bytes(*message.inner.request.hash.as_bytes());
                         let endpoint_id = connections
                             .get(&message.inner.connection_id)
                             .copied()
                             .flatten();
-                        let endpoint_id_prefix = endpoint_id
-                            .map(|endpoint_id| prefix(endpoint_id.as_bytes()));
-                        let admission = admit_get_with_dm(
-                            &app,
-                            Some(&dm_context),
-                            &blobs,
-                            &signals,
-                            Arc::clone(&active_policy_serves),
-                            endpoint_id.map(|endpoint_id| {
-                                IrohEndpointId::from_bytes(*endpoint_id.as_bytes())
-                            }),
-                            &message.inner.request,
-                        )
-                        .await;
-                        match admission {
-                            Ok(admission) => {
-                                let active_request = admission.active_request();
-                                let request_lifetime = Arc::clone(&active_request.lifetime);
-                                if let Some(previous) = active_requests
-                                    .lock()
-                                    .await
-                                    .insert(request_key, active_request)
-                                {
-                                    previous.lifetime.cancel();
-                                }
-                                if message.tx.send(Ok(())).await.is_err() {
-                                    remove_active_request(&active_requests, request_key, &request_lifetime).await;
+                        let Ok(slot) = Arc::clone(&shared.admissions).try_acquire_owned() else {
+                            tracing::warn!("content provider refused a blob GET: every admission slot is busy");
+                            let _ = message.tx.send(Err(AbortReason::RateLimited)).await;
+                            continue;
+                        };
+                        let shared = Arc::clone(&shared);
+                        let holder_cancel = cancel.child_token();
+                        holders.spawn(async move {
+                            let request_key = (message.inner.connection_id, message.inner.request_id);
+                            let hash = CiphertextBlobHash::from_bytes(*message.inner.request.hash.as_bytes());
+                            let endpoint_id_prefix = endpoint_id
+                                .map(|endpoint_id| prefix(endpoint_id.as_bytes()));
+                            let admission = admit_within_deadline(
+                                &shared,
+                                endpoint_id.map(|endpoint_id| {
+                                    IrohEndpointId::from_bytes(*endpoint_id.as_bytes())
+                                }),
+                                message.inner.request.clone(),
+                                slot,
+                                &holder_cancel,
+                            )
+                            .await;
+                            let admission = match admission {
+                                Ok(admission) => admission,
+                                Err(reason) => {
+                                    tracing::warn!(hash = ?hash, endpoint = ?endpoint_id_prefix, ?reason,
+                                        "content provider refused a blob GET");
                                     record_provider_activity(
-                                        &app,
-                                        account_id,
-                                        admission.content_id(),
+                                        &shared.app,
+                                        shared.account_id,
+                                        None,
                                         hash,
                                         endpoint_id_prefix,
-                                        admission.authorized_peer_account_id(),
-                                        LocalDiagnosticOutcome::TransportError,
+                                        None,
+                                        match reason {
+                                            AbortReason::Permission => LocalDiagnosticOutcome::Rejected,
+                                            AbortReason::RateLimited => LocalDiagnosticOutcome::RateLimited,
+                                        },
                                         0,
                                     );
-                                    admission.release(&app).await;
-                                    continue;
+                                    let _ = message.tx.send(Err(reason)).await;
+                                    return;
                                 }
-                                let holder_app = Arc::clone(&app);
-                                let holder_signals = signals.clone();
-                                let holder_active = Arc::clone(&active_policy_serves);
-                                let holder_requests = Arc::clone(&active_requests);
-                                let mut updates = message.rx;
-                                let holder_cancel = cancel.child_token();
-                                holders.spawn(async move {
-                                    let mut heartbeat = tokio::time::interval(
-                                        Duration::from_millis(LEASE_HEARTBEAT_MS),
-                                    );
-                                    heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
-                                    heartbeat.tick().await;
-                                    let (outcome, byte_count) = loop {
-                                        tokio::select! {
-                                            () = holder_cancel.cancelled() => {
-                                                break (LocalDiagnosticOutcome::TransportError, 0);
-                                            }
-                                            () = request_lifetime.cancelled() => {
-                                                break (LocalDiagnosticOutcome::Rejected, 0);
-                                            }
-                                            update = updates.recv() => match update {
-                                                Ok(Some(RequestUpdate::Completed(completed))) => {
-                                                    break (
-                                                        LocalDiagnosticOutcome::Accepted,
-                                                        completed.stats.payload_bytes_sent,
-                                                    );
-                                                }
-                                                Ok(Some(RequestUpdate::Aborted(aborted))) => {
-                                                    break (
-                                                        LocalDiagnosticOutcome::TransportError,
-                                                        aborted.stats.payload_bytes_sent,
-                                                    );
-                                                }
-                                                Ok(None) | Err(_) => break (
-                                                    LocalDiagnosticOutcome::TransportError,
-                                                    0,
-                                                ),
-                                                Ok(Some(RequestUpdate::Started(_) | RequestUpdate::Progress(_))) => {}
-                                            },
-                                            _ = heartbeat.tick() => {
-                                                if admission.class == ServeClass::Policy {
-                                                    let active = holder_active
-                                                        .load(Ordering::Acquire)
-                                                        .saturating_sub(1);
-                                                    let current_signals = *holder_signals.borrow();
-                                                    let allowed = evaluate_content_resource_runtime(
-                                                        &holder_app,
-                                                        current_signals,
-                                                        active,
-                                                    )
-                                                    .is_ok_and(|(_, decision)| {
-                                                        decision == ContentResourceDecision::Allowed
-                                                    });
-                                                    if !allowed {
-                                                        break (LocalDiagnosticOutcome::Rejected, 0);
-                                                    }
-                                                }
-                                                if let Some(dm)=&admission.dm && !dm.revalidate(&holder_app) { break (LocalDiagnosticOutcome::Rejected,0); }
-                                                if let Some(scoped) = &admission.scoped
-                                                    && !scoped.revalidate(&holder_app)
-                                                {
-                                                    break (LocalDiagnosticOutcome::Rejected, 0);
-                                                }
-                                                if admission.renew(
-                                                    &holder_app,
-                                                    system_now_ms().unwrap_or(1),
-                                                ).is_err() {
-                                                    break (LocalDiagnosticOutcome::TransportError, 0);
-                                                }
-                                            }
-                                        }
-                                    };
-                                    remove_active_request(&holder_requests, request_key, &request_lifetime).await;
-                                    record_provider_activity(
-                                        &holder_app,
-                                        account_id,
-                                        admission.content_id(),
-                                        admission.hash(),
-                                        endpoint_id_prefix,
-                                        admission.authorized_peer_account_id(),
-                                        outcome,
-                                        byte_count,
-                                    );
-                                    admission.release(&holder_app).await;
-                                });
+                            };
+                            let active_request = admission.active_request();
+                            let request_lifetime = Arc::clone(&active_request.lifetime);
+                            if let Some(previous) = shared
+                                .active_requests
+                                .lock()
+                                .await
+                                .insert(request_key, active_request)
+                            {
+                                previous.lifetime.cancel();
                             }
-                            Err(reason) => {
-                                tracing::warn!(hash = ?hash, endpoint = ?endpoint_id_prefix, ?reason,
-                                    "content provider refused a blob GET");
+                            if message.tx.send(Ok(())).await.is_err() {
+                                remove_active_request(&shared.active_requests, request_key, &request_lifetime).await;
                                 record_provider_activity(
-                                    &app,
-                                    account_id,
-                                    None,
+                                    &shared.app,
+                                    shared.account_id,
+                                    admission.content_id(),
                                     hash,
                                     endpoint_id_prefix,
-                                    None,
-                                    match reason {
-                                        AbortReason::Permission => LocalDiagnosticOutcome::Rejected,
-                                        AbortReason::RateLimited => LocalDiagnosticOutcome::RateLimited,
-                                    },
+                                    admission.authorized_peer_account_id(),
+                                    LocalDiagnosticOutcome::TransportError,
                                     0,
                                 );
-                                let _ = message.tx.send(Err(reason)).await;
+                                admission.release(&shared.app).await;
+                                return;
                             }
-                        }
+                            let mut updates = message.rx;
+                            let mut heartbeat = tokio::time::interval(
+                                Duration::from_millis(LEASE_HEARTBEAT_MS),
+                            );
+                            heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                            heartbeat.tick().await;
+                            let (outcome, byte_count) = loop {
+                                tokio::select! {
+                                    () = holder_cancel.cancelled() => {
+                                        break (LocalDiagnosticOutcome::TransportError, 0);
+                                    }
+                                    () = request_lifetime.cancelled() => {
+                                        break (LocalDiagnosticOutcome::Rejected, 0);
+                                    }
+                                    update = updates.recv() => match update {
+                                        Ok(Some(RequestUpdate::Completed(completed))) => {
+                                            break (
+                                                LocalDiagnosticOutcome::Accepted,
+                                                completed.stats.payload_bytes_sent,
+                                            );
+                                        }
+                                        Ok(Some(RequestUpdate::Aborted(aborted))) => {
+                                            break (
+                                                LocalDiagnosticOutcome::TransportError,
+                                                aborted.stats.payload_bytes_sent,
+                                            );
+                                        }
+                                        Ok(None) | Err(_) => break (
+                                            LocalDiagnosticOutcome::TransportError,
+                                            0,
+                                        ),
+                                        Ok(Some(RequestUpdate::Started(_) | RequestUpdate::Progress(_))) => {}
+                                    },
+                                    _ = heartbeat.tick() => {
+                                        if let Some(outcome) = crate::run_store_work(|| {
+                                            heartbeat_ends(&shared, &admission)
+                                        }) {
+                                            break (outcome, 0);
+                                        }
+                                    }
+                                }
+                            };
+                            remove_active_request(&shared.active_requests, request_key, &request_lifetime).await;
+                            record_provider_activity(
+                                &shared.app,
+                                shared.account_id,
+                                admission.content_id(),
+                                admission.hash(),
+                                endpoint_id_prefix,
+                                admission.authorized_peer_account_id(),
+                                outcome,
+                                byte_count,
+                            );
+                            admission.release(&shared.app).await;
+                        });
                     }
                     ProviderMessage::Throttle(message) => {
                         let request_key = (message.inner.connection_id, message.inner.request_id);
-                        let mut request = active_requests.lock().await.get(&request_key).cloned();
-                        if let Some(request) = &mut request
-                            && request.class == ServeClass::Policy
-                        {
+                        let request = shared.active_requests.lock().await.get(&request_key).cloned();
+                        let Some(mut request) = request else {
+                            let _ = message.tx.send(Err(AbortReason::Permission)).await;
+                            continue;
+                        };
+                        // A direct transfer's throttle only revalidates its authority, but
+                        // that reads the store, so it too runs beside this loop -- on tasks
+                        // of its own, which slow copy pacing never fills.
+                        let tasks = if request.class == ServeClass::Policy {
                             // Progress runs after the provider wrote these bytes. Charge
                             // them even if this work is refused or cancelled before polling.
                             let Some(charge) = bandwidth_cursor.reserve(message.inner.size).await else {
@@ -381,37 +406,27 @@ async fn run(
                                 continue;
                             };
                             request.chunk_charge = Some(charge);
-                        }
-                        if request.as_ref().is_none_or(|request| request.class == ServeClass::Direct) {
-                            let allowed = throttle(
-                                &app,
-                                signals.clone(),
-                                Arc::clone(&active_policy_serves),
-                                request,
-                                message.inner.size,
-                                Arc::clone(&bandwidth_cursor),
-                            )
-                            .await;
-                            let _ = message.tx.send(allowed).await;
-                            continue;
-                        }
-                        if !pacing_has_capacity(&mut pacing) {
+                            &mut pacing
+                        } else {
+                            &mut checks
+                        };
+                        if !pacing_has_capacity(tasks) {
                             let _ = message.tx.send(Err(AbortReason::RateLimited)).await;
                             continue;
                         }
-                        let pacing_app = Arc::clone(&app);
-                        let active = Arc::clone(&active_policy_serves);
-                        let pacing_signals = signals.clone();
+                        let pacing_app = Arc::clone(&shared.app);
+                        let active = Arc::clone(&shared.active_policy_serves);
+                        let pacing_signals = shared.signals.clone();
                         let cursor = Arc::clone(&bandwidth_cursor);
                         let pacing_cancel = cancel.child_token();
-                        pacing.spawn(async move {
+                        tasks.spawn(async move {
                             let allowed = cancellable_throttle(
                                 &pacing_cancel,
                                 throttle(
                                     &pacing_app,
                                     pacing_signals,
                                     active,
-                                    request,
+                                    Some(request),
                                     message.inner.size,
                                     cursor,
                                 ),
@@ -430,7 +445,90 @@ async fn run(
     }
     cancel.cancel();
     while pacing.join_next().await.is_some() {}
+    while checks.join_next().await.is_some() {}
     while holders.join_next().await.is_some() {}
+}
+
+/// Admits one GET on a task of its own and answers within
+/// [`ADMISSION_DEADLINE`], or once the provider stops. An admission still
+/// running then is not abandoned half way -- it may hold a lease by then --
+/// but finishes in the background, keeping its slot, and releases whatever it
+/// took.
+async fn admit_within_deadline(
+    shared: &Arc<ServeShared>,
+    endpoint_id: Option<IrohEndpointId>,
+    request: iroh_blobs::protocol::GetRequest,
+    slot: OwnedSemaphorePermit,
+    cancel: &CancellationToken,
+) -> Result<ServeAdmission, AbortReason> {
+    let task_shared = Arc::clone(shared);
+    let mut admission = tokio::spawn(async move {
+        admit_get_with_dm(
+            &task_shared.app,
+            Some(&task_shared.dm_context),
+            &task_shared.blobs,
+            &task_shared.signals,
+            Arc::clone(&task_shared.active_policy_serves),
+            endpoint_id,
+            &request,
+        )
+        .await
+    });
+    let finished = tokio::select! {
+        joined = &mut admission => Some(joined),
+        () = tokio::time::sleep(ADMISSION_DEADLINE) => None,
+        () = cancel.cancelled() => None,
+    };
+    if let Some(joined) = finished {
+        drop(slot);
+        return joined.unwrap_or(Err(AbortReason::Permission));
+    }
+    tracing::warn!("content provider admission ran past its deadline; refusing the blob GET");
+    let app = Arc::clone(&shared.app);
+    drop(tokio::spawn(async move {
+        let _slot = slot;
+        if let Ok(Ok(late)) = admission.await {
+            late.release(&app).await;
+        }
+    }));
+    Err(AbortReason::RateLimited)
+}
+
+/// One lease heartbeat of an admitted transfer, which reads and writes the
+/// store: `Some` ends the transfer with that outcome.
+fn heartbeat_ends(
+    shared: &ServeShared,
+    admission: &ServeAdmission,
+) -> Option<LocalDiagnosticOutcome> {
+    if admission.class == ServeClass::Policy {
+        let active = shared
+            .active_policy_serves
+            .load(Ordering::Acquire)
+            .saturating_sub(1);
+        let current_signals = *shared.signals.borrow();
+        let allowed = evaluate_content_resource_runtime(&shared.app, current_signals, active)
+            .is_ok_and(|(_, decision)| decision == ContentResourceDecision::Allowed);
+        if !allowed {
+            return Some(LocalDiagnosticOutcome::Rejected);
+        }
+    }
+    if let Some(dm) = &admission.dm
+        && !dm.revalidate(&shared.app)
+    {
+        return Some(LocalDiagnosticOutcome::Rejected);
+    }
+    if let Some(scoped) = &admission.scoped
+        && !scoped.revalidate(&shared.app)
+    {
+        return Some(LocalDiagnosticOutcome::Rejected);
+    }
+    if admission
+        .renew(&shared.app, system_now_ms().unwrap_or(1))
+        .is_err()
+    {
+        return Some(LocalDiagnosticOutcome::TransportError);
+    }
+    None
 }
 
 async fn remove_active_request(
@@ -548,13 +646,10 @@ impl ServeAdmission {
         let now_ms = system_now_ms().unwrap_or(1);
         match self.durable {
             DurableServeLease::Content { content_id, token } => {
-                let _ = app
-                    .store()
-                    .content_pins()
-                    .release_lease(content_id, token, now_ms);
+                release_content_lease(app, content_id, token, now_ms);
             }
             DurableServeLease::ScopedAttachment(token) => {
-                let _ = app.store().physical_blobs().release_lease(token, now_ms);
+                release_physical_lease(app, token, now_ms);
             }
         }
         if self.class == ServeClass::Policy {
@@ -609,12 +704,13 @@ async fn admit_get_with_dm(
     // Managed serving accepts only one raw root. Hash sequences can otherwise
     // make upstream serve child hashes that never passed Hub admission.
     let intent = translate_space_blob_get(request).map_err(|_| AbortReason::Permission)?;
-    let physical = app
-        .store()
-        .physical_blobs()
-        .get(PhysicalBlobKey::from_bytes(*hash.as_bytes()))
-        .map_err(|_| AbortReason::Permission)?
-        .ok_or(AbortReason::Permission)?;
+    let physical = crate::run_store_work(|| {
+        app.store()
+            .physical_blobs()
+            .get(PhysicalBlobKey::from_bytes(*hash.as_bytes()))
+    })
+    .map_err(|_| AbortReason::Permission)?
+    .ok_or(AbortReason::Permission)?;
     match physical.serve_class {
         Some(PhysicalBlobServeClass::Generic) => {
             let dm_context = dm_context.ok_or(AbortReason::Permission)?;
@@ -636,7 +732,7 @@ async fn admit_get_with_dm(
             // (`hub_store::physical_blobs::transaction::owner_serve_class`'s
             // own S23b2 doc explains why), and only a blob the owner ledger
             // shows a scoped attachment owns is ever served under it.
-            let class = scoped_attachment_serve_class(app, hash)
+            let class = crate::run_store_work(|| scoped_attachment_serve_class(app, hash))
                 .map_err(|_| AbortReason::Permission)?
                 .ok_or(AbortReason::Permission)?;
             admit_scoped_attachment_get(
@@ -699,6 +795,9 @@ async fn admit_generic_get(
     now_ms: u64,
 ) -> Result<ServeAdmission, AbortReason> {
     let endpoint = endpoint_id.ok_or(AbortReason::Permission)?;
+    // A file of a DM still pending in the outbox is known once the audience has loaded the
+    // outbox; this admission's deadline bounds the wait.
+    dm_context.hydrated().await;
     // R-DESK-1: the pin scan and the audience check block -- the check may run
     // DM archive backfill steps, and waits on the background backfill's step
     // lock -- so they run on the blocking pool, never on a serving worker.
@@ -726,7 +825,7 @@ async fn admit_generic_get(
     )
     .await?;
     // Waits/lease admission may have overlapped block, clear, root loss or replacement runtime.
-    if !authority.revalidate(app) {
+    if !crate::run_store_work(|| authority.revalidate(app)) {
         admission.release(app).await;
         return Err(AbortReason::Permission);
     }
@@ -760,7 +859,9 @@ async fn admit_content_get(
     let token = ContentLeaseToken::from_bytes(bytes);
     let _operation = app.acquire_physical_blob_operation().await;
     let locked_now_ms = system_now_ms().map_err(|_| AbortReason::Permission)?;
-    let current = exact_live_pin(app, hash, locked_now_ms).map_err(|_| AbortReason::Permission)?;
+    // R-DESK-1: the pin scan walks every pin record.
+    let current = crate::run_store_work(|| exact_live_pin(app, hash, locked_now_ms))
+        .map_err(|_| AbortReason::Permission)?;
     let current_class = serve_class(&current, locked_now_ms);
     if current.content_id != record.content_id
         || current.hash != record.hash
@@ -776,9 +877,8 @@ async fn admit_content_get(
             active_policy_serves.load(Ordering::Acquire),
         )?;
     }
-    app.store()
-        .content_pins()
-        .acquire_lease(
+    crate::run_store_work(|| {
+        app.store().content_pins().acquire_lease(
             record.content_id,
             record.hash,
             record.ciphertext_bytes,
@@ -787,28 +887,23 @@ async fn admit_content_get(
             locked_now_ms,
             MAX_CONTENT_LEASE_TTL_MS,
         )
-        .map_err(|_| AbortReason::RateLimited)?;
+    })
+    .map_err(|_| AbortReason::RateLimited)?;
     let blob = match blobs.acquire_ciphertext_lease(hash).await {
         Ok(blob) => blob,
         Err(_) => {
-            let _ =
-                app.store()
-                    .content_pins()
-                    .release_lease(record.content_id, token, locked_now_ms);
+            release_content_lease(app, record.content_id, token, locked_now_ms);
             return Err(AbortReason::Permission);
         }
     };
     let final_now_ms = match system_now_ms() {
         Ok(now_ms) => now_ms,
         Err(()) => {
-            let _ =
-                app.store()
-                    .content_pins()
-                    .release_lease(current.content_id, token, locked_now_ms);
+            release_content_lease(app, current.content_id, token, locked_now_ms);
             return Err(AbortReason::Permission);
         }
     };
-    let final_record = exact_live_pin(app, hash, final_now_ms);
+    let final_record = crate::run_store_work(|| exact_live_pin(app, hash, final_now_ms));
     let final_class = final_record
         .as_ref()
         .ok()
@@ -820,10 +915,7 @@ async fn admit_content_get(
             && final_class == Some(class)
     });
     if !final_matches {
-        let _ = app
-            .store()
-            .content_pins()
-            .release_lease(current.content_id, token, final_now_ms);
+        release_content_lease(app, current.content_id, token, final_now_ms);
         return Err(AbortReason::Permission);
     }
     if class == ServeClass::Policy
@@ -833,10 +925,7 @@ async fn admit_content_get(
             active_policy_serves.load(Ordering::Acquire),
         )
     {
-        let _ = app
-            .store()
-            .content_pins()
-            .release_lease(current.content_id, token, final_now_ms);
+        release_content_lease(app, current.content_id, token, final_now_ms);
         return Err(reason);
     }
     if class == ServeClass::Policy {
@@ -926,35 +1015,37 @@ async fn admit_scoped_attachment_get(
             );
             AbortReason::Permission
         })?;
-    if !app
-        .scoped_rooms()
-        .revalidate_scoped_attachment_permit(&permit)
-        .map_err(|error| {
-            tracing::warn!(room = ?permit.room_id, origin = ?permit.origin_operation_id, ?error,
+    if !crate::run_store_work(|| {
+        app.scoped_rooms()
+            .revalidate_scoped_attachment_permit(&permit)
+    })
+    .map_err(|error| {
+        tracing::warn!(room = ?permit.room_id, origin = ?permit.origin_operation_id, ?error,
                 "scoped attachment GET permit revalidation failed");
-            AbortReason::Permission
-        })?
-    {
+        AbortReason::Permission
+    })? {
         tracing::warn!(room = ?permit.room_id, origin = ?permit.origin_operation_id,
             "scoped attachment GET permit no longer holds");
         return Err(AbortReason::Permission);
     }
-    app.store()
-        .physical_blobs()
-        .acquire_lease(PhysicalBlobLeaseInput {
-            key: PhysicalBlobKey::from_bytes(*permit.ciphertext_blob_hash.as_bytes()),
-            exact_bytes: permit.ciphertext_bytes,
-            token,
-            scope: PhysicalBlobLeaseScope::ScopedAttachment(permit.content_id),
-            kind: PhysicalBlobLeaseKind::Serve,
-            now_ms: locked_now_ms,
-            ttl_ms: MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
-        })
-        .map_err(|error| {
-            tracing::warn!(room = ?permit.room_id, origin = ?permit.origin_operation_id, ?error,
+    crate::run_store_work(|| {
+        app.store()
+            .physical_blobs()
+            .acquire_lease(PhysicalBlobLeaseInput {
+                key: PhysicalBlobKey::from_bytes(*permit.ciphertext_blob_hash.as_bytes()),
+                exact_bytes: permit.ciphertext_bytes,
+                token,
+                scope: PhysicalBlobLeaseScope::ScopedAttachment(permit.content_id),
+                kind: PhysicalBlobLeaseKind::Serve,
+                now_ms: locked_now_ms,
+                ttl_ms: MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
+            })
+    })
+    .map_err(|error| {
+        tracing::warn!(room = ?permit.room_id, origin = ?permit.origin_operation_id, ?error,
                 "scoped attachment GET physical lease was refused");
-            AbortReason::RateLimited
-        })?;
+        AbortReason::RateLimited
+    })?;
     let pin = ScopedAttachmentPin {
         content_id: permit.content_id,
         hash: permit.ciphertext_blob_hash,
@@ -992,32 +1083,24 @@ async fn admit_scoped_attachment_get(
         Err(error) => {
             tracing::warn!(room = ?permit.room_id, origin = ?permit.origin_operation_id, ?error,
                 "scoped attachment GET ciphertext lease was refused");
-            let _ = app
-                .store()
-                .physical_blobs()
-                .release_lease(token, locked_now_ms);
+            release_physical_lease(app, token, locked_now_ms);
             return Err(AbortReason::Permission);
         }
     };
     let final_now_ms = match system_now_ms() {
         Ok(now_ms) => now_ms,
         Err(()) => {
-            let _ = app
-                .store()
-                .physical_blobs()
-                .release_lease(token, locked_now_ms);
+            release_physical_lease(app, token, locked_now_ms);
             return Err(AbortReason::Permission);
         }
     };
-    if !app
-        .scoped_rooms()
-        .revalidate_scoped_attachment_permit(&permit)
-        .unwrap_or(false)
+    if !crate::run_store_work(|| {
+        app.scoped_rooms()
+            .revalidate_scoped_attachment_permit(&permit)
+    })
+    .unwrap_or(false)
     {
-        let _ = app
-            .store()
-            .physical_blobs()
-            .release_lease(token, final_now_ms);
+        release_physical_lease(app, token, final_now_ms);
         return Err(AbortReason::Permission);
     }
     if class == ServeClass::Policy {
@@ -1026,10 +1109,7 @@ async fn admit_scoped_attachment_get(
             *signals.borrow(),
             active_policy_serves.load(Ordering::Acquire),
         ) {
-            let _ = app
-                .store()
-                .physical_blobs()
-                .release_lease(token, final_now_ms);
+            release_physical_lease(app, token, final_now_ms);
             return Err(reason);
         }
         active_policy_serves.fetch_add(1, Ordering::AcqRel);
@@ -1047,6 +1127,25 @@ async fn admit_scoped_attachment_get(
     })
 }
 
+/// Gives back a content serve lease an admission took (store work).
+fn release_content_lease(
+    app: &HubApp,
+    content_id: ContentId,
+    token: ContentLeaseToken,
+    now_ms: u64,
+) {
+    let _ = crate::run_store_work(|| {
+        app.store()
+            .content_pins()
+            .release_lease(content_id, token, now_ms)
+    });
+}
+
+/// Gives back a scoped attachment serve lease an admission took (store work).
+fn release_physical_lease(app: &HubApp, token: PhysicalBlobLeaseToken, now_ms: u64) {
+    let _ = crate::run_store_work(|| app.store().physical_blobs().release_lease(token, now_ms));
+}
+
 /// Whether the contribution settings admit one more `Policy`-class serve,
 /// with `active_policy_serves` already running.
 fn require_policy_admission(
@@ -1054,8 +1153,10 @@ fn require_policy_admission(
     signals: ContentResourceSignals,
     active_policy_serves: u16,
 ) -> Result<(), AbortReason> {
-    let (_, decision) = evaluate_content_resource_runtime(app, signals, active_policy_serves)
-        .map_err(|_| AbortReason::Permission)?;
+    let (_, decision) = crate::run_store_work(|| {
+        evaluate_content_resource_runtime(app, signals, active_policy_serves)
+    })
+    .map_err(|_| AbortReason::Permission)?;
     if decision == ContentResourceDecision::Allowed {
         Ok(())
     } else {
@@ -1085,21 +1186,24 @@ async fn throttle(
     } else {
         None
     };
+    // Reads the store: run as store work, never inline on a serving worker.
     let validate_request = || {
-        if request.lifetime.is_cancelled()
-            || request
-                .dm
-                .as_ref()
-                .is_some_and(|authority| !authority.revalidate_if_due(app))
-            || request
-                .scoped
-                .as_ref()
-                .is_some_and(|scoped| !scoped.revalidate_if_due(app))
-        {
-            Err(AbortReason::Permission)
-        } else {
-            Ok(())
-        }
+        crate::run_store_work(|| {
+            if request.lifetime.is_cancelled()
+                || request
+                    .dm
+                    .as_ref()
+                    .is_some_and(|authority| !authority.revalidate_if_due(app))
+                || request
+                    .scoped
+                    .as_ref()
+                    .is_some_and(|scoped| !scoped.revalidate_if_due(app))
+            {
+                Err(AbortReason::Permission)
+            } else {
+                Ok(())
+            }
+        })
     };
     if request.class == ServeClass::Direct {
         validate_request()?;
@@ -1109,13 +1213,15 @@ async fn throttle(
     let mut signals_closed = false;
     loop {
         let current_signals = *signals.borrow_and_update();
-        let (policy, decision) = evaluate_content_resource_runtime(
-            app,
-            current_signals,
-            active_policy_serves
-                .load(Ordering::Acquire)
-                .saturating_sub(1),
-        )
+        let (policy, decision) = crate::run_store_work(|| {
+            evaluate_content_resource_runtime(
+                app,
+                current_signals,
+                active_policy_serves
+                    .load(Ordering::Acquire)
+                    .saturating_sub(1),
+            )
+        })
         .map_err(|_| AbortReason::Permission)?;
         let rate = policy.policy.max_upload_bytes_per_second;
         let changed = bandwidth_cursor.changed.notified();
@@ -1132,13 +1238,16 @@ async fn throttle(
             .ok_or(AbortReason::RateLimited)?;
         if deadline <= Instant::now() {
             validate_request()?;
-            let (current, decision) = evaluate_content_resource_runtime(
-                app,
-                *signals.borrow(),
-                active_policy_serves
-                    .load(Ordering::Acquire)
-                    .saturating_sub(1),
-            )
+            let current_signals = *signals.borrow();
+            let (current, decision) = crate::run_store_work(|| {
+                evaluate_content_resource_runtime(
+                    app,
+                    current_signals,
+                    active_policy_serves
+                        .load(Ordering::Acquire)
+                        .saturating_sub(1),
+                )
+            })
             .map_err(|_| AbortReason::Permission)?;
             if decision != ContentResourceDecision::Allowed {
                 return Err(policy_abort(decision));
@@ -1215,24 +1324,27 @@ fn record_provider_activity(
     outcome: LocalDiagnosticOutcome,
     byte_count: u64,
 ) {
-    let _ = app.activity().record_local_diagnostic(
-        account_id,
-        system_now_ms().unwrap_or(0),
-        LocalDiagnosticObservation {
-            direction: LocalDiagnosticDirection::Outbound,
-            protocol: LocalDiagnosticProtocol::ContentProvider,
-            outcome,
-            room_sync_failure: None,
-            byte_count,
-            provider_detail: Some(LocalDiagnosticProviderDetail {
-                content_id_prefix: content_id.map(|content_id| prefix(content_id.as_bytes())),
-                ciphertext_hash_prefix: prefix(hash.as_bytes()),
-                endpoint_id_prefix,
-                authorized_peer_account_id,
-            }),
-            stream_detail: None,
-        },
-    );
+    let observation = LocalDiagnosticObservation {
+        direction: LocalDiagnosticDirection::Outbound,
+        protocol: LocalDiagnosticProtocol::ContentProvider,
+        outcome,
+        room_sync_failure: None,
+        byte_count,
+        provider_detail: Some(LocalDiagnosticProviderDetail {
+            content_id_prefix: content_id.map(|content_id| prefix(content_id.as_bytes())),
+            ciphertext_hash_prefix: prefix(hash.as_bytes()),
+            endpoint_id_prefix,
+            authorized_peer_account_id,
+        }),
+        stream_detail: None,
+    };
+    let _ = crate::run_store_work(|| {
+        app.activity().record_local_diagnostic(
+            account_id,
+            system_now_ms().unwrap_or(0),
+            observation,
+        )
+    });
 }
 
 fn prefix(bytes: &[u8]) -> [u8; 8] {
@@ -1517,6 +1629,163 @@ mod tests {
             assert_eq!(reply.await.unwrap(), Err(AbortReason::RateLimited));
         }
         drop((updates, direct_updates));
+    }
+
+    /// Sends one GET of the fixture's attachment to a provider loop; the
+    /// update sender is kept so the request stays open.
+    async fn send_get(
+        messages: &tokio::sync::mpsc::Sender<ProviderMessage>,
+        fixture: &ScopedAttachmentFixture,
+        request_id: u64,
+    ) -> (
+        tokio::sync::oneshot::Receiver<Result<(), AbortReason>>,
+        tokio::sync::mpsc::Sender<RequestUpdate>,
+    ) {
+        use iroh_blobs::provider::events::RequestReceived;
+        let (updates, update_receiver) = tokio::sync::mpsc::channel(4);
+        let (reply, received) = tokio::sync::oneshot::channel();
+        messages
+            .send(ProviderMessage::GetRequestReceived(
+                (
+                    RequestReceived {
+                        connection_id: 1,
+                        request_id,
+                        request: whole_blob_get_request(fixture.reference.ciphertext_blob_hash),
+                    },
+                    reply,
+                    update_receiver,
+                )
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        (received, updates)
+    }
+
+    /// Bot swarm bug 6: a device whose own fetch waited on the store under
+    /// the blob barrier stopped serving. Its provider loop awaited the next
+    /// GET's admission inline, so it stopped answering the throttle of the
+    /// transfer already running; that transfer kept its store lease, the
+    /// fetch's store write waited for the lease, and nothing moved until the
+    /// fetch was dropped. Now a running transfer is answered while another
+    /// GET's admission waits on the store, and that admission is refused at
+    /// its deadline instead of holding anything.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_transfer_is_answered_while_another_admission_waits_on_the_store() {
+        use iroh_blobs::provider::events::{ClientConnected, Throttle};
+
+        let fixture = setup_scoped_attachment_fixture().await;
+        let endpoint_id = fixture.endpoint_id();
+        let peer = iroh::EndpointId::from_bytes(endpoint_id.as_bytes()).unwrap();
+        let (messages, receiver) = tokio::sync::mpsc::channel(EVENT_CAPACITY);
+        let cancel = CancellationToken::new();
+        let dm_context = DmServeContext::install(
+            Arc::clone(&fixture.app),
+            fixture.account_id,
+            fixture
+                .unlocked
+                .duplicate()
+                .unwrap()
+                .into_shared_signing_device(),
+            endpoint_id,
+        );
+        let runtime = tokio::spawn(run(
+            Arc::clone(&fixture.app),
+            fixture.account_id,
+            dm_context,
+            fixture.blobs.clone(),
+            allowed_signals(),
+            receiver,
+            cancel.child_token(),
+        ));
+        let (reply, received) = tokio::sync::oneshot::channel();
+        messages
+            .send(ProviderMessage::ClientConnected(
+                (
+                    ClientConnected {
+                        connection_id: 1,
+                        endpoint_id: Some(peer),
+                    },
+                    reply,
+                )
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        received.await.unwrap().unwrap();
+        let prompt = Duration::from_secs(2);
+
+        reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
+        let (admitted, running_updates) = send_get(&messages, &fixture, 1).await;
+        tokio::time::timeout(prompt, admitted)
+            .await
+            .expect("the first GET is admitted")
+            .unwrap()
+            .unwrap();
+
+        // A fetch on this device now holds the blob barrier, as a fetch's
+        // persist does while its store write waits.
+        let barrier = fixture.app.acquire_physical_blob_operation().await;
+        reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
+        let waiting_started = std::time::Instant::now();
+        let (waiting, waiting_updates) = send_get(&messages, &fixture, 2).await;
+
+        // The running transfer's next chunk is answered at once.
+        let (reply, received) = tokio::sync::oneshot::channel();
+        messages
+            .send(ProviderMessage::Throttle(
+                (
+                    Throttle {
+                        connection_id: 1,
+                        request_id: 1,
+                        size: 100,
+                    },
+                    reply,
+                )
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        tokio::time::timeout(prompt, received)
+            .await
+            .expect("a running transfer must be answered while an admission waits")
+            .unwrap()
+            .unwrap();
+
+        // The waiting admission is refused at its deadline, not held.
+        let refused = tokio::time::timeout(ADMISSION_DEADLINE + prompt, waiting)
+            .await
+            .expect("an admission waiting on the store must end at its deadline")
+            .unwrap();
+        assert_eq!(refused, Err(AbortReason::RateLimited));
+        assert!(waiting_started.elapsed() >= ADMISSION_DEADLINE);
+
+        // Once the store is free the late admission finishes in the
+        // background, spending its permit and releasing what it took, and
+        // serving goes on.
+        drop(barrier);
+        // A permit for the same GET can be reserved again once the late
+        // admission spent the one it was sent with.
+        tokio::time::timeout(prompt, async {
+            while !try_reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the late admission finishes once the store is free");
+        let (admitted, next_updates) = send_get(&messages, &fixture, 3).await;
+        tokio::time::timeout(prompt, admitted)
+            .await
+            .expect("serving goes on")
+            .unwrap()
+            .unwrap();
+
+        cancel.cancel();
+        tokio::time::timeout(prompt, runtime)
+            .await
+            .expect("the provider stops promptly")
+            .unwrap();
+        drop((running_updates, waiting_updates, next_updates));
     }
 
     #[test]
@@ -2048,6 +2317,19 @@ mod tests {
         requester_account_id: AccountId,
         endpoint_id: IrohEndpointId,
     ) {
+        assert!(
+            try_reserve_fixture_permit(fixture, requester_account_id, endpoint_id),
+            "reserve scoped attachment permit"
+        );
+    }
+
+    /// [`reserve_fixture_permit`], answering whether the permit was reserved:
+    /// `false` while one for the same GET is still unspent.
+    fn try_reserve_fixture_permit(
+        fixture: &ScopedAttachmentFixture,
+        requester_account_id: AccountId,
+        endpoint_id: IrohEndpointId,
+    ) -> bool {
         let intent = hub_core::space_blob_get::SpaceBlobGetIntentV1::new(
             fixture.reference.ciphertext_blob_hash,
             vec![hub_core::space_blob_get::SpaceBlobChunkRange::new(0, None).unwrap()],
@@ -2069,7 +2351,7 @@ mod tests {
             .scoped_room_runtime
             .attachment_permits()
             .reserve(endpoint_id, intent, authority, now_ms, 15_000)
-            .expect("reserve scoped attachment permit");
+            .is_ok()
     }
 
     /// A second account admitted to the fixture's Space, entirely locally

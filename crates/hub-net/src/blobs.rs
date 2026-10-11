@@ -40,12 +40,27 @@ const SCOPED_ATTACHMENT_PIN_PREFIX: &[u8] = b"hub/scoped-attachment/";
 pub const SPACE_BLOB_GET_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// One BLAKE3 chunk, the unit a GET's ranges count in.
 const BLAKE3_CHUNK_BYTES: u64 = 1_024;
+/// How long a collection waits for the reads in flight -- a serve's lease, an
+/// open reader, a fetch's transfer -- to end before it is deferred
+/// ([`BlobStoreError::GcContentInUse`]). It polls for exclusive access rather
+/// than queueing for it: a queued writer would hold every later read (a
+/// serve's admission, a fetch's plan) behind reads that last as long as a
+/// transfer.
+const COLLECTION_EXCLUSIVE_WAIT: Duration = Duration::from_secs(1);
+const COLLECTION_EXCLUSIVE_POLL: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Debug)]
 pub struct FilesystemBlobStore {
     inner: FsStore,
     gc: BlobGcController,
+    /// Shared by every store operation and held by every lease for its whole
+    /// life (a serve, an open reader, a fetch's transfer); exclusive only to a
+    /// collection, which never queues for it.
     operations: Arc<tokio::sync::RwLock<()>>,
+    /// Serializes the changes to named pins (each reads one tag, then writes
+    /// it) among themselves, without excluding the reads `operations` admits:
+    /// installing a fetched file's pin never waits for a serve to finish.
+    pin_writes: Arc<tokio::sync::Mutex<()>>,
     stream_capacity: Arc<tokio::sync::Semaphore>,
     connection_capacity: Arc<tokio::sync::Semaphore>,
 }
@@ -66,6 +81,7 @@ impl FilesystemBlobStore {
             inner,
             gc,
             operations: Arc::new(tokio::sync::RwLock::new(())),
+            pin_writes: Arc::new(tokio::sync::Mutex::new(())),
             stream_capacity: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_BLOB_STREAMS)),
             connection_capacity: Arc::new(tokio::sync::Semaphore::new(
                 MAX_CONCURRENT_BLOB_CONNECTIONS,
@@ -440,7 +456,9 @@ impl FilesystemBlobStore {
         if content_id.as_bytes() == &[0; 32] || expected_bytes == 0 {
             return Err(BlobStoreError::InvalidScopedAttachmentPin);
         }
-        let _operation = self.operations.write().await;
+        // Shared: an import names no pin, and a collection cannot run while
+        // this holds its share.
+        let _operation = self.operations.read().await;
         let path = path.as_ref();
         let ciphertext_size = std::fs::metadata(path)
             .map_err(|error| {
@@ -514,7 +532,10 @@ impl FilesystemBlobStore {
         if pin.content_id.as_bytes() == &[0; 32] || pin.hash != stored.hash {
             return Err(BlobStoreError::InvalidScopedAttachmentPin);
         }
-        let _operation = self.operations.write().await;
+        // A share of `operations` (no collection runs meanwhile) and the pin
+        // lock: an install never waits for a serve or a transfer to end.
+        let _operation = self.operations.read().await;
+        let _pins = self.pin_writes.lock().await;
         let hash = Hash::from_bytes(stored.hash.into_bytes());
         match self.inner.blobs().status(hash).await.map_err(|error| {
             BlobStoreError::upstream("reverify scoped attachment download", error)
@@ -569,7 +590,9 @@ impl FilesystemBlobStore {
         if content_id.as_bytes() == &[0; 32] {
             return Err(BlobStoreError::InvalidContentPin);
         }
-        let _operation = self.operations.write().await;
+        // As `install_verified_scoped_attachment_pin`: never waits for a serve.
+        let _operation = self.operations.read().await;
+        let _pins = self.pin_writes.lock().await;
         let hash = Hash::from_bytes(stored.hash.into_bytes());
         match self
             .inner
@@ -655,6 +678,7 @@ impl FilesystemBlobStore {
 
     pub async fn unpin(&self, content_id: ContentId) -> Result<bool, BlobStoreError> {
         let _operation = self.operations.read().await;
+        let _pins = self.pin_writes.lock().await;
         let removed = self
             .inner
             .tags()
@@ -682,7 +706,8 @@ impl FilesystemBlobStore {
         if pin.content_id.as_bytes() == &[0; 32] {
             return Err(BlobStoreError::InvalidScopedAttachmentPin);
         }
-        let _operation = self.operations.write().await;
+        let _operation = self.operations.read().await;
+        let _pins = self.pin_writes.lock().await;
         self.remove_scoped_attachment_pin_if_hash_owned(pin).await
     }
 
@@ -710,6 +735,7 @@ impl FilesystemBlobStore {
         pin: ContentPin,
     ) -> Result<bool, BlobStoreError> {
         let _operation = self.operations.read().await;
+        let _pins = self.pin_writes.lock().await;
         self.remove_content_pin_if_hash_owned(pin).await
     }
 
@@ -780,7 +806,7 @@ impl FilesystemBlobStore {
         &self,
         target: CiphertextBlobHash,
     ) -> Result<CiphertextGcGuard, BlobStoreError> {
-        let exclusive = Arc::clone(&self.operations).write_owned().await;
+        let exclusive = self.exclusive_for_collection().await?;
         let store = self.clone();
         tokio::spawn(async move { store.collect_exact_owned(target, None, exclusive).await })
             .await
@@ -796,7 +822,7 @@ impl FilesystemBlobStore {
         if expected_pins.iter().any(|pin| !unique.insert(*pin)) {
             return Err(BlobStoreError::DuplicatePhysicalPin);
         }
-        let exclusive = Arc::clone(&self.operations).write_owned().await;
+        let exclusive = self.exclusive_for_collection().await?;
         let store = self.clone();
         tokio::spawn(async move {
             store
@@ -805,6 +831,24 @@ impl FilesystemBlobStore {
         })
         .await
         .map_err(BlobStoreError::GcTaskJoin)?
+    }
+
+    /// Exclusive access for one collection, polled for rather than queued for
+    /// (see [`COLLECTION_EXCLUSIVE_WAIT`]); [`BlobStoreError::GcContentInUse`]
+    /// when reads stay in flight past it.
+    async fn exclusive_for_collection(
+        &self,
+    ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, BlobStoreError> {
+        let deadline = tokio::time::Instant::now() + COLLECTION_EXCLUSIVE_WAIT;
+        loop {
+            if let Ok(exclusive) = Arc::clone(&self.operations).try_write_owned() {
+                return Ok(exclusive);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(BlobStoreError::GcContentInUse);
+            }
+            tokio::time::sleep(COLLECTION_EXCLUSIVE_POLL).await;
+        }
     }
 
     async fn collect_exact_physical_owned(
@@ -955,7 +999,9 @@ impl FilesystemBlobStore {
         })
     }
 
+    /// Callers hold a share of `operations`.
     async fn pin_hash(&self, content_id: ContentId, hash: Hash) -> Result<(), BlobStoreError> {
+        let _pins = self.pin_writes.lock().await;
         let pin_name = content_pin_name(content_id);
         if let Some(existing) = self
             .inner
@@ -1350,6 +1396,11 @@ pub enum BlobStoreError {
     },
     #[error("content GC is already running")]
     GcBusy,
+    /// Stored content stayed in use (a serve, an open file, a transfer) for
+    /// longer than a collection waits: it is deferred to a later pass, with
+    /// nothing changed.
+    #[error("content GC deferred: stored content is in use")]
+    GcContentInUse,
     #[error("content GC controller is poisoned")]
     GcPoisoned,
     #[error("content GC completion became indeterminate; content operations remain blocked")]
@@ -1368,6 +1419,8 @@ impl BlobStoreError {
         }
     }
 
+    /// A collection that refused before touching anything: its claim is
+    /// released, and the blob is chosen again on a later pass.
     #[must_use]
     pub const fn is_physical_gc_preflight_conflict(&self) -> bool {
         matches!(
@@ -1375,6 +1428,7 @@ impl BlobStoreError {
             Self::ContentPinChanged(_)
                 | Self::ScopedAttachmentPinChanged(_)
                 | Self::PhysicalPinSetIncomplete
+                | Self::GcContentInUse
         )
     }
 }

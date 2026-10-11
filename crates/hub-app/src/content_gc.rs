@@ -61,11 +61,13 @@ pub async fn recover_content_gc_claims(
         match execute_claim(app, blobs, claim, now_ms, true).await {
             Ok(completed) => report.completed.push(completed),
             Err(error) => {
-                let terminal = error.is_terminal();
+                // Content in use now is in use for the rest of this batch too:
+                // stop rather than hold the blob barrier through every wait.
+                let stop = error.is_terminal() || error.is_deferred_by_use();
                 report
                     .failures
                     .push(ContentGcRecoveryFailure { key, error });
-                if terminal {
+                if stop {
                     break;
                 }
             }
@@ -224,8 +226,19 @@ impl ContentGcError {
                 hub_net::BlobStoreError::ContentPinChanged(_)
                     | hub_net::BlobStoreError::PhysicalPinSetIncomplete
                     | hub_net::BlobStoreError::GcBusy
+                    | hub_net::BlobStoreError::GcContentInUse
                     | hub_net::BlobStoreError::GcTargetStillPresent
             )
+        )
+    }
+
+    /// Whether the collection only gave way to content still in use (a serve,
+    /// an open file, a transfer): deferred to a later pass, not a fault.
+    #[must_use]
+    pub const fn is_deferred_by_use(&self) -> bool {
+        matches!(
+            self,
+            Self::BlobStore(hub_net::BlobStoreError::GcContentInUse)
         )
     }
 }

@@ -81,8 +81,9 @@ use zeroize::Zeroizing;
 
 use crate::{
     AttachmentFetchIntent, AttachmentFetchIntentError, AttachmentFetchMetadata,
-    ContentContactError, ContentPreparationError, ConversationAttachment, HubApp,
-    MessageHistoryError, StateInvalidationScope,
+    AttachmentFetchPhase, ContentContactError, ContentPreparationError, ConversationAttachment,
+    HubApp, MessageHistoryError, StateInvalidationScope,
+    attachment_fetch_deadline::{PERSIST_DEADLINE, PLAN_DEADLINE, transfer_deadline, within},
     content_blocking::BlockingContentTask,
     content_contact::require_accepted_contact,
     content_prepare::{StagedEncryptedContent, stage_encrypted_content},
@@ -210,6 +211,11 @@ pub enum DirectMessageAttachmentFetchError {
     /// (the sender no longer holds the file) or cut off.
     #[error("the transfer from the sender's device failed: {0}")]
     Transfer(BlobStoreError),
+    /// A step of the fetch outlived its deadline
+    /// (`crate::attachment_fetch_deadline`): the fetch ended instead of
+    /// hanging, and may be retried.
+    #[error("the fetch's {0} step did not finish in time")]
+    Stalled(AttachmentFetchPhase),
     #[error(transparent)]
     Endpoint(#[from] EndpointHintError),
     #[error(transparent)]
@@ -443,9 +449,21 @@ pub(crate) async fn fetch_direct_message_attachment(
         &attachment,
         system_now_ms(),
     )?;
-    let prepared = blobs
-        .prepare_space_blob_fetch(attachment.ciphertext_blob_hash, attachment.ciphertext_bytes)
-        .await?;
+    let prepared = within(
+        AttachmentFetchPhase::Plan,
+        PLAN_DEADLINE,
+        async {
+            blobs
+                .prepare_space_blob_fetch(
+                    attachment.ciphertext_blob_hash,
+                    attachment.ciphertext_bytes,
+                )
+                .await
+                .map_err(DirectMessageAttachmentFetchError::from)
+        },
+        DirectMessageAttachmentFetchError::Stalled,
+    )
+    .await?;
     let verified = match prepared {
         SpaceBlobFetchPreparation::Local(verified) => verified,
         SpaceBlobFetchPreparation::Remote(prepared) => {
@@ -463,10 +481,18 @@ pub(crate) async fn fetch_direct_message_attachment(
                     DirectMessageAttachmentFetchError::ProviderUnreachable
                 }
             })?;
-            blobs
-                .execute_space_blob_fetch(connection, prepared)
-                .await
-                .map_err(DirectMessageAttachmentFetchError::Transfer)?
+            within(
+                AttachmentFetchPhase::Transfer,
+                transfer_deadline(attachment.ciphertext_bytes),
+                async {
+                    blobs
+                        .execute_space_blob_fetch(connection, prepared)
+                        .await
+                        .map_err(DirectMessageAttachmentFetchError::Transfer)
+                },
+                DirectMessageAttachmentFetchError::Stalled,
+            )
+            .await?
         }
     };
     // Re-resolve after all transport waits; no changed archive, provider, block,
@@ -484,7 +510,9 @@ pub(crate) async fn fetch_direct_message_attachment(
         hub_core::ids::IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
     )?;
     let now_ms = system_now_ms();
-    {
+    // Persist: a cancelled persist is a crash before its commit, which leaves at
+    // most an orphan pin the reconciliation reclaims.
+    let persist = async {
         let _blob_operation = app.acquire_physical_blob_operation().await;
         revalidate_fetch_before_keep(
             app,
@@ -503,30 +531,33 @@ pub(crate) async fn fetch_direct_message_attachment(
             .await?;
         // Installation may await filesystem work. Recheck before the synchronous
         // reference commit, then retire only a physical pin inserted by this fetch.
-        let commit = revalidate_fetch_before_keep(
-            app,
-            device,
-            local_account,
-            peer_account_id,
-            delivery_id,
-            content_id,
-            intent,
-            &attachment,
-            &provider,
-            hub_core::ids::IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
-        )
-        .and_then(|()| {
-            app.store()
-                .content_pins()
-                .add_reference(
-                    content_id,
-                    attachment.ciphertext_blob_hash,
-                    attachment.ciphertext_bytes,
-                    pin_reference(LocalMessageDirection::Incoming, content_id, now_ms),
-                    now_ms,
-                )
-                .map(|_| ())
-                .map_err(DirectMessageAttachmentFetchError::from)
+        // Store work (R-DESK-1): the commit writes, never inline on a worker.
+        let commit = crate::run_store_work(|| {
+            revalidate_fetch_before_keep(
+                app,
+                device,
+                local_account,
+                peer_account_id,
+                delivery_id,
+                content_id,
+                intent,
+                &attachment,
+                &provider,
+                hub_core::ids::IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
+            )
+            .and_then(|()| {
+                app.store()
+                    .content_pins()
+                    .add_reference(
+                        content_id,
+                        attachment.ciphertext_blob_hash,
+                        attachment.ciphertext_bytes,
+                        pin_reference(LocalMessageDirection::Incoming, content_id, now_ms),
+                        now_ms,
+                    )
+                    .map(|_| ())
+                    .map_err(DirectMessageAttachmentFetchError::from)
+            })
         });
         if let Err(error) = commit {
             if inserted {
@@ -539,7 +570,15 @@ pub(crate) async fn fetch_direct_message_attachment(
             }
             return Err(error);
         }
-    }
+        Ok::<(), DirectMessageAttachmentFetchError>(())
+    };
+    within(
+        AttachmentFetchPhase::Persist,
+        PERSIST_DEADLINE,
+        persist,
+        DirectMessageAttachmentFetchError::Stalled,
+    )
+    .await?;
     let _ = app.publish_state_invalidation(
         local_account,
         [StateInvalidationScope::Conversation { peer_account_id }],

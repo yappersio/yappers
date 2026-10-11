@@ -40,6 +40,7 @@ mod account_sync_runtime;
 mod account_view_publication;
 mod activity;
 mod app_password;
+mod attachment_fetch_deadline;
 mod attachment_fetch_intent;
 mod attachment_safety;
 mod attachment_thumbnail;
@@ -139,6 +140,7 @@ mod stream_runtime;
 mod supported_friend_content;
 pub mod sync;
 
+pub use attachment_fetch_deadline::AttachmentFetchPhase;
 pub use attachment_fetch_intent::{
     AUTO_ATTACHMENT_FETCH_BYTES, AttachmentFetchIntent, AttachmentFetchIntentError,
     AttachmentFetchMetadata, AttachmentFetchPurpose,

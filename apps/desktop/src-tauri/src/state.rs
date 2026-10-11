@@ -1726,7 +1726,12 @@ impl DesktopState {
         now_ms: u64,
     ) -> Result<ContentStorageInitializationReport, ContentPinReconciliationError> {
         let recovery = recover_content_gc_claims(&self.app, blobs, now_ms).await?;
-        let mut gc_deferred = !recovery.failures.is_empty();
+        // A collection that gave way to content in use (a serve, a transfer)
+        // runs again on the next pass; storage is not degraded by it.
+        let mut gc_deferred = recovery
+            .failures
+            .iter()
+            .any(|failure| !failure.error.is_deferred_by_use());
         if let Some(failure) = recovery
             .failures
             .into_iter()
@@ -1745,6 +1750,7 @@ impl DesktopState {
                 Ok(Some(_)) => {}
                 Ok(None) => break,
                 Err(error) if error.is_terminal() => return Err(error.into()),
+                Err(error) if error.is_deferred_by_use() => break,
                 Err(_) => {
                     gc_deferred = true;
                     break;
