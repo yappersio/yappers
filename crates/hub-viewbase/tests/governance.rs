@@ -984,3 +984,32 @@ fn activation_requires_ancestry_and_cannot_be_a_root_action_or_sign_other_action
     assert!(GovernanceEnvelope::Device { device }.validate_integrity().is_err());
     assert!(fixture.root.sign_governance(nodes[2].unsigned.clone()).is_err());
 }
+
+
+#[test]
+fn unrelated_key_duplicate_cannot_shadow_the_valid_activation_in_any_arrival_order() {
+    use hub_core::{codec::decode_canonical_body, governance::DeviceActivatedPayload};
+    let fixture = Fixture::new();
+    let (_, nodes) = pending_and_activation(&fixture);
+    let payload: DeviceActivatedPayload = decode_canonical_body(nodes[2].unsigned.id_body.action_payload.as_slice()).unwrap();
+    let unrelated = fixture.device(4, 1).signing_key().activate_device(payload,
+        nodes[2].unsigned.id_body.parents.clone(), nodes[2].unsigned.id_body.logical_height).unwrap();
+    assert_eq!(id(&unrelated), id(&nodes[2]));
+    let baseline = reduce_governance(fixture.account(), &nodes).unwrap();
+    for copies in [[unrelated.clone(), nodes[2].clone()], [nodes[2].clone(), unrelated]] {
+        let mut input = nodes[..2].to_vec(); input.extend(copies);
+        assert_eq!(reduce_governance(fixture.account(), &input).unwrap(), baseline);
+    }
+}
+
+
+#[test]
+fn activation_without_its_authorization_is_buffered_until_the_parent_arrives() {
+    let fixture = Fixture::new();
+    let (_, nodes) = pending_and_activation(&fixture);
+    let buffered = reduce_governance(fixture.account(), &[nodes[0].clone(), nodes[2].clone()]).unwrap();
+    assert!(buffered.rejected.is_empty());
+    assert_eq!(buffered.buffered[0].governance_op_id, id(&nodes[2]));
+    assert_eq!(buffered.buffered[0].reason, GovernanceBufferReason::MissingParents(vec![id(&nodes[1])]));
+    assert!(reduce_governance(fixture.account(), &nodes).unwrap().buffered.is_empty());
+}

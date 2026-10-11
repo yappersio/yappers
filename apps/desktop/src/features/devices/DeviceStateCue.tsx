@@ -12,7 +12,7 @@ export function DeviceStateCue({
   const Icon =
     status === "active"
       ? KeyRound
-      : status === "inactive"
+      : status === "inactive" || status === "pending"
         ? CircleOff
         : status === "conflict"
           ? TriangleAlert

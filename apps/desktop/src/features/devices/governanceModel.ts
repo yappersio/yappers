@@ -22,10 +22,10 @@ export function revokeNote(
 ): RevokeNote {
   if (device.isLocal) return "local";
   if (device.status === "revoked") return "revoked";
-  if (device.status !== "active") return "unavailable";
+  if (device.status !== "active" && device.status !== "pending") return "unavailable";
   if (!isAdmin) return "needs-admin";
   // SW-17: a device that never finished pairing is removed through the same revocation.
-  return device.neverConnected === true ? "remove" : "revoke";
+  return device.status === "pending" || device.neverConnected === true ? "remove" : "revoke";
 }
 
 export function canRevokeDevice(

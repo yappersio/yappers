@@ -50,6 +50,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   onlyThisDeviceDescription:
     "Yappers'ı bilgisayarların arasında senkronize etmek için başka bir cihaz eşleştir.",
   activeCount: (count: number) => `${count} oturum açık`,
+  pendingCount: (count: number) => `${count} eşleştirme tamamlanmadı`,
   inactiveCount: (count: number) => `${count} pasif`,
   conflictCount: (count: number) => `${count} ilgi bekliyor`,
   revokedCount: (count: number) => `${count} kaldırıldı`,
@@ -145,6 +146,8 @@ export const deviceMessages: MessageCatalog["devices"] = {
         return "Kaldırıldı";
       case "conflict":
         return "İlgi bekliyor";
+      case "pending":
+        return "Eşleştirme tamamlanmadı";
       case "inactive":
         return "Pasif";
     }

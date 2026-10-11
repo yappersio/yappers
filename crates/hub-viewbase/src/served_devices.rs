@@ -1,77 +1,11 @@
-//! P-DEVICE-CAP: peers never work for more than [`MAX_ACCOUNT_DEVICES`] devices of one account.
-//! The devices served are the account's most recently authorized current ones, ordered by the
-//! logical height, then the operation id, of their `DeviceAuthorized` record, newest first. The
-//! order reads only signed governance, so every peer picks the same devices; one left out still
-//! gets the account's DMs through its siblings' DM history.
+//! Every active manifest device is eligible for service. Network concurrency is
+//! bounded independently and never removes a device from authority or key fan-out.
 
-use hub_core::{
-    codec::decode_canonical_body,
-    governance::{DeviceAuthorizedPayload, RootGovernanceEnvelope},
-    ids::GovernanceOpId,
-    limits::MAX_ACCOUNT_DEVICES,
-    manifest::{ActiveDeviceEntry, DeviceManifest},
-    wire::GovernanceActionKind,
-};
+use hub_core::{governance::RootGovernanceEnvelope, manifest::{ActiveDeviceEntry, DeviceManifest}};
 
-/// The devices of `manifest` a peer serves. A manifest within the cap is served whole, without
-/// reading `governance`; past it, `governance` (the account's operations behind `manifest`)
-/// orders the devices. A device whose authorization is not among them sorts last.
 #[must_use]
-pub fn served_devices(
-    manifest: &DeviceManifest,
-    governance: &[RootGovernanceEnvelope],
-) -> Vec<ActiveDeviceEntry> {
-    let active = manifest.id_body.active_devices.as_slice();
-    if active.len() <= MAX_ACCOUNT_DEVICES {
-        return active.to_vec();
-    }
-    let mut ranked = active
-        .iter()
-        .map(|entry| (latest_authorization(entry, governance), entry))
-        .collect::<Vec<_>>();
-    ranked.sort_by(|(left, left_entry), (right, right_entry)| {
-        right.cmp(left).then_with(|| {
-            (left_entry.device_id, left_entry.device_generation)
-                .cmp(&(right_entry.device_id, right_entry.device_generation))
-        })
-    });
-    ranked
-        .into_iter()
-        .take(MAX_ACCOUNT_DEVICES)
-        .map(|(_, entry)| entry.clone())
-        .collect()
-}
-
-/// The newest `DeviceAuthorized` record of `entry` in `governance`, as its logical height and
-/// operation id.
-fn latest_authorization(
-    entry: &ActiveDeviceEntry,
-    governance: &[RootGovernanceEnvelope],
-) -> Option<(u64, GovernanceOpId)> {
-    governance
-        .iter()
-        .filter(|operation| {
-            operation.unsigned.id_body.action_kind == GovernanceActionKind::AUTHORIZE
-        })
-        .filter(|operation| {
-            decode_canonical_body::<DeviceAuthorizedPayload>(
-                operation.unsigned.id_body.action_payload.as_slice(),
-            )
-            .is_ok_and(|payload| {
-                payload.device_id == entry.device_id
-                    && payload.device_generation == entry.device_generation
-                    && payload.signing_public_key == entry.signing_public_key
-                    && payload.encryption_public_key == entry.encryption_public_key
-                    && payload.iroh_endpoint_id == entry.iroh_endpoint_id
-            })
-        })
-        .map(|operation| {
-            (
-                operation.unsigned.id_body.logical_height,
-                operation.unsigned.governance_op_id,
-            )
-        })
-        .max()
+pub fn served_devices(manifest: &DeviceManifest, _governance: &[RootGovernanceEnvelope]) -> Vec<ActiveDeviceEntry> {
+    manifest.id_body.active_devices.as_slice().to_vec()
 }
 
 #[cfg(test)]
@@ -141,7 +75,7 @@ mod tests {
     }
 
     #[test]
-    fn dm_to_an_account_with_seven_devices_slots_the_five_newest() {
+    fn dm_to_an_account_with_seven_devices_slots_every_active_device() {
         let (manifest, governance, devices) = account_with_devices(7);
         assert_eq!(manifest.id_body.active_devices.len(), 7);
 
@@ -150,13 +84,13 @@ mod tests {
             .iter()
             .map(|entry| entry.device_id)
             .collect::<Vec<_>>();
-        let mut newest = devices[2..]
+        let mut newest = devices[..]
             .iter()
             .map(DeviceKeyBundle::device_id)
             .collect::<Vec<_>>();
         served_ids.sort_unstable();
         newest.sort_unstable();
-        assert_eq!(served.len(), MAX_ACCOUNT_DEVICES);
+        assert_eq!(served.len(), 7);
         assert_eq!(served_ids, newest);
         // Every peer picks the same devices, whatever order it stored the governance in.
         let mut reversed = governance.clone();
@@ -165,7 +99,7 @@ mod tests {
     }
 
     #[test]
-    fn an_account_within_the_cap_is_served_whole_without_governance() {
+    fn every_manifest_is_served_whole_without_governance() {
         let (manifest, _, _) = account_with_devices(3);
 
         assert_eq!(

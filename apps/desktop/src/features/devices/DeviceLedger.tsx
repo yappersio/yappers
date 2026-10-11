@@ -5,7 +5,6 @@ import type { DeviceSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { DeviceNeverConnectedCue, DeviceStateCue } from "./DeviceStateCue";
 import {
-  ACCOUNT_DEVICE_LIMIT,
   deviceDisplayName,
   deviceStateCounts,
   orderedDevices,
@@ -43,7 +42,7 @@ export function DeviceLedger({
           <p className="hub-visually-hidden">{messages.devices.ledgerDescription}</p>
         </div>
         <span className="device-ledger-cap" data-type="meta" data-numeric="">
-          {messages.devices.deviceCap(deviceStateCounts(devices).active, ACCOUNT_DEVICE_LIMIT)}
+          {messages.devices.activeCount(deviceStateCounts(devices).active)}
         </span>
       </div>
       <ol className="device-ledger-list">

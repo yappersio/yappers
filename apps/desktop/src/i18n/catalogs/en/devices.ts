@@ -49,6 +49,7 @@ export const deviceMessages = {
   onlyThisDeviceDescription:
     "Pair another device to sync Yappers across more of your computers.",
   activeCount: (count: number) => `${count} signed in`,
+  pendingCount: (count: number) => `${count} pairing not finished`,
   inactiveCount: (count: number) => `${count} inactive`,
   conflictCount: (count: number) => `${count} need attention`,
   revokedCount: (count: number) => `${count} removed`,
@@ -146,6 +147,8 @@ export const deviceMessages = {
         return "Removed";
       case "conflict":
         return "Needs attention";
+      case "pending":
+        return "Pairing not finished";
       case "inactive":
         return "Inactive";
     }

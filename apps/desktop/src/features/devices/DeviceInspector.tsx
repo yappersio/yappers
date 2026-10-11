@@ -56,7 +56,7 @@ export function DeviceInspector({
   const name = device === null ? text.inspectorTitle : text.deviceName(deviceLabel(device.deviceId));
 
   async function revoke() {
-    const neverConnected = device?.neverConnected === true;
+    const neverConnected = device?.status === "pending" || device?.neverConnected === true;
     const answer = await confirm(
       deviceRevokeRequest({
         accountId: projection.accountId,

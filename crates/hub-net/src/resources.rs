@@ -14,7 +14,7 @@ use hub_core::{
     hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
     ids::IrohEndpointId as CoreEndpointId,
     limits::{
-        ARTIFACT_AUTHORITY_SESSION_BYTES, MAX_ACCOUNT_DEVICES,
+        ARTIFACT_AUTHORITY_SESSION_BYTES, ACCOUNT_DEVICE_NETWORK_CONCURRENCY,
         STREAM_CONNECTION_RECEIVE_WINDOW_BYTES, STREAM_MAX_UNI_STREAMS,
     },
     manifest_authority::{MAX_MANIFEST_AUTHORITY_PAGES, ManifestAuthorityCarrier},
@@ -433,11 +433,11 @@ impl ProtocolLimits {
                 15,
                 ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
             ),
-            // One DM goes out to each served device of the peer at once (P-DEVICE-CAP).
+            // All active devices are eligible; simultaneous streams keep the existing work budget.
             HubProtocol::FriendPacket => Self::authority_transfer_with_hard_max(
                 16,
                 4,
-                MAX_ACCOUNT_DEVICES,
+                ACCOUNT_DEVICE_NETWORK_CONCURRENCY,
                 10,
                 60,
                 15,

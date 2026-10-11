@@ -46,9 +46,9 @@ const MAILBOX_MAINTENANCE_INTERVAL_MS: u64 = 21_600_000;
 /// The most deliveries one due query of the outbox returns.
 const MAX_DUE_QUERY_LIMIT: usize = 100;
 /// D1 of P-MULTI-DEVICE-DM: an attempt dials every served device of the peer, at most this
-/// many at once; a queued dial starts when one in flight ends. P-DEVICE-CAP serves at most
-/// `MAX_ACCOUNT_DEVICES`, and the friend-packet dialer opens that many streams at once.
-const DIRECT_FAN_OUT_IN_FLIGHT: usize = hub_core::limits::MAX_ACCOUNT_DEVICES;
+/// many at once; a queued dial starts when one in flight ends. Eligibility includes
+/// every active manifest entry; increasing membership never increases this budget.
+const DIRECT_FAN_OUT_IN_FLIGHT: usize = hub_core::limits::ACCOUNT_DEVICE_NETWORK_CONCURRENCY;
 const _: () = assert!(
     DIRECT_FAN_OUT_IN_FLIGHT
         <= hub_net::ProtocolLimits::for_protocol(hub_net::HubProtocol::FriendPacket).max_streams

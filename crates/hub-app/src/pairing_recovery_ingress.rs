@@ -81,6 +81,12 @@ impl PairingRecoveryIngress {
             &exporter,
         )
         .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+        if let Some(activation) = &request.unsigned.activation {
+            let authority = crate::pairing_activation::accept_pairing_activation(self.app.store(), activation)
+                .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+            self.app.install_current_authority(&authority)
+                .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+        }
         let source = PairingBootstrapSource::prepare_recovery(
             &request,
             Arc::clone(&self.local_device),
@@ -142,12 +148,21 @@ impl PairingRecoveryService for PairingRecoveryIngress {
     fn finalize(
         &self,
         pending: Self::Pending,
-        _installed: PairingRecoveryInstalled,
+        installed: PairingRecoveryInstalled,
     ) -> Result<(), PairingRecoveryServiceError> {
         pending
             .source
             .ensure_current_governance(self.app.store())
             .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+        if pending.source.bundle().authorization_operation.unsigned.id_body.action_schema_version == 2
+            && installed.unsigned.activation.is_none()
+        { return Err(PairingRecoveryServiceError::Unavailable); }
+        if let Some(activation) = &installed.unsigned.activation {
+            let authority = crate::pairing_activation::accept_pairing_activation(self.app.store(), activation)
+                .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+            self.app.install_current_authority(&authority)
+                .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+        }
         // SW-17: the new device acknowledged its installed recovery: it holds its credentials.
         let offer = &pending.source.transcript().offer;
         self.app.note_sibling_contact(

@@ -186,6 +186,12 @@ impl<P> std::fmt::Debug for PreparedPairingBootstrap<P> {
 }
 
 pub trait PairingGovernanceProvider: Send + Sync {
+    fn accept_activation(
+        &self,
+        _activation: &hub_core::governance::RootGovernanceEnvelope,
+    ) -> impl Future<Output = bool> + Send {
+        async { false }
+    }
     fn governance_pages(
         &self,
         request: &AccountGovernanceRequest,
@@ -453,7 +459,6 @@ async fn handle_bootstrap_reconnect<S: PairingBootstrapService>(
     write_wire_body(stream.send_mut(), &request_body, limits.frame_write_timeout).await?;
 
     let pages = read_bootstrap_governance_pages(&mut stream, &transcript, &request).await?;
-    stream.require_request_end(FINISH_TIMEOUT).await?;
     service
         .verify_bootstrap_pages(pending.get_mut(), pages)
         .await?;
@@ -474,6 +479,8 @@ async fn handle_bootstrap_reconnect<S: PairingBootstrapService>(
         limits.frame_write_timeout,
     )
     .await?;
+    // The source closes its request only after it durably accepts activation.
+    stream.require_request_end(FINISH_TIMEOUT).await?;
     stream.finish_response(FINISH_TIMEOUT).await?;
     pending.acknowledge();
     Ok(())
@@ -1030,18 +1037,12 @@ async fn exchange_bootstrap<P: PairingGovernanceProvider>(
     let request = read_pairing_body(&mut stream, limits)
         .await?
         .decode_account_governance_request_for_bootstrap(transcript, &envelope, bundle)?;
-    let target = bundle
-        .manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| {
-            entry.device_id == transcript.offer.initiator_device_id
-                && entry.device_generation == transcript.offer.proposed_device_generation
-                && entry.iroh_endpoint_id == transcript.offer.initiator_endpoint_id
-        })
-        .ok_or(PairingClientError::BootstrapBundleMismatch)?;
+    let target = bundle.authorized_target().map_err(|_| PairingClientError::BootstrapBundleMismatch)?;
+    if target.device_id != transcript.offer.initiator_device_id
+        || target.device_generation != transcript.offer.proposed_device_generation
+        || target.iroh_endpoint_id != transcript.offer.initiator_endpoint_id {
+        return Err(PairingClientError::BootstrapBundleMismatch);
+    }
     verify_account_governance_request_signature(target.signing_public_key, &request)?;
 
     let pages = provider
@@ -1054,8 +1055,6 @@ async fn exchange_bootstrap<P: PairingGovernanceProvider>(
             PairingBody::from_account_governance_page_for_request(transcript, &request, page)?;
         write_wire_body(stream.send_mut(), &body, AUTHORITY_PAGE_FRAME_TIMEOUT).await?;
     }
-    stream.finish_request()?;
-
     let confirmation = read_frame(
         stream.recv_mut(),
         &[MessageType::Pairing],
@@ -1072,6 +1071,14 @@ async fn exchange_bootstrap<P: PairingGovernanceProvider>(
         &envelope,
         &confirmation,
     )?;
+    if bundle.authorization_operation.unsigned.id_body.action_schema_version == 2 {
+        let activation = confirmation.activation.as_ref()
+            .ok_or(PairingClientError::GovernanceProviderRejected)?;
+        if !provider.accept_activation(activation).await {
+            return Err(PairingClientError::GovernanceProviderRejected);
+        }
+    }
+    stream.finish_request()?;
     stream.require_response_end(FINISH_TIMEOUT).await?;
     Ok(())
 }

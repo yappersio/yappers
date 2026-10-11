@@ -4,7 +4,7 @@ use hub_core::{
     codec::decode_canonical_body,
     governance::{DeviceAuthorizedPayload, GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, GovernanceOpId, PairingSessionId},
-    limits::MAX_ACCOUNT_DEVICES,
+    limits::ACTIVE_DEVICES,
     manifest::{DeviceManifest, DeviceRouteEnvelope},
     wire::{PairingTranscriptDigest, WireVersion},
 };
@@ -63,8 +63,7 @@ pub(crate) struct PreparedPairingAuthorizationCeremony {
     snapshot: GovernanceSnapshot,
 }
 
-/// Loads and validates durable governance before the UI unlocks root authority. A device
-/// that would pass [`MAX_ACCOUNT_DEVICES`] is refused here, before the root is asked for.
+/// Loads durable governance before root unlock and checks the wire manifest capacity.
 pub(crate) fn prepare_pairing_authorization(
     proposal: &VerifiedPairingAuthorizationProposal,
     store: &Store,
@@ -297,7 +296,7 @@ fn plan_authorization(
     let parents = GovernanceRefs::new(reduction.governance_heads.clone())
         .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?;
     let logical_height = next_logical_height(reduction)?;
-    let operation = root.authorize_device_payload(payload.clone(), parents, logical_height)?;
+    let operation = root.authorize_pending_device_payload(payload.clone(), parents, logical_height)?;
     let mut candidate = current_operations.to_vec();
     candidate.push(operation.clone());
     candidate.sort_by_key(|operation| operation.unsigned.governance_op_id);
@@ -312,7 +311,7 @@ fn plan_authorization(
         return Err(PairingRootAuthorizationError::AuthorizationRejected);
     }
     let manifest = updated.authority_snapshot()?.manifest().clone();
-    if !manifest_has_payload(&manifest, &payload) {
+    if !updated.reduction().devices.iter().any(|device| device.device_id == payload.device_id && device.generations.last().is_some_and(|generation| generation.pending && generation.selected_authorization_id == Some(operation_id))) {
         return Err(PairingRootAuthorizationError::AuthorizationRejected);
     }
     let frontier = updated.reduction().governance_heads.clone();
@@ -344,7 +343,7 @@ pub(crate) fn selected_active_device_authorization(
     else {
         return Ok(None);
     };
-    if !generation.active
+    if !(generation.active || generation.pending)
         || generation.conflicting_authorizations
         || !generation.conflict_resolved
         || generation.authorization.as_ref() != Some(payload)
@@ -386,7 +385,7 @@ pub(crate) fn selected_authorization_for_proposal(
     else {
         return Ok(None);
     };
-    if !generation.active || generation.conflicting_authorizations || !generation.conflict_resolved
+    if !(generation.active || generation.pending) || generation.conflicting_authorizations || !generation.conflict_resolved
     {
         return Err(PairingRootAuthorizationError::DeviceGenerationConflict);
     }
@@ -436,7 +435,7 @@ pub(crate) fn approved_offer(
     ) else {
         return Ok(None);
     };
-    if !generation.active
+    if !(generation.active || generation.pending)
         || generation.conflicting_authorizations
         || !generation.conflict_resolved
         || payload.signing_public_key != offer.signing_public_key
@@ -490,65 +489,33 @@ fn validate_new_device(
         return Err(PairingRootAuthorizationError::DeviceGenerationConflict);
     }
 
-    let manifest = reduction
-        .manifest
-        .as_ref()
-        .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?;
-    if manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .any(|entry| {
-            entry.signing_public_key == proposal.signing_public_key
-                || entry.encryption_public_key == proposal.encryption_public_key
-                || entry.iroh_endpoint_id == proposal.stable_device_proof.unsigned.iroh_endpoint_id
-        })
+    if reduction.devices.iter().filter_map(|device| device.generations.last())
+        .filter(|generation| generation.active || generation.pending)
+        .filter_map(|generation| generation.authorization.as_ref())
+        .any(|entry| entry.signing_public_key == proposal.signing_public_key
+            || entry.encryption_public_key == proposal.encryption_public_key
+            || entry.iroh_endpoint_id == proposal.stable_device_proof.unsigned.iroh_endpoint_id)
     {
         return Err(PairingRootAuthorizationError::ActiveIdentityReuse);
     }
     Ok(())
 }
 
-/// P-DEVICE-CAP: refuses a new device once the account's current manifest holds
-/// [`MAX_ACCOUNT_DEVICES`] active ones. Frozen and revoked generations do not count; the device
-/// already active under the proposal re-runs its own pairing. An account above the cap (restored
-/// from the words, or paired before the cap) keeps every device and pairs no more.
+/// Reserve technical manifest capacity for pending pairings too. This is the
+/// unchanged 32-entry wire bound, not a five-device product policy.
 fn require_device_place(
     reduction: &GovernanceReduction,
     proposal: &hub_core::pairing::PairingAuthorizationProposal,
 ) -> Result<(), PairingRootAuthorizationError> {
-    let manifest = reduction
-        .manifest
-        .as_ref()
-        .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?;
-    let active = manifest.id_body.active_devices.as_slice();
-    let already_active = active.iter().any(|entry| {
-        entry.device_id == proposal.initiator_device_id
-            && entry.device_generation == proposal.proposed_device_generation
-    });
-    if !already_active && active.len() >= MAX_ACCOUNT_DEVICES {
-        return Err(PairingRootAuthorizationError::DeviceLimitReached {
-            active: active.len(),
-            limit: MAX_ACCOUNT_DEVICES,
-        });
+    reduction.manifest.as_ref().map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?;
+    let current = reduction.devices.iter().filter_map(|device| device.generations.last().map(|generation| (device.device_id, generation)))
+        .filter(|(_, generation)| generation.active || generation.pending).collect::<Vec<_>>();
+    let already_authorized = current.iter().any(|(id, generation)|
+        *id == proposal.initiator_device_id && generation.device_generation == proposal.proposed_device_generation);
+    if !already_authorized && current.len() >= ACTIVE_DEVICES {
+        return Err(PairingRootAuthorizationError::DeviceLimitReached { active: current.len(), limit: ACTIVE_DEVICES });
     }
     Ok(())
-}
-
-fn manifest_has_payload(manifest: &DeviceManifest, payload: &DeviceAuthorizedPayload) -> bool {
-    manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .any(|entry| {
-            entry.device_id == payload.device_id
-                && entry.device_generation == payload.device_generation
-                && entry.signing_public_key == payload.signing_public_key
-                && entry.encryption_public_key == payload.encryption_public_key
-                && entry.iroh_endpoint_id == payload.iroh_endpoint_id
-        })
 }
 
 fn next_logical_height(
@@ -590,7 +557,7 @@ pub enum PairingRootAuthorizationError {
     DeviceGenerationConflict,
     #[error("proposed device reuses an active key or EndpointId")]
     ActiveIdentityReuse,
-    #[error("the account already has {active} devices; at most {limit} are allowed")]
+    #[error("device manifest capacity is full ({active}/{limit})")]
     DeviceLimitReached { active: usize, limit: usize },
     #[error("governance logical height overflowed")]
     LogicalHeightOverflow,

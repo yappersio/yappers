@@ -679,20 +679,12 @@ fn verify_ready_install_in_read(
         .ok_or(PairingBootstrapStoreError::Corrupt(
             "pairing ready state is missing",
         ))?;
-    let original = bootstrap
-        .bundle
-        .manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| {
-            entry.device_id == ready.writer_device_id
-                && entry.device_generation == ready.writer_device_generation
-        })
-        .ok_or(PairingBootstrapStoreError::Corrupt(
-            "pairing ready writer is missing from bootstrap manifest",
-        ))?;
+    let original = bootstrap.bundle.authorized_target()
+        .map_err(|_| PairingBootstrapStoreError::WriterUnauthorized)?;
+    if original.device_id != ready.writer_device_id
+        || original.device_generation != ready.writer_device_generation {
+        return Err(PairingBootstrapStoreError::WriterUnauthorized);
+    }
     let current_writer = manifest
         .id_body
         .active_devices
@@ -786,7 +778,7 @@ impl PreparedBootstrap {
                 })
             })
             .ok_or(PairingBootstrapStoreError::AuthorityMismatch)?;
-        if !target_generation.active
+        if !(target_generation.active || target_generation.pending)
             || target_generation.authorization.as_ref() != Some(&staged_target)
             || target_generation.conflicting_authorizations
             || !target_generation.conflict_resolved

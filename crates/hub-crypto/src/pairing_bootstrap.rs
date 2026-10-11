@@ -161,6 +161,7 @@ pub fn seal_pairing_bootstrap_confirmation(
         entropy,
     )?;
     Ok(PairingBootstrapConfirmation {
+        activation: None,
         version: WireVersion::new(),
         session_id: binding.session_id,
         authorization_operation_id: binding.authorization_operation_id,

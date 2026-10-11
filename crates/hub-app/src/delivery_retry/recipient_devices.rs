@@ -3,7 +3,6 @@
 use crate::HubApp;
 use hub_core::{
     ids::{AccountId, DeviceId},
-    limits::MAX_ACCOUNT_DEVICES,
     manifest::{ActiveDeviceEntry, DeviceManifest},
 };
 use hub_net::{IrohEndpoint, IrohEndpointAddr, endpoint_addr_from_device_route};
@@ -34,28 +33,15 @@ pub(crate) fn current_manifest(
         .cloned()
         .ok_or(PeerDestinationStoreError::CurrentAuthorityUnavailable)
 }
-/// P-DEVICE-CAP: the devices of `peer`'s `manifest` this device works for, at most
-/// [`MAX_ACCOUNT_DEVICES`] (`hub_viewbase::served_devices`). Past the cap the peer governance
-/// this device holds orders them; a manifest within it is served whole without reading it.
+/// Every active peer device is eligible. Fan-out concurrency remains bounded
+/// by the independent network budget in delivery_retry.
 pub(crate) fn served_devices(
-    app: &HubApp,
-    local: AccountId,
-    peer: AccountId,
+    _app: &HubApp,
+    _local: AccountId,
+    _peer: AccountId,
     manifest: &DeviceManifest,
 ) -> Vec<ActiveDeviceEntry> {
-    if manifest.id_body.active_devices.len() <= MAX_ACCOUNT_DEVICES {
-        return manifest.id_body.active_devices.as_slice().to_vec();
-    }
-    let governance = match app.store().peer_governance().snapshot(local, peer) {
-        Ok(snapshot) => snapshot
-            .map(|snapshot| snapshot.operations)
-            .unwrap_or_default(),
-        Err(error) => {
-            tracing::debug!(?peer, ?error, "served devices: peer governance unreadable");
-            Vec::new()
-        }
-    };
-    hub_viewbase::served_devices(manifest, &governance)
+    manifest.id_body.active_devices.as_slice().to_vec()
 }
 
 pub(crate) fn refresh_candidates(

@@ -79,6 +79,7 @@ pub struct VerifiedPairingRecoveryRequest {
 
 /// Memory-only request state created before deriving the live TLS exporter.
 pub struct PreparedPairingRecoveryRequest {
+    activation: Option<hub_core::governance::RootGovernanceEnvelope>,
     transcript: PairingPreAuthorizationTranscript,
     authorization_proposal: PairingAuthorizationProposal,
     requester: PairingRecoveryDeviceSelector,
@@ -90,6 +91,10 @@ pub struct PreparedPairingRecoveryRequest {
 }
 
 impl PreparedPairingRecoveryRequest {
+    pub fn with_activation(mut self, activation: Option<hub_core::governance::RootGovernanceEnvelope>) -> Self {
+        self.activation = activation;
+        self
+    }
     /// Context passed to Iroh with [`PAIRING_RECOVERY_EXPORTER_LABEL`].
     #[must_use]
     pub fn exporter_context(&self) -> [u8; 32] {
@@ -111,6 +116,7 @@ impl PreparedPairingRecoveryRequest {
         exporter_digest: PairingRecoveryExporterDigest,
     ) -> PairingRecoveryRequestUnsigned {
         PairingRecoveryRequestUnsigned {
+            activation: self.activation.clone(),
             version: WireVersion::new(),
             purpose: PairingRecoveryPurpose::POST_AUTHORIZATION,
             role: PairingRecoveryRole::REQUESTER,
@@ -214,6 +220,7 @@ pub fn prepare_pairing_recovery_request(
     let proposal_hash = derive_pairing_recovery_proposal_hash(proposal)
         .map_err(|_| CryptoError::PairingRecoveryFailed)?;
     let prepared = PreparedPairingRecoveryRequest {
+        activation: None,
         transcript: transcript.clone(),
         authorization_proposal: proposal.clone(),
         requester: requester_selector,
@@ -402,6 +409,7 @@ pub fn create_pairing_recovery_installed(
     }
     let metadata = &opened.metadata;
     let unsigned = PairingRecoveryInstalledUnsigned {
+        activation: None,
         version: WireVersion::new(),
         purpose: PairingRecoveryPurpose::POST_AUTHORIZATION,
         role: PairingRecoveryRole::REQUESTER,

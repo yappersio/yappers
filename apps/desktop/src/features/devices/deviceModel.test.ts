@@ -67,6 +67,7 @@ describe("Devices projection", () => {
     ]);
     expect(deviceStateCounts(devices)).toEqual({
       active: 2,
+      pending: 0,
       inactive: 1,
       conflict: 1,
       revoked: 1,

@@ -470,6 +470,15 @@ pub(crate) fn merge_closure_in_write(
     )?;
 
     let account_id = incoming[0].unsigned.id_body.account_id;
+    if incoming.iter().any(|node| matches!(node, RootGovernanceEnvelope::Device { .. })) {
+        let complete = validate_complete_governance(account_id, incoming)
+            .map_err(|_| GovernanceStoreError::InvalidOperation)?;
+        if !complete.reduction().rejected.is_empty()
+            || complete.reduction().accepted.len() != incoming.len()
+        {
+            return Err(GovernanceStoreError::InvalidOperation);
+        }
+    }
     let mut prepared = BTreeMap::new();
     let mut encoded_bytes = 0_usize;
     for operation in incoming {

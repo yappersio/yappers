@@ -76,18 +76,13 @@ pub fn verify_account_governance_pages_for_bootstrap(
             .as_slice(),
     )
     .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let requester = active_device(
-        bundle,
-        request.unsigned.requester_device_id,
-        request.unsigned.requester_device_generation,
-        request.unsigned.initiator_endpoint_id,
-    )?;
-    if requester.device_id != authorized.device_id
-        || requester.device_generation != authorized.device_generation
+    if request.unsigned.requester_device_id != authorized.device_id
+        || request.unsigned.requester_device_generation != authorized.device_generation
+        || request.unsigned.initiator_endpoint_id != authorized.iroh_endpoint_id
     {
         return Err(CryptoError::SelectorMismatch);
     }
-    verify_account_governance_request_signature(requester.signing_public_key, request)?;
+    verify_account_governance_request_signature(authorized.signing_public_key, request)?;
     let assembled = assemble_account_governance_pages(request, pages)
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let first = pages.first().ok_or(CryptoError::InvalidProtocolBody)?;

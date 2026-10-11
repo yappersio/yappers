@@ -30,6 +30,7 @@ const ROOT_REVOKE_SESSION_TTL: Duration = Duration::from_secs(60);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceAuthorityStatus {
     Active,
+    Pending,
     Revoked,
     Conflict,
     Inactive,
@@ -167,6 +168,8 @@ impl<'app> DeviceManagementUseCases<'app> {
                     device_generation: generation.device_generation,
                     status: if generation.active {
                         DeviceAuthorityStatus::Active
+                    } else if generation.pending {
+                        DeviceAuthorityStatus::Pending
                     } else if !generation.freezes.is_empty() {
                         DeviceAuthorityStatus::Revoked
                     } else if generation.conflicting_authorizations && !generation.conflict_resolved
@@ -220,7 +223,7 @@ impl<'app> DeviceManagementUseCases<'app> {
                     .find(|generation| generation.device_generation == target_device_generation)
             })
             .ok_or(DeviceManagementError::DeviceGenerationUnknown)?;
-        if !generation.active {
+        if !(generation.active || generation.pending) {
             return Err(DeviceManagementError::DeviceGenerationNotActive);
         }
 

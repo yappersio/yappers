@@ -97,6 +97,7 @@ mod pairing_admission;
 mod pairing_approval;
 mod pairing_approver;
 mod pairing_authorization;
+mod pairing_activation;
 mod pairing_bootstrap_source;
 mod pairing_catch_up;
 mod pairing_confirmation;

@@ -159,6 +159,7 @@ export function DevicesRoute({
         <div className="hub-visually-hidden" role="status">
           <span>{messages.devices.activeCount(counts.active)}</span>
           <span>{messages.devices.inactiveCount(counts.inactive)}</span>
+          <span>{messages.devices.pendingCount(counts.pending)}</span>
           <span>{messages.devices.conflictCount(counts.conflict)}</span>
           <span>{messages.devices.revokedCount(counts.revoked)}</span>
         </div>

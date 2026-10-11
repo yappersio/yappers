@@ -50,6 +50,15 @@ impl EntropySource for PatternEntropy {
 
 #[test]
 fn lists_and_revokes_active_device_at_validated_empty_head() {
+    revoke_empty_generation(false);
+}
+
+#[test]
+fn pending_generation_can_be_removed_with_no_source_heads_or_lanes() {
+    revoke_empty_generation(true);
+}
+
+fn revoke_empty_generation(pending: bool) {
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();
     let password = VaultPassword::new("device-management-test");
@@ -74,14 +83,13 @@ fn lists_and_revokes_active_device_at_validated_empty_head() {
         mailbox_inbox_id: complete.reduction().mailbox_inbox_id.unwrap(),
     };
     let root = unlock_root(&app, account_id, &password);
-    let authorization = root
-        .root()
-        .authorize_device_payload(
-            payload,
-            GovernanceRefs::new(current.frontier().to_vec()).unwrap(),
-            1,
-        )
-        .unwrap();
+    let authorization = if pending {
+        root.root().authorize_pending_device_payload(payload,
+            GovernanceRefs::new(current.frontier().to_vec()).unwrap(), 1)
+    } else {
+        root.root().authorize_device_payload(payload,
+            GovernanceRefs::new(current.frontier().to_vec()).unwrap(), 1)
+    }.unwrap();
     root.lock();
     let mut operations = current.operations().to_vec();
     operations.push(authorization.clone());
@@ -111,7 +119,7 @@ fn lists_and_revokes_active_device_at_validated_empty_head() {
     assert_eq!(before.devices.len(), 2);
     assert!(before.devices.iter().any(|device| {
         device.device_id == target.device_id()
-            && device.status == DeviceAuthorityStatus::Active
+            && device.status == if pending { DeviceAuthorityStatus::Pending } else { DeviceAuthorityStatus::Active }
             && !device.is_local
     }));
 

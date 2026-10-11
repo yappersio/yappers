@@ -131,7 +131,7 @@ export interface DeviceListSnapshot {
 export interface DeviceSnapshot {
   deviceId: string;
   deviceGeneration: number;
-  status: "active" | "revoked" | "conflict" | "inactive";
+  status: "active" | "pending" | "revoked" | "conflict" | "inactive";
   isLocal: boolean;
   irohEndpointId: string | null;
   // The four below are what this machine knows of the device beyond the account's own records

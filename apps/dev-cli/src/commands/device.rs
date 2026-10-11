@@ -343,6 +343,7 @@ fn reject_json(output: OutputMode) -> Result<(), DeviceCommandError> {
 const fn status_label(status: DeviceAuthorityStatus) -> &'static str {
     match status {
         DeviceAuthorityStatus::Active => "active",
+        DeviceAuthorityStatus::Pending => "pending",
         DeviceAuthorityStatus::Revoked => "revoked",
         DeviceAuthorityStatus::Conflict => "conflict",
         DeviceAuthorityStatus::Inactive => "inactive",

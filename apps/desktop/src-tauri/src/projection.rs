@@ -106,6 +106,7 @@ struct DeviceSnapshot {
 #[serde(rename_all = "snake_case")]
 enum DeviceStatusSnapshot {
     Active,
+    Pending,
     Revoked,
     Conflict,
     Inactive,
@@ -284,6 +285,7 @@ fn map_projection(
                     device_generation: device.device_generation,
                     status: match device.status {
                         DeviceAuthorityStatus::Active => DeviceStatusSnapshot::Active,
+                        DeviceAuthorityStatus::Pending => DeviceStatusSnapshot::Pending,
                         DeviceAuthorityStatus::Revoked => DeviceStatusSnapshot::Revoked,
                         DeviceAuthorityStatus::Conflict => DeviceStatusSnapshot::Conflict,
                         DeviceAuthorityStatus::Inactive => DeviceStatusSnapshot::Inactive,

@@ -311,18 +311,10 @@ impl PairingBootstrapSource {
         {
             return None;
         }
-        let requester = self
-            .bundle
-            .manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == unsigned.requester_device_id
-                    && entry.device_generation == unsigned.requester_device_generation
-                    && entry.iroh_endpoint_id == unsigned.initiator_endpoint_id
-            })?;
+        let requester = self.bundle.authorized_target().ok()?;
+        if requester.device_id != unsigned.requester_device_id
+            || requester.device_generation != unsigned.requester_device_generation
+            || requester.iroh_endpoint_id != unsigned.initiator_endpoint_id { return None; }
         verify_account_governance_request_signature(requester.signing_public_key, request).ok()?;
         Some(())
     }

@@ -34,6 +34,7 @@ pub struct PendingPairingBootstrap {
     authority: Option<crate::CurrentManifestAuthority>,
     handoff_stage: BootstrapHandoffStage,
     installed: bool,
+    activation: Option<hub_core::governance::RootGovernanceEnvelope>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,6 +311,7 @@ where
             authority: None,
             handoff_stage,
             installed: false,
+            activation: None,
         };
         Ok(PreparedPairingBootstrap::new(request, bundle, pending))
     }
@@ -353,7 +355,7 @@ where
             .handoff
             .as_ref()
             .ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?;
-        seal_pairing_bootstrap_confirmation(
+        let mut confirmation = seal_pairing_bootstrap_confirmation(
             &handoff.session_secret,
             &pending.exporter_secret,
             &pending.transcript,
@@ -363,7 +365,9 @@ where
                 .ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?,
             &mut state.entropy,
         )
-        .map_err(PairingConfirmationServiceError::Crypto)
+        .map_err(PairingConfirmationServiceError::Crypto)?;
+        confirmation.activation = pending.activation.clone();
+        Ok(confirmation)
     }
 
     async fn install_verified_bootstrap(
@@ -401,6 +405,11 @@ where
             }
             outcome => outcome?,
         };
+        let (activation, active_authority) = crate::pairing_activation::activate_installed_pairing(
+            store, opened.bundle().manifest.id_body.account_id, &self.initiator,
+        ).map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;
+        pending.activation = activation;
+        pending.authority = Some(active_authority);
         pending.installed = true;
         if install_outcome == hub_store::PairingBootstrapInstallOutcome::Installed {
             pending

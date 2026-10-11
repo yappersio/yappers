@@ -50,7 +50,10 @@ export function deviceRevokeRequest(
     tone: "danger",
     target: {
       key: `revoke:${deviceTargetKey(target)}`,
-      isCurrent: () => liveDevice(accountId, target)?.status === "active",
+      isCurrent: () => {
+        const status = liveDevice(accountId, target)?.status;
+        return status === "active" || status === "pending";
+      },
     },
     action: () => revokeDeviceAction(context),
   };

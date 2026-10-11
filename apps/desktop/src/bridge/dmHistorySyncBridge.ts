@@ -29,8 +29,8 @@ import {
 
 export const DM_HISTORY_SYNC_CHANGED_EVENT = "dm-history-sync-changed";
 
-/** The most other devices an account has (`MAX_ACCOUNT_DEVICES` in `hub-core`). */
-export const MAX_DM_HISTORY_PEERS = 5;
+/** All possible siblings under the unchanged 32-entry manifest wire bound. */
+export const MAX_DM_HISTORY_PEERS = 31;
 
 export interface DmHistoryPeerSyncStatus {
   deviceId: string;

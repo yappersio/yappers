@@ -21,6 +21,7 @@ export interface DeviceTarget {
 
 const statusOrder: Record<DeviceSnapshot["status"], number> = {
   active: 0,
+  pending: 1,
   inactive: 1,
   conflict: 2,
   revoked: 3,
@@ -100,9 +101,6 @@ export function orderedDevices(
   );
 }
 
-/** P-DEVICE-CAP: the most active devices an account pairs (`hub_core::limits::MAX_ACCOUNT_DEVICES`). */
-export const ACCOUNT_DEVICE_LIMIT = 5;
-
 export function deviceStateCounts(
   devices: readonly DeviceSnapshot[],
 ): Record<DeviceSnapshot["status"], number> {
@@ -111,7 +109,7 @@ export function deviceStateCounts(
       counts[device.status] += 1;
       return counts;
     },
-    { active: 0, inactive: 0, conflict: 0, revoked: 0 },
+    { active: 0, pending: 0, inactive: 0, conflict: 0, revoked: 0 },
   );
 }
 

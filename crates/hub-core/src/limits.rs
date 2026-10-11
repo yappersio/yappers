@@ -1467,11 +1467,10 @@ pub const AUDIO_JITTER_BUFFER_FRAMES: u16 = 8;
 pub const AUDIO_RECEIVER_REPORT_JITTER_US: u32 = 1_000_000;
 
 pub const ACTIVE_DEVICES: usize = 32;
-/// P-DEVICE-CAP: the product cap on an account's devices, below the wire bound
-/// [`ACTIVE_DEVICES`]. An approving device refuses to pair past it, and peers serve at most
-/// this many devices of one account: its most recently authorized current ones.
-pub const MAX_ACCOUNT_DEVICES: usize = 5;
-const _: () = assert!(MAX_ACCOUNT_DEVICES < ACTIVE_DEVICES);
+/// Per-account network work budget. All active manifest entries are eligible;
+/// this limits simultaneous work, independently of the 32-entry wire capacity.
+pub const ACCOUNT_DEVICE_NETWORK_CONCURRENCY: usize = 5;
+const _: () = assert!(ACCOUNT_DEVICE_NETWORK_CONCURRENCY < ACTIVE_DEVICES);
 pub const RECIPIENT_SLOTS: usize = ACTIVE_DEVICES;
 pub const CONTENT_KEY_SLOTS: usize = ACTIVE_DEVICES;
 pub const GOVERNANCE_HEADS_PARENTS: usize = 32;
@@ -1589,17 +1588,17 @@ pub const PAIRING_AUTHORIZATION_PROPOSAL_BYTES: usize = 8_192;
 pub const PAIRING_BOOTSTRAP_BUNDLE_BYTES: usize = 196_608;
 pub const PAIRING_BOOTSTRAP_CIPHERTEXT_BYTES: usize = PAIRING_BOOTSTRAP_BUNDLE_BYTES + 16;
 pub const PAIRING_BOOTSTRAP_ENVELOPE_BYTES: usize = 197_000;
-pub const PAIRING_BOOTSTRAP_CONFIRMATION_BYTES: usize = 192;
+pub const PAIRING_BOOTSTRAP_CONFIRMATION_BYTES: usize = 4096;
 pub const PAIRING_BOOTSTRAP_GOVERNANCE_PAGE_RECORDS: usize = 512;
 pub const PAIRING_BOOTSTRAP_CATALOG_PAGE_RECORDS: usize = 256;
 pub const PAIRING_RECOVERY_CIPHERTEXT_BYTES: usize = 196_624;
-pub const PAIRING_RECOVERY_REQUEST_UNSIGNED_BYTES: usize = 75_000;
-pub const PAIRING_RECOVERY_REQUEST_BYTES: usize = 75_128;
+pub const PAIRING_RECOVERY_REQUEST_UNSIGNED_BYTES: usize = 79_096;
+pub const PAIRING_RECOVERY_REQUEST_BYTES: usize = 79_224;
 pub const PAIRING_RECOVERY_BOOTSTRAP_METADATA_BYTES: usize = 512;
 pub const PAIRING_RECOVERY_BOOTSTRAP_UNSIGNED_BYTES: usize = 197_192;
 pub const PAIRING_RECOVERY_BOOTSTRAP_BYTES: usize = 197_256;
-pub const PAIRING_RECOVERY_INSTALLED_UNSIGNED_BYTES: usize = 512;
-pub const PAIRING_RECOVERY_INSTALLED_BYTES: usize = 640;
+pub const PAIRING_RECOVERY_INSTALLED_UNSIGNED_BYTES: usize = 4608;
+pub const PAIRING_RECOVERY_INSTALLED_BYTES: usize = 4736;
 pub const PAIRING_QR_ZBASE32_CHARS: usize = 1_639;
 pub const PAIRING_QR_VISIBLE_CHARS: usize = 1_647;
 

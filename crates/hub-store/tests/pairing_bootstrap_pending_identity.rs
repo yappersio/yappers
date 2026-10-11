@@ -763,3 +763,53 @@ fn assert_no_bootstrap_rows(store: &Store, fixture: &Fixture) {
             .is_none()
     );
 }
+
+
+#[test]
+fn installed_pending_bootstrap_and_device_activation_survive_separate_crashes() {
+    use hub_core::{governance::DeviceActivatedPayload, pairing_bootstrap::derive_pairing_bootstrap_hash};
+    use hub_viewbase::ManifestCatalog;
+    let mut fixture = Fixture::new(50, 60);
+    let legacy = fixture.bundle.authorization_operation.clone();
+    let payload = decode_canonical_body::<DeviceAuthorizedPayload>(legacy.unsigned.id_body.action_payload.as_slice()).unwrap();
+    let pending = fixture.root.authorize_pending_device_payload(payload,
+        legacy.unsigned.id_body.parents.clone(), legacy.unsigned.id_body.logical_height).unwrap();
+    fixture.governance.retain(|operation| operation.unsigned.governance_op_id != legacy.unsigned.governance_op_id);
+    fixture.governance.push(pending.clone());
+    fixture.bundle.authorization_operation_id = pending.unsigned.governance_op_id;
+    fixture.bundle.authorization_operation = pending;
+    let pending_authority = validate_complete_governance(fixture.account_id(), &fixture.governance).unwrap();
+    fixture.bundle.manifest = pending_authority.authority_snapshot().unwrap().manifest().clone();
+    fixture.bundle.catch_up.governance_heads = fixture.bundle.manifest.id_body.governance_heads.clone();
+    assert!(fixture.bundle.manifest.id_body.active_devices.as_slice().iter().all(|device| device.device_id != fixture.target.device_id()));
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let paired = fixture.paired_identity();
+    store.begin_pairing_attempt(paired.transcript().offer.session_id).unwrap();
+    store.bind_pairing_attempt(&paired).unwrap();
+    store.stage_paired_identity(&paired).unwrap();
+    let opened = fixture.opened_initial(&fixture.bundle);
+    store.pairing_bootstraps().install_opened_for_pending_identity(&opened, &fixture.governance).unwrap();
+    drop(store);
+    let store = Store::open(Some(directory.path())).unwrap();
+    let durable = store.pairing_bootstraps().get(fixture.account_id()).unwrap().unwrap();
+    assert_eq!(durable.bundle, fixture.bundle);
+    let parents = durable.bundle.manifest.id_body.governance_heads.clone();
+    let activation = fixture.target.signing_key().activate_device(DeviceActivatedPayload {
+        version: WireVersion::new(), account_id: fixture.account_id(), device_id: fixture.target.device_id(),
+        device_generation: fixture.target.generation(), authorization_op_id: durable.bundle.authorization_operation_id,
+        bootstrap_hash: derive_pairing_bootstrap_hash(&durable.bundle).unwrap(),
+    }, parents.clone(), 2).unwrap();
+    let mut active_governance = fixture.governance.clone();
+    active_governance.push(activation.clone());
+    let active = validate_complete_governance(fixture.account_id(), &active_governance).unwrap();
+    let manifest = active.authority_snapshot().unwrap().manifest().clone();
+    let mut catalog = ManifestCatalog::new();
+    catalog.validate_and_insert(&manifest, &active_governance).unwrap();
+    store.append_governance_with_manifest(&activation, parents.as_slice(), &catalog.validated_manifest(manifest.manifest_id).unwrap()).unwrap();
+    drop(store);
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert_eq!(store.governance().get(fixture.account_id(), activation.unsigned.governance_op_id).unwrap(), Some(activation));
+    assert_eq!(store.manifests().get_trusted(fixture.account_id(), manifest.manifest_id).unwrap(), Some(manifest));
+    assert!(store.pending_paired_identity().unwrap().is_some());
+}

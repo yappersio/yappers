@@ -110,6 +110,7 @@ pub struct PairingBootstrapConfirmation {
     pub bootstrap_hash: PairingBootstrapHash,
     pub encapsulation: HpkeEncapsulation,
     pub ciphertext: PairingConfirmationCiphertext,
+    pub activation: Option<RootGovernanceEnvelope>,
 }
 
 impl PairingBootstrapDocumentHint {
@@ -132,6 +133,13 @@ impl PairingBootstrapDocumentHint {
 }
 
 impl PairingBootstrapBundle {
+    /// The bootstrap target may be pending. Only the serving source must be
+    /// active; complete governance admission later proves this selected root op.
+    pub fn authorized_target(&self) -> Result<DeviceAuthorizedPayload, PairingBootstrapShapeError> {
+        crate::codec::decode_canonical_body::<DeviceAuthorizedPayload>(
+            self.authorization_operation.unsigned.id_body.action_payload.as_slice(),
+        ).map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)
+    }
     pub fn validate_shape(&self) -> Result<(), PairingBootstrapShapeError> {
         validate_public_binding(
             self.session_id,
@@ -254,17 +262,7 @@ impl PairingBootstrapBundle {
         {
             return Err(PairingBootstrapShapeError::InvalidSourceBinding);
         }
-        let target = self
-            .manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == proposal.initiator_device_id
-                    && entry.device_generation == proposal.proposed_device_generation
-            })
-            .ok_or(PairingBootstrapShapeError::TargetDeviceMissing)?;
+        let target = self.authorized_target()?;
         if target.signing_public_key != proposal.signing_public_key
             || target.encryption_public_key != proposal.encryption_public_key
             || target.iroh_endpoint_id != proposal.stable_device_proof.unsigned.iroh_endpoint_id
@@ -283,14 +281,7 @@ impl PairingBootstrapBundle {
         if self.session_id != transcript.offer.session_id || self.transcript_digest != digest {
             return Err(PairingBootstrapShapeError::TranscriptMismatch);
         }
-        let target = self
-            .manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| entry.device_id == transcript.offer.initiator_device_id)
-            .ok_or(PairingBootstrapShapeError::TargetDeviceMissing)?;
+        let target = self.authorized_target()?;
         let payload = crate::codec::decode_canonical_body::<DeviceAuthorizedPayload>(
             self.authorization_operation
                 .unsigned
@@ -300,6 +291,7 @@ impl PairingBootstrapBundle {
         )
         .map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
         if self.manifest.id_body.account_id != transcript.challenge.requested_account_id
+            || target.device_id != transcript.offer.initiator_device_id
             || target.device_generation != transcript.offer.proposed_device_generation
             || target.signing_public_key != transcript.offer.signing_public_key
             || target.encryption_public_key != transcript.offer.encryption_public_key
@@ -360,6 +352,17 @@ impl PairingBootstrapConfirmation {
             || all_zero(self.ciphertext.as_bytes())
         {
             return Err(PairingBootstrapShapeError::InvalidCiphertext);
+        }
+        if let Some(activation) = &self.activation {
+            activation.validate_integrity().map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
+            let payload = crate::codec::decode_canonical_body::<crate::governance::DeviceActivatedPayload>(
+                activation.unsigned.id_body.action_payload.as_slice(),
+            ).map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
+            if payload.authorization_op_id != self.authorization_operation_id
+                || payload.bootstrap_hash != self.bootstrap_hash
+            {
+                return Err(PairingBootstrapShapeError::InvalidAuthorization);
+            }
         }
         Ok(())
     }

@@ -50,9 +50,15 @@ struct GovernanceProvider<'device> {
     manifest: DeviceManifest,
     governance: Vec<RootGovernanceEnvelope>,
     tamper_signature: bool,
+    activation_store: Option<Arc<Store>>,
 }
 
 impl PairingGovernanceProvider for GovernanceProvider<'_> {
+    async fn accept_activation(&self, activation: &RootGovernanceEnvelope) -> bool {
+        self.activation_store.as_ref().is_some_and(|store|
+            crate::pairing_activation::accept_pairing_activation(store, activation).is_ok())
+    }
+
     async fn governance_pages(
         &self,
         request: &AccountGovernanceRequest,
@@ -106,8 +112,37 @@ impl PairingGovernanceProvider for GovernanceProvider<'_> {
 
 #[tokio::test]
 async fn production_bootstrap_retries_before_and_after_install_then_survives_restart() {
+    bootstrap_crash_retry(false).await;
+}
+
+#[tokio::test]
+async fn pending_pairing_activates_only_after_durable_install_and_retries_exact_activation() {
+    bootstrap_crash_retry(true).await;
+}
+
+async fn bootstrap_crash_retry(pending: bool) {
     let fixture = Fixture::new();
-    let (bundle, governance) = bootstrap_bundle(&fixture);
+    let (mut bundle, mut governance) = bootstrap_bundle(&fixture);
+    if pending {
+        let legacy = bundle.authorization_operation.clone();
+        let payload = bundle.authorized_target().unwrap();
+        let authorization = fixture.root.authorize_pending_device_payload(payload,
+            legacy.unsigned.id_body.parents.clone(), legacy.unsigned.id_body.logical_height).unwrap();
+        governance.retain(|node| node.unsigned.governance_op_id != legacy.unsigned.governance_op_id);
+        governance.push(authorization.clone());
+        bundle.authorization_operation_id = authorization.unsigned.governance_op_id;
+        bundle.authorization_operation = authorization;
+        bundle.manifest = validate_complete_governance(fixture.root.account_id(), &governance).unwrap()
+            .authority_snapshot().unwrap().manifest().clone();
+        bundle.catch_up.governance_heads = bundle.manifest.id_body.governance_heads.clone();
+        assert_eq!(bundle.manifest.id_body.active_devices.len(), 1);
+    }
+    let approver_directory = tempfile::tempdir().unwrap();
+    let activation_store = Arc::new(Store::open(Some(approver_directory.path())).unwrap());
+    let mut catalog = hub_viewbase::ManifestCatalog::new();
+    catalog.validate_and_insert(&bundle.manifest, &governance).unwrap();
+    activation_store.merge_governance_with_manifest(&governance,
+        &catalog.validated_manifest(bundle.manifest.manifest_id).unwrap()).unwrap();
     let governance_len = governance.len();
     let account_id = bundle.manifest.id_body.account_id;
     let directory = tempfile::tempdir().unwrap();
@@ -158,14 +193,7 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
         .request_authorization_proposal(&client, router.endpoint().addr(), &fixture.transcript)
         .await
         .unwrap();
-    let target = bundle
-        .manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| entry.device_id == fixture.initiator.device_id())
-        .unwrap();
+    let target = bundle.authorized_target().unwrap();
     assert_eq!(
         proposal
             .proposal()
@@ -184,6 +212,7 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
         manifest: bundle.manifest.clone(),
         governance: governance.clone(),
         tamper_signature: true,
+        activation_store: Some(Arc::clone(&activation_store)),
     };
     assert!(
         pairing
@@ -218,6 +247,7 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
         manifest: bundle.manifest.clone(),
         governance,
         tamper_signature: false,
+        activation_store: Some(Arc::clone(&activation_store)),
     };
     assert!(
         pairing
@@ -265,8 +295,15 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
             .unwrap();
     assert_eq!(install_event.account_id, account_id);
     assert_eq!(install_event.transcript, fixture.transcript);
-    assert_eq!(install_event.authority.manifest(), &bundle.manifest);
-    assert_eq!(install_event.authority.operations().len(), governance_len);
+    if pending {
+        assert_eq!(install_event.authority.manifest().id_body.active_devices.len(), 2);
+        assert_eq!(install_event.authority.operations().len(), governance_len + 1);
+        let local_activation = crate::pairing_activation::activate_installed_pairing(&store, account_id, &fixture.initiator).unwrap().0.unwrap();
+        assert_eq!(activation_store.governance().get(account_id, local_activation.unsigned.governance_op_id).unwrap(), Some(local_activation));
+    } else {
+        assert_eq!(install_event.authority.manifest(), &bundle.manifest);
+        assert_eq!(install_event.authority.operations().len(), governance_len);
+    }
 
     assert!(
         service
@@ -353,6 +390,7 @@ async fn a_late_bootstrap_for_an_authorization_already_installed_is_confirmed() 
         manifest: bundle.manifest.clone(),
         governance,
         tamper_signature: false,
+        activation_store: None,
     };
 
     // The joiner installs one bundle for the authorization.

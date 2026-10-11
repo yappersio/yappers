@@ -377,7 +377,6 @@ fn enforce_governance_operation_limit(
 fn consume_ancestry_step(
     steps: &mut usize,
     max_ancestry_steps: usize,
-    steps: &mut usize,
 ) -> Result<(), GovernanceReduceError> {
     *steps = steps
         .checked_add(1)
@@ -646,15 +645,48 @@ fn validate_and_dedupe<'a>(
             .push(operation);
     }
 
+    // Select the authorization's key before deduplication. Otherwise an unrelated
+    // key can sign the same activation body/id and win the first-copy choice,
+    // making acceptance depend on arrival order even when the valid copy exists.
+    let known_ids: BTreeSet<_> = grouped.keys().copied().collect();
+    let authorization_bindings: BTreeMap<_, _> = grouped.iter().filter_map(|(id, copies)| {
+        copies.iter().find_map(|operation| {
+            if !matches!(operation, RootGovernanceEnvelope::Root(_))
+                || operation.unsigned.id_body.account_id != account_id
+                || operation.unsigned.id_body.action_kind != GovernanceActionKind::AUTHORIZE
+                || operation.unsigned.id_body.action_schema_version != 2
+                || operation.validate_integrity().is_err()
+            { return None; }
+            let payload: DeviceAuthorizedPayload = decode_canonical_body(
+                operation.unsigned.id_body.action_payload.as_slice(),
+            ).ok()?;
+            Some((*id, payload))
+        })
+    }).collect();
     let mut nodes = BTreeMap::new();
     let mut statuses = BTreeMap::new();
     for (id, copies) in grouped {
         let mut valid = None;
         let mut saw_wrong_account = false;
+        let mut saw_wrong_activation_key = false;
         for operation in copies {
             if operation.unsigned.id_body.account_id != account_id {
                 saw_wrong_account = true;
                 continue;
+            }
+            if let RootGovernanceEnvelope::Device { device } = operation {
+                let payload = decode_canonical_body::<DeviceActivatedPayload>(
+                    operation.unsigned.id_body.action_payload.as_slice(),
+                ).ok();
+                if payload.as_ref().is_none_or(|payload| known_ids.contains(&payload.authorization_op_id)
+                    && authorization_bindings.get(&payload.authorization_op_id)
+                    .is_none_or(|authorization| authorization.signing_public_key != device.signing_public_key
+                        || authorization.device_id != payload.device_id
+                        || authorization.device_generation != payload.device_generation))
+                {
+                    saw_wrong_activation_key = true;
+                    continue;
+                }
             }
             if matches!(admission, GovernanceAdmission::VerifyCrypto) && {
                 #[cfg(test)]
@@ -685,6 +717,8 @@ fn validate_and_dedupe<'a>(
         } else {
             let reason = if saw_wrong_account {
                 GovernanceRejectionReason::WrongAccount
+            } else if saw_wrong_activation_key {
+                GovernanceRejectionReason::InvalidActivation
             } else {
                 GovernanceRejectionReason::InvalidCryptography
             };
@@ -732,6 +766,7 @@ fn validate_device_activations(
     nodes: &BTreeMap<GovernanceOpId, Node<'_>>,
     statuses: &mut BTreeMap<GovernanceOpId, DagStatus>,
     max_ancestry_steps: usize,
+    steps: &mut usize,
 ) -> Result<(), GovernanceReduceError> {
     let mut ordered: Vec<_> = nodes.keys().copied().collect();
     ordered.sort_by_key(|id| (nodes[id].envelope.unsigned.id_body.logical_height, *id));

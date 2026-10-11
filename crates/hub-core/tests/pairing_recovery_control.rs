@@ -95,6 +95,7 @@ fn request() -> PairingRecoveryRequest {
     PairingRecoveryRequest {
         version: WireVersion::new(),
         unsigned: PairingRecoveryRequestUnsigned {
+        activation: None,
             version: WireVersion::new(),
             purpose: PairingRecoveryPurpose::POST_AUTHORIZATION,
             role: PairingRecoveryRole::REQUESTER,
@@ -155,6 +156,7 @@ fn installed(bootstrap: &PairingRecoveryBootstrap) -> PairingRecoveryInstalled {
     PairingRecoveryInstalled {
         version: WireVersion::new(),
         unsigned: PairingRecoveryInstalledUnsigned {
+        activation: None,
             version: WireVersion::new(),
             purpose: PairingRecoveryPurpose::POST_AUTHORIZATION,
             role: PairingRecoveryRole::REQUESTER,
