@@ -900,11 +900,14 @@ export function sendDirectMessage(
   peerAccountId: string,
   text: string,
   replyTo: string | null = null,
+  requestId: string | null = null,
 ): Promise<PacketDeliveryResponse> {
   return invoke<PacketDeliveryResponse>("send_direct_message", {
     peerAccountId,
     text,
     replyTo,
+    // FE-02: the kept send request this DM commits; a request sent already answers with it.
+    ...(requestId === null ? {} : { requestId }),
   });
 }
 

@@ -302,6 +302,8 @@ export const messagesMessages = {
         return "Message is too large.";
       case "packet_network_unavailable":
         return "Message could not be queued on this device.";
+      case "pending_sends_full":
+        return "Too many messages are waiting to send. Send or discard some first.";
       case "packet_delivery_failed":
         return "Your message could not be sent; your draft is still here.";
       default:

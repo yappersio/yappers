@@ -260,6 +260,8 @@ export function ScopedComposer({
   const busyRef = useRef(false);
   busyRef.current = busy;
   const working = useRef(false);
+  // FE-02: a text message is being kept on this device; another submit waits for it.
+  const keeping = useRef(false);
   const mounted = useRef(true);
   const lifetime = useRef(createScopedComposerLifetime()).current;
   const latest = useRef({ editing, onEditEnd });
@@ -586,16 +588,37 @@ export function ScopedComposer({
     // The people picked in the mention list and still named in the text, with or without files.
     const mentions = mention.picked(trimmed);
     if (selection === null) {
-      // Queued and cleared at once: the next message can follow while this one sends.
-      scopedSendQueue.enqueue({
-        spaceId,
-        channelId,
-        ...(answered === null ? {} : { replyTo: answered }),
-        ...(mentions.length === 0 ? {} : { mentions }),
-      }, trimmed);
-      if (answered !== null) composerReplies.clear(replyKey);
+      // FE-02: kept on this device first, then queued; the draft clears once the message is kept,
+      // so a quit or a crash never loses it. The next message can follow while this one sends.
+      if (keeping.current) return;
+      keeping.current = true;
+      const revision = lifetime.capture();
+      try {
+        await scopedSendQueue.submit({
+          spaceId,
+          channelId,
+          ...(answered === null ? {} : { replyTo: answered }),
+          ...(mentions.length === 0 ? {} : { mentions }),
+        }, trimmed);
+      } catch (error) {
+        if (lifetime.current(revision)) {
+          setFeedback({ tone: "danger", text: text.sendFailed(text.errorMessage(commandErrorCode(error))) });
+        }
+        return;
+      } finally {
+        keeping.current = false;
+      }
+      if (answered !== null && composerReplies.store.getState().replies[replyKey] === answered) {
+        composerReplies.clear(replyKey);
+      }
       pacing.noteSent();
-      setValue("");
+      if (!lifetime.current(revision)) {
+        // The composer moved on meanwhile: the kept draft goes, unless it changed since.
+        if (scopedDraft(spaceId, channelId) === submitted) keepDraft(spaceId, channelId, "");
+        return;
+      }
+      // Only what was sent is cleared: text typed meanwhile stays.
+      setValue((current) => (current === submitted ? "" : current));
       typing.stop();
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: trimmed.length, outcome: "queued" });
       return;

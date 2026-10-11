@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { commandErrorCode } from "../../bridge/backend";
 import { DM_ATTACHMENTS_TEXT_BYTES } from "../../bridge/dmAttachmentsBridge";
 import { loadSelectionAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
@@ -119,6 +120,8 @@ export function MessageComposer({
   const [draftKey, setDraftKey] = useState(key);
   // A note of this composer's own (the files the send would refuse), until the files change.
   const [notice, setNotice] = useState<string | null>(null);
+  // FE-02: a text message is being kept on this device; another submit waits for it.
+  const keeping = useRef(false);
   // Another conversation brings its own draft back.
   if (draftKey !== key) {
     setDraftKey(key);
@@ -220,12 +223,30 @@ export function MessageComposer({
       return;
     }
     if (encodeMessageDraft(draft).kind === "invalid") return;
-    // Queued and cleared at once: the next message can follow while this one sends.
-    directSendQueue.enqueue({ accountId, peerAccountId, ...answered }, draft);
-    if (reply !== null) composerReplies.clear(key);
-    setDraft("");
-    typing.stop();
-    if (TRACE_LATENCY) traceLatency("composer.submit", { length: draft.length, outcome: "queued", direct: true });
+    // FE-02: kept on this device first, then queued; the draft clears once the message is kept, so a
+    // quit or a crash never loses it. The next message can follow while this one sends.
+    if (keeping.current) return;
+    keeping.current = true;
+    const submitted = draft;
+    const answeredReply = reply;
+    void directSendQueue
+      .submit({ accountId, peerAccountId, ...answered }, submitted)
+      .then(
+        () => {
+          if (answeredReply !== null && composerReplies.store.getState().replies[key] === answeredReply) {
+            composerReplies.clear(key);
+          }
+          // Only what was sent is cleared: text typed meanwhile stays, and so does another draft.
+          if (latestDraft.current === submitted) setDraft("");
+          if (drafts.get(key) === submitted) keepDraft(key, "");
+          typing.stop();
+          if (TRACE_LATENCY) traceLatency("composer.submit", { length: submitted.length, outcome: "queued", direct: true });
+        },
+        (error: unknown) => setNotice(text.sendFailed(commandErrorCode(error))),
+      )
+      .finally(() => {
+        keeping.current = false;
+      });
   }
 
   const feedback: ComposerFeedback | null = tooLarge

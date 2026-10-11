@@ -707,7 +707,10 @@ export const scopedSpacesMessages = {
       case "peer_needs_update":
         return "The other side needs to update Yappers for this.";
       case "scoped_storage_unavailable":
+      case "pending_send_storage_failed":
         return "Local storage is unavailable on this device right now.";
+      case "pending_sends_full":
+        return "Too many messages are waiting to send. Send or discard some first.";
       case "scoped_audio_unavailable":
         return "This device's microphones and speakers can't be listed right now. Check that one is connected, then try again.";
       case "scoped_word_filter_blocked":

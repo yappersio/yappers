@@ -72,7 +72,7 @@ describe("a direct message that answers another (test round 1, T20)", () => {
   it("goes out as a reply with the delivery id of the DM it answers", async () => {
     vi.mocked(sendDirectMessage).mockResolvedValue(delivered("d1"));
     await sendDirect({ ...TARGET, replyTo: REPLY }, "yes, I did");
-    expect(sendDirectMessage).toHaveBeenCalledWith(PEER, "yes, I did", REPLY.targetId);
+    expect(sendDirectMessage).toHaveBeenCalledWith(PEER, "yes, I did", REPLY.targetId, null);
     expect(sendPacket).not.toHaveBeenCalled();
   });
 
@@ -115,6 +115,7 @@ describe("a direct message that answers another (test round 1, T20)", () => {
   it("shows the pending row quoting the DM it answers, as the confirmed one will", () => {
     const row = {
       localId: "local-1",
+      requestId: null,
       key: directSendKey(ACCOUNT, PEER),
       target: { ...TARGET, replyTo: REPLY },
       text: "yes, I did",

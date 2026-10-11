@@ -39,6 +39,7 @@ import { MobileShell } from "../../mobile/MobileShell";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useDmSummaryOwner } from "../../features/messages/useDmSummaries";
 import type { SwitcherStatus } from "./useSwitcherItem";
+import { useDurableSendsOwner } from "../../features/composer/durableSends";
 
 type ReadyAccount = Extract<AccountSnapshot, { state: "ready" }>;
 
@@ -68,6 +69,8 @@ export function DesktopShell() {
 
 function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProps) {
   useDmSummaryOwner(account.accountId);
+  // FE-02: the messages sent but not committed before a quit or a crash go back into the queues.
+  useDurableSendsOwner(account.accountId);
   const Frame = isMobileRuntime() ? MobileShell : ShellFrame;
   const location = useLocation();
   const locationAccountId = readProductLocationAccount(location.state);

@@ -678,7 +678,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
       case "peer_needs_update":
         return "Karşı taraf bunun için Yappers'ı güncellemeli.";
       case "scoped_storage_unavailable":
+      case "pending_send_storage_failed":
         return "Yerel depolama şu anda bu cihazda kullanılamıyor.";
+      case "pending_sends_full":
+        return "Gönderilmeyi bekleyen çok fazla mesaj var. Önce bazılarını gönder ya da sil.";
       case "scoped_audio_unavailable":
         return "Bu cihazın mikrofonları ve hoparlörleri şu anda listelenemiyor. Birinin bağlı olduğunu kontrol et, sonra yeniden dene.";
       case "scoped_word_filter_blocked":

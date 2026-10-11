@@ -9,6 +9,15 @@
 // and `aliases` keeps the confirmed message's key on the pending row's local
 // id, so the row keeps its place and its identity when it turns confirmed.
 //
+// FE-02: a queue with `durability` keeps each message natively before the
+// composer clears (`submit`): the message's send request -- its target and text
+// under a random request id -- is sealed on this device and outlives a quit or
+// a crash. The send names the request, so the commit drops it in the same write
+// and a retry of a request that committed answers with that message instead of
+// sending another. A failure, a retry and a discard are recorded on the kept
+// row, and after a restart `hydrate` puts the kept rows back in their order with
+// their state: a failed first row still holds the ones after it, which wait.
+//
 // Pure of React: a zustand vanilla store per queue, module-level in its
 // owners, so it outlives the composer and the timeline that show it.
 
@@ -19,6 +28,8 @@ export type SendItemState = "queued" | "sending" | "sent" | "failed";
 /** One message the reader wrote, as the queue holds it. */
 export interface PendingSend<Target> {
   localId: string;
+  /** The send request that keeps it natively until it commits (FE-02); null when only this queue holds it. */
+  requestId: string | null;
   /** The target's key (a channel, a conversation). */
   key: string;
   target: Target;
@@ -42,9 +53,34 @@ export interface SendQueueState<Target> {
   aliases: ReadonlyMap<string, string>;
 }
 
+/**
+ * Where a queue keeps its messages beyond this session (FE-02): the native
+ * store, sealed on this device. Every call but `put` is best effort.
+ */
+export interface SendQueueDurability<Target> {
+  /** Whether a message for `target` is kept (a message with picked files is not: its files are this session's). */
+  keeps(target: Target): boolean;
+  newRequestId(): string;
+  /** Keeps the message; rejects when it could not be kept, and then nothing is queued. */
+  put(requestId: string, target: Target, text: string): Promise<void>;
+  mark(requestId: string, failed: boolean, errorCode: string | null): Promise<unknown>;
+  discard(requestId: string): Promise<unknown>;
+}
+
+/** A kept message put back after a restart (FE-02), as the native store returned it. */
+export interface HydratedSend<Target> {
+  requestId: string;
+  target: Target;
+  text: string;
+  createdAtMs: number;
+  state: "queued" | "failed";
+  errorCode: string | null;
+}
+
 export interface SendQueueDependencies<Target, Result> {
   keyOf(target: Target): string;
-  send(target: Target, text: string): Promise<Result>;
+  /** Sends one message; `requestId` names its kept send request, null for one this queue alone holds. */
+  send(target: Target, text: string, requestId: string | null): Promise<Result>;
   /** The sent message's page key in the response. */
   confirmationIdOf(result: Result): string;
   /** A send was confirmed (refresh the page, report delivery). */
@@ -54,12 +90,24 @@ export interface SendQueueDependencies<Target, Result> {
   newLocalId(): string;
   /** Trace hooks (latency instrumentation); no-ops unless tracing. */
   trace?(event: string, fields: Record<string, unknown>): void;
+  /** Keeps the messages natively (FE-02); without it, only this session holds them. */
+  durability?: SendQueueDurability<Target>;
 }
 
 export interface SendQueue<Target> {
   store: StoreApi<SendQueueState<Target>>;
-  /** Queues `text` for `target` and starts sending; returns the row's local id. */
+  /** Queues `text` for `target` and starts sending; returns the row's local id. Only this session holds it. */
   enqueue(target: Target, text: string): string;
+  /**
+   * Keeps `text` for `target` natively when the queue keeps such messages, then queues it (FE-02);
+   * resolves to the row's local id once it is kept, and rejects with the keeping's error -- queuing
+   * nothing -- when it could not be kept, so the composer clears only a kept message.
+   */
+  submit(target: Target, text: string): Promise<string>;
+  /** Puts kept messages back after a restart, before the rows this session wrote, skipping any already here. */
+  hydrate(sends: readonly HydratedSend<Target>[]): void;
+  /** Forgets every row (another account became the active one). */
+  reset(): void;
   /** Sends a failed row again (and what waited behind it). */
   retry(localId: string): void;
   /** Drops a failed or waiting row; what waited behind it goes on. */
@@ -125,7 +173,7 @@ export function createSendQueue<Target, Result>(
         const started = dependencies.now();
         dependencies.trace?.("send.start", { key, localId: next.localId });
         try {
-          const result = await dependencies.send(next.target, next.text);
+          const result = await dependencies.send(next.target, next.text, next.requestId);
           const confirmationId = dependencies.confirmationIdOf(result);
           dependencies.trace?.("send.done", {
             key,
@@ -154,6 +202,7 @@ export function createSendQueue<Target, Result>(
           dependencies.trace?.("send.failed", { key, localId: next.localId, errorCode });
           if (store.getState().status[next.localId] !== undefined) {
             setStatus(next.localId, { state: "failed", errorCode, confirmationId: null });
+            keep((durability) => durability.mark(next.requestId ?? "", true, errorCode), next);
           }
           return;
         }
@@ -163,23 +212,78 @@ export function createSendQueue<Target, Result>(
     }
   }
 
+  /** Records a change on the row's kept send request, best effort: the row itself already changed. */
+  function keep(change: (durability: SendQueueDurability<Target>) => Promise<unknown>, row: PendingSend<Target>) {
+    const durability = dependencies.durability;
+    if (durability === undefined || row.requestId === null) return;
+    void change(durability).catch(() => undefined);
+  }
+
+  function queue(target: Target, text: string, requestId: string | null): string {
+    const key = dependencies.keyOf(target);
+    const localId = dependencies.newLocalId();
+    const row: PendingSend<Target> = { localId, requestId, key, target, text, createdAtMs: dependencies.now() };
+    store.setState((state) => ({
+      rows: { ...state.rows, [key]: [...(state.rows[key] ?? NO_ROWS), row] },
+      status: { ...state.status, [localId]: { state: "queued", errorCode: null, confirmationId: null } },
+    }));
+    void drain(key);
+    return localId;
+  }
+
   return {
     store,
     enqueue(target, text) {
-      const key = dependencies.keyOf(target);
-      const localId = dependencies.newLocalId();
-      const row: PendingSend<Target> = { localId, key, target, text, createdAtMs: dependencies.now() };
-      store.setState((state) => ({
-        rows: { ...state.rows, [key]: [...(state.rows[key] ?? NO_ROWS), row] },
-        status: { ...state.status, [localId]: { state: "queued", errorCode: null, confirmationId: null } },
-      }));
-      void drain(key);
-      return localId;
+      return queue(target, text, null);
+    },
+    async submit(target, text) {
+      const durability = dependencies.durability;
+      if (durability === undefined || !durability.keeps(target)) return queue(target, text, null);
+      const requestId = durability.newRequestId();
+      await durability.put(requestId, target, text);
+      return queue(target, text, requestId);
+    },
+    hydrate(sends) {
+      const state = store.getState();
+      const known = new Set<string>();
+      for (const rows of Object.values(state.rows)) {
+        for (const row of rows) if (row.requestId !== null) known.add(row.requestId);
+      }
+      const kept: Record<string, PendingSend<Target>[]> = {};
+      const status = { ...state.status };
+      for (const send of sends) {
+        if (known.has(send.requestId)) continue;
+        known.add(send.requestId);
+        const key = dependencies.keyOf(send.target);
+        const localId = dependencies.newLocalId();
+        (kept[key] ??= []).push({
+          localId,
+          requestId: send.requestId,
+          key,
+          target: send.target,
+          text: send.text,
+          createdAtMs: send.createdAtMs,
+        });
+        status[localId] =
+          send.state === "failed"
+            ? { state: "failed", errorCode: send.errorCode, confirmationId: null }
+            : { state: "queued", errorCode: null, confirmationId: null };
+      }
+      const keys = Object.keys(kept);
+      if (keys.length === 0) return;
+      const rows = { ...state.rows };
+      for (const key of keys) rows[key] = [...(kept[key] ?? NO_ROWS), ...(rows[key] ?? NO_ROWS)];
+      store.setState({ rows, status });
+      for (const key of keys) void drain(key);
+    },
+    reset() {
+      store.setState(emptySendQueueState<Target>());
     },
     retry(localId) {
       const row = rowOf(localId);
       if (row === undefined || store.getState().status[localId]?.state !== "failed") return;
       setStatus(localId, { state: "queued", errorCode: null, confirmationId: null });
+      keep((durability) => durability.mark(row.requestId ?? "", false, null), row);
       void drain(row.key);
     },
     discard(localId) {
@@ -187,6 +291,7 @@ export function createSendQueue<Target, Result>(
       const state = store.getState().status[localId]?.state;
       if (row === undefined || (state !== "failed" && state !== "queued")) return;
       remove(row.key, new Set([localId]));
+      keep((durability) => durability.discard(row.requestId ?? ""), row);
       void drain(row.key);
     },
     settle(key, confirmedIds) {

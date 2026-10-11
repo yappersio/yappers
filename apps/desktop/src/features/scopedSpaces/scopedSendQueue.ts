@@ -6,12 +6,23 @@
 // answers another (test round 1, T20) carries it in its target: the send
 // passes it as `replyTo`, and the pending row quotes it until the page holds
 // the message.
+//
+// FE-02: every message is kept on this device before the composer clears
+// (`scopedSendDurability`, `state/sendQueue.ts`) and goes out naming its send
+// request, whose commit drops the kept row.
 
 import { useStore } from "zustand";
 
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { scopedSendMessage, type ScopedMessageSentResponse } from "../../bridge/scopedMessagesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import {
+  discardPendingSend,
+  markPendingSend,
+  newSendRequestId,
+  putPendingSend,
+} from "../../bridge/pendingSendsBridge";
+import { encodeSendIntent } from "../../state/sendIntents";
 import { TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 import {
   createSendQueue,
@@ -19,6 +30,7 @@ import {
   type PendingSend,
   type SendQueue,
   type SendQueueDependencies,
+  type SendQueueDurability,
   type SendQueueState,
   type SendStatus,
 } from "../../state/sendQueue";
@@ -43,10 +55,33 @@ export function scopedSendKey(spaceId: string, channelId: string): string {
   return `${spaceId}:${channelId}`;
 }
 
-/** The channel queue's wiring over the bridge and the query store (tests pass their own `send`). */
+/** FE-02: every channel message is kept natively until it commits. */
+export const scopedSendDurability: SendQueueDurability<ScopedSendTarget> = {
+  keeps: () => true,
+  newRequestId: newSendRequestId,
+  put: (requestId, target, text) =>
+    putPendingSend(
+      requestId,
+      encodeSendIntent({
+        kind: "space",
+        spaceId: target.spaceId,
+        channelId: target.channelId,
+        text,
+        ...(target.replyTo === undefined ? {} : { replyTo: target.replyTo }),
+        ...(target.mentions === undefined || target.mentions.length === 0
+          ? {}
+          : { mentions: target.mentions }),
+      }),
+    ),
+  mark: markPendingSend,
+  discard: discardPendingSend,
+};
+
+/** The channel queue's wiring over the bridge and the query store (tests pass their own `send` and durability). */
 export function scopedSendDependencies(
-  send: (target: ScopedSendTarget, text: string) => Promise<ScopedMessageSentResponse>,
+  send: (target: ScopedSendTarget, text: string, requestId: string | null) => Promise<ScopedMessageSentResponse>,
   refresh: (target: ScopedSendTarget) => void,
+  durability?: SendQueueDurability<ScopedSendTarget>,
 ): SendQueueDependencies<ScopedSendTarget, ScopedMessageSentResponse> {
   return {
     keyOf: (target) => scopedSendKey(target.spaceId, target.channelId),
@@ -57,17 +92,26 @@ export function scopedSendDependencies(
     now: () => Date.now(),
     newLocalId: nextLocalSendId,
     ...(TRACE_LATENCY ? { trace: traceLatency } : {}),
+    ...(durability === undefined ? {} : { durability }),
   };
 }
 
-/** Sends one queued message, as an answer when its target carries the message it answers. */
-export function sendScoped(target: ScopedSendTarget, text: string): Promise<ScopedMessageSentResponse> {
+/**
+ * Sends one queued message, as an answer when its target carries the message it answers, naming
+ * its kept send request when it has one (FE-02).
+ */
+export function sendScoped(
+  target: ScopedSendTarget,
+  text: string,
+  requestId: string | null = null,
+): Promise<ScopedMessageSentResponse> {
   return scopedSendMessage(
     target.spaceId,
     target.channelId,
     text,
     target.replyTo?.targetId ?? null,
     target.mentions ?? [],
+    requestId,
   );
 }
 
@@ -75,6 +119,7 @@ export const scopedSendQueue: SendQueue<ScopedSendTarget> = createSendQueue(
   scopedSendDependencies(
     sendScoped,
     (target) => void loadScopedChannelMessages(scopedSpaceQueryStore, target.spaceId, target.channelId),
+    scopedSendDurability,
   ),
 );
 
