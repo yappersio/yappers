@@ -394,10 +394,11 @@ fn shown_dms(local: &LocalAccount, peer: AccountId) -> Vec<String> {
 }
 
 /// Swarm finding (2026-10-11), as on Discord: a DM its sender wrote while the recipient blocked
-/// it is never shown, not even after the unblock and a new friendship, whether it arrives
-/// straight from the sender's device or as its mailbox copy. It is receipted all the same, so
-/// neither the sender's outbox nor the mailbox offers it forever. A DM written after the unblock
-/// -- past the clock skew a block's end allows -- shows as any other.
+/// it -- its signed time in `[block, unblock)`, no skew widening either end -- is never shown,
+/// not even after the unblock and a new friendship, whether it arrives straight from the
+/// sender's device or as its mailbox copy, even one written 1 s before the unblock. It is
+/// receipted all the same, so neither the sender's outbox nor the mailbox offers it forever. A
+/// DM written 1 s after the unblock shows as any other.
 #[tokio::test]
 async fn a_dm_written_during_a_block_never_shows_after_the_unblock() {
     const BLOCKED_AT: u64 = 1_000_000;
@@ -409,7 +410,7 @@ async fn a_dm_written_during_a_block_never_shows_after_the_unblock() {
         .unwrap();
     let removal = blocked.ended.remove(0);
 
-    // Bob, not yet told, writes twice while Alice blocks him.
+    // Bob, not yet told, writes twice while Alice blocks him, the last 1 s before the unblock.
     let direct = queue_dm(
         &bob,
         &alice,
@@ -420,7 +421,7 @@ async fn a_dm_written_during_a_block_never_shows_after_the_unblock() {
         &bob,
         &alice,
         "written while blocked, mailbox",
-        BLOCKED_AT + 70_000,
+        UNBLOCKED_AT - 1_000,
     );
     assert!(
         deliver_dm(
@@ -450,7 +451,7 @@ async fn a_dm_written_during_a_block_never_shows_after_the_unblock() {
             .collect::<Vec<_>>(),
         vec![(BLOCKED_AT, Some(UNBLOCKED_AT))]
     );
-    befriend(&alice, &bob, UNBLOCKED_AT + 1_000, 150);
+    befriend(&alice, &bob, UNBLOCKED_AT + 200, 150);
 
     // Both arrive once the two are friends again: receipted, never shown.
     deliver_dm(
@@ -468,8 +469,8 @@ async fn a_dm_written_during_a_block_never_shows_after_the_unblock() {
         .expect("a mailbox copy written during the block is receipted");
     assert_eq!(shown_dms(&alice, bob.account_id), Vec::<String>::new());
 
-    // Written after the unblock, past the skew its end allows: shown.
-    let after_at = UNBLOCKED_AT + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 60_000;
+    // Written 1 s after the unblock: shown.
+    let after_at = UNBLOCKED_AT + 1_000;
     let after = queue_dm(&bob, &alice, "written after the unblock", after_at);
     deliver_dm(
         &bob,

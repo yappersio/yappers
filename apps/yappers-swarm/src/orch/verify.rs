@@ -10,10 +10,8 @@
 //!   probe never shows on the blocker's devices. An item whose send had no
 //!   answer (`ambiguous`) is held to the same rules once any device of its
 //!   sender shows it, and not checked otherwise; one sent while its pair was
-//!   blocked is not checked, nor one the blocked account sent the blocker
-//!   within the app's clock-skew allowance of the block or of the unblock:
-//!   the blocker drops what the blocked one wrote then, should it arrive
-//!   late.
+//!   blocked is not checked: the blocker drops what the blocked one wrote
+//!   between the block and the unblock, should it arrive late.
 //! - **Spaces**: every member at the end (owner included; kicked and left
 //!   accounts are not) lists the Space as a member, with the expected member
 //!   set, history policy and role assignments. A message shows on every
@@ -229,12 +227,6 @@ fn expected_friends(ledger: &Ledger) -> BTreeMap<String, BTreeSet<String>> {
     friends
 }
 
-/// How far before a block and after its unblock the blocker takes what the
-/// blocked one wrote as written during the block, and drops it should it
-/// arrive late: the app's clock-skew allowance
-/// (`hub_core::limits::ALLOWED_CLOCK_SKEW_MS`).
-const BLOCK_SKEW_MS: u64 = 300_000;
-
 fn blocked_window(ledger: &Ledger, item: &ItemRecord) -> bool {
     let (Some(block), Some(to), Some(sent)) = (&ledger.block, &item.to, item.sent_at) else {
         return false;
@@ -251,16 +243,7 @@ fn blocked_window(ledger: &Ledger, item: &ItemRecord) -> bool {
         .find(|friend| friend.purpose == "refriend")
         .and_then(|friend| friend.decided_at)
         .unwrap_or(u64::MAX);
-    let blocked_pair = pair && sent + 2_000 >= start && sent <= end.saturating_add(2_000);
-    // What the blocked one wrote within the skew of either end may be dropped.
-    let skew_end = block
-        .unblocked_at
-        .map_or(u64::MAX, |at| at.saturating_add(BLOCK_SKEW_MS));
-    let dropped = block.blocked == item.from
-        && block.blocker == *to
-        && sent + 2_000 + BLOCK_SKEW_MS >= start
-        && sent <= skew_end.saturating_add(2_000);
-    blocked_pair || dropped
+    pair && sent + 2_000 >= start && sent <= end.saturating_add(2_000)
 }
 
 /// Space membership of `account` at the end.

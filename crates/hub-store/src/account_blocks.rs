@@ -22,9 +22,10 @@
 //! ([`record_intervals_in_write`]). The rows outlive the policies, which the account log may
 //! prune: an interval is never dropped while it is among the [`MAX_BLOCK_INTERVALS_PER_PEER`]
 //! newest of its peer, and a lifted one stays lifted at the end first recorded. Ingress asks
-//! [`Store::sent_while_blocked`] whether a packet's signed authored time falls in one, widened
-//! by `ALLOWED_CLOCK_SKEW_MS` at both ends, since the peer's clock and the local account's may
-//! differ that much: a packet near either end is taken as written during the block.
+//! [`Store::sent_while_blocked`] whether a packet's signed authored time falls in one exactly:
+//! from the block's time, included, to the unblock's, excluded. No clock skew widens either
+//! end: honest clients' clocks are close enough, a dishonest sender can sign any time it likes
+//! anyway, and a widened end would drop genuine messages written right after the unblock.
 //!
 //! Schema 123 added the table empty: the signed times live in the policies, and each account's
 //! next view publication fills its intervals.
@@ -35,7 +36,6 @@ use hub_core::{
     account_view::AccountViewCheckpoint,
     codec::decode_canonical_body,
     ids::{AccountId, OperationId},
-    limits::ALLOWED_CLOCK_SKEW_MS,
     wire::ContactState,
 };
 use hub_viewbase::BlockInterval;
@@ -97,8 +97,8 @@ impl Store {
     }
 
     /// Whether `peer_account` wrote, at the signed time `authored_at_ms`, while `account_id`
-    /// blocked it: inside one of its block intervals widened by `ALLOWED_CLOCK_SKEW_MS` at both
-    /// ends (see the module doc's "Block intervals"). What it wrote then is never shown.
+    /// blocked it: inside one of its block intervals, `[blocked_at_ms, unblocked_at_ms)` (see
+    /// the module doc's "Block intervals"). What it wrote then is never shown.
     pub fn sent_while_blocked(
         &self,
         account_id: AccountId,
@@ -112,14 +112,14 @@ impl Store {
     }
 }
 
-/// Whether `interval`, widened by `ALLOWED_CLOCK_SKEW_MS` at both ends, holds `authored_at_ms`.
+/// Whether `interval` holds `authored_at_ms`: from the block's time, included, to the
+/// unblock's, excluded, or on while no unblock lifted it.
 #[must_use]
 fn interval_covers(interval: &BlockInterval, authored_at_ms: u64) -> bool {
-    let start = interval.blocked_at_ms.saturating_sub(ALLOWED_CLOCK_SKEW_MS);
-    let end = interval
-        .unblocked_at_ms
-        .map_or(u64::MAX, |at| at.saturating_add(ALLOWED_CLOCK_SKEW_MS));
-    (start..=end).contains(&authored_at_ms)
+    authored_at_ms >= interval.blocked_at_ms
+        && interval
+            .unblocked_at_ms
+            .is_none_or(|unblocked_at_ms| authored_at_ms < unblocked_at_ms)
 }
 
 /// Records `intervals`, the block intervals of `account_id`'s view by peer, writing only what
@@ -372,10 +372,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use hub_core::{
-        ids::{AccountId, OperationId},
-        limits::ALLOWED_CLOCK_SKEW_MS,
-    };
+    use hub_core::ids::{AccountId, OperationId};
     use hub_viewbase::BlockInterval;
 
     use super::{MAX_BLOCK_INTERVALS_PER_PEER, record_intervals_in_write, replace_in_write};
@@ -392,10 +389,10 @@ mod tests {
     /// Swarm finding (2026-10-11): a block's span outlives the block. Each view write records
     /// what its policies hold; a lifted block keeps the end first recorded and a policy the
     /// view no longer holds keeps its interval; the newest few per peer stay; and a packet
-    /// signed inside an interval, widened by the clock skew at both ends, counts as written
-    /// during the block.
+    /// counts as written during the block exactly when its signed time falls in
+    /// `[blocked_at_ms, unblocked_at_ms)`, no clock skew widening either end.
     #[test]
-    fn block_intervals_outlive_the_block_and_cover_the_skew_at_both_ends() {
+    fn block_intervals_outlive_the_block_and_hold_exactly_the_blocked_span() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
         let (local, peer, other) = (
@@ -419,16 +416,8 @@ mod tests {
             store.account_block_intervals(local, peer).unwrap(),
             vec![interval(9, 1_000_000, None)]
         );
-        assert!(
-            store
-                .sent_while_blocked(local, peer, 1_000_000 - ALLOWED_CLOCK_SKEW_MS)
-                .unwrap()
-        );
-        assert!(
-            !store
-                .sent_while_blocked(local, peer, 1_000_000 - ALLOWED_CLOCK_SKEW_MS - 1)
-                .unwrap()
-        );
+        assert!(store.sent_while_blocked(local, peer, 1_000_000).unwrap());
+        assert!(!store.sent_while_blocked(local, peer, 999_999).unwrap());
         assert!(store.sent_while_blocked(local, peer, u64::MAX).unwrap());
 
         // The unblock lifts it; a later view still holding it open, or no longer holding it
@@ -442,14 +431,16 @@ mod tests {
         );
         assert!(store.sent_while_blocked(local, peer, 1_300_000).unwrap());
         assert!(
-            store
-                .sent_while_blocked(local, peer, 1_600_000 + ALLOWED_CLOCK_SKEW_MS)
-                .unwrap()
+            store.sent_while_blocked(local, peer, 1_599_000).unwrap(),
+            "written 1 s before the unblock"
         );
         assert!(
-            !store
-                .sent_while_blocked(local, peer, 1_600_000 + ALLOWED_CLOCK_SKEW_MS + 1)
-                .unwrap()
+            !store.sent_while_blocked(local, peer, 1_600_000).unwrap(),
+            "the unblock's own time is after the block"
+        );
+        assert!(
+            !store.sent_while_blocked(local, peer, 1_601_000).unwrap(),
+            "written 1 s after the unblock"
         );
         assert!(
             !store.sent_while_blocked(other, peer, 1_300_000).unwrap(),
