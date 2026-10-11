@@ -46,28 +46,25 @@ mod tests {
     use std::{sync::atomic::AtomicBool, thread, time::Duration};
     #[tokio::test]
     async fn dropping_task_signals_worker_to_stop() {
-        let stopped = Arc::new(AtomicBool::new(false));
-        let worker_stopped = Arc::clone(&stopped);
-        let task: BlockingContentTask<(), std::io::Error> =
+        let (release, released) = std::sync::mpsc::channel();
+        let mut task: BlockingContentTask<(), std::io::Error> =
             BlockingContentTask::spawn(move |cancelled| {
-                while !cancelled.load(Ordering::Acquire) {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                worker_stopped.store(true, Ordering::Release);
+                // Observe cancellation at a controlled boundary, whether the blocking pool
+                // starts this worker before or after Drop. No scheduler deadline is involved.
+                released.recv().unwrap();
+                assert!(cancelled.load(Ordering::Acquire));
                 Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
                     "cancelled worker",
                 ))
             });
-
+        let worker = task.handle.take().unwrap();
         drop(task);
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while !stopped.load(Ordering::Acquire) {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
+        release.send(()).unwrap();
+        assert_eq!(
+            worker.await.unwrap().unwrap_err().kind(),
+            std::io::ErrorKind::Interrupted
+        );
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dropped_task_retains_operation_guard_until_worker_stops() {

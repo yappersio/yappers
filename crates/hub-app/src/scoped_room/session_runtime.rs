@@ -2436,6 +2436,14 @@ async fn run(
     let mut tick = tokio::time::interval_at(Instant::now() + RECONCILE_TICK, RECONCILE_TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut reconcile_needed = true;
+    // ADR 0055 plan slice S34f: introductions a pass found a dial to the same member in
+    // flight for, by that member's key; one whose dial then brings no session is carried
+    // into the next pass's introductions, once (`carried_introductions`).
+    let mut introductions_awaiting_dial: BTreeSet<SessionKey> = BTreeSet::new();
+    let mut carried_introductions: Vec<Introduction> = Vec::new();
+    // Only actual spawned introduction attempts are protected after installation. Like the
+    // awaiting set, this bookkeeping is bounded by the runtime's in-flight dial slots.
+    let mut introduction_attempts: BTreeSet<tokio::task::Id> = BTreeSet::new();
     // ADR 0055 plan slice M11h: when the next session rotation is due, and
     // whether the reconcile pass below runs one.
     let mut rotate_at = Instant::now() + rotation_delay();
@@ -2526,7 +2534,8 @@ async fn run(
                 }
                 room_work.replace_known(known);
             }
-            let requested = introductions.take(local_account_id);
+            let mut requested = introductions.take(local_account_id);
+            requested.append(&mut carried_introductions);
             for introduction in &requested {
                 room_work.mark(introduction.room_id);
             }
@@ -2652,6 +2661,14 @@ async fn run(
 
             #[cfg(test)]
             introductions.note_introduced(&requested, local_account_id, &session_keys);
+            let dialing: BTreeSet<SessionKey> = in_flight.values().copied().collect();
+            introductions_awaiting_dial.extend(introductions_found_dialing(
+                &requested,
+                local_account_id,
+                &blocked,
+                &session_keys,
+                &dialing,
+            ));
             let introduced = introduction_dials(
                 requested,
                 local_account_id,
@@ -2755,6 +2772,9 @@ async fn run(
                     outbound_install_pause.take(),
                 ));
                 in_flight.insert(abort_handle.id(), key);
+                if introduced_keys.contains(&key) {
+                    introduction_attempts.insert(abort_handle.id());
+                }
                 if priorities
                     .allocation(&app, key.0)
                     .is_some_and(|allocation| allocation.visit_only)
@@ -3194,6 +3214,28 @@ async fn run(
                                     schedule_retry(&mut retries, key, Instant::now(), None);
                                 }
                             }
+                        }
+                        // ADR 0055 plan slice S34f: an introduction that found this dial in
+                        // flight is not lost with it: when it brought no session, the member
+                        // is introduced again on the next pass.
+                        let awaited_introduction = introductions_awaiting_dial.remove(&key);
+                        let introduced_attempt = introduction_attempts.remove(&task_id);
+                        if (awaited_introduction || introduced_attempt)
+                            && live_session(&sessions, key).is_some()
+                        {
+                            // Introductions dial past the ordinary outbound target. Give the
+                            // initial channel exchange the existing bounded service grace so
+                            // the very next pass cannot prune the newly installed session.
+                            serving.hold(key, Instant::now());
+                        }
+                        if awaited_introduction
+                            && live_session(&sessions, key).is_none()
+                            && let Some(account) = key.1.member()
+                        {
+                            carried_introductions.push(Introduction {
+                                room_id: key.0,
+                                accounts: vec![account],
+                            });
                         }
                         if !ensure_session_waiters.is_empty() {
                             let live = live_session(&sessions, key).is_some() && serving.hold(key,Instant::now());
@@ -4909,6 +4951,29 @@ fn bootstrap_hint_dials(
     }
 }
 
+/// ADR 0055 plan slice S34f: the members `introductions` would dial but for a dial to them
+/// already in flight (`dialing`) -- the ones whose introduction stands on that dial.
+fn introductions_found_dialing(
+    introductions: &[Introduction],
+    local_account_id: AccountId,
+    blocked: &BTreeSet<AccountId>,
+    sessions: &BTreeSet<SessionKey>,
+    dialing: &BTreeSet<SessionKey>,
+) -> BTreeSet<SessionKey> {
+    introductions
+        .iter()
+        .flat_map(|Introduction { room_id, accounts }| {
+            accounts
+                .iter()
+                .filter(move |account| **account != local_account_id && !blocked.contains(account))
+                .map(move |account| (*room_id, SessionPeer::Member(*account)))
+                .filter(move |key| !sessions.contains(key))
+                .take(MAX_INTRODUCTIONS_PER_OPERATION)
+                .filter(move |key| dialing.contains(key))
+        })
+        .collect()
+}
+
 /// ADR 0055 plan slice S34f: the dials `introductions` asks for, in order
 /// (see [`ScopedIntroductions`]): of each introduction's accounts, the first
 /// [`MAX_INTRODUCTIONS_PER_OPERATION`] that are neither the local account
@@ -6087,6 +6152,34 @@ pub(super) fn current_time_ms() -> Option<u64> {
     hub_core::time::unix_now_ms()
         .ok()
         .filter(|now_ms| *now_ms != 0)
+}
+
+#[cfg(test)]
+mod bounded_introduction_tests {
+    use super::*;
+
+    #[test]
+    fn carried_introductions_exclude_ineligible_members_and_keep_the_operation_bound() {
+        let room = RoomId::from_bytes([1; 32]);
+        let account = |index: u8| AccountId::from_bytes([index; 32]);
+        let key = |index| (room, SessionPeer::Member(account(index)));
+        let introductions = vec![Introduction {
+            room_id: room,
+            accounts: (0..32).map(account).collect(),
+        }];
+        let blocked = BTreeSet::from([account(1)]);
+        let sessions = BTreeSet::from([key(2)]);
+        let dialing = (0..32).map(key).collect();
+
+        let awaiting =
+            introductions_found_dialing(&introductions, account(0), &blocked, &sessions, &dialing);
+
+        assert_eq!(awaiting.len(), MAX_INTRODUCTIONS_PER_OPERATION);
+        assert!(!awaiting.contains(&key(0)));
+        assert!(!awaiting.contains(&key(1)));
+        assert!(!awaiting.contains(&key(2)));
+        assert!(!awaiting.contains(&key(31)));
+    }
 }
 
 #[cfg(test)]

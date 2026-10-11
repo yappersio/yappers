@@ -1999,6 +1999,19 @@ impl LargeCall {
         .min()
     }
 
+    /// Once this step's home decisions are made: without a home, no detach of one is pending,
+    /// and a device that seeks none -- it forwards, or the call is a mesh -- is not reconnecting
+    /// to one. A listener whose forwarder went away and that the election made a forwarder
+    /// before it found another home would otherwise say "Reconnecting" for the rest of the call.
+    fn settle_homeless(&mut self, seeks_home: bool) {
+        if self.home.is_none() {
+            self.mesh_detach_at = None;
+            if !seeks_home {
+                self.reconnecting = false;
+            }
+        }
+    }
+
     fn notice(&self, now: Instant) -> Option<ScopedVoiceCallNotice> {
         if self.reconnecting {
             Some(ScopedVoiceCallNotice::Reconnecting)
@@ -2141,7 +2154,8 @@ impl LinkManager {
             .filter(|member| member.forwarding && member.speaker != own)
             .map(|member| (member.speaker.account_id, member.speaker.device_id))
             .collect();
-        if mode == CallMode::Forwarders && !self.call.forwards() {
+        let seeks_home = mode == CallMode::Forwarders && !self.call.forwards();
+        if seeks_home {
             self.call.mesh_detach_at = None;
             if let Some(flow) = self.ensure_home(&forwarders, now).await {
                 return flow;
@@ -2158,9 +2172,7 @@ impl LinkManager {
                 self.detach_home(ForwardDetachReason::LEAVING).await;
             }
         }
-        if self.call.home.is_none() {
-            self.call.mesh_detach_at = None;
-        }
+        self.call.settle_homeless(seeks_home);
         self.send_plan(mode, &forwarders, &deafened).await;
         self.publish_call(mode, now);
         self.reserve_upload(mode, forwarders.len());
@@ -2620,5 +2632,54 @@ async fn until(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => sleep_until(deadline).await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod large_call_tests {
+    use hub_core::ids::{AccountId, DeviceId};
+    use tokio::sync::mpsc;
+
+    use super::{Home, LargeCall, ScopedVoiceCallNotice};
+
+    /// A listener whose forwarder went away while it was fed, as `forget_peer` leaves it.
+    fn listener_whose_forwarder_left() -> LargeCall {
+        let (events, _) = mpsc::unbounded_channel();
+        let mut call = LargeCall::new(4, events);
+        let forwarder = (
+            AccountId::from_bytes([1; 32]),
+            DeviceId::from_bytes([2; 32]),
+        );
+        let now = tokio::time::Instant::now();
+        call.home = Some(Home {
+            peer: forwarder,
+            generation: 7,
+            sent_at: now,
+            attached_at: Some(now),
+        });
+        call.ever_attached = true;
+        call.forget_peer(forwarder);
+        call
+    }
+
+    #[tokio::test]
+    async fn a_listener_elected_a_forwarder_before_it_found_a_home_is_not_reconnecting() {
+        let mut call = listener_whose_forwarder_left();
+        let now = tokio::time::Instant::now();
+        assert_eq!(call.notice(now), Some(ScopedVoiceCallNotice::Reconnecting));
+        // The election makes it a forwarder: it takes no audio from a home any more.
+        call.claimed = true;
+        call.settle_homeless(false);
+        assert_eq!(call.notice(now), None);
+    }
+
+    #[tokio::test]
+    async fn a_listener_still_seeking_a_home_stays_reconnecting() {
+        let mut call = listener_whose_forwarder_left();
+        call.settle_homeless(true);
+        assert_eq!(
+            call.notice(tokio::time::Instant::now()),
+            Some(ScopedVoiceCallNotice::Reconnecting)
+        );
     }
 }
