@@ -1,4 +1,25 @@
 //! Durable control-plane index for live-audio sessions.
+//!
+//! # Retention
+//!
+//! A row is kept while any control for its session can still reach the store, and no longer:
+//! until [`AudioSessionRecord::retention_horizon_ms`]. Every control the store admits for a
+//! session -- the offer, an accept, a reject or a stop -- is created no later than the latest
+//! of the offer's expiry, the accepted deadline and the row's last update, and expires at most
+//! [`AUDIO_CONTROL_TTL_MS`] after it; the inbox refuses a control whose `expires_at_ms` is not
+//! after its own clock. So past that bound no packet ever signed for the session can reach the
+//! store again, and the row guards nothing: a replay is refused as expired before it gets
+//! here. [`ALLOWED_CLOCK_SKEW_MS`] more keeps the row while this device's clock may still be
+//! set back by up to the allowance.
+//!
+//! A control for a session whose row is past its horizon finds no row, as if it was dropped.
+//! A new session drops every row past its horizon before it counts the table, so the quotas
+//! count only sessions inside their horizon: those still active and the recently ended ones
+//! that still fence their controls.
+//!
+//! The live-audio responder takes a session id without a row for a DM call ring
+//! (`hub-app`'s `audio_runtime`). A dropped id gains nothing there: a ring is admitted on its
+//! own terms, the same as under any fresh id the caller could pick.
 
 use hub_core::{
     audio::{
@@ -7,6 +28,7 @@ use hub_core::{
         AudioSessionContext, AudioStop,
     },
     ids::{AccountId, AudioSessionId, CapabilityId, PacketId},
+    limits::{ALLOWED_CLOCK_SKEW_MS, AUDIO_CONTROL_TTL_MS},
     packet::PacketEnvelope,
     wire::{AudioRejectReason, AudioStopReason, PacketKind, PayloadClass},
 };
@@ -20,7 +42,11 @@ const KEY_BYTES: usize = AccountId::BYTE_LEN + AudioSessionId::BYTE_LEN;
 const CHECKSUM_BYTES: usize = 32;
 const MAX_RECORD_BYTES: usize = 4 * 1024;
 
+/// The most sessions inside their retention horizon the table holds, for all accounts and peers.
 pub const MAX_AUDIO_SESSION_RECORDS: usize = 4_096;
+/// The most sessions inside their retention horizon one local account holds with one peer, so
+/// one contact's recent sessions cannot take the whole table.
+pub const MAX_AUDIO_SESSION_RECORDS_PER_PEER: usize = MAX_AUDIO_SESSION_RECORDS / 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AudioSessionRole {
@@ -81,6 +107,29 @@ pub struct AudioSessionRecord {
     pub deadline_ms: Option<u64>,
 }
 
+impl AudioSessionRecord {
+    /// The local time from which this row guards nothing and is dropped (see the module doc's
+    /// "Retention"): no control for the session can still be admitted, so no replay of one
+    /// needs the row.
+    #[must_use]
+    pub fn retention_horizon_ms(&self) -> u64 {
+        self.offer_expires_at_ms
+            .max(self.deadline_ms.unwrap_or(0))
+            .max(self.updated_at_ms)
+            .saturating_add(AUDIO_CONTROL_TTL_MS)
+            .saturating_add(ALLOWED_CLOCK_SKEW_MS)
+    }
+
+    /// The other participant's account.
+    #[must_use]
+    pub const fn peer_account_id(&self) -> AccountId {
+        match self.role {
+            AudioSessionRole::Offerer => self.context.answerer.account_id,
+            AudioSessionRole::Answerer => self.context.offerer.account_id,
+        }
+    }
+}
+
 pub struct AudioSessionRepository<'store> {
     store: &'store Store,
 }
@@ -138,20 +187,101 @@ impl AudioControl<'_> {
             Self::Stop(value) => value.expires_at_ms,
         }
     }
+
+    const fn session_id(self) -> AudioSessionId {
+        match self {
+            Self::Offer(value) => value.context.session_id,
+            Self::Accept(value) => value.context.session_id,
+            Self::Reject(value) => value.context.session_id,
+            Self::Stop(value) => value.context.session_id,
+        }
+    }
 }
 
+/// Records one control. `now_ms` is this device's clock: the receiving device's for an inbound
+/// control, the authoring device's own stamp for one it sends. It only decides which rows are
+/// past their retention horizon (see the module doc).
 pub(crate) fn record_control_in_write(
     write: &WriteTransaction,
     local_account_id: AccountId,
     envelope: &PacketEnvelope,
     control: AudioControl<'_>,
+    now_ms: u64,
 ) -> Result<AudioSessionWriteOutcome, AudioSessionStoreError> {
+    drop_if_past_horizon(write, local_account_id, control.session_id(), now_ms)?;
     match control {
-        AudioControl::Offer(value) => record_offer(write, local_account_id, envelope, value),
+        AudioControl::Offer(value) => {
+            record_offer(write, local_account_id, envelope, value, now_ms)
+        }
         AudioControl::Accept(value) => accept(write, local_account_id, envelope, value),
         AudioControl::Reject(value) => reject(write, local_account_id, envelope, value),
         AudioControl::Stop(value) => stop(write, local_account_id, envelope, value),
     }
+}
+
+/// Drops this session's row when it is past its retention horizon, so a control finds the same
+/// state whether or not a new session already swept the row away.
+fn drop_if_past_horizon(
+    write: &WriteTransaction,
+    local_account_id: AccountId,
+    session_id: AudioSessionId,
+    now_ms: u64,
+) -> Result<(), AudioSessionStoreError> {
+    let key = key(local_account_id, session_id);
+    let mut table = write
+        .open_table(schema::AUDIO_SESSIONS)
+        .map_err(StoreError::from)?;
+    let past_horizon = match table.get(key.as_slice()).map_err(StoreError::from)? {
+        Some(value) => {
+            decode_and_validate(key.as_slice(), value.value())?.retention_horizon_ms() <= now_ms
+        }
+        None => false,
+    };
+    if past_horizon {
+        table.remove(key.as_slice()).map_err(StoreError::from)?;
+    }
+    Ok(())
+}
+
+/// Makes room for `record`, a new session: drops every row past its retention horizon, then
+/// refuses while the table, or the sessions of `record`'s account with its peer, are at their
+/// cap. Below the per-peer cap no peer can reach it and the table is far from full, so the
+/// sweep, which reads every row, runs only from there.
+fn make_room(
+    table: &mut redb::Table<&[u8], &[u8]>,
+    record: &AudioSessionRecord,
+    now_ms: u64,
+) -> Result<(), AudioSessionStoreError> {
+    let count = usize::try_from(table.len().map_err(StoreError::from)?)
+        .map_err(|_| AudioSessionStoreError::RecordQuotaExceeded)?;
+    if count < MAX_AUDIO_SESSION_RECORDS_PER_PEER {
+        return Ok(());
+    }
+    let peer_account_id = record.peer_account_id();
+    let mut past_horizon = Vec::new();
+    let mut peer_sessions = 0_usize;
+    for row in table.iter().map_err(StoreError::from)? {
+        let (stored_key, value) = row.map_err(StoreError::from)?;
+        let existing = decode_and_validate(stored_key.value(), value.value())?;
+        if existing.retention_horizon_ms() <= now_ms {
+            past_horizon.push(record_key(&existing));
+        } else if existing.local_account_id == record.local_account_id
+            && existing.peer_account_id() == peer_account_id
+        {
+            peer_sessions += 1;
+        }
+    }
+    for stored_key in &past_horizon {
+        table
+            .remove(stored_key.as_slice())
+            .map_err(StoreError::from)?;
+    }
+    if peer_sessions >= MAX_AUDIO_SESSION_RECORDS_PER_PEER
+        || count - past_horizon.len() >= MAX_AUDIO_SESSION_RECORDS
+    {
+        return Err(AudioSessionStoreError::RecordQuotaExceeded);
+    }
+    Ok(())
 }
 
 fn record_offer(
@@ -159,6 +289,7 @@ fn record_offer(
     local_account_id: AccountId,
     envelope: &PacketEnvelope,
     offer: &AudioOffer,
+    now_ms: u64,
 ) -> Result<AudioSessionWriteOutcome, AudioSessionStoreError> {
     offer
         .validate_shape()
@@ -193,11 +324,7 @@ fn record_offer(
         return Err(AudioSessionStoreError::Conflict);
     }
     let encoded = encode(&record)?;
-    let count = usize::try_from(table.len().map_err(StoreError::from)?)
-        .map_err(|_| AudioSessionStoreError::RecordQuotaExceeded)?;
-    if count >= MAX_AUDIO_SESSION_RECORDS {
-        return Err(AudioSessionStoreError::RecordQuotaExceeded);
-    }
+    make_room(&mut table, &record, now_ms)?;
     table
         .insert(key.as_slice(), encoded.as_slice())
         .map_err(StoreError::from)?;

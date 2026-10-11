@@ -708,12 +708,15 @@ impl<'store> OutboxRepository<'store> {
                 admission,
             )?;
         }
+        // A control this device authors carries its own clock reading as its creation time; the
+        // session stores judge their rows' retention horizons against it.
         if let Some(control) = stream_control {
             crate::stream_session::record_control_in_write(
                 &write,
                 sender.account_id,
                 &delivery.envelope,
                 control,
+                delivery.envelope.created_at_ms,
             )?;
         }
         if let Some(control) = audio_control {
@@ -722,6 +725,7 @@ impl<'store> OutboxRepository<'store> {
                 sender.account_id,
                 &delivery.envelope,
                 control,
+                delivery.envelope.created_at_ms,
             )?;
         }
         write.commit().map_err(StoreError::from)?;
