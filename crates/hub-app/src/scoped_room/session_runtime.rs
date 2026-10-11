@@ -2176,6 +2176,9 @@ enum OutboundAttemptOutcome {
     /// session protocol with a confirmed refusal (P-FORWARD-COMPAT D7,
     /// `PeerLacksProtocol`): the pair waits out the shortest block left.
     OrdinaryPeerLacksProtocol(Duration),
+    /// An ordinary attempt the handshake refused `BUSY` (audit NET-02
+    /// follow-up): the pair waits at least its `retry_after`.
+    OrdinaryBusy(Duration),
     Redemption(Result<ScopedSyncHandle, ScopedInviteRedemptionError>),
     /// ADR 0055 plan slice S25b2: a caller-driven `redeem_join_link`
     /// attempt. Spawned onto this same `outbound_attempts` `JoinSet`, but
@@ -3071,7 +3074,8 @@ async fn run(
                             }
                             Some(
                                 failed @ (OutboundAttemptOutcome::Ordinary(None)
-                                | OutboundAttemptOutcome::OrdinaryPeerLacksProtocol(_)),
+                                | OutboundAttemptOutcome::OrdinaryPeerLacksProtocol(_)
+                                | OutboundAttemptOutcome::OrdinaryBusy(_)),
                             ) => {
                                 if visit_attempt { priorities.note_visit_end(key.0, false, Instant::now()); }
                                 #[cfg(any(test, feature = "scale-lab"))]
@@ -3079,9 +3083,8 @@ async fn run(
                                     super::metrics::SessionEvent::DialFailed,
                                 );
                                 let floor = match failed {
-                                    OutboundAttemptOutcome::OrdinaryPeerLacksProtocol(block) => {
-                                        Some(block)
-                                    }
+                                    OutboundAttemptOutcome::OrdinaryPeerLacksProtocol(block)
+                                    | OutboundAttemptOutcome::OrdinaryBusy(block) => Some(block),
                                     _ => None,
                                 };
                                 schedule_retry(&mut retries, key, Instant::now(), floor);
@@ -5164,6 +5167,10 @@ fn full_jitter(ceiling: Duration) -> Duration {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum OutboundAttemptFailure {
     PeerLacksProtocol(Duration),
+    /// Audit NET-02 follow-up: the handshake was refused `BUSY` -- the
+    /// peer had no room to receive this device's authority, or this device
+    /// none for the peer's -- asking for this long before the next dial.
+    Busy(Duration),
     Other,
 }
 
@@ -5248,6 +5255,9 @@ pub(super) async fn run_outbound_attempt(
         // Every endpoint dialed refused the session protocol with a confirmed
         // refusal: the shortest block left; `None` once one failed otherwise.
         let mut blocked: Option<Option<Duration>> = None;
+        // The longest `BUSY` refusal any endpoint answered, should no other
+        // establish a session.
+        let mut busy: Option<Duration> = None;
         for (index, endpoint_id) in endpoint_ids.into_iter().enumerate() {
             let remote = match (hint, peer) {
                 (None, SessionPeer::Member(peer_account_id)) => ordinary_member_destination(
@@ -5302,14 +5312,19 @@ pub(super) async fn run_outbound_attempt(
                         OutboundAttemptFailure::PeerLacksProtocol(block) => {
                             so_far.map(|so_far| so_far.min(block))
                         }
+                        OutboundAttemptFailure::Busy(retry_after) => {
+                            busy = Some(busy.map_or(retry_after, |busy| busy.max(retry_after)));
+                            None
+                        }
                         OutboundAttemptFailure::Other => None,
                     });
                 }
             }
         }
-        Err(match blocked.flatten() {
-            Some(block) => OutboundAttemptFailure::PeerLacksProtocol(block),
-            None => OutboundAttemptFailure::Other,
+        Err(match (blocked.flatten(), busy) {
+            (Some(block), _) => OutboundAttemptFailure::PeerLacksProtocol(block),
+            (None, Some(retry_after)) => OutboundAttemptFailure::Busy(retry_after),
+            (None, None) => OutboundAttemptFailure::Other,
         })
     };
     let outcome = allowance
@@ -5440,7 +5455,11 @@ async fn dial_and_handshake(
     let session =
         scoped_session_initiate_within(app, Arc::clone(&link), key.0, device, now_ms, allowance)
             .await
-            .map_err(|_| OutboundAttemptFailure::Other)?;
+            .map_err(|error| {
+                error
+                    .busy_retry_after()
+                    .map_or(OutboundAttemptFailure::Other, OutboundAttemptFailure::Busy)
+            })?;
     let answered = SessionPeer::of(
         session.peer_account_id,
         session.peer_device_id,
@@ -5476,6 +5495,9 @@ async fn ordinary_attempt_outcome(
         Ok(handle) => OutboundAttemptOutcome::Ordinary(Some(handle)),
         Err(OutboundAttemptFailure::PeerLacksProtocol(block)) => {
             OutboundAttemptOutcome::OrdinaryPeerLacksProtocol(block)
+        }
+        Err(OutboundAttemptFailure::Busy(retry_after)) => {
+            OutboundAttemptOutcome::OrdinaryBusy(retry_after)
         }
         Err(OutboundAttemptFailure::Other) => OutboundAttemptOutcome::Ordinary(None),
     }

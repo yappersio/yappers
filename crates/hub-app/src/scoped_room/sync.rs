@@ -2335,6 +2335,7 @@ async fn handle_inbound_frame(
                 app,
                 room_id,
                 peer_account_id,
+                peer_endpoint_id,
                 account_id,
                 nonce,
                 page,
@@ -3090,10 +3091,12 @@ pub(super) fn handle_authority_unavailable(
 /// protocol violation: the caller closes the session over the propagated
 /// error, and nothing about it is ever persisted. `pub(super)` so
 /// `sync_tests` can exercise validation and persistence directly.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_authority_response_page(
     app: &Arc<HubApp>,
     room_id: RoomId,
     _peer_account_id: AccountId,
+    peer_endpoint_id: IrohEndpointId,
     account_id: AccountId,
     nonce: RoomScopedAuthorityRequestNonce,
     page: RoomScopedAuthorityResponsePage,
@@ -3115,6 +3118,30 @@ pub(super) fn handle_authority_response_page(
         // other unsolicited/duplicate reply in this session extends.
         authority_relay.requests.insert(account_id, pending);
         return Ok(false);
+    }
+    // Audit NET-02 follow-up: the answer's first page reserves its declared
+    // closure in the app's authority reception budget before anything of it
+    // is kept, held until the request ends. No room now drops the request
+    // without waiting -- its later pages are ignored as stray -- and the
+    // next anti-entropy round asks again (`retry_stale_authority_requests`).
+    if pending.reservation.is_none() {
+        let declared = u64::from(page.commitment.aggregate_closure_byte_count);
+        match app
+            .scoped_room_runtime
+            .authority_reception()
+            .try_reserve(peer_endpoint_id, declared)
+        {
+            Some(reservation) => pending.reservation = Some(reservation),
+            None => {
+                tracing::debug!(
+                    room = ?room_id,
+                    account = ?account_id,
+                    declared,
+                    "scoped sync: no room to receive a relayed authority now; asking again later"
+                );
+                return Ok(false);
+            }
+        }
     }
     // Audit NET-02: held to the scoped authority contract page by page, the
     // same assembly the handshake reads its peer's closure with.
@@ -6910,11 +6937,14 @@ impl ChaseBudget {
 /// "Account authority relay". `pub(super)` (struct and fields) so
 /// `sync_tests` can construct one directly to exercise
 /// [`handle_authority_response_page`] without needing a real peer.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct PendingAuthorityRequest {
     pub(super) nonce: RoomScopedAuthorityRequestNonce,
     /// The answer's pages so far, held to the scoped authority contract.
     pub(super) assembly: RoomScopedAuthorityAssembly,
+    /// The answer's room in the app's authority reception budget, from its
+    /// first page on.
+    pub(super) reservation: Option<super::authority_budget::AuthorityReservation>,
 }
 
 impl PendingAuthorityRequest {
@@ -6926,6 +6956,7 @@ impl PendingAuthorityRequest {
         Self {
             nonce,
             assembly: RoomScopedAuthorityAssembly::new(),
+            reservation: None,
         }
     }
 }

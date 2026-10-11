@@ -53,6 +53,7 @@ use super::{
     scoped_session_initiate,
 };
 
+mod authority_budget_tests;
 mod authority_contract_tests;
 mod authority_exchange_tests;
 

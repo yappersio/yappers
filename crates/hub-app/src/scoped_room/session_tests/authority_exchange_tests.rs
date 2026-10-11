@@ -35,7 +35,7 @@ const PROGRESS_BOUND: Duration = Duration::from_secs(1);
 /// to `account`'s own stored governance -- what pairing a device and later
 /// removing it leaves behind -- so its authority closure grows by
 /// `2 * pairs` envelopes while its active devices stay as they were.
-fn grow_governance(account: &TestAccount, pairs: usize) {
+pub(super) fn grow_governance(account: &TestAccount, pairs: usize) {
     let account_id = account.account_id();
     let store = account.app.store();
     let root = unlock_root(account);

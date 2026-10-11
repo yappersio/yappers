@@ -3824,6 +3824,7 @@ async fn forged_authority_response_closes_protocol_and_persists_nothing() {
         &c.app,
         room_id,
         author_account,
+        hub_core::ids::IrohEndpointId::from_bytes([81; 32]),
         author_account,
         nonce,
         page,
@@ -3846,6 +3847,93 @@ async fn forged_authority_response_closes_protocol_and_persists_nothing() {
             .is_none(),
         "a forged response must persist nothing"
     );
+}
+
+/// Audit NET-02 follow-up: a relayed authority finding no room in the app's
+/// authority reception budget is dropped at its first page without closing
+/// the session -- its request ends, and a later anti-entropy round asks
+/// again -- and once room frees, the same answer is received and kept.
+#[tokio::test]
+async fn a_relayed_authority_without_budget_room_is_asked_again_later() {
+    const MIB: u64 = 1_024 * 1_024;
+    let author = TestAccount::create("budget-relay-author").await;
+    let c = TestAccount::create("budget-relay-c").await;
+    let room_id = RoomId::from_bytes([56; 32]);
+    let author_account = author.account_id();
+    let authority = author
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("author's own local authority");
+    let page = || RoomScopedAuthorityResponsePage {
+        commitment: authority.commitment().clone(),
+        envelopes: RoomScopedAuthorityEnvelopes::new(authority.governance_envelopes().to_vec())
+            .expect("bound the author's own envelopes"),
+        page_index: 0,
+        last: true,
+    };
+    let peer_endpoint = hub_core::ids::IrohEndpointId::from_bytes([83; 32]);
+    let nonce = RoomScopedAuthorityRequestNonce::from_bytes([82; 32]);
+    let budget = c.app.scoped_room_runtime.authority_reception();
+    // The whole budget held elsewhere, small lane included.
+    let fillers = (0..=17_u8)
+        .map(|index| {
+            let bytes = match index {
+                0 => 64 * MIB,
+                1 => 16 * MIB,
+                _ => MIB,
+            };
+            budget
+                .try_reserve(
+                    hub_core::ids::IrohEndpointId::from_bytes([index; 32]),
+                    bytes,
+                )
+                .expect("an empty budget takes it")
+        })
+        .collect::<Vec<_>>();
+
+    let mut relay = sync::AuthorityRelayState::default();
+    relay
+        .requests
+        .insert(author_account, sync::PendingAuthorityRequest::new(nonce));
+    let result = sync::handle_authority_response_page(
+        &c.app,
+        room_id,
+        author_account,
+        peer_endpoint,
+        author_account,
+        nonce,
+        page(),
+        &mut relay,
+    );
+    assert!(
+        matches!(result, Ok(false)),
+        "no room is no error: {result:?}"
+    );
+    assert!(
+        relay.requests.is_empty(),
+        "the request ends, to be asked again"
+    );
+
+    drop(fillers);
+    relay
+        .requests
+        .insert(author_account, sync::PendingAuthorityRequest::new(nonce));
+    let result = sync::handle_authority_response_page(
+        &c.app,
+        room_id,
+        author_account,
+        peer_endpoint,
+        author_account,
+        nonce,
+        page(),
+        &mut relay,
+    );
+    assert!(
+        matches!(result, Ok(true)),
+        "with room the answer is kept: {result:?}"
+    );
+    assert_eq!(budget.held(), 0, "the completed answer gave its room back");
 }
 
 // ---------------------------------------------------------------------------
