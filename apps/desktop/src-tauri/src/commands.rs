@@ -472,6 +472,8 @@ fn delivery_retry_diagnostic(
             hub_app::DeliveryRetryTrigger::EndpointAddressChanged => "endpoint_address_changed",
             hub_app::DeliveryRetryTrigger::RecoveryCoalesced => "recovery_coalesced",
             hub_app::DeliveryRetryTrigger::Manual => "manual",
+            hub_app::DeliveryRetryTrigger::NewWork => "new_work",
+            hub_app::DeliveryRetryTrigger::Continue => "continue",
         },
         routes_considered: report.routes_considered,
         attempted: report.attempted,

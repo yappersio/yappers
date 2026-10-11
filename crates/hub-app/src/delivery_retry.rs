@@ -155,6 +155,10 @@ pub struct DeliveryRetryReport {
     pub unsupported: u32,
     pub mailbox_acknowledged: u32,
     pub mailbox_failed: u32,
+    /// Swarm spam run 3: deliveries whose direct dials all failed before
+    /// reaching any device of the peer: the peer is unreachable now, which
+    /// the retry runtime keeps per peer ([`DeliveryRetryBatch::with_skip_direct`]).
+    pub direct_unreachable: u32,
     pub(crate) exact_outcome: Option<ExactDeliveryRetryOutcome>,
 }
 
@@ -341,6 +345,9 @@ enum DirectFanOutExit {
 struct DirectFanOutOutcome {
     attempted: bool,
     delivered: bool,
+    /// Some dial reached a device of the peer, or failed for a reason other
+    /// than reaching it (its authority, an unsupported packet).
+    reached: bool,
     diagnostic_outcome: LocalDiagnosticOutcome,
     exact_failure: Option<ExactDeliveryFailure>,
     /// The pending delivery as the last undelivered result found it.
@@ -445,6 +452,7 @@ pub(crate) struct DeliveryRetryBatch {
     delivery_id: Option<DeliveryId>,
     owned_removals_only: bool,
     mailbox_only: bool,
+    skip_direct: bool,
 }
 
 impl DeliveryRetryBatch {
@@ -456,7 +464,20 @@ impl DeliveryRetryBatch {
             delivery_id: None,
             owned_removals_only: false,
             mailbox_only: false,
+            skip_direct: false,
         }
+    }
+
+    /// Swarm spam run 3: the peer is known unreachable, so this batch dials
+    /// none of its devices -- neither the delivery nor a manifest refresh --
+    /// and only leaves each delivery in the peer's mailbox; a delivery with a
+    /// current copy there is only deferred. The first failed mailbox submit
+    /// ends the batch, so the mailbox's quotas and rate limits are met with
+    /// the deliveries' own backoff. Direct delivery comes back with the peer
+    /// (its receipts settle what the mailbox already holds).
+    pub(crate) const fn with_skip_direct(mut self, skip: bool) -> Self {
+        self.skip_direct = skip;
+        self
     }
 
     pub(crate) const fn with_mailbox_only(mut self, restricted: bool) -> Self {
@@ -481,6 +502,7 @@ impl DeliveryRetryBatch {
             delivery_id: Some(delivery_id),
             owned_removals_only: false,
             mailbox_only: false,
+            skip_direct: false,
         }
     }
 }
@@ -495,6 +517,15 @@ enum DirectSendFailure {
 }
 
 impl DirectSendFailure {
+    /// Whether the dial failed to reach the peer's device at all (the
+    /// transport, a deadline), as opposed to an answer or a local refusal.
+    const fn is_unreachable(&self) -> bool {
+        matches!(
+            self,
+            Self::Deadline | Self::FriendControl(_) | Self::FriendPacket(_)
+        )
+    }
+
     fn diagnostic(&self, lane: ExactDeliveryLane) -> ExactDeliveryFailure {
         let (stage, code) = match self {
             Self::Authority => (ExactDeliveryFailureStage::RouteAuthority, 1),
@@ -1017,7 +1048,11 @@ impl<'app> DeliveryRetry<'app> {
             delivery_id,
             owned_removals_only,
             mailbox_only: restricted_mailbox_only,
+            skip_direct,
         } = batch;
+        // Swarm spam run 3: once one delivery of this batch found the peer
+        // unreachable, the rest go to its mailbox without dialing it again.
+        let mut skip_direct = skip_direct;
         let DeliveryRetryTarget {
             destination,
             mailbox,
@@ -1242,7 +1277,7 @@ impl<'app> DeliveryRetry<'app> {
                 }
                 Err(error) => return Err(error),
             }
-            let direct_candidates = if mailbox_only {
+            let direct_candidates = if mailbox_only || skip_direct {
                 Vec::new()
             } else if let Some(refresh) = refresh {
                 refresh
@@ -1300,6 +1335,10 @@ impl<'app> DeliveryRetry<'app> {
             if !fan_out.attempted && !mailbox_only {
                 replace_exact_attempt_failure(&mut exact_failure, exact_lane, None, Some(50));
             }
+            if fan_out.attempted && !fan_out.reached {
+                report.direct_unreachable = report.direct_unreachable.saturating_add(1);
+                skip_direct = true;
+            }
             #[cfg(test)]
             if let Some(hook) = &self.after_direct_hook {
                 hook(delivery_id);
@@ -1309,7 +1348,9 @@ impl<'app> DeliveryRetry<'app> {
             // on both sides, which a friend request or decision in flight
             // lacks, so control packets refresh only above, from a manifest
             // this device learned otherwise.
+            // A peer no dial reached answers no manifest refresh either.
             if !mailbox_only
+                && !skip_direct
                 && let Some(refresh) = refresh.filter(|_| envelope.kind == PacketKind::GENERIC)
             {
                 let before = current_peer_manifest_id(self.app, peer_account)?;
@@ -1492,6 +1533,7 @@ impl<'app> DeliveryRetry<'app> {
                     exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
                 continue;
             };
+            let mailbox_refused = matches!(mailbox_result, Ok(MailboxMaintenance::Failed) | Err(_));
             match mailbox_result {
                 Ok(MailboxMaintenance::NotDue) => {}
                 Ok(MailboxMaintenance::Acknowledged(copy)) => {
@@ -1514,6 +1556,11 @@ impl<'app> DeliveryRetry<'app> {
                 |failure| Some(ExactDeliveryRetryOutcome::Failed(failure)),
             );
             drop(guard);
+            if skip_direct && mailbox_refused {
+                // The mailbox turned one down -- a rate limit, a full inbox,
+                // no route: the rest wait for their own retries.
+                break;
+            }
         }
         debug_assert!(exact_lane.is_none() || report.exact_outcome.is_some());
         if report.delivered > 0 {
@@ -1627,6 +1674,7 @@ impl<'app> DeliveryRetry<'app> {
         let mut outcome = DirectFanOutOutcome {
             attempted: false,
             delivered: false,
+            reached: false,
             diagnostic_outcome: LocalDiagnosticOutcome::TransportError,
             exact_failure: None,
             latest: None,
@@ -1653,6 +1701,10 @@ impl<'app> DeliveryRetry<'app> {
                 });
             };
             outcome.attempted = true;
+            outcome.reached |= match &direct_attempt {
+                Ok(_) => true,
+                Err(error) => !error.is_unreachable(),
+            };
             let (receipt, transport_failure) = match direct_attempt {
                 Ok(receipt) => (receipt, None),
                 Err(error) => (None, exact_lane.map(|lane| error.diagnostic(lane))),

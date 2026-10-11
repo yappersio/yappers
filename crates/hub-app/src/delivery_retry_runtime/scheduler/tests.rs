@@ -6,8 +6,9 @@ use super::super::{
     ExactDeliveryRetryDiagnostics,
 };
 use super::{
-    MAX_CANDIDATES_PER_CLASS_QUANTUM, PeerOwnerQueue, merge_report, publish_snapshot,
-    run_cancellable_peer_work,
+    MAX_CANDIDATES_PER_CLASS_QUANTUM, PEER_DIRECT_RETRY_CAP, PEER_DIRECT_RETRY_FIRST,
+    PeerDirectBackoffs, PeerOwnerQueue, merge_report, observe_peer_flush, publish_snapshot,
+    run_cancellable_peer_work, skips_direct,
 };
 
 #[test]
@@ -441,4 +442,114 @@ fn backoff_representative_prefers_earliest_deadline() {
     assert_eq!(left.exact, right.exact);
     assert_eq!(left.exact.backoff_waiting, 2);
     assert_eq!(left.exact.representative_backoff, Some(urgent));
+}
+
+/// Swarm spam run 3: direct delivery to a peer is retried on one backoff per
+/// peer. A flush whose dials reach no device of the peer starts or grows it
+/// and asks for the next flush at once, which fills the peer's mailbox; a
+/// full mailbox batch asks for the next; a delivered packet ends the backoff
+/// and asks for a flush of everything pending, whose receipts settle what
+/// the mailbox holds; a flush that found nothing due, or met a refusal,
+/// asks for nothing.
+#[tokio::test(start_paused = true)]
+async fn the_peer_backoff_follows_what_each_flush_saw() {
+    let key = (
+        AccountId::from_bytes([1; 32]),
+        AccountId::from_bytes([2; 32]),
+    );
+    let mut backoffs = PeerDirectBackoffs::new();
+    let unreachable = DeliveryRetryRuntimeReport {
+        attempted: 1,
+        deferred: 1,
+        direct_unreachable: 1,
+        ..DeliveryRetryRuntimeReport::default()
+    };
+
+    let next = Some(DeliveryRetryTrigger::Continue);
+    assert_eq!(
+        observe_peer_flush(&mut backoffs, key, false, &unreachable),
+        next
+    );
+    let first = backoffs[&key];
+    assert_eq!(first.failures, 1);
+    let wait = first.retry_at - tokio::time::Instant::now();
+    assert!(wait >= PEER_DIRECT_RETRY_FIRST / 2 && wait <= PEER_DIRECT_RETRY_FIRST);
+    assert!(skips_direct(&backoffs, &key));
+
+    let mailboxed = DeliveryRetryRuntimeReport {
+        deferred: 16,
+        mailbox_acknowledged: 16,
+        ..DeliveryRetryRuntimeReport::default()
+    };
+    assert_eq!(
+        observe_peer_flush(&mut backoffs, key, true, &mailboxed),
+        next
+    );
+    assert_eq!(backoffs[&key].failures, 1, "a mailbox batch dials nothing");
+    assert_eq!(
+        observe_peer_flush(
+            &mut backoffs,
+            key,
+            true,
+            &DeliveryRetryRuntimeReport::default()
+        ),
+        None
+    );
+    assert_eq!(
+        observe_peer_flush(
+            &mut backoffs,
+            key,
+            true,
+            &DeliveryRetryRuntimeReport {
+                deferred: 3,
+                mailbox_failed: 1,
+                ..DeliveryRetryRuntimeReport::default()
+            }
+        ),
+        None
+    );
+
+    // The backoff ends; the next dial fails again and doubles it, up to its cap.
+    tokio::time::advance(PEER_DIRECT_RETRY_FIRST).await;
+    assert!(!skips_direct(&backoffs, &key));
+    assert_eq!(
+        observe_peer_flush(&mut backoffs, key, false, &unreachable),
+        next
+    );
+    let second = backoffs[&key];
+    assert_eq!(second.failures, 2);
+    let wait = second.retry_at - tokio::time::Instant::now();
+    assert!(wait >= PEER_DIRECT_RETRY_FIRST && wait <= PEER_DIRECT_RETRY_FIRST * 2);
+    for _ in 0..20 {
+        observe_peer_flush(&mut backoffs, key, false, &unreachable);
+    }
+    assert!(backoffs[&key].retry_at - tokio::time::Instant::now() <= PEER_DIRECT_RETRY_CAP);
+
+    // A delivered packet shows the peer reachable.
+    assert_eq!(
+        observe_peer_flush(
+            &mut backoffs,
+            key,
+            false,
+            &DeliveryRetryRuntimeReport {
+                attempted: 1,
+                delivered: 1,
+                ..DeliveryRetryRuntimeReport::default()
+            }
+        ),
+        Some(DeliveryRetryTrigger::RecoveryCoalesced)
+    );
+    assert!(backoffs.is_empty());
+    assert!(!skips_direct(&backoffs, &key));
+}
+
+#[test]
+fn new_work_and_continuations_take_only_due_deliveries() {
+    for trigger in [
+        DeliveryRetryTrigger::NewWork,
+        DeliveryRetryTrigger::Continue,
+    ] {
+        assert!(!trigger.resets_backoff(), "{trigger:?}");
+    }
+    assert!(DeliveryRetryTrigger::RecoveryCoalesced.resets_backoff());
 }

@@ -23,6 +23,15 @@ use super::mailbox_recovery::MailboxRecoveryAttachment;
 
 const MAX_ROUTES_PER_TRIGGER: usize = 8;
 const MAX_CANDIDATES_PER_CLASS_QUANTUM: usize = 1;
+/// Swarm spam run 3: how many due deliveries one flush leaves in the
+/// mailbox of a peer known unreachable; a full batch is followed by the next
+/// at once ([`DeliveryRetryTrigger::Continue`]).
+const MAX_MAILBOX_DELIVERIES_PER_FLUSH: usize = 16;
+/// Swarm spam run 3: the first wait before a peer whose devices no dial
+/// reached is dialed again, and the most it grows to. One wait per peer, not
+/// per delivery: meanwhile its deliveries go to its mailbox.
+const PEER_DIRECT_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(10);
+const PEER_DIRECT_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 const MAX_PENDING_EXPLICIT_DELIVERIES: usize = 64;
 const MAX_PENDING_INDEX_ROWS_PER_TURN: usize = 128;
 type RetryRouteKey = (AccountId, AccountId);
@@ -226,6 +235,64 @@ fn initial_route_map(
     Ok(indexed)
 }
 
+/// Swarm spam run 3: a peer no dial reached lately, and when it is dialed
+/// again ([`PEER_DIRECT_RETRY_FIRST`]). Until then its flushes only fill its
+/// mailbox ([`crate::DeliveryRetryBatch::with_skip_direct`]). Seeing the peer
+/// reachable -- a wake from its own contact, a delivered packet, a changed
+/// route or local address -- ends it.
+#[derive(Clone, Copy, Debug)]
+struct PeerDirectBackoff {
+    failures: u32,
+    retry_at: tokio::time::Instant,
+}
+
+type PeerDirectBackoffs = BTreeMap<RetryRouteKey, PeerDirectBackoff>;
+
+fn skips_direct(peer_backoff: &PeerDirectBackoffs, key: &RetryRouteKey) -> bool {
+    peer_backoff
+        .get(key)
+        .is_some_and(|backoff| tokio::time::Instant::now() < backoff.retry_at)
+}
+
+/// Takes what one finished flush of `key` showed of the peer's reachability
+/// into `peer_backoff`, and says which flush follows at once, if any. A
+/// delivered packet shows the peer reachable: the next flush takes its
+/// pending deliveries whatever their own backoff, so those its mailbox holds
+/// settle through the peer's receipts. A peer that turned out unreachable,
+/// or a mailbox batch that met no refusal, is followed by the next mailbox
+/// batch. A flush that found nothing due, or failed, asks for nothing.
+fn observe_peer_flush(
+    peer_backoff: &mut PeerDirectBackoffs,
+    key: RetryRouteKey,
+    skip_direct: bool,
+    report: &DeliveryRetryRuntimeReport,
+) -> Option<DeliveryRetryTrigger> {
+    if report.delivered > 0 {
+        peer_backoff.remove(&key);
+        return Some(DeliveryRetryTrigger::RecoveryCoalesced);
+    }
+    if report.direct_unreachable > 0 {
+        let failures = peer_backoff
+            .get(&key)
+            .map_or(1, |backoff| backoff.failures.saturating_add(1));
+        let delay = crate::account_network_runtime::jittered_retry_delay(
+            failures,
+            PEER_DIRECT_RETRY_FIRST,
+            PEER_DIRECT_RETRY_CAP,
+        );
+        peer_backoff.insert(
+            key,
+            PeerDirectBackoff {
+                failures,
+                retry_at: tokio::time::Instant::now() + delay,
+            },
+        );
+        return Some(DeliveryRetryTrigger::Continue);
+    }
+    (skip_direct && report.deferred > 0 && report.mailbox_failed == 0 && report.failed_routes == 0)
+        .then_some(DeliveryRetryTrigger::Continue)
+}
+
 #[derive(Default)]
 struct PeerOwnerQueue {
     queue: VecDeque<RetryRouteKey>,
@@ -305,6 +372,7 @@ struct ActiveBatch {
 struct PeerFlushCompletion {
     key: RetryRouteKey,
     trigger: DeliveryRetryTrigger,
+    skip_direct: bool,
     explicit_delivery: Option<DeliveryId>,
     cancelled: bool,
     report: DeliveryRetryRuntimeReport,
@@ -340,6 +408,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
     }
     let mut flushes = tokio::task::JoinSet::new();
     let mut owners = PeerOwnerQueue::default();
+    let mut peer_backoff = PeerDirectBackoffs::new();
     let mut active_cancellations = BTreeMap::new();
     let mut remove_waiters = BTreeMap::<RetryRouteKey, Vec<oneshot::Sender<bool>>>::new();
     let startup_keys = routes.keys().copied().collect::<BTreeSet<_>>();
@@ -369,6 +438,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
         &routes,
         &explicit_retries,
         &mut active_cancellations,
+        &peer_backoff,
         config,
     );
     loop {
@@ -392,6 +462,9 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         if routes.insert(key, *route).is_none() {
                             selector.add(key);
                         }
+                        if changed {
+                            peer_backoff.remove(&key);
+                        }
                         Ok(changed)
                     };
                     let _ = reply.send(result);
@@ -403,6 +476,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     if removed {
                         selector.remove(key);
                         owners.remove(&key);
+                        peer_backoff.remove(&key);
                         finish_batch_key(&mut active_batches, key, None);
                         fail_explicit_route(&mut explicit_retries, key);
                         if let Some(cancel) = active_cancellations.remove(&key) {
@@ -445,6 +519,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                             &routes,
                             &explicit_retries,
                             &mut active_cancellations,
+        &peer_backoff,
                             now_ms,
                             config,
                         );
@@ -488,6 +563,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                                 &routes,
                                 &explicit_retries,
                                 &mut active_cancellations,
+        &peer_backoff,
                                 config,
                             );
                         }
@@ -518,7 +594,12 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 Ok(wake) => {
                     let key = (wake.local_account, wake.peer_account);
                     if routes.contains_key(&key) {
-                        owners.queue([key], DeliveryRetryTrigger::RecoveryCoalesced);
+                        if wake.peer_seen {
+                            peer_backoff.remove(&key);
+                            owners.queue([key], DeliveryRetryTrigger::RecoveryCoalesced);
+                        } else {
+                            owners.queue([key], DeliveryRetryTrigger::NewWork);
+                        }
                     }
                     spawn_available_peer_owners(
                         &mut flushes,
@@ -528,10 +609,13 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         &routes,
                         &explicit_retries,
                         &mut active_cancellations,
+        &peer_backoff,
                         config,
                     );
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    // A lost wake may have been a peer seen reachable.
+                    peer_backoff.clear();
                     selector.recover_all(DeliveryRetryTrigger::RecoveryCoalesced);
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
@@ -539,6 +623,9 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
             changed = wait_for_endpoint_addr_change(&endpoint, observed_addr.clone()) => {
                 let Some(changed) = changed else { return; };
                 observed_addr = changed;
+                // This device's own network changed: every peer may be
+                // reachable again.
+                peer_backoff.clear();
                 selector.recover_all(DeliveryRetryTrigger::EndpointAddressChanged);
             },
             _ = tokio::task::yield_now(), if !selector.recovery.is_empty() => {
@@ -561,6 +648,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     &routes,
                     &explicit_retries,
                     &mut active_cancellations,
+        &peer_backoff,
                     config,
                 );
             },
@@ -588,6 +676,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         &routes,
                         &explicit_retries,
                         &mut active_cancellations,
+        &peer_backoff,
                         config,
                     );
                 }
@@ -599,6 +688,22 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     }
                     active_cancellations.remove(&completed.key);
                     owners.complete(completed.key);
+                    let follow_up = if completed.cancelled {
+                        None
+                    } else {
+                        observe_peer_flush(
+                            &mut peer_backoff,
+                            completed.key,
+                            completed.skip_direct,
+                            &completed.report,
+                        )
+                    };
+                    if let Some(trigger) = follow_up
+                        && completed.explicit_delivery.is_none()
+                        && routes.contains_key(&completed.key)
+                    {
+                        owners.queue([completed.key], trigger);
+                    }
                     if completed.cancelled {
                         finish_batch_key(&mut active_batches, completed.key, None);
                     } else if let Some(delivery_id) = completed.explicit_delivery {
@@ -632,6 +737,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     &routes,
                     &explicit_retries,
                     &mut active_cancellations,
+        &peer_backoff,
                     config,
                 );
             },
@@ -648,6 +754,7 @@ fn spawn_available_peer_owners(
     routes: &BTreeMap<RetryRouteKey, DeliveryRetryRoute>,
     explicit_retries: &BTreeMap<(RetryRouteKey, DeliveryId), ExplicitRetryRequest>,
     active_cancellations: &mut BTreeMap<RetryRouteKey, oneshot::Sender<()>>,
+    peer_backoff: &PeerDirectBackoffs,
     config: DeliveryRetryRuntimeConfig,
 ) {
     spawn_available_peer_owners_at(
@@ -658,6 +765,7 @@ fn spawn_available_peer_owners(
         routes,
         explicit_retries,
         active_cancellations,
+        peer_backoff,
         unix_now_ms_saturating(),
         config,
     );
@@ -672,6 +780,7 @@ fn spawn_available_peer_owners_at(
     routes: &BTreeMap<RetryRouteKey, DeliveryRetryRoute>,
     explicit_retries: &BTreeMap<(RetryRouteKey, DeliveryId), ExplicitRetryRequest>,
     active_cancellations: &mut BTreeMap<RetryRouteKey, oneshot::Sender<()>>,
+    peer_backoff: &PeerDirectBackoffs,
     now_ms: u64,
     config: DeliveryRetryRuntimeConfig,
 ) {
@@ -686,6 +795,9 @@ fn spawn_available_peer_owners_at(
         if explicit.is_some() {
             owners.queue([key], trigger);
         }
+        // A delivery the person retries by hand is dialed whatever the peer's
+        // backoff.
+        let skip_direct = explicit.is_none() && skips_direct(peer_backoff, &key);
         let app = Arc::clone(app);
         let endpoint = endpoint.clone();
         let (cancel, cancelled) = oneshot::channel();
@@ -713,6 +825,7 @@ fn spawn_available_peer_owners_at(
                             now_ms,
                             config,
                             trigger.resets_backoff(),
+                            skip_direct,
                         )
                         .await
                     }
@@ -722,6 +835,7 @@ fn spawn_available_peer_owners_at(
             PeerFlushCompletion {
                 key,
                 trigger,
+                skip_direct,
                 explicit_delivery: explicit.map(|(delivery_id, _)| delivery_id),
                 cancelled: was_cancelled,
                 report,
@@ -831,6 +945,9 @@ fn merge_report(total: &mut DeliveryRetryRuntimeReport, report: DeliveryRetryRun
         .mailbox_acknowledged
         .saturating_add(report.mailbox_acknowledged);
     total.mailbox_failed = total.mailbox_failed.saturating_add(report.mailbox_failed);
+    total.direct_unreachable = total
+        .direct_unreachable
+        .saturating_add(report.direct_unreachable);
     total.failed_routes = total.failed_routes.saturating_add(report.failed_routes);
     total.exact.merge(report.exact);
 }
@@ -847,6 +964,9 @@ fn merge_generic_delivery_report(
         .mailbox_acknowledged
         .saturating_add(report.mailbox_acknowledged);
     total.mailbox_failed = total.mailbox_failed.saturating_add(report.mailbox_failed);
+    total.direct_unreachable = total
+        .direct_unreachable
+        .saturating_add(report.direct_unreachable);
     total.exact.absorb_report(report);
 }
 
@@ -857,8 +977,21 @@ async fn flush_routes(
     now_ms: u64,
     config: DeliveryRetryRuntimeConfig,
     reset_backoff: bool,
+    skip_direct: bool,
 ) -> DeliveryRetryRuntimeReport {
-    let class_limit = config.batch_limit.min(MAX_CANDIDATES_PER_CLASS_QUANTUM);
+    // Swarm spam run 3: a peer known unreachable gets its due deliveries left
+    // in its mailbox in batches, its pending ones dialed no more one by one.
+    let (class_limit, reset_backoff) = if skip_direct {
+        (
+            config.batch_limit.min(MAX_MAILBOX_DELIVERIES_PER_FLUSH),
+            false,
+        )
+    } else {
+        (
+            config.batch_limit.min(MAX_CANDIDATES_PER_CLASS_QUANTUM),
+            reset_backoff,
+        )
+    };
     let mut report = DeliveryRetryRuntimeReport {
         routes_considered: u32::try_from(routes.len()).unwrap_or(u32::MAX),
         ..DeliveryRetryRuntimeReport::default()
@@ -870,7 +1003,14 @@ async fn flush_routes(
         attempts.spawn(async move {
             let retry = app.delivery_retry().with_policy(config.policy);
             route
-                .flush(&retry, &endpoint, now_ms, class_limit, reset_backoff)
+                .flush(
+                    &retry,
+                    &endpoint,
+                    now_ms,
+                    class_limit,
+                    reset_backoff,
+                    skip_direct,
+                )
                 .await
         });
     }

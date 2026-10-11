@@ -1079,6 +1079,159 @@ async fn a_request_to_an_account_that_blocked_the_sender_stays_blocked() {
 
 /// An always-on mailbox, as the operator runs one, keeping its state in
 /// `directory`.
+/// Swarm spam run 3: a burst of DMs to a friend that went offline reached
+/// its mailbox one at a time -- a direct dial, a manifest refresh dial, then
+/// the mailbox, and the next sweep dialed again what the mailbox already
+/// held -- so 0 to 4 of 80 got there while the friend was away, and nothing
+/// once the sender went offline too. Now the first failed dial marks the
+/// friend unreachable, the rest go to its mailbox in batches without a dial,
+/// and the friend, back while the sender is gone, finds every one there,
+/// each once.
+#[tokio::test]
+async fn a_burst_to_an_offline_friend_reaches_its_mailbox_while_the_sender_is_gone() {
+    const BURST: usize = 24;
+    // One unreachable dial (about 30 s to a closed local endpoint) and then
+    // the mailbox batches; one dial per delivery took far longer.
+    const MAILBOX_WAIT: Duration = Duration::from_secs(120);
+
+    tokio::time::timeout(Duration::from_secs(300), async {
+        let mailbox_directory = tempfile::tempdir().unwrap();
+        let mailbox = start_mailbox(mailbox_directory.path()).await;
+        let route = DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+        let directory_a = tempfile::tempdir().unwrap();
+        let directory_b = tempfile::tempdir().unwrap();
+        let (app_a, account_a) = import_account(directory_a.path(), ACCOUNT_A_MNEMONIC);
+        let (app_b, account_b) = import_account(directory_b.path(), ACCOUNT_B_MNEMONIC);
+        // The sender runs the production retry settings: a five-second sweep
+        // and the default per-delivery backoff.
+        let mut network_a =
+            start_network(&app_a, &route, AccountNetworkRuntimeConfig::default()).await;
+        let mut network_b = start_network(&app_b, &route, prompt_config()).await;
+
+        let invite_b = network_b
+            .prepare_friend_invite(current_time_ms())
+            .await
+            .unwrap()
+            .friend_invite;
+        let requested = network_a
+            .request_friend_invite(invite_b, display_name("Account A"), None, current_time_ms())
+            .await
+            .unwrap();
+        wait_for_contact(&app_b, account_b, account_a, AccountContactState::Pending).await;
+        network_b
+            .accept_friend(requested.delivery.request_id, current_time_ms())
+            .await
+            .unwrap();
+        wait_for_contact(&app_a, account_a, account_b, AccountContactState::Accepted).await;
+        network_a.refresh_after_mutation().await.unwrap();
+        assert_eq!(network_a.route_report().unwrap().delivery_routes, 1);
+
+        network_b.shutdown().await.unwrap();
+        let device_a = unlock_device(&app_a, account_a).await;
+        let content_type = ContentType::new("text/plain; charset=utf-8".to_owned()).unwrap();
+        let sent_at = std::time::Instant::now();
+        let mut deliveries = Vec::with_capacity(BURST);
+        for index in 0..BURST {
+            let payload = format!("burst {index} to an offline friend");
+            let queued = hub_app::enqueue_friend_packet_for_retry(
+                &app_a,
+                &device_a,
+                account_a,
+                account_b,
+                content_type.clone(),
+                payload.as_bytes(),
+                current_time_ms(),
+            )
+            .unwrap();
+            deliveries.push((queued.delivery_id, queued.packet_id));
+        }
+
+        let mut mailboxed = 0;
+        let reached = tokio::time::timeout(MAILBOX_WAIT, async {
+            loop {
+                mailboxed = deliveries
+                    .iter()
+                    .filter(|(delivery_id, _)| {
+                        app_a
+                            .store()
+                            .outbox()
+                            .get(*delivery_id)
+                            .unwrap()
+                            .is_some_and(|delivery| delivery.mailbox_copy.is_some())
+                    })
+                    .count();
+                if mailboxed == BURST {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        eprintln!(
+            "burst_to_offline_friend mailboxed={mailboxed} of {BURST} elapsed_ms={}",
+            sent_at.elapsed().as_millis()
+        );
+        assert!(
+            reached.is_ok(),
+            "every DM of the burst must reach the mailbox within {MAILBOX_WAIT:?}"
+        );
+
+        // The sender goes offline before the friend comes back.
+        network_a.shutdown().await.unwrap();
+        let network_b = start_network(&app_b, &route, prompt_config()).await;
+        tokio::time::timeout(CONTACT_WAIT, async {
+            loop {
+                let received = deliveries
+                    .iter()
+                    .filter(|(_, packet_id)| {
+                        app_b
+                            .store()
+                            .inbox()
+                            .lookup_receipt(*packet_id)
+                            .unwrap()
+                            .is_some()
+                    })
+                    .count();
+                if received == BURST {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the friend must find every DM of the burst in its mailbox");
+
+        // Each DM arrived once.
+        let incoming = app_b
+            .activity()
+            .recent(account_b, 50)
+            .unwrap()
+            .into_iter()
+            .filter(|item| item.direction == ActivityDirection::RECEIVED)
+            .map(|item| item.delivery_id)
+            .collect::<Vec<_>>();
+        let mut expected = deliveries
+            .iter()
+            .map(|(delivery_id, _)| *delivery_id)
+            .collect::<Vec<_>>();
+        expected.sort_unstable();
+        let mut unique = incoming.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), incoming.len(), "a DM arrived twice");
+        let burst_incoming = unique
+            .into_iter()
+            .filter(|delivery_id| expected.binary_search(delivery_id).is_ok())
+            .collect::<Vec<_>>();
+        assert_eq!(burst_incoming, expected);
+
+        network_b.shutdown().await.unwrap();
+        mailbox.shutdown().await.unwrap();
+    })
+    .await
+    .expect("the burst to an offline friend must not hang");
+}
+
 async fn start_mailbox(directory: &std::path::Path) -> MailboxService {
     MailboxService::start(
         MailboxServiceConfig::load_or_create(Some(directory), EndpointMode::LocalOnly).unwrap(),

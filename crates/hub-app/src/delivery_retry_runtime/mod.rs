@@ -27,6 +27,9 @@ const WAKE_CAPACITY: usize = 64;
 pub(crate) struct DeliveryRetryWake {
     local_account: AccountId,
     peer_account: AccountId,
+    /// The peer was seen reachable, which ends its direct backoff; else new
+    /// work for it was queued.
+    peer_seen: bool,
 }
 
 pub(crate) struct DeliveryRetryWakeRegistry {
@@ -43,10 +46,11 @@ impl DeliveryRetryWakeRegistry {
         self.sender.subscribe()
     }
 
-    fn signal(&self, local_account: AccountId, peer_account: AccountId) {
+    fn signal(&self, local_account: AccountId, peer_account: AccountId, peer_seen: bool) {
         let _ = self.sender.send(DeliveryRetryWake {
             local_account,
             peer_account,
+            peer_seen,
         });
     }
 }
@@ -61,7 +65,20 @@ impl HubApp {
     /// to 5 minutes. A peer without a route costs a lookup; nothing polls.
     pub(crate) fn signal_delivery_retry(&self, local_account: AccountId, peer_account: AccountId) {
         self.delivery_retry_wakes
-            .signal(local_account, peer_account);
+            .signal(local_account, peer_account, true);
+    }
+
+    /// Swarm spam run 3: new work for `peer_account` was queued. It goes at
+    /// once, but leaves the peer's direct backoff as it is: to a peer known
+    /// unreachable it goes straight to the peer's mailbox, and deliveries
+    /// that already wait there are not dialed again.
+    pub(crate) fn signal_delivery_retry_for_new_work(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+    ) {
+        self.delivery_retry_wakes
+            .signal(local_account, peer_account, false);
     }
 }
 
@@ -374,6 +391,7 @@ impl DeliveryRetryRoute {
         now_ms: u64,
         limit: usize,
         reset_backoff: bool,
+        skip_direct: bool,
     ) -> Result<crate::DeliveryRetryReport, DeliveryRetryError> {
         retry
             .flush_route_configured(
@@ -382,7 +400,8 @@ impl DeliveryRetryRoute {
                 self.manifest_refresh.as_ref(),
                 DeliveryRetryBatch::route(now_ms, limit, reset_backoff)
                     .with_owned_removals_only(self.owned_removals_only)
-                    .with_mailbox_only(self.mailbox_only),
+                    .with_mailbox_only(self.mailbox_only)
+                    .with_skip_direct(skip_direct),
             )
             .await
     }
@@ -454,6 +473,9 @@ pub struct DeliveryRetryRuntimeReport {
     pub unsupported: u32,
     pub mailbox_acknowledged: u32,
     pub mailbox_failed: u32,
+    /// Swarm spam run 3: deliveries whose direct dials reached no device of
+    /// the peer.
+    pub direct_unreachable: u32,
     pub failed_routes: u32,
     pub exact: ExactDeliveryRetryDiagnostics,
 }
@@ -544,11 +566,18 @@ pub enum DeliveryRetryTrigger {
     EndpointAddressChanged,
     RecoveryCoalesced,
     Manual,
+    /// Swarm spam run 3: new work for the peer was queued.
+    NewWork,
+    /// Swarm spam run 3: the previous flush of the peer left more due work:
+    /// a full mailbox batch, or a direct delivery that may have more behind.
+    Continue,
 }
 
 impl DeliveryRetryTrigger {
+    /// Whether the flush takes the peer's pending deliveries whatever their
+    /// own backoff; new work and a continuation take only the due ones.
     const fn resets_backoff(self) -> bool {
-        !matches!(self, Self::Interval)
+        !matches!(self, Self::Interval | Self::NewWork | Self::Continue)
     }
 }
 
