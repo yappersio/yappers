@@ -328,31 +328,33 @@ async fn a_collection_waiting_on_the_store_leaves_the_worker_to_other_tasks() {
     let holder = {
         let app = std::sync::Arc::clone(&app);
         std::thread::spawn(move || {
-            let started = std::time::Instant::now();
             app.store()
                 .hold_writer_until(&held_send, &release_receive)
                 .unwrap();
-            started.elapsed()
         })
     };
-    held.recv_timeout(std::time::Duration::from_secs(10))
-        .expect("the writer is held");
+    tokio::task::spawn_blocking(move || held.recv().expect("the writer is held"))
+        .await
+        .unwrap();
+    let (started, collection_started) = tokio::sync::oneshot::channel();
     let collection = tokio::spawn({
         let app = std::sync::Arc::clone(&app);
         let blobs = blobs.clone();
-        async move { collect_next_content_gc(&app, &blobs, eligible_at_ms).await }
+        async move {
+            started.send(()).unwrap();
+            collect_next_content_gc(&app, &blobs, eligible_at_ms).await
+        }
     });
-    tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        let _ = release.send(());
+    collection_started.await.unwrap();
+    let released = tokio::spawn(async move {
+        release
+            .send(())
+            .expect("another task releases the writer before its hold expires");
     });
-    let held_for = tokio::task::spawn_blocking(move || holder.join().unwrap())
+    tokio::task::spawn_blocking(move || holder.join().unwrap())
         .await
         .unwrap();
-    assert!(
-        held_for < std::time::Duration::from_secs(20),
-        "no task ran on the worker while the collection waited: the writer was held {held_for:?}"
-    );
+    released.await.unwrap();
     let report = collection
         .await
         .unwrap()
