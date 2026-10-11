@@ -843,6 +843,7 @@ mod contact_observation_tests {
                 last_attempt_at_ms: Some(100),
                 next_retry_at_ms: None,
                 terminal_at_ms: Some(200),
+                mailbox_stored: false,
             }),
         }
     }

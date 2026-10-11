@@ -71,7 +71,12 @@ export function projectMessageDelivery(
   ) {
     return { kind: "degraded", retryEligible };
   }
-  if (response?.deliveryPath === "mailbox_submitted") {
+  // DM-7: a mailbox holds a copy -- the response of the send that put it there, or the outbox
+  // state Activity reports -- while no device of the peer has confirmed it.
+  if (
+    response?.deliveryPath === "mailbox_submitted" ||
+    (retryEligible && activity?.localDelivery?.mailboxStored === true)
+  ) {
     return { kind: "queued", retryEligible };
   }
   if (

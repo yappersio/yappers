@@ -174,19 +174,21 @@ describe("directDeliveryView", () => {
   it("says delivered only for a verified receipt, with no actions", () => {
     expect(directDeliveryView(own, response({ receiptVerified: true }), NO_ACTIVITY)).toEqual({
       tick: "delivered",
+      label: "delivered",
       actionable: false,
     });
   });
 
-  it("maps a mailbox submission to queued", () => {
-    expect(
-      directDeliveryView(own, response({ deliveryPath: "mailbox_submitted" }), NO_ACTIVITY)?.tick,
-    ).toBe("queued");
+  it("maps a mailbox submission to queued, named as held by the mailbox", () => {
+    const view = directDeliveryView(own, response({ deliveryPath: "mailbox_submitted" }), NO_ACTIVITY);
+    expect(view?.tick).toBe("queued");
+    expect(view?.label).toBe("inMailbox");
   });
 
   it("offers Retry and Cancel while the activity is pending", () => {
     expect(directDeliveryView(own, undefined, indexActivity([activity("retrying")]))).toEqual({
       tick: "sending",
+      label: "queuedHere",
       actionable: true,
     });
   });
@@ -194,6 +196,7 @@ describe("directDeliveryView", () => {
   it("never offers actions on a failed delivery", () => {
     expect(directDeliveryView(own, undefined, indexActivity([activity("failed")]))).toEqual({
       tick: "failed",
+      label: "notDelivered",
       actionable: false,
     });
   });
@@ -202,6 +205,7 @@ describe("directDeliveryView", () => {
     const index = indexActivity([activity("sent")]);
     expect(directDeliveryView(own, response({ receiptVerified: false }), index)).toEqual({
       tick: "sent",
+      label: "sent",
       actionable: false,
     });
     expect(directDeliveryView(own, undefined, index)?.tick).toBe("sent");

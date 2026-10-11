@@ -174,6 +174,8 @@ struct LocalDeliverySnapshot {
     last_attempt_at_ms: Option<u64>,
     next_retry_at_ms: Option<u64>,
     terminal_at_ms: Option<u64>,
+    /// DM-7: a mailbox of the peer holds the pending delivery's newest revision.
+    mailbox_stored: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -634,6 +636,7 @@ impl From<NetworkActivityItem> for ActivityItemSnapshot {
                 last_attempt_at_ms: details.last_attempt_at_ms,
                 next_retry_at_ms: details.next_retry_at_ms,
                 terminal_at_ms: details.terminal_at_ms,
+                mailbox_stored: details.mailbox_stored,
             }),
             issue,
         }
@@ -829,6 +832,7 @@ mod tests {
                 last_attempt_at_ms: Some(1),
                 next_retry_at_ms: Some(2),
                 terminal_at_ms: None,
+                mailbox_stored: false,
             }),
         };
         let waiting = activity_issue_snapshot(&item);
