@@ -155,14 +155,18 @@ export function msUntilNextMinute(now: number): number {
   return 60_000 - (((now % 60_000) + 60_000) % 60_000);
 }
 
-/** The clock's hour and minute in the language's own style ("2:32 PM", "14:32"). */
-export function formatClockTime(now: number, localeTag: string): string {
-  return new Intl.DateTimeFormat(localeTag, { hour: "numeric", minute: "2-digit" }).format(now);
+/**
+ * The clock's hour and minute in the language's own style ("2:32 PM", "14:32"). The hour is
+ * whatever the locale writes: one or two digits. `timeZone` is an IANA name; left out, the device's
+ * own zone, which is what the lock screen shows.
+ */
+export function formatClockTime(now: number, localeTag: string, timeZone?: string): string {
+  return new Intl.DateTimeFormat(localeTag, { hour: "numeric", minute: "2-digit", timeZone }).format(now);
 }
 
 /** The clock's date: weekday, month and day in the language's own order and words. */
-export function formatClockDate(now: number, localeTag: string): string {
-  return new Intl.DateTimeFormat(localeTag, { weekday: "long", month: "long", day: "numeric" }).format(now);
+export function formatClockDate(now: number, localeTag: string, timeZone?: string): string {
+  return new Intl.DateTimeFormat(localeTag, { weekday: "long", month: "long", day: "numeric", timeZone }).format(now);
 }
 
 // -- What a refusal says ------------------------------------------------------------------------

@@ -131,12 +131,36 @@ describe("the clock", () => {
     expect(msUntilNextMinute(120_000 + 30_000)).toBe(30_000);
   });
 
-  it("writes the time and the date in the language's own style", () => {
-    const now = Date.UTC(2026, 6, 15, 12, 0, 0);
-    expect(formatClockTime(now, "en-US")).toMatch(/^\d{1,2}:\d{2}\s?(AM|PM)$/u);
-    expect(formatClockTime(now, "tr-TR")).toMatch(/^\d{2}:\d{2}$/u);
-    expect(formatClockDate(now, "en-US")).toMatch(/^(Mon|Tues|Wednes|Thurs|Fri)day, July \d{1,2}$/u);
-    expect(formatClockDate(now, "tr-TR")).toContain("Temmuz");
+  // Noon and half past three UTC on a Wednesday. Every zone-sensitive expectation names its zone.
+  const noonUtc = Date.UTC(2026, 6, 15, 12, 0, 0);
+  const afternoonUtc = Date.UTC(2026, 6, 15, 15, 30, 0);
+
+  it("writes the time in the language's own style: 12-hour in English, 24-hour in Turkish", () => {
+    expect(formatClockTime(noonUtc, "en-US", "UTC")).toMatch(/^12:00\s(AM|PM)$/u);
+    expect(formatClockTime(afternoonUtc, "en-US", "UTC")).toMatch(/^3:30\sPM$/u);
+    expect(formatClockTime(noonUtc, "tr-TR", "UTC")).toBe("12:00");
+    expect(formatClockTime(afternoonUtc, "tr-TR", "UTC")).toBe("15:30");
+  });
+
+  it("accepts a one-digit local hour, with or without a leading zero", () => {
+    // Noon UTC is 09:00 in Buenos Aires (UTC-3, no daylight saving): the audit host's zone, where
+    // the locale data may write "9:00" or "09:00" for Turkish.
+    const zone = "America/Argentina/Buenos_Aires";
+    expect(formatClockTime(noonUtc, "tr-TR", zone)).toMatch(/^0?9:00$/u);
+    expect(formatClockTime(noonUtc, "en-US", zone)).toMatch(/^9:00\sAM$/u);
+  });
+
+  it("follows the device's own zone when none is named", () => {
+    expect(formatClockTime(noonUtc, "en-US")).toMatch(/^\d{1,2}:\d{2}\s(AM|PM)$/u);
+    expect(formatClockTime(noonUtc, "tr-TR")).toMatch(/^\d{1,2}:\d{2}$/u);
+  });
+
+  it("writes the date in the language's own order and words", () => {
+    expect(formatClockDate(noonUtc, "en-US", "UTC")).toBe("Wednesday, July 15");
+    const turkish = formatClockDate(noonUtc, "tr-TR", "UTC");
+    expect(turkish).toContain("Temmuz");
+    expect(turkish).toContain("15");
+    expect(formatClockDate(noonUtc, "en-US")).toMatch(/^[A-Z][a-z]+day, July \d{1,2}$/u);
   });
 });
 
