@@ -36,11 +36,13 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-# The job object that ends every bot with the orchestrator, and the per-bot
-# memory and CPU samples; the version the workspace already locks.
+# The job object that ends every bot with the orchestrator, the per-bot
+# memory and CPU samples, and the fault schedule's freeze (thread suspend);
+# the version the workspace already locks.
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",

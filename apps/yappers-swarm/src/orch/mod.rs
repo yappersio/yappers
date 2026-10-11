@@ -3,6 +3,7 @@
 //! ([`verify`]) and writes `target/swarm/<run-id>/` with the report.
 
 mod exec;
+mod faults;
 mod ledger;
 mod plan;
 mod procs;
@@ -46,6 +47,12 @@ pub struct SwarmArgs {
     /// smoke scenario, then the spam vectors in their own phase.
     #[arg(long)]
     pub spam_smoke: bool,
+    /// The small preset with the fault schedule on (audit assurance item
+    /// AS-2): freeze, kill mid-write, partition, long offline, duplicated
+    /// and delayed sends, network change, full disk, half-written files,
+    /// pairing and backup faults, each with its own verdict.
+    #[arg(long)]
+    pub faults: bool,
     /// A JSON file merged over the preset (see docs/operations/bot-swarm.md).
     #[arg(long)]
     pub config: Option<PathBuf>,
@@ -157,6 +164,8 @@ struct Run {
     outcome: Mutex<Outcome>,
     /// The spammer bots, when `spam.enabled`.
     spam: Option<Arc<spam::Spam>>,
+    /// The fault schedule, when `faults.enabled`.
+    faults: Option<Arc<faults::Faults>>,
 }
 
 #[derive(Default)]
@@ -184,6 +193,8 @@ async fn run(args: SwarmArgs) -> ExitCode {
     };
     let loaded = if args.spam_smoke {
         Config::merged(Config::spam_smoke(), overrides)
+    } else if args.faults {
+        Config::merged(Config::faults(), overrides)
     } else {
         Config::load(args.smoke, overrides)
     };
@@ -203,7 +214,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if let Some(network) = &args.network {
         config.network.mode.clone_from(network);
     }
-    let plan = plan::generate(&config);
+    let mut plan = plan::generate(&config);
+    let fault_plan = config.faults.enabled.then(|| {
+        let fault_plan = faults::plan::generate(&config, &plan);
+        let adjusted = faults::plan::adjust_main_plan(&mut plan, &fault_plan);
+        (fault_plan, adjusted)
+    });
     let spam_plan = config
         .spam
         .enabled
@@ -214,6 +230,8 @@ async fn run(args: SwarmArgs) -> ExitCode {
         stamp(started),
         if args.spam_smoke {
             "spam-smoke"
+        } else if args.faults {
+            "faults"
         } else if args.smoke {
             "smoke"
         } else {
@@ -233,6 +251,24 @@ async fn run(args: SwarmArgs) -> ExitCode {
     }
     write_json(&run_dir.join("config.json"), &config);
     write_json(&run_dir.join("plan.json"), &plan);
+    if let Some((fault_plan, adjusted)) = &fault_plan {
+        write_json(
+            &run_dir.join("faults-plan.json"),
+            &json!({ "faults": fault_plan, "mainPlanChanges": adjusted }),
+        );
+        println!(
+            "faults: {} on the smoke's devices ({}), {} fault bots; {} main-plan changes",
+            fault_plan.main.len(),
+            fault_plan
+                .main
+                .iter()
+                .map(|fault| fault.kind.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            fault_plan.devices().len(),
+            adjusted.len()
+        );
+    }
     if let Some(spam_plan) = &spam_plan {
         write_json(&run_dir.join("spam-plan.json"), spam_plan);
         println!(
@@ -330,6 +366,11 @@ async fn run(args: SwarmArgs) -> ExitCode {
         .iter()
         .map(|device| device.id.clone())
         .chain(spam_plan.iter().flat_map(spam::SpamPlan::devices))
+        .chain(
+            fault_plan
+                .iter()
+                .flat_map(|(fault_plan, _)| fault_plan.devices()),
+        )
         .map(|device| {
             let root = run_dir.join("bots").join(&device);
             (device, root)
@@ -380,6 +421,15 @@ async fn run(args: SwarmArgs) -> ExitCode {
                 .map(hub_mailbox::MailboxService::health),
         )
     });
+    let faults = fault_plan.map(|(fault_plan, _)| {
+        faults::Faults::new(
+            config.clone(),
+            fault_plan,
+            Arc::clone(&fleet),
+            Arc::clone(&ledger),
+            log.clone(),
+        )
+    });
     let run = Arc::new(Run {
         config: config.clone(),
         plan: plan.clone(),
@@ -391,6 +441,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
         log: log.clone(),
         outcome: Mutex::new(Outcome::default()),
         spam,
+        faults,
     });
     let exec = Exec::new(config, plan, Arc::clone(&fleet), Arc::clone(&ledger), log);
     let interrupted = tokio::select! {
@@ -451,6 +502,11 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
         .spam
         .as_ref()
         .map(|spam| tokio::spawn(Arc::clone(spam).setup()));
+    // So do the fault bots.
+    let faults_setup = run
+        .faults
+        .as_ref()
+        .map(|faults| tokio::spawn(Arc::clone(faults).setup()));
     exec.start_all().await;
     if run.fleet.slots().all(|slot| !slot.is_online()) {
         println!("[{}] no bot came online; stopping", clock());
@@ -476,7 +532,20 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     phase("spaces");
     exec.spaces_setup().await;
     phase("activity");
+    // The fault schedule runs beside the activity, on its own clock from
+    // the same start, and may outlast it.
+    let faults_run = match (&run.faults, faults_setup) {
+        (Some(faults), Some(setup)) => {
+            let _ = setup.await;
+            Some(tokio::spawn(Arc::clone(faults).run()))
+        }
+        _ => None,
+    };
     exec.activity().await;
+    if let Some(faults_run) = faults_run {
+        phase("faults");
+        let _ = faults_run.await;
+    }
     if let (Some(spam), Some(setup)) = (&run.spam, spam_setup) {
         let _ = setup.await;
         phase("spam");
@@ -975,6 +1044,14 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
             &mut markdown,
         );
         write_json(&run.run_dir.join("spam-ledger.json"), &record);
+    }
+    if let Some(faults) = &run.faults {
+        let faults_report = faults::analysis::analyze(faults, &ledger, &outcome.verification);
+        faults::analysis::attach(&faults_report, &mut pass, &mut json_report, &mut markdown);
+        write_json(&run.run_dir.join("faults-ledger.json"), &faults.records());
+        for fault in &faults_report.faults {
+            println!("[{}] fault {}: {}", clock(), fault.kind, fault.verdict);
+        }
     }
     write_json(&run.run_dir.join("ledger.json"), &*ledger);
     let seen: BTreeMap<String, BTreeMap<String, u64>> =

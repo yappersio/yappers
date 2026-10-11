@@ -6,7 +6,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod faults;
 pub mod spam;
+pub use faults::FaultsConfig;
 pub use spam::SpamConfig;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -30,6 +32,9 @@ pub struct Config {
     /// The spammer bots (`config::spam`), off unless `--spam-smoke` or a
     /// configuration turns them on.
     pub spam: SpamConfig,
+    /// The fault schedule (`config::faults`), off unless `--faults` or a
+    /// configuration turns it on.
+    pub faults: FaultsConfig,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -317,6 +322,7 @@ impl Default for Config {
             resources: ResourceConfig::default(),
             voice: VoiceConfig::default(),
             spam: SpamConfig::default(),
+            faults: FaultsConfig::default(),
         }
     }
 }
@@ -522,6 +528,22 @@ impl Config {
             spam: SpamConfig::smoke(),
             ..Self::smoke()
         }
+    }
+
+    /// The smoke population with the fault schedule (`--faults`): churn and
+    /// voice off (the faults take their place), an activity window long
+    /// enough for the long-offline fault, the smoke's traffic spread over it.
+    #[must_use]
+    pub fn faults() -> Self {
+        let mut config = Self::smoke();
+        config.faults.enabled = true;
+        config.churn.enabled = false;
+        config.voice.enabled = false;
+        config.activity.duration_s = 480;
+        config.dms.messages = 60;
+        config.spaces.messages = 60;
+        config.convergence.timeout_s = 300;
+        config
     }
 
     /// The preset (`smoke` or the default), with `overrides` merged over it.
