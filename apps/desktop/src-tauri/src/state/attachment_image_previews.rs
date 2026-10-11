@@ -506,6 +506,7 @@ mod tests {
                     channel_id.clone(),
                     Some("gif".into()),
                     None,
+                    Vec::new(),
                     selection,
                 )
                 .await

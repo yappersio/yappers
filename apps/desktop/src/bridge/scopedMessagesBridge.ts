@@ -27,6 +27,7 @@ import {
   assertOptionalScopedId,
   assertScopedCursor,
   assertScopedId,
+  assertScopedMentions,
   exactKeys,
   parseScopedOperationResponse,
   parseScopedOperationsResponse,
@@ -199,8 +200,7 @@ export async function scopedSendMessage(
   assertScopedId(channelId, "channelId");
   assertOptionalScopedId(replyTo, "replyTo");
   // P-PRESENCE-SCALE D4: the accounts the mention picker picked, each told of the message.
-  if (mentions.length > 8) throw new Error("mentions is invalid");
-  for (const accountId of mentions) assertScopedId(accountId, "mentions");
+  assertScopedMentions(mentions);
   return invoke<unknown>("scoped_send_message", {
     spaceId,
     channelId,

@@ -107,7 +107,8 @@ export type ScopedSendAttachmentsResult =
  * back to the user; a successful send always means the caller clears it,
  * since a successful `scoped_send_attachments` call consumes the selection
  * server-side. `replyTo`, the create operation id of a message of the channel, makes it an
- * answer (test round 1, T20).
+ * answer (test round 1, T20); `mentions`, the accounts the mention picker picked, are told of
+ * it as a text send tells them (FE-03).
  */
 export async function sendScopedAttachmentsAction(
   store: ScopedSpaceQueryStore,
@@ -116,6 +117,7 @@ export async function sendScopedAttachmentsAction(
   text: string | null,
   selection: SpaceAttachmentSelection,
   replyTo: string | null = null,
+  mentions: readonly string[] = [],
 ): Promise<ScopedSendAttachmentsResult> {
   try {
     await scopedSendAttachments(
@@ -124,6 +126,7 @@ export async function sendScopedAttachmentsAction(
       text,
       { selectionToken: selection.selectionToken, generation: selection.generation },
       replyTo,
+      mentions,
     );
     await loadScopedChannelMessages(store, spaceId, channelId);
     uiSound("transferDone");

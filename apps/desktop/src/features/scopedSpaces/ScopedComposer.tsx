@@ -583,9 +583,10 @@ export function ScopedComposer({
     }
     // The answer this message carries; a reply begun while it sends is not this one's to clear.
     const answered = reply;
+    // The people picked in the mention list and still named in the text, with or without files.
+    const mentions = mention.picked(trimmed);
     if (selection === null) {
       // Queued and cleared at once: the next message can follow while this one sends.
-      const mentions = mention.picked(trimmed);
       scopedSendQueue.enqueue({
         spaceId,
         channelId,
@@ -608,6 +609,7 @@ export function ScopedComposer({
       trimmed.length > 0 ? trimmed : null,
       selection,
       answered?.targetId ?? null,
+      mentions,
     );
     if (!result.ok) {
       setSendState("failed");

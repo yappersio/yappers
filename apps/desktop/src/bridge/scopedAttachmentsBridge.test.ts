@@ -83,6 +83,37 @@ describe("scopedSendAttachments", () => {
     );
   });
 
+  it("passes the picked mentions through like a text send, and only when there are some (FE-03)", async () => {
+    const mentioned = "9".repeat(64);
+    vi.mocked(invoke).mockResolvedValue({ messageId: MESSAGE_ID, operationId: CREATE_OPERATION_ID });
+    await scopedSendAttachments(SPACE_ID, CHANNEL_ID, "hi @someone", validSelection, null, [mentioned]);
+    expect(invoke).toHaveBeenCalledWith("scoped_send_attachments", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      text: "hi @someone",
+      replyTo: null,
+      attachmentSelection: validSelection,
+      mentions: [mentioned],
+    });
+
+    vi.mocked(invoke).mockClear();
+    await scopedSendAttachments(SPACE_ID, CHANNEL_ID, "caption", validSelection, null, []);
+    expect(invoke).toHaveBeenCalledWith(
+      "scoped_send_attachments",
+      expect.not.objectContaining({ mentions: expect.anything() }),
+    );
+  });
+
+  it.each([
+    ["an invalid account id", ["bad"]],
+    ["more than eight accounts", Array.from({ length: 9 }, () => "9".repeat(64))],
+  ])("pre-validates the mentions before invoking: %s", async (_label, mentions) => {
+    await expect(
+      scopedSendAttachments(SPACE_ID, CHANNEL_ID, "caption", validSelection, null, mentions),
+    ).rejects.toThrow("mentions is invalid");
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("allows a null caption (attachments with no text)", async () => {
     vi.mocked(invoke).mockResolvedValue({ messageId: MESSAGE_ID, operationId: CREATE_OPERATION_ID });
     await scopedSendAttachments(SPACE_ID, CHANNEL_ID, null, validSelection);

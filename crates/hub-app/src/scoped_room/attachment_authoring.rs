@@ -33,6 +33,14 @@
 //! owners intact; a currently authorized GET repairs the exact missing local
 //! pin before acquiring its ordinary serving lease.
 //!
+//! The message commit is the send's commit point (audit BE-03): a pin that
+//! cannot be named after it never turns the send into a failure, since a
+//! retry would author a second message with fresh origins. The commit's
+//! identity is returned; the missing pin is named by
+//! [`ScopedRoomUseCases::repair_scoped_attachment_pins`] on the next content
+//! maintenance pass (always once after a restart) or by the next authorized
+//! GET, from the durable owner and the exact ciphertext already held.
+//!
 //! Staged values contain no async destructor or detached cleanup task.
 //!
 ////! # Blocking work off the executor
@@ -59,16 +67,16 @@
 //! final message fails; uncommitted ciphertexts never become own uploads.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, PoisonError},
+    sync::{Arc, PoisonError, atomic::Ordering},
 };
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     channel_message_payload::{
         CHANNEL_MESSAGE_ATTACHMENT_REFS, ChannelMessageAttachmentReference, ChannelMessageBody,
-        ChannelMessagePayload, ChannelMessageText,
+        ChannelMessagePayload, ChannelMessageReplyReference, ChannelMessageText,
     },
     channel_object::{
         ChannelObjectCommitment, ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody,
@@ -77,7 +85,9 @@ use hub_core::{
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     codec::encode_canonical_body,
     content::{CONTENT_MAX_PLAINTEXT_BYTES, ContentFileName},
-    ids::{ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{
+        ChannelKeyEpochId, CiphertextBlobHash, ContentId, RoomChannelId, RoomId, RoomOperationId,
+    },
     limits::CHANNEL_OBJECT_IDENTITY_BYTES,
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
@@ -90,7 +100,8 @@ use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::FilesystemBlobStore;
 use hub_room::LaneChainId;
 use hub_store::{
-    ContentSourceFile, PhysicalBlobKey, PhysicalBlobOwnerKind, RoomScopedAdmissionObject,
+    ContentSourceFile, PhysicalBlobKey, PhysicalBlobOwnerKind, PhysicalBlobRecord,
+    RoomScopedAdmissionObject,
 };
 
 use super::{
@@ -114,6 +125,28 @@ use crate::{StateInvalidationScope, content_blocking::BlockingContentTask};
 /// computed yet.
 pub const SCOPED_ATTACHMENT_MAX_FILE_BYTES: u64 =
     CONTENT_MAX_PLAINTEXT_BYTES - CHANNEL_OBJECT_IDENTITY_BYTES as u64;
+
+/// Stands in for every origin id while the message body is checked before
+/// the first origin is signed (audit BE-04): an origin id is a fixed 32
+/// bytes, so the body encodes to exactly its final length, and a nonzero id
+/// passes the reference's own shape check.
+const UNSIGNED_ORIGIN_PLACEHOLDER: RoomOperationId = RoomOperationId::from_bytes([0xff; 32]);
+
+/// A message caption as the message carries it (audit BE-04): `None` for an
+/// empty one, an attachment-only message, and otherwise refused with
+/// [`ScopedRoomError::Limit`] past
+/// [`hub_core::channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES`] UTF-8
+/// bytes. A caller checks it before staging, so an oversized caption never
+/// encrypts or imports a file; [`ScopedRoomUseCases::commit_staged_attachments`]
+/// checks it again before it signs any origin.
+pub fn scoped_attachment_caption(
+    text: &str,
+) -> Result<Option<ChannelMessageText>, ScopedRoomError> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(ChannelMessageText::new(text.to_owned())?))
+}
 
 /// One outgoing attachment (ADR 0055 plan slice S23b2): a local file plus
 /// the display facts decision 21 allows to travel alongside it inside the
@@ -151,6 +184,27 @@ pub struct ScopedStagedAttachments {
     attachments: Vec<StagedAttachment>,
 }
 
+/// What one [`ScopedRoomUseCases::repair_scoped_attachment_pins`] pass did
+/// (audit BE-03).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScopedAttachmentPinRepair {
+    /// Own uploads whose missing pin it named.
+    pub repaired: usize,
+    /// Own uploads whose ciphertext is not complete on this device.
+    pub missing: usize,
+    /// Own uploads it could not repair this time; the next pass tries again.
+    pub failed: usize,
+}
+
+/// What repairing one own upload's pin found.
+enum PinRepair {
+    Named,
+    /// Its ciphertext is not complete on this device.
+    NotHeld,
+    /// The owner went away since the pass read it.
+    NoOwner,
+}
+
 /// One attachment's staged custody (ADR 0055 plan slice S23b2): its
 /// ciphertext already imported and temporarily held by
 /// [`ScopedRoomUseCases::stage_attachments`], with exactly what
@@ -186,7 +240,8 @@ impl ScopedRoomUseCases {
     /// `send_text`-equivalent call) or `text` may be empty (an
     /// attachment-only message); both empty at once fails the same way
     /// `send_text("")` already does, through [`ChannelMessagePayload`]'s
-    /// own "never both empty" shape check.
+    /// own "never both empty" shape check. A caption over its bound is
+    /// refused before anything is staged ([`scoped_attachment_caption`]).
     // Authorship, storage, channel and staging/time inputs remain explicit at this send boundary.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_with_attachments(
@@ -200,6 +255,7 @@ impl ScopedRoomUseCases {
         staging_directory: &Path,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        scoped_attachment_caption(text)?;
         let mut staged = self
             .stage_attachments(
                 device,
@@ -213,13 +269,12 @@ impl ScopedRoomUseCases {
             .await?;
         let result = self.commit_staged_attachments(device, &mut staged, text, None, now_ms);
         let completed = self.finish_staged_attachments(blobs, staged).await;
-        match result {
-            Ok(sent) => {
-                completed?;
-                Ok(sent)
-            }
-            Err(error) => Err(error),
+        let sent = result?;
+        if let Err(error) = completed {
+            // BE-03: committed; the pin is named on a later repair pass.
+            tracing::warn!(?error, "attachment message sent; a pin waits for repair");
         }
+        Ok(sent)
     }
 
     /// Stages `attachments` for [`Self::commit_staged_attachments`] (ADR
@@ -432,6 +487,11 @@ impl ScopedRoomUseCases {
     /// Completes custody outside every room/desktop owner lock. Even a failed
     /// commit may have admitted earlier origins, so consult durable exact
     /// ownership rather than the final message result. Unowned guards drop.
+    ///
+    /// An error here never undoes the commit before it (audit BE-03): it names
+    /// the first pin that could not be named, and every attachment is still
+    /// tried. A failure asks [`Self::repair_scoped_attachment_pins`] to run
+    /// on the next content maintenance pass.
     pub async fn finish_staged_attachments(
         &self,
         blobs: &FilesystemBlobStore,
@@ -454,25 +514,133 @@ impl ScopedRoomUseCases {
                 )
             })
             .await
-            .map_err(ScopedRoomError::from)??;
-            if owned {
-                if let Err(error) = blobs
-                    .install_verified_scoped_attachment_pin(
-                        &attachment.verified,
-                        hub_net::ScopedAttachmentPin { content_id, hash },
-                    )
+            .map_err(ScopedRoomError::from)
+            .and_then(|owned| owned.map_err(ScopedRoomError::from));
+            let installed = match owned {
+                Ok(true) => install_staged_pin(
+                    blobs,
+                    &attachment.verified,
+                    hub_net::ScopedAttachmentPin { content_id, hash },
+                )
+                .await
+                .map(drop)
+                .map_err(ScopedRoomError::from),
+                Ok(false) => Ok(()),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = installed {
+                failure.get_or_insert(error);
+            }
+        }
+        match failure {
+            Some(error) => {
+                self.app
+                    .scoped_pin_repair_requested
+                    .store(true, Ordering::Release);
+                Err(error)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Names the pin of every own upload (a durable
+    /// `PhysicalBlobOwnerKind::ScopedAttachment` owner) that has none, from
+    /// the exact ciphertext this device already holds (audit BE-03): what a
+    /// pin failure after an attachment message committed left to do. Runs
+    /// only when asked -- once after every start, and again after a pin
+    /// failure, until a pass names every pin it can -- so a maintenance pass
+    /// with nothing to repair reads nothing. Authors nothing: the origins and
+    /// their owners are already committed. An owner whose ciphertext is not
+    /// complete here is only counted; no local work can repair it.
+    pub async fn repair_scoped_attachment_pins(
+        &self,
+        blobs: &FilesystemBlobStore,
+    ) -> Result<ScopedAttachmentPinRepair, ScopedRoomError> {
+        let requested = &self.app.scoped_pin_repair_requested;
+        if !requested.swap(false, Ordering::AcqRel) {
+            return Ok(ScopedAttachmentPinRepair::default());
+        }
+        let result = self.repair_scoped_attachment_pins_now(blobs).await;
+        if result.as_ref().map_or(true, |repair| repair.failed > 0) {
+            requested.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    async fn repair_scoped_attachment_pins_now(
+        &self,
+        blobs: &FilesystemBlobStore,
+    ) -> Result<ScopedAttachmentPinRepair, ScopedRoomError> {
+        let _operation = self.app.acquire_physical_blob_operation().await;
+        let pinned = blobs
+            .list_scoped_attachment_pins()
+            .await?
+            .into_iter()
+            .map(|pin| pin.content_id)
+            .collect::<BTreeSet<_>>();
+        let custody = crate::run_store_work(|| self.app.store().physical_blobs().custody())?;
+        let mut repair = ScopedAttachmentPinRepair::default();
+        for held in custody {
+            for owner in held.owners {
+                let PhysicalBlobOwnerKind::ScopedAttachment(content_id) = owner else {
+                    continue;
+                };
+                if pinned.contains(&content_id) {
+                    continue;
+                }
+                match self
+                    .repair_scoped_attachment_pin(blobs, content_id, &held.record)
                     .await
                 {
-                    if failure.is_none() {
-                        failure = Some(ScopedRoomError::from(error));
+                    Ok(PinRepair::Named) => repair.repaired += 1,
+                    Ok(PinRepair::NotHeld) => repair.missing += 1,
+                    Ok(PinRepair::NoOwner) => {}
+                    Err(error) => {
+                        tracing::warn!(?error, "an own attachment pin could not be repaired");
+                        repair.failed += 1;
                     }
                 }
             }
         }
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(()),
+        Ok(repair)
+    }
+
+    /// Names one own upload's missing pin. Rechecks the owner first, under
+    /// the caller's physical-blob barrier, as
+    /// [`Self::finish_staged_attachments`] does.
+    async fn repair_scoped_attachment_pin(
+        &self,
+        blobs: &FilesystemBlobStore,
+        content_id: ContentId,
+        record: &PhysicalBlobRecord,
+    ) -> Result<PinRepair, ScopedRoomError> {
+        let owned = crate::run_store_work(|| {
+            self.app.store().physical_blobs().has_exact_owner(
+                record.key,
+                record.exact_bytes,
+                &hub_store::PhysicalBlobOwner {
+                    kind: PhysicalBlobOwnerKind::ScopedAttachment(content_id),
+                },
+            )
+        })?;
+        if !owned {
+            return Ok(PinRepair::NoOwner);
         }
+        let hash = CiphertextBlobHash::from_bytes(*record.key.as_bytes());
+        let verified = match blobs
+            .prepare_space_blob_fetch(hash, record.exact_bytes)
+            .await?
+        {
+            hub_net::SpaceBlobFetchPreparation::Local(verified) => verified,
+            hub_net::SpaceBlobFetchPreparation::Remote(_) => return Ok(PinRepair::NotHeld),
+        };
+        install_staged_pin(
+            blobs,
+            &verified,
+            hub_net::ScopedAttachmentPin { content_id, hash },
+        )
+        .await?;
+        Ok(PinRepair::Named)
     }
 
     /// Signs and commits what [`Self::stage_attachments`] staged (ADR 0055
@@ -511,6 +679,12 @@ impl ScopedRoomUseCases {
     /// before anything is signed with
     /// [`ScopedRoomError::ReplyTargetOutsideChannel`] as
     /// [`Self::send_reply`] refuses it.
+    ///
+    /// Audit BE-04: everything the message body refuses on its own -- a
+    /// caption over its bound, a message with neither text nor files, a
+    /// reference's shape, the whole body over its ceiling -- is refused
+    /// first, before the room lock and before any origin is signed, so such a
+    /// refusal publishes no origin and creates no own upload.
     pub fn commit_staged_attachments(
         &self,
         device: &DeviceKeyBundle,
@@ -525,6 +699,18 @@ impl ScopedRoomUseCases {
         let writer = staged.writer;
         let epoch_id = staged.epoch_id;
         let attachments = &staged.attachments;
+        let caption = scoped_attachment_caption(text)?;
+        attachment_message_body(
+            caption.clone(),
+            attachments
+                .iter()
+                .map(|attachment| attachment.reference(UNSIGNED_ORIGIN_PLACEHOLDER))
+                .collect(),
+            reply_to.map(|target_operation_id| ChannelMessageReplyReference {
+                version: WireVersion::new(),
+                target_operation_id,
+            }),
+        )?;
 
         // The room lock, held for exactly the remaining synchronous work:
         // re-checking what the stage relied on, authoring and committing
@@ -666,16 +852,7 @@ impl ScopedRoomUseCases {
                 Some(now_ms),
             )?;
 
-            attachment_refs.push(ChannelMessageAttachmentReference {
-                version: WireVersion::new(),
-                origin_operation_id,
-                content_id: attachment.commitment.binding.content_id,
-                ciphertext_blob_hash: attachment.commitment.binding.ciphertext_blob_hash,
-                ciphertext_bytes: attachment.commitment.binding.ciphertext_bytes,
-                plaintext_bytes: attachment.reference_plaintext_bytes,
-                file_name: attachment.file_name.clone(),
-                media_type: attachment.media_type.clone(),
-            });
+            attachment_refs.push(attachment.reference(origin_operation_id));
         }
 
         let (author_seq, previous) = authoring::next_author_step(
@@ -710,16 +887,7 @@ impl ScopedRoomUseCases {
             object_nonce,
             message: Some(message_id_body),
         };
-        let payload = ChannelMessagePayload {
-            version: WireVersion::new(),
-            text: if text.is_empty() {
-                None
-            } else {
-                Some(ChannelMessageText::new(text.to_owned())?)
-            },
-            attachments: BoundedVec::new(attachment_refs)?,
-        };
-        let payload_bytes = ChannelMessageBody { payload, reply_to }.encode()?;
+        let payload_bytes = attachment_message_body(caption, attachment_refs, reply_to)?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
             &object_identity,
@@ -784,6 +952,40 @@ impl ScopedRoomUseCases {
     }
 }
 
+impl StagedAttachment {
+    /// The message's reference to this attachment's origin `origin_operation_id`.
+    fn reference(&self, origin_operation_id: RoomOperationId) -> ChannelMessageAttachmentReference {
+        ChannelMessageAttachmentReference {
+            version: WireVersion::new(),
+            origin_operation_id,
+            content_id: self.commitment.binding.content_id,
+            ciphertext_blob_hash: self.commitment.binding.ciphertext_blob_hash,
+            ciphertext_bytes: self.commitment.binding.ciphertext_bytes,
+            plaintext_bytes: self.reference_plaintext_bytes,
+            file_name: self.file_name.clone(),
+            media_type: self.media_type.clone(),
+        }
+    }
+}
+
+/// The framed plaintext of a message with attachments: `caption`, the
+/// `references` to its origins and the message it answers, refused as
+/// [`ChannelMessageBody::encode`] refuses it. The one builder of that body,
+/// so the check before the first origin (audit BE-04) and the body finally
+/// encrypted cannot disagree.
+fn attachment_message_body(
+    caption: Option<ChannelMessageText>,
+    references: Vec<ChannelMessageAttachmentReference>,
+    reply_to: Option<ChannelMessageReplyReference>,
+) -> Result<Vec<u8>, ScopedRoomError> {
+    let payload = ChannelMessagePayload {
+        version: WireVersion::new(),
+        text: caption,
+        attachments: BoundedVec::new(references)?,
+    };
+    Ok(ChannelMessageBody { payload, reply_to }.encode()?)
+}
+
 /// One attachment's off-executor encryption result: the staged ciphertext
 /// file, its immutable commitment, and the plain file byte count (excludes
 /// the identity prefix -- see
@@ -830,6 +1032,40 @@ fn encrypt_attachment_to_staging(
     })
 }
 
+/// Names the persistent pin of one committed origin's staged ciphertext.
+async fn install_staged_pin(
+    blobs: &FilesystemBlobStore,
+    verified: &hub_net::VerifiedSpaceBlobDownload,
+    pin: hub_net::ScopedAttachmentPin,
+) -> Result<hub_net::SpaceAttachmentPinInstall, hub_net::BlobStoreError> {
+    #[cfg(test)]
+    if PIN_INSTALL_FAULT.with(std::cell::Cell::get) {
+        return Err(hub_net::BlobStoreError::IncompleteScopedAttachment);
+    }
+    blobs
+        .install_verified_scoped_attachment_pin(verified, pin)
+        .await
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Fails every pin [`install_staged_pin`] names, as a failing tag write would.
+    static PIN_INSTALL_FAULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+#[cfg(test)]
+pub(super) struct PinInstallFaultGuard;
+#[cfg(test)]
+impl Drop for PinInstallFaultGuard {
+    fn drop(&mut self) {
+        PIN_INSTALL_FAULT.with(|fault| fault.set(false));
+    }
+}
+#[cfg(test)]
+pub(super) fn fail_pin_installs() -> PinInstallFaultGuard {
+    PIN_INSTALL_FAULT.with(|fault| fault.set(true));
+    PinInstallFaultGuard
+}
+
 #[cfg(test)]
 thread_local! {
     static STAGE_HOOK: std::cell::RefCell<Option<Box<dyn FnMut(usize)>>> =
@@ -856,7 +1092,11 @@ fn run_stage_hook(count: usize) {
         }
     });
 }
+/// Makes the second origin's commit fail on its custody size while its
+/// message reference stays well formed (its plaintext count moves with it),
+/// so only the origin commit, not the body check before it, refuses it.
 #[cfg(test)]
 pub(super) fn damage_second_staged_binding(staged: &mut ScopedStagedAttachments) {
     staged.attachments[1].commitment.binding.ciphertext_bytes += 1;
+    staged.attachments[1].reference_plaintext_bytes += 1;
 }

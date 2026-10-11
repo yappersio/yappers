@@ -1739,6 +1739,17 @@ impl DesktopState {
         {
             return Err(failure.error.into());
         }
+        // BE-03: names the pins own attachment uploads still lack -- once after
+        // every start, and after a pin failure that followed a committed send.
+        // A pass that cannot name one is asked for again on the next one.
+        if let Err(error) = self
+            .app
+            .scoped_rooms()
+            .repair_scoped_attachment_pins(blobs)
+            .await
+        {
+            tracing::warn!(?error, "own attachment pins were not repaired");
+        }
         let report = reconcile_content_pins(&self.app, blobs, now_ms).await?;
         // Test round 1, T38: copies of others' files past the contribution
         // limits or retention are released first, so the collection below
