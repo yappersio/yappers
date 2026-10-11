@@ -24,8 +24,9 @@
 //!
 //! ## Why this drives explicit endpoint addresses
 //!
-//! This test binds two real `iroh::Endpoint`s with `EndpointConfig::new(secret,
-//! EndpointMode::LocalOnly).bind()` and hands the owner's own `.addr()`
+//! This test binds each device's own real `iroh::Endpoint` -- its device key, which its
+//! manifest names, as a session requires (TH-35) -- in `EndpointMode::LocalOnly`, and hands
+//! the owner's own `.addr()`
 //! straight to `IrohScopedDialer::dial`, with `IrohScopedListener::bind` on
 //! the owner's side -- exactly what `hub-net`'s own
 //! `iroh_link_round_trips_frames_local_only` already does. This is
@@ -99,8 +100,7 @@
 //! rather than sharing helpers across sibling test modules.
 //! [`collect_all_message_texts`]/[`flow_control_message_text`] are new to
 //! this file, as are [`owner_creates_space_with_history`],
-//! [`spawn_real_runtime`] and [`bind_local_only`] (ADR 0055 plan slice
-//! S17b).
+//! and [`spawn_real_runtime`] (ADR 0055 plan slice S17b).
 
 use std::{sync::Arc, time::Duration};
 
@@ -113,11 +113,10 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
-    EndpointConfig, EndpointMode, IrohEndpoint, IrohEndpointAddr, IrohScopedDialer,
-    IrohScopedListener, ScopedDialer, ScopedLinkError, ScopedListener,
+    EndpointMode, IrohEndpoint, IrohEndpointAddr, IrohScopedDialer, IrohScopedListener,
+    ScopedDialer, ScopedLinkError, ScopedListener,
 };
 use hub_store::LocalIdentity;
-use iroh::SecretKey;
 
 use crate::{HubApp, InitialVaultProtector, ScopedInviteLink, ScopedJoinLink};
 
@@ -213,6 +212,8 @@ struct TestAccount {
     app: Arc<HubApp>,
     identity: LocalIdentity,
     device: Arc<DeviceKeyBundle>,
+    /// The device's own `LocalOnly` endpoint, under the key its manifest names.
+    node: crate::LocalDeviceNode,
 }
 
 impl TestAccount {
@@ -227,17 +228,22 @@ impl TestAccount {
         let unlocked = app
             .unlock_local_device_password(&vault_password, 1)
             .expect("unlock device");
-        let node = unlocked
-            .bind(EndpointMode::LocalOnly)
+        let node = with_timeout(unlocked.bind(EndpointMode::LocalOnly))
             .await
-            .expect("bind a throwaway endpoint for its device key bundle");
+            .expect("bind the device's own endpoint");
         let device = node.shared_signing_device();
         Self {
             _dir: dir,
             app,
             identity,
             device,
+            node,
         }
+    }
+
+    /// The device's own real endpoint.
+    fn endpoint(&self) -> IrohEndpoint {
+        self.node.endpoint().clone()
     }
 
     fn account_id(&self) -> AccountId {
@@ -342,15 +348,6 @@ fn spawn_real_runtime(account: &TestAccount, endpoint: &IrohEndpoint) -> ScopedR
         Arc::new(dialer),
         Arc::new(listener),
     )
-}
-
-/// Binds one real `LocalOnly` endpoint for `seed`'s own key, bounded like
-/// every other network operation here.
-async fn bind_local_only(seed: u8) -> IrohEndpoint {
-    let config = EndpointConfig::new(SecretKey::from_bytes(&[seed; 32]), EndpointMode::LocalOnly);
-    with_timeout(config.bind())
-        .await
-        .expect("bind a real LocalOnly endpoint")
 }
 
 /// Whether `account` currently sees a message with exactly `text` in
@@ -499,19 +496,11 @@ async fn owner_and_invitee_converge_over_real_iroh_under_flow_control_pressure()
         owner_creates_space_with_history_and_invite(&owner, invitee_account, base_ms);
 
     // Real Iroh transport, explicit addresses -- see the module doc.
-    let owner_endpoint = with_timeout(
-        EndpointConfig::new(SecretKey::from_bytes(&[141; 32]), EndpointMode::LocalOnly).bind(),
-    )
-    .await
-    .expect("bind owner's real endpoint");
+    let owner_endpoint = owner.endpoint();
     let owner_addr = owner_endpoint.addr();
     let listener = IrohScopedListener::bind(owner_endpoint, ROOM_SCOPED_SESSION_ALPN);
 
-    let invitee_endpoint = with_timeout(
-        EndpointConfig::new(SecretKey::from_bytes(&[142; 32]), EndpointMode::LocalOnly).bind(),
-    )
-    .await
-    .expect("bind invitee's real endpoint");
+    let invitee_endpoint = invitee.endpoint();
     let dialer = IrohScopedDialer::new(invitee_endpoint.clone());
 
     let (dial_result, accept_result) = tokio::join!(
@@ -670,8 +659,8 @@ async fn invitee_redeems_an_invite_over_the_addresses_its_link_carries() {
     let (room_id, channel_id, ticket) =
         owner_creates_space_with_history_and_invite(&owner, invitee.account_id(), base_ms);
 
-    let owner_endpoint = bind_local_only(171).await;
-    let invitee_endpoint = bind_local_only(172).await;
+    let owner_endpoint = owner.endpoint();
+    let invitee_endpoint = invitee.endpoint();
 
     let invitee_dialer = IrohScopedDialer::new(invitee_endpoint.clone());
     let bare_id = IrohEndpointAddr::new(owner_endpoint.id());
@@ -733,8 +722,8 @@ async fn requester_redeems_a_join_link_over_the_addresses_it_carries() {
         )
         .expect("owner opens the Space to join links");
 
-    let owner_endpoint = bind_local_only(173).await;
-    let requester_endpoint = bind_local_only(174).await;
+    let owner_endpoint = owner.endpoint();
+    let requester_endpoint = requester.endpoint();
 
     let owner_hint = ScopedEndpointHint::from_endpoint_addr(&owner_endpoint.addr())
         .expect("the owner's endpoint reports its loopback address");

@@ -383,25 +383,15 @@ async fn wait_for_connected_peers(
     }
 }
 
-/// Derives a valid Iroh endpoint identity from a byte seed, along with the
-/// raw `hub-core` identity `MemoryNetwork` keys endpoints by. Copied from
-/// `sync_tests.rs`.
-fn endpoint_id_from_seed(seed: u8) -> (iroh::EndpointId, hub_core::ids::IrohEndpointId) {
-    let secret = iroh::SecretKey::from_bytes(&[seed; 32]);
-    let public = secret.public();
-    let core_id = hub_core::ids::IrohEndpointId::from_bytes(*public.as_bytes());
-    (public, core_id)
-}
-
-/// One connected pair of `ScopedLink`s over `network`: the dialer's own
-/// link and the one the listener accepted. Copied from `sync_tests.rs`.
-async fn dial_pair(
+/// TH-35: one connected pair of `ScopedLink`s between two given endpoints --
+/// the ones two devices' manifest entries name, as a session requires.
+async fn dial_between(
     network: &MemoryNetwork,
-    dialer_seed: u8,
-    listener_seed: u8,
+    dialer_id: hub_core::ids::IrohEndpointId,
+    listener_id: hub_core::ids::IrohEndpointId,
 ) -> (Arc<dyn ScopedLink>, Arc<dyn ScopedLink>) {
-    let (listener_public, listener_id) = endpoint_id_from_seed(listener_seed);
-    let (_dialer_public, dialer_id) = endpoint_id_from_seed(dialer_seed);
+    let listener_public =
+        iroh::EndpointId::from_bytes(listener_id.as_bytes()).expect("a valid endpoint key");
     let listener = network.listen(listener_id, ROOM_SCOPED_SESSION_ALPN);
     let dialer = network.dialer(dialer_id);
     let (dial_result, accept_result) = tokio::join!(
@@ -1079,7 +1069,8 @@ async fn banned_invitee_is_refused_at_the_handshake() {
         .expect("owner bans dave");
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 92, 93).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, dave.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(&dave.app, dialer_link, room_id, &dave.device, 2_000),
         scoped_session_accept(&owner.app, acceptor_link, &owner.device, 2_000),
@@ -1133,7 +1124,8 @@ async fn member_catching_up_after_a_kick_receives_the_kept_messages_over_a_sessi
         .expect("owner kicks bob");
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 94, 95).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, carol.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &carol.app,
