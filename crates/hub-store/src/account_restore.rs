@@ -200,23 +200,17 @@ fn restored_identity(
 }
 
 fn append_restore_activation(
-    operations: &mut Vec<hub_core::governance::RootGovernanceEnvelope>,
-    authorization: &hub_core::governance::RootGovernanceEnvelope,
+    operations: &mut Vec<hub_core::governance::GovernanceEnvelope>,
+    authorization: &hub_core::governance::GovernanceEnvelope,
     history: &hub_core::manifest_authority::ManifestAuthorityCommitment,
-    activation: Option<&hub_core::governance::RootGovernanceEnvelope>,
+    activation: &hub_core::governance::GovernanceEnvelope,
 ) -> StoreResult<()> {
     use hub_core::governance::{DeviceActivatedPayload, DeviceAuthorizedPayload, GovernanceRefs};
-    if authorization.unsigned.id_body.action_schema_version == 1 && activation.is_none() {
-        return Ok(());
-    }
     if authorization.unsigned.id_body.action_schema_version != 2 {
         return Err(StoreError::IdentityInitCorrupt(
             "restore activation requires pending authorization",
         ));
     }
-    let activation = activation.ok_or(StoreError::IdentityInitCorrupt(
-        "restore activation missing",
-    ))?;
     let authorized: DeviceAuthorizedPayload = hub_core::codec::decode_canonical_body(
         authorization.unsigned.id_body.action_payload.as_slice(),
     )
@@ -229,8 +223,8 @@ fn append_restore_activation(
         hub_core::governance::derive_device_restore_install_hash(authorization, history)
             .map_err(|_| StoreError::IdentityInitCorrupt("restore installation commitment"))?;
     if !matches!(
-        activation,
-        hub_core::governance::RootGovernanceEnvelope::Device { .. }
+        activation.signer,
+        hub_core::governance::GovernanceSigner::Device { .. }
     ) || activation.unsigned.id_body.action_kind
         != hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED
         || activation.unsigned.id_body.account_id != authorization.unsigned.id_body.account_id
@@ -760,51 +754,15 @@ impl Store {
         })
     }
 
+    /// Fresh word restoration requires a schema-2 pending authorization and its exact signed
+    /// device activation. Both commit atomically with the durable opened-vault binding; there
+    /// is no authorization-only installation path.
     pub fn finalize_account_restore(
         &self,
         expected_generation: u64,
         history: &VerifiedAccountRestoreHistory,
         authorization: &hub_core::governance::GovernanceEnvelope,
-        device_binding: &hub_crypto::OpenedDeviceVaultBinding,
-        now_ms: u64,
-    ) -> StoreResult<FinalizedAccountRestore> {
-        self.finalize_account_restore_inner(
-            expected_generation,
-            history,
-            authorization,
-            None,
-            device_binding,
-            now_ms,
-        )
-    }
-
-    /// A new word restore activates only through an exact device signature,
-    /// committed atomically with its authorization and durable vault binding.
-    pub fn finalize_account_restore_with_activation(
-        &self,
-        expected_generation: u64,
-        history: &VerifiedAccountRestoreHistory,
-        authorization: &hub_core::governance::RootGovernanceEnvelope,
-        activation: &hub_core::governance::RootGovernanceEnvelope,
-        device_binding: &hub_crypto::OpenedDeviceVaultBinding,
-        now_ms: u64,
-    ) -> StoreResult<FinalizedAccountRestore> {
-        self.finalize_account_restore_inner(
-            expected_generation,
-            history,
-            authorization,
-            Some(activation),
-            device_binding,
-            now_ms,
-        )
-    }
-
-    fn finalize_account_restore_inner(
-        &self,
-        expected_generation: u64,
-        history: &VerifiedAccountRestoreHistory,
-        authorization: &hub_core::governance::RootGovernanceEnvelope,
-        activation: Option<&hub_core::governance::RootGovernanceEnvelope>,
+        activation: &hub_core::governance::GovernanceEnvelope,
         device_binding: &hub_crypto::OpenedDeviceVaultBinding,
         _now_ms: u64,
     ) -> StoreResult<FinalizedAccountRestore> {
@@ -897,13 +855,11 @@ impl Store {
             .accepted
             .iter()
             .any(|node| node.governance_op_id == authorization.unsigned.governance_op_id)
-            || activation.is_some_and(|activation| {
-                !complete
-                    .reduction()
-                    .accepted
-                    .iter()
-                    .any(|node| node.governance_op_id == activation.unsigned.governance_op_id)
-            })
+            || !complete
+                .reduction()
+                .accepted
+                .iter()
+                .any(|node| node.governance_op_id == activation.unsigned.governance_op_id)
         {
             return Err(StoreError::IdentityInitCorrupt(
                 "restored child ineffective",
@@ -1328,11 +1284,65 @@ mod tests {
         status: AccountRestoreJournalStatus,
     }
 
-    fn activation_fixture() -> ActivationFixture {
-        activation_fixture_with_pending(false)
+    fn pending_word_authorization(
+        root: &hub_crypto::RootSigningKey,
+        device: &DeviceKeyBundle,
+        endpoint: IrohEndpointId,
+        inbox: hub_core::ids::MailboxInboxId,
+        parents: hub_core::governance::GovernanceRefs,
+        height: u64,
+    ) -> hub_core::governance::GovernanceEnvelope {
+        root.authorize_pending_device_payload(
+            hub_core::governance::DeviceAuthorizedPayload {
+                version: hub_core::wire::WireVersion::new(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                signing_public_key: device.signing_key().public_key(),
+                encryption_public_key: device.encryption_key().public_key(),
+                iroh_endpoint_id: endpoint,
+                mailbox_inbox_id: inbox,
+            },
+            parents,
+            height,
+        )
+        .unwrap()
     }
 
-    fn activation_fixture_with_pending(self_activation: bool) -> ActivationFixture {
+    fn word_activation(
+        device: &DeviceKeyBundle,
+        authorization: &hub_core::governance::GovernanceEnvelope,
+        history: &hub_core::manifest_authority::ManifestAuthorityCommitment,
+    ) -> hub_core::governance::GovernanceEnvelope {
+        device
+            .signing_key()
+            .activate_device(
+                hub_core::governance::DeviceActivatedPayload {
+                    version: hub_core::wire::WireVersion::new(),
+                    account_id: authorization.unsigned.id_body.account_id,
+                    device_id: device.device_id(),
+                    device_generation: device.generation(),
+                    authorization_op_id: authorization.unsigned.governance_op_id,
+                    bootstrap_hash: hub_core::governance::derive_device_restore_install_hash(
+                        authorization,
+                        history,
+                    )
+                    .unwrap(),
+                },
+                hub_core::governance::GovernanceRefs::new(vec![
+                    authorization.unsigned.governance_op_id,
+                ])
+                .unwrap(),
+                authorization
+                    .unsigned
+                    .id_body
+                    .logical_height
+                    .checked_add(1)
+                    .unwrap(),
+            )
+            .unwrap()
+    }
+
+    fn activation_fixture() -> ActivationFixture {
         use hub_core::{
             bounded::BoundedVec,
             governance::GovernanceRefs,
@@ -1426,117 +1436,102 @@ mod tests {
                 100,
             )
             .unwrap();
-        let mut child = root
-            .authorize_device(
-                &device,
-                endpoint.endpoint_id(),
-                inbox,
-                manifest.id_body.governance_heads.clone(),
-                1,
+        let child = pending_word_authorization(
+            &root,
+            &device,
+            endpoint.endpoint_id(),
+            inbox,
+            manifest.id_body.governance_heads.clone(),
+            1,
+        );
+        let activation_payload = hub_core::governance::DeviceActivatedPayload {
+            version: WireVersion::new(),
+            account_id: account,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            authorization_op_id: child.unsigned.governance_op_id,
+            bootstrap_hash: hub_core::governance::derive_device_restore_install_hash(
+                &child,
+                &snapshot.commitment,
             )
-            .unwrap();
-        let finalized = if self_activation {
-            child = root
-                .authorize_pending_device_payload(
-                    hub_core::codec::decode_canonical_body(
-                        child.unsigned.id_body.action_payload.as_slice(),
-                    )
-                    .unwrap(),
-                    child.unsigned.id_body.parents.clone(),
-                    1,
+            .unwrap(),
+        };
+        let sign_activation = |payload, signing: &hub_crypto::DeviceSigningKey| {
+            signing
+                .activate_device(
+                    payload,
+                    GovernanceRefs::new(vec![child.unsigned.governance_op_id]).unwrap(),
+                    2,
                 )
-                .unwrap();
-            let activation_payload = hub_core::governance::DeviceActivatedPayload {
-                version: WireVersion::new(),
-                account_id: account,
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                authorization_op_id: child.unsigned.governance_op_id,
-                bootstrap_hash: hub_core::governance::derive_device_restore_install_hash(
-                    &child,
-                    &snapshot.commitment,
-                )
-                .unwrap(),
-            };
-            let sign_activation = |payload, signing: &hub_crypto::DeviceSigningKey| {
-                signing
-                    .activate_device(
-                        payload,
-                        GovernanceRefs::new(vec![child.unsigned.governance_op_id]).unwrap(),
-                        2,
-                    )
-                    .unwrap()
-            };
-            let activation = sign_activation(activation_payload.clone(), device.signing_key());
-            let mut wrong_hash = activation_payload.clone();
-            wrong_hash.bootstrap_hash =
-                hub_core::pairing_bootstrap::PairingBootstrapHash::from_bytes([1; 32]);
-            let unrelated = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
-            for rejected in [
-                sign_activation(wrong_hash, device.signing_key()),
-                sign_activation(activation_payload, unrelated.signing_key()),
-            ] {
-                assert!(
-                    store
-                        .finalize_account_restore_with_activation(
-                            1,
-                            &verified,
-                            &child,
-                            &rejected,
-                            opened.opened_binding().unwrap(),
-                            100
-                        )
-                        .is_err()
-                );
-                assert!(store.governance().frontier(account).unwrap().is_empty());
-                assert!(store.local_identity().unwrap().is_none());
-                assert_eq!(
-                    store
-                        .pending_account_restore()
-                        .unwrap()
-                        .unwrap()
-                        .attempt_generation,
-                    1
-                );
-            }
+                .unwrap()
+        };
+        let activation = sign_activation(activation_payload.clone(), device.signing_key());
+        let mut wrong_hash = activation_payload.clone();
+        wrong_hash.bootstrap_hash =
+            hub_core::pairing_bootstrap::PairingBootstrapHash::from_bytes([1; 32]);
+        let unrelated = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+        for rejected in [
+            sign_activation(wrong_hash, device.signing_key()),
+            sign_activation(activation_payload, unrelated.signing_key()),
+        ] {
             assert!(
                 store
                     .finalize_account_restore(
                         1,
                         &verified,
                         &child,
+                        &rejected,
                         opened.opened_binding().unwrap(),
                         100
                     )
-                    .is_err(),
-                "pending authorization alone cannot install word restore authority"
+                    .is_err()
             );
-            let finalized = store
-                .finalize_account_restore_with_activation(
-                    1,
-                    &verified,
-                    &child,
-                    &activation,
-                    opened.opened_binding().unwrap(),
-                    100,
-                )
-                .unwrap();
-            governance.push(child);
-            governance.push(activation);
-            finalized
-        } else {
-            let finalized = store
+            assert!(store.governance().frontier(account).unwrap().is_empty());
+            assert!(store.local_identity().unwrap().is_none());
+            assert_eq!(
+                store
+                    .pending_account_restore()
+                    .unwrap()
+                    .unwrap()
+                    .attempt_generation,
+                1
+            );
+        }
+        assert!(
+            store
                 .finalize_account_restore(
                     1,
                     &verified,
                     &child,
+                    &child,
                     opened.opened_binding().unwrap(),
                     100,
                 )
-                .unwrap();
-            governance.push(child);
-            finalized
-        };
+                .is_err(),
+            "authorization cannot substitute for the required device activation"
+        );
+        assert!(store.governance().frontier(account).unwrap().is_empty());
+        assert!(store.local_identity().unwrap().is_none());
+        assert_eq!(
+            store
+                .pending_account_restore()
+                .unwrap()
+                .unwrap()
+                .attempt_generation,
+            1
+        );
+        let finalized = store
+            .finalize_account_restore(
+                1,
+                &verified,
+                &child,
+                &activation,
+                opened.opened_binding().unwrap(),
+                100,
+            )
+            .unwrap();
+        governance.push(child);
+        governance.push(activation);
         ActivationFixture {
             _dir: dir,
             store,
@@ -1552,7 +1547,7 @@ mod tests {
 
     #[test]
     fn word_restore_self_activation_is_atomic_bound_to_install_and_survives_restart() {
-        let fixture = activation_fixture_with_pending(true);
+        let fixture = activation_fixture();
         let identity = fixture.store.local_identity().unwrap().unwrap();
         let frontier = fixture
             .store
@@ -1885,7 +1880,14 @@ mod tests {
                     fixture.governance.last().unwrap().unsigned.governance_op_id,
                 ])
                 .unwrap(),
-                2,
+                fixture
+                    .governance
+                    .last()
+                    .unwrap()
+                    .unsigned
+                    .id_body
+                    .logical_height
+                    + 1,
             )
             .unwrap();
         fixture.governance.push(revoke.clone());
@@ -1993,21 +1995,34 @@ mod tests {
         )
         .unwrap();
         let manifest = complete.authority_snapshot().unwrap().manifest().clone();
-        let child = fixture
-            .root
-            .authorize_device(
-                &sibling,
-                IrohEndpointId::from_bytes([231; 32]),
-                manifest.id_body.mailbox_inbox_id,
-                manifest.id_body.governance_heads.clone(),
-                2,
+        let commitment =
+            hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
+                &manifest,
+                &fixture.governance,
             )
             .unwrap();
+        let child = pending_word_authorization(
+            &fixture.root,
+            &sibling,
+            IrohEndpointId::from_bytes([231; 32]),
+            manifest.id_body.mailbox_inbox_id,
+            manifest.id_body.governance_heads.clone(),
+            fixture
+                .governance
+                .last()
+                .unwrap()
+                .unsigned
+                .id_body
+                .logical_height
+                + 1,
+        );
+        let activation = word_activation(&sibling, &child, &commitment);
         fixture.governance.push(child.clone());
+        fixture.governance.push(activation.clone());
         fixture
             .store
             .governance()
-            .merge_closure(&fixture.governance, &[child.unsigned.governance_op_id])
+            .merge_closure(&fixture.governance, &[activation.unsigned.governance_op_id])
             .unwrap();
         assert!(
             fixture
@@ -2147,20 +2162,20 @@ mod tests {
             .unwrap();
         assert!(
             store
-                .finalize_account_restore(1, &verified, &competing, device_binding, 100)
+                .finalize_account_restore(1, &verified, &competing, &competing, device_binding, 100)
                 .is_err()
         );
         assert!(store.governance().frontier(account).unwrap().is_empty());
         assert!(store.local_identity().unwrap().is_none());
-        let child = root
-            .authorize_device(
-                &device,
-                endpoint.endpoint_id(),
-                inbox,
-                old_manifest.id_body.governance_heads.clone(),
-                1,
-            )
-            .unwrap();
+        let child = pending_word_authorization(
+            &root,
+            &device,
+            endpoint.endpoint_id(),
+            inbox,
+            old_manifest.id_body.governance_heads.clone(),
+            1,
+        );
+        let activation = word_activation(&device, &child, &snapshot.commitment);
         let wrong_keys = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
         for wrong_signing in [true, false] {
             let mut body = child.unsigned.id_body.clone();
@@ -2186,7 +2201,14 @@ mod tests {
                 .unwrap();
             assert!(
                 store
-                    .finalize_account_restore(1, &verified, &wrong, device_binding, 100)
+                    .finalize_account_restore(
+                        1,
+                        &verified,
+                        &wrong,
+                        &activation,
+                        device_binding,
+                        100
+                    )
                     .is_err(),
                 "same random selector with wrong public key must fail before effects"
             );
@@ -2201,34 +2223,43 @@ mod tests {
                 1
             );
         }
-        // A store created by the old word-import path already has a competing
-        // root. It needs an actual union descendant, not a pending journal.
-        let legacy_dir = tempfile::tempdir().unwrap();
-        let legacy = Store::open(Some(legacy_dir.path())).unwrap();
+        // An already initialized account needs an active union descendant, not a fresh
+        // pending authorization. This is current reconciliation, not pairing compatibility.
+        let initialized_dir = tempfile::tempdir().unwrap();
+        let initialized = Store::open(Some(initialized_dir.path())).unwrap();
         let initial = crate::InitialIdentity::new(
             pending.root_vault().clone(),
             pending.device_vault().clone(),
             competing.clone(),
         )
         .unwrap();
-        legacy.install_initial_identity(&initial).unwrap();
-        let original_identity = legacy.local_identity().unwrap().unwrap();
-        let original_heads = legacy.governance().frontier(account).unwrap();
+        initialized.install_initial_identity(&initial).unwrap();
+        let original_identity = initialized.local_identity().unwrap().unwrap();
+        let original_heads = initialized.governance().frontier(account).unwrap();
+        let active_child = root
+            .authorize_device(
+                &device,
+                endpoint.endpoint_id(),
+                inbox,
+                old_manifest.id_body.governance_heads.clone(),
+                1,
+            )
+            .unwrap();
         assert!(
-            legacy
-                .repair_initialized_account_recovery(&verified, &child, device_binding, 100)
+            initialized
+                .repair_initialized_account_recovery(&verified, &active_child, device_binding, 100)
                 .is_err(),
             "remote-only parents cannot discard the already initialized root"
         );
         assert_eq!(
-            legacy.governance().frontier(account).unwrap(),
+            initialized.governance().frontier(account).unwrap(),
             original_heads
         );
         let mut union_heads = old_manifest.id_body.governance_heads.as_slice().to_vec();
         union_heads.push(competing.unsigned.governance_op_id);
         union_heads.sort();
         union_heads.dedup();
-        // A genuine authenticated revocation of this exact legacy device is
+        // A genuine authenticated revocation of this exact initialized device is
         // not the competing-root bug and must not be undone automatically.
         let revoked = root
             .revoke_device(
@@ -2262,7 +2293,7 @@ mod tests {
                 &revoked_operations,
             )
             .unwrap();
-        let revoked_history = legacy
+        let revoked_history = initialized
             .prepare_account_restore_history(&revoked_snapshot, &revoked_operations)
             .unwrap();
         let resurrection = root
@@ -2275,7 +2306,7 @@ mod tests {
             )
             .unwrap();
         assert!(
-            legacy
+            initialized
                 .repair_initialized_account_recovery(
                     &revoked_history,
                     &resurrection,
@@ -2286,11 +2317,11 @@ mod tests {
             "authenticated union revocation cannot be undone with same-generation authorization"
         );
         assert_eq!(
-            legacy.governance().frontier(account).unwrap(),
+            initialized.governance().frontier(account).unwrap(),
             original_heads
         );
         assert!(
-            legacy
+            initialized
                 .hub_cards()
                 .local_route_for_authority_refresh(account)
                 .unwrap()
@@ -2328,31 +2359,37 @@ mod tests {
                 1,
             )
             .unwrap();
-        let repaired = legacy
+        let repaired = initialized
             .repair_initialized_account_recovery(&verified, &union_child, device_binding, 100)
             .unwrap();
         assert_eq!(
-            legacy.governance().frontier(account).unwrap(),
+            initialized.governance().frontier(account).unwrap(),
             vec![union_child.unsigned.governance_op_id]
         );
         assert_eq!(
             repaired.id_body.governance_heads.as_slice(),
             &[union_child.unsigned.governance_op_id]
         );
-        assert_eq!(legacy.local_identity().unwrap(), Some(original_identity));
-        assert!(legacy.pending_account_restore().unwrap().is_none());
         assert_eq!(
-            legacy
+            initialized.local_identity().unwrap(),
+            Some(original_identity)
+        );
+        assert!(initialized.pending_account_restore().unwrap().is_none());
+        assert_eq!(
+            initialized
                 .hub_cards()
                 .local_route_for_authority_refresh(account)
                 .unwrap(),
             Some(old_card.clone())
         );
-        drop(legacy);
-        let legacy = Store::open(Some(legacy_dir.path())).unwrap();
-        assert_eq!(legacy.local_identity().unwrap(), Some(original_identity));
+        drop(initialized);
+        let initialized = Store::open(Some(initialized_dir.path())).unwrap();
         assert_eq!(
-            legacy
+            initialized.local_identity().unwrap(),
+            Some(original_identity)
+        );
+        assert_eq!(
+            initialized
                 .governance()
                 .get(account, union_child.unsigned.governance_op_id)
                 .unwrap()
@@ -2367,7 +2404,7 @@ mod tests {
         let retry_store = Store::open(Some(retry_dir.path())).unwrap();
         retry_store.stage_account_restore(&pending).unwrap();
         let finalized = retry_store
-            .finalize_account_restore(1, &verified, &child, device_binding, 100)
+            .finalize_account_restore(1, &verified, &child, &activation, device_binding, 100)
             .unwrap();
         let incomplete = retry_store
             .update_account_restore(
@@ -2384,6 +2421,7 @@ mod tests {
                     incomplete.attempt_generation,
                     &verified,
                     &child,
+                    &activation,
                     device_binding,
                     101
                 )
@@ -2412,7 +2450,7 @@ mod tests {
         FAIL_AFTER_INSTALL.with(|fail| fail.set(true));
         assert!(
             store
-                .finalize_account_restore(1, &verified, &child, device_binding, 100)
+                .finalize_account_restore(1, &verified, &child, &activation, device_binding, 100)
                 .is_err()
         );
         assert_eq!(
@@ -2432,7 +2470,7 @@ mod tests {
         assert_eq!(identity.device_id(), device.device_id());
         assert_eq!(
             store.governance().frontier(account).unwrap(),
-            vec![child.unsigned.governance_op_id]
+            vec![activation.unsigned.governance_op_id]
         );
         assert_eq!(
             store
@@ -2459,6 +2497,7 @@ mod tests {
         let new_card = device.sign_hub_card(new_body).unwrap();
         let mut operations = history;
         operations.push(child);
+        operations.push(activation);
         let mut catalog = hub_viewbase::ManifestCatalog::new();
         catalog.validate_and_insert(&manifest, &operations).unwrap();
         let trusted = catalog.validated_manifest(manifest.manifest_id).unwrap();

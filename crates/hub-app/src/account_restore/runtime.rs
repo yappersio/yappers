@@ -926,7 +926,7 @@ async fn attempt(
         }
         let binding = keys.device.opened_binding().ok_or(Reason::InvalidHistory)?;
         let finalized = with_owned(app, owner, cancel, || {
-            app.store().finalize_account_restore_with_activation(
+            app.store().finalize_account_restore(
                 status.attempt_generation,
                 &history,
                 &authorization,
