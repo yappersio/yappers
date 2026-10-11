@@ -485,6 +485,7 @@ async fn an_unreachable_peer_gets_the_whole_batch_in_its_mailbox_with_one_dial_r
         .await;
 
     assert_eq!(report.direct_unreachable, 1);
+    assert!(!report.more_due, "the batch took every due delivery");
     assert_eq!(report.attempted, 1, "only the first delivery dialed");
     assert_eq!(
         dials.load(Ordering::Acquire),

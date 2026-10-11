@@ -43,6 +43,8 @@ use hub_store::{
 use crate::{ApplyReceiptError, HubApp, RelationshipDeliveryClosed, RelationshipDeliveryKey};
 
 const MAILBOX_MAINTENANCE_INTERVAL_MS: u64 = 21_600_000;
+/// The most deliveries one due query of the outbox returns.
+const MAX_DUE_QUERY_LIMIT: usize = 100;
 /// D1 of P-MULTI-DEVICE-DM: an attempt dials every served device of the peer, at most this
 /// many at once; a queued dial starts when one in flight ends. P-DEVICE-CAP serves at most
 /// `MAX_ACCOUNT_DEVICES`, and the friend-packet dialer opens that many streams at once.
@@ -159,6 +161,9 @@ pub struct DeliveryRetryReport {
     /// reaching any device of the peer: the peer is unreachable now, which
     /// the retry runtime keeps per peer ([`DeliveryRetryBatch::with_skip_direct`]).
     pub direct_unreachable: u32,
+    /// Swarm spam run 3: the route had more due deliveries than this batch
+    /// took, which the retry runtime takes next ([`DeliveryRetryBatch`]).
+    pub more_due: bool,
     pub(crate) exact_outcome: Option<ExactDeliveryRetryOutcome>,
 }
 
@@ -1072,10 +1077,15 @@ impl<'app> DeliveryRetry<'app> {
                 if reset_backoff { u64::MAX } else { now_ms },
                 local_account,
                 peer_account,
-                limit,
+                limit.saturating_add(1).min(MAX_DUE_QUERY_LIMIT),
             )?,
         };
         let mut report = DeliveryRetryReport::default();
+        let mut due = due;
+        if delivery_id.is_none() && due.len() > limit {
+            due.truncate(limit);
+            report.more_due = true;
+        }
         for queued_delivery in due {
             let delivery_id = queued_delivery.envelope.delivery_id;
             let lock = self
@@ -1277,6 +1287,9 @@ impl<'app> DeliveryRetry<'app> {
                 }
                 Err(error) => return Err(error),
             }
+            // A peer known unreachable is not dialed, so no direct outcome
+            // is recorded for this delivery.
+            let undialed_unreachable = skip_direct && !mailbox_only;
             let direct_candidates = if mailbox_only || skip_direct {
                 Vec::new()
             } else if let Some(refresh) = refresh {
@@ -1550,7 +1563,9 @@ impl<'app> DeliveryRetry<'app> {
             }
             self.record_deferred(&current, now_ms)?;
             report.deferred = report.deferred.saturating_add(1);
-            self.record_direct_diagnostic(local_account, &envelope, now_ms, diagnostic_outcome);
+            if !undialed_unreachable {
+                self.record_direct_diagnostic(local_account, &envelope, now_ms, diagnostic_outcome);
+            }
             report.exact_outcome = exact_failure.map_or_else(
                 || exact_lane.map(|_| ExactDeliveryRetryOutcome::Attempted),
                 |failure| Some(ExactDeliveryRetryOutcome::Failed(failure)),

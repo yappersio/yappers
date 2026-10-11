@@ -462,8 +462,22 @@ async fn the_peer_backoff_follows_what_each_flush_saw() {
         attempted: 1,
         deferred: 1,
         direct_unreachable: 1,
+        more_due: true,
         ..DeliveryRetryRuntimeReport::default()
     };
+    // The only due delivery found the peer unreachable: nothing follows.
+    assert_eq!(
+        observe_peer_flush(
+            &mut PeerDirectBackoffs::new(),
+            key,
+            false,
+            &DeliveryRetryRuntimeReport {
+                more_due: false,
+                ..unreachable
+            }
+        ),
+        None
+    );
 
     let next = Some(DeliveryRetryTrigger::Continue);
     assert_eq!(
@@ -479,6 +493,7 @@ async fn the_peer_backoff_follows_what_each_flush_saw() {
     let mailboxed = DeliveryRetryRuntimeReport {
         deferred: 16,
         mailbox_acknowledged: 16,
+        more_due: true,
         ..DeliveryRetryRuntimeReport::default()
     };
     assert_eq!(
@@ -491,9 +506,13 @@ async fn the_peer_backoff_follows_what_each_flush_saw() {
             &mut backoffs,
             key,
             true,
-            &DeliveryRetryRuntimeReport::default()
+            &DeliveryRetryRuntimeReport {
+                more_due: false,
+                ..mailboxed
+            }
         ),
-        None
+        None,
+        "the last batch asks for no other"
     );
     assert_eq!(
         observe_peer_flush(
@@ -503,6 +522,7 @@ async fn the_peer_backoff_follows_what_each_flush_saw() {
             &DeliveryRetryRuntimeReport {
                 deferred: 3,
                 mailbox_failed: 1,
+                more_due: true,
                 ..DeliveryRetryRuntimeReport::default()
             }
         ),

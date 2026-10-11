@@ -258,9 +258,10 @@ fn skips_direct(peer_backoff: &PeerDirectBackoffs, key: &RetryRouteKey) -> bool 
 /// into `peer_backoff`, and says which flush follows at once, if any. A
 /// delivered packet shows the peer reachable: the next flush takes its
 /// pending deliveries whatever their own backoff, so those its mailbox holds
-/// settle through the peer's receipts. A peer that turned out unreachable,
-/// or a mailbox batch that met no refusal, is followed by the next mailbox
-/// batch. A flush that found nothing due, or failed, asks for nothing.
+/// settle through the peer's receipts. While more deliveries are due than
+/// the flush took, a peer that turned out unreachable, or a mailbox batch
+/// that met no refusal, is followed by the next mailbox batch. Anything else
+/// asks for nothing.
 fn observe_peer_flush(
     peer_backoff: &mut PeerDirectBackoffs,
     key: RetryRouteKey,
@@ -287,9 +288,9 @@ fn observe_peer_flush(
                 retry_at: tokio::time::Instant::now() + delay,
             },
         );
-        return Some(DeliveryRetryTrigger::Continue);
+        return report.more_due.then_some(DeliveryRetryTrigger::Continue);
     }
-    (skip_direct && report.deferred > 0 && report.mailbox_failed == 0 && report.failed_routes == 0)
+    (skip_direct && report.more_due && report.mailbox_failed == 0 && report.failed_routes == 0)
         .then_some(DeliveryRetryTrigger::Continue)
 }
 
@@ -948,6 +949,7 @@ fn merge_report(total: &mut DeliveryRetryRuntimeReport, report: DeliveryRetryRun
     total.direct_unreachable = total
         .direct_unreachable
         .saturating_add(report.direct_unreachable);
+    total.more_due |= report.more_due;
     total.failed_routes = total.failed_routes.saturating_add(report.failed_routes);
     total.exact.merge(report.exact);
 }
@@ -967,6 +969,7 @@ fn merge_generic_delivery_report(
     total.direct_unreachable = total
         .direct_unreachable
         .saturating_add(report.direct_unreachable);
+    total.more_due |= report.more_due;
     total.exact.absorb_report(report);
 }
 

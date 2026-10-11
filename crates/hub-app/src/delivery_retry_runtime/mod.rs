@@ -476,6 +476,8 @@ pub struct DeliveryRetryRuntimeReport {
     /// Swarm spam run 3: deliveries whose direct dials reached no device of
     /// the peer.
     pub direct_unreachable: u32,
+    /// Swarm spam run 3: a route had more due deliveries than its batch took.
+    pub more_due: bool,
     pub failed_routes: u32,
     pub exact: ExactDeliveryRetryDiagnostics,
 }
