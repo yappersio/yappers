@@ -181,7 +181,7 @@ impl Fixture {
         };
         #[cfg(not(windows))]
         let (device, root) = {
-            let password = hub_crypto::VaultPassword::new("route fixture password").unwrap();
+            let password = hub_crypto::VaultPassword::new("route fixture password");
             let initialized = app
                 .create_account(crate::InitialVaultProtector::Password(&password))
                 .unwrap();

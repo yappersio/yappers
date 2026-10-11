@@ -233,16 +233,15 @@ impl CanonicalBody for AccountStateExport {
             if lane.cut_floor.as_ref() != expected_cut {
                 return Err(bad());
             }
-            if let Some(cut) = &lane.cut_floor {
-                if !lane
+            if let Some(cut) = &lane.cut_floor
+                && (!lane
                     .freeze_openings
                     .as_slice()
                     .iter()
                     .any(|opening| &opening.lane_head == cut)
-                    || head.lane_seq > cut.lane_seq
-                {
-                    return Err(bad());
-                }
+                    || head.lane_seq > cut.lane_seq)
+            {
+                return Err(bad());
             }
             let mut previous = None;
             for (index, event) in lane.events.as_slice().iter().enumerate() {

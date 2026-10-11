@@ -83,7 +83,7 @@ macro_rules! open_kind {
         impl $name {
             $(pub const $variant: Self = Self($code);)+
             pub const fn code(self) -> u16 { self.0 }
-            pub const fn is_known(self) -> bool { matches!(self.0, $($code)|+) }
+            pub const fn is_known(self) -> bool { false $(|| self.0 == $code)+ }
             /// This code, or `UnknownKind` when this build does not know it.
             pub const fn known(self) -> Result<Self, RoomScopedControlShapeError> {
                 if self.is_known() { Ok(self) } else { Err(RoomScopedControlShapeError::UnknownKind(self.0)) }
