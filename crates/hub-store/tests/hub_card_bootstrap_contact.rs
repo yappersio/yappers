@@ -1,11 +1,11 @@
-﻿//! Focused coverage for `HubCardRepository::put_bootstrap_contact`, the
+//! Focused coverage for `HubCardRepository::put_bootstrap_contact`, the
 //! crate-public persistence primitive for proofless peer HubCards whose
 //! authority was derived from a bounded governance bootstrap closure
 //! (ADR 0032). Authority is verified before persistence; the closure is stored
 //! as detached authority and no self-account card may be stored this way.
 
 use hub_core::{
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::HubCardUnsigned,
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     manifest::{DirectAddresses, RelayUrls},

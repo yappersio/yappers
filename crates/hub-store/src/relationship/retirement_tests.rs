@@ -18,7 +18,7 @@ use hub_core::{
         FriendRequestPayload,
     },
     governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::HubCardUnsigned,
     ids::{
         AccountId, DeliveryId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId,

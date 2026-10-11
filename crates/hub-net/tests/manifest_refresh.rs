@@ -11,7 +11,7 @@ use hub_core::{
     codec::encode_canonical_body,
     frame::FrameHeader,
     governance::{
-        DeviceRevokedPayload, GovernanceOpIdBody, GovernanceRefs, GovernanceEnvelope,
+        DeviceRevokedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
         GovernanceUnsigned, derive_governance_op_id,
     },
     hub_card::{HubCard, HubCardUnsigned},

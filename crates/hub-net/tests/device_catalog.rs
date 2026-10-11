@@ -18,9 +18,8 @@ use hub_core::{
     document::SyncDocumentDescriptor,
     frame::{FRAME_HEADER_LEN, FrameHeader},
     governance::{
-        DeviceRevokedPayload, DocumentIdBody, GovernanceOpIdBody, GovernanceRefs,
-        GovernanceEnvelope, GovernanceUnsigned, ScopeIdBody, derive_governance_op_id,
-        derive_scope_id,
+        DeviceRevokedPayload, DocumentIdBody, GovernanceEnvelope, GovernanceOpIdBody,
+        GovernanceRefs, GovernanceUnsigned, ScopeIdBody, derive_governance_op_id, derive_scope_id,
     },
     ids::{
         AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestAuthorityBindingId,

@@ -232,7 +232,10 @@ pub fn verify_root_governance(
     account_id: AccountId,
     envelope: &GovernanceEnvelope,
 ) -> Result<(), CryptoError> {
-    if !matches!(envelope.signer, hub_core::governance::GovernanceSigner::Root) {
+    if !matches!(
+        envelope.signer,
+        hub_core::governance::GovernanceSigner::Root
+    ) {
         return Err(CryptoError::InvalidProtocolBody);
     }
     if envelope.unsigned.id_body.account_id != account_id {
@@ -256,10 +259,14 @@ pub(crate) fn sign_device_activation(
     if unsigned.id_body.action_kind != hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED {
         return Err(CryptoError::InvalidProtocolBody);
     }
-    unsigned.validate_integrity().map_err(|_| CryptoError::InvalidProtocolBody)?;
+    unsigned
+        .validate_integrity()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let signature = sign_canonical(signing_key, SignatureDomain::DeviceActivation, &unsigned)?;
     Ok(GovernanceEnvelope {
-        signer: hub_core::governance::GovernanceSigner::Device { signing_public_key: signing_key.public_key() },
+        signer: hub_core::governance::GovernanceSigner::Device {
+            signing_public_key: signing_key.public_key(),
+        },
         unsigned,
         signature,
     })
@@ -269,15 +276,22 @@ pub(crate) fn verify_device_activation_signature(
     account_id: AccountId,
     envelope: &GovernanceEnvelope,
 ) -> Result<(), CryptoError> {
-    let hub_core::governance::GovernanceSigner::Device { signing_public_key } = envelope.signer else {
+    let hub_core::governance::GovernanceSigner::Device { signing_public_key } = envelope.signer
+    else {
         return Err(CryptoError::InvalidProtocolBody);
     };
-    envelope.validate_integrity().map_err(|_| CryptoError::InvalidProtocolBody)?;
+    envelope
+        .validate_integrity()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
     if envelope.unsigned.id_body.account_id != account_id {
         return Err(CryptoError::SigningIdentityMismatch);
     }
-    verify_canonical(signing_public_key, SignatureDomain::DeviceActivation,
-        &envelope.unsigned, envelope.signature)
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::DeviceActivation,
+        &envelope.unsigned,
+        envelope.signature,
+    )
 }
 
 pub(crate) fn sign_manifest_checkpoint(

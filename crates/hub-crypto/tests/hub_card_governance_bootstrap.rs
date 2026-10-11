@@ -1,5 +1,5 @@
 use hub_core::{
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::{HubCard, HubCardUnsigned},
     hub_card_governance_bootstrap::{
         HubCardGovernanceBootstrapAnchor, HubCardGovernanceBootstrapAnchorUnsigned,

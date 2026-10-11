@@ -10,7 +10,7 @@ use hub_core::{
         encode_canonical_body,
     },
     governance::{
-        DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceRefs, GovernanceEnvelope,
+        DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
         GovernanceUnsigned,
     },
     ids::{

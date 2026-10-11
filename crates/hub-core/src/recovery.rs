@@ -309,11 +309,7 @@ impl RecoveryAncestryRequestBody {
 }
 
 /// Selection checks the signed action target, never inclusion in its ancestry.
-pub fn is_claimant_operation(
-    op: &GovernanceEnvelope,
-    device: DeviceId,
-    generation: u32,
-) -> bool {
+pub fn is_claimant_operation(op: &GovernanceEnvelope, device: DeviceId, generation: u32) -> bool {
     use crate::{codec::decode_canonical_body, governance::*, wire::GovernanceActionKind};
     let payload = op.unsigned.id_body.action_payload.as_slice();
     match op.unsigned.id_body.action_kind {

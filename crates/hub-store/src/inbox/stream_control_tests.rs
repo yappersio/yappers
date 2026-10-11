@@ -1,4 +1,4 @@
-﻿use crate::{
+use crate::{
     AudioControl, AudioSessionState, InboxReceiveContext, InboxReceiveKind, InboxStoreError,
     OutboxAllocation, OutboxStoreError, SenderSelector, Store, StreamControl, StreamSessionState,
     StreamSessionStoreError,
@@ -17,7 +17,7 @@ use hub_core::{
     codec::encode_canonical_body as encode,
     device_sync::SyncHeads,
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{
         AccountId, AudioSessionId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId,
         ManifestId, RelationshipEventId, StreamSessionId,

@@ -8,8 +8,7 @@ use crate::{
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     governance::{
-        DeviceAuthorizedPayload, GovernanceRefs, GovernanceEnvelope, ScopeIdBody,
-        derive_scope_id,
+        DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceRefs, ScopeIdBody, derive_scope_id,
     },
     ids::{DeviceId, DocumentId, GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{

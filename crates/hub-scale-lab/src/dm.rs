@@ -22,7 +22,7 @@ use hub_core::{
         FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendPacketBody, FriendRequestBody,
         FriendRequestPayload,
     },
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::{HubCard, HubCardUnsigned},
     ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId},
     manifest::{

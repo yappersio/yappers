@@ -5,7 +5,7 @@ use hub_core::{
         AccountGovernanceRequestUnsigned, AccountGovernanceTargetHeads,
         derive_account_governance_closure_id,
     },
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{DeviceId, IrohEndpointId, ManifestId},
     pairing_bootstrap::PairingBootstrapHash,
     wire::{AccountGovernanceRequestNonce, WireVersion},

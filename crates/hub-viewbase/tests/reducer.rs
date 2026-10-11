@@ -9,8 +9,8 @@ use hub_core::{
         ProfileSet, SpaceDirectoryJoined, SpaceDirectoryLeft,
     },
     governance::{
-        DocumentIdBody, DomainOperationPayload, GovernanceRefs, OperationIdBody,
-        GovernanceEnvelope, ScopeIdBody, SignedOp, SignedOpUnsigned, derive_document_id,
+        DocumentIdBody, DomainOperationPayload, GovernanceEnvelope, GovernanceRefs,
+        OperationIdBody, ScopeIdBody, SignedOp, SignedOpUnsigned, derive_document_id,
         derive_operation_id, derive_scope_id,
     },
     ids::{

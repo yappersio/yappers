@@ -17,7 +17,7 @@ use hub_core::{
         OperationCausalParents, ProfileSet, SpaceDirectoryJoined, SpaceDirectoryLeft,
     },
     governance::{
-        DomainOperationPayload, GovernanceRefs, OperationIdBody, GovernanceEnvelope, SignedOp,
+        DomainOperationPayload, GovernanceEnvelope, GovernanceRefs, OperationIdBody, SignedOp,
         SignedOpUnsigned, derive_operation_id,
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, OperationId, RoomId, RoomOperationId},

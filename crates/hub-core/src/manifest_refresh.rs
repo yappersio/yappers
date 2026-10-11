@@ -8,7 +8,7 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, decode_canonical_body,
         encode_canonical_body, private,
     },
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::HubCard,
     hub_card_governance_bootstrap::{
         HubCardGovernanceBootstrapAnchor, HubCardGovernanceBootstrapPage,

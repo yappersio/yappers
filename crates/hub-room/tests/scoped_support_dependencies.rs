@@ -1,6 +1,6 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::*,
     limits::ROOM_OPERATION_CAUSAL_PARENTS,
     manifest::DeviceManifest,

@@ -4,7 +4,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedString},
     codec::encode_canonical_body,
     governance::{
-        DocumentIdBody, GovernanceRefs, OperationIdBody, GovernanceEnvelope, ScopeIdBody,
+        DocumentIdBody, GovernanceEnvelope, GovernanceRefs, OperationIdBody, ScopeIdBody,
         SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},

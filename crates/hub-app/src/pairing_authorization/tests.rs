@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use hub_core::{
     bounded::BoundedString,
     codec::{decode_canonical_body, encode_canonical_body},
-    governance::{DeviceAuthorizedPayload, GovernanceRefs, GovernanceEnvelope},
+    governance::{DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceRefs},
     ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{ACTIVE_DEVICES, DIRECT_ADDRESS_STRING_BYTES},
     manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},

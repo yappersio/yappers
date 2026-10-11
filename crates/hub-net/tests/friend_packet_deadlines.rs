@@ -5,7 +5,7 @@ use std::{
 
 use hub_core::{
     friend::{FriendPacketBody, ReceiptBody},
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{DeliveryId, IrohEndpointId, MailboxInboxId},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, GovernanceProofOperations,

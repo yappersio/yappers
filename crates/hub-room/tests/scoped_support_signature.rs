@@ -1,7 +1,7 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::*,
     manifest::DeviceManifest,
     manifest_authority::ManifestAuthorityCommitment,

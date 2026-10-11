@@ -3,7 +3,7 @@ use hub_core::{
     device_catalog::{
         CatalogIdBody, CatalogPageUnsigned, CatalogRequestUnsigned, derive_catalog_id,
     },
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{
         AccountId, AccountViewCheckpointId, IrohEndpointId, MailboxInboxId, ManifestId,
         PairingSessionId,

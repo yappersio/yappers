@@ -8,7 +8,7 @@ use hub_core::{
     bounded::{BoundedString, BoundedVec},
     codec::decode_canonical_body,
     domain::{ProfileSet, SpaceDirectoryJoined},
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{DeviceId, IrohEndpointId, RoomId, RoomOperationId},
 };
 use hub_crypto::{

@@ -774,7 +774,7 @@ mod authority_page_tests {
         bounded::{BoundedBytes, BoundedVec},
         codec::encode_canonical_body,
         governance::{
-            DeviceRevokedPayload, GovernanceOpIdBody, GovernanceRefs, GovernanceEnvelope,
+            DeviceRevokedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
             GovernanceUnsigned, derive_governance_op_id,
         },
         ids::{AccountId, DeviceId, ManifestId, PacketId},
@@ -817,7 +817,7 @@ mod authority_page_tests {
             action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };
         GovernanceEnvelope {
-        signer: hub_core::governance::GovernanceSigner::Root,
+            signer: hub_core::governance::GovernanceSigner::Root,
             unsigned: GovernanceUnsigned {
                 version: WireVersion::new(),
                 governance_op_id: derive_governance_op_id(&id_body).unwrap(),

@@ -1,11 +1,11 @@
-﻿use std::collections::BTreeMap;
+use std::collections::BTreeMap;
 
 use hub_core::{
     bounded::BoundedVec,
     device_catalog::{
         CatalogIdBody, CatalogPageUnsigned, CatalogRequestUnsigned, derive_catalog_id,
     },
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::{HubCard, HubCardUnsigned},
     ids::{
         AccountId, AccountViewCheckpointId, IrohEndpointId, MailboxInboxId, ManifestId,

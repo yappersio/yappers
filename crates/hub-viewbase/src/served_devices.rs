@@ -1,10 +1,16 @@
 //! Every active manifest device is eligible for service. Network concurrency is
 //! bounded independently and never removes a device from authority or key fan-out.
 
-use hub_core::{governance::GovernanceEnvelope, manifest::{ActiveDeviceEntry, DeviceManifest}};
+use hub_core::{
+    governance::GovernanceEnvelope,
+    manifest::{ActiveDeviceEntry, DeviceManifest},
+};
 
 #[must_use]
-pub fn served_devices(manifest: &DeviceManifest, _governance: &[GovernanceEnvelope]) -> Vec<ActiveDeviceEntry> {
+pub fn served_devices(
+    manifest: &DeviceManifest,
+    _governance: &[GovernanceEnvelope],
+) -> Vec<ActiveDeviceEntry> {
     manifest.id_body.active_devices.as_slice().to_vec()
 }
 

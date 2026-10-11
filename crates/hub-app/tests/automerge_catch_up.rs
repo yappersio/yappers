@@ -14,8 +14,8 @@ use hub_core::{
         OperationCausalParents, ProfileSet,
     },
     governance::{
-        DocumentIdBody, DomainOperationPayload, GovernanceRefs, OperationIdBody,
-        GovernanceEnvelope, ScopeIdBody, SignedOp, SignedOpUnsigned, derive_operation_id,
+        DocumentIdBody, DomainOperationPayload, GovernanceEnvelope, GovernanceRefs,
+        OperationIdBody, ScopeIdBody, SignedOp, SignedOpUnsigned, derive_operation_id,
         derive_scope_id,
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},

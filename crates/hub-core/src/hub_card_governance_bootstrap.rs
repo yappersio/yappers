@@ -9,7 +9,7 @@ use crate::{
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
     },
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::HubCard,
     ids::{
         AccountId, DeviceId, GovernanceOpId, HubCardGovernanceBootstrapAnchorId,

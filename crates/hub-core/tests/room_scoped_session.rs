@@ -9,7 +9,7 @@ use hub_core::{
     },
     domain::ProfileDisplayName,
     governance::{
-        DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceRefs, GovernanceEnvelope,
+        DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
         GovernanceUnsigned, derive_governance_op_id,
     },
     ids::{

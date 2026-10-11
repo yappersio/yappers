@@ -11,7 +11,7 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
         DeviceAuthorizedPayload, DeviceRevokedPayload, DeviceRevokedWithLanesPayload,
-        GovernanceActionPayload, GovernanceOpIdBody, GovernanceRefs, GovernanceEnvelope,
+        GovernanceActionPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
         GovernanceUnsigned, derive_governance_op_id,
     },
     ids::{DeviceId, IrohEndpointId, MailboxInboxId, OperationId},
@@ -228,7 +228,10 @@ pub fn verify_governance_operation_crypto(
     account_id: hub_core::ids::AccountId,
     operation: &GovernanceEnvelope,
 ) -> Result<(), CryptoError> {
-    if matches!(operation.signer, hub_core::governance::GovernanceSigner::Device { .. }) {
+    if matches!(
+        operation.signer,
+        hub_core::governance::GovernanceSigner::Device { .. }
+    ) {
         crate::signing::verify_device_activation_signature(account_id, operation)?;
         return Ok(());
     }

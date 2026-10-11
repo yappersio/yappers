@@ -16,7 +16,7 @@ use hub_core::{
     },
     bounded::BoundedString,
     codec::encode_canonical_body,
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::{

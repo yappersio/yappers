@@ -103,9 +103,7 @@ pub const fn room_scoped_authority_transfer_allowance(closure_bytes: u32) -> Dur
 
 /// The canonical bytes of one envelope, the measure the commitment's
 /// `aggregate_closure_byte_count` sums.
-fn envelope_bytes(
-    envelope: &GovernanceEnvelope,
-) -> Result<u64, RoomScopedAuthorityContractError> {
+fn envelope_bytes(envelope: &GovernanceEnvelope) -> Result<u64, RoomScopedAuthorityContractError> {
     encode_canonical_body(envelope)
         .map(|body| body.len() as u64)
         .map_err(|_| RoomScopedAuthorityContractError::UnmeasurableEnvelope)
@@ -390,7 +388,7 @@ mod tests {
                         .unwrap(),
                 };
                 let envelope = GovernanceEnvelope {
-        signer: crate::governance::GovernanceSigner::Root,
+                    signer: crate::governance::GovernanceSigner::Root,
                     version,
                     unsigned: GovernanceUnsigned {
                         version,

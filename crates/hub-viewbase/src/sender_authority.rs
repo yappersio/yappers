@@ -544,7 +544,7 @@ mod tests {
     use hub_core::{
         bounded::BoundedVec,
         codec::encode_canonical_body,
-        governance::{GovernanceRefs, GovernanceEnvelope},
+        governance::{GovernanceEnvelope, GovernanceRefs},
         ids::{AccountId, DeliveryId, GovernanceOpId, MailboxInboxId, PacketId},
         manifest::{ManifestGovernanceProof, ManifestProofBytes, derive_manifest_id},
         packet::derive_packet_id,

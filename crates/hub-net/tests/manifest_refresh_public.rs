@@ -10,7 +10,7 @@ use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
     governance::{
-        DeviceRevokedPayload, GovernanceOpIdBody, GovernanceRefs, GovernanceEnvelope,
+        DeviceRevokedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
         GovernanceUnsigned, derive_governance_op_id,
     },
     hub_card::{HubCard, HubCardUnsigned},

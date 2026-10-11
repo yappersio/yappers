@@ -10,7 +10,7 @@ use hub_core::{
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     governance::{
-        DocumentIdBody, GovernanceRefs, OperationIdBody, GovernanceEnvelope, ScopeIdBody,
+        DocumentIdBody, GovernanceEnvelope, GovernanceRefs, OperationIdBody, ScopeIdBody,
         SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
     hub_card::HubCardUnsigned,

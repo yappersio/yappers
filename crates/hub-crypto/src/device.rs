@@ -97,12 +97,15 @@ impl DeviceSigningKey {
         parents: hub_core::governance::GovernanceRefs,
         logical_height: u64,
     ) -> Result<hub_core::governance::GovernanceEnvelope, CryptoError> {
-        use hub_core::governance::{GovernanceActionPayload, GovernanceOpIdBody,
-            GovernanceUnsigned, derive_governance_op_id};
+        use hub_core::governance::{
+            GovernanceActionPayload, GovernanceOpIdBody, GovernanceUnsigned,
+            derive_governance_op_id,
+        };
         let action_payload = GovernanceActionPayload::new(
             hub_core::codec::encode_canonical_body(&payload)
                 .map_err(|_| CryptoError::CanonicalTranscriptFailed)?,
-        ).map_err(|_| CryptoError::InvalidProtocolBody)?;
+        )
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
         let id_body = GovernanceOpIdBody {
             version: hub_core::wire::WireVersion::new(),
             account_id: payload.account_id,
@@ -114,9 +117,14 @@ impl DeviceSigningKey {
         };
         let governance_op_id = derive_governance_op_id(&id_body)
             .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
-        crate::signing::sign_device_activation(&self.0, GovernanceUnsigned {
-            version: hub_core::wire::WireVersion::new(), governance_op_id, id_body,
-        })
+        crate::signing::sign_device_activation(
+            &self.0,
+            GovernanceUnsigned {
+                version: hub_core::wire::WireVersion::new(),
+                governance_op_id,
+                id_body,
+            },
+        )
     }
 }
 

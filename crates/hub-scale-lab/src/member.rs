@@ -14,7 +14,7 @@ use hub_app::ScopedInviteTicket;
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, RoomId},
     manifest_authority::ManifestAuthorityCommitment,
     room_operation::RoomOperationKind,

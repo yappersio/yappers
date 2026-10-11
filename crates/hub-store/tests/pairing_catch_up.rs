@@ -11,7 +11,7 @@ use hub_core::{
         RelationshipDocumentIdBody, SyncDocumentDescriptor, derive_relationship_document_id,
     },
     governance::{
-        DocumentIdBody, GovernanceRefs, GovernanceEnvelope, ScopeIdBody, derive_scope_id,
+        DocumentIdBody, GovernanceEnvelope, GovernanceRefs, ScopeIdBody, derive_scope_id,
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,

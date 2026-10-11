@@ -1,5 +1,5 @@
 use hub_core::{
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{
         AccountId, IrohEndpointId, MailboxInboxId, ManifestAuthorityEvidenceSetHash, ManifestId,
         RoomId,

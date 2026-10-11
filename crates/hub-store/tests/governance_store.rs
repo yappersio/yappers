@@ -2,7 +2,7 @@ use std::sync::{Arc, Barrier};
 
 use hub_core::{
     codec::encode_canonical_body,
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{DeviceId, GovernanceOpId},
     wire::{Ed25519Signature, SparseMerkleRoot},
 };

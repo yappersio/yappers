@@ -11,7 +11,7 @@ use crate::{
         encode_canonical_body, private,
     },
     frame::FRAME_HEADER_LEN,
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card_governance_bootstrap::{
         MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES,
         MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS,
@@ -1064,8 +1064,8 @@ mod tests {
         bounded::{BoundedBytes, BoundedVec},
         codec::encode_canonical_body,
         governance::{
-            DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceEnvelope,
-            GovernanceUnsigned, derive_governance_op_id,
+            DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned,
+            derive_governance_op_id,
         },
         ids::{
             AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
@@ -1119,7 +1119,7 @@ mod tests {
             action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };
         let operation = GovernanceEnvelope {
-        signer: crate::governance::GovernanceSigner::Root,
+            signer: crate::governance::GovernanceSigner::Root,
             version,
             unsigned: GovernanceUnsigned {
                 version,
@@ -1464,7 +1464,7 @@ mod tests {
             action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };
         GovernanceEnvelope {
-        signer: crate::governance::GovernanceSigner::Root,
+            signer: crate::governance::GovernanceSigner::Root,
             version,
             unsigned: GovernanceUnsigned {
                 version,

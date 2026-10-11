@@ -1,5 +1,5 @@
 use hub_core::{
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId},
     manifest::{
         ActiveDevices, DeviceManifest, DeviceManifestCheckpointUnsigned, derive_manifest_id,
@@ -460,8 +460,7 @@ fn trusted_seed_checks_current_closure_and_ignores_rejected_or_unrelated_extras(
     let mut rejected_extra = extra.clone();
     let mut rejected_signature = rejected_extra.signature.into_bytes();
     rejected_signature[0] ^= 1;
-    rejected_extra.signature =
-        hub_core::wire::Ed25519Signature::from_bytes(rejected_signature);
+    rejected_extra.signature = hub_core::wire::Ed25519Signature::from_bytes(rejected_signature);
     let noisy_complete = validate_complete_governance(
         fixture.root.account_id(),
         &[first.clone(), second.clone(), rejected_extra.clone()],

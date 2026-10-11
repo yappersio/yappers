@@ -566,7 +566,7 @@ pub enum PeerDestinationStoreError {
 #[cfg(test)]
 mod tests {
     use hub_core::{
-        governance::{GovernanceRefs, GovernanceEnvelope},
+        governance::{GovernanceEnvelope, GovernanceRefs},
         hub_card::HubCardUnsigned,
         ids::MailboxInboxId,
         manifest::{

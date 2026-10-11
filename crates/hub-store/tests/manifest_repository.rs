@@ -1,6 +1,6 @@
-﻿use hub_core::{
+use hub_core::{
     codec::encode_canonical_body,
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     wire::WireVersion,

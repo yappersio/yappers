@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hub_core::governance::{GovernanceRefs, GovernanceEnvelope};
+use hub_core::governance::{GovernanceEnvelope, GovernanceRefs};
 use hub_net::IrohSecretKey;
 
 use super::*;

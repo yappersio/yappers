@@ -80,26 +80,50 @@ struct CurrentPairingGovernanceProvider<'source, 'store> {
 }
 
 impl PairingGovernanceProvider for CurrentPairingGovernanceProvider<'_, '_> {
-    async fn accept_activation(&self, activation: &hub_core::governance::GovernanceEnvelope) -> bool {
-        let Ok(payload) = hub_core::codec::decode_canonical_body::<hub_core::governance::DeviceActivatedPayload>(
-            activation.unsigned.id_body.action_payload.as_slice(),
-        ) else { trace_pairing_activation("decode activation", "invalid payload"); return false; };
+    async fn accept_activation(
+        &self,
+        activation: &hub_core::governance::GovernanceEnvelope,
+    ) -> bool {
+        let Ok(payload) = hub_core::codec::decode_canonical_body::<
+            hub_core::governance::DeviceActivatedPayload,
+        >(activation.unsigned.id_body.action_payload.as_slice()) else {
+            trace_pairing_activation("decode activation", "invalid payload");
+            return false;
+        };
         let bundle = self.source.bundle();
-        let Ok(bootstrap_hash) = hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(bundle) else { return false; };
+        let Ok(bootstrap_hash) = hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(bundle)
+        else {
+            return false;
+        };
         if payload.account_id != bundle.manifest.id_body.account_id
             || payload.authorization_op_id != bundle.authorization_operation_id
             || payload.bootstrap_hash != bootstrap_hash
             || payload.device_id != self.source.transcript().offer.initiator_device_id
-            || payload.device_generation != self.source.transcript().offer.proposed_device_generation
-        { trace_pairing_activation("activation binding", "account, authorization, install hash or selector mismatch"); return false; }
-        let authority = match crate::pairing_activation::accept_pairing_activation(self.store, activation) {
-            Ok(authority) => authority,
-            Err(error) => { trace_pairing_activation("append activation", &error); return false; }
-        };
-        self.source.admit_target_route(self.store, &authority, self.observed_now_ms);
+            || payload.device_generation
+                != self.source.transcript().offer.proposed_device_generation
+        {
+            trace_pairing_activation(
+                "activation binding",
+                "account, authorization, install hash or selector mismatch",
+            );
+            return false;
+        }
+        let authority =
+            match crate::pairing_activation::accept_pairing_activation(self.store, activation) {
+                Ok(authority) => authority,
+                Err(error) => {
+                    trace_pairing_activation("append activation", &error);
+                    return false;
+                }
+            };
+        self.source
+            .admit_target_route(self.store, &authority, self.observed_now_ms);
         match self.app.install_current_authority(&authority) {
             Ok(()) => true,
-            Err(error) => { trace_pairing_activation("install live activation authority", &error); false }
+            Err(error) => {
+                trace_pairing_activation("install live activation authority", &error);
+                false
+            }
         }
     }
     async fn governance_pages(

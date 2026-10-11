@@ -1,6 +1,6 @@
 use hub_core::{
     bounded::BoundedVec,
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{
         AccountId, GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestId,
         PeerGovernanceRequestId,
@@ -32,12 +32,7 @@ impl EntropySource for ScriptEntropy {
     }
 }
 
-fn peer_closure() -> (
-    AccountId,
-    DeviceKeyBundle,
-    GovernanceEnvelope,
-    ManifestId,
-) {
+fn peer_closure() -> (AccountId, DeviceKeyBundle, GovernanceEnvelope, ManifestId) {
     let root = AccountMnemonic::import(
         "legal winner thank year wave sausage worth useful legal winner thank yellow",
     )

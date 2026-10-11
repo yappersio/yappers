@@ -1115,8 +1115,7 @@ mod tests {
         use hub_core::{
             bounded::{BoundedBytes, BoundedString, BoundedVec},
             governance::{
-                DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceEnvelope,
-                GovernanceUnsigned,
+                DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned,
             },
             ids::{DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId},
             room_join_link::RoomJoinLinkRequestStatement,
@@ -1150,7 +1149,7 @@ mod tests {
             },
             device_signature: Ed25519Signature::from_bytes([14; 64]),
             device_authorization: GovernanceEnvelope {
-        signer: hub_core::governance::GovernanceSigner::Root,
+                signer: hub_core::governance::GovernanceSigner::Root,
                 unsigned: GovernanceUnsigned {
                     version: WireVersion::new(),
                     governance_op_id: GovernanceOpId::from_bytes([15; 32]),

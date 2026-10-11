@@ -1,5 +1,5 @@
-﻿use hub_core::{
-    governance::{GovernanceRefs, GovernanceEnvelope},
+use hub_core::{
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId, OperationId},
     wire::{Ed25519Signature, SparseMerkleRoot},
 };
@@ -886,19 +886,37 @@ fn all_permutations(length: usize) -> Vec<Vec<usize>> {
     output
 }
 
-
 fn pending_and_activation(fixture: &Fixture) -> (DeviceKeyBundle, Vec<GovernanceEnvelope>) {
-    use hub_core::{codec::decode_canonical_body, governance::{DeviceAuthorizedPayload, DeviceActivatedPayload}, pairing_bootstrap::PairingBootstrapHash, wire::WireVersion};
+    use hub_core::{
+        codec::decode_canonical_body,
+        governance::{DeviceActivatedPayload, DeviceAuthorizedPayload},
+        pairing_bootstrap::PairingBootstrapHash,
+        wire::WireVersion,
+    };
     let first = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
     let joiner = fixture.device(2, 1);
     let old = fixture.authorize(&joiner, fixture.mailbox, refs([id(&first)]), 1, 11);
-    let payload: DeviceAuthorizedPayload = decode_canonical_body(old.unsigned.id_body.action_payload.as_slice()).unwrap();
-    let pending = fixture.root.authorize_pending_device_payload(payload, refs([id(&first)]), 1).unwrap();
-    let activation = joiner.signing_key().activate_device(DeviceActivatedPayload {
-        version: WireVersion::new(), account_id: fixture.account(), device_id: joiner.device_id(),
-        device_generation: joiner.generation(), authorization_op_id: id(&pending),
-        bootstrap_hash: PairingBootstrapHash::from_bytes([91; 32]),
-    }, refs([id(&pending)]), 2).unwrap();
+    let payload: DeviceAuthorizedPayload =
+        decode_canonical_body(old.unsigned.id_body.action_payload.as_slice()).unwrap();
+    let pending = fixture
+        .root
+        .authorize_pending_device_payload(payload, refs([id(&first)]), 1)
+        .unwrap();
+    let activation = joiner
+        .signing_key()
+        .activate_device(
+            DeviceActivatedPayload {
+                version: WireVersion::new(),
+                account_id: fixture.account(),
+                device_id: joiner.device_id(),
+                device_generation: joiner.generation(),
+                authorization_op_id: id(&pending),
+                bootstrap_hash: PairingBootstrapHash::from_bytes([91; 32]),
+            },
+            refs([id(&pending)]),
+            2,
+        )
+        .unwrap();
     (joiner, vec![first, pending, activation])
 }
 
@@ -907,13 +925,23 @@ fn schema_two_authorization_is_pending_and_absent_from_manifest_until_self_activ
     let fixture = Fixture::new();
     let (joiner, nodes) = pending_and_activation(&fixture);
     let pending = reduce_governance(fixture.account(), &nodes[..2]).unwrap();
-    let generation = &pending.devices.iter().find(|device| device.device_id == joiner.device_id()).unwrap().generations[0];
+    let generation = &pending
+        .devices
+        .iter()
+        .find(|device| device.device_id == joiner.device_id())
+        .unwrap()
+        .generations[0];
     assert!(generation.pending);
     assert!(!generation.active);
     assert_eq!(generation.activation_id, None);
     assert_eq!(pending.manifest.unwrap().id_body.active_devices.len(), 1);
     let active = reduce_governance(fixture.account(), &nodes).unwrap();
-    let generation = &active.devices.iter().find(|device| device.device_id == joiner.device_id()).unwrap().generations[0];
+    let generation = &active
+        .devices
+        .iter()
+        .find(|device| device.device_id == joiner.device_id())
+        .unwrap()
+        .generations[0];
     assert!(!generation.pending);
     assert!(generation.active);
     assert_eq!(generation.activation_id, Some(id(&nodes[2])));
@@ -927,13 +955,34 @@ fn activation_and_concurrent_revoke_converge_frozen_in_every_arrival_order() {
     let pending_id = id(&nodes[1]);
     nodes.push(fixture.revoke(joiner.device_id(), 1, refs([pending_id]), 2));
     let baseline = reduce_governance(fixture.account(), &nodes).unwrap();
-    for a in 0..4 { for b in 0..4 { for c in 0..4 { for d in 0..4 {
-        let order = [a,b,c,d];
-        if order.into_iter().collect::<std::collections::BTreeSet<_>>().len() != 4 { continue; }
-        let permuted = order.map(|index| nodes[index].clone());
-        assert_eq!(reduce_governance(fixture.account(), &permuted).unwrap(), baseline);
-    }}}}
-    let generation = &baseline.devices.iter().find(|device| device.device_id == joiner.device_id()).unwrap().generations[0];
+    for a in 0..4 {
+        for b in 0..4 {
+            for c in 0..4 {
+                for d in 0..4 {
+                    let order = [a, b, c, d];
+                    if order
+                        .into_iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        != 4
+                    {
+                        continue;
+                    }
+                    let permuted = order.map(|index| nodes[index].clone());
+                    assert_eq!(
+                        reduce_governance(fixture.account(), &permuted).unwrap(),
+                        baseline
+                    );
+                }
+            }
+        }
+    }
+    let generation = &baseline
+        .devices
+        .iter()
+        .find(|device| device.device_id == joiner.device_id())
+        .unwrap()
+        .generations[0];
     assert!(!generation.active);
     assert!(!generation.pending);
     assert_eq!(generation.freezes.len(), 1);
@@ -945,30 +994,53 @@ fn activation_rejects_wrong_key_wrong_authorization_and_frozen_causal_past() {
     use hub_core::{codec::decode_canonical_body, governance::DeviceActivatedPayload};
     let fixture = Fixture::new();
     let (joiner, nodes) = pending_and_activation(&fixture);
-    let payload: DeviceActivatedPayload = decode_canonical_body(nodes[2].unsigned.id_body.action_payload.as_slice()).unwrap();
+    let payload: DeviceActivatedPayload =
+        decode_canonical_body(nodes[2].unsigned.id_body.action_payload.as_slice()).unwrap();
     let other = fixture.device(3, 1);
-    let wrong_key = other.signing_key().activate_device(payload.clone(), refs([id(&nodes[1])]), 2).unwrap();
+    let wrong_key = other
+        .signing_key()
+        .activate_device(payload.clone(), refs([id(&nodes[1])]), 2)
+        .unwrap();
     let mut wrong_payload = payload.clone();
     wrong_payload.authorization_op_id = id(&nodes[0]);
-    let wrong_authorization = joiner.signing_key().activate_device(wrong_payload, refs([id(&nodes[1])]), 2).unwrap();
+    let wrong_authorization = joiner
+        .signing_key()
+        .activate_device(wrong_payload, refs([id(&nodes[1])]), 2)
+        .unwrap();
     let freeze = fixture.revoke(joiner.device_id(), 1, refs([id(&nodes[1])]), 2);
-    let frozen = joiner.signing_key().activate_device(payload, refs([id(&freeze)]), 3).unwrap();
+    let frozen = joiner
+        .signing_key()
+        .activate_device(payload, refs([id(&freeze)]), 3)
+        .unwrap();
     for invalid in [wrong_key, wrong_authorization, frozen] {
         let mut input = nodes[..2].to_vec();
         input.push(freeze.clone());
         input.push(invalid.clone());
         let reduced = reduce_governance(fixture.account(), &input).unwrap();
-        assert!(reduced.rejected.iter().any(|node| node.governance_op_id == id(&invalid) && node.reason == GovernanceRejectionReason::InvalidActivation));
+        assert!(
+            reduced
+                .rejected
+                .iter()
+                .any(|node| node.governance_op_id == id(&invalid)
+                    && node.reason == GovernanceRejectionReason::InvalidActivation)
+        );
     }
 }
 
 #[test]
 fn activation_requires_ancestry_and_cannot_be_a_root_action_or_sign_other_actions() {
-    use hub_core::{codec::decode_canonical_body, governance::{DeviceActivatedPayload, GovernanceEnvelope}};
+    use hub_core::{
+        codec::decode_canonical_body,
+        governance::{DeviceActivatedPayload, GovernanceEnvelope},
+    };
     let fixture = Fixture::new();
     let (joiner, nodes) = pending_and_activation(&fixture);
-    let payload: DeviceActivatedPayload = decode_canonical_body(nodes[2].unsigned.id_body.action_payload.as_slice()).unwrap();
-    let no_ancestry = joiner.signing_key().activate_device(payload, refs([id(&nodes[0])]), 1).unwrap();
+    let payload: DeviceActivatedPayload =
+        decode_canonical_body(nodes[2].unsigned.id_body.action_payload.as_slice()).unwrap();
+    let no_ancestry = joiner
+        .signing_key()
+        .activate_device(payload, refs([id(&nodes[0])]), 1)
+        .unwrap();
     let mut invalid_signature = nodes[2].clone();
     invalid_signature.signature = tamper(invalid_signature.signature);
     let mut root_form = nodes[2].clone();
@@ -977,40 +1049,72 @@ fn activation_requires_ancestry_and_cannot_be_a_root_action_or_sign_other_action
         let mut input = nodes[..2].to_vec();
         input.push(invalid.clone());
         let reduced = reduce_governance(fixture.account(), &input).unwrap();
-        assert!(reduced.rejected.iter().any(|node| node.governance_op_id == id(&invalid)));
+        assert!(
+            reduced
+                .rejected
+                .iter()
+                .any(|node| node.governance_op_id == id(&invalid))
+        );
         assert_eq!(reduced.manifest.unwrap().id_body.active_devices.len(), 1);
     }
     let mut device = nodes[2].clone();
     device.unsigned = nodes[0].unsigned.clone();
     assert!(device.validate_integrity().is_err());
-    assert!(fixture.root.sign_governance(nodes[2].unsigned.clone()).is_err());
+    assert!(
+        fixture
+            .root
+            .sign_governance(nodes[2].unsigned.clone())
+            .is_err()
+    );
 }
-
 
 #[test]
 fn unrelated_key_duplicate_cannot_shadow_the_valid_activation_in_any_arrival_order() {
     use hub_core::{codec::decode_canonical_body, governance::DeviceActivatedPayload};
     let fixture = Fixture::new();
     let (_, nodes) = pending_and_activation(&fixture);
-    let payload: DeviceActivatedPayload = decode_canonical_body(nodes[2].unsigned.id_body.action_payload.as_slice()).unwrap();
-    let unrelated = fixture.device(4, 1).signing_key().activate_device(payload,
-        nodes[2].unsigned.id_body.parents.clone(), nodes[2].unsigned.id_body.logical_height).unwrap();
+    let payload: DeviceActivatedPayload =
+        decode_canonical_body(nodes[2].unsigned.id_body.action_payload.as_slice()).unwrap();
+    let unrelated = fixture
+        .device(4, 1)
+        .signing_key()
+        .activate_device(
+            payload,
+            nodes[2].unsigned.id_body.parents.clone(),
+            nodes[2].unsigned.id_body.logical_height,
+        )
+        .unwrap();
     assert_eq!(id(&unrelated), id(&nodes[2]));
     let baseline = reduce_governance(fixture.account(), &nodes).unwrap();
-    for copies in [[unrelated.clone(), nodes[2].clone()], [nodes[2].clone(), unrelated]] {
-        let mut input = nodes[..2].to_vec(); input.extend(copies);
-        assert_eq!(reduce_governance(fixture.account(), &input).unwrap(), baseline);
+    for copies in [
+        [unrelated.clone(), nodes[2].clone()],
+        [nodes[2].clone(), unrelated],
+    ] {
+        let mut input = nodes[..2].to_vec();
+        input.extend(copies);
+        assert_eq!(
+            reduce_governance(fixture.account(), &input).unwrap(),
+            baseline
+        );
     }
 }
-
 
 #[test]
 fn activation_without_its_authorization_is_buffered_until_the_parent_arrives() {
     let fixture = Fixture::new();
     let (_, nodes) = pending_and_activation(&fixture);
-    let buffered = reduce_governance(fixture.account(), &[nodes[0].clone(), nodes[2].clone()]).unwrap();
+    let buffered =
+        reduce_governance(fixture.account(), &[nodes[0].clone(), nodes[2].clone()]).unwrap();
     assert!(buffered.rejected.is_empty());
     assert_eq!(buffered.buffered[0].governance_op_id, id(&nodes[2]));
-    assert_eq!(buffered.buffered[0].reason, GovernanceBufferReason::MissingParents(vec![id(&nodes[1])]));
-    assert!(reduce_governance(fixture.account(), &nodes).unwrap().buffered.is_empty());
+    assert_eq!(
+        buffered.buffered[0].reason,
+        GovernanceBufferReason::MissingParents(vec![id(&nodes[1])])
+    );
+    assert!(
+        reduce_governance(fixture.account(), &nodes)
+            .unwrap()
+            .buffered
+            .is_empty()
+    );
 }

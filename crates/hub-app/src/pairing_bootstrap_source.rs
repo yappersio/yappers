@@ -280,7 +280,10 @@ impl PairingBootstrapSource {
         request: &AccountGovernanceRequest,
     ) -> Option<Vec<AccountGovernancePage>> {
         if self.validate_request(request).is_none() {
-            crate::pairing_approval::trace_pairing_activation("governance request", "binding or requester signature rejected");
+            crate::pairing_approval::trace_pairing_activation(
+                "governance request",
+                "binding or requester signature rejected",
+            );
             return None;
         }
         let envelopes = exact_ancestor_closure(

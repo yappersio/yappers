@@ -1,6 +1,6 @@
-﻿use hub_core::{
+use hub_core::{
     codec::encode_canonical_body,
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::HubCardUnsigned,
     ids::{IrohEndpointId, MailboxInboxId},
     manifest::{

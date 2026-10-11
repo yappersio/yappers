@@ -8,8 +8,8 @@ use hub_core::{
     },
     bounded::{BoundedBytes, BoundedVec},
     governance::{
-        DocumentIdBody, GovernanceRefs, OperationIdBody, GovernanceEnvelope, ScopeIdBody,
-        SignedOp, SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
+        DocumentIdBody, GovernanceEnvelope, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOp,
+        SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
     relationship_store::RelationshipQuarantineFrontier,

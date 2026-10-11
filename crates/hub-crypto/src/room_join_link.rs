@@ -321,10 +321,7 @@ mod tests {
 
     /// TH-36: the root's authorization of `device`, as its account's
     /// governance holds it.
-    fn authorization(
-        root: &crate::RootSigningKey,
-        device: &DeviceKeyBundle,
-    ) -> GovernanceEnvelope {
+    fn authorization(root: &crate::RootSigningKey, device: &DeviceKeyBundle) -> GovernanceEnvelope {
         root.authorize_device_payload(
             DeviceAuthorizedPayload {
                 version: WireVersion::new(),

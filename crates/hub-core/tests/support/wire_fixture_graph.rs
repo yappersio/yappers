@@ -6,8 +6,8 @@ use hub_core::{
     document::SyncDocumentDescriptor,
     friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendRequestBody, FriendRequestPayload},
     governance::{
-        DeviceAuthorizedPayload, DeviceRevokedPayload, DocumentIdBody, GovernanceOpIdBody,
-        OperationIdBody, GovernanceEnvelope, GovernanceUnsigned, ScopeIdBody, SignedOp,
+        DeviceAuthorizedPayload, DeviceRevokedPayload, DocumentIdBody, GovernanceEnvelope,
+        GovernanceOpIdBody, GovernanceUnsigned, OperationIdBody, ScopeIdBody, SignedOp,
         SignedOpUnsigned, derive_document_id, derive_governance_op_id, derive_operation_id,
         derive_scope_id,
     },
@@ -143,7 +143,7 @@ impl FixtureGraph {
             id_body: governance_id_body.clone(),
         };
         let root_governance = GovernanceEnvelope {
-        signer: hub_core::governance::GovernanceSigner::Root,
+            signer: hub_core::governance::GovernanceSigner::Root,
             version,
             unsigned: root_governance_unsigned.clone(),
             signature: signature_bytes(9),

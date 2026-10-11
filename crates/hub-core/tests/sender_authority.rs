@@ -5,7 +5,7 @@ use hub_core::{
     codec::encode_canonical_body,
     friend::{FriendCarrierError, FriendPacketBody},
     governance::{
-        DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceRefs, GovernanceEnvelope,
+        DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
         GovernanceUnsigned, derive_governance_op_id,
     },
     ids::{

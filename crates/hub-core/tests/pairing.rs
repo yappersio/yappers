@@ -5,8 +5,8 @@ use hub_core::{
     codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
     control::{PairingBody, PairingControlError},
     governance::{
-        DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceEnvelope,
-        GovernanceUnsigned, derive_governance_op_id,
+        DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned,
+        derive_governance_op_id,
     },
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{

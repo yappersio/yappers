@@ -9,8 +9,8 @@ use hub_core::{
     frame::encode_frame,
     governance::{
         DeviceAuthorizedPayload, DeviceRevokedPayload, DeviceRevokedWithLanesPayload,
-        GovernanceOpIdBody, OperationIdBody, GovernanceEnvelope, GovernanceUnsigned,
-        ScopeIdBody, SignedOp, SignedOpUnsigned, derive_document_id, derive_governance_op_id,
+        GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned, OperationIdBody, ScopeIdBody,
+        SignedOp, SignedOpUnsigned, derive_document_id, derive_governance_op_id,
         derive_operation_id, derive_scope_id,
     },
     ids::{
@@ -665,19 +665,34 @@ fn canonical_identifier_vectors() -> [(&'static str, Vec<u8>); 10] {
     ]
 }
 
-
 #[test]
 fn governance_signer_tags_round_trip_in_nested_closure() {
-    use hub_core::{codec::{encode_canonical_body, decode_canonical_body}, governance::GovernanceSigner, ids::AccountId, wire::Ed25519PublicKey};
-    let root = root_envelope(AccountId::from_bytes([1; 32]), DeviceId::from_bytes([2; 32]));
+    use hub_core::{
+        codec::{decode_canonical_body, encode_canonical_body},
+        governance::GovernanceSigner,
+        ids::AccountId,
+        wire::Ed25519PublicKey,
+    };
+    let root = root_envelope(
+        AccountId::from_bytes([1; 32]),
+        DeviceId::from_bytes([2; 32]),
+    );
     let bytes = encode_canonical_body(&root).unwrap();
     assert_eq!(bytes[0], 1);
-    assert_eq!(decode_canonical_body::<GovernanceEnvelope>(&bytes).unwrap(), root);
+    assert_eq!(
+        decode_canonical_body::<GovernanceEnvelope>(&bytes).unwrap(),
+        root
+    );
     // Raw carrier serialization; action/signature authority is checked by core/crypto.
     let mut device = root.clone();
-    device.signer = GovernanceSigner::Device { signing_public_key: Ed25519PublicKey::from_bytes([3; 32]) };
+    device.signer = GovernanceSigner::Device {
+        signing_public_key: Ed25519PublicKey::from_bytes([3; 32]),
+    };
     let mixed = vec![root.clone(), device.clone(), root];
     let encoded = postcard::to_allocvec(&mixed).unwrap();
-    assert_eq!(postcard::from_bytes::<Vec<GovernanceEnvelope>>(&encoded).unwrap(), mixed);
+    assert_eq!(
+        postcard::from_bytes::<Vec<GovernanceEnvelope>>(&encoded).unwrap(),
+        mixed
+    );
     assert_eq!(postcard::to_allocvec(&device).unwrap()[0], 0);
 }

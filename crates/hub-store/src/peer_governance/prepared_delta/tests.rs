@@ -5,7 +5,7 @@ use hub_core::{
         AccountViewSnapshot, ContactViews, TrustedRelationshipLaneHeads, derive_account_view_id,
     },
     bounded::BoundedVec,
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     relationship_store::RelationshipQuarantineFrontier,

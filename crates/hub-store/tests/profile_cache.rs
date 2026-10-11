@@ -1,6 +1,6 @@
 use hub_core::{
     domain::{ProfileBannerKey, ProfileDisplayName, ProfileText},
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     profile_card::{ProfileCardExt, ProfileCardUnsigned},
     wire::WireVersion,

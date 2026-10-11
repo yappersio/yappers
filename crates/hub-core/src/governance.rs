@@ -77,7 +77,9 @@ pub struct GovernanceUnsigned {
 /// The explicit v1 governance signer tag. Device=0 and Root=1 are frozen wire codes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GovernanceSigner {
-    Device { signing_public_key: Ed25519PublicKey },
+    Device {
+        signing_public_key: Ed25519PublicKey,
+    },
     Root,
 }
 

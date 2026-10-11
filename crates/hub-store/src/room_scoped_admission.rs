@@ -2122,7 +2122,7 @@ mod tests {
     use crate::room_scoped_index::content_key;
     use hub_core::{
         bounded::BoundedVec,
-        governance::{GovernanceRefs, GovernanceEnvelope},
+        governance::{GovernanceEnvelope, GovernanceRefs},
         ids::{IrohEndpointId, MailboxInboxId, RoomChannelId},
         manifest::DeviceManifest,
         manifest_authority::ManifestAuthorityCommitment,

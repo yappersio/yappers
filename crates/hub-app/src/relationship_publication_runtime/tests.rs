@@ -9,7 +9,7 @@ use hub_core::{
     codec::encode_canonical_body,
     document::RelationshipDocumentIdBody,
     friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestPayload},
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::HubCardUnsigned,
     ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, PacketId},
     manifest::{DeviceManifest, DirectAddresses, RelayUrls},

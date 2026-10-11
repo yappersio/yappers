@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use hub_core::{
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{AccountId, IrohEndpointId},
     peer_governance_exchange::{PeerGovernancePageUnsigned, PeerGovernanceRequestUnsigned},
     wire::{ContentType, PeerGovernanceRequestNonce, WireVersion},

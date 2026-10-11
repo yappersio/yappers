@@ -318,15 +318,21 @@ pub(crate) fn append_in_write(
     let account_id = body.account_id;
     verify_governance_operation_crypto(account_id, envelope)
         .map_err(|_| GovernanceStoreError::InvalidOperation)?;
-    if matches!(envelope.signer, hub_core::governance::GovernanceSigner::Device { .. }) {
+    if matches!(
+        envelope.signer,
+        hub_core::governance::GovernanceSigner::Device { .. }
+    ) {
         let snapshot = snapshot_in_write(write, account_id)?;
         let mut candidate = snapshot.operations;
         candidate.push(envelope.clone());
         let complete = validate_complete_governance(account_id, &candidate)
             .map_err(|_| GovernanceStoreError::InvalidOperation)?;
         if !complete.reduction().rejected.is_empty()
-            || !complete.reduction().accepted.iter().any(|node|
-                node.governance_op_id == envelope.unsigned.governance_op_id)
+            || !complete
+                .reduction()
+                .accepted
+                .iter()
+                .any(|node| node.governance_op_id == envelope.unsigned.governance_op_id)
         {
             return Err(GovernanceStoreError::InvalidOperation);
         }
@@ -470,7 +476,12 @@ pub(crate) fn merge_closure_in_write(
     )?;
 
     let account_id = incoming[0].unsigned.id_body.account_id;
-    if incoming.iter().any(|node| matches!(node.signer, hub_core::governance::GovernanceSigner::Device { .. })) {
+    if incoming.iter().any(|node| {
+        matches!(
+            node.signer,
+            hub_core::governance::GovernanceSigner::Device { .. }
+        )
+    }) {
         let complete = validate_complete_governance(account_id, incoming)
             .map_err(|_| GovernanceStoreError::InvalidOperation)?;
         if !complete.reduction().rejected.is_empty()
@@ -1201,7 +1212,7 @@ pub enum GovernanceStoreError {
 #[cfg(test)]
 mod tests {
     use hub_core::{
-        governance::{GovernanceRefs, GovernanceEnvelope},
+        governance::{GovernanceEnvelope, GovernanceRefs},
         ids::{DeviceId, GovernanceOpId},
         wire::SparseMerkleRoot,
     };

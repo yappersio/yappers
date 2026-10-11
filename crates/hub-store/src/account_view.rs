@@ -2327,7 +2327,7 @@ mod audit_tests {
             TrustedRelationshipLaneHeads, derive_account_view_id,
         },
         bounded::BoundedVec,
-        governance::{GovernanceRefs, GovernanceEnvelope},
+        governance::{GovernanceEnvelope, GovernanceRefs},
         ids::{AccountId, IrohEndpointId, MailboxInboxId},
         relationship_store::RelationshipQuarantineFrontier,
         view::SpaceDirectoryViews,

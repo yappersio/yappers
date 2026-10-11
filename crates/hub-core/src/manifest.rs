@@ -12,7 +12,7 @@ use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, private},
     domains::IdentifierDomain,
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{
         AccountId, DeviceId, DeviceRouteEnvelopeDigest, IrohEndpointId, MailboxInboxId, ManifestId,
     },

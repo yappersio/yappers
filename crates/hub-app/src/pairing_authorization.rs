@@ -2,7 +2,7 @@ use std::{fmt, time::Duration};
 
 use hub_core::{
     codec::decode_canonical_body,
-    governance::{DeviceAuthorizedPayload, GovernanceRefs, GovernanceEnvelope},
+    governance::{DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceRefs},
     ids::{AccountId, GovernanceOpId, PairingSessionId},
     limits::ACTIVE_DEVICES,
     manifest::{DeviceManifest, DeviceRouteEnvelope},

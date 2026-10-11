@@ -2,7 +2,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
-        DeviceRevokedPayload, GovernanceOpIdBody, GovernanceEnvelope, GovernanceUnsigned,
+        DeviceRevokedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned,
         derive_governance_op_id,
     },
     ids::{

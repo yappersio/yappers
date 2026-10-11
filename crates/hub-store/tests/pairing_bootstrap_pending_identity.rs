@@ -3,7 +3,7 @@
 use hub_core::{
     bounded::BoundedString,
     codec::{decode_canonical_body, encode_canonical_body},
-    governance::{DeviceAuthorizedPayload, GovernanceRefs, GovernanceEnvelope},
+    governance::{DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceRefs},
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},

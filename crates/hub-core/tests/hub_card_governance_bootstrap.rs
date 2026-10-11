@@ -2,7 +2,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
-        DeviceRevokedPayload, GovernanceOpIdBody, GovernanceRefs, GovernanceEnvelope,
+        DeviceRevokedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
         GovernanceUnsigned, derive_governance_op_id,
     },
     hub_card::{HubCard, HubCardUnsigned},
@@ -118,7 +118,7 @@ fn governance_chain(
         let operation_id = derive_governance_op_id(&id_body).unwrap();
         root.get_or_insert(operation_id);
         envelopes.push(GovernanceEnvelope {
-        signer: hub_core::governance::GovernanceSigner::Root,
+            signer: hub_core::governance::GovernanceSigner::Root,
             unsigned: GovernanceUnsigned {
                 version: WireVersion::new(),
                 governance_op_id: operation_id,

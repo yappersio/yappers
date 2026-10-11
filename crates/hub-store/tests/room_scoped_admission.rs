@@ -19,7 +19,7 @@ use hub_core::{
         CONTENT_AEAD_TAG_BYTES, CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_PREFIX_BYTES,
         CONTENT_CONTAINER_VERSION, ContentDescriptorBinding, ContentKind,
     },
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::*,
     limits::CHANNEL_OBJECT_IDENTITY_BYTES,
     manifest::DeviceManifest,

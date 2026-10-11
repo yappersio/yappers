@@ -5,8 +5,8 @@ use hub_core::{
     codec::{CanonicalBody, encode_canonical_body},
     domains::{SignatureDomain, signature_preimage},
     governance::{
-        DeviceRevokedPayload, DeviceRevokedWithLanesPayload, GovernanceOpIdBody,
-        GovernanceEnvelope, GovernanceUnsigned, derive_governance_op_id,
+        DeviceRevokedPayload, DeviceRevokedWithLanesPayload, GovernanceEnvelope,
+        GovernanceOpIdBody, GovernanceUnsigned, derive_governance_op_id,
     },
     ids::{
         AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, OperationId,

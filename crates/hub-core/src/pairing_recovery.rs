@@ -194,7 +194,9 @@ impl PairingRecoveryRequestUnsigned {
         }
         if let Some(activation) = &self.activation {
             validate_activation(activation, self.requester, None)?;
-            let crate::governance::GovernanceSigner::Device { signing_public_key } = activation.signer else {
+            let crate::governance::GovernanceSigner::Device { signing_public_key } =
+                activation.signer
+            else {
                 return Err(PairingRecoveryShapeError::RequestMismatch);
             };
             if signing_public_key != proposal.signing_public_key {

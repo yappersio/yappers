@@ -1,4 +1,4 @@
-﻿use crate::{InboxReceiveContext, InboxReceiveKind, InboxStoreError, Store};
+use crate::{InboxReceiveContext, InboxReceiveKind, InboxStoreError, Store};
 use hub_core::{
     account_view::{
         AccountDocumentFrontier, AccountDocumentFrontiers, AccountEvidenceFrontier,
@@ -9,7 +9,7 @@ use hub_core::{
     bounded::BoundedVec,
     device_sync::SyncHeads,
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
-    governance::{GovernanceRefs, GovernanceEnvelope},
+    governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{
         AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId,
         OperationId, RelationshipEventId,
