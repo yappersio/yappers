@@ -883,6 +883,25 @@ pub(super) fn winner(
         .transpose()
 }
 
+/// Leaves `create`'s derived rows as a build before an edit derived its
+/// create's references left them for a message whose winning edit carried
+/// no attachment: no references at all (SW-1b's starting point).
+#[cfg(test)]
+pub(super) fn forget_references_as_an_older_build_did(
+    app: &HubApp,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    create: RoomOperationId,
+) -> Result<(), ScopedRoomError> {
+    let mut batch = IndexBatch::new(app, room_id);
+    let topic = index::channel_topic(room_id, channel_id)?;
+    set_references(batch.rows(), topic, create, &BTreeSet::new())?;
+    batch.forget_edit_references_repair();
+    let delta = batch.into_delta()?;
+    app.store().commit_room_scoped_index_deferred(&delta)?;
+    Ok(())
+}
+
 /// Every create whose current revision, as this device decrypted it,
 /// references the attachment `origin`.
 pub(super) fn referencing_creates(
@@ -1513,16 +1532,20 @@ impl ScopedRoomUseCases {
             });
         }
         index::drain(&self.app, room_id)?;
+        let mut batch = IndexBatch::new(&self.app, room_id);
+        // SW-1b: edits an older build derived without their create's
+        // references are queued again first, a bounded walk per chunk.
+        let repaired = batch.repair_edit_references(index::EDIT_REFERENCES_REPAIR_ROWS)?;
         let mut worker = Worker {
             uses: self,
             device,
             room_id,
-            batch: IndexBatch::new(&self.app, room_id),
+            batch,
             keys: BTreeMap::new(),
             items: 0,
             channels: BTreeSet::new(),
         };
-        let emptied = worker.run(derive_chunk_items(&self.app))?;
+        let emptied = worker.run(derive_chunk_items(&self.app))? && repaired;
         #[cfg(test)]
         self.app
             .scoped_room_runtime
