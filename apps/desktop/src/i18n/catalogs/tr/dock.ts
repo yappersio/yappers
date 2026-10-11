@@ -8,6 +8,8 @@ export const dockMessages: MessageCatalog["dock"] = {
     switch (state) {
       case "active":
         return "Etkin";
+      case "pending":
+        return "Eşleştirme tamamlanmadı";
       case "revoked":
         return "İptal edildi";
       case "conflict":
