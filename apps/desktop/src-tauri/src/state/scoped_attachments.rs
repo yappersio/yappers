@@ -790,6 +790,8 @@ impl DesktopState {
                 ScopedErrorKind::NetworkUnavailable,
             ))
             .await?;
+        // SW-17: before any lock (see `open_network_content`).
+        self.open_network_content().await;
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;

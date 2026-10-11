@@ -253,6 +253,9 @@ pub struct DesktopState {
     restore_owner: Mutex<Option<restore_runtime::RestoreOwnerSnapshot>>,
     restore_progress: tokio::sync::watch::Sender<Option<u64>>,
     content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
+    /// SW-17: set once the content runtime the network starts with is installed; it is never
+    /// taken out again ([`Self::open_network_content`]).
+    network_content_installed: std::sync::atomic::AtomicBool,
     /// R-DESK-2: the attachment downloads (scoped files, Space avatars, DM
     /// files) that may run at once; the others wait for a slot, showing their
     /// own progress unchanged. Taken before the `network` lock, held for the
@@ -1461,6 +1464,7 @@ impl DesktopState {
             restore_owner: Mutex::new(None),
             restore_progress: tokio::sync::watch::channel(None).0,
             content_blobs: AsyncMutex::new(None),
+            network_content_installed: std::sync::atomic::AtomicBool::new(false),
             attachment_fetch_slots: tokio::sync::Semaphore::new(MAX_CONCURRENT_ATTACHMENT_FETCHES),
             lifecycle_serialization: AsyncMutex::new(()),
             terminal_shutdown_outcome: Mutex::new(None),
@@ -1577,6 +1581,8 @@ impl DesktopState {
                         self.content_resource_signals.subscribe(),
                     ),
                 );
+                self.network_content_installed
+                    .store(true, Ordering::Release);
                 *content_blobs = Some(blobs);
                 self.set_content_storage_degraded_for_generation(generation, report.degraded());
                 Ok(report)
@@ -1585,6 +1591,34 @@ impl DesktopState {
                 let _ = blobs.shutdown().await;
                 Err(error.into())
             }
+        }
+    }
+
+    /// SW-17: makes sure the content runtime the account network runs with is installed, so a
+    /// command that starts the network lazily (`DesktopNetwork::ensure_running`) right after an
+    /// app start starts it instead of failing as stopped: the app's own network start may not
+    /// have opened the content storage yet. Opens it single-flight, as that start does, or waits
+    /// for an opening already running; a failure leaves the command to its own unavailable
+    /// error. Called before the command takes any lock: content setup installs its runtime
+    /// under the `network` lock and runs under `lifecycle_serialization`, so waiting for it with
+    /// either of those, `operations` or `network_owner_transition` held could deadlock.
+    pub(crate) async fn open_network_content(&self) {
+        if self.network_content_installed.load(Ordering::Acquire) {
+            return;
+        }
+        {
+            // An opening already running finishes first; it is not run twice.
+            let _lifecycle = self.lifecycle_serialization.lock().await;
+            // T30: as the app's own start, nothing opens before the app password is entered.
+            if self.network_content_installed.load(Ordering::Acquire)
+                || self.shutting_down.load(Ordering::Acquire)
+                || self.app_password_keys_sealed()
+            {
+                return;
+            }
+        }
+        if let Err(error) = self.initialize_content_storage().await {
+            tracing::debug!(?error, "content storage did not open for a network command");
         }
     }
 
@@ -2881,14 +2915,8 @@ impl DesktopState {
                 DesktopStateError::StateUnavailable => error,
                 _ => DesktopStateError::PairingUnavailable,
             })?;
-        // SW-17: right after a start the approval can come before the app's own network start
-        // opened the content storage the network runs with. Opening it here (single-flight,
-        // as that start does) lets the approval start the network instead of failing as stopped.
-        if self.content_blobs.lock().await.is_none() {
-            self.initialize_content_storage()
-                .await
-                .map_err(|_| DesktopStateError::PairingUnavailable)?;
-        }
+        // SW-17: before any lock (see `open_network_content`).
+        self.open_network_content().await;
         // SW-17: booked as the approval starts, before it commits the device, so an approval that
         // crashes after its commit still leaves this machine knowing it approved the device: the
         // device list marks it "Never connected" if it never finishes pairing.

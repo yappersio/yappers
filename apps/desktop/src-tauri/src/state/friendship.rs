@@ -168,6 +168,10 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await?;
+        if allow_network_start {
+            // SW-17: before any lock (see `open_network_content`).
+            self.open_network_content().await;
+        }
         let (result, configured, running, failure) = {
             let _network_owner = self.network_owner_transition.lock().await;
             if !self.network_operation_is_current(context) {
@@ -324,6 +328,8 @@ impl DesktopState {
         )
         .await
         .map_err(|_| DesktopStateError::FriendNetworkUnavailable)?;
+        // SW-17: before any lock (see `open_network_content`).
+        self.open_network_content().await;
         let (result, configured, running, failure) = {
             let _network_owner = self.network_owner_transition.lock().await;
             if !self.network_operation_is_current(context) {
@@ -405,6 +411,8 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await?;
+        // SW-17: before any lock (see `open_network_content`).
+        self.open_network_content().await;
         let (result, configured, running, failure) = {
             let _network_owner = self.network_owner_transition.lock().await;
             if !self.network_operation_is_current(context) {

@@ -874,6 +874,8 @@ impl DesktopState {
         content_id: ContentId,
         intent: &hub_app::AttachmentFetchIntent,
     ) -> Result<(), DesktopStateError> {
+        // SW-17: before any lock (see `open_network_content`).
+        self.open_network_content().await;
         let _slot = self.attachment_fetch_slot().await?;
         let mut network = self.network.lock().await;
         if network

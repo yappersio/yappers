@@ -324,6 +324,31 @@ async fn pairing_approval_before_the_network_start_starts_the_network() {
     .expect("an approval before the network start must not hang");
 }
 
+/// SW-17: every command that starts the network lazily -- here a friend invite -- can come
+/// right after a start, before the app's own network start opened the content storage. It
+/// starts the network itself, never fails as stopped.
+#[tokio::test]
+async fn a_friend_invite_before_the_network_start_starts_the_network() {
+    timeout(Duration::from_secs(60), async {
+        let fixture = PairingFixture::open_with(false).await;
+
+        let invite = fixture.owner.prepare_friend_invite().await;
+        assert!(
+            invite.is_ok(),
+            "a friend invite before the network start: {:?}",
+            invite.err()
+        );
+        assert_eq!(
+            fixture.owner.network.lock().await.owner_kind(),
+            Some("full")
+        );
+
+        fixture.shutdown().await;
+    })
+    .await
+    .expect("a friend invite before the network start must not hang");
+}
+
 #[tokio::test]
 async fn pairing_approval_releases_operations_during_network_work() {
     timeout(Duration::from_secs(60), async {

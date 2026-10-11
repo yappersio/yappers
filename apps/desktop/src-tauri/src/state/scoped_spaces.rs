@@ -1612,6 +1612,8 @@ impl DesktopState {
             let _operation = self.operations.lock().await;
             self.ready_account()?;
         }
+        // SW-17: before any lock (see `open_network_content`).
+        self.open_network_content().await;
         let mut network = self.network.lock().await;
         let (issuer_endpoint_hint, display_hint) = network
             .scoped_link_hints(Arc::clone(&self.app), room_id)
@@ -1705,6 +1707,8 @@ impl DesktopState {
             let _operation = self.operations.lock().await;
             self.ready_account()?;
         }
+        // SW-17: before any lock (see `open_network_content`).
+        self.open_network_content().await;
         // R-DESK-2: the `network` lock is held only to take the session handle;
         // the dial and the join exchange run without it.
         let sessions = self
