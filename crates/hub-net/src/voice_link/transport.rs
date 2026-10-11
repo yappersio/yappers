@@ -219,8 +219,8 @@ fn publish_path(held: &watch::Sender<HubTransportPath>, current: HubTransportPat
 
 /// T13: lets the peer hold up to [`STREAM_MAX_UNI_STREAMS`] frame streams
 /// of a share open on `connection`, the endpoint allowing none by default,
-/// and asks to bound what all of the connection's streams buffer unread to
-/// [`STREAM_CONNECTION_RECEIVE_WINDOW_BYTES`].
+/// and raises what all of the connection's streams may buffer unread from
+/// the endpoint's window to [`STREAM_CONNECTION_RECEIVE_WINDOW_BYTES`].
 fn allow_video_streams(connection: &Connection) {
     connection.set_max_concurrent_uni_streams(VarInt::from_u32(STREAM_MAX_UNI_STREAMS));
     connection.set_receive_window(VarInt::from_u32(STREAM_CONNECTION_RECEIVE_WINDOW_BYTES));

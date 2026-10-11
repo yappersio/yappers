@@ -1326,8 +1326,20 @@ pub const STREAM_MAX_UNI_STREAMS: u32 = 128;
 /// buffers unread, all its streams together, 48 MiB: sixteen 2 MiB keyframes
 /// plus headroom, far above the bandwidth-delay product of a 6 Mbit/s share
 /// at a 600 ms round trip (450 KB). Without it every one of
-/// [`STREAM_MAX_UNI_STREAMS`] streams could fill its own window.
+/// [`STREAM_MAX_UNI_STREAMS`] streams could fill its own window. Raised from
+/// [`CONNECTION_RECEIVE_WINDOW_BYTES`] only once the connection's handshake
+/// authenticated its peer.
 pub const STREAM_CONNECTION_RECEIVE_WINDOW_BYTES: u32 = 48 * 1024 * 1024;
+/// The most stream data any connection buffers unread, all its streams
+/// together, until its protocol raises it after authenticating the peer
+/// (BE-01): 16 MiB. One stream's own window is 1.25 MB, the bandwidth-delay
+/// product of 100 Mbit/s at a 100 ms round trip, so a stream moves at most
+/// 1.25 MB per round trip; 16 MiB is more than thirteen of them, past what
+/// any protocol moves at once (a blob connection serves at most eight
+/// streams), so it never slows a transfer: across streams it still allows
+/// about 168 MB/s at 100 ms and 56 MB/s at 300 ms, far above any relay.
+/// Without it the QUIC default leaves the connection itself unbounded.
+pub const CONNECTION_RECEIVE_WINDOW_BYTES: u32 = 16 * 1024 * 1024;
 /// T13: the most children one node of a screen share's relay tree feeds.
 pub const STREAM_MAX_CHILDREN: u8 = 8;
 /// T13: the most hops from a sharer to a viewer of its relay tree.
