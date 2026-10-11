@@ -552,42 +552,6 @@ impl Store {
         history: &VerifiedAccountRestoreHistory,
         authorization: &hub_core::governance::RootGovernanceEnvelope,
         binding: &hub_crypto::OpenedDeviceVaultBinding,
-        now_ms: u64,
-    ) -> StoreResult<hub_core::manifest::DeviceManifest> {
-        self.repair_initialized_account_recovery_inner(
-            history,
-            authorization,
-            None,
-            binding,
-            now_ms,
-        )
-    }
-
-    /// Installs the descendant authorization and its device-signed readiness
-    /// in the same durable transaction after checking the opened vault.
-    pub fn repair_initialized_account_recovery_with_activation(
-        &self,
-        history: &VerifiedAccountRestoreHistory,
-        authorization: &hub_core::governance::RootGovernanceEnvelope,
-        activation: &hub_core::governance::RootGovernanceEnvelope,
-        binding: &hub_crypto::OpenedDeviceVaultBinding,
-        now_ms: u64,
-    ) -> StoreResult<hub_core::manifest::DeviceManifest> {
-        self.repair_initialized_account_recovery_inner(
-            history,
-            authorization,
-            Some(activation),
-            binding,
-            now_ms,
-        )
-    }
-
-    fn repair_initialized_account_recovery_inner(
-        &self,
-        history: &VerifiedAccountRestoreHistory,
-        authorization: &hub_core::governance::RootGovernanceEnvelope,
-        activation: Option<&hub_core::governance::RootGovernanceEnvelope>,
-        binding: &hub_crypto::OpenedDeviceVaultBinding,
         _now_ms: u64,
     ) -> StoreResult<hub_core::manifest::DeviceManifest> {
         let _guard = self
@@ -685,12 +649,6 @@ impl Store {
             ));
         }
         operations.push(authorization.clone());
-        append_restore_activation(
-            &mut operations,
-            authorization,
-            &history.snapshot.commitment,
-            activation,
-        )?;
         let complete = hub_viewbase::validate_complete_governance(account, &operations)
             .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair child history"))?;
         if !complete
@@ -698,13 +656,6 @@ impl Store {
             .accepted
             .iter()
             .any(|op| op.governance_op_id == authorization.unsigned.governance_op_id)
-            || activation.is_some_and(|activation| {
-                !complete
-                    .reduction()
-                    .accepted
-                    .iter()
-                    .any(|op| op.governance_op_id == activation.unsigned.governance_op_id)
-            })
         {
             return Err(StoreError::IdentityInitCorrupt(
                 "legacy repair child ineffective",
@@ -1374,7 +1325,6 @@ mod tests {
         password: VaultPassword,
         opened: hub_crypto::DeviceVaultSession,
         governance: Vec<hub_core::governance::RootGovernanceEnvelope>,
-        history: VerifiedAccountRestoreHistory,
         status: AccountRestoreJournalStatus,
     }
 
@@ -1596,7 +1546,6 @@ mod tests {
             password,
             opened,
             governance,
-            history: verified,
             status: finalized.status,
         }
     }
@@ -1646,130 +1595,6 @@ mod tests {
             reopened
                 .prepare_account_restore_activation(fixture.status.attempt_generation, binding)
                 .is_ok()
-        );
-    }
-
-    #[test]
-    fn initialized_restore_repair_commits_pending_descendant_and_self_activation_atomically() {
-        use hub_core::governance::{DeviceActivatedPayload, GovernanceRefs};
-        let fixture = activation_fixture();
-        let identity = fixture.store.local_identity().unwrap().unwrap();
-        let before = fixture
-            .store
-            .governance()
-            .frontier(identity.account_id())
-            .unwrap();
-        let authorization = fixture
-            .root
-            .authorize_pending_device_payload(
-                hub_core::codec::decode_canonical_body(
-                    fixture
-                        .governance
-                        .last()
-                        .unwrap()
-                        .unsigned
-                        .id_body
-                        .action_payload
-                        .as_slice(),
-                )
-                .unwrap(),
-                GovernanceRefs::new(before.clone()).unwrap(),
-                2,
-            )
-            .unwrap();
-        let payload = DeviceActivatedPayload {
-            version: hub_core::wire::WireVersion::new(),
-            account_id: identity.account_id(),
-            device_id: fixture.device.device_id(),
-            device_generation: fixture.device.generation(),
-            authorization_op_id: authorization.unsigned.governance_op_id,
-            bootstrap_hash: hub_core::governance::derive_device_restore_install_hash(
-                &authorization,
-                &fixture.history.snapshot.commitment,
-            )
-            .unwrap(),
-        };
-        let sign = |payload| {
-            fixture
-                .device
-                .signing_key()
-                .activate_device(
-                    payload,
-                    GovernanceRefs::new(vec![authorization.unsigned.governance_op_id]).unwrap(),
-                    3,
-                )
-                .unwrap()
-        };
-        let activation = sign(payload.clone());
-        let binding = fixture.opened.opened_binding().unwrap();
-        assert!(
-            fixture
-                .store
-                .repair_initialized_account_recovery(&fixture.history, &authorization, binding, 100)
-                .is_err()
-        );
-        let mut unrelated_install = payload;
-        unrelated_install.bootstrap_hash =
-            hub_core::pairing_bootstrap::PairingBootstrapHash::from_bytes([2; 32]);
-        assert!(
-            fixture
-                .store
-                .repair_initialized_account_recovery_with_activation(
-                    &fixture.history,
-                    &authorization,
-                    &sign(unrelated_install),
-                    binding,
-                    100
-                )
-                .is_err()
-        );
-        assert_eq!(
-            fixture
-                .store
-                .governance()
-                .frontier(identity.account_id())
-                .unwrap(),
-            before
-        );
-        assert_eq!(fixture.store.local_identity().unwrap(), Some(identity));
-        let manifest = fixture
-            .store
-            .repair_initialized_account_recovery_with_activation(
-                &fixture.history,
-                &authorization,
-                &activation,
-                binding,
-                100,
-            )
-            .unwrap();
-        assert!(
-            manifest
-                .id_body
-                .active_devices
-                .as_slice()
-                .iter()
-                .any(|entry| entry.device_id == identity.device_id()
-                    && entry.device_generation == identity.device_generation())
-        );
-        let expected = vec![activation.unsigned.governance_op_id];
-        assert_eq!(
-            fixture
-                .store
-                .governance()
-                .frontier(identity.account_id())
-                .unwrap(),
-            expected
-        );
-        let directory = fixture._dir.path().to_path_buf();
-        drop(fixture.store);
-        let reopened = Store::open(Some(&directory)).unwrap();
-        assert_eq!(reopened.local_identity().unwrap(), Some(identity));
-        assert_eq!(
-            reopened
-                .governance()
-                .frontier(identity.account_id())
-                .unwrap(),
-            expected
         );
     }
 
