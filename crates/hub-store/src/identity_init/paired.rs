@@ -163,14 +163,27 @@ impl PairedIdentity {
 }
 
 impl Store {
+    /// The staged paired identity, if any. A pure read: it runs without `account_backup_guard`
+    /// (the desktop's status reads, background invalidation) while the pairing writer may hold
+    /// its synced, unpublished temporary journal under that guard. A temporary file a crash
+    /// left behind is removed at startup and by the guarded staging and discard paths.
     pub fn pending_paired_identity(&self) -> StoreResult<Option<PairedIdentity>> {
-        remove_stale_temp(self.data_dir())?;
         read_optional(&self.data_dir().join(JOURNAL_FILE))?
             .map(|encoded| decode(&encoded))
             .transpose()
     }
 
     pub fn stage_paired_identity(&self, paired: &PairedIdentity) -> StoreResult<()> {
+        self.stage_paired_identity_with(paired, || {})
+    }
+
+    /// [`Self::stage_paired_identity`]; `temp_synced` runs once the journal's temporary file
+    /// is written and synced, before it is published (tests hold the writer there).
+    pub(super) fn stage_paired_identity_with(
+        &self,
+        paired: &PairedIdentity,
+        temp_synced: impl FnOnce(),
+    ) -> StoreResult<()> {
         let _backup_guard = self
             .account_backup_guard
             .lock()
@@ -205,7 +218,7 @@ impl Store {
         if self.vault().has_any_records()? {
             return Err(StoreError::IdentityInitConflict);
         }
-        stage(self.data_dir(), &encoded)?;
+        stage(self.data_dir(), &encoded, temp_synced)?;
         super::ensure_vault(self, &paired.device_vault)?;
         recover_pending(self)
     }
@@ -314,7 +327,7 @@ fn prepare_ready(
     Ok(Some(identity))
 }
 
-fn stage(data_dir: &Path, encoded: &[u8]) -> StoreResult<()> {
+fn stage(data_dir: &Path, encoded: &[u8], temp_synced: impl FnOnce()) -> StoreResult<()> {
     let path = data_dir.join(JOURNAL_FILE);
     if let Some(existing) = read_optional(&path)? {
         return if existing == encoded {
@@ -339,6 +352,7 @@ fn stage(data_dir: &Path, encoded: &[u8]) -> StoreResult<()> {
         .map_err(|source| super::identity_io("write paired marker", &temp, source))?;
     file.sync_all()
         .map_err(|source| super::identity_io("sync paired marker", &temp, source))?;
+    temp_synced();
     move_file(&temp, &path, MoveFileMode::PublishNew)
         .map_err(|source| super::identity_io("publish paired marker", &path, source))?;
     sync_parent(data_dir)
