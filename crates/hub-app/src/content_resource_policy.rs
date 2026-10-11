@@ -10,8 +10,9 @@
 //!   `max_serve_concurrency` at once and at `max_upload_bytes_per_second`.
 //!   The user's own uploads -- Space attachments and avatars the local account
 //!   authored, DM files it sent -- are always served while online, whatever
-//!   the settings say. A DM file this device received is never served: only
-//!   its sender serves it.
+//!   the settings say. So is every DM file this device holds, received ones
+//!   included, but only to that DM's own two accounts' devices
+//!   (`crate::dm_attachments`): that is the conversation, never resharing.
 //! - **Keeping.** [`enforce_content_custody`] releases copies of others'
 //!   Space attachments and avatars, the least recently used first, until
 //!   they fit `max_disk_bytes` and `max_content_count`, and releases every

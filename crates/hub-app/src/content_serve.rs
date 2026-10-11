@@ -1295,6 +1295,12 @@ fn find_exact_live_pin(
     Ok(record)
 }
 
+/// How a live content pin is served. A DM file's copy -- sent
+/// (`OutgoingTransfer`) or received (`ReceivedCopy`) -- is served directly,
+/// whatever the contribution settings say: the DM audience
+/// ([`DmServeContext::authorize`]) admits only the DM's own two accounts, so
+/// serving it is the conversation itself (every device of both accounts gets
+/// its files, `crate::dm_attachments`), never resharing.
 fn serve_class(record: &ContentPinRecord, now_ms: u64) -> Option<ServeClass> {
     let mut policy = false;
     for reference in &record.references {
@@ -1305,9 +1311,11 @@ fn serve_class(record: &ContentPinRecord, now_ms: u64) -> Option<ServeClass> {
             continue;
         }
         match reference.reason {
-            ContentPinReason::OutgoingTransfer => return Some(ServeClass::Direct),
+            ContentPinReason::OutgoingTransfer | ContentPinReason::ReceivedCopy => {
+                return Some(ServeClass::Direct);
+            }
             ContentPinReason::Reseed => policy = true,
-            ContentPinReason::ReceivedCopy | ContentPinReason::User => {}
+            ContentPinReason::User => {}
         }
     }
     policy.then_some(ServeClass::Policy)
@@ -1810,10 +1818,16 @@ mod tests {
             serve_class(&record(ContentPinReason::OutgoingTransfer), 2),
             Some(ServeClass::Direct)
         );
+        // A received DM file is served to the DM's own accounts too.
+        assert_eq!(
+            serve_class(&record(ContentPinReason::ReceivedCopy), 2),
+            Some(ServeClass::Direct)
+        );
         assert_eq!(
             serve_class(&record(ContentPinReason::Reseed), 2),
             Some(ServeClass::Policy)
         );
+        assert_eq!(serve_class(&record(ContentPinReason::User), 2), None);
     }
 
     // -----------------------------------------------------------------

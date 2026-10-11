@@ -26,7 +26,10 @@
 //!   (soft).
 //! - **Devices**: each device lists exactly its account's devices as active.
 //! - **Files**: every expected file that was fetched on a device hashes to
-//!   the SHA-256 of the bytes sent.
+//!   the SHA-256 of the bytes sent. A file whose author left or was kicked
+//!   must stay fetchable when a member that stays opened it before the
+//!   removal; one nobody else held is reported soft
+//!   (`file_unheld_after_author_left`).
 //! - Any marker in a view that the ledger does not hold is reported.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1094,6 +1097,30 @@ pub fn verify(
 
     // Files.
     if let Some(attachments) = attachments {
+        // The departing authors' files members opened just before the
+        // removal, the author still a member: a failure there is a member
+        // who could not open a file (or one whose message had not reached
+        // that device yet), reported soft.
+        for space in ledger.spaces.values() {
+            for prefetch in &space.prefetched {
+                result.check("file_prefetch");
+                if !prefetch.ok {
+                    result.find(
+                        "file_prefetch_failed",
+                        false,
+                        &prefetch.device,
+                        &prefetch.account,
+                        ledger.items.get(&prefetch.item),
+                        format!(
+                            "{} before {}'s removal: {}",
+                            prefetch.file,
+                            prefetch.author,
+                            prefetch.error.as_deref().unwrap_or_default()
+                        ),
+                    );
+                }
+            }
+        }
         for ((device, item_nonce, file), outcome) in attachments {
             let Some(item) = ledger.items.get(item_nonce) else {
                 continue;
@@ -1107,6 +1134,34 @@ pub fn verify(
                 .map(|record| record.account.clone())
                 .unwrap_or_default();
             result.check("file_content");
+            // A file of an author who left or was kicked: the members that
+            // still are, and opened it just before (`prefetch_before_removal`),
+            // are its holders.
+            let departed = item
+                .space
+                .as_deref()
+                .and_then(|space| ledger.spaces.get(space))
+                .and_then(|space| {
+                    let removal = space.removed.get(&item.from)?;
+                    let holders: Vec<&str> = space
+                        .prefetched
+                        .iter()
+                        .filter(|prefetch| {
+                            prefetch.ok
+                                && prefetch.item == *item_nonce
+                                && prefetch.file == *file
+                                && membership(space, &prefetch.account) == Membership::Member
+                        })
+                        .map(|prefetch| prefetch.device.as_str())
+                        .collect();
+                    Some((removal, holders))
+                });
+            if let Some((_, holders)) = &departed
+                && !holders.is_empty()
+                && !holders.contains(&device.as_str())
+            {
+                result.check("file_after_author_left");
+            }
             match outcome {
                 Ok((sha256, size)) => {
                     if *sha256 != expected.sha256 || *size != expected.size {
@@ -1125,21 +1180,33 @@ pub fn verify(
                 }
                 Err(error) => {
                     // Who could have served it: the sender, and whether it
-                    // is still in the Space.
-                    let author = match item
-                        .space
-                        .as_deref()
-                        .and_then(|space| ledger.spaces.get(space))
-                    {
-                        Some(space) => match space.removed.get(&item.from) {
-                            Some((kind, at)) => format!("; author {} ({kind} at {at})", item.from),
-                            None => format!("; author {} still a member", item.from),
-                        },
-                        None => format!("; sender {}", item.from),
+                    // is still in the Space; after it left, the members that
+                    // opened the file before.
+                    let author = match (&departed, item.space.as_deref()) {
+                        (Some(((kind, at), holders)), _) => format!(
+                            "; author {} ({kind} at {at}), held since by {}",
+                            item.from,
+                            if holders.is_empty() {
+                                "nobody".to_owned()
+                            } else {
+                                holders.join(", ")
+                            }
+                        ),
+                        (None, Some(_)) => format!("; author {} still a member", item.from),
+                        (None, None) => format!("; sender {}", item.from),
                     };
+                    // Nobody but the departed author held it: no one can
+                    // serve it, by design.
+                    let unheld = departed
+                        .as_ref()
+                        .is_some_and(|(_, holders)| holders.is_empty());
                     result.find(
-                        "file_fetch_failed",
-                        true,
+                        if unheld {
+                            "file_unheld_after_author_left"
+                        } else {
+                            "file_fetch_failed"
+                        },
+                        !unheld,
                         device,
                         &account,
                         Some(item),

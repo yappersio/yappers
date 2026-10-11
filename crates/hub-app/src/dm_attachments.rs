@@ -25,12 +25,32 @@
 //! (`hub_store::ContentPinReason::OutgoingTransfer`), before the DM is framed
 //! (`crate::MessageHistoryUseCases::direct_message_with_attachments`) and
 //! queued like any DM. That pin is what the content server
-//! (`crate::content_serve`) serves directly: a GET for the exact hash, from a
-//! device that learned it from the DM. The sender's device keeps serving its
-//! files for as long as it keeps them, whatever the contribution settings
-//! say. A recipient's copy (`ReceivedCopy`) is never served; it counts toward
-//! the contribution settings' limits, which may release it (test round 1,
-//! T38: `crate::enforce_content_custody`), and a later fetch brings it back.
+//! (`crate::content_serve`) serves: a GET for the exact hash, from a device
+//! the file's DM authorizes (`crate::dm_attachment_audience`). Every device
+//! that holds a DM file serves it, whatever the contribution settings say,
+//! but only to that DM's own two accounts: its own account's current devices
+//! and the conversation peer's. Serving a file back to the people of the
+//! conversation is the chat itself, never resharing it with anyone else.
+//!
+//! # Every device of both accounts
+//!
+//! Every device of an account gets all of its data (owner decision of
+//! 2026-10-05), files included: a file sent from the desktop opens on the
+//! phone. The DM names the sending device as its provider; a fetch tries, in
+//! order and at most [`MAX_FETCH_SOURCES`] of them:
+//!
+//! 1. the provider: the sender's device, a sibling of this device for a DM
+//!    this account sent ([`FetchSource::Sibling`]), the peer's device for one
+//!    it received ([`FetchSource::Peer`]);
+//! 2. this account's other current devices, any of which may hold a copy;
+//! 3. the peer's other current devices: the recipient that downloaded the
+//!    file, or the sender's other devices.
+//!
+//! So a sibling fetches a file this account sent from the sending device, or
+//! from the recipient's devices while that one is offline. A fetch reaches a
+//! peer's device only while the peer is an accepted contact. A copy fetched
+//! by any device is pinned in the DM's own direction (sent, or received),
+//! so it is kept as long as its DM is, and served like the original.
 //!
 //! # Offline peers
 //!
@@ -39,17 +59,20 @@
 //! until one of the two takes it. The recipient archives it whenever it
 //! arrives, and sees its files as not downloaded. A file's ciphertext never
 //! goes through the mailbox: [`fetch_direct_message_attachment`] dials the
-//! sender's device that holds it, so a fetch while that device is offline
-//! fails as [`DirectMessageAttachmentFetchError::ProviderUnreachable`] and
-//! succeeds on a later try once both are online. A fetch cut off half way
-//! resumes where it stopped, since the blob store keeps what arrived.
+//! devices that may hold it (above), so a fetch while every one of them is
+//! offline fails as [`DirectMessageAttachmentFetchError::ProviderUnreachable`]
+//! and succeeds on a later try. A fetch cut off half way resumes where it
+//! stopped, from any holder, since the blob store keeps what arrived.
 //!
 //! # Refusals
 //!
-//! A fetch is refused while the sender is no accepted contact -- unfriended
-//! or blocked -- checked before the transfer starts and again before the
-//! downloaded copy is kept, so a block during a transfer discards it. The
-//! sender's device must still be one of its account's active devices.
+//! A received file is refused while its sender is no accepted contact --
+//! unfriended or blocked -- checked before the transfer starts and again
+//! before the downloaded copy is kept, so a block during a transfer discards
+//! it. A file this account sent is fetched from its own devices whatever the
+//! peer's standing, and from the peer's devices only while it is a contact.
+//! The device that served it must still be one of its account's active
+//! devices when the copy is kept.
 
 use std::{
     io::{self, Write},
@@ -64,7 +87,7 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS, DirectMessageAttachment, DirectMessageContentKey,
     },
-    ids::{AccountId, CiphertextBlobHash, ContentId, DeliveryId},
+    ids::{AccountId, CiphertextBlobHash, ContentId, DeliveryId, DeviceId, IrohEndpointId},
     wire::ContentType,
 };
 use hub_crypto::{
@@ -73,9 +96,13 @@ use hub_crypto::{
 };
 use hub_net::{
     BlobStoreError, CiphertextBlobReader, ContentPin, EndpointHintError, FilesystemBlobStore,
-    IrohEndpoint, IrohEndpointAddr, SpaceBlobFetchPreparation, endpoint_addr_from_device_route,
+    IrohEndpoint, IrohEndpointAddr, PreparedSpaceBlobFetch, SpaceBlobFetchPreparation,
+    VerifiedSpaceBlobDownload, endpoint_addr_from_device_route,
 };
-use hub_store::{ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentPinStoreError};
+use hub_store::{
+    ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentPinStoreError,
+    DeviceRouteSelector,
+};
 use tokio_util::io::SyncIoBridge;
 use zeroize::Zeroizing;
 
@@ -91,9 +118,14 @@ use crate::{
     scoped_attachment_fetch::ScopedAttachmentFetchGuards,
 };
 
-/// How long a fetch waits to reach the sender's device before it reports it
-/// unreachable.
+/// How long a fetch waits to reach one device that may hold the file before
+/// it tries the next one.
 const PROVIDER_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The most devices one fetch tries (see this module's doc, "Every device of
+/// both accounts"), so a fetch with every holder offline ends within
+/// `MAX_FETCH_SOURCES` connect timeouts.
+const MAX_FETCH_SOURCES: usize = 6;
 
 const PIN_OWNER_CONTEXT: &str = "hub.dm-attachment-pin-owner.v1";
 
@@ -107,13 +139,16 @@ pub struct DirectMessageOutgoingAttachment {
 }
 
 /// A successful [`fetch_direct_message_attachment`]: the ciphertext this
-/// device now holds, and the friend whose device served it.
+/// device now holds, in the conversation with `peer_account_id`, and the
+/// endpoint of the device that served it -- `None` when the blob store
+/// already held the complete ciphertext and nothing was transferred.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DirectMessageAttachmentFetchOutcome {
     pub content_id: ContentId,
     pub ciphertext_blob_hash: CiphertextBlobHash,
     pub ciphertext_bytes: u64,
     pub peer_account_id: AccountId,
+    pub provider_endpoint_id: Option<IrohEndpointId>,
 }
 
 /// Result of [`export_direct_message_attachment`]: `destination` is exactly
@@ -189,26 +224,30 @@ pub enum DirectMessageAttachmentFetchError {
     /// This device already holds the file: nothing to fetch.
     #[error("this device already holds the file")]
     AlreadyAvailable,
-    /// This device sent the file but holds no copy of it any more.
+    /// This device sent the file, holds no copy of it any more, and knows no
+    /// other device that may hold it.
     #[error("this device sent the file but no longer holds it")]
     OwnCopyMissing,
-    /// No route to the sender is known.
+    /// No route to any device that may hold the file is known.
     #[error("the sender's route is unknown")]
     ProviderUnknown,
     /// The sender's device that holds the file is no longer one of its
-    /// account's active devices.
+    /// account's active devices, and no other device that may hold it is
+    /// known. Also: the device that served the file was revoked before the
+    /// copy was kept.
     #[error("the sender's device that holds the file is no longer active")]
     ProviderDeviceGone,
-    /// The sender's device could not be reached: offline, or not answering
-    /// within 15 seconds.
+    /// No device that may hold the file could be reached: each was offline,
+    /// or did not answer within 15 seconds. The first such failure is the
+    /// sending device's.
     #[error("the sender's device cannot be reached")]
     ProviderUnreachable,
-    /// The sender's device runs a build that does not speak the file
-    /// protocol (D7, `PeerLacksProtocol`): it needs to update.
+    /// The device asked runs a build that does not speak the file protocol
+    /// (D7, `PeerLacksProtocol`): it needs to update.
     #[error("the sender's device needs to update to provide the file")]
     ProviderNeedsUpdate,
-    /// The sender's device was reached, but the transfer failed: refused
-    /// (the sender no longer holds the file) or cut off.
+    /// A device was reached, but the transfer failed: refused (it does not
+    /// hold the file) or cut off.
     #[error("the transfer from the sender's device failed: {0}")]
     Transfer(BlobStoreError),
     /// A step of the fetch outlived its deadline
@@ -379,9 +418,10 @@ pub fn direct_message_attachment(
     Ok(conversation_attachment(app, &resolved.attachment))
 }
 
-/// Downloads one file of a DM this device received (see this module's doc):
-/// `content_id` of the DM archived under `delivery_id` in the conversation
-/// with `peer_account_id`, from the sender's device that holds it. `pub(crate)`
+/// Downloads one file of a DM this device holds no copy of (see this
+/// module's doc): `content_id` of the DM archived under `delivery_id` in the
+/// conversation with `peer_account_id`, received or sent by this account,
+/// from the first device that may hold it and serves it. `pub(crate)`
 /// because only `crate::AccountAttachmentFetcher::fetch_direct_message_attachment`
 /// shares `guards` -- one fetch per content id at a time -- across every
 /// fetch the account runs.
@@ -432,82 +472,41 @@ pub(crate) async fn fetch_direct_message_attachment(
         content_id,
     )?;
     validate_fetch_attachment(app, local_account, peer_account_id, &resolved, intent)?;
+    let direction = resolved.direction;
     let attachment = resolved.attachment;
     if direct_message_attachment_is_local(app, &attachment) {
         return Err(DirectMessageAttachmentFetchError::AlreadyAvailable);
     }
-    require_fetch_local_device(
+    let local_endpoint = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
+    require_fetch_local_device(app, device, local_account, local_endpoint)?;
+    let (verified, served_by) = fetch_from_sources(
         app,
+        endpoint,
+        blobs,
         device,
         local_account,
-        hub_core::ids::IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
-    )?;
-    let provider = provider_address(
-        app,
-        local_account,
         peer_account_id,
+        direction,
         &attachment,
-        system_now_ms(),
-    )?;
-    let prepared = within(
-        AttachmentFetchPhase::Plan,
-        PLAN_DEADLINE,
-        async {
-            blobs
-                .prepare_space_blob_fetch(
-                    attachment.ciphertext_blob_hash,
-                    attachment.ciphertext_bytes,
-                )
-                .await
-                .map_err(DirectMessageAttachmentFetchError::from)
-        },
-        DirectMessageAttachmentFetchError::Stalled,
     )
     .await?;
-    let verified = match prepared {
-        SpaceBlobFetchPreparation::Local(verified) => verified,
-        SpaceBlobFetchPreparation::Remote(prepared) => {
-            let connection = tokio::time::timeout(
-                PROVIDER_CONNECT_TIMEOUT,
-                hub_net::connect_alpn(endpoint, provider.clone(), iroh_blobs::ALPN),
-            )
-            .await
-            .map_err(|_| DirectMessageAttachmentFetchError::ProviderUnreachable)?
-            .map_err(|error| match error {
-                hub_net::AlpnConnectError::PeerLacksProtocol(_) => {
-                    DirectMessageAttachmentFetchError::ProviderNeedsUpdate
-                }
-                hub_net::AlpnConnectError::Connect(_) => {
-                    DirectMessageAttachmentFetchError::ProviderUnreachable
-                }
-            })?;
-            within(
-                AttachmentFetchPhase::Transfer,
-                transfer_deadline(attachment.ciphertext_bytes),
-                async {
-                    blobs
-                        .execute_space_blob_fetch(connection, prepared)
-                        .await
-                        .map_err(DirectMessageAttachmentFetchError::Transfer)
-                },
-                DirectMessageAttachmentFetchError::Stalled,
-            )
-            .await?
-        }
+    let captured = CapturedFetch {
+        delivery_id,
+        content_id,
+        direction,
+        attachment: &attachment,
+        served_by,
+        local_endpoint,
     };
-    // Re-resolve after all transport waits; no changed archive, provider, block,
-    // known loss or local device can acquire the downloaded-copy reference.
+    // Re-resolve after all transport waits; no changed archive, serving device,
+    // block, known loss or local device can acquire the downloaded-copy reference.
     revalidate_fetch_before_keep(
         app,
         device,
         local_account,
         peer_account_id,
-        delivery_id,
-        content_id,
         intent,
-        &attachment,
-        &provider,
-        hub_core::ids::IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
+        &captured,
     )?;
     let now_ms = system_now_ms();
     // Persist: a cancelled persist is a crash before its commit, which leaves at
@@ -519,12 +518,8 @@ pub(crate) async fn fetch_direct_message_attachment(
             device,
             local_account,
             peer_account_id,
-            delivery_id,
-            content_id,
             intent,
-            &attachment,
-            &provider,
-            hub_core::ids::IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
+            &captured,
         )?;
         let inserted = blobs
             .install_verified_content_pin(&verified, content_id)
@@ -538,21 +533,20 @@ pub(crate) async fn fetch_direct_message_attachment(
                 device,
                 local_account,
                 peer_account_id,
-                delivery_id,
-                content_id,
                 intent,
-                &attachment,
-                &provider,
-                hub_core::ids::IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
+                &captured,
             )
             .and_then(|()| {
+                // The copy is pinned in its DM's own direction, so pin
+                // reconciliation keeps it for as long as that DM, and a sent
+                // file's copy is served like the sending device's.
                 app.store()
                     .content_pins()
                     .add_reference(
                         content_id,
                         attachment.ciphertext_blob_hash,
                         attachment.ciphertext_bytes,
-                        pin_reference(LocalMessageDirection::Incoming, content_id, now_ms),
+                        pin_reference(direction, content_id, now_ms),
                         now_ms,
                     )
                     .map(|_| ())
@@ -588,7 +582,301 @@ pub(crate) async fn fetch_direct_message_attachment(
         ciphertext_blob_hash: attachment.ciphertext_blob_hash,
         ciphertext_bytes: attachment.ciphertext_bytes,
         peer_account_id,
+        provider_endpoint_id: served_by.map(|served| served.endpoint),
     })
+}
+
+/// A device a fetch may take a file from (see this module's doc, "Every
+/// device of both accounts").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FetchSource {
+    /// One of this account's other current devices.
+    Sibling {
+        device_id: DeviceId,
+        device_generation: u32,
+    },
+    /// One of the conversation peer's current devices.
+    Peer {
+        device_id: DeviceId,
+        device_generation: u32,
+    },
+}
+
+/// The device that served a fetched file, and the endpoint it answered on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ServedBy {
+    source: FetchSource,
+    endpoint: IrohEndpointId,
+}
+
+/// Everything a fetch captured before its transfer, which must still hold
+/// when the downloaded copy is kept.
+struct CapturedFetch<'a> {
+    delivery_id: DeliveryId,
+    content_id: ContentId,
+    direction: LocalMessageDirection,
+    attachment: &'a DirectMessageAttachment,
+    served_by: Option<ServedBy>,
+    local_endpoint: IrohEndpointId,
+}
+
+/// The devices a fetch tries, in order (this module's doc, "Every device of
+/// both accounts"): the provider the DM names, this account's other current
+/// devices, then the peer's, at most [`MAX_FETCH_SOURCES`]. Also returns why
+/// the provider itself is not among them, when it is not: this very device
+/// ([`DirectMessageAttachmentFetchError::OwnCopyMissing`]), no longer active
+/// ([`DirectMessageAttachmentFetchError::ProviderDeviceGone`]), or a peer
+/// whose current devices are unknown
+/// ([`DirectMessageAttachmentFetchError::ProviderUnknown`]).
+fn fetch_sources(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    direction: LocalMessageDirection,
+    attachment: &DirectMessageAttachment,
+) -> (Vec<FetchSource>, Option<DirectMessageAttachmentFetchError>) {
+    let is_self = |device_id, device_generation| {
+        device_id == device.device_id() && device_generation == device.generation()
+    };
+    let is_provider = |device_id, device_generation| {
+        device_id == attachment.provider_device_id
+            && device_generation == attachment.provider_device_generation
+    };
+    let siblings: Vec<FetchSource> = app
+        .current_manifest_authority(local_account)
+        .map(|current| {
+            current
+                .manifest()
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .filter(|entry| !is_self(entry.device_id, entry.device_generation))
+                .map(|entry| FetchSource::Sibling {
+                    device_id: entry.device_id,
+                    device_generation: entry.device_generation,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let peers: Option<Vec<FetchSource>> = app
+        .store()
+        .peer_governance()
+        .snapshot_with_guard(local_account, peer_account_id)
+        .ok()
+        .and_then(|(known, guard)| {
+            if known.is_none_or(|known| known.frontier.refresh_required) {
+                return None;
+            }
+            let manifest = guard.current_manifest()?;
+            (manifest.id_body.account_id == peer_account_id).then(|| {
+                manifest
+                    .id_body
+                    .active_devices
+                    .as_slice()
+                    .iter()
+                    .map(|entry| FetchSource::Peer {
+                        device_id: entry.device_id,
+                        device_generation: entry.device_generation,
+                    })
+                    .collect()
+            })
+        });
+    let source_is_provider = |source: &FetchSource| match *source {
+        FetchSource::Sibling {
+            device_id,
+            device_generation,
+        }
+        | FetchSource::Peer {
+            device_id,
+            device_generation,
+        } => is_provider(device_id, device_generation),
+    };
+    let (provider, provider_error) = match direction {
+        // A file this account sent: the provider is one of its own devices.
+        LocalMessageDirection::Outgoing => {
+            if is_self(
+                attachment.provider_device_id,
+                attachment.provider_device_generation,
+            ) {
+                (
+                    None,
+                    Some(DirectMessageAttachmentFetchError::OwnCopyMissing),
+                )
+            } else {
+                match siblings.iter().find(|source| source_is_provider(source)) {
+                    Some(source) => (Some(*source), None),
+                    None => (
+                        None,
+                        Some(DirectMessageAttachmentFetchError::ProviderDeviceGone),
+                    ),
+                }
+            }
+        }
+        LocalMessageDirection::Incoming => match &peers {
+            None => (
+                None,
+                Some(DirectMessageAttachmentFetchError::ProviderUnknown),
+            ),
+            Some(peers) => match peers.iter().find(|source| source_is_provider(source)) {
+                Some(source) => (Some(*source), None),
+                None => (
+                    None,
+                    Some(DirectMessageAttachmentFetchError::ProviderDeviceGone),
+                ),
+            },
+        },
+    };
+    let sources = provider
+        .into_iter()
+        .chain(
+            siblings
+                .into_iter()
+                .chain(peers.into_iter().flatten())
+                .filter(|source| !source_is_provider(source)),
+        )
+        .take(MAX_FETCH_SOURCES)
+        .collect();
+    (sources, provider_error)
+}
+
+/// Runs the fetch against [`fetch_sources`], one device at a time, until one
+/// serves the whole verified ciphertext. Each attempt plans only what the
+/// blob store still lacks, so a transfer cut off half way resumes from the
+/// next device. A peer's device is asked only while the peer is an accepted
+/// contact. When every device fails, the error is the first transfer or
+/// connection failure, else why the provider could not be asked.
+#[allow(clippy::too_many_arguments)]
+async fn fetch_from_sources(
+    app: &HubApp,
+    endpoint: &IrohEndpoint,
+    blobs: &FilesystemBlobStore,
+    device: &DeviceKeyBundle,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    direction: LocalMessageDirection,
+    attachment: &DirectMessageAttachment,
+) -> Result<(VerifiedSpaceBlobDownload, Option<ServedBy>), DirectMessageAttachmentFetchError> {
+    let (sources, provider_error) = fetch_sources(
+        app,
+        device,
+        local_account,
+        peer_account_id,
+        direction,
+        attachment,
+    );
+    let mut transfer_error = None;
+    let mut resolution_error = provider_error;
+    let mut contact_error = None;
+    let mut asked = false;
+    for source in sources {
+        if matches!(source, FetchSource::Peer { .. })
+            && let Err(error) = require_contact(app, local_account, peer_account_id)
+        {
+            contact_error.get_or_insert(DirectMessageAttachmentFetchError::from(error));
+            continue;
+        }
+        let address =
+            match source_address(app, local_account, peer_account_id, source, system_now_ms()) {
+                Ok(address) => address,
+                Err(error) => {
+                    resolution_error.get_or_insert(error);
+                    continue;
+                }
+            };
+        let prepared = match within(
+            AttachmentFetchPhase::Plan,
+            PLAN_DEADLINE,
+            async {
+                blobs
+                    .prepare_space_blob_fetch(
+                        attachment.ciphertext_blob_hash,
+                        attachment.ciphertext_bytes,
+                    )
+                    .await
+                    .map_err(DirectMessageAttachmentFetchError::from)
+            },
+            DirectMessageAttachmentFetchError::Stalled,
+        )
+        .await?
+        {
+            SpaceBlobFetchPreparation::Local(verified) => return Ok((verified, None)),
+            SpaceBlobFetchPreparation::Remote(prepared) => prepared,
+        };
+        asked = true;
+        let served = ServedBy {
+            source,
+            endpoint: IrohEndpointId::from_bytes(*address.id.as_bytes()),
+        };
+        match fetch_from_device(
+            endpoint,
+            blobs,
+            address,
+            prepared,
+            attachment.ciphertext_bytes,
+        )
+        .await
+        {
+            Ok(verified) => return Ok((verified, Some(served))),
+            Err(error) => {
+                tracing::info!(
+                    ?source,
+                    ?error,
+                    "DM file: a device that may hold it did not serve it"
+                );
+                transfer_error.get_or_insert(error);
+            }
+        }
+    }
+    if !asked
+        && let SpaceBlobFetchPreparation::Local(verified) = blobs
+            .prepare_space_blob_fetch(attachment.ciphertext_blob_hash, attachment.ciphertext_bytes)
+            .await?
+    {
+        return Ok((verified, None));
+    }
+    Err(transfer_error
+        .or(resolution_error)
+        .or(contact_error)
+        .unwrap_or(DirectMessageAttachmentFetchError::ProviderUnknown))
+}
+
+/// One attempt: connects to `address` within [`PROVIDER_CONNECT_TIMEOUT`]
+/// and runs the prepared GET.
+async fn fetch_from_device(
+    endpoint: &IrohEndpoint,
+    blobs: &FilesystemBlobStore,
+    address: IrohEndpointAddr,
+    prepared: PreparedSpaceBlobFetch,
+    ciphertext_bytes: u64,
+) -> Result<VerifiedSpaceBlobDownload, DirectMessageAttachmentFetchError> {
+    let connection = tokio::time::timeout(
+        PROVIDER_CONNECT_TIMEOUT,
+        hub_net::connect_alpn(endpoint, address, iroh_blobs::ALPN),
+    )
+    .await
+    .map_err(|_| DirectMessageAttachmentFetchError::ProviderUnreachable)?
+    .map_err(|error| match error {
+        hub_net::AlpnConnectError::PeerLacksProtocol(_) => {
+            DirectMessageAttachmentFetchError::ProviderNeedsUpdate
+        }
+        hub_net::AlpnConnectError::Connect(_) => {
+            DirectMessageAttachmentFetchError::ProviderUnreachable
+        }
+    })?;
+    within(
+        AttachmentFetchPhase::Transfer,
+        transfer_deadline(ciphertext_bytes),
+        async {
+            blobs
+                .execute_space_blob_fetch(connection, prepared)
+                .await
+                .map_err(DirectMessageAttachmentFetchError::Transfer)
+        },
+        DirectMessageAttachmentFetchError::Stalled,
+    )
+    .await
 }
 
 /// Checks the fresh archived descriptor and current contact authority before
@@ -645,12 +933,13 @@ fn validate_fetch_attachment(
     if framed != attachment.ciphertext_bytes {
         return Err(AttachmentFetchIntentError::ReferenceMismatch.into());
     }
-    if resolved.direction == LocalMessageDirection::Outgoing
+    // A received file is fetched only while its sender is a contact. A sent
+    // one may come from this account's own devices whatever the peer's
+    // standing; `fetch_from_sources` asks the peer's devices only while it is
+    // a contact.
+    if resolved.direction == LocalMessageDirection::Incoming
         && !direct_message_attachment_is_local(app, attachment)
     {
-        return Err(DirectMessageAttachmentFetchError::OwnCopyMissing);
-    }
-    if !direct_message_attachment_is_local(app, attachment) {
         require_contact(app, local_account, peer_account_id)?;
     }
     Ok(())
@@ -951,14 +1240,89 @@ fn content_key(attachment: &DirectMessageAttachment) -> ContentKey {
     ContentKey::from_secret_bytes(Zeroizing::new(*attachment.content_key.as_bytes()))
 }
 
-/// Where the sender's device that holds `attachment` answers: its endpoint
-/// from the peer's current manifest, with the freshest signed route this
-/// device holds for it when one has not expired.
-fn provider_address(
+/// Where `source` answers (see [`sibling_address`] and [`peer_address`]).
+fn source_address(
     app: &HubApp,
     local_account: AccountId,
     peer_account_id: AccountId,
-    attachment: &DirectMessageAttachment,
+    source: FetchSource,
+    now_ms: u64,
+) -> Result<IrohEndpointAddr, DirectMessageAttachmentFetchError> {
+    match source {
+        FetchSource::Sibling {
+            device_id,
+            device_generation,
+        } => sibling_address(app, local_account, device_id, device_generation, now_ms),
+        FetchSource::Peer {
+            device_id,
+            device_generation,
+        } => peer_address(
+            app,
+            local_account,
+            peer_account_id,
+            device_id,
+            device_generation,
+            now_ms,
+        ),
+    }
+}
+
+/// Where this account's device `device_id` answers: its endpoint from the
+/// account's current manifest, with its current signed route when this
+/// device holds one, exactly as the DM history and device sync dial it.
+fn sibling_address(
+    app: &HubApp,
+    local_account: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
+    now_ms: u64,
+) -> Result<IrohEndpointAddr, DirectMessageAttachmentFetchError> {
+    let current = app
+        .current_manifest_authority(local_account)
+        .map_err(|_| DirectMessageAttachmentFetchError::ProviderUnknown)?;
+    let entry = current
+        .manifest()
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| entry.device_id == device_id && entry.device_generation == device_generation)
+        .ok_or(DirectMessageAttachmentFetchError::ProviderDeviceGone)?;
+    let authority = current
+        .governance()
+        .authority_snapshot()
+        .map_err(|_| DirectMessageAttachmentFetchError::ProviderUnknown)?;
+    // Own-account signed route rows are checked against the exact current
+    // authority; without one the endpoint id alone is dialed.
+    let route = app
+        .store()
+        .device_routes()
+        .selected_for_dial(
+            &authority,
+            DeviceRouteSelector {
+                account_id: local_account,
+                device_id,
+                device_generation,
+            },
+            now_ms,
+        )
+        .ok()
+        .map(|selected| selected.route().clone());
+    Ok(endpoint_addr_from_device_route(
+        entry.iroh_endpoint_id,
+        route.as_ref(),
+    )?)
+}
+
+/// Where the peer's device `device_id` answers: its endpoint from the peer's
+/// current manifest, with the freshest signed route this device holds for it
+/// when one has not expired.
+fn peer_address(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
     now_ms: u64,
 ) -> Result<IrohEndpointAddr, DirectMessageAttachmentFetchError> {
     let peer = app
@@ -966,9 +1330,8 @@ fn provider_address(
         .hub_cards()
         .current(peer_account_id)?
         .ok_or(DirectMessageAttachmentFetchError::ProviderUnknown)?;
-    let is_provider = |device_id, device_generation| {
-        device_id == attachment.provider_device_id
-            && device_generation == attachment.provider_device_generation
+    let is_provider = |candidate_id, candidate_generation| {
+        candidate_id == device_id && candidate_generation == device_generation
     };
     let (known, guard) = app
         .store()
@@ -1050,29 +1413,39 @@ fn require_fetch_local_device(
     Ok(())
 }
 
-// All arguments are the captured DM/fetch binding, not a caller-created permit.
-#[allow(clippy::too_many_arguments)]
+/// The captured DM/fetch binding must still hold: this device, the archived
+/// DM in the same direction naming the same file, the fetch policy, and the
+/// device that served it -- still current in its account, and for a peer's
+/// device, the peer still a contact.
 fn revalidate_fetch_before_keep(
     app: &HubApp,
     device: &DeviceKeyBundle,
     local: AccountId,
     peer: AccountId,
-    delivery: DeliveryId,
-    content: ContentId,
     intent: &AttachmentFetchIntent,
-    captured: &DirectMessageAttachment,
-    provider: &IrohEndpointAddr,
-    endpoint: hub_core::ids::IrohEndpointId,
+    captured: &CapturedFetch<'_>,
 ) -> Result<(), DirectMessageAttachmentFetchError> {
-    require_fetch_local_device(app, device, local, endpoint)?;
-    let fresh = resolve_attachment(app, device, local, peer, delivery, content)?;
+    require_fetch_local_device(app, device, local, captured.local_endpoint)?;
+    let fresh = resolve_attachment(
+        app,
+        device,
+        local,
+        peer,
+        captured.delivery_id,
+        captured.content_id,
+    )?;
     validate_fetch_attachment(app, local, peer, &fresh, intent)?;
-    if fresh.direction != LocalMessageDirection::Incoming || fresh.attachment != *captured {
+    if fresh.direction != captured.direction || fresh.attachment != *captured.attachment {
         return Err(AttachmentFetchIntentError::ReferenceMismatch.into());
     }
-    let current = provider_address(app, local, peer, &fresh.attachment, system_now_ms())?;
-    if current.id != provider.id {
-        return Err(DirectMessageAttachmentFetchError::ProviderDeviceGone);
+    if let Some(served) = captured.served_by {
+        if matches!(served.source, FetchSource::Peer { .. }) {
+            require_contact(app, local, peer)?;
+        }
+        let current = source_address(app, local, peer, served.source, system_now_ms())?;
+        if IrohEndpointId::from_bytes(*current.id.as_bytes()) != served.endpoint {
+            return Err(DirectMessageAttachmentFetchError::ProviderDeviceGone);
+        }
     }
     Ok(())
 }
@@ -1091,9 +1464,10 @@ fn require_contact(
     }
 }
 
-/// The pin one DM file holds on this device: the sender's copy
-/// (`OutgoingTransfer`, which the content server serves) or a recipient's
-/// download (`ReceivedCopy`), kept until released.
+/// The pin one DM file holds on this device, by its DM's direction: a file
+/// this account sent (`OutgoingTransfer`: the sending device's own copy, or
+/// a sibling's download of it) or one it received (`ReceivedCopy`), kept
+/// until released. The content server serves both to the DM's own accounts.
 fn pin_reference(
     direction: LocalMessageDirection,
     content_id: ContentId,
@@ -1322,3 +1696,7 @@ mod tests {
 #[cfg(test)]
 #[path = "dm_attachments/fetch_authority_tests.rs"]
 mod fetch_authority_tests;
+
+#[cfg(test)]
+#[path = "dm_attachments/sibling_fetch_tests.rs"]
+mod sibling_fetch_tests;
