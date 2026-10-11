@@ -2881,6 +2881,14 @@ impl DesktopState {
                 DesktopStateError::StateUnavailable => error,
                 _ => DesktopStateError::PairingUnavailable,
             })?;
+        // SW-17: right after a start the approval can come before the app's own network start
+        // opened the content storage the network runs with. Opening it here (single-flight,
+        // as that start does) lets the approval start the network instead of failing as stopped.
+        if self.content_blobs.lock().await.is_none() {
+            self.initialize_content_storage()
+                .await
+                .map_err(|_| DesktopStateError::PairingUnavailable)?;
+        }
         let (result, configured, running, failure) = {
             let _network_owner = self.network_owner_transition.lock().await;
             if !self.network_operation_is_current(context) {
