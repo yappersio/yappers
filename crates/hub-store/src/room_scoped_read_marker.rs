@@ -249,6 +249,56 @@ pub enum RoomScopedReadMarkerError {
 mod tests {
     use super::*;
 
+    #[test]
+    fn full_marker_table_refuses_new_channels_but_existing_markers_advance() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (account, room, _) = scope();
+        let channel = |index: usize| {
+            let mut bytes = [0; 32];
+            bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            RoomChannelId::from_bytes(bytes)
+        };
+        // Seed valid rows in one transaction; the public call exercises admission at the cap.
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut table = write.open_table(schema::ROOM_SCOPED_READ_MARKERS).unwrap();
+            for index in 0..MAX_ROOM_SCOPED_READ_MARKERS {
+                table
+                    .insert(
+                        encode_key(account, room, channel(index)).as_slice(),
+                        encode_value(position(1, 1)).as_slice(),
+                    )
+                    .unwrap();
+            }
+        }
+        write.commit().unwrap();
+        let fresh = channel(MAX_ROOM_SCOPED_READ_MARKERS);
+        assert!(matches!(
+            store.advance_room_scoped_read_marker(account, room, fresh, position(2, 2)),
+            Err(RoomScopedReadMarkerError::QuotaExceeded)
+        ));
+        assert_eq!(
+            store.room_scoped_read_marker(account, room, fresh).unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .advance_room_scoped_read_marker(account, room, channel(0), position(2, 2))
+                .unwrap(),
+            position(2, 2)
+        );
+        drop(store);
+        let store = Store::open(Some(directory.path())).unwrap();
+        assert!(
+            matches!(
+                store.advance_room_scoped_read_marker(account, room, fresh, position(3, 3)),
+                Err(RoomScopedReadMarkerError::QuotaExceeded)
+            ),
+            "restart does not reclaim marker capacity"
+        );
+    }
+
     fn position(created_at_ms: u64, tag: u8) -> RoomScopedReadMarkerPosition {
         RoomScopedReadMarkerPosition::new(created_at_ms, RoomOperationId::from_bytes([tag; 32]))
     }

@@ -791,6 +791,134 @@ mod tests {
     }
 
     #[test]
+    fn quota_refusals_are_atomic_and_cancel_releases_capacity() {
+        for count_limit in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let store = Store::open(Some(temp.path())).unwrap();
+            let local_account = AccountId::from_bytes([1; 32]);
+            let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+            let local_manifest = test_manifest(local_account, &local_device, Vec::new());
+            let peer_account = AccountId::from_bytes([9; 32]);
+            let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+            let peer_manifest = test_manifest(peer_account, &peer_device, Vec::new());
+            install_accepted_contact_for_test(&store, local_account, &local_manifest, peer_account);
+            let sender = SenderSelector {
+                account_id: local_account,
+                device_id: local_device.device_id(),
+                device_generation: local_device.generation(),
+            };
+            let queued = store
+                .outbox()
+                .enqueue_new(
+                    sender,
+                    peer_account,
+                    &mut PatternEntropy(100),
+                    |allocation, entropy| {
+                        encrypt_packet_with_nonce(
+                            &local_device,
+                            &local_manifest,
+                            &peer_manifest,
+                            PacketMetadata {
+                                delivery_id: allocation.delivery_id,
+                                delivery_revision: allocation.delivery_revision,
+                                packet_seq: allocation.packet_seq,
+                                created_at_ms: 1_000,
+                                expires_at_ms: None,
+                                kind: PacketKind::GENERIC,
+                                content_type: ContentType::new(
+                                    "application/octet-stream".to_owned(),
+                                )
+                                .unwrap(),
+                                schema_version: 1,
+                                payload_class: PayloadClass::INLINE,
+                            },
+                            allocation.nonce,
+                            b"pending DM",
+                            entropy,
+                        )
+                    },
+                )
+                .unwrap();
+            let initial_usage = {
+                let read = store.database().begin_read().unwrap();
+                let table = read.open_table(schema::OUTBOX_USAGE).unwrap();
+                decode_usage(table.get(USAGE_KEY).unwrap().unwrap().value()).unwrap()
+            };
+            let enqueue = |seed| {
+                store.outbox().enqueue_new(
+                    sender,
+                    peer_account,
+                    &mut PatternEntropy(seed),
+                    |allocation, entropy| {
+                        encrypt_packet_with_nonce(
+                            &local_device,
+                            &local_manifest,
+                            &peer_manifest,
+                            PacketMetadata {
+                                delivery_id: allocation.delivery_id,
+                                delivery_revision: allocation.delivery_revision,
+                                packet_seq: allocation.packet_seq,
+                                created_at_ms: 1_000,
+                                expires_at_ms: None,
+                                kind: PacketKind::GENERIC,
+                                content_type: ContentType::new(
+                                    "application/octet-stream".to_owned(),
+                                )
+                                .unwrap(),
+                                schema_version: 1,
+                                payload_class: PayloadClass::INLINE,
+                            },
+                            allocation.nonce,
+                            b"pending DM",
+                            entropy,
+                        )
+                        .map_err(Into::into)
+                    },
+                )
+            };
+            // The usage index is the production admission boundary. Seed its exact bound,
+            // keeping one real cancellable delivery, rather than allocating 512 MiB.
+            // This proves admission/rollback/recovery against indexed usage, not index auditing.
+            let (count, bytes) = if count_limit {
+                (MAX_PENDING_DELIVERIES, initial_usage.bytes)
+            } else {
+                (1, MAX_PENDING_BYTES)
+            };
+            let write = durable_write(store.database()).unwrap();
+            {
+                let mut usage = write.open_table(schema::OUTBOX_USAGE).unwrap();
+                usage
+                    .insert(USAGE_KEY, encode_usage(Usage { count, bytes }).as_slice())
+                    .unwrap();
+            }
+            write.commit().unwrap();
+            let before = store.persisted_rows_fingerprint().unwrap();
+            let refused = enqueue(120);
+            assert!(if count_limit {
+                matches!(refused, Err(OutboxStoreError::CountQuotaExceeded))
+            } else {
+                matches!(refused, Err(OutboxStoreError::ByteQuotaExceeded))
+            });
+            assert_eq!(store.persisted_rows_fingerprint().unwrap(), before);
+            let read = store.database().begin_read().unwrap();
+            let usage = read.open_table(schema::OUTBOX_USAGE).unwrap();
+            let unchanged = decode_usage(usage.get(USAGE_KEY).unwrap().unwrap().value()).unwrap();
+            assert_eq!((unchanged.count, unchanged.bytes), (count, bytes));
+            drop(usage);
+            drop(read);
+            store
+                .outbox()
+                .cancel(queued.envelope.delivery_id, 2_000)
+                .unwrap();
+            let recovered = enqueue(if count_limit { 140 } else { 160 }).unwrap();
+            assert_eq!(
+                recovered.envelope.packet_seq,
+                queued.envelope.packet_seq + 1
+            );
+        }
+    }
+
+    #[test]
     fn delete_cancels_pending_route_durably_and_refuses_stale_attempts() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();

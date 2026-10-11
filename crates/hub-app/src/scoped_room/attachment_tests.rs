@@ -860,6 +860,51 @@ async fn more_than_max_attachments_is_refused_before_any_work() {
     );
 }
 
+#[tokio::test]
+async fn zero_and_over_maximum_files_are_refused_before_staging() {
+    let owner = TestAccount::create("as7-file-bounds").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let source = tempfile::tempdir().unwrap();
+    // set_len creates a sparse fixture: metadata exercises the real preflight without
+    // reading or encrypting a 64 GiB payload.
+    let path = source.path().join("boundary.bin");
+    let file = std::fs::File::create(&path).unwrap();
+    #[cfg(windows)]
+    {
+        let sparse = std::process::Command::new("fsutil")
+            .args(["sparse", "setflag"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(sparse.status.success(), "mark fixture sparse: {sparse:?}");
+    }
+    let maximum = super::attachment_authoring::SCOPED_ATTACHMENT_MAX_FILE_BYTES;
+    for actual in [0, maximum + 1] {
+        file.set_len(actual).unwrap();
+        let result = owner
+            .app
+            .scoped_rooms()
+            .stage_attachments(
+                owner.device(),
+                &owner.blobs,
+                room_id,
+                channel_id,
+                vec![ScopedOutgoingAttachment {
+                    source_path: path.clone(),
+                    file_name: ContentFileName::new("boundary.bin".to_owned()).unwrap(),
+                    media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
+                }],
+                owner.staging_dir(),
+                1_100,
+            )
+            .await;
+        assert!(
+            matches!(result, Err(ScopedRoomError::AttachmentFileSizeInvalid { max, actual: reported }) if max == maximum && reported == actual)
+        );
+        assert_eq!(std::fs::read_dir(owner.staging_dir()).unwrap().count(), 0);
+    }
+}
+
 /// ADR 0055 plan slice S23b2: a peer's own encrypted payload can reference
 /// any operation id at all (`hub_room::scoped_space::authorize_attachment`'s
 /// own doc comment makes this point for admission; this is its read-side

@@ -22,6 +22,56 @@
 
 use std::{sync::Arc, time::Duration};
 
+#[tokio::test]
+async fn unadmitted_authority_cap_evicts_oldest_and_accepts_it_again() {
+    let account = TestAccount::create("as7-unadmitted").await;
+    let room = |index: u64| {
+        let mut bytes = [0; 32];
+        bytes[..8].copy_from_slice(&index.to_be_bytes());
+        RoomId::from_bytes(bytes)
+    };
+    let runtime = &account.app.scoped_room_runtime;
+    for index in 1..=257 {
+        let authority = account
+            .app
+            .scoped_rooms()
+            .local_account_authority(room(index))
+            .unwrap();
+        runtime.hold_unadmitted(authority);
+    }
+    assert!(
+        runtime
+            .take_unadmitted(room(1), account.account_id())
+            .is_none()
+    );
+    for index in 2..=257 {
+        assert!(
+            runtime
+                .take_unadmitted(room(index), account.account_id())
+                .is_some()
+        );
+    }
+    let refetched = account
+        .app
+        .scoped_rooms()
+        .local_account_authority(room(1))
+        .unwrap();
+    runtime.hold_unadmitted(Arc::clone(&refetched));
+    runtime.hold_unadmitted(Arc::clone(&refetched));
+    assert!(Arc::ptr_eq(
+        &runtime
+            .take_unadmitted(room(1), account.account_id())
+            .unwrap(),
+        &refetched
+    ));
+    assert!(
+        runtime
+            .take_unadmitted(room(1), account.account_id())
+            .is_none(),
+        "replacement does not consume two slots"
+    );
+}
+
 use hub_core::{
     bounded::BoundedBytes,
     channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES,
@@ -4088,6 +4138,129 @@ async fn own_message_turns_delivered_once_the_peer_admits_it() {
     let _ = owner_handle.stop().await;
 }
 
+// DUR-3: modeled permitted watermark loss after a None commit; no OS crash claim.
+#[tokio::test(start_paused = true)]
+async fn lost_delivery_hint_falls_back_to_sent_and_next_session_recovers() {
+    let owner = TestAccount::create("as7-loss-owner").await;
+    let member = TestAccount::create("as7-loss-member").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 170, 171).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+        member.device_arc(),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+        owner.device_arc(),
+    );
+    settle().await;
+    let _ = sync::take_written_frames();
+
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "tick", 2_500)
+        .expect("owner sends text");
+    let view = message_view(&owner, room_id, channel_id, sent.operation_id)
+        .expect("the owner reads its own message");
+    assert_eq!(view.delivery, Some(ScopedMessageDelivery::Sent));
+
+    tokio::time::timeout(
+        DELIVERY_BOUND,
+        wait_for(|| reads_delivered(&owner, room_id, channel_id, sent.operation_id)),
+    )
+    .await
+    .expect("the owner's message turned delivered once the member admitted it");
+    let single = owner
+        .app
+        .scoped_rooms()
+        .scoped_message_view(owner.device(), room_id, channel_id, sent.operation_id)
+        .expect("read the owner's message by id")
+        .expect("the owner holds its message");
+    assert_eq!(single.delivery, Some(ScopedMessageDelivery::Delivered));
+    assert!(
+        sync::take_written_frames().ops_admitted >= 1,
+        "the member never acknowledged the message"
+    );
+
+    let member_view = message_view(&member, room_id, channel_id, sent.operation_id)
+        .expect("the member holds the owner's message");
+    assert_eq!(member_view.delivery, None);
+    assert!(!owner_handle.is_finished() && !member_handle.is_finished());
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+    // Stop the sessions before fault injection so no live observer can replace the hint.
+    owner
+        .app
+        .store()
+        .lose_room_scoped_delivery_watermarks_for_test()
+        .unwrap();
+    let owner = owner.restart(3_000).await;
+    assert_eq!(
+        message_view(&owner, room_id, channel_id, sent.operation_id)
+            .unwrap()
+            .delivery,
+        Some(ScopedMessageDelivery::Sent)
+    );
+    assert!(
+        message_view(&member, room_id, channel_id, sent.operation_id).is_some(),
+        "admitted message data survives hint loss"
+    );
+    let _ = sync::take_written_frames();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 174, 175).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            3_100
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 3_100),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.unwrap(),
+        member.device_arc(),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.unwrap(),
+        owner.device_arc(),
+    );
+    tokio::time::timeout(
+        DELIVERY_BOUND,
+        wait_for(|| reads_delivered(&owner, room_id, channel_id, sent.operation_id)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        sync::take_written_frames().ops_admitted,
+        0,
+        "retained peer heads recover delivery without pushing the message again"
+    );
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
 /// Plan slice M07e1, evidences 2 and 3: the owner authors while no session is
 /// up, and the member receives everything another way -- imported straight
 /// into its store. A session between them turns the message delivered
