@@ -24,6 +24,426 @@ fn text_deliveries_to(local: &LocalAccount, peer: AccountId) -> usize {
         .count()
 }
 
+fn invalidate_view(app: &HubApp, account: AccountId) {
+    let entry = app
+        .store()
+        .documents()
+        .catalog_entries(account)
+        .unwrap()
+        .into_iter()
+        .find(|entry| {
+            entry.descriptor.account.as_ref().is_some_and(|body| {
+                body.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE
+            })
+        })
+        .unwrap();
+    let descriptor =
+        hub_store::DocumentDescriptor::new(account, entry.descriptor.account.unwrap()).unwrap();
+    let snapshot = app
+        .store()
+        .documents()
+        .get(account, descriptor.document_id)
+        .unwrap()
+        .unwrap();
+    app.store()
+        .documents()
+        .compare_and_replace(
+            &descriptor,
+            Some(snapshot.revision),
+            &snapshot.heads,
+            &snapshot.bytes,
+        )
+        .unwrap();
+    assert!(
+        app.store()
+            .account_views()
+            .load_current_checkpoint(account)
+            .unwrap()
+            .is_none()
+    );
+}
+
+fn archive_count(local: &LocalAccount, peer: AccountId) -> usize {
+    local
+        .app
+        .store()
+        .message_archive()
+        .page(local.account_id, peer, None, 100)
+        .unwrap()
+        .messages
+        .len()
+}
+
+#[tokio::test]
+async fn a_send_request_racing_local_revocation_never_retries_as_the_revoked_device() {
+    let Friends { alice, bob } = friends().await;
+    let owner = PendingSendOwner {
+        account_id: alice.account_id,
+        device_id: alice.device.device_id(),
+        device_generation: alice.device.generation(),
+    };
+    let request_id = SendRequestId::from_bytes([0x5E; 16]);
+    alice
+        .app
+        .store()
+        .put_pending_send(owner, request_id, 2_000, b"sealed intent")
+        .unwrap();
+    let before_activity = alice
+        .app
+        .store()
+        .packet_activity()
+        .count(alice.account_id)
+        .unwrap();
+    let before_archive = archive_count(&alice, bob.account_id);
+    let account = alice.account_id;
+    let device = Arc::clone(&alice.device);
+    crate::friend_packet_authoring::set_before_generic_enqueue_hook(
+        &alice.app,
+        Box::new(move |app| {
+            let root = AccountMnemonic::import(ALICE_WORDS)
+                .unwrap()
+                .derive_root_signing_key()
+                .unwrap();
+            let sibling = DeviceKeyBundle::generate(1, &mut PatternEntropy(202)).unwrap();
+            let append = |operation: hub_core::governance::RootGovernanceEnvelope| {
+                let before = app.current_manifest_authority(account).unwrap();
+                let mut operations = before.operations().to_vec();
+                operations.push(operation.clone());
+                let governance = validate_complete_governance(account, &operations).unwrap();
+                let manifest = governance.authority_snapshot().unwrap().manifest().clone();
+                let mut catalog = hub_viewbase::ManifestCatalog::new();
+                catalog.validate_and_insert(&manifest, &operations).unwrap();
+                app.store()
+                    .append_governance_with_manifest(
+                        &operation,
+                        before.manifest().id_body.governance_heads.as_slice(),
+                        &catalog.validated_manifest(manifest.manifest_id).unwrap(),
+                    )
+                    .unwrap();
+            };
+            let before = app.current_manifest_authority(account).unwrap();
+            let height = before
+                .operations()
+                .iter()
+                .map(|operation| operation.unsigned.id_body.logical_height)
+                .max()
+                .unwrap()
+                + 1;
+            let add = root
+                .authorize_device(
+                    &sibling,
+                    IrohEndpointId::from_bytes([203; 32]),
+                    before.manifest().id_body.mailbox_inbox_id,
+                    GovernanceRefs::new(
+                        before
+                            .manifest()
+                            .id_body
+                            .governance_heads
+                            .as_slice()
+                            .to_vec(),
+                    )
+                    .unwrap(),
+                    height,
+                )
+                .unwrap();
+            append(add.clone());
+            let head = app
+                .store()
+                .local_sources()
+                .head(hub_store::SourceSelector {
+                    account_id: account,
+                    device_id: device.device_id(),
+                    device_generation: device.generation(),
+                })
+                .unwrap();
+            let revoke = root
+                .revoke_device(
+                    device.device_id(),
+                    device.generation(),
+                    head.map_or(0, |head| head.source_seq),
+                    head.map(|head| head.operation_id),
+                    GovernanceRefs::new(vec![add.unsigned.governance_op_id]).unwrap(),
+                    height + 1,
+                )
+                .unwrap();
+            append(revoke);
+        }),
+    );
+    let result = enqueue_friend_packet_completing_send(
+        &alice.app,
+        &alice.device,
+        alice.account_id,
+        bob.account_id,
+        ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+        b"revoked",
+        2_100,
+        request_id,
+    );
+    assert!(
+        matches!(&result, Err(FriendPacketOutboundError::Authoring(error)) if matches!(error.as_ref(), crate::FriendPacketAuthoringError::LocalDeviceInactive)),
+        "{result:?}"
+    );
+    assert_eq!(text_deliveries_to(&alice, bob.account_id), 0);
+    assert_eq!(archive_count(&alice, bob.account_id), before_archive);
+    assert_eq!(
+        alice
+            .app
+            .store()
+            .packet_activity()
+            .count(alice.account_id)
+            .unwrap(),
+        before_activity
+    );
+    assert_eq!(alice.app.store().pending_sends(owner).unwrap().len(), 1);
+    assert!(
+        alice
+            .app
+            .store()
+            .send_receipt(owner, request_id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_send_request_retries_view_invalidation_only_once() {
+    let Friends { alice, bob } = friends().await;
+    let owner = PendingSendOwner {
+        account_id: alice.account_id,
+        device_id: alice.device.device_id(),
+        device_generation: alice.device.generation(),
+    };
+    let request_id = SendRequestId::from_bytes([0x5D; 16]);
+    alice
+        .app
+        .store()
+        .put_pending_send(owner, request_id, 2_000, b"sealed intent")
+        .unwrap();
+    let before_activity = alice
+        .app
+        .store()
+        .packet_activity()
+        .count(alice.account_id)
+        .unwrap();
+    let before_archive = archive_count(&alice, bob.account_id);
+    let account = alice.account_id;
+    crate::friend_packet_authoring::set_before_generic_enqueue_hook(
+        &alice.app,
+        Box::new(move |app| {
+            invalidate_view(app, account);
+            crate::friend_packet_authoring::set_before_generic_enqueue_hook(
+                app,
+                Box::new(move |app| invalidate_view(app, account)),
+            );
+        }),
+    );
+    let result = enqueue_friend_packet_completing_send(
+        &alice.app,
+        &alice.device,
+        alice.account_id,
+        bob.account_id,
+        ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+        b"twice refused",
+        2_100,
+        request_id,
+    );
+    assert!(
+        matches!(&result, Err(FriendPacketOutboundError::Authoring(error)) if matches!(error.as_ref(), crate::FriendPacketAuthoringError::Outbox(hub_store::OutboxStoreError::AccountViewUnavailable))),
+        "{result:?}"
+    );
+    assert_eq!(text_deliveries_to(&alice, bob.account_id), 0);
+    assert_eq!(archive_count(&alice, bob.account_id), before_archive);
+    assert_eq!(
+        alice
+            .app
+            .store()
+            .packet_activity()
+            .count(alice.account_id)
+            .unwrap(),
+        before_activity
+    );
+    assert_eq!(alice.app.store().pending_sends(owner).unwrap().len(), 1);
+    assert!(
+        alice
+            .app
+            .store()
+            .send_receipt(owner, request_id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_send_request_racing_view_invalidation_rebuilds_and_commits_once() {
+    let Friends { alice, bob } = friends().await;
+    let owner = PendingSendOwner {
+        account_id: alice.account_id,
+        device_id: alice.device.device_id(),
+        device_generation: alice.device.generation(),
+    };
+    let request_id = SendRequestId::from_bytes([0x5B; 16]);
+    alice
+        .app
+        .store()
+        .put_pending_send(owner, request_id, 2_000, b"sealed intent")
+        .unwrap();
+    let before_activity = alice
+        .app
+        .store()
+        .packet_activity()
+        .count(alice.account_id)
+        .unwrap();
+    let before_archive = archive_count(&alice, bob.account_id);
+    let account = alice.account_id;
+    crate::friend_packet_authoring::set_before_generic_enqueue_hook(
+        &alice.app,
+        Box::new(move |app| invalidate_view(app, account)),
+    );
+    let delivery = enqueue_friend_packet_completing_send(
+        &alice.app,
+        &alice.device,
+        alice.account_id,
+        bob.account_id,
+        ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+        b"after preflight",
+        2_100,
+        request_id,
+    )
+    .unwrap();
+    assert_eq!(text_deliveries_to(&alice, bob.account_id), 1);
+    assert_eq!(archive_count(&alice, bob.account_id), before_archive + 1);
+    assert_eq!(
+        alice
+            .app
+            .store()
+            .packet_activity()
+            .count(alice.account_id)
+            .unwrap(),
+        before_activity + 1
+    );
+    assert!(alice.app.store().pending_sends(owner).unwrap().is_empty());
+    let receipt = alice
+        .app
+        .store()
+        .send_receipt(owner, request_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.delivery_id, delivery.delivery_id);
+    let again = enqueue_friend_packet_completing_send(
+        &alice.app,
+        &alice.device,
+        alice.account_id,
+        bob.account_id,
+        ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+        b"after preflight",
+        2_200,
+        request_id,
+    )
+    .unwrap();
+    assert_eq!(again.delivery_id, delivery.delivery_id);
+    assert_eq!(text_deliveries_to(&alice, bob.account_id), 1);
+}
+
+#[tokio::test]
+async fn a_send_request_racing_a_block_or_unfriend_never_uses_stale_authorization() {
+    for block in [true, false] {
+        let Friends { alice, bob } = friends().await;
+        let owner = PendingSendOwner {
+            account_id: alice.account_id,
+            device_id: alice.device.device_id(),
+            device_generation: alice.device.generation(),
+        };
+        let request_id = SendRequestId::from_bytes([0x5C; 16]);
+        alice
+            .app
+            .store()
+            .put_pending_send(owner, request_id, 2_000, b"sealed intent")
+            .unwrap();
+        let device = Arc::clone(&alice.device);
+        let peer = bob.account_id;
+        let account = alice.account_id;
+        let after_refusal = Arc::new(std::sync::Mutex::new(None));
+        let hook_refusal = Arc::clone(&after_refusal);
+        crate::friend_packet_authoring::set_before_generic_enqueue_hook(
+            &alice.app,
+            Box::new(move |app| {
+                if block {
+                    app.friend_private_decisions()
+                        .block_ending_friendship(&device, peer, 2_050)
+                        .unwrap();
+                } else {
+                    app.friend_private_decisions()
+                        .remove_friend(&device, peer, 2_050)
+                        .unwrap();
+                }
+                invalidate_view(app, account);
+                *hook_refusal.lock().unwrap() = Some((
+                    app.store().packet_activity().count(account).unwrap(),
+                    app.store()
+                        .message_archive()
+                        .page(account, peer, None, 100)
+                        .unwrap()
+                        .messages
+                        .len(),
+                    app.store()
+                        .outbox()
+                        .pending_account_page(account, None, 100)
+                        .unwrap()
+                        .0
+                        .len(),
+                ));
+            }),
+        );
+        let result = enqueue_friend_packet_completing_send(
+            &alice.app,
+            &alice.device,
+            alice.account_id,
+            bob.account_id,
+            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+            b"refused",
+            2_100,
+            request_id,
+        );
+        assert!(
+            matches!(&result, Err(FriendPacketOutboundError::Authoring(error))
+                if matches!(error.as_ref(), crate::FriendPacketAuthoringError::ContactNotAccepted)),
+            "{result:?}"
+        );
+        let (activity, archive, outbox) = after_refusal.lock().unwrap().unwrap();
+        assert_eq!(
+            alice
+                .app
+                .store()
+                .packet_activity()
+                .count(alice.account_id)
+                .unwrap(),
+            activity
+        );
+        assert_eq!(archive_count(&alice, bob.account_id), archive);
+        assert_eq!(
+            alice
+                .app
+                .store()
+                .outbox()
+                .pending_account_page(alice.account_id, None, 100)
+                .unwrap()
+                .0
+                .len(),
+            outbox
+        );
+        assert_eq!(text_deliveries_to(&alice, bob.account_id), 0);
+        assert_eq!(alice.app.store().pending_sends(owner).unwrap().len(), 1);
+        assert!(
+            alice
+                .app
+                .store()
+                .send_receipt(owner, request_id)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
 /// A DM sent for a kept request removes the row as it is queued; sending the
 /// same request again -- after a crash between the commit and its answer, or
 /// after an answer that was lost -- answers with the same delivery and queues

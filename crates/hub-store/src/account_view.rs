@@ -2033,7 +2033,7 @@ pub(crate) fn require_accepted_contact_in_write(
     let checkpoint = checkpoints
         .get(local_account.as_bytes().as_slice())
         .map_err(StoreError::from)?
-        .ok_or(AcceptedContactInWriteError::NotAccepted)?;
+        .ok_or(AcceptedContactInWriteError::AccountViewUnavailable)?;
     let checkpoint = decode_canonical_body::<AccountViewCheckpoint>(checkpoint.value())
         .map_err(|_| AcceptedContactInWriteError::NotAccepted)?;
     checkpoint
@@ -2061,6 +2061,8 @@ pub(crate) fn require_accepted_contact_in_write(
 pub(crate) enum AcceptedContactInWriteError {
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error("current account-view checkpoint is unavailable")]
+    AccountViewUnavailable,
     #[error("peer is not an accepted contact in the current account view")]
     NotAccepted,
 }

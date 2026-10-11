@@ -117,7 +117,7 @@ fn invalidate_account_checkpoint(store: &Store) {
 }
 
 #[test]
-fn generic_enqueue_rejects_block_committed_after_prior_app_precheck() {
+fn generic_enqueue_rejects_unavailable_view_without_committing_after_prior_app_precheck() {
     let temp = tempfile::tempdir().unwrap();
     let store = open_store_with_accepted_contact(temp.path(), sender().account_id, recipient());
     let mut precheck_entropy = TwoFillEntropy::new(218, 219);
@@ -144,7 +144,7 @@ fn generic_enqueue_rejects_block_committed_after_prior_app_precheck() {
             &mut rejected_entropy,
             build_generic_envelope,
         ),
-        Err(OutboxStoreError::ContactNotAccepted)
+        Err(OutboxStoreError::AccountViewUnavailable)
     ));
     assert!(store.outbox().pending_due(u64::MAX, 10).unwrap().is_empty());
 
@@ -159,7 +159,7 @@ fn generic_enqueue_rejects_block_committed_after_prior_app_precheck() {
 }
 
 #[test]
-fn generic_refresh_rejects_blocked_contact_without_mutation() {
+fn generic_refresh_rejects_unavailable_view_without_mutation() {
     let temp = tempfile::tempdir().unwrap();
     let store = open_store_with_accepted_contact(temp.path(), sender().account_id, recipient());
     let mut initial_entropy = TwoFillEntropy::new(222, 223);
@@ -181,7 +181,7 @@ fn generic_refresh_rejects_blocked_contact_without_mutation() {
             &mut refresh_entropy,
             build_generic_envelope,
         ),
-        Err(OutboxStoreError::ContactNotAccepted)
+        Err(OutboxStoreError::AccountViewUnavailable)
     ));
     assert_eq!(
         store.outbox().get(initial.envelope.delivery_id).unwrap(),

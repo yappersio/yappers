@@ -199,12 +199,13 @@ impl HubApp {
         })
     }
 
-    /// SW-19: [`Self::current_account_view`] for a caller that must not wait
-    /// long, such as a send: the stored view while it is current, else the
+    /// SW-19: [`Self::current_account_view`] with bounded waiting to join
+    /// another reader's rebuild: the stored view while it is current, else the
     /// one rebuild it joins or runs. It waits at most `bound` for another
     /// reader's rebuild (checking every [`ACCOUNT_VIEW_REBUILD_POLL`]
     /// whether that one published), and answers `None` when the view is
-    /// still not current then or its rebuild failed. Never the stale view:
+    /// still not current then or its rebuild failed. Its own synchronous
+    /// rebuild may exceed `bound`. Never the stale view:
     /// the evidence that made it stale may be a block or an unfriend.
     pub(crate) fn current_account_view_within(
         &self,
