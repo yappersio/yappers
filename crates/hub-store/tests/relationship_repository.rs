@@ -295,7 +295,7 @@ fn pairing_catch_up_blocks_authored_relationship_before_mutation() {
     let proposal = create_pairing_authorization_proposal(&target, &transcript, None).unwrap();
     let paired_authorization = fixture
         .root
-        .authorize_device(
+        .authorize_pending_device(
             &target,
             proposal.stable_device_proof.unsigned.iroh_endpoint_id,
             fixture.initial_sender_manifest.id_body.mailbox_inbox_id,

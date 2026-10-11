@@ -129,11 +129,10 @@ pub use pairing_bootstrap::{
 pub use pairing_recovery::{
     OpenedPairingRecoveryBootstrap, PAIRING_RECOVERY_EXPORTER_LABEL, PairingRecoveryExporterSecret,
     PreparedPairingRecoveryRequest, VerifiedPairingRecoveryRequest,
-    create_pairing_recovery_installed, create_pairing_recovery_installed_with_activation,
-    create_pairing_recovery_request, open_pairing_recovery_bootstrap,
-    pairing_recovery_exporter_context, prepare_pairing_recovery_request,
-    seal_pairing_recovery_bootstrap, verify_pairing_recovery_installed,
-    verify_pairing_recovery_request,
+    create_pairing_recovery_installed, create_pairing_recovery_request,
+    open_pairing_recovery_bootstrap, pairing_recovery_exporter_context,
+    prepare_pairing_recovery_request, seal_pairing_recovery_bootstrap,
+    verify_pairing_recovery_installed, verify_pairing_recovery_request,
 };
 pub use profile_card::{CryptographicallyVerifiedProfileCard, verify_profile_card};
 pub use recovery::{

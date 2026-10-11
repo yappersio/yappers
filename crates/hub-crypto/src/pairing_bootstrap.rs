@@ -140,9 +140,17 @@ pub fn seal_pairing_bootstrap_confirmation(
     exporter_secret: &PairingExporterSecret,
     transcript: &PairingPreAuthorizationTranscript,
     opened: &OpenedPairingBootstrap,
+    activation: &hub_core::governance::GovernanceEnvelope,
     entropy: &mut impl EntropySource,
 ) -> Result<PairingBootstrapConfirmation, CryptoError> {
     validate_secrets(session_secret, exporter_secret)?;
+    crate::verify_governance_operation_crypto(opened.bundle.manifest.id_body.account_id, activation)?;
+    let hub_core::governance::GovernanceSigner::Device { signing_public_key } = activation.signer else {
+        return Err(CryptoError::PairingConfirmationFailed);
+    };
+    if signing_public_key != opened.bundle.authorized_target().map_err(|_| CryptoError::PairingConfirmationFailed)?.signing_public_key {
+        return Err(CryptoError::PairingConfirmationFailed);
+    }
     let binding = opened.binding;
     let digest = derive_pairing_transcript_digest(transcript)
         .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
@@ -161,7 +169,7 @@ pub fn seal_pairing_bootstrap_confirmation(
         entropy,
     )?;
     Ok(PairingBootstrapConfirmation {
-        activation: None,
+        activation: activation.clone(),
         version: WireVersion::new(),
         session_id: binding.session_id,
         authorization_operation_id: binding.authorization_operation_id,

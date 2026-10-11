@@ -639,7 +639,7 @@ impl Fixture {
         };
         let proposal = create_pairing_authorization_proposal(&second, &transcript, None).unwrap();
         let second_authorization = root
-            .authorize_device(
+            .authorize_pending_device(
                 &second,
                 proposal.stable_device_proof.unsigned.iroh_endpoint_id,
                 mailbox,
@@ -647,7 +647,12 @@ impl Fixture {
                 1,
             )
             .unwrap();
-        let governance = vec![first_authorization, second_authorization.clone()];
+        let activation = second.signing_key().activate_device(hub_core::governance::DeviceActivatedPayload {
+            version: WireVersion::new(), account_id: root.account_id(), device_id: second.device_id(),
+            device_generation: second.generation(), authorization_op_id: second_authorization.unsigned.governance_op_id,
+            bootstrap_hash: hub_core::pairing_bootstrap::PairingBootstrapHash::from_bytes([85; 32]),
+        }, GovernanceRefs::new(vec![second_authorization.unsigned.governance_op_id]).unwrap(), 2).unwrap();
+        let governance = vec![first_authorization, second_authorization.clone(), activation];
         let manifest = validate_complete_governance(root.account_id(), &governance)
             .unwrap()
             .authority_snapshot()

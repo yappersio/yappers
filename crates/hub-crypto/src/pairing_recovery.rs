@@ -91,10 +91,7 @@ pub struct PreparedPairingRecoveryRequest {
 }
 
 impl PreparedPairingRecoveryRequest {
-    pub fn with_activation(
-        mut self,
-        activation: Option<hub_core::governance::GovernanceEnvelope>,
-    ) -> Self {
+    pub fn with_activation(mut self, activation: Option<hub_core::governance::GovernanceEnvelope>) -> Self {
         self.activation = activation;
         self
     }
@@ -401,63 +398,32 @@ pub fn open_pairing_recovery_bootstrap(
     })
 }
 
+/// Creates the current-v1 acknowledgement only for a signed self-activation
+/// belonging to the exact requester and authorization being installed.
 pub fn create_pairing_recovery_installed(
     requester: &DeviceKeyBundle,
     request: &PairingRecoveryRequest,
     opened: &OpenedPairingRecoveryBootstrap,
+    activation: &hub_core::governance::GovernanceEnvelope,
 ) -> Result<PairingRecoveryInstalled, CryptoError> {
     require_requester_key(requester, &request.unsigned.authorization_proposal)?;
-    if opened.metadata.validate_for_request(request).is_err() {
+    opened.metadata.validate_for_request(request).map_err(|_| CryptoError::PairingRecoveryFailed)?;
+    let hub_core::governance::GovernanceSigner::Device { signing_public_key } = activation.signer else {
         return Err(CryptoError::PairingRecoveryFailed);
-    }
-    let metadata = &opened.metadata;
-    let unsigned = PairingRecoveryInstalledUnsigned {
-        activation: None,
-        version: WireVersion::new(),
-        purpose: PairingRecoveryPurpose::POST_AUTHORIZATION,
-        role: PairingRecoveryRole::REQUESTER,
-        transcript_digest: metadata.transcript_digest,
-        proposal_hash: metadata.proposal_hash,
-        requester: metadata.requester,
-        source: metadata.source,
-        requester_endpoint_id: metadata.requester_endpoint_id,
-        source_endpoint_id: metadata.source_endpoint_id,
-        requester_nonce: metadata.requester_nonce,
-        source_nonce: metadata.source_nonce,
-        exporter_digest: metadata.exporter_digest,
-        authorization_operation_id: metadata.authorization_operation_id,
-        bootstrap_hash: metadata.bootstrap_hash,
     };
-    requester
-        .sign_pairing_recovery_installed(unsigned)
-        .map_err(|_| CryptoError::PairingRecoveryFailed)
-}
-
-/// Bind a previously durable self-activation to this authenticated recovery
-/// acknowledgement, without exposing a general device-signing surface.
-pub fn create_pairing_recovery_installed_with_activation(
-    requester: &DeviceKeyBundle,
-    request: &PairingRecoveryRequest,
-    opened: &OpenedPairingRecoveryBootstrap,
-    activation: Option<hub_core::governance::GovernanceEnvelope>,
-) -> Result<PairingRecoveryInstalled, CryptoError> {
-    if let Some(activation) = &activation {
-        let hub_core::governance::GovernanceSigner::Device { signing_public_key } =
-            activation.signer
-        else {
-            return Err(CryptoError::PairingRecoveryFailed);
-        };
-        if signing_public_key != requester.signing_key().public_key() {
-            return Err(CryptoError::PairingRecoveryFailed);
-        }
-        crate::verify_governance_operation_crypto(
-            request.unsigned.requester.account_id,
-            activation,
-        )?;
-    }
-    let mut installed = create_pairing_recovery_installed(requester, request, opened)?;
-    installed.unsigned.activation = activation;
-    requester.sign_pairing_recovery_installed(installed.unsigned)
+    if signing_public_key != requester.signing_key().public_key() { return Err(CryptoError::PairingRecoveryFailed); }
+    crate::verify_governance_operation_crypto(request.unsigned.requester.account_id, activation)?;
+    let metadata = &opened.metadata;
+    requester.sign_pairing_recovery_installed(PairingRecoveryInstalledUnsigned {
+        activation: activation.clone(), version: WireVersion::new(),
+        purpose: PairingRecoveryPurpose::POST_AUTHORIZATION, role: PairingRecoveryRole::REQUESTER,
+        transcript_digest: metadata.transcript_digest, proposal_hash: metadata.proposal_hash,
+        requester: metadata.requester, source: metadata.source,
+        requester_endpoint_id: metadata.requester_endpoint_id, source_endpoint_id: metadata.source_endpoint_id,
+        requester_nonce: metadata.requester_nonce, source_nonce: metadata.source_nonce,
+        exporter_digest: metadata.exporter_digest, authorization_operation_id: metadata.authorization_operation_id,
+        bootstrap_hash: metadata.bootstrap_hash,
+    }).map_err(|_| CryptoError::PairingRecoveryFailed)
 }
 
 pub fn verify_pairing_recovery_installed(

@@ -143,7 +143,7 @@ impl Fixture {
         };
         let proposal = create_pairing_authorization_proposal(&second, &transcript, None).unwrap();
         let second_authorization = root
-            .authorize_device(
+            .authorize_pending_device(
                 &second,
                 proposal.stable_device_proof.unsigned.iroh_endpoint_id,
                 mailbox,

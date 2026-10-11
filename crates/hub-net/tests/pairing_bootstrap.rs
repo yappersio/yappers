@@ -1,3 +1,5 @@
+#[path = "support/pairing_activation.rs"]
+mod pairing_activation;
 use std::{
     fmt,
     sync::{
@@ -229,6 +231,7 @@ impl PairingBootstrapService for BootstrapService {
             &pending.exporter,
             &pending.transcript,
             &pending.opened,
+            &pairing_activation::pairing_activation(&self.initiator, pending.opened.bundle(), 2),
             &mut *entropy,
         )
         .map_err(|_| PairingServiceError::Rejected)?;
@@ -271,6 +274,8 @@ struct GovernanceProvider {
 }
 
 impl PairingGovernanceProvider for GovernanceProvider {
+    async fn accept_activation(&self, _activation: &GovernanceEnvelope) -> bool { true }
+
     async fn governance_pages(
         &self,
         request: &AccountGovernanceRequest,
@@ -549,7 +554,7 @@ impl Fixture {
             offer,
         };
         let authorization = root
-            .authorize_device(
+            .authorize_pending_device(
                 &initiator,
                 initiator_endpoint,
                 mailbox,
@@ -564,7 +569,7 @@ impl Fixture {
             authorization.unsigned.governance_op_id,
             vec![
                 entry(&approver, approver_endpoint),
-                entry(&initiator, initiator_endpoint),
+
             ],
         );
         let bundle = PairingBootstrapBundle {

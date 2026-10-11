@@ -8,7 +8,8 @@ use crate::{
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     governance::{
-        DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceRefs, ScopeIdBody, derive_scope_id,
+        DeviceAuthorizedPayload, GovernanceRefs, GovernanceEnvelope, ScopeIdBody,
+        derive_scope_id,
     },
     ids::{DeviceId, DocumentId, GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{
@@ -109,7 +110,7 @@ pub struct PairingBootstrapConfirmation {
     pub bootstrap_hash: PairingBootstrapHash,
     pub encapsulation: HpkeEncapsulation,
     pub ciphertext: PairingConfirmationCiphertext,
-    pub activation: Option<GovernanceEnvelope>,
+    pub activation: GovernanceEnvelope,
 }
 
 impl PairingBootstrapDocumentHint {
@@ -136,13 +137,8 @@ impl PairingBootstrapBundle {
     /// active; complete governance admission later proves this selected root op.
     pub fn authorized_target(&self) -> Result<DeviceAuthorizedPayload, PairingBootstrapShapeError> {
         crate::codec::decode_canonical_body::<DeviceAuthorizedPayload>(
-            self.authorization_operation
-                .unsigned
-                .id_body
-                .action_payload
-                .as_slice(),
-        )
-        .map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)
+            self.authorization_operation.unsigned.id_body.action_payload.as_slice(),
+        ).map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)
     }
     pub fn validate_shape(&self) -> Result<(), PairingBootstrapShapeError> {
         validate_public_binding(
@@ -232,11 +228,21 @@ impl PairingBootstrapBundle {
         Ok(())
     }
 
+    /// Current peer/new-install admission; persisted signed artifact shape is
+    /// validated independently by validate_shape and complete authority evidence.
+    pub fn validate_pairing_shape(&self) -> Result<(), PairingBootstrapShapeError> {
+        self.validate_shape()?;
+        if self.authorization_operation.unsigned.id_body.action_schema_version != 2 {
+            return Err(PairingBootstrapShapeError::InvalidAuthorization);
+        }
+        Ok(())
+    }
+
     pub fn validate_for_transcript(
         &self,
         transcript: &PairingPreAuthorizationTranscript,
     ) -> Result<(), PairingBootstrapShapeError> {
-        self.validate_shape()?;
+        self.validate_pairing_shape()?;
         self.validate_transcript_target(transcript)?;
         if self.source_device_id != transcript.challenge.approver_device_id
             || self.source_device_generation != transcript.challenge.approver_device_generation
@@ -254,7 +260,7 @@ impl PairingBootstrapBundle {
         source: PairingRecoveryDeviceSelector,
         source_endpoint_id: IrohEndpointId,
     ) -> Result<(), PairingBootstrapShapeError> {
-        self.validate_shape()?;
+        self.validate_pairing_shape()?;
         proposal
             .validate_for_transcript(transcript)
             .map_err(|_| PairingBootstrapShapeError::TargetDeviceMismatch)?;
@@ -357,14 +363,12 @@ impl PairingBootstrapConfirmation {
         {
             return Err(PairingBootstrapShapeError::InvalidCiphertext);
         }
-        if let Some(activation) = &self.activation {
-            activation
-                .validate_integrity()
-                .map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
-            let payload = crate::codec::decode_canonical_body::<
-                crate::governance::DeviceActivatedPayload,
-            >(activation.unsigned.id_body.action_payload.as_slice())
-            .map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
+        {
+            let activation = &self.activation;
+            activation.validate_integrity().map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
+            let payload = crate::codec::decode_canonical_body::<crate::governance::DeviceActivatedPayload>(
+                activation.unsigned.id_body.action_payload.as_slice(),
+            ).map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
             if payload.authorization_op_id != self.authorization_operation_id
                 || payload.bootstrap_hash != self.bootstrap_hash
             {

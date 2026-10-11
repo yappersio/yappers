@@ -2,7 +2,7 @@
 
 use hub_core::{
     codec::decode_canonical_body,
-    governance::{DeviceActivatedPayload, GovernanceEnvelope, GovernanceRefs},
+    governance::{DeviceActivatedPayload, GovernanceRefs, GovernanceEnvelope},
     ids::AccountId,
     pairing_bootstrap::derive_pairing_bootstrap_hash,
     wire::WireVersion,
@@ -11,141 +11,103 @@ use hub_crypto::DeviceKeyBundle;
 use hub_store::Store;
 use hub_viewbase::ManifestCatalog;
 
-use crate::{
-    CurrentManifestAuthority,
-    pairing_authorization::{PairingRootAuthorizationError, load_current_governance},
-};
+use crate::{CurrentManifestAuthority, pairing_authorization::{load_current_governance, PairingRootAuthorizationError}};
 
 pub(crate) fn activate_installed_pairing(
     store: &Store,
     account_id: AccountId,
     device: &DeviceKeyBundle,
-) -> Result<(Option<GovernanceEnvelope>, CurrentManifestAuthority), PairingRootAuthorizationError> {
-    let installed = store
-        .pairing_bootstraps()
-        .get(account_id)
+) -> Result<(GovernanceEnvelope, CurrentManifestAuthority), PairingRootAuthorizationError> {
+    let installed = store.pairing_bootstraps().get(account_id)
         .map_err(|_| PairingRootAuthorizationError::AuthorizationRejected)?
         .ok_or(PairingRootAuthorizationError::AuthorizationRejected)?;
-    let target = installed
-        .bundle
-        .authorized_target()
+    if installed.bundle.authorization_operation.unsigned.id_body.action_schema_version != 2 {
+        return Err(PairingRootAuthorizationError::AuthorizationRejected);
+    }
+    let target = installed.bundle.authorized_target()
         .map_err(|_| PairingRootAuthorizationError::AuthorizationRejected)?;
-    if target.device_id != device.device_id()
-        || target.device_generation != device.generation()
+    if target.device_id != device.device_id() || target.device_generation != device.generation()
         || target.signing_public_key != device.signing_key().public_key()
         || target.encryption_public_key != device.encryption_key().public_key()
     {
         return Err(PairingRootAuthorizationError::AuthorizationRejected);
     }
     let snapshot = load_current_governance(store, account_id)?;
-    let generation = snapshot
-        .complete()
-        .reduction()
-        .devices
-        .iter()
+    let generation = snapshot.complete().reduction().devices.iter()
         .find(|candidate| candidate.device_id == device.device_id())
         .and_then(|candidate| candidate.generations.last())
         .ok_or(PairingRootAuthorizationError::AuthorizationRejected)?;
     if generation.selected_authorization_id != Some(installed.bundle.authorization_operation_id)
         || generation.authorization.as_ref() != Some(&target)
-        || !generation.freezes.is_empty()
-        || generation.conflicting_authorizations
+        || !generation.freezes.is_empty() || generation.conflicting_authorizations
     {
         return Err(PairingRootAuthorizationError::AuthorizationRejected);
     }
     if let Some(id) = generation.activation_id {
-        let activation = snapshot
-            .operations()
-            .iter()
-            .find(|node| node.unsigned.governance_op_id == id)
-            .cloned()
-            .ok_or(PairingRootAuthorizationError::InvalidCurrentGovernance)?;
-        return Ok((Some(activation), authority(&snapshot)?));
+        let activation = snapshot.operations().iter().find(|node| node.unsigned.governance_op_id == id)
+            .cloned().ok_or(PairingRootAuthorizationError::InvalidCurrentGovernance)?;
+        return Ok((activation, authority(&snapshot)?));
     }
     if !generation.pending {
-        return Ok((None, authority(&snapshot)?));
+        return Err(PairingRootAuthorizationError::AuthorizationRejected);
     }
-    let height = snapshot
-        .complete()
-        .reduction()
-        .accepted
-        .iter()
-        .map(|node| node.logical_height)
-        .max()
-        .and_then(|height| height.checked_add(1))
+    let height = snapshot.complete().reduction().accepted.iter().map(|node| node.logical_height)
+        .max().and_then(|height| height.checked_add(1))
         .ok_or(PairingRootAuthorizationError::LogicalHeightOverflow)?;
-    let activation = device.signing_key().activate_device(
-        DeviceActivatedPayload {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            authorization_op_id: installed.bundle.authorization_operation_id,
-            bootstrap_hash: derive_pairing_bootstrap_hash(&installed.bundle)
-                .map_err(|_| PairingRootAuthorizationError::AuthorizationRejected)?,
-        },
-        GovernanceRefs::new(snapshot.frontier().to_vec())
-            .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?,
-        height,
-    )?;
+    let activation = device.signing_key().activate_device(DeviceActivatedPayload {
+        version: WireVersion::new(), account_id, device_id: device.device_id(),
+        device_generation: device.generation(),
+        authorization_op_id: installed.bundle.authorization_operation_id,
+        bootstrap_hash: derive_pairing_bootstrap_hash(&installed.bundle)
+            .map_err(|_| PairingRootAuthorizationError::AuthorizationRejected)?,
+    }, GovernanceRefs::new(snapshot.frontier().to_vec())
+        .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?, height)?;
     let updated = accept_pairing_activation(store, &activation)?;
-    Ok((Some(activation), updated))
+    Ok((activation, updated))
 }
 
 pub(crate) fn accept_pairing_activation(
     store: &Store,
     activation: &GovernanceEnvelope,
 ) -> Result<CurrentManifestAuthority, PairingRootAuthorizationError> {
-    if !matches!(
-        activation.signer,
-        hub_core::governance::GovernanceSigner::Device { .. }
-    ) {
+    if !matches!(activation.signer, hub_core::governance::GovernanceSigner::Device { .. }) {
         return Err(PairingRootAuthorizationError::AuthorizationRejected);
     }
-    let payload: DeviceActivatedPayload =
-        decode_canonical_body(activation.unsigned.id_body.action_payload.as_slice())
-            .map_err(|_| PairingRootAuthorizationError::AuthorizationRejected)?;
+    let payload: DeviceActivatedPayload = decode_canonical_body(
+        activation.unsigned.id_body.action_payload.as_slice(),
+    ).map_err(|_| PairingRootAuthorizationError::AuthorizationRejected)?;
     let snapshot = load_current_governance(store, payload.account_id)?;
-    if let Some(existing) = snapshot
-        .operations()
-        .iter()
+    if let Some(existing) = snapshot.operations().iter()
         .find(|node| node.unsigned.governance_op_id == activation.unsigned.governance_op_id)
     {
-        if existing != activation {
-            return Err(PairingRootAuthorizationError::AuthorizationRejected);
-        }
+        if existing != activation { return Err(PairingRootAuthorizationError::AuthorizationRejected); }
         return authority(&snapshot);
     }
     let mut candidate = snapshot.operations().to_vec();
     candidate.push(activation.clone());
+    candidate.sort_by_key(|operation| operation.unsigned.governance_op_id);
     let complete = hub_viewbase::validate_complete_governance(payload.account_id, &candidate)?;
     if !complete.reduction().rejected.is_empty()
-        || !complete
-            .reduction()
-            .accepted
-            .iter()
-            .any(|node| node.governance_op_id == activation.unsigned.governance_op_id)
+        || !complete.reduction().accepted.iter().any(|node|
+            node.governance_op_id == activation.unsigned.governance_op_id)
     {
         return Err(PairingRootAuthorizationError::AuthorizationRejected);
     }
     let manifest = complete.authority_snapshot()?.manifest().clone();
     let mut catalog = ManifestCatalog::new();
     catalog.validate_and_insert(&manifest, &candidate)?;
-    let validated = catalog
-        .validated_manifest(manifest.manifest_id)
+    let validated = catalog.validated_manifest(manifest.manifest_id)
         .ok_or(PairingRootAuthorizationError::AuthorizationRejected)?;
+    let authority = CurrentManifestAuthority::from_validated(manifest, candidate, complete)
+        .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?;
     store.append_governance_with_manifest(activation, snapshot.frontier(), &validated)?;
-    CurrentManifestAuthority::from_validated(manifest, candidate, complete)
-        .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)
+    Ok(authority)
 }
 
-fn authority(
-    snapshot: &crate::pairing_authorization::GovernanceSnapshot,
-) -> Result<CurrentManifestAuthority, PairingRootAuthorizationError> {
-    CurrentManifestAuthority::from_validated(
-        snapshot.complete().authority_snapshot()?.manifest().clone(),
-        snapshot.operations().to_vec(),
-        snapshot.complete().clone(),
-    )
-    .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)
+fn authority(snapshot: &crate::pairing_authorization::GovernanceSnapshot)
+    -> Result<CurrentManifestAuthority, PairingRootAuthorizationError>
+{
+    CurrentManifestAuthority::from_validated(snapshot.complete().authority_snapshot()?.manifest().clone(),
+        snapshot.operations().to_vec(), snapshot.complete().clone())
+        .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)
 }

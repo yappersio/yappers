@@ -1,3 +1,5 @@
+#[path = "support/pairing_activation.rs"]
+mod pairing_activation;
 use hub_core::{
     account_governance::{
         AccountGovernanceClosureBody, AccountGovernanceEvidenceSetBody,
@@ -339,6 +341,7 @@ fn bootstrap_rejects_secret_exporter_binding_and_ciphertext_swaps() {
         &exporter,
         &fixture.transcript,
         &opened,
+        &pairing_activation::pairing_activation(&fixture.initiator, &fixture.bundle, 2),
         &mut PatternEntropy(90),
     )
     .unwrap();
@@ -798,6 +801,7 @@ fn bootstrap_vector_fixture(
         exporter,
         &fixture.transcript,
         &opened,
+        &pairing_activation::pairing_activation(&fixture.initiator, &fixture.bundle, 2),
         &mut PatternEntropy(90),
     )
     .unwrap();
@@ -906,7 +910,7 @@ impl Fixture {
             offer,
         };
         let authorization = root
-            .authorize_device(
+            .authorize_pending_device(
                 &initiator,
                 initiator_endpoint,
                 mailbox,
@@ -921,7 +925,7 @@ impl Fixture {
             authorization.unsigned.governance_op_id,
             vec![
                 entry(&approver, approver_endpoint),
-                entry(&initiator, initiator_endpoint),
+
             ],
         );
         let governance_heads = current_manifest.id_body.governance_heads.clone();

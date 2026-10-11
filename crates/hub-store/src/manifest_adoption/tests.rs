@@ -86,7 +86,7 @@ impl Fixture {
             )
             .unwrap();
         let authorize_requester = root
-            .authorize_device(
+            .authorize_pending_device(
                 &requester,
                 REQUESTER_ENDPOINT,
                 mailbox,
@@ -94,16 +94,21 @@ impl Fixture {
                 1,
             )
             .unwrap();
+        let activation = requester.signing_key().activate_device(hub_core::governance::DeviceActivatedPayload {
+            version: WireVersion::new(), account_id: root.account_id(), device_id: requester.device_id(), device_generation: requester.generation(),
+            authorization_op_id: authorize_requester.unsigned.governance_op_id,
+            bootstrap_hash: hub_core::pairing_bootstrap::PairingBootstrapHash::from_bytes([85; 32]),
+        }, GovernanceRefs::new(vec![authorize_requester.unsigned.governance_op_id]).unwrap(), 2).unwrap();
         let authorize_added = root
             .authorize_device(
                 &added,
                 IrohEndpointId::from_bytes([35; 32]),
                 mailbox,
-                GovernanceRefs::new(vec![authorize_requester.unsigned.governance_op_id]).unwrap(),
-                2,
+                GovernanceRefs::new(vec![activation.unsigned.governance_op_id]).unwrap(),
+                3,
             )
             .unwrap();
-        let initial_governance = vec![authorize_responder, authorize_requester];
+        let initial_governance = vec![authorize_responder, authorize_requester, activation];
         let mut target_governance = initial_governance.clone();
         target_governance.push(authorize_added);
         let initial_manifest = authority(&initial_governance).manifest().clone();

@@ -45,32 +45,11 @@ pub(super) fn validate(
         return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
     }
 
-    if authorization.unsigned.id_body.action_schema_version == 1 {
-        let target = bundle
-            .manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == proposal.initiator_device_id
-                    && entry.device_generation == proposal.proposed_device_generation
-            })
-            .ok_or(PairingBootstrapStoreError::PendingIdentityMismatch)?;
-        if target.signing_public_key != proposal.signing_public_key
-            || target.encryption_public_key != proposal.encryption_public_key
-            || target.iroh_endpoint_id != proposal.stable_device_proof.unsigned.iroh_endpoint_id
-        {
-            return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
-        }
-    } else if authorization.unsigned.id_body.action_schema_version != 2 {
+    if authorization.unsigned.id_body.action_schema_version != 2 {
         return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
     }
-    // A schema-2 target is absent from the active manifest before installation.
-    // PreparedBootstrap::new has already proved this exact operation is the
-    // selected pending-or-active authorization in a complete, unfrozen DAG.
-    // The opened durable vault and proposal must still match it above; the
-    // serving source must remain active below. This grants no writer admission.
+    // The exact selected pending-or-active authorization was proved by
+    // PreparedBootstrap::new. Vault and proposal match it above; source is active below.
 
     let source = bundle
         .manifest

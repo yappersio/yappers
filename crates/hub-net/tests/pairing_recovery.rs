@@ -1,3 +1,5 @@
+#[path = "support/pairing_activation.rs"]
+mod pairing_activation;
 use std::{
     fmt,
     sync::{
@@ -186,7 +188,7 @@ async fn recovery_handler_serves_account_recovery() {
     assert_eq!(session.governance_pages().len(), 1);
     assert!(!finalized.load(Ordering::SeqCst));
 
-    session.acknowledge(&fixture.requester).await.unwrap();
+    session.acknowledge(&fixture.requester, &pairing_activation::pairing_activation(&fixture.requester, &fixture.bundle, 2)).await.unwrap();
     assert!(finalized.load(Ordering::SeqCst));
     client_endpoint.close().await;
     router.shutdown().await.unwrap();
@@ -385,7 +387,7 @@ impl Fixture {
         let proposal =
             create_pairing_authorization_proposal(&requester, &transcript, None).unwrap();
         let authorization = root
-            .authorize_device(
+            .authorize_pending_device(
                 &requester,
                 requester_endpoint_id,
                 mailbox,
@@ -400,7 +402,7 @@ impl Fixture {
             vec![authorization.unsigned.governance_op_id],
             vec![
                 entry(&source, source_endpoint_id),
-                entry(&requester, requester_endpoint_id),
+
             ],
         );
         let bundle = PairingBootstrapBundle {

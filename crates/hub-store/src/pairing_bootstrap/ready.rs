@@ -280,13 +280,10 @@ fn prepare_writer_manifest_decision(
     {
         return Err(PairingBootstrapStoreError::WriterUnauthorized);
     }
-    let original = current
-        .bundle
-        .authorized_target()
+    let original = current.bundle.authorized_target()
         .map_err(|_| PairingBootstrapStoreError::WriterUnauthorized)?;
     if original.device_id != ready.writer_device_id
-        || original.device_generation != ready.writer_device_generation
-    {
+        || original.device_generation != ready.writer_device_generation {
         return Err(PairingBootstrapStoreError::WriterUnauthorized);
     }
     let target = target_manifest
@@ -432,13 +429,6 @@ pub(super) fn validate_ready_state(
     let target = target_device_from_bundle(bundle)?;
     if ready.writer_device_id != target.device_id
         || ready.writer_device_generation != target.device_generation
-        || (bundle
-            .authorization_operation
-            .unsigned
-            .id_body
-            .action_schema_version
-            == 1
-            && ready.ready_manifest_id != bundle.manifest.manifest_id)
         || ready.writer_device_generation == 0
         || ready.responder_device_generation == 0
         || all_zero(ready.catalog_id.as_bytes())

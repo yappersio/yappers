@@ -155,7 +155,7 @@ impl Fixture {
             )
             .unwrap();
         let target_authorization = root
-            .authorize_device(
+            .authorize_pending_device(
                 &target,
                 proposal.stable_device_proof.unsigned.iroh_endpoint_id,
                 mailbox,
@@ -646,7 +646,7 @@ fn non_selected_matching_authorization_fails_closed_without_partial_rows() {
     let original = fixture.bundle.authorization_operation.clone();
     let competing = fixture
         .root
-        .authorize_device_payload(
+        .authorize_pending_device_payload(
             decode_canonical_body::<DeviceAuthorizedPayload>(
                 original.unsigned.id_body.action_payload.as_slice(),
             )

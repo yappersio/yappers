@@ -58,6 +58,7 @@ impl RootSigningKey {
         validate_hpke_public_key(payload.encryption_public_key)?;
         self.sign_action(
             GovernanceActionKind::AUTHORIZE,
+            1,
             &payload,
             parents,
             logical_height,
@@ -66,17 +67,26 @@ impl RootSigningKey {
 
     /// New pairings remain outside the active manifest until the exact device
     /// durably installs its bootstrap and signs its own activation.
+    pub fn authorize_pending_device(
+        &self, device: &DeviceKeyBundle, iroh_endpoint_id: IrohEndpointId,
+        mailbox_inbox_id: MailboxInboxId, parents: GovernanceRefs, logical_height: u64,
+    ) -> Result<GovernanceEnvelope, CryptoError> {
+        self.authorize_pending_device_payload(DeviceAuthorizedPayload {
+            version: WireVersion::new(), device_id: device.device_id(), device_generation: device.generation(),
+            signing_public_key: device.signing_key().public_key(), encryption_public_key: device.encryption_key().public_key(),
+            iroh_endpoint_id, mailbox_inbox_id,
+        }, parents, logical_height)
+    }
+
     pub fn authorize_pending_device_payload(
         &self,
         payload: DeviceAuthorizedPayload,
         parents: GovernanceRefs,
         logical_height: u64,
     ) -> Result<GovernanceEnvelope, CryptoError> {
-        let mut operation = self.authorize_device_payload(payload, parents, logical_height)?;
-        operation.unsigned.id_body.action_schema_version = 2;
-        operation.unsigned.governance_op_id = derive_governance_op_id(&operation.unsigned.id_body)
-            .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
-        self.sign_governance(operation.unsigned.clone())
+        payload.validate_shape_without_account().map_err(|_| CryptoError::InvalidProtocolBody)?;
+        validate_hpke_public_key(payload.encryption_public_key)?;
+        self.sign_action(GovernanceActionKind::AUTHORIZE, 2, &payload, parents, logical_height)
     }
 
     pub fn revoke_device(
@@ -100,6 +110,7 @@ impl RootSigningKey {
             .map_err(|_| CryptoError::InvalidProtocolBody)?;
         self.sign_action(
             GovernanceActionKind::REVOKE,
+            1,
             &payload,
             parents,
             logical_height,
@@ -132,6 +143,7 @@ impl RootSigningKey {
             .map_err(|_| CryptoError::InvalidProtocolBody)?;
         self.sign_action(
             GovernanceActionKind::REVOKE_WITH_LANES,
+            1,
             &payload,
             parents,
             logical_height,
@@ -141,6 +153,7 @@ impl RootSigningKey {
     fn sign_action<T: hub_core::codec::CanonicalBody>(
         &self,
         action_kind: GovernanceActionKind,
+        action_schema_version: u16,
         payload: &T,
         parents: GovernanceRefs,
         logical_height: u64,
@@ -155,7 +168,7 @@ impl RootSigningKey {
             parents,
             logical_height,
             action_kind,
-            action_schema_version: 1,
+            action_schema_version,
             action_payload,
         };
         let governance_op_id = derive_governance_op_id(&id_body)

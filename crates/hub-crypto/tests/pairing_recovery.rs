@@ -1,3 +1,5 @@
+#[path = "support/pairing_activation.rs"]
+mod pairing_activation;
 use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
@@ -95,7 +97,7 @@ fn recovery_roundtrip_accepts_authorization_ancestor_and_alternate_active_source
     assert_eq!(opened.bundle(), &fixture.bundle);
 
     let installed =
-        create_pairing_recovery_installed(&fixture.requester, &request, &opened).unwrap();
+        create_pairing_recovery_installed(&fixture.requester, &request, &opened, &pairing_activation::pairing_activation(&fixture.requester, &fixture.bundle, 3)).unwrap();
     verify_pairing_recovery_installed(&request, &bootstrap, &installed).unwrap();
     assert_eq!(
         installed.unsigned.bootstrap_hash,
@@ -340,7 +342,7 @@ impl Fixture {
             create_pairing_authorization_proposal(&requester, &transcript, Some(requester_route))
                 .unwrap();
         let authorization = root
-            .authorize_device(
+            .authorize_pending_device(
                 &requester,
                 requester_endpoint,
                 mailbox,
@@ -380,7 +382,7 @@ impl Fixture {
             vec![
                 entry(&approver, approver_endpoint),
                 entry(&source, source_endpoint),
-                entry(&requester, requester_endpoint),
+
                 entry(&newer_device, newer_endpoint),
             ],
         );
