@@ -355,7 +355,7 @@ fn emit(sink: &mpsc::UnboundedSender<serde_json::Value>, event: &AppInvalidatedE
 /// `lib.rs`'s `spawn_content_storage_start`.
 fn spawn_content_storage_start(state: Arc<DesktopState>) {
     tokio::spawn(async move {
-        let _ = state.start_content_storage().await;
+        state.keep_opening_content_storage(|_| {}).await;
     });
 }
 

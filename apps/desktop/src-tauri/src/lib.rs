@@ -754,15 +754,13 @@ fn spawn_restore_progress(app: AppHandle) {
     });
 }
 
+/// Opens content storage, and keeps trying in the background while it does
+/// not open (SW-22: the network runs without it meanwhile).
 fn spawn_content_storage_start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        if let Some(revision) = app
-            .state::<state::DesktopState>()
-            .start_content_storage()
-            .await
-        {
-            commands::emit_revision(&app, revision);
-        }
+        app.state::<state::DesktopState>()
+            .keep_opening_content_storage(|revision| commands::emit_revision(&app, revision))
+            .await;
     });
 }
 

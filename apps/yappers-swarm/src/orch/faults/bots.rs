@@ -819,11 +819,12 @@ impl Faults {
             .call("fs-d1", "fault_switches", json!({ "storageFull": false }))
             .await;
         // Space is back: does the running app write again, or only after a
-        // restart? A send every 5 s for 30 s.
+        // restart? A send every 5 s for 45 s (the store retries opening
+        // its database at most 15 s apart).
         let back_at = now_ms();
         let mut tries = Vec::new();
         let (mut after_nonce, mut after) = (String::new(), Err(String::new()));
-        for attempt in 0..6 {
+        for attempt in 0..10 {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }

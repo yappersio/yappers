@@ -267,16 +267,18 @@ impl AccountNetworkSupervisor {
     /// names (plan slice M07i, owner decision 58): adopted at every runtime
     /// start the card can take it, else the card keeps the mailbox it names,
     /// or `fallback` -- the host's own embedded mailbox -- while it names
-    /// none. [`Self::mailbox_adoption`] says which.
+    /// none. [`Self::mailbox_adoption`] says which. Without `content` (its
+    /// storage did not open, SW-22) the network runs without serving or
+    /// fetching content, as [`Self::start`] does.
     pub async fn start_adopting_mailbox(
         app: Arc<HubApp>,
         mode: EndpointMode,
         chosen: DefaultMailboxRoute,
         fallback: DefaultMailboxRoute,
         config: AccountNetworkRuntimeConfig,
-        content: AccountContentRuntimeConfig,
+        content: Option<AccountContentRuntimeConfig>,
     ) -> Result<Self, AccountNetworkSupervisorError> {
-        Self::start_inner(app, mode, fallback, Some(chosen), config, Some(content)).await
+        Self::start_inner(app, mode, fallback, Some(chosen), config, content).await
     }
 
     async fn start_inner(
@@ -1698,7 +1700,7 @@ mod tests {
                 chosen.clone(),
                 embedded.clone(),
                 AccountNetworkRuntimeConfig::default(),
-                content.clone(),
+                Some(content.clone()),
             )
         };
         let card_mailboxes = || {

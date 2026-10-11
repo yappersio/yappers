@@ -890,3 +890,123 @@ fn assert_vaults(store: &Store, account_id: AccountId) {
         assert_eq!(snapshot.throttle(), UnlockThrottle::default());
     }
 }
+
+/// SW-15 (the AS-2 fault schedule's half-written files): every identity, pairing and backup
+/// journal writes its temp file, syncs it and only then renames it into place, so a temp file a
+/// crash left empty, garbled or cut short was never published. None may keep the store from
+/// opening, and none may change what is published.
+fn torn_temp_contents(published: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("empty", Vec::new()),
+        (
+            "garbage",
+            (0..300_u32)
+                .map(|index| u8::try_from(index * 37 % 251).unwrap())
+                .collect(),
+        ),
+        ("truncated", published[..published.len() / 2].to_vec()),
+    ]
+}
+
+const JOURNAL_TEMP_FILES: [&str; 5] = [
+    "identity.current.tmp",
+    "identity-init.pending.tmp",
+    "paired-identity.pending.tmp",
+    "pairing-attempt.current.tmp",
+    "account-backup.pending.tmp",
+];
+
+#[test]
+fn torn_journal_temp_files_never_block_the_open() {
+    let (identity, account_id) = identity(31);
+    for ready in [false, true] {
+        for name in JOURNAL_TEMP_FILES {
+            let published = {
+                let directory = tempfile::tempdir().unwrap();
+                let store = Store::open(Some(directory.path())).unwrap();
+                store.install_initial_identity(&identity).unwrap();
+                std::fs::read(directory.path().join("identity.current")).unwrap()
+            };
+            for (kind, torn) in torn_temp_contents(&published) {
+                let label = format!("{kind} {name}, account ready: {ready}");
+                let directory = tempfile::tempdir().unwrap();
+                {
+                    let store = Store::open(Some(directory.path())).unwrap();
+                    if ready {
+                        store.install_initial_identity(&identity).unwrap();
+                    }
+                }
+                let marker = std::fs::read(directory.path().join("identity.current")).ok();
+                let temp = directory.path().join(name);
+                std::fs::write(&temp, &torn).unwrap();
+                let store = Store::open(Some(directory.path()))
+                    .unwrap_or_else(|error| panic!("{label}: the store did not open: {error:?}"));
+                assert_eq!(
+                    store
+                        .local_identity()
+                        .unwrap()
+                        .map(|local| local.account_id()),
+                    ready.then_some(account_id),
+                    "{label}"
+                );
+                assert_eq!(
+                    std::fs::read(directory.path().join("identity.current")).ok(),
+                    marker,
+                    "{label}"
+                );
+                assert!(
+                    store.current_pairing_attempt().unwrap().is_none(),
+                    "{label}"
+                );
+                // Only the marker's temp file waits for the marker's next write.
+                if name != "identity.current.tmp" {
+                    assert!(!temp.exists(), "{label}: the temp file was kept");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn torn_attempt_temp_beside_a_bound_attempt_is_discarded_and_the_attempt_kept() {
+    for index in 0..3_u8 {
+        let directory = tempfile::tempdir().unwrap();
+        let paired = paired_attempt(170 + index);
+        let session = paired.transcript().offer.session_id;
+        let file = directory.path().join("pairing-attempt.current");
+        let temp = directory.path().join("pairing-attempt.current.tmp");
+        {
+            let store = Store::open(Some(directory.path())).unwrap();
+            store.begin_pairing_attempt(session).unwrap();
+            store.bind_pairing_attempt(&paired).unwrap();
+        }
+        let published = std::fs::read(&file).unwrap();
+        let (kind, torn) = torn_temp_contents(&published).remove(usize::from(index));
+        std::fs::write(&temp, &torn).unwrap();
+        let store = Store::open(Some(directory.path()))
+            .unwrap_or_else(|error| panic!("{kind}: the store did not open: {error:?}"));
+        assert!(!temp.exists(), "{kind}");
+        assert_eq!(std::fs::read(&file).unwrap(), published, "{kind}");
+        let current = store.current_pairing_attempt().unwrap().unwrap();
+        assert_eq!(current.session_id, session, "{kind}");
+        assert!(current.authorization_bound && !current.discarding, "{kind}");
+        assert!(
+            store.bound_pairing_identity(session).unwrap().is_some(),
+            "{kind}"
+        );
+        // A write that failed while the app ran leaves the same: the recovery view and the
+        // next write go on as if it were not there.
+        std::fs::write(&temp, &torn).unwrap();
+        assert!(
+            store.pairing_attempt_recovery_snapshot().unwrap().is_some(),
+            "{kind}"
+        );
+        store.request_pairing_discard(session).unwrap();
+        assert!(
+            store.current_pairing_attempt().unwrap().unwrap().discarding,
+            "{kind}"
+        );
+        assert!(!temp.exists(), "{kind}");
+    }
+}

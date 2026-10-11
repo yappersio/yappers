@@ -452,24 +452,45 @@ fn clear_attempt_files(store: &Store, session_id: PairingSessionId) -> StoreResu
     remove_optional(store, FILE)
 }
 
+/// What [`TEMP`] holds.
+enum AttemptTemp {
+    Absent,
+    /// It does not decode: [`save`] writes TEMP, syncs it and only then
+    /// renames it, so this is a write that never finished (a crash between
+    /// creating and syncing it, or a write that failed), never published
+    /// and safe to drop. SW-15: it must not keep the store from opening.
+    Unfinished,
+    Written(Attempt),
+}
+
+fn read_attempt_temp(store: &Store) -> StoreResult<AttemptTemp> {
+    let bytes = match read_optional(&store.data_dir().join(TEMP)) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(AttemptTemp::Absent),
+        // Larger than any attempt `save` writes.
+        Err(StoreError::IdentityInitCorrupt(_)) => return Ok(AttemptTemp::Unfinished),
+        Err(error) => return Err(error),
+    };
+    Ok(decode_attempt(&bytes).map_or(AttemptTemp::Unfinished, AttemptTemp::Written))
+}
+
 fn check_attempt_temp(store: &Store, expected: &Attempt) -> StoreResult<()> {
-    if let Some(bytes) = read_optional(&store.data_dir().join(TEMP))? {
-        let temp = decode_attempt(&bytes)?;
-        if temp.session_id != expected.session_id
-            || (temp.identity.is_some() && temp.identity != expected.identity)
-        {
-            return Err(StoreError::IdentityInitConflict);
-        }
+    if let AttemptTemp::Written(temp) = read_attempt_temp(store)?
+        && (temp.session_id != expected.session_id
+            || (temp.identity.is_some() && temp.identity != expected.identity))
+    {
+        return Err(StoreError::IdentityInitConflict);
     }
     Ok(())
 }
 
 fn recover_attempt_temp(store: &Store) -> StoreResult<()> {
     let temp_path = store.data_dir().join(TEMP);
-    let Some(bytes) = read_optional(&temp_path)? else {
-        return Ok(());
+    let temp = match read_attempt_temp(store)? {
+        AttemptTemp::Absent => return Ok(()),
+        AttemptTemp::Unfinished => return remove_optional(store, TEMP),
+        AttemptTemp::Written(temp) => temp,
     };
-    let temp = decode_attempt(&bytes)?;
     let current = load(store)?;
     let promote = match &current {
         None => {
