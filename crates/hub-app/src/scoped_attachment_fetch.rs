@@ -191,10 +191,11 @@ use hub_store::{
 };
 
 use crate::{
-    AttachmentFetchIntent, AttachmentFetchIntentError, AttachmentFetchMetadata, HubApp,
-    ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError, ScopedAttachmentState,
-    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedProjectionError,
-    StateInvalidationScope,
+    AttachmentFetchIntent, AttachmentFetchIntentError, AttachmentFetchMetadata,
+    AttachmentFetchPhase, HubApp, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
+    ScopedAttachmentState, ScopedMessageAttachmentReference, ScopedMessageContent,
+    ScopedProjectionError, StateInvalidationScope,
+    attachment_fetch_deadline::{CONNECT_DEADLINE, PERSIST_DEADLINE, PLAN_DEADLINE, within},
     scoped_room::{ScopedAttachmentProvider, ScopedRoomSessionClient},
 };
 
@@ -202,6 +203,10 @@ use swarm::{
     SWARM_RANGE_BYTES, SWARM_RANGE_DEADLINE, SwarmFailure, SwarmFuture, SwarmOutcome, SwarmPlan,
     SwarmSource,
 };
+
+/// How long a fetch waits for a targeted dial to its holder: the session
+/// runtime's own establish deadline (20 s), and a margin for its answer.
+const TARGETED_DIAL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// Result of a successful [`fetch_scoped_attachment_ciphertext`]: the exact
 /// identity the downloaded (or already-local) ciphertext is now custodied
@@ -317,6 +322,11 @@ pub enum ScopedAttachmentFetchError {
     /// to timestamp the durable custody row this fetch installs.
     #[error("the local system clock is unavailable")]
     ClockUnavailable,
+    /// A step of the fetch outlived its deadline
+    /// (`crate::attachment_fetch_deadline`): the fetch ended instead of
+    /// hanging, and may be retried.
+    #[error("the fetch's {0} step did not finish in time")]
+    Stalled(AttachmentFetchPhase),
 }
 
 /// Why one holder's own transfer of a range failed, after it was asked for
@@ -435,6 +445,11 @@ pub enum ScopedSpaceAvatarFetchError {
     /// to timestamp the durable custody row this fetch installs.
     #[error("the local system clock is unavailable")]
     ClockUnavailable,
+    /// A step of the fetch outlived its deadline
+    /// (`crate::attachment_fetch_deadline`): the fetch ended instead of
+    /// hanging, and may be retried.
+    #[error("the fetch's {0} step did not finish in time")]
+    Stalled(AttachmentFetchPhase),
 }
 
 /// Shared by [`fetch_scoped_attachment_ciphertext`] and
@@ -461,6 +476,8 @@ enum ScopedCiphertextFetchError {
     PhysicalBlob(#[from] PhysicalBlobStoreError),
     #[error("the local system clock is unavailable")]
     ClockUnavailable,
+    #[error("the fetch's {0} step did not finish in time")]
+    Stalled(AttachmentFetchPhase),
 }
 
 impl From<ScopedCiphertextFetchError> for ScopedAttachmentFetchError {
@@ -474,6 +491,7 @@ impl From<ScopedCiphertextFetchError> for ScopedAttachmentFetchError {
             ScopedCiphertextFetchError::BlobStore(inner) => Self::BlobStore(inner),
             ScopedCiphertextFetchError::PhysicalBlob(inner) => Self::PhysicalBlob(inner),
             ScopedCiphertextFetchError::ClockUnavailable => Self::ClockUnavailable,
+            ScopedCiphertextFetchError::Stalled(phase) => Self::Stalled(phase),
         }
     }
 }
@@ -489,6 +507,7 @@ impl From<ScopedCiphertextFetchError> for ScopedSpaceAvatarFetchError {
             ScopedCiphertextFetchError::BlobStore(inner) => Self::BlobStore(inner),
             ScopedCiphertextFetchError::PhysicalBlob(inner) => Self::PhysicalBlob(inner),
             ScopedCiphertextFetchError::ClockUnavailable => Self::ClockUnavailable,
+            ScopedCiphertextFetchError::Stalled(phase) => Self::Stalled(phase),
         }
     }
 }
@@ -664,9 +683,7 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
         ciphertext_blob_hash: reference.ciphertext_blob_hash,
         ciphertext_bytes: reference.ciphertext_bytes,
     };
-    let prepared = blobs
-        .prepare_space_blob_fetch(expected.ciphertext_blob_hash, expected.ciphertext_bytes)
-        .await?;
+    let prepared = prepare_within_deadline(blobs, &expected).await?;
     let (verified, provider_account_id) = match prepared {
         SpaceBlobFetchPreparation::Local(verified) => (verified, None),
         SpaceBlobFetchPreparation::Remote(_) => {
@@ -866,9 +883,7 @@ pub(crate) async fn fetch_scoped_space_avatar_ciphertext(
         ciphertext_blob_hash: reference.ciphertext_blob_hash,
         ciphertext_bytes: reference.ciphertext_bytes,
     };
-    let prepared = blobs
-        .prepare_space_blob_fetch(expected.ciphertext_blob_hash, expected.ciphertext_bytes)
-        .await?;
+    let prepared = prepare_within_deadline(blobs, &expected).await?;
     let (verified, provider_account_id) = match prepared {
         SpaceBlobFetchPreparation::Local(verified) => (verified, None),
         SpaceBlobFetchPreparation::Remote(_) => {
@@ -935,9 +950,7 @@ pub(crate) async fn fetch_scoped_member_photo_ciphertext(
         ciphertext_blob_hash: reference.photo.hash,
         ciphertext_bytes: u64::from(reference.photo.bytes),
     };
-    let prepared = blobs
-        .prepare_space_blob_fetch(expected.ciphertext_blob_hash, expected.ciphertext_bytes)
-        .await?;
+    let prepared = prepare_within_deadline(blobs, &expected).await?;
     let verified = match prepared {
         SpaceBlobFetchPreparation::Local(verified) => verified,
         SpaceBlobFetchPreparation::Remote(_) => {
@@ -1067,15 +1080,25 @@ async fn fetch_with_targeted_retry(
     // The service pin owns the whole asynchronous handoff, including a caller
     // paused between ensure and the permit retry. It remains bounded and is
     // released on success, refusal, error or cancellation of this future.
-    let Some(_service) = scoped_room_sessions
-        .acquire_service_demand(room_id, holder_account_id)
-        .await
+    // The dial is bounded by the session runtime's own establish deadline;
+    // these bound the asks too, should that runtime not answer.
+    let Ok(Some(_service)) = tokio::time::timeout(
+        CONNECT_DEADLINE,
+        scoped_room_sessions.acquire_service_demand(room_id, holder_account_id),
+    )
+    .await
     else {
         return first_attempt;
     };
-    scoped_room_sessions
-        .ensure_session_with(room_id, holder_account_id)
-        .await;
+    if tokio::time::timeout(
+        TARGETED_DIAL_DEADLINE,
+        scoped_room_sessions.ensure_session_with(room_id, holder_account_id),
+    )
+    .await
+    .is_err()
+    {
+        return first_attempt;
+    }
     fetch_from_a_connected_peer(
         app,
         endpoint,
@@ -1107,9 +1130,17 @@ async fn fetch_from_a_connected_peer(
     expected: &ExpectedScopedCiphertext,
     author_account_id: Option<AccountId>,
 ) -> Result<(VerifiedSpaceBlobDownload, Option<AccountId>), ScopedCiphertextFetchError> {
-    let providers = scoped_room_sessions
-        .connected_attachment_providers(room_id)
-        .await;
+    let providers = within(
+        AttachmentFetchPhase::Connect,
+        CONNECT_DEADLINE,
+        async {
+            Ok(scoped_room_sessions
+                .connected_attachment_providers(room_id)
+                .await)
+        },
+        ScopedCiphertextFetchError::Stalled,
+    )
+    .await?;
     if providers.is_empty() {
         return Err(ScopedCiphertextFetchError::NoConnectedPeer);
     }
@@ -1138,6 +1169,26 @@ async fn fetch_from_a_connected_peer(
         }
         SwarmOutcome::Exhausted(failures) => Err(exhausted_error(failures)),
     }
+}
+
+/// What the store already holds of `expected`, within the plan deadline
+/// (`crate::attachment_fetch_deadline`).
+async fn prepare_within_deadline(
+    blobs: &FilesystemBlobStore,
+    expected: &ExpectedScopedCiphertext,
+) -> Result<SpaceBlobFetchPreparation, ScopedCiphertextFetchError> {
+    within(
+        AttachmentFetchPhase::Plan,
+        PLAN_DEADLINE,
+        async {
+            blobs
+                .prepare_space_blob_fetch(expected.ciphertext_blob_hash, expected.ciphertext_bytes)
+                .await
+                .map_err(ScopedCiphertextFetchError::from)
+        },
+        ScopedCiphertextFetchError::Stalled,
+    )
+    .await
 }
 
 /// The order holders are asked in (P-ATTACHMENT-SWARM): the peers that
@@ -1241,18 +1292,29 @@ impl SwarmSource for HolderSwarm {
     type Range = PreparedSpaceBlobRange;
     type Done = VerifiedSpaceBlobDownload;
     type Failure = HolderFailure;
-    type Error = BlobStoreError;
+    type Error = ScopedCiphertextFetchError;
 
-    fn plan(&self) -> SwarmFuture<'_, Result<SwarmPlan<Self::Done, Self::Range>, BlobStoreError>> {
+    fn plan(
+        &self,
+    ) -> SwarmFuture<'_, Result<SwarmPlan<Self::Done, Self::Range>, ScopedCiphertextFetchError>>
+    {
         Box::pin(async move {
-            let prepared = self
-                .blobs
-                .prepare_space_blob_ranges(
-                    self.expected.ciphertext_blob_hash,
-                    self.expected.ciphertext_bytes,
-                    SWARM_RANGE_BYTES,
-                )
-                .await?;
+            let prepared = within(
+                AttachmentFetchPhase::Plan,
+                PLAN_DEADLINE,
+                async {
+                    self.blobs
+                        .prepare_space_blob_ranges(
+                            self.expected.ciphertext_blob_hash,
+                            self.expected.ciphertext_bytes,
+                            SWARM_RANGE_BYTES,
+                        )
+                        .await
+                        .map_err(ScopedCiphertextFetchError::from)
+                },
+                ScopedCiphertextFetchError::Stalled,
+            )
+            .await?;
             Ok(match prepared {
                 SpaceBlobRangesPreparation::Local(verified) => SwarmPlan::Whole(verified),
                 SpaceBlobRangesPreparation::Remote(ranges) => SwarmPlan::Missing(ranges),
@@ -1366,6 +1428,34 @@ async fn install_scoped_attachment_custody(
     ciphertext_bytes: u64,
     verified: &VerifiedSpaceBlobDownload,
 ) -> Result<(), ScopedCiphertextFetchError> {
+    // Cancelled part way, this is a crash before the owner commit: at most an
+    // orphan pin, which the collection's generic sweep reclaims.
+    within(
+        AttachmentFetchPhase::Persist,
+        PERSIST_DEADLINE,
+        install_custody(
+            app,
+            blobs,
+            content_id,
+            owner,
+            ciphertext_blob_hash,
+            ciphertext_bytes,
+            verified,
+        ),
+        ScopedCiphertextFetchError::Stalled,
+    )
+    .await
+}
+
+async fn install_custody(
+    app: &Arc<HubApp>,
+    blobs: &FilesystemBlobStore,
+    content_id: ContentId,
+    owner: PhysicalBlobOwner,
+    ciphertext_blob_hash: CiphertextBlobHash,
+    ciphertext_bytes: u64,
+    verified: &VerifiedSpaceBlobDownload,
+) -> Result<(), ScopedCiphertextFetchError> {
     let pin = ScopedAttachmentPin {
         content_id,
         hash: ciphertext_blob_hash,
@@ -1375,11 +1465,12 @@ async fn install_scoped_attachment_custody(
         .await?;
     let now_ms = system_now_ms()?;
     let key = PhysicalBlobKey::from_bytes(*ciphertext_blob_hash.as_bytes());
-    if let Err(error) = app
-        .store()
-        .physical_blobs()
-        .add_owner(key, ciphertext_bytes, owner, now_ms)
-    {
+    // Store work (R-DESK-1): the owner commit writes, never inline on a worker.
+    if let Err(error) = crate::run_store_work(|| {
+        app.store()
+            .physical_blobs()
+            .add_owner(key, ciphertext_bytes, owner, now_ms)
+    }) {
         if pin_install == SpaceAttachmentPinInstall::Inserted {
             let _ = blobs.remove_scoped_attachment_pin_if_hash(pin).await;
         }

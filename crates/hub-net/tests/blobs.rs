@@ -370,6 +370,113 @@ async fn run_round_trip(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// A provider that takes a fetch's connection and GET and never answers.
+#[derive(Debug)]
+struct NeverSends;
+
+impl iroh::protocol::ProtocolHandler for NeverSends {
+    async fn accept(
+        &self,
+        _connection: iroh::endpoint::Connection,
+    ) -> Result<(), iroh::protocol::AcceptError> {
+        std::future::pending().await
+    }
+}
+
+/// A fetch whose provider never sends ends with the idle-deadline error the
+/// app reports as a failed transfer, instead of holding the store's share of
+/// its operations for good; and while it stalls, the same store still
+/// installs another fetched file's pin, which a stalled transfer used to
+/// hold up behind the exclusive store lock.
+#[tokio::test]
+async fn a_fetch_from_a_provider_that_never_sends_ends_with_the_idle_timeout() {
+    let root = tempfile::Builder::new()
+        .prefix("hub-blobs-")
+        .tempdir()
+        .expect("create unique blob test root");
+    let store = FilesystemBlobStore::load(root.path().join("fetcher"))
+        .await
+        .unwrap();
+    let staged = root.path().join("fetched.bin");
+    std::fs::write(&staged, [0x72; 4 * 1024]).unwrap();
+    let fetched = store
+        .import_pinned_ciphertext(&staged, ContentId::from_bytes([0x73; 32]))
+        .await
+        .unwrap();
+    let SpaceBlobFetchPreparation::Local(verified) = store
+        .prepare_space_blob_fetch(fetched.hash, fetched.ciphertext_size)
+        .await
+        .unwrap()
+    else {
+        panic!("an imported blob is complete locally");
+    };
+
+    let silent = EndpointConfig::new(SecretKey::from_bytes(&[0x74; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let silent = iroh::protocol::Router::builder(silent)
+        .accept(iroh_blobs::ALPN, NeverSends)
+        .spawn();
+    let silent_addr = dialable_addr(silent.endpoint()).await.unwrap();
+    let fetcher = EndpointConfig::new(SecretKey::from_bytes(&[0x75; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let SpaceBlobFetchPreparation::Remote(prepared) = store
+        .prepare_space_blob_fetch(
+            hub_core::ids::CiphertextBlobHash::from_bytes([0x76; 32]),
+            64 * 1024,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("an unknown blob is fetched");
+    };
+    let connection =
+        tokio::time::timeout(TEST_TIMEOUT, fetcher.connect(silent_addr, iroh_blobs::ALPN))
+            .await
+            .expect("connect deadline")
+            .expect("connect to the silent provider");
+    let started = tokio::time::Instant::now();
+    let stalled_store = store.clone();
+    let stalled = tokio::spawn(async move {
+        stalled_store
+            .execute_space_blob_fetch(connection, prepared)
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(!stalled.is_finished(), "the provider never answers");
+
+    let installed = tokio::time::timeout(
+        Duration::from_secs(5),
+        store.install_verified_content_pin(&verified, ContentId::from_bytes([0x77; 32])),
+    )
+    .await
+    .expect("a pin install must not wait for a stalled fetch")
+    .unwrap();
+    assert!(installed);
+    assert!(
+        !stalled.is_finished(),
+        "the install ran while the fetch stalled"
+    );
+
+    let error = tokio::time::timeout(hub_net::SPACE_BLOB_GET_IDLE_TIMEOUT + TEST_TIMEOUT, stalled)
+        .await
+        .expect("a stalled fetch must end at its idle deadline")
+        .unwrap()
+        .expect_err("nothing was sent");
+    assert!(
+        matches!(error, BlobStoreError::SpaceBlobFetchIdleTimeout),
+        "got {error:?}"
+    );
+    assert!(started.elapsed() >= hub_net::SPACE_BLOB_GET_IDLE_TIMEOUT);
+
+    fetcher.close().await;
+    silent.shutdown().await.unwrap();
+    store.shutdown().await.unwrap();
+}
+
 async fn dialable_addr(endpoint: &Endpoint) -> Result<EndpointAddr, std::io::Error> {
     tokio::time::timeout(TEST_TIMEOUT, async {
         let mut watcher = endpoint.watch_addr();

@@ -83,6 +83,10 @@ pub(crate) struct DmServeContext {
     pending: Mutex<PendingIndex>,
     /// One backfill step at a time, from the background walk or a fetch waiting for it.
     backfill_step: Mutex<()>,
+    /// Whether [`Self::hydrate`] has run: until then a file of a DM pending in the outbox is
+    /// not known, so an admission that needs the pending DMs waits for it
+    /// ([`Self::hydrated`]).
+    hydrated: tokio::sync::watch::Sender<bool>,
 }
 
 #[derive(Clone)]
@@ -120,6 +124,7 @@ impl DmServeContext {
             provider_endpoint,
             pending: Mutex::new(PendingIndex::default()),
             backfill_step: Mutex::new(()),
+            hydrated: tokio::sync::watch::Sender::new(false),
         });
         if let Ok(mut owner) = app.dm_attachment_audience_owner.lock() {
             *owner = Arc::downgrade(&current);
@@ -198,8 +203,25 @@ impl DmServeContext {
         Ok(())
     }
     /// Loads the DMs pending in the outbox, which is bounded. Archived DMs are not walked: the
-    /// store's audience index answers for them.
+    /// store's audience index answers for them. Marks the context hydrated however it ends.
     pub(crate) fn hydrate(&self) {
+        /// Marks the context hydrated when dropped, a panic included: an admission waiting
+        /// for it then never waits for good.
+        struct MarkHydrated<'a>(&'a tokio::sync::watch::Sender<bool>);
+        impl Drop for MarkHydrated<'_> {
+            fn drop(&mut self) {
+                self.0.send_replace(true);
+            }
+        }
+        let _hydrated = MarkHydrated(&self.hydrated);
+        self.load_pending();
+    }
+    /// Returns once [`Self::hydrate`] has run.
+    pub(crate) async fn hydrated(&self) {
+        let mut hydrated = self.hydrated.subscribe();
+        let _ = hydrated.wait_for(|hydrated| *hydrated).await;
+    }
+    fn load_pending(&self) {
         let mut cursor = None;
         let mut loaded = 0;
         loop {

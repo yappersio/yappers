@@ -350,17 +350,27 @@ async fn verified_scoped_attachment_lease_holds_exact_live_pin() {
         .acquire_verified_scoped_attachment_lease(pin, 64)
         .await
         .unwrap();
-    let mut removing = {
-        let store = store.clone();
-        tokio::spawn(async move { store.remove_scoped_attachment_pin_if_hash(pin).await })
-    };
+    // A pin change never waits for a lease (a serve can last as long as its
+    // transfer); the lease keeps the leased bytes themselves, which no
+    // collection removes while it is held.
     assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(20), &mut removing)
-            .await
-            .is_err()
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            store.remove_scoped_attachment_pin_if_hash(pin)
+        )
+        .await
+        .expect("a pin removal must not wait for a lease")
+        .unwrap()
+    );
+    assert!(matches!(
+        store.collect_exact_unpinned_ciphertext(hash).await,
+        Err(BlobStoreError::GcContentInUse)
+    ));
+    assert_eq!(
+        store.ciphertext_status(hash).await.unwrap(),
+        CiphertextBlobStatus::Complete { size: 64 }
     );
     drop(lease);
-    assert!(removing.await.unwrap().unwrap());
     assert!(matches!(
         store
             .acquire_verified_scoped_attachment_lease(pin, 64)
@@ -619,5 +629,105 @@ async fn exact_pin_collection_blocks_repin_until_completion_guard_drops() {
         store.ciphertext_status(second.hash).await.unwrap(),
         CiphertextBlobStatus::Complete { size: 32 }
     );
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn pin_changes_do_not_wait_for_a_lease_in_flight() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("leased.bin");
+    std::fs::write(&source, [12; 32]).unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("leased-blobs"))
+        .await
+        .unwrap();
+    let stored = store
+        .import_pinned_ciphertext(&source, ContentId::from_bytes([13; 32]))
+        .await
+        .unwrap();
+    let SpaceBlobFetchPreparation::Local(verified) = store
+        .prepare_space_blob_fetch(stored.hash, stored.ciphertext_size)
+        .await
+        .unwrap()
+    else {
+        panic!("an imported blob is complete locally");
+    };
+    // A serve holds its lease for its whole transfer.
+    let lease = store.acquire_ciphertext_lease(stored.hash).await.unwrap();
+    let wait = std::time::Duration::from_secs(2);
+
+    let content = ContentId::from_bytes([14; 32]);
+    let scoped = ScopedAttachmentPin {
+        content_id: ContentId::from_bytes([15; 32]),
+        hash: stored.hash,
+    };
+    assert!(
+        tokio::time::timeout(wait, store.install_verified_content_pin(&verified, content))
+            .await
+            .expect("a content pin install must not wait for a serve")
+            .unwrap()
+    );
+    assert_eq!(
+        tokio::time::timeout(
+            wait,
+            store.install_verified_scoped_attachment_pin(&verified, scoped)
+        )
+        .await
+        .expect("a scoped pin install must not wait for a serve")
+        .unwrap(),
+        SpaceAttachmentPinInstall::Inserted
+    );
+    assert!(
+        tokio::time::timeout(wait, store.remove_scoped_attachment_pin_if_hash(scoped))
+            .await
+            .expect("a pin removal must not wait for a serve")
+            .unwrap()
+    );
+    drop(lease);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_collection_gives_way_to_content_in_use_without_holding_reads_back() {
+    let directory = tempfile::tempdir().unwrap();
+    let target_path = directory.path().join("in-use.bin");
+    std::fs::write(&target_path, [16; 32]).unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("in-use-blobs"))
+        .await
+        .unwrap();
+    let target_id = ContentId::from_bytes([17; 32]);
+    let target = store
+        .import_pinned_ciphertext(&target_path, target_id)
+        .await
+        .unwrap();
+    assert!(store.unpin(target_id).await.unwrap());
+    let lease = store.acquire_ciphertext_lease(target.hash).await.unwrap();
+
+    let collection_store = store.clone();
+    let collection = tokio::spawn(async move {
+        collection_store
+            .collect_exact_unpinned_ciphertext(target.hash)
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    // A waiting collection is no queued writer: a new read still goes through.
+    tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        store.ciphertext_status(target.hash),
+    )
+    .await
+    .expect("a read must not queue behind a waiting collection")
+    .unwrap();
+    let error = tokio::time::timeout(std::time::Duration::from_secs(5), collection)
+        .await
+        .expect("a collection waits a bounded time")
+        .unwrap()
+        .expect_err("the blob is still being served");
+    assert!(matches!(error, BlobStoreError::GcContentInUse));
+    assert!(error.is_physical_gc_preflight_conflict());
+    assert_eq!(
+        store.ciphertext_status(target.hash).await.unwrap(),
+        CiphertextBlobStatus::Complete { size: 32 }
+    );
+    drop(lease);
     store.shutdown().await.unwrap();
 }

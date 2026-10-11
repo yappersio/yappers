@@ -461,7 +461,8 @@ fn dm_fetch_error_kind(error: &DesktopDmAttachmentFetchNetworkError) -> DmAttach
             }
             F::ProviderDeviceGone => DmAttachmentErrorKind::SenderDeviceGone,
             F::ProviderNeedsUpdate => DmAttachmentErrorKind::PeerNeedsUpdate,
-            F::Transfer(_) => DmAttachmentErrorKind::TransferFailed,
+            // A step that outlived its deadline ended the fetch: retry it.
+            F::Transfer(_) | F::Stalled(_) => DmAttachmentErrorKind::TransferFailed,
             F::HubCard(_) => DmAttachmentErrorKind::Internal,
             F::Intent(hub_app::AttachmentFetchIntentError::AutomaticSizeLimit) => {
                 DmAttachmentErrorKind::AutomaticDownloadLimit
@@ -1535,6 +1536,30 @@ mod tests {
         DmAttachmentErrorKind::Corrupt,
         DmAttachmentErrorKind::Internal,
     ];
+
+    /// A fetch step that outlived its deadline reads as an interrupted
+    /// transfer, which the person retries, never as a hang or an internal
+    /// fault.
+    #[test]
+    fn a_stalled_dm_file_fetch_reads_as_a_failed_transfer() {
+        for phase in [
+            hub_app::AttachmentFetchPhase::Connect,
+            hub_app::AttachmentFetchPhase::Plan,
+            hub_app::AttachmentFetchPhase::Transfer,
+            hub_app::AttachmentFetchPhase::Persist,
+        ] {
+            let kind = dm_fetch_error_kind(&DesktopDmAttachmentFetchNetworkError::Fetch(
+                DirectMessageAttachmentFetchError::Stalled(phase),
+            ));
+            assert_eq!(kind.code(), "dm_attachment_transfer_failed");
+        }
+        let idle = dm_fetch_error_kind(&DesktopDmAttachmentFetchNetworkError::Fetch(
+            DirectMessageAttachmentFetchError::Transfer(
+                hub_net::BlobStoreError::SpaceBlobFetchIdleTimeout,
+            ),
+        ));
+        assert_eq!(idle.code(), "dm_attachment_transfer_failed");
+    }
 
     /// The viewer tells "download it first" and "too large, save it instead"
     /// apart by these two suffixes, as for the Space twins.
