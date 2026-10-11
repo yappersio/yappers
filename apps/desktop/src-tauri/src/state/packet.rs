@@ -282,7 +282,17 @@ impl DesktopState {
             )
         });
         device.lock();
-        let delivery = delivery.map_err(|_| DesktopStateError::PacketDelivery)?;
+        // The person sees `packet_delivery_failed`; the log keeps why (SW-16:
+        // a full disk, SW-19: a send during a network restart).
+        let delivery = delivery.map_err(|error| {
+            tracing::warn!(
+                peer = %encode_id(binding.peer_account.as_bytes()),
+                error = %error,
+                detail = ?error,
+                "packet send: queueing the packet failed"
+            );
+            DesktopStateError::PacketDelivery
+        })?;
         Ok(self.packet_delivery_response(binding.account_id, account, delivery))
     }
 
