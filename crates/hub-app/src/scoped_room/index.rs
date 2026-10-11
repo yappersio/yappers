@@ -8346,6 +8346,9 @@ pub(super) struct IndexTestKnobs {
     /// content by the rate limit, lane times, slow mode or the new-member
     /// wait, for a test about something else that sends in bursts.
     pace_freely: std::sync::atomic::AtomicBool,
+    /// SP-5: how many authored commits still to come have a step after
+    /// their commit fail, as a drain or own-read error there would.
+    post_commit_failures: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -8530,6 +8533,20 @@ impl IndexTestKnobs {
         let value = transactions.map_or(0, |transactions| transactions + 1);
         self.drain_transactions
             .store(value, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// SP-5: the next authored commit has a step after its commit fail.
+    pub(super) fn fail_next_post_commit(&self) {
+        self.post_commit_failures
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether this commit's steps after it fail, spending one failure.
+    pub(super) fn post_commit_fails(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.post_commit_failures
+            .fetch_update(Relaxed, Relaxed, |left| left.checked_sub(1))
+            .is_ok()
     }
 }
 
