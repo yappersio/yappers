@@ -182,8 +182,11 @@ const DRAIN_CHUNK_ROWS: usize = 4_096;
 
 /// The most rows re-judging one operation writes: its content row, its
 /// timeline row, its message row, its touch row, the message row it
-/// touches and its due row (OR-3).
-const MAX_RECOMPUTE_ROWS: usize = 6;
+/// touches and its due row (OR-3). An anchor flip additionally rewrites
+/// one exact anchor, chain/held/refusal rows, up to three profile tasks
+/// (two rows each), and one suffix task: at most thirteen writes. Reserve
+/// fourteen before another operation, with the usual cursor write after.
+const MAX_RECOMPUTE_ROWS: usize = 14;
 
 /// OR-3: how many operations held back as not due one release transaction
 /// judges again ([`release_due_held`]).
@@ -204,7 +207,9 @@ pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 /// another read of it ([`ensure_index_ready`]). Version 2 (plan slice S46a)
 /// adds the `Read` need to every lane profile and the sealed-key rows.
 /// Version 3 adds `WriteAttach` and wide permission/override fingerprints.
-const INDEX_VERSION: u32 = 3;
+/// Version 4 reconciles lane anchors from current standing, repairing
+/// arrival-time anchors left behind by an older Ready index.
+const INDEX_VERSION: u32 = 4;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.
@@ -2274,14 +2279,25 @@ impl<'a> IndexBatch<'a> {
         state: &GovernanceState,
     ) -> Result<LaneProfile, ScopedRoomError> {
         let anchors = self.chain_anchors(chain, state)?;
-        let named = lane_profile(state, chain.lane, &anchors, |_| true);
+        self.profile_with_anchors(chain, state, &anchors)
+    }
+
+    /// Reuses the same actual stored-tip checks for a prospective anchor.
+    /// Advertising a statement tip never makes its original locally held.
+    fn profile_with_anchors(
+        &self,
+        chain: &IndexChain,
+        state: &GovernanceState,
+        anchors: &ChainAnchors,
+    ) -> Result<LaneProfile, ScopedRoomError> {
+        let named = lane_profile(state, chain.lane, anchors, |_| true);
         let mut stored = BTreeSet::new();
         for tip in &named.tips {
             if self.content(tip.tip)?.is_some() {
                 stored.insert(tip.tip);
             }
         }
-        Ok(lane_profile(state, chain.lane, &anchors, |tip| {
+        Ok(lane_profile(state, chain.lane, anchors, |tip| {
             stored.contains(&tip)
         }))
     }
@@ -2300,32 +2316,76 @@ impl<'a> IndexBatch<'a> {
         let Some(anchor) = anchor_of(operation) else {
             return Ok(false);
         };
+        let accepted = self.anchor_moves_forward(&anchor, chain, seq)?;
+        let key = chain.position_key(seq, operation.unsigned.operation_id);
+        let desired = accepted
+            .then(|| encode_canonical_body(&anchor))
+            .transpose()?;
+        if self.rows.get(Table::LaneAnchors, &key)? == desired {
+            return Ok(false);
+        }
+        match desired {
+            Some(value) => self.rows.put(Table::LaneAnchors, &key, value),
+            None => self.rows.delete(Table::LaneAnchors, &key),
+        }
+        Ok(true)
+    }
+
+    /// Both prospective judgment and the derived row obey the same
+    /// monotonic anchor rule. A refused backwards anchor cannot authorize
+    /// its own position while leaving the previous anchor in force.
+    fn anchor_moves_forward(
+        &self,
+        anchor: &RoomScopedAnchor,
+        chain: &IndexChain,
+        seq: u64,
+    ) -> Result<bool, ScopedRoomError> {
         let (start, end) = chain.positions(0, seq.saturating_sub(1));
         let earlier = self
             .rows
             .last(Table::LaneAnchors, &start, &end)?
             .map(|(_, value)| decode_canonical_body::<RoomScopedAnchor>(&value))
             .transpose()?;
-        if let Some(earlier) = earlier
+        let accepted = if let Some(earlier) = earlier
             && !governance::anchor_covers(
                 &self.app,
                 self.room_id,
-                &anchor_heads(&anchor),
+                &anchor_heads(anchor),
                 &anchor_heads(&earlier),
-            )?
-        {
+            )? {
             tracing::warn!(
                 room = ?self.room_id,
-                operation = ?operation.unsigned.operation_id,
                 "scoped index: a lane's anchor moved backwards and is ignored"
             );
+            false
+        } else {
+            true
+        };
+        Ok(accepted)
+    }
+
+    /// Anchors are derived from current standing, not arrival-time effect.
+    /// Only the exact row is compared/changed; dependent positions use the
+    /// existing bounded fallout cursor rather than a lane-history scan.
+    fn reconcile_anchor(
+        &mut self,
+        operation_id: RoomOperationId,
+        row: &ContentRow,
+    ) -> Result<bool, ScopedRoomError> {
+        if !matches!(row.kind, ContentKind::Opened | ContentKind::Anchored) {
             return Ok(false);
         }
-        self.rows.put(
-            Table::LaneAnchors,
-            &chain.position_key(seq, operation.unsigned.operation_id),
-            encode_canonical_body(&anchor)?,
-        );
+        if row.standing == ContentStanding::Effective {
+            let original = self
+                .operation(row.chain.lane_scope, operation_id)?
+                .ok_or_else(corrupt)?;
+            return self.store_anchor(&original, &row.chain, row.seq);
+        }
+        let key = row.chain.position_key(row.seq, operation_id);
+        if self.rows.get(Table::LaneAnchors, &key)?.is_none() {
+            return Ok(false);
+        }
+        self.rows.delete(Table::LaneAnchors, &key);
         Ok(true)
     }
 
@@ -2653,11 +2713,45 @@ impl<'a> IndexBatch<'a> {
         kind: ContentKind,
         epoch: Option<ChannelKeyEpochId>,
         created_at_ms: u64,
+        original_anchor: Option<&RoomScopedAnchor>,
     ) -> Result<ContentStanding, ScopedRoomError> {
         if self.waits_for_its_time(&chain, kind, created_at_ms)? {
             return Ok(ContentStanding::NotDue);
         }
-        match chain_state.profile.at(seq).reach[kind.need().index()] {
+        // An anchor-bearing original is its own signed governance basis,
+        // including when its derived row was removed by equivocation. Only
+        // this candidate sees the prospective anchor; other content and
+        // history seeds still see effective derived anchors exclusively.
+        let original = if original_anchor.is_none()
+            && matches!(kind, ContentKind::Opened | ContentKind::Anchored)
+        {
+            self.operation(chain.lane_scope, operation_id)?
+                .and_then(|operation| anchor_of(&operation))
+        } else {
+            None
+        };
+        let prospective = original_anchor.or(original.as_ref());
+        let reach = if let Some(anchor) = prospective
+            && self.anchor_moves_forward(anchor, &chain, seq)?
+        {
+            let mut anchors = self.chain_anchors(&chain, state)?;
+            anchors.anchored_from = Some(anchors.anchored_from.map_or(seq, |first| first.min(seq)));
+            for loss in lane_losses(state, &chain.lane) {
+                if governance::anchor_holds(&self.app, self.room_id, &anchor_heads(anchor), loss)? {
+                    anchors
+                        .holds_from
+                        .entry(loss)
+                        .and_modify(|first| *first = (*first).min(seq))
+                        .or_insert(seq);
+                }
+            }
+            self.profile_with_anchors(&chain, state, &anchors)?
+                .at(seq)
+                .reach[kind.need().index()]
+        } else {
+            chain_state.profile.at(seq).reach[kind.need().index()]
+        };
+        match reach {
             LaneVerdict::NoEffect(reason) => return Ok(ContentStanding::NoEffect(reason)),
             // A stored operation whose author lost every source of access
             // later has no effect (design section 3.2).
@@ -2667,6 +2761,14 @@ impl<'a> IndexBatch<'a> {
                 ));
             }
             LaneVerdict::Admit => {}
+        }
+        // A losing fork cannot borrow an anchor from its former effect.
+        // Judge the selected predecessor path before epoch-dependent reads;
+        // removal of its anchor must not rename the same signed fork.
+        if chain_state.fork_floor.is_some()
+            && let Some(reason) = self.forks(chain, chain_state)?.verdict(operation_id, seq)
+        {
+            return Ok(ContentStanding::NoEffect(reason));
         }
         if let Some(epoch_id) = epoch {
             let at_line = if state.is_space_line_epoch(epoch_id) {
@@ -2688,11 +2790,6 @@ impl<'a> IndexBatch<'a> {
                     ScopedRejectReason::AnchorBehindEpoch,
                 ));
             }
-        }
-        if chain_state.fork_floor.is_some()
-            && let Some(reason) = self.forks(chain, chain_state)?.verdict(operation_id, seq)
-        {
-            return Ok(ContentStanding::NoEffect(reason));
         }
         Ok(ContentStanding::Effective)
     }
@@ -3055,6 +3152,7 @@ impl<'a> IndexBatch<'a> {
             parsed.kind,
             parsed.epoch,
             body.created_at_ms,
+            anchor_of(operation).as_ref(),
         )?;
         if first_oversized_fork {
             // Preserve the first opposing signature, but never temporarily
@@ -3124,9 +3222,7 @@ impl<'a> IndexBatch<'a> {
         if row.standing == ContentStanding::NotDue {
             self.keep_due_row(operation_id, &row, true);
         }
-        let anchored = matches!(row.kind, ContentKind::Anchored | ContentKind::Opened)
-            && row.standing == ContentStanding::Effective
-            && self.store_anchor(operation, &chain, row.seq)?;
+        let anchored = self.reconcile_anchor(operation_id, &row)?;
 
         let state = self.state()?;
         let first_of_chain = self.rows.get(Table::Chains, &chain.key())?.is_none();
@@ -3153,6 +3249,9 @@ impl<'a> IndexBatch<'a> {
             self.recompute_chain(chain, &old, updated, &state)?;
         } else {
             self.write_chain(chain, updated)?;
+        }
+        if anchored {
+            self.enqueue_chain(&chain, row.seq, u64::MAX, ALL_NEEDS)?;
         }
 
         match row.kind {
@@ -3969,10 +4068,18 @@ impl<'a> IndexBatch<'a> {
             row.kind,
             row.epoch,
             row.created_at_ms,
+            None,
         )?;
         let moderates = row.kind == ContentKind::Tombstone
             && chain_state.profile.at(row.seq).reach[ContentNeed::ModDelete.index()]
                 == LaneVerdict::Admit;
+        let mut judged_anchor = row;
+        judged_anchor.standing = standing;
+        let anchor_changed = self.reconcile_anchor(operation_id, &judged_anchor)?;
+        if anchor_changed {
+            self.recompute_chain(row.chain, &chain_state, chain_state.clone(), &state)?;
+            self.enqueue_chain(&row.chain, row.seq, u64::MAX, ALL_NEEDS)?;
+        }
         if standing == row.standing && moderates == row.moderates {
             return Ok(());
         }
@@ -7103,6 +7210,7 @@ pub(super) fn mirror_indexed_attachment(
         row.kind,
         row.epoch,
         row.created_at_ms,
+        None,
     )? != ContentStanding::Effective
     {
         return Ok(None);
@@ -7682,6 +7790,7 @@ impl<'a> ModerationLogReader<'a> {
             touch.kind,
             touch.epoch,
             touch.created_at_ms,
+            None,
         )?;
         let segment = chain.profile.at(touch.seq);
         touch.moderates = segment.reach[ContentNeed::ModDelete.index()] == LaneVerdict::Admit;
@@ -7754,7 +7863,7 @@ pub(super) fn ensure_index_ready_held(
     bootstrap_own_read(app, room_id)
 }
 
-// Durable v2 -> v3 upgrade. All scratch keys live in the existing IndexMeta
+// Bounded derived-version upgrade (the chain codec remains v3). All scratch keys live in the existing IndexMeta
 // namespace; they are work receipts, never permission or content authority.
 const UPGRADE_TAG: u8 = 0x73;
 const UPGRADE_WORK_TAG: u8 = 0x74;
@@ -9106,6 +9215,7 @@ pub(super) fn current_standing(
         row.kind,
         row.epoch,
         row.created_at_ms,
+        None,
     )?;
     Ok(Some(standing))
 }
