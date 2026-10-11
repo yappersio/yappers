@@ -8,6 +8,28 @@ use hub_store::{PendingSendOwner, PendingSendPut, SendRequestId};
 use super::*;
 use crate::{FriendPacketOutboundError, enqueue_friend_packet_completing_send};
 
+async fn friends_with_account_core() -> Friends {
+    let friends = friends().await;
+    friends
+        .alice
+        .app
+        .profile_authoring()
+        .set(
+            &friends.alice.device,
+            crate::ProfileUpdate {
+                display_name: hub_core::domain::ProfileDisplayName::new("Alice".to_owned())
+                    .unwrap(),
+                about: None,
+                status: None,
+                avatar: crate::ProfileAvatarUpdate::Keep,
+                banner: crate::ProfileBannerUpdate::Keep,
+            },
+            1_900,
+        )
+        .unwrap();
+    friends
+}
+
 fn text_deliveries_to(local: &LocalAccount, peer: AccountId) -> usize {
     let (deliveries, _) = local
         .app
@@ -76,7 +98,7 @@ fn archive_count(local: &LocalAccount, peer: AccountId) -> usize {
 
 #[tokio::test]
 async fn a_send_request_racing_local_revocation_never_retries_as_the_revoked_device() {
-    let Friends { alice, bob } = friends().await;
+    let Friends { alice, bob } = friends_with_account_core().await;
     let owner = PendingSendOwner {
         account_id: alice.account_id,
         device_id: alice.device.device_id(),
@@ -180,7 +202,7 @@ async fn a_send_request_racing_local_revocation_never_retries_as_the_revoked_dev
         request_id,
     );
     assert!(
-        matches!(&result, Err(FriendPacketOutboundError::Authoring(error)) if matches!(error.as_ref(), crate::FriendPacketAuthoringError::LocalDeviceInactive)),
+        matches!(&result, Err(FriendPacketOutboundError::Authoring(error)) if matches!(error.as_ref(), crate::FriendPacketAuthoringError::Outbox(hub_store::OutboxStoreError::Governance(hub_store::GovernanceStoreError::FrontierConflict { .. })))),
         "{result:?}"
     );
     assert_eq!(text_deliveries_to(&alice, bob.account_id), 0);
@@ -207,7 +229,7 @@ async fn a_send_request_racing_local_revocation_never_retries_as_the_revoked_dev
 
 #[tokio::test]
 async fn a_send_request_retries_view_invalidation_only_once() {
-    let Friends { alice, bob } = friends().await;
+    let Friends { alice, bob } = friends_with_account_core().await;
     let owner = PendingSendOwner {
         account_id: alice.account_id,
         device_id: alice.device.device_id(),
@@ -275,7 +297,7 @@ async fn a_send_request_retries_view_invalidation_only_once() {
 
 #[tokio::test]
 async fn a_send_request_racing_view_invalidation_rebuilds_and_commits_once() {
-    let Friends { alice, bob } = friends().await;
+    let Friends { alice, bob } = friends_with_account_core().await;
     let owner = PendingSendOwner {
         account_id: alice.account_id,
         device_id: alice.device.device_id(),
@@ -354,7 +376,7 @@ async fn a_send_request_racing_view_invalidation_rebuilds_and_commits_once() {
 #[tokio::test]
 async fn a_send_request_racing_a_block_or_unfriend_never_uses_stale_authorization() {
     for block in [true, false] {
-        let Friends { alice, bob } = friends().await;
+        let Friends { alice, bob } = friends_with_account_core().await;
         let owner = PendingSendOwner {
             account_id: alice.account_id,
             device_id: alice.device.device_id(),
