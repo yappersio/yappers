@@ -22,7 +22,7 @@ use tokio::time::timeout;
 use crate::{
     AuthorityTransferResources, BlobProtocol, HubConnection, HubConnectionEvent,
     HubConnectionEvents, ProtocolResourceError, ProtocolRuntime,
-    voice_link::{IrohVoiceLinkAcceptHandler, VOICE_LINK_HANDSHAKE_TIMEOUT},
+    voice_link::IrohVoiceLinkAcceptHandler,
 };
 
 const HANDSHAKE_ADMISSION_WINDOW: Duration = Duration::from_secs(1);
@@ -61,6 +61,11 @@ const MAX_KNOWN_PEER_ADDRESSES: usize = 256;
 // the code dialers read as "try again later" (a nonzero code is a protocol's
 // own refusal); the close reason says which.
 const INBOUND_ENDED_CLOSE_CODE: u32 = 0;
+// How long the TLS accept of a raw protocol (the scoped room session and its
+// join preview, blobs, voice links) may take once its ALPN is known, as a
+// bounded protocol's handshake may: a dialer that never completes it, or
+// keeps it alive without completing it, holds the accept no longer.
+const RAW_PROTOCOL_ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How many new QUIC handshakes a router admits per one-second window, in
 /// total and per source (a direct IP address, or the relayed sender's
@@ -587,9 +592,9 @@ impl ProtocolHandler for DeclineUnserved {
     }
 }
 
-/// The voice link ALPN's handler (BE-01): the TLS handshake gets the voice
-/// handshake's bound, and each connection is admitted as known when the
-/// router's known peers (R-NET-1), read at that moment, name its endpoint.
+/// The voice link ALPN's handler (BE-01): each connection is admitted as
+/// known when the router's known peers (R-NET-1), read at that moment, name
+/// its endpoint.
 #[derive(Debug)]
 struct AdmittedVoiceLinks {
     inner: IrohVoiceLinkAcceptHandler,
@@ -597,18 +602,6 @@ struct AdmittedVoiceLinks {
 }
 
 impl ProtocolHandler for AdmittedVoiceLinks {
-    async fn on_accepting(
-        &self,
-        accepting: Accepting,
-    ) -> Result<Connection, iroh::protocol::AcceptError> {
-        timeout(VOICE_LINK_HANDSHAKE_TIMEOUT, accepting)
-            .await
-            .map_err(|_| {
-                iroh::protocol::AcceptError::from_err(ProtocolResourceError::AcceptTimeout)
-            })
-            .and_then(|result| result.map_err(iroh::protocol::AcceptError::from_err))
-    }
-
     async fn accept(&self, connection: Connection) -> Result<(), iroh::protocol::AcceptError> {
         let known = self
             .admission
@@ -623,7 +616,8 @@ impl ProtocolHandler for AdmittedVoiceLinks {
 }
 
 /// A raw handler that first notes the peer speaks its ALPN (D7: an inbound
-/// connection on it forgets this endpoint's refusals of that peer and ALPN).
+/// connection on it forgets this endpoint's refusals of that peer and ALPN),
+/// and whose TLS accept ends within [`RAW_PROTOCOL_ACCEPT_TIMEOUT`].
 #[derive(Debug)]
 struct NotesPeerSpeaks {
     local_endpoint_id: iroh::EndpointId,
@@ -650,7 +644,12 @@ impl ProtocolHandler for NotesPeerSpeaks {
         &self,
         accepting: Accepting,
     ) -> Result<Connection, iroh::protocol::AcceptError> {
-        self.inner.on_accepting(accepting).await
+        timeout(
+            RAW_PROTOCOL_ACCEPT_TIMEOUT,
+            self.inner.on_accepting(accepting),
+        )
+        .await
+        .map_err(|_| iroh::protocol::AcceptError::from_err(ProtocolResourceError::AcceptTimeout))?
     }
 
     async fn accept(&self, connection: Connection) -> Result<(), iroh::protocol::AcceptError> {
@@ -741,19 +740,21 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
             self.protocol.alpn(),
         );
         let direct_ip = crate::resources::selected_transport(&connection).direct_ip;
+        let known_peers = self
+            .admission
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .known
+            .clone();
         if let Some(ip) = direct_ip {
-            let known = self
-                .admission
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .known
-                .clone();
-            known.note_direct_connection(connection.remote_id(), ip, Instant::now());
+            known_peers.note_direct_connection(connection.remote_id(), ip, Instant::now());
         }
-        let permit = match self
-            .runtime
-            .try_acquire_inbound_connection(connection.remote_id(), direct_ip)
-        {
+        let known = known_peers.contains(&connection.remote_id());
+        let permit = match self.runtime.try_acquire_inbound_connection(
+            connection.remote_id(),
+            direct_ip,
+            known,
+        ) {
             Ok(permit) => permit,
             Err(error) => {
                 // R-NET-1: refused with a reason the dialer sees at once.
@@ -772,15 +773,7 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
         };
         // Kept to close the connection with a reason when the handler fails.
         let ended = connection.clone();
-        connection.set_max_concurrent_bi_streams(iroh::endpoint::VarInt::from_u32(
-            self.runtime.limits().max_bi_streams as u32,
-        ));
-        connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(
-            self.runtime.limits().max_uni_streams as u32,
-        ));
-        if let Some(window) = self.runtime.limits().receive_window_bytes {
-            connection.set_receive_window(iroh::endpoint::VarInt::from_u32(window));
-        }
+        crate::resources::apply_connection_limits(&connection, self.runtime.limits());
         if let Some(events) = &self.connection_events {
             events.emit(HubConnectionEvent::ConnectionEstablished {
                 remote_id: connection.remote_id(),

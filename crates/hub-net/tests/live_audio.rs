@@ -8,6 +8,7 @@ use std::{
 };
 
 use hub_core::{
+    ALPN_LIVE_AUDIO,
     audio::{AudioCodecProfile, AudioParticipant, AudioScope, AudioScopeKind, AudioSessionContext},
     audio_session::{
         AudioSessionHello, AudioSessionParameters, AudioSessionParticipantBinding,
@@ -33,7 +34,7 @@ use hub_crypto::{
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
-    ProtocolLimits,
+    KnownPeerEndpoints, KnownPeerGroup, ProtocolLimits,
     live_audio::{
         AudioHandshakeAttempt, AudioHandshakeError, AudioSessionInitiatorAuth, LiveAudioClient,
         LiveAudioProtocolHandler, LiveAudioResponderService, LiveAudioSession,
@@ -613,4 +614,104 @@ fn unix_time_ms() -> u64 {
             .as_millis(),
     )
     .unwrap()
+}
+
+fn holding_responder(fixture: &Arc<Fixture>) -> LiveAudioProtocolHandler<TestResponder> {
+    LiveAudioProtocolHandler::new(
+        fixture.parameters.answerer.endpoint_id,
+        TestResponder {
+            fixture: fixture.clone(),
+            behavior: ServerBehavior::Valid,
+            commits: Arc::new(AtomicUsize::new(0)),
+            datagram: Mutex::new(None),
+            video: Mutex::new(None),
+        },
+    )
+}
+
+/// BE-01 follow-up: a live-audio connection gets no stream credit for a
+/// share's frames before its handshake authenticated the peer.
+#[tokio::test]
+async fn a_live_audio_connection_gets_no_frame_streams_before_its_handshake() {
+    let (server, client, fixture) = endpoints_and_fixture().await;
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::LiveAudio, holding_responder(&fixture))
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let connection = client
+        .connect(router.endpoint().addr(), ALPN_LIVE_AUDIO)
+        .await
+        .unwrap();
+    assert!(
+        timeout(Duration::from_secs(1), connection.open_uni())
+            .await
+            .is_err(),
+        "an unauthenticated peer may open frame streams"
+    );
+    drop(connection);
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+/// BE-01 follow-up: strangers -- endpoints the router's known peers do not
+/// name -- hold at most their share of the live-audio connections before
+/// their handshake, so a contact's call still gets in.
+#[tokio::test]
+async fn strangers_hold_at_most_their_share_of_live_audio_connections() {
+    let (server, client, fixture) = endpoints_and_fixture().await;
+    let known = KnownPeerEndpoints::default();
+    known.replace(KnownPeerGroup::Account, [client.id()]);
+    let router = HubRouterBuilder::new(server)
+        .with_known_peers(known)
+        .accept_handler(HubProtocol::LiveAudio, holding_responder(&fixture))
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let address = router.endpoint().addr();
+    let mut strangers = Vec::new();
+    let mut connections = Vec::new();
+    for seed in 0..8_u8 {
+        let stranger = EndpointConfig::new(
+            SecretKey::from_bytes(&[0xb0 + seed; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            if let Ok(connection) = stranger.connect(address.clone(), ALPN_LIVE_AUDIO).await {
+                connections.push(connection);
+            }
+        }
+        strangers.push(stranger);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let admitted = connections
+        .iter()
+        .filter(|connection| connection.close_reason().is_none())
+        .count();
+    println!(
+        "{admitted} of {} stranger connections admitted",
+        connections.len()
+    );
+    assert!(
+        admitted <= 2,
+        "{admitted} stranger connections from one address are admitted"
+    );
+
+    let contact = client.connect(address, ALPN_LIVE_AUDIO).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        contact.close_reason().is_none(),
+        "the contact's connection was refused: {:?}",
+        contact.close_reason()
+    );
+
+    drop((connections, contact));
+    for stranger in strangers {
+        stranger.close().await;
+    }
+    client.close().await;
+    router.shutdown().await.unwrap();
 }

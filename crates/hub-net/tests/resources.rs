@@ -124,19 +124,19 @@ async fn inbound_endpoint_admission_keeps_capacity_for_other_peers_and_releases_
     let permits: Vec<_> = (0..limits.max_inbound_connections_per_endpoint)
         .map(|_| {
             runtime
-                .try_acquire_inbound_connection(peer_a, None)
+                .try_acquire_inbound_connection(peer_a, None, true)
                 .expect("peer A permit")
         })
         .collect();
 
     assert_eq!(
         runtime
-            .try_acquire_inbound_connection(peer_a, None)
+            .try_acquire_inbound_connection(peer_a, None, true)
             .unwrap_err(),
         ProtocolResourceError::EndpointConnectionLimit
     );
     let peer_b_permit = runtime
-        .try_acquire_inbound_connection(peer_b, None)
+        .try_acquire_inbound_connection(peer_b, None, true)
         .expect("peer B remains admitted");
     drop(peer_b_permit);
 
@@ -148,7 +148,11 @@ async fn inbound_endpoint_admission_keeps_capacity_for_other_peers_and_releases_
     .await
     .expect_err("stalled handler must time out");
 
-    assert!(runtime.try_acquire_inbound_connection(peer_a, None).is_ok());
+    assert!(
+        runtime
+            .try_acquire_inbound_connection(peer_a, None, true)
+            .is_ok()
+    );
 }
 
 #[test]
@@ -159,26 +163,26 @@ fn mailbox_service_admission_caps_one_address_but_not_relayed_peers() {
     let office = Some("192.0.2.7".parse().unwrap());
     let peer = |marker: u8| SecretKey::from_bytes(&[marker; 32]).public();
     let first = runtime
-        .try_acquire_inbound_connection(peer(71), office)
+        .try_acquire_inbound_connection(peer(71), office, true)
         .unwrap();
     let _second = runtime
-        .try_acquire_inbound_connection(peer(72), office)
+        .try_acquire_inbound_connection(peer(72), office, true)
         .unwrap();
     assert_eq!(
         runtime
-            .try_acquire_inbound_connection(peer(73), office)
+            .try_acquire_inbound_connection(peer(73), office, true)
             .unwrap_err(),
         ProtocolResourceError::IpConnectionLimit
     );
     assert!(
         runtime
-            .try_acquire_inbound_connection(peer(73), None)
+            .try_acquire_inbound_connection(peer(73), None, true)
             .is_ok()
     );
     drop(first);
     assert!(
         runtime
-            .try_acquire_inbound_connection(peer(73), office)
+            .try_acquire_inbound_connection(peer(73), office, true)
             .is_ok()
     );
 }
