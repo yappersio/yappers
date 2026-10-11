@@ -23,7 +23,7 @@ export function shortCodeErrorMessage(code: string): string | null {
     case "space_codes_full":
       return "Çok fazla davet kodu paylaşıyorsun. Artık gerekmeyen birini iptal et.";
     case "member_friend_code_unavailable":
-      return "Henüz bir arkadaş kodu paylaşmıyor. Kodunu kendisinden iste.";
+      return "Şu an buradan arkadaşlık isteği alamıyor.";
     case "short_code_failed":
       return "Kod kullanılamadı. Yeniden dene.";
     default:
