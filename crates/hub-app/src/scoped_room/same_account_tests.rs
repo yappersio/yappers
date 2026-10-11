@@ -2087,6 +2087,639 @@ fn lane_operations(
     authoring::fetch_scope_operations(holder.app.store(), lane).expect("read the writer lane")
 }
 
+struct CrossDeviceDag {
+    d1: Device,
+    d2: Device,
+    d3: Device,
+    reader: Device,
+    room: RoomId,
+    channel: RoomChannelId,
+    parent_original: SignedRoomScopedOperation,
+    d1_operations: Vec<SignedRoomScopedOperation>,
+    d2_future: Vec<SignedRoomScopedOperation>,
+}
+
+fn dag_objects(
+    holder: &Device,
+    operations: &[SignedRoomScopedOperation],
+) -> Vec<hub_store::RoomScopedAdmissionObject> {
+    operations
+        .iter()
+        .filter_map(|operation| {
+            let publication = decode_scoped_channel_publication(operation).ok()?;
+            let digest = derive_channel_object_commitment_digest(&publication.commitment).unwrap();
+            holder.app.store().room_scoped_object(digest).unwrap()
+        })
+        .collect()
+}
+
+fn dag_wants(
+    frames: &mut tokio::sync::mpsc::UnboundedReceiver<sync::QueuedFrame>,
+) -> Vec<Vec<RoomOperationId>> {
+    let mut requests = Vec::new();
+    while let Ok(frame) = frames.try_recv() {
+        if let hub_core::room_scoped_session::RoomScopedFrameKind::WantOps { operation_ids } =
+            frame.frame.kind
+        {
+            requests.push(operation_ids.into_inner());
+        }
+    }
+    requests
+}
+
+async fn make_cross_device_causal_dag() -> CrossDeviceDag {
+    let seed = fresh_seed();
+    let d1 = Device::import("catchup-dag-d1", &seed).await;
+    let d2 = Device::import("catchup-dag-d2", &seed).await;
+    let d3 = Device::import("catchup-dag-d3", &seed).await;
+    let reader = Device::create("catchup-dag-reader").await;
+    pair_all(&[&d1, &d2, &d3]);
+    let base = test_now_ms() - 60_000;
+    let (room, channel, _) = room_with_members(&d3, &[&reader], base);
+    for sibling in [&d1, &d2] {
+        register(sibling, &reader, room);
+        import_room(&d3, sibling, room, channel);
+    }
+    let authority = reader
+        .app
+        .scoped_rooms()
+        .resolve_authority(room, d3.account_id())
+        .unwrap();
+    assert_eq!(
+        authority.current_manifest().id_body.active_devices.len(),
+        3,
+        "all three actual writer devices are authorized before any future body arrives"
+    );
+    let incarnation = space_state(&d3, room)
+        .channel_lane_basis(channel, d3.account_id())
+        .unwrap();
+    let own = |holder: &Device| {
+        let mut operations: Vec<_> =
+            lane_operations(holder, room, channel, d3.account_id(), incarnation)
+                .into_iter()
+                .filter(|operation| {
+                    operation.unsigned.id_body.author_device_id == holder.device_id()
+                })
+                .collect();
+        operations.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+        operations
+    };
+    // d2 already has its OPENED and first create, as in the frozen run.
+    send(&d2, room, channel, "d2 before the gap", base + 1_000);
+    let d2_baseline = own(&d2);
+    assert_eq!(d2_baseline.len(), 2);
+    for target in [&d3, &d1, &reader] {
+        import_operations(&d2, target, room, d2_baseline.clone());
+    }
+    let d3_prefix = own(&d3);
+    d3.app
+        .scoped_rooms()
+        .ensure_writer_lane(&d3.device, room, channel, base + 1_100)
+        .unwrap();
+    let parent = d3
+        .app
+        .scoped_rooms()
+        .send_text(
+            &d3.device,
+            room,
+            channel,
+            "d3 withheld parent",
+            base + 1_101,
+        )
+        .unwrap();
+    let d3_operations = own(&d3);
+    let parent_original = d3_operations
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == parent.operation_id)
+        .unwrap()
+        .clone();
+    // Keep every predecessor/control needed to admit the withheld parent.
+    let before_parent: Vec<_> = d3_operations
+        .iter()
+        .filter(|operation| {
+            operation.unsigned.id_body.author_seq < parent_original.unsigned.id_body.author_seq
+        })
+        .cloned()
+        .collect();
+    import_operations(&d3, &reader, room, before_parent);
+    assert!(d3_prefix.len() <= d3_operations.len());
+    for target in [&d1, &d2] {
+        import_operations(&d3, target, room, d3_operations.clone());
+    }
+    for (emoji, time) in [("👍", base + 1_200), ("😂", base + 1_201)] {
+        d1.app
+            .scoped_rooms()
+            .set_reaction(
+                &d1.device,
+                room,
+                channel,
+                parent.message_id,
+                emoji,
+                true,
+                time,
+            )
+            .unwrap();
+    }
+    let d1_before = own(&d1);
+    assert_eq!(d1_before[0].unsigned.id_body.author_seq, 1);
+    assert_eq!(
+        d1_before[0].unsigned.id_body.causal_parents.as_slice(),
+        &[parent.operation_id],
+        "the actual d1 OPENED waits on d3's create"
+    );
+    assert_eq!(d1_before.len(), 3);
+    let d1_tip = d1_before.last().unwrap().unsigned.operation_id;
+    import_operations(&d1, &d2, room, d1_before);
+    let q = d2
+        .app
+        .scoped_rooms()
+        .send_text(&d2.device, room, channel, "d2 depends on d1", base + 1_300)
+        .unwrap();
+    let d2_operations = own(&d2);
+    let q_original = d2_operations
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == q.operation_id)
+        .unwrap();
+    assert_eq!(q_original.unsigned.id_body.author_seq, 3);
+    assert_eq!(
+        q_original.unsigned.id_body.causal_parents.as_slice(),
+        &[d1_tip]
+    );
+    import_operations(&d2, &d1, room, d2_operations.clone());
+    let r = d1
+        .app
+        .scoped_rooms()
+        .send_text(&d1.device, room, channel, "d1 depends on d2", base + 1_400)
+        .unwrap();
+    let d1_operations = own(&d1);
+    let r_original = d1_operations
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == r.operation_id)
+        .unwrap();
+    assert_eq!(r_original.unsigned.id_body.author_seq, 4);
+    assert_eq!(
+        r_original.unsigned.id_body.causal_parents.as_slice(),
+        &[q.operation_id]
+    );
+
+    let d2_future = d2_operations
+        .into_iter()
+        .filter(|operation| operation.unsigned.id_body.author_seq > 2)
+        .collect();
+    CrossDeviceDag {
+        d1,
+        d2,
+        d3,
+        reader,
+        room,
+        channel,
+        parent_original,
+        d1_operations,
+        d2_future,
+    }
+}
+
+/// Exact cross-device pending release, independent of network re-request cooling.
+#[tokio::test(start_paused = true)]
+async fn a_cross_device_causal_dag_releases_on_parent_arrival_while_parent_repair_is_cooling() {
+    use super::{admission::ScopedLaneGap, sync::WriterQueue};
+    let CrossDeviceDag {
+        d1,
+        d2,
+        d3,
+        reader,
+        room,
+        channel,
+        parent_original,
+        d1_operations,
+        d2_future,
+    } = make_cross_device_causal_dag().await;
+    let repairs = reader.app.scoped_room_runtime.repairs();
+    let (queue, mut frames) = WriterQueue::new_for_test();
+    let session = repairs.join(room, d3.account_id(), &queue, None);
+    let body = &parent_original.unsigned.id_body;
+    let gap = ScopedLaneGap {
+        scope: body.scope,
+        device_id: body.author_device_id,
+        device_generation: body.author_device_generation,
+        seq: body.author_seq,
+        operation_id: parent_original.unsigned.operation_id,
+    };
+    session
+        .want_lanes(reader.app.store(), &[&gap], |_| true, |_| false)
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    let failed_requests = dag_wants(&mut frames);
+    assert_eq!(failed_requests.len(), 7);
+    assert!(
+        failed_requests
+            .iter()
+            .all(|ids| ids.contains(&parent_original.unsigned.operation_id))
+    );
+    assert_eq!(repairs.stats(room).given_up, 1);
+
+    let mut expected_pending = BTreeSet::new();
+    for (holder, operations) in [(&d1, d1_operations), (&d2, d2_future)] {
+        expected_pending.extend(
+            operations
+                .iter()
+                .map(|operation| operation.unsigned.operation_id),
+        );
+        let objects = dag_objects(holder, &operations);
+        let report = reader
+            .app
+            .scoped_rooms()
+            .admit_batch_from_peer(room, operations, objects, d3.account_id())
+            .unwrap();
+        assert!(report.rejected.is_empty(), "{report:?}");
+        assert!(
+            report.pending.iter().all(|pending| matches!(
+                pending.reason,
+                admission::ScopedAdmissionPendingReason::MissingReference { .. }
+            )),
+            "only causal references, not authority, may hold this DAG: {report:?}"
+        );
+    }
+    let pending = reader.app.scoped_room_runtime.peek_pending(room);
+    for id in &expected_pending {
+        assert!(
+            pending
+                .iter()
+                .any(|entry| entry.operation.unsigned.operation_id == *id && entry.token.is_some()),
+            "every retained future original passed current authority/signature verification"
+        );
+    }
+    session
+        .want_lanes(reader.app.store(), &[&gap], |_| true, |_| false)
+        .unwrap();
+    let causal_requests = dag_wants(&mut frames);
+    println!(
+        "actual_cross_writer_dag_requests_during_cooling={}",
+        causal_requests.len()
+    );
+    assert!(
+        causal_requests.len() <= 1,
+        "fresh DAG evidence cannot reset an unrestricted repair budget"
+    );
+    assert!(!shows_text(&reader, room, channel, "d2 depends on d1"));
+    assert!(!shows_text(&reader, room, channel, "d1 depends on d2"));
+
+    // This is actual parent admission, not a new advertisement or timeout.
+    let objects = dag_objects(&d3, std::slice::from_ref(&parent_original));
+    let released = reader
+        .app
+        .scoped_rooms()
+        .admit_batch_from_peer(room, vec![parent_original], objects, d3.account_id())
+        .unwrap();
+    for id in &expected_pending {
+        assert!(
+            released.admitted.contains(id),
+            "real parent arrival must wake the entire cross-device DAG immediately: {released:?}"
+        );
+    }
+    assert!(
+        reader
+            .app
+            .scoped_room_runtime
+            .peek_pending(room)
+            .iter()
+            .all(|entry| !expected_pending.contains(&entry.operation.unsigned.operation_id))
+    );
+    assert!(shows_text(&reader, room, channel, "d2 depends on d1"));
+    assert!(shows_text(&reader, room, channel, "d1 depends on d2"));
+    assert_eq!(
+        index::index_rows(reader.app.store()).unwrap(),
+        index::rebuild(&reader.app, room).unwrap()
+    );
+}
+
+/// Per-invocation transport stall after the authenticated handshake. The
+/// sender's sync reader takes no bytes; both production writer queues and
+/// the peer's ordinary opening/heads traffic continue. No global hook.
+#[derive(Default)]
+struct CatchupReadGate {
+    open: std::sync::atomic::AtomicBool,
+    waiter: Mutex<Option<std::task::Waker>>,
+}
+
+impl CatchupReadGate {
+    fn release(&self) {
+        self.open.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(waiter) = self.waiter.lock().unwrap().take() {
+            waiter.wake();
+        }
+    }
+}
+
+struct CatchupFrozenRecv {
+    inner: hub_net::ScopedRecvStream,
+    gate: Arc<CatchupReadGate>,
+}
+
+impl tokio::io::AsyncRead for CatchupFrozenRecv {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        if !this.gate.open.load(std::sync::atomic::Ordering::Acquire) {
+            *this.gate.waiter.lock().unwrap() = Some(cx.waker().clone());
+            if !this.gate.open.load(std::sync::atomic::Ordering::Acquire) {
+                return std::task::Poll::Pending;
+            }
+        }
+        this.inner.as_mut().poll_read(cx, buf)
+    }
+}
+
+#[derive(Default)]
+struct CatchupWireTrace {
+    partial: std::collections::BTreeMap<(u64, u64, bool), Vec<u8>>,
+    wants: Vec<Vec<RoomOperationId>>,
+    received: BTreeSet<RoomOperationId>,
+}
+
+impl CatchupWireTrace {
+    fn note(&mut self, write: MemoryStreamWrite<'_>, reader_id: IrohEndpointId) {
+        use hub_core::{
+            codec::decode_canonical_body,
+            frame::{FRAME_HEADER_LEN, FrameHeader},
+            message::MessageType,
+            room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind},
+        };
+        // Stream 0 is S11a authority/authentication, not the sync loop.
+        if write.stream == 0 {
+            return;
+        }
+        let direction = (write.link, write.stream, write.writer == reader_id);
+        assert!(self.partial.len() < 8 || self.partial.contains_key(&direction));
+        let buffer = self.partial.entry(direction).or_default();
+        assert!(
+            buffer.len() + write.bytes.len() <= 1024 * 1024,
+            "bounded wire trace"
+        );
+        buffer.extend_from_slice(write.bytes);
+        loop {
+            if buffer.len() < FRAME_HEADER_LEN {
+                break;
+            }
+            let header = FrameHeader::decode(&buffer[..FRAME_HEADER_LEN]).unwrap();
+            let end = FRAME_HEADER_LEN + header.body_len() as usize;
+            if buffer.len() < end {
+                break;
+            }
+            if header.message_type() == MessageType::RoomScoped {
+                let frame: RoomScopedFrame =
+                    decode_canonical_body(&buffer[FRAME_HEADER_LEN..end]).unwrap();
+                match frame.kind {
+                    RoomScopedFrameKind::WantOps { operation_ids } if write.writer == reader_id => {
+                        assert!(self.wants.len() < 128, "bounded request budget");
+                        self.wants.push(operation_ids.into_inner());
+                    }
+                    RoomScopedFrameKind::OpsPush { ops, .. } if write.reader == reader_id => {
+                        self.received
+                            .extend(ops.as_slice().iter().map(|op| op.unsigned.operation_id));
+                    }
+                    RoomScopedFrameKind::GossipPush { entries, .. }
+                        if write.reader == reader_id =>
+                    {
+                        self.received.extend(
+                            entries
+                                .as_slice()
+                                .iter()
+                                .map(|entry| entry.operation.unsigned.operation_id),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            buffer.drain(..end);
+        }
+    }
+}
+
+/// The actual DAG fetched through ordinary repair after a transient stalled
+/// authenticated transport. Parent is never imported by the test after healing.
+#[tokio::test(start_paused = true)]
+async fn a_healed_authenticated_session_repairs_the_cross_device_dag_before_recall() {
+    let dag = make_cross_device_causal_dag().await;
+    let CrossDeviceDag {
+        d1,
+        d2,
+        d3,
+        reader,
+        room,
+        channel,
+        parent_original,
+        d1_operations,
+        d2_future,
+    } = dag;
+    let parent_id = parent_original.unsigned.operation_id;
+    let parent_scope = derive_room_scope_id(&parent_original.unsigned.id_body.scope).unwrap();
+    let body = &parent_original.unsigned.id_body;
+    let parent_chain = hub_store::lane_chain_key(
+        parent_scope,
+        body.author_device_id,
+        body.author_device_generation,
+    );
+    // Only future originals are seeded onto the authenticated wire. The
+    // actual foreign-device parent is never inserted by this test.
+    let future: Vec<_> = d1_operations.into_iter().chain(d2_future).collect();
+    let expected_pending: BTreeSet<_> = future.iter().map(|op| op.unsigned.operation_id).collect();
+    assert!(!expected_pending.contains(&parent_id));
+    let repairs = reader.app.scoped_room_runtime.repairs();
+    let trace = Arc::new(Mutex::new(CatchupWireTrace::default()));
+    let trace_tap = Arc::clone(&trace);
+    let reader_id = reader.endpoint_id();
+    let tap: MemoryWriteTap =
+        Arc::new(move |write| trace_tap.lock().unwrap().note(write, reader_id));
+    let network = MemoryNetwork::new().with_write_tap(tap);
+    let (reader_link, sender_link) =
+        device_link_pair(&network, reader.endpoint_id(), d1.endpoint_id()).await;
+    let now = test_now_ms();
+    let (initiated, accepted) = tokio::join!(
+        scoped_session_initiate(
+            &reader.app,
+            Arc::clone(&reader_link),
+            room,
+            &reader.device,
+            now
+        ),
+        scoped_session_accept(&d1.app, Arc::clone(&sender_link), &d1.device, now),
+    );
+    let initiated = initiated.expect("real reader handshake");
+    let accepted = accepted.expect("real sender handshake");
+    assert_eq!(accepted.peer_account_id, reader.account_id());
+    let reader_session = sync::spawn_scoped_sync(
+        Arc::clone(&reader.app),
+        Arc::clone(&reader_link),
+        initiated,
+        Arc::clone(&reader.device),
+    );
+    let (mut send, recv) = sync::establish_sync_stream(&sender_link, &accepted)
+        .await
+        .unwrap();
+    for frame in sync::ops_push_frames(d1.app.store(), future).unwrap() {
+        let bytes = hub_core::codec::encode_canonical_body(&frame).unwrap();
+        hub_net::write_frame_generic(
+            &mut send,
+            hub_core::message::MessageType::RoomScoped,
+            &bytes,
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+    }
+    let gate = Arc::new(CatchupReadGate::default());
+    let blocked_recv: hub_net::ScopedRecvStream = Box::pin(CatchupFrozenRecv {
+        inner: recv,
+        gate: Arc::clone(&gate),
+    });
+    let sender_session = sync::spawn_from_established_stream(
+        Arc::clone(&d1.app),
+        Arc::clone(&sender_link),
+        room,
+        reader.account_id(),
+        (reader.device_id(), reader.device.generation()),
+        send,
+        blocked_recv,
+        Arc::clone(&d1.device),
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let pending = reader.app.scoped_room_runtime.peek_pending(room);
+            if expected_pending.iter().all(|id| {
+                pending.iter().any(|entry| {
+                    entry.operation.unsigned.operation_id == *id && entry.token.is_some()
+                })
+            }) {
+                break;
+            }
+            assert!(!reader_session.is_finished() && !sender_session.is_finished());
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect(
+        "production receiver retained every verified future original from the authenticated wire",
+    );
+    for entry in reader
+        .app
+        .scoped_room_runtime
+        .peek_pending(room)
+        .iter()
+        .filter(|entry| expected_pending.contains(&entry.operation.unsigned.operation_id))
+    {
+        assert!(
+            entry.stale.is_none() && entry.uncut.is_none(),
+            "no authority wait in the transport fixture"
+        );
+    }
+    // Actual operation/range abandonment and failed account are observed by
+    // two point reads, rather than inferred from aggregate timeout counters.
+    let abandoned = tokio::time::timeout(Duration::from_secs(120), async {
+        loop {
+            let (operation, _) = repairs.abandonment_for_test(room, parent_id, parent_chain);
+            if let Some(record) = operation {
+                println!("exact_abandoned_want=operation parent={parent_id:?}");
+                break record;
+            }
+            assert!(
+                !reader_session.is_finished() && !sender_session.is_finished(),
+                "transport fixture closed before the intended request exhaustion"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the authenticated unread transport exhausts the actual missing-parent repair");
+    assert!(
+        abandoned.1.contains(&d1.account_id()),
+        "the same writer account failed this exact repair"
+    );
+    assert!(
+        reader
+            .app
+            .store()
+            .room_scoped_durable_operation(parent_scope, parent_id)
+            .unwrap()
+            .is_none()
+    );
+    let wanted_parent = trace
+        .lock()
+        .unwrap()
+        .wants
+        .iter()
+        .filter(|ids| ids.contains(&parent_id))
+        .count();
+    assert!(
+        wanted_parent >= 2 && wanted_parent <= 32,
+        "real missing-parent request count={wanted_parent}"
+    );
+    println!(
+        "before_heal requests={} wanted_parent={} given_up={} elapsed_since_abandon={:?}",
+        repairs.stats(room).requests,
+        wanted_parent,
+        repairs.stats(room).given_up,
+        abandoned.0.elapsed()
+    );
+    sender_link.close(0, b"controlled transient sync read failure");
+    gate.release();
+    let _ = reader_session.stop().await;
+    let _ = sender_session.stop().await;
+    let heal_at = tokio::time::Instant::now();
+    // A fresh authenticated sibling is still the SAME account remembered
+    // by cooling. Both new ends run the ordinary unmodified sync loop.
+    let sessions = hand_session(&network, &reader, &d2, room).await;
+    let recovered = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if shows_text(&reader, room, channel, "d2 depends on d1")
+                && shows_text(&reader, room, channel, "d1 depends on d2")
+            {
+                break;
+            }
+            assert!(
+                sessions.iter().all(|session| !session.is_finished()),
+                "fresh healthy sync session ended"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    let recovered_in = heal_at.elapsed();
+    for session in sessions {
+        let _ = session.stop().await;
+    }
+    assert!(
+        recovered.is_ok(),
+        "healthy fresh same-account session did not acquire the actual parent/prefix before the old 300s recall: {:?}; wire_wants={:?}",
+        recovered_in,
+        trace.lock().unwrap().wants
+    );
+    assert!(abandoned.0.elapsed() < Duration::from_secs(300));
+    assert!(
+        trace.lock().unwrap().received.contains(&parent_id),
+        "actual parent bytes crossed the production sync transport"
+    );
+    assert!(
+        trace.lock().unwrap().wants.len() <= 64,
+        "bounded total request budget across failure and healing"
+    );
+    assert!(
+        reader
+            .app
+            .store()
+            .room_scoped_durable_operation(parent_scope, parent_id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        index::index_rows(reader.app.store()).unwrap(),
+        index::rebuild(&reader.app, room).unwrap()
+    );
+}
+
 /// The one message among `operations`.
 fn only_message(operations: &[SignedRoomScopedOperation]) -> RoomOperationId {
     let mut messages = operations
