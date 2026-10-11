@@ -40,6 +40,11 @@ interface TimelineItemProps<G> {
   onArrivalEnd(key: string, token: number): void;
   register(key: string, element: HTMLLIElement | null): void;
   holdPosition(element: HTMLElement): void;
+  /**
+   * The group holds the reader's top row: drawn for real even when it was just mounted (an older
+   * page re-keys the group it joins), so the anchoring snapshot finds the row where it really is.
+   */
+  anchored?: boolean;
 }
 
 export const TimelineItem = memo(function TimelineItem<G>({
@@ -57,6 +62,7 @@ export const TimelineItem = memo(function TimelineItem<G>({
   onArrivalEnd,
   register,
   holdPosition,
+  anchored = false,
 }: TimelineItemProps<G>) {
   const ref = useCallback((element: HTMLLIElement | null) => register(itemKey, element), [register, itemKey]);
   return (
@@ -67,6 +73,7 @@ export const TimelineItem = memo(function TimelineItem<G>({
       data-key={itemKey}
       data-index={index}
       data-arrival={arriving ?? undefined}
+      data-anchored={anchored ? "" : undefined}
       onAnimationEnd={
         arriving === null
           ? undefined
@@ -133,19 +140,23 @@ export function lastOf(keys: ReadonlySet<string>): string | null {
 }
 
 // ---------------------------------------------------------------------------
-// The older-page band: reserved space above the oldest message.
+// The page band: reserved space above the oldest message, or (`edge` "newer") below the newest
+// one of a window that stops short of the newest message.
 
 export function OlderBand({
   status,
   copy,
   onRetry,
+  edge = "older",
 }: {
   status: OlderStatus;
   copy: { loading: string; failed: string; retry: string };
   onRetry(): void;
+  edge?: "older" | "newer";
 }) {
   return (
     <div data-scope="timeline" data-part="older" data-state={status} aria-busy={status === "loading" || undefined}
+      data-edge={edge === "newer" ? "newer" : undefined}
       className="hub-has-scope hub-scope-timeline hub-has-part hub-part-older"
     >
       <div data-scope="timeline" data-part="older-skeleton" aria-hidden="true"

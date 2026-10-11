@@ -285,6 +285,25 @@ export function messageHandlers(context) {
         nextCursor: start > 0 || channel.olderUnloaded ? hexCursor(start) : null,
       };
     },
+    // The page holding one message (test round 1, T20): at most half of `limit` newer messages,
+    // then it and older ones, `limit` in all; `hasNewer` while newer ones remain past the page.
+    scoped_channel_messages_around(args) {
+      const { channel } = readableTextChannel(args);
+      const limit = clampLimit(args.limit);
+      const index = channel.messages.findIndex(
+        (message) => message.createOperationId === args.createOperationId,
+      );
+      if (index < 0) refuse("scoped_not_found");
+      const newerLimit = Math.floor(limit / 2);
+      const newerCount = channel.messages.length - 1 - index;
+      const end = newerCount > newerLimit ? index + 1 + newerLimit : channel.messages.length;
+      const start = Math.max(0, end - limit);
+      return {
+        messages: channel.messages.slice(start, end).reverse(),
+        nextCursor: start > 0 || channel.olderUnloaded ? hexCursor(start) : null,
+        hasNewer: end < channel.messages.length,
+      };
+    },
     scoped_send_message(args) {
       const { space, channel } = writableTextChannel(args);
       if (typeof args.text !== "string" || args.text.trim().length === 0) {

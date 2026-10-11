@@ -104,8 +104,12 @@ function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
  * `hub_app::scoped_room::join_request` -- every `StateInvalidationScope`
  * variant a membership, channel/category or join-request change can produce
  * folds to `InvalidationScope::Space`). `spaceChannel {spaceId, channelId}`
- * refetches that channel's message page, (ADR 0055 plan slice S36c) its
- * access list -- a grant or revocation publishes the channel's own scope --
+ * refetches that channel's message page -- the newest page, then (audit
+ * FE-01) the rows around the reader's top row, which the notice made stale:
+ * the scope names no message, so an edit, delete, reaction or pin of an
+ * older row shows once the reader looks at it (`scopedChannelMessagesQuery.ts`)
+ * -- (ADR 0055 plan slice S36c) its access list -- a grant or revocation
+ * publishes the channel's own scope --
  * and (plan slice V9) a voice channel's participants: a device joining,
  * leaving or changing its mute or deafen publishes the channel's scope too.
  * So does a device going live or ending its screen share (T13), so the same scope

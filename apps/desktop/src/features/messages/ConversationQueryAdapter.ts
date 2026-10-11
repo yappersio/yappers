@@ -12,6 +12,7 @@ import {
   conversationStore,
   type ConversationStore,
 } from "./conversationStore";
+import { conversationRowsStale } from "./conversationWindow";
 import { dmPlaceholderStore, loadDmPlaceholders } from "./dmPlaceholderStore";
 
 export interface ConversationBridge {
@@ -32,6 +33,17 @@ const backendBridge: ConversationBridge = {
   markRead: markConversationRead,
 };
 
+/** The page around a DM holds half a backend page (50) newer than it and the rest older. */
+const AROUND_NEWER = 25;
+const AROUND_OLDER = 24;
+
+/**
+ * Reads one conversation's pages into `ConversationStore`. Audit FE-01: a change notice for a
+ * conversation names no DM, so it marks the loaded rows stale (`markChanged`), reads the newest
+ * page of a tail window, and reads again the page around the reader's top row when rows there
+ * are stale -- in an archive window too, which reads no newest page. The reader's own edit reads
+ * the page around its DM. A row the reader comes to later (`noteReader`) is read again then.
+ */
 export class ConversationQueryAdapter {
   private readonly visible = new Map<
     string,
@@ -47,6 +59,10 @@ export class ConversationQueryAdapter {
    * shows without waiting for an unrelated event.
    */
   private readonly trailing = new Map<string, Promise<boolean>>();
+  /** The reader's top row (a delivery id) per conversation, null while it follows the newest. */
+  private readonly readers = new Map<string, string | null>();
+  /** One read of the reader's rows in flight per conversation, plus one trailing. */
+  private readonly revalidations = new Map<string, { promise: Promise<void>; again: boolean }>();
 
   /**
    * `readPlaceholders` reads the conversation's parked DMs beside each newest-page load, so the
@@ -156,6 +172,99 @@ export class ConversationQueryAdapter {
       : this.refreshNewest(accountId, peerAccountId);
   }
 
+  /**
+   * After the reader's own edit of a DM was accepted: the newest page, then the page around the
+   * DM, which may lie on an older page or in an archive window (audit FE-01).
+   */
+  async refreshAfterChange(
+    accountId: string,
+    peerAccountId: string,
+    deliveryId: string,
+  ): Promise<boolean> {
+    await this.refreshNewest(accountId, peerAccountId);
+    return this.readAround(accountId, peerAccountId, deliveryId);
+  }
+
+  /**
+   * The reader's top row in the conversation's timeline (`HubTimeline`'s `onReaderRow`), or null
+   * while it follows the window's newest DM; stale rows around it are read again.
+   */
+  noteReader(accountId: string, peerAccountId: string, deliveryId: string | null): void {
+    const key = conversationKey(accountId, peerAccountId);
+    if (this.readers.get(key) === deliveryId) return;
+    this.readers.set(key, deliveryId);
+    void this.revalidateReader(accountId, peerAccountId);
+  }
+
+  /**
+   * Reads again the page around the reader's top row when a row there was read before the
+   * conversation's last change notice. A reader following the newest DM of a tail window needs
+   * nothing (the newest page is read with every notice); one at the bottom of an archive window
+   * reads the page around its newest DM, which no newest page covers. Coalesced per conversation.
+   */
+  revalidateReader(accountId: string, peerAccountId: string): Promise<void> {
+    const key = conversationKey(accountId, peerAccountId);
+    const running = this.revalidations.get(key);
+    if (running !== undefined) {
+      running.again = true;
+      return running.promise;
+    }
+    const flight = { promise: Promise.resolve(), again: false };
+    // Registered before it runs: a check that ends at once must still find (and drop) its flight.
+    this.revalidations.set(key, flight);
+    flight.promise = (async () => {
+      try {
+        do {
+          flight.again = false;
+          const state = this.store.getState();
+          const entry = state.entries[key];
+          if (entry === undefined || state.accountId !== accountId) continue;
+          const row =
+            this.readers.get(key) ??
+            (entry.window.mode === "archive" ? (entry.messages[0]?.deliveryId ?? null) : null);
+          if (row === null) continue;
+          const index = entry.messages.findIndex((message) => message.deliveryId === row);
+          if (index < 0 || !conversationRowsStale(entry.window, index, AROUND_NEWER, AROUND_OLDER)) {
+            continue;
+          }
+          await this.readAround(accountId, peerAccountId, row);
+        } while (flight.again);
+      } finally {
+        this.revalidations.delete(key);
+      }
+    })();
+    return flight.promise;
+  }
+
+  /** Reads the page around one loaded DM and merges it into the window by position. */
+  private async readAround(
+    accountId: string,
+    peerAccountId: string,
+    deliveryId: string,
+  ): Promise<boolean> {
+    const state = this.store.getState();
+    const key = conversationKey(accountId, peerAccountId);
+    const entry = state.entries[key];
+    if (
+      state.accountId !== accountId ||
+      entry === undefined ||
+      this.bridge.getAround === undefined ||
+      !entry.messages.some((message) => message.deliveryId === deliveryId)
+    ) {
+      return false;
+    }
+    const generation = this.store.getState().beginRevalidate(key);
+    if (generation === null) return false;
+    try {
+      const page = await this.bridge.getAround(peerAccountId, deliveryId);
+      if (this.store.getState().accountId !== accountId) return false;
+      return this.store.getState().applyRevalidation(key, generation, page);
+    } catch {
+      // Gone (deleted, cleared) or unreadable now: the next read of its range tells.
+      return false;
+    }
+  }
+
   /** Refresh one loaded reaction target without replacing its page or jumping to the tail. */
   async refreshReactionTarget(accountId: string, peerAccountId: string, deliveryId: string): Promise<boolean> {
     const state = this.store.getState();
@@ -197,6 +306,7 @@ export class ConversationQueryAdapter {
     queueMicrotask(() => {
       if (!this.visible.has(key)) {
         this.store.getState().cancelNewest(key);
+        this.readers.delete(key);
       }
     });
   }
@@ -218,8 +328,13 @@ export class ConversationQueryAdapter {
       key,
       Math.max(this.staleRevision.get(key) ?? -1, revision),
     );
+    // Before the newest page is read, so what it returns is fresh and the older rows are not.
+    if (this.store.getState().accountId === accountId) this.store.getState().markChanged(key);
     if (!this.visible.has(key)) return Promise.resolve(false);
-    return this.loadNewest(accountId, peerAccountId, revision);
+    return this.loadNewest(accountId, peerAccountId, revision).then((loaded) => {
+      void this.revalidateReader(accountId, peerAccountId);
+      return loaded;
+    });
   }
 
   private pruneStaleRevisions() {
@@ -233,6 +348,11 @@ export class ConversationQueryAdapter {
     accountId: string,
     revision: number,
   ): Promise<void> {
+    // A full notice can have changed any conversation: hidden ones are read again when shown.
+    const state = this.store.getState();
+    if (state.accountId === accountId) {
+      for (const key of Object.keys(state.entries)) state.markChanged(key);
+    }
     await Promise.all(
       [...this.visible.values()]
         .filter((entry) => entry.accountId === accountId)

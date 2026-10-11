@@ -6,7 +6,6 @@ import {
   loadOlderScopedChannelMessages,
   loadScopedChannelMessages,
   markScopedChannelRead,
-  mergeNewestPage,
 } from "./scopedChannelMessagesQuery";
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
 import { coalesceLoad, scopedChannelMessagesKey, scopedChannelsKey } from "./scopedSpaceQueryRuntime";
@@ -187,25 +186,6 @@ describe("the newest page coalesces (MC3 finding F1-a)", () => {
       messages: [message("6", 6), message("5", 5), message("4", 4), message("3", 3), message("2", 2)],
       nextCursor: "c2",
     });
-  });
-});
-
-describe("mergeNewestPage", () => {
-  it("lets the window replace its own range (a message gone from it is gone)", () => {
-    const cached = [message("4", 4), message("3", 3), message("2", 2)];
-    const window = [message("5", 5), message("3", 3)];
-    expect(mergeNewestPage(cached, "c", window, "w")).toEqual({
-      messages: [message("5", 5), message("3", 3), message("2", 2)],
-      nextCursor: "c",
-    });
-  });
-
-  it("reports a gap when the window and the cache do not meet", () => {
-    expect(mergeNewestPage([message("1", 1)], "c", [message("3", 3)], "w")).toBeNull();
-  });
-
-  it("starts fresh without a cache", () => {
-    expect(mergeNewestPage([], null, [message("1", 1)], "w")).toEqual({ messages: [message("1", 1)], nextCursor: "w" });
   });
 });
 

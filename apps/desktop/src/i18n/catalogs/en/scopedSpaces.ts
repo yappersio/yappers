@@ -105,6 +105,7 @@ export const scopedSpacesMessages = {
   timelineLabel: (channelName: string) => `Messages in ${channelName}`,
   loadOlder: "Load older messages",
   loadingOlder: "Loading older messages…",
+  loadingNewer: "Loading newer messages…",
 
   editedMarker: "(edited)",
   // The Space double tick (plan slice M07e2, owner decision 57): never a
@@ -589,6 +590,7 @@ export const scopedSpacesMessages = {
   newMessagesDivider: "New messages",
   newMessagesAnnouncement: (count: number) => (count === 1 ? "1 new message" : `${count} new messages`),
   olderFailed: "Couldn't load older messages.",
+  newerFailed: "Couldn't load newer messages.",
   messageActions: "Message actions",
   copyText: "Copy text",
   deleteMessageTitle: "Delete this message?",

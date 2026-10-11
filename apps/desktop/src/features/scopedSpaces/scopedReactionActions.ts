@@ -8,14 +8,15 @@
 // refetch that landed meanwhile is never undone twice) and returns the
 // error for the caller's toast. Pins change nothing before the backend
 // confirms them: pin and unpin refetch the page (each message's pinned
-// flag) and the channel list (its pinned count).
+// flag) and the channel list (its pinned count). A message older than the
+// newest page has the rows around it read again too (audit FE-01).
 
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { scopedPinMessage, scopedSetReaction, scopedUnpinMessage } from "../../bridge/scopedMessagesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { uiSound } from "../../app/sounds/uiSounds";
 
-import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
+import { loadScopedChannelMessages, revalidateScopedChannelMessage } from "./scopedChannelMessagesQuery";
 import { toggleScopedReaction } from "./scopedReactionModel";
 import type { ScopedActionResult } from "./scopedSpaceActions";
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
@@ -65,6 +66,7 @@ export async function setScopedReactionAction(
   }
   uiSound(present ? "reactionAdd" : "reactionRemove");
   await loadScopedChannelMessages(store, spaceId, channelId);
+  await revalidateScopedChannelMessage(store, spaceId, channelId, { messageId });
   return { ok: true };
 }
 
@@ -83,7 +85,9 @@ export async function setScopedPinAction(
     return { ok: false, errorCode: commandErrorCode(error) };
   }
   await Promise.all([
-    loadScopedChannelMessages(store, spaceId, channelId),
+    loadScopedChannelMessages(store, spaceId, channelId).then(() =>
+      revalidateScopedChannelMessage(store, spaceId, channelId, { messageId }),
+    ),
     fetchScopedSpaceChannels(store, spaceId),
   ]);
   return { ok: true };

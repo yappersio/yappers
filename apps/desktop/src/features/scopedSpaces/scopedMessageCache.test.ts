@@ -1,0 +1,359 @@
+// Audit FE-01 and FE-04 at the query store: a channel's older loaded rows see later edits,
+// deletions, reactions and pins (locally at once, remotely once the reader looks at them), and
+// the rows one channel keeps stay bounded however long it stays open or however far it pages.
+// The backend is a small in-memory channel that pages exactly as `scoped_channel_messages` and
+// `scoped_channel_messages_around` do (newest first, cursor = "strictly older than").
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { ScopedMessage } from "../../bridge/scopedMessageDto";
+import {
+  scopedChannelMessages,
+  scopedChannelMessagesAround,
+  scopedDeleteMessage,
+  scopedEditMessage,
+  scopedPinMessage,
+  scopedSetReaction,
+} from "../../bridge/scopedMessagesBridge";
+import { scopedSpaceChannels } from "../../bridge/scopedSpacesBridge";
+
+import * as messagesQuery from "./scopedChannelMessagesQuery";
+import { setScopedPinAction, setScopedReactionAction } from "./scopedReactionActions";
+import { deleteScopedMessageAction, editScopedMessageAction } from "./scopedSpaceActions";
+import { applyScopedInvalidation } from "./scopedSpaceInvalidation";
+import { scopedChannelMessagesKey } from "./scopedSpaceQueryRuntime";
+import {
+  createScopedSpaceQueryStore,
+  type ScopedChannelMessagesEntry,
+  type ScopedSpaceQueryStore,
+} from "./scopedSpaceQueryStore";
+
+vi.mock("../../bridge/scopedMessagesBridge", () => ({
+  scopedChannelMessages: vi.fn(),
+  scopedChannelMessagesAround: vi.fn(),
+  scopedEditMessage: vi.fn(),
+  scopedDeleteMessage: vi.fn(),
+  scopedSetReaction: vi.fn(),
+  scopedPinMessage: vi.fn(),
+  scopedUnpinMessage: vi.fn(),
+  scopedMarkChannelRead: vi.fn(),
+}));
+vi.mock("../../bridge/scopedSpacesBridge", () => ({
+  scopedSpaceChannels: vi.fn(),
+  scopedListSpaces: vi.fn(),
+  scopedSpaceMembersPage: vi.fn(),
+}));
+vi.mock("../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
+vi.mock("../screenShare/streamersStore", () => ({
+  streamers: { refreshCached: vi.fn(), refreshAllCached: vi.fn() },
+}));
+vi.mock("./scopedSpacesDashboardQuery", () => ({ scheduleScopedSpacesDashboardRefresh: vi.fn() }));
+
+const SPACE_ID = "a".repeat(64);
+const CHANNEL_ID = "b".repeat(64);
+const KEY = scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID);
+const PAGE = 50;
+
+function id(index: number): string {
+  return index.toString(16).padStart(64, "0");
+}
+
+function row(index: number, text = `message ${index}`): ScopedMessage {
+  return {
+    messageId: id(index),
+    createOperationId: id(index),
+    authorAccountId: "d".repeat(64),
+    authorDeviceId: "e".repeat(64),
+    createdAtMs: 1_000_000 + index,
+    edited: false,
+    content: { kind: "available", text, attachments: [] },
+    delivery: null,
+    reactions: [],
+    pinned: false,
+    blockedAuthor: false,
+    replyTo: null,
+  };
+}
+
+/** One channel's history, oldest first, paged as the backend pages it. */
+function fakeChannel(count: number, text?: (index: number) => string) {
+  const rows: ScopedMessage[] = [];
+  const append = () => {
+    const index = rows.length + 1;
+    rows.push(row(index, text?.(index)));
+  };
+  for (let index = 0; index < count; index += 1) append();
+  const cursor = (offset: number) => offset.toString(16).padStart(8, "0");
+  const indexOf = (operation: string) =>
+    rows.findIndex((candidate) => candidate.createOperationId === operation);
+  const update = (operation: string, change: (message: ScopedMessage) => ScopedMessage) => {
+    const at = indexOf(operation);
+    rows[at] = change(rows[at]);
+  };
+  const channel = {
+    rows,
+    append,
+    reads: 0,
+    page(before: string | null, limit: number) {
+      channel.reads += 1;
+      const end = before === null ? rows.length : Number.parseInt(before, 16);
+      const start = Math.max(0, end - limit);
+      return { messages: rows.slice(start, end).reverse(), nextCursor: start > 0 ? cursor(start) : null };
+    },
+    around(operation: string, limit: number) {
+      channel.reads += 1;
+      const at = indexOf(operation);
+      if (at < 0) throw { code: "scoped_not_found" };
+      const end = Math.min(rows.length, at + 1 + Math.floor(limit / 2));
+      const start = Math.max(0, end - limit);
+      return {
+        messages: rows.slice(start, end).reverse(),
+        nextCursor: start > 0 ? cursor(start) : null,
+        hasNewer: end < rows.length,
+      };
+    },
+    edit(operation: string, text: string) {
+      update(operation, (message) => ({
+        ...message,
+        edited: true,
+        content: { kind: "available", text, attachments: [] },
+      }));
+    },
+    remove(operation: string) {
+      update(operation, (message) => ({ ...message, edited: false, content: { kind: "deleted" } }));
+    },
+    react(operation: string, emoji: string) {
+      // Someone else had reacted with it too: the backend holds two.
+      const reactions = [{ emoji, count: 2, reactedByMe: true }];
+      update(operation, (message) => ({ ...message, reactions }));
+    },
+    pin(operation: string) {
+      update(operation, (message) => ({ ...message, pinned: true }));
+    },
+  };
+  vi.mocked(scopedChannelMessages).mockImplementation(async (_space, _channel, before, limit) =>
+    channel.page(before, limit),
+  );
+  vi.mocked(scopedChannelMessagesAround).mockImplementation(async (_space, _channel, operation, limit) =>
+    channel.around(operation, limit),
+  );
+  return channel;
+}
+
+function entryOf(store: ScopedSpaceQueryStore): ScopedChannelMessagesEntry {
+  const entry = store.getState().entries[KEY];
+  if (entry?.kind !== "messages") throw new Error("no messages entry");
+  return entry;
+}
+
+function shown(store: ScopedSpaceQueryStore, index: number): ScopedMessage | undefined {
+  return entryOf(store).messages.find((message) => message.messageId === id(index));
+}
+
+async function loadPages(store: ScopedSpaceQueryStore, pages: number): Promise<void> {
+  await messagesQuery.loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+  for (let page = 1; page < pages; page += 1) {
+    await messagesQuery.loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+  }
+}
+
+/**
+ * The reader's top row in the timeline (what `HubTimeline` reports), or null at the newest. A
+ * build without the reader note (before FE-01) simply never hears it.
+ */
+function readerAt(store: ScopedSpaceQueryStore, index: number | null): void {
+  const note = (messagesQuery as Record<string, unknown>).noteScopedReader;
+  if (typeof note === "function") note(store, SPACE_ID, CHANNEL_ID, index === null ? null : id(index));
+}
+
+function channelChanged(store: ScopedSpaceQueryStore): void {
+  applyScopedInvalidation(store, [{ kind: "spaceChannel", spaceId: SPACE_ID, channelId: CHANNEL_ID }]);
+}
+
+beforeEach(() => {
+  vi.mocked(scopedChannelMessages).mockReset();
+  vi.mocked(scopedChannelMessagesAround).mockReset();
+  vi.mocked(scopedEditMessage).mockReset();
+  vi.mocked(scopedDeleteMessage).mockReset();
+  vi.mocked(scopedSetReaction).mockReset();
+  vi.mocked(scopedPinMessage).mockReset();
+  vi.mocked(scopedSpaceChannels).mockReset().mockResolvedValue({ channels: [], categories: [] });
+});
+
+describe("FE-01: rows on older loaded pages see later edits and deletions", () => {
+  it("a local edit of a message on an older page shows once the edit completes", async () => {
+    const store = createScopedSpaceQueryStore();
+    const channel = fakeChannel(120);
+    await loadPages(store, 2);
+    expect(shown(store, 30)?.content).toMatchObject({ text: "message 30" });
+    vi.mocked(scopedEditMessage).mockImplementation(async (_space, _channel, operation, text) => {
+      channel.edit(operation, text);
+      return { messageId: operation, operationId: "f".repeat(64) };
+    });
+
+    const result = await editScopedMessageAction(store, SPACE_ID, CHANNEL_ID, id(30), "fixed typo");
+    expect(result).toEqual({ ok: true });
+
+    expect(shown(store, 30)).toMatchObject({ edited: true, content: { text: "fixed typo" } });
+  });
+
+  it("a local delete of a message on an older page shows its tombstone", async () => {
+    const store = createScopedSpaceQueryStore();
+    const channel = fakeChannel(120);
+    await loadPages(store, 2);
+    vi.mocked(scopedDeleteMessage).mockImplementation(async (_space, _channel, operation) => {
+      channel.remove(operation);
+      return { operationId: "f".repeat(64) };
+    });
+
+    expect(await deleteScopedMessageAction(store, SPACE_ID, CHANNEL_ID, id(25))).toEqual({ ok: true });
+
+    expect(shown(store, 25)?.content).toEqual({ kind: "deleted" });
+  });
+
+  it("a local reaction and pin on an older page are what the backend holds afterwards", async () => {
+    const store = createScopedSpaceQueryStore();
+    const channel = fakeChannel(120);
+    await loadPages(store, 2);
+    vi.mocked(scopedSetReaction).mockImplementation(async (_space, _channel, messageId, emoji) => {
+      channel.react(messageId, emoji);
+      return { operationId: "f".repeat(64) };
+    });
+    vi.mocked(scopedPinMessage).mockImplementation(async (_space, _channel, messageId) => {
+      channel.pin(messageId);
+      return { operationId: "f".repeat(64) };
+    });
+
+    await setScopedReactionAction(store, SPACE_ID, CHANNEL_ID, id(40), "+1", true);
+    await setScopedPinAction(store, SPACE_ID, CHANNEL_ID, id(41), true);
+
+    expect(shown(store, 40)?.reactions).toEqual([{ emoji: "+1", count: 2, reactedByMe: true }]);
+    expect(shown(store, 41)?.pinned).toBe(true);
+  });
+
+  it("a remote edit and delete on an older page show while the reader looks at that page", async () => {
+    const store = createScopedSpaceQueryStore();
+    const channel = fakeChannel(120);
+    await loadPages(store, 2);
+    readerAt(store, 35);
+    channel.edit(id(36), "edited elsewhere");
+    channel.remove(id(38));
+
+    channelChanged(store);
+
+    await vi.waitFor(() => {
+      expect(shown(store, 36)).toMatchObject({ edited: true, content: { text: "edited elsewhere" } });
+      expect(shown(store, 38)?.content).toEqual({ kind: "deleted" });
+    });
+  });
+
+  it("a remote reaction, pin and arrived content on an older page show while it is looked at", async () => {
+    const store = createScopedSpaceQueryStore();
+    const channel = fakeChannel(120);
+    channel.rows[44] = { ...channel.rows[44], content: { kind: "contentPending" } };
+    await loadPages(store, 2);
+    expect(shown(store, 45)?.content).toEqual({ kind: "contentPending" });
+    readerAt(store, 40);
+    channel.react(id(41), "+1");
+    channel.pin(id(42));
+    channel.edit(id(45), "arrived later");
+    channel.rows[44] = { ...channel.rows[44], edited: false };
+
+    channelChanged(store);
+
+    await vi.waitFor(() => {
+      expect(shown(store, 41)?.reactions).toEqual([{ emoji: "+1", count: 2, reactedByMe: true }]);
+      expect(shown(store, 42)?.pinned).toBe(true);
+      expect(shown(store, 45)?.content).toMatchObject({ kind: "available", text: "arrived later" });
+    });
+  });
+
+  it("a remote change the reader is not looking at is read once the reader scrolls to it", async () => {
+    const store = createScopedSpaceQueryStore();
+    const channel = fakeChannel(120);
+    await loadPages(store, 2);
+    readerAt(store, null);
+    channel.edit(id(30), "edited elsewhere");
+    channelChanged(store);
+    await vi.waitFor(() => expect(channel.reads).toBe(3));
+    expect(shown(store, 30)).toMatchObject({ content: { text: "message 30" } });
+
+    readerAt(store, 31);
+
+    await vi.waitFor(() => expect(shown(store, 30)).toMatchObject({ content: { text: "edited elsewhere" } }));
+    // The rows below the newest page were read again once, when the reader came to them.
+    expect(channel.reads).toBe(4);
+  });
+});
+
+describe("FE-04: the rows one channel keeps stay bounded", () => {
+  it("a channel open through 900 arrivals keeps a bounded window", async () => {
+    const store = createScopedSpaceQueryStore();
+    const channel = fakeChannel(100);
+    await loadPages(store, 2);
+    let most = 0;
+    for (let arrival = 0; arrival < 900; arrival += 1) {
+      channel.append();
+      await messagesQuery.loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+      most = Math.max(most, entryOf(store).messages.length);
+    }
+    expect(most).toBeLessThanOrEqual(12 * PAGE);
+    const entry = entryOf(store);
+    // Still the newest end, and the history behind it still loads.
+    expect(entry.messages[0].messageId).toBe(id(1000));
+    expect(entry.nextCursor).not.toBeNull();
+  });
+
+  it("paging far up keeps a bounded window, and paging back down reaches the newest", async () => {
+    const store = createScopedSpaceQueryStore();
+    fakeChannel(3_000);
+    await messagesQuery.loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    let most = 0;
+    for (let page = 0; page < 40; page += 1) {
+      await messagesQuery.loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+      most = Math.max(most, entryOf(store).messages.length);
+    }
+    expect(most).toBeLessThanOrEqual(12 * PAGE);
+    expect(entryOf(store).messages.at(-1)?.messageId).toBe(id(3_000 - 41 * PAGE + 1));
+    expect(entryOf(store).hasNewer).toBe(true);
+
+    const loadNewer = (messagesQuery as Record<string, unknown>).loadNewerScopedChannelMessages;
+    if (typeof loadNewer !== "function") throw new Error("loadNewerScopedChannelMessages is missing");
+    for (let page = 0; page < 80 && entryOf(store).hasNewer === true; page += 1) {
+      await loadNewer(store, SPACE_ID, CHANNEL_ID);
+      most = Math.max(most, entryOf(store).messages.length);
+    }
+    expect(most).toBeLessThanOrEqual(12 * PAGE);
+    expect(entryOf(store).hasNewer).toBe(false);
+    expect(entryOf(store).messages[0].messageId).toBe(id(3_000));
+    // Every row between the window's ends is there, in order: nothing was skipped on the way.
+    const indexes = entryOf(store).messages.map((message) => Number.parseInt(message.messageId, 16));
+    expect(indexes).toEqual(indexes.map((_, at) => 3_000 - at));
+  });
+
+  it("far up, a change reads only the rows around the reader; the jump shows the newest", async () => {
+    const store = createScopedSpaceQueryStore();
+    const channel = fakeChannel(2_000);
+    await messagesQuery.loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    for (let page = 0; page < 20; page += 1) {
+      await messagesQuery.loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    }
+    expect(entryOf(store).hasNewer).toBe(true);
+    readerAt(store, 1_000);
+    channel.append();
+    channel.edit(id(1_001), "edited elsewhere");
+    const reads = channel.reads;
+
+    await messagesQuery.loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    await vi.waitFor(() => expect(shown(store, 1_001)?.content).toMatchObject({ text: "edited elsewhere" }));
+    // One read around the reader; the newest page, not shown, is not read.
+    expect(channel.reads).toBe(reads + 1);
+    expect(shown(store, 2_001)).toBeUndefined();
+
+    await messagesQuery.attachScopedChannelNewest(store, SPACE_ID, CHANNEL_ID);
+    expect(entryOf(store)).toMatchObject({ hasNewer: false, status: "ready" });
+    expect(entryOf(store).messages.map((message) => message.messageId)).toEqual(
+      Array.from({ length: PAGE }, (_, at) => id(2_001 - at)),
+    );
+  });
+});
