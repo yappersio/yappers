@@ -8,7 +8,8 @@ mod accepted_contact_route;
 mod account_backup;
 mod account_backup_adoption;
 pub use account_backup_adoption::{
-    AccountBackupAdoptionError, AccountBackupAdoptionRepository, PendingAccountBackupAdoption,
+    AccountBackupAdoptionError, AccountBackupAdoptionRepository, AccountBackupOffer,
+    PendingAccountBackupAdoption,
 };
 mod account_backup_buddies;
 pub use account_backup_buddies::{

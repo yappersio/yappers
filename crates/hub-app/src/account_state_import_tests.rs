@@ -362,3 +362,200 @@ fn a_file_picked_during_restore_is_journaled_unread_for_the_restoring_account_on
         Some(staged)
     );
 }
+
+/// A device restoring from recovery words, and two exports of that account: older, then newer.
+struct RestoreOffers {
+    restoring: HubApp,
+    source_root: RootVaultSession,
+    owner: AccountId,
+    older: Vec<u8>,
+    newer: Vec<u8>,
+    restore_dir: std::path::PathBuf,
+    // Last: the directories outlive the apps open in them.
+    _dirs: [tempfile::TempDir; 2],
+}
+
+fn restore_offers(password: &VaultPassword) -> RestoreOffers {
+    let source_dir = tempfile::tempdir().unwrap();
+    let restore_dir = tempfile::tempdir().unwrap();
+    let source = HubApp::open(Some(source_dir.path())).unwrap();
+    source
+        .create_seeded_account_fixture(WORDS, InitialVaultProtector::Password(password))
+        .unwrap();
+    let source_root = unlock_root(&source, password);
+    let older = source
+        .export_account_state(Some(&source_root), preferences("light"), &mut OsEntropy)
+        .unwrap();
+    let newer = source
+        .export_account_state(Some(&source_root), preferences("dark"), &mut OsEntropy)
+        .unwrap();
+    let restoring = HubApp::open(Some(restore_dir.path())).unwrap();
+    let owner = restoring
+        .import_account(WORDS, InitialVaultProtector::Password(password))
+        .unwrap()
+        .pending()
+        .unwrap()
+        .account_id;
+    drop(source);
+    RestoreOffers {
+        restoring,
+        source_root,
+        owner,
+        older: older.bytes().to_vec(),
+        newer: newer.bytes().to_vec(),
+        restore_dir: restore_dir.path().to_path_buf(),
+        _dirs: [source_dir, restore_dir],
+    }
+}
+
+fn held_restore_backup(app: &HubApp, owner: AccountId) -> Option<Vec<u8>> {
+    app.store()
+        .account_backup_adoptions()
+        .pending(owner)
+        .unwrap()
+        .map(|pending| pending.blob().to_vec())
+}
+
+/// BE-08: friend retrieval tasks offer their copies concurrently while a device restores. Both
+/// offers pass every check before either writes; the newer one commits first and the older one
+/// last. The journal keeps the newer copy, after a reopen too.
+#[test]
+fn concurrent_restore_offers_keep_the_newest_backup_whatever_order_they_commit_in() {
+    let password = VaultPassword::new("concurrent-restore-offers");
+    let offers = restore_offers(&password);
+    let restoring = &offers.restoring;
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (newer_go, newer_wait) = std::sync::mpsc::channel::<()>();
+    let (older_go, older_wait) = std::sync::mpsc::channel::<()>();
+    let (newer_kept, older_kept) = std::thread::scope(|scope| {
+        let ready = ready_tx.clone();
+        let newer_offer = scope.spawn(|| {
+            restoring.offer_retrieved_backup_for_restore_with(&offers.newer, move || {
+                ready.send(()).unwrap();
+                newer_wait.recv().unwrap();
+            })
+        });
+        let ready = ready_tx.clone();
+        let older_offer = scope.spawn(|| {
+            restoring.offer_retrieved_backup_for_restore_with(&offers.older, move || {
+                ready.send(()).unwrap();
+                older_wait.recv().unwrap();
+            })
+        });
+        // Both offers passed every check; neither has written.
+        ready_rx.recv().unwrap();
+        ready_rx.recv().unwrap();
+        newer_go.send(()).unwrap();
+        let newer_kept = newer_offer.join().unwrap().unwrap();
+        older_go.send(()).unwrap();
+        let older_kept = older_offer.join().unwrap().unwrap();
+        (newer_kept, older_kept)
+    });
+    let held = held_restore_backup(restoring, offers.owner);
+    assert!(newer_kept);
+    assert!(
+        held.as_deref() == Some(offers.newer.as_slice()),
+        "the older copy committed last replaced the newer one (older kept: {older_kept})"
+    );
+    assert!(!older_kept);
+    let RestoreOffers {
+        restoring,
+        owner,
+        newer,
+        restore_dir,
+        _dirs,
+        ..
+    } = offers;
+    drop(restoring);
+    let reopened = HubApp::open(Some(&restore_dir)).unwrap();
+    assert_eq!(held_restore_backup(&reopened, owner), Some(newer));
+}
+
+/// BE-08: a served copy replaces only an older one: the same copy again, a copy of the same
+/// version under another ciphertext and an older copy are each kept out, and another account's
+/// copy is refused. A file the person picks replaces whatever is held (the explicit
+/// manual-import contract); a newer served copy then replaces the pick.
+#[test]
+fn restore_offers_keep_equal_conflicting_older_and_foreign_copies_out() {
+    let password = VaultPassword::new("restore-offer-cases");
+    let offers = restore_offers(&password);
+    let restoring = &offers.restoring;
+    let owner = offers.owner;
+    let newer_version = verify_account_backup(&offers.newer, owner)
+        .unwrap()
+        .envelope()
+        .unsigned
+        .metadata
+        .backup_version;
+    let plaintext = offers
+        .source_root
+        .open_account_backup(&offers.newer)
+        .unwrap();
+    let conflicting = offers
+        .source_root
+        .seal_account_backup(
+            newer_version,
+            ACCOUNT_STATE_EXPORT_SCHEMA,
+            &plaintext,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    assert_ne!(conflicting, offers.newer);
+
+    assert!(
+        restoring
+            .offer_retrieved_backup_for_restore(&offers.newer)
+            .unwrap()
+    );
+    assert!(
+        !restoring
+            .offer_retrieved_backup_for_restore(&offers.newer)
+            .unwrap()
+    );
+    assert!(
+        !restoring
+            .offer_retrieved_backup_for_restore(&conflicting)
+            .unwrap()
+    );
+    assert!(
+        !restoring
+            .offer_retrieved_backup_for_restore(&offers.older)
+            .unwrap()
+    );
+    assert_eq!(
+        held_restore_backup(restoring, owner).as_deref(),
+        Some(offers.newer.as_slice())
+    );
+
+    let other_dir = tempfile::tempdir().unwrap();
+    let other = HubApp::open(Some(other_dir.path())).unwrap();
+    other
+        .create_account(InitialVaultProtector::Password(&password))
+        .unwrap();
+    let other_root = unlock_root(&other, &password);
+    let foreign = other
+        .export_account_state(Some(&other_root), preferences("dark"), &mut OsEntropy)
+        .unwrap();
+    assert!(matches!(
+        restoring.offer_retrieved_backup_for_restore(foreign.bytes()),
+        Err(AccountBackupImportError::OwnerMismatch)
+    ));
+    assert_eq!(
+        held_restore_backup(restoring, owner).as_deref(),
+        Some(offers.newer.as_slice())
+    );
+
+    let picked = restoring
+        .stage_account_backup_for_restore(&offers.older)
+        .unwrap();
+    assert_eq!(picked.blob(), offers.older.as_slice());
+    assert!(
+        restoring
+            .offer_retrieved_backup_for_restore(&offers.newer)
+            .unwrap()
+    );
+    assert_eq!(
+        held_restore_backup(restoring, owner).as_deref(),
+        Some(offers.newer.as_slice())
+    );
+}
