@@ -10,6 +10,7 @@ use crate::{
     AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
     LocalAccountActivationError, LocalHubCardError, LocalRootUnlockError, PairingApprovalError,
     PairingBootstrapReport, PairingRootAuthorizationError, PairingRuntimeError,
+    pairing_authorization::approved_offer,
 };
 
 const MAX_BOOTSTRAP_ATTEMPTS: usize = 3;
@@ -51,6 +52,28 @@ impl AccountNetworkSupervisor {
         let preparing_qr = clone_pairing_qr(qr);
         let session_secret = clone_pairing_session_secret(qr);
         let prepared = match tokio::task::spawn_blocking(move || {
+            // SW-17: a code whose device this account already holds, with the same keys, is
+            // an approval that already happened -- one that crashed after its commit. It is
+            // answered as approved, never refused as a reuse; the joiner finishes through
+            // pairing recovery.
+            preparing_qr
+                .validate_shape()
+                .map_err(PairingRuntimeError::from)?;
+            if let Some((manifest_id, authorization_operation_id)) = approved_offer(
+                preparing_app.store(),
+                identity.account_id(),
+                &preparing_qr.offer,
+            )
+            .map_err(PairingApprovalError::from)?
+            {
+                return Ok(PreparedApproval::Approved(PairingBootstrapReport {
+                    account_id: identity.account_id(),
+                    manifest_id,
+                    device_id: preparing_qr.offer.initiator_device_id,
+                    device_generation: preparing_qr.offer.proposed_device_generation,
+                    authorization_operation_id,
+                }));
+            }
             let mut entropy = OsEntropy;
             preparing_app.prepare_local_hub_card_for_active_device(
                 identity,
@@ -68,7 +91,7 @@ impl AccountNetworkSupervisor {
                 now_ms,
                 &mut entropy,
             )?;
-            Ok::<_, AccountPairingApprovalError>(prepared)
+            Ok::<_, AccountPairingApprovalError>(PreparedApproval::Transcript(Box::new(prepared)))
         })
         .await
         {
@@ -78,6 +101,16 @@ impl AccountNetworkSupervisor {
                     .reconcile_pairing_blocking_task(PairingBlockingStage::Preparation, task)
                     .await);
             }
+        };
+        let prepared = match prepared {
+            PreparedApproval::Approved(bootstrap) => {
+                let network_refresh = self.refresh_after_mutation().await?;
+                return Ok(AccountPairingApprovalReport {
+                    bootstrap,
+                    network_refresh,
+                });
+            }
+            PreparedApproval::Transcript(prepared) => prepared,
         };
         let transcript = prepared.transcript().clone();
         let destination = prepared.destination();
@@ -277,6 +310,12 @@ fn clone_pairing_qr(qr: &PairingQrPayload) -> PairingQrPayload {
     }
 }
 
+enum PreparedApproval {
+    /// SW-17: the offered device is already this account's.
+    Approved(PairingBootstrapReport),
+    Transcript(Box<crate::PreparedPairingTranscript>),
+}
+
 #[derive(Debug)]
 enum PairingAuthorizationStageError {
     Authorization(Box<PairingApprovalError>),
@@ -369,6 +408,9 @@ impl From<PairingApprovalError> for AccountPairingApprovalError {
         Self::Approval(Box::new(error))
     }
 }
+
+#[cfg(all(test, windows))]
+mod approver_crash_tests;
 
 #[cfg(test)]
 mod tests {

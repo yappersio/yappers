@@ -928,6 +928,15 @@ impl JoinerPairingAttemptError {
             Self::Recovery(
                 PairingRecoveryError::SourceUnavailable(_) | PairingRecoveryError::NoSource,
             ) => PairingFailureSnapshot::SourceUnavailable,
+            // SW-17: a fresh session that finished through recovery fails as recovery does.
+            Self::Fresh(DevicePairingError::Recovery(error))
+                if matches!(
+                    **error,
+                    PairingRecoveryError::SourceUnavailable(_) | PairingRecoveryError::NoSource
+                ) =>
+            {
+                PairingFailureSnapshot::SourceUnavailable
+            }
             _ => PairingFailureSnapshot::Failed,
         }
     }
