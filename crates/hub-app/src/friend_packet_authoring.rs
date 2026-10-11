@@ -362,15 +362,21 @@ pub(crate) fn validate_local_device(
     Ok(())
 }
 
+/// SW-19: how long a send waits for the account view an evidence write just
+/// made stale to be rebuilt before it fails as unavailable (retryable).
+pub(crate) const ACCOUNT_VIEW_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub(crate) fn require_accepted_contact(
     app: &HubApp,
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<(), FriendPacketAuthoringError> {
+    // SW-19: evidence (a peer's governance after a thaw or a network
+    // restart) drops the stored view until it is rebuilt; a send joins or
+    // runs that rebuild, for a while, instead of failing at once or reading
+    // the stale view.
     let checkpoint = app
-        .store()
-        .account_views()
-        .load_current_checkpoint(local_account)?
+        .current_account_view_within(local_account, ACCOUNT_VIEW_WAIT)?
         .ok_or(FriendPacketAuthoringError::AccountViewUnavailable)?;
     let accepted = checkpoint
         .snapshot

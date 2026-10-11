@@ -50,6 +50,10 @@ use hub_viewbase::{checkpoint::RotatingCheckpointDocument, reducer::reduce_accou
 use crate::HubApp;
 use crate::sync::{AccountDocumentDescriptor, DocumentError, DocumentLimits, SignedOpDocument};
 
+/// SW-19: how often a reader waiting for another's account view rebuild
+/// looks whether it published ([`HubApp::current_account_view_within`]).
+const ACCOUNT_VIEW_REBUILD_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+
 pub(crate) struct PreparedAccountViewPublication {
     pub(crate) evidence: UntrustedAccountViewEvidence,
     pub(crate) checkpoint: Arc<ValidatedAccountViewCheckpoint>,
@@ -192,6 +196,66 @@ impl HubApp {
             self.account_view_refresh_count
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             self.rebuild_account_view(account_id)
+        })
+    }
+
+    /// SW-19: [`Self::current_account_view`] for a caller that must not wait
+    /// long, such as a send: the stored view while it is current, else the
+    /// one rebuild it joins or runs. It waits at most `bound` for another
+    /// reader's rebuild (checking every [`ACCOUNT_VIEW_REBUILD_POLL`]
+    /// whether that one published), and answers `None` when the view is
+    /// still not current then or its rebuild failed. Never the stale view:
+    /// the evidence that made it stale may be a block or an unfriend.
+    pub(crate) fn current_account_view_within(
+        &self,
+        account_id: AccountId,
+        bound: std::time::Duration,
+    ) -> Result<
+        Option<hub_core::account_view::AccountViewCheckpoint>,
+        AccountViewCheckpointStoreError,
+    > {
+        let current = || {
+            self.store()
+                .account_views()
+                .load_current_checkpoint(account_id)
+        };
+        if let Some(checkpoint) = current()? {
+            return Ok(Some(checkpoint));
+        }
+        crate::run_store_work(|| {
+            let gate = Arc::clone(
+                self.account_view_refreshes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .entry(account_id)
+                    .or_default(),
+            );
+            let deadline = std::time::Instant::now() + bound;
+            let _refreshing = loop {
+                match gate.try_lock() {
+                    Ok(guard) => break guard,
+                    Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                        break poisoned.into_inner();
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        // Another reader rebuilds; it may have published.
+                        if let Some(checkpoint) = current()? {
+                            return Ok(Some(checkpoint));
+                        }
+                        if std::time::Instant::now() >= deadline {
+                            return Ok(None);
+                        }
+                        std::thread::sleep(ACCOUNT_VIEW_REBUILD_POLL);
+                    }
+                }
+            };
+            if let Some(checkpoint) = current()? {
+                return Ok(Some(checkpoint));
+            }
+            #[cfg(test)]
+            self.account_view_refresh_count
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            Ok(self.rebuild_account_view(account_id).ok())
         })
     }
 
