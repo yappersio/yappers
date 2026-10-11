@@ -352,6 +352,56 @@ impl Store {
             Some(Index::Pending(_)) | None => Ok(None),
         }
     }
+
+    /// Drops every unsent message, request and receipt the owner's account
+    /// keeps under a device or device generation other than the owner's: each
+    /// was sealed to keys this device no longer holds, so it can never be
+    /// opened or sent again. Another account's rows stay. Returns how many
+    /// rows went; each owner held at most its bounds of them.
+    pub fn drop_pending_sends_of_other_devices(
+        &self,
+        owner: PendingSendOwner,
+    ) -> Result<usize, PendingSendError> {
+        validate_owner(owner)?;
+        let current = owner_prefix(owner);
+        let account = owner.account_id.as_bytes();
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        let mut dropped = 0_usize;
+        for definition in [
+            schema::PENDING_SENDS,
+            schema::PENDING_SEND_REQUESTS,
+            schema::PENDING_SEND_RECEIPTS,
+        ] {
+            let mut table = write.open_table(definition).map_err(StoreError::from)?;
+            let mut stale = Vec::new();
+            for entry in table
+                .range(account.as_slice()..)
+                .map_err(StoreError::from)?
+            {
+                let (key, _) = entry.map_err(StoreError::from)?;
+                let key = key.value();
+                if !key.starts_with(account) {
+                    break;
+                }
+                if key.get(..OWNER_BYTES) != Some(current.as_slice()) {
+                    stale.push(key.to_vec());
+                }
+            }
+            for key in &stale {
+                table.remove(key.as_slice()).map_err(StoreError::from)?;
+            }
+            dropped += stale.len();
+        }
+        if dropped == 0 {
+            write.abort().map_err(StoreError::from)?;
+        } else {
+            write.commit().map_err(StoreError::from)?;
+        }
+        Ok(dropped)
+    }
 }
 
 /// Completes `request` in the write transaction that commits its message:

@@ -328,3 +328,59 @@ fn schema_124_upgrades_to_125_and_keeps_unsent_messages_across_a_restart() {
     );
     audit(store.database()).unwrap();
 }
+
+/// Rows sealed under another generation of this device, or another device
+/// of this account, can never be opened again: dropping them for the
+/// current owner removes their unsent rows, requests and receipts, and
+/// leaves the current owner's rows and another account's rows as they were.
+#[test]
+fn rows_of_another_device_generation_are_dropped_and_the_current_ones_stay() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let current = owner(1, 2, 2);
+    let older = owner(1, 2, 1);
+    let sibling = owner(1, 3, 1);
+    let other_account = owner(4, 2, 1);
+    for (who, byte) in [
+        (current, 70),
+        (older, 71),
+        (sibling, 72),
+        (other_account, 73),
+    ] {
+        store
+            .put_pending_send(who, request(byte), 1_000, &[byte; 8])
+            .unwrap();
+        complete(&store, who, request(byte + 10), space_receipt(byte)).unwrap();
+    }
+
+    let dropped = store.drop_pending_sends_of_other_devices(current).unwrap();
+    // Each of the two stale owners held a row, its request, a receipt and its request.
+    assert_eq!(dropped, 8);
+    for stale in [older, sibling] {
+        assert!(store.pending_sends(stale).unwrap().is_empty());
+        assert_eq!(store.send_receipt(stale, request(81)).unwrap(), None);
+        assert_eq!(store.send_receipt(stale, request(82)).unwrap(), None);
+    }
+    assert_eq!(
+        requests(&store.pending_sends(current).unwrap()),
+        vec![request(70)]
+    );
+    assert_eq!(
+        store.send_receipt(current, request(80)).unwrap(),
+        Some(space_receipt(70))
+    );
+    assert_eq!(
+        requests(&store.pending_sends(other_account).unwrap()),
+        vec![request(73)]
+    );
+    assert_eq!(
+        store.send_receipt(other_account, request(83)).unwrap(),
+        Some(space_receipt(73))
+    );
+    // Nothing more to drop.
+    assert_eq!(
+        store.drop_pending_sends_of_other_devices(current).unwrap(),
+        0
+    );
+    audit(store.database()).unwrap();
+}
