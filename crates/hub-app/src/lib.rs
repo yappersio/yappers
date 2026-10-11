@@ -639,6 +639,11 @@ pub struct HubApp {
     /// DM voice calls and the one-call slot (`docs/design/dm-calls.md`).
     dm_calls: dm_call::DmCallRuntime,
     dm_history_sessions: dm_history::SessionAdmission,
+    /// Bumped when a sibling of the local account showed it holds account state this device
+    /// can only take by pulling (`HubApp::wake_account_sync_from_sibling`); the account sync
+    /// runtime pulls from every sibling at once. A counter on a watch channel, so a burst
+    /// coalesces.
+    account_sync_wakes: tokio::sync::watch::Sender<u64>,
     /// T13: screen sharing in the call this device is in
     /// (`docs/design/screen-share.md`).
     screen_share_runtime: audio_runtime::ScreenShareRuntime,
@@ -783,6 +788,7 @@ impl HubApp {
             scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
             dm_calls: dm_call::DmCallRuntime::default(),
             dm_history_sessions: dm_history::SessionAdmission::default(),
+            account_sync_wakes: tokio::sync::watch::Sender::new(0),
             screen_share_runtime: audio_runtime::ScreenShareRuntime::default(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
             account_maintenance_idle: Mutex::new(BTreeMap::new()),
@@ -915,6 +921,26 @@ impl HubApp {
 
     pub(crate) fn notify_dm_history_changed(&self, account_id: hub_core::ids::AccountId) {
         let _ = self.publish_state_invalidation(account_id, [StateInvalidationScope::DmHistory]);
+    }
+
+    /// A device claiming the local account showed it holds account state this device can
+    /// only take by pulling: it asked under a manifest this device does not hold yet, or
+    /// pushed a relationship lane this device holds no evidence for (P-SIBLING-SYNC). Account
+    /// sync pulls from every sibling now instead of waiting out an idle or failure delay.
+    /// A claim for another account wakes nothing; the runtime spaces the pulls a sibling
+    /// wakes per route, so a peer repeating such requests cannot make it pull more often.
+    pub(crate) fn wake_account_sync_from_sibling(&self, claimed_account: hub_core::ids::AccountId) {
+        if matches!(
+            self.store.local_identity(),
+            Ok(Some(identity)) if identity.account_id() == claimed_account
+        ) {
+            self.account_sync_wakes
+                .send_modify(|generation| *generation = generation.wrapping_add(1));
+        }
+    }
+
+    pub(crate) fn subscribe_account_sync_wakes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.account_sync_wakes.subscribe()
     }
 
     pub(crate) fn notify_dm_history_peer_ready(

@@ -85,6 +85,8 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
         return "Yol değişince";
       case "recovery_coalesced":
         return "Toparlanınca";
+      case "sibling_ahead":
+        return "Başka bir cihazda yenilik olunca";
       default:
         return trigger;
     }

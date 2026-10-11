@@ -348,7 +348,34 @@ impl DeviceCatalogService for DeviceCatalogIngress {
         authority_pages: Vec<ManifestAuthorityPage>,
     ) -> Result<Vec<CatalogPage>, DeviceCatalogServiceError> {
         self.pages(peer, &request, &manifest_authority, &authority_pages)
-            .map_err(|_| DeviceCatalogServiceError::Rejected)
+            .map_err(|_| {
+                self.wake_if_sibling_ahead(&request);
+                DeviceCatalogServiceError::Rejected
+            })
+    }
+}
+
+impl DeviceCatalogIngress {
+    /// A sibling's catalog request is refused unless both devices hold the same manifest. One
+    /// that names a manifest this device does not know comes from a sibling that is ahead --
+    /// it saw a device paired or revoked that this device has not -- and every push it tries
+    /// is refused the same way until this device pulls; so this device pulls now
+    /// (`HubApp::wake_account_sync_from_sibling`). A sibling that is behind names a manifest
+    /// this device holds, and refreshes from it on its own.
+    fn wake_if_sibling_ahead(&self, request: &CatalogRequest) {
+        let unsigned = &request.unsigned;
+        if unsigned.account_id != self.local_manifest.id_body.account_id {
+            return;
+        }
+        if matches!(
+            self.app
+                .store()
+                .manifests()
+                .get_trusted(unsigned.account_id, unsigned.requester_manifest_id),
+            Ok(None)
+        ) {
+            self.app.wake_account_sync_from_sibling(unsigned.account_id);
+        }
     }
 }
 

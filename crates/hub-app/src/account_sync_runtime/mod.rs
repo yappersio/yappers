@@ -199,6 +199,9 @@ pub enum AccountSyncTrigger {
     Interval,
     RouteUpsert,
     RecoveryCoalesced,
+    /// A sibling asked this device under authority it does not hold yet, so this device
+    /// pulls (`HubApp::wake_account_sync_from_sibling`).
+    SiblingAhead,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

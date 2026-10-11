@@ -23,6 +23,10 @@ use super::{DmHistoryError, DmHistorySessionConfig, DmHistorySyncReport, sync_dm
 
 const MAX_ACTIVE: usize = 4;
 const NUDGE_DELAY: Duration = Duration::from_millis(250);
+/// New history for a peer whose last attempt failed retries it this long after that attempt
+/// began, instead of waiting out the whole backoff: history written while a sibling is
+/// unreachable dials it at most this often (P-SIBLING-SYNC).
+const FAILED_NUDGE_SPACING: Duration = Duration::from_secs(5);
 type PeerKey = (DeviceId, u32);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +53,12 @@ struct PeerState {
     due: Instant,
     failures: u8,
     ready_during_attempt: bool,
+    /// When the last attempt began.
+    last_attempt: Option<Instant>,
+    /// The last failure was a confirmed refusal (D7): waited out whatever new history comes.
+    blocked: bool,
+    /// New history arrived while an attempt that may fail ran.
+    nudged_during_attempt: bool,
     status: DmHistoryPeerStatus,
 }
 
@@ -61,6 +71,9 @@ impl PeerState {
             due: Instant::now(),
             failures: 0,
             ready_during_attempt: false,
+            last_attempt: None,
+            blocked: false,
+            nudged_during_attempt: false,
             status: DmHistoryPeerStatus {
                 device_id: key.0,
                 device_generation: key.1,
@@ -73,11 +86,35 @@ impl PeerState {
     }
 
     fn nudge(&mut self) {
-        if !self.pending {
-            self.pending = true;
-            if self.failures == 0 {
+        if self.failures == 0 {
+            if !self.pending {
+                self.pending = true;
                 self.due = Instant::now() + NUDGE_DELAY;
             }
+            return;
+        }
+        // New history is never left waiting for the whole backoff of an earlier failure.
+        self.pending = true;
+        if self.status.syncing {
+            self.nudged_during_attempt = true;
+        } else {
+            self.bring_retry_forward();
+        }
+    }
+
+    /// Moves a failed peer's retry up to [`FAILED_NUDGE_SPACING`] after its last attempt
+    /// began, and at least [`NUDGE_DELAY`] from now, unless a confirmed refusal blocks it.
+    fn bring_retry_forward(&mut self) {
+        if self.blocked {
+            return;
+        }
+        let now = Instant::now();
+        let at = (now + NUDGE_DELAY).max(
+            self.last_attempt
+                .map_or(now, |started| started + FAILED_NUDGE_SPACING),
+        );
+        if at < self.due {
+            self.due = at;
         }
     }
 
@@ -97,12 +134,15 @@ impl PeerState {
         }
         self.failures = self.failures.saturating_add(1);
         self.pending = true;
+        let nudged = std::mem::take(&mut self.nudged_during_attempt);
         if let Some(blocked) = blocked {
+            self.blocked = true;
             self.due = Instant::now() + blocked;
             self.status.syncing = false;
             self.status.error = Some(code);
             return;
         }
+        self.blocked = false;
         let base = retry_delay(self.failures);
         let sample = u32::from_le_bytes(
             self.status.device_id.as_bytes()[..4]
@@ -115,10 +155,14 @@ impl PeerState {
         self.due = Instant::now() + delay;
         self.status.syncing = false;
         self.status.error = Some(code);
+        if nudged {
+            self.bring_retry_forward();
+        }
     }
 
     fn peer_ready(&mut self) {
         self.ready_during_attempt |= self.status.syncing;
+        self.blocked = false;
         self.failures = 0;
         self.status.error = None;
         self.pending = true;
@@ -127,6 +171,8 @@ impl PeerState {
 
     fn begin_attempt(&mut self) {
         self.ready_during_attempt = false;
+        self.nudged_during_attempt = false;
+        self.last_attempt = Some(Instant::now());
         self.pending = false;
         self.status.syncing = true;
     }
@@ -135,6 +181,8 @@ impl PeerState {
         let progressed = report.cursor > self.status.cursor || report.head != self.status.head;
         if report.converged || progressed {
             self.failures = 0;
+            self.blocked = false;
+            self.nudged_during_attempt = false;
         }
         self.status.cursor = report.cursor;
         self.status.head = report.head;
@@ -154,6 +202,8 @@ impl PeerState {
         // The session emits this variant only for a durable incoming cursor or a peer's
         // acknowledged outgoing cursor advance. Queuing a page alone is never progress.
         self.failures = 0;
+        self.blocked = false;
+        self.nudged_during_attempt = false;
         self.status.cursor = report.cursor;
         self.status.head = report.head;
         self.status.syncing = false;
@@ -314,6 +364,7 @@ fn reconcile(
                 state.pending = true;
                 state.due = Instant::now();
                 state.failures = 0;
+                state.blocked = false;
                 state.status.error = None;
                 if let Some(handle) = handles.get(&key) {
                     handle.abort();
@@ -594,12 +645,44 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn retry_nudges_preserve_backoff_and_route_replacement_clears_it() {
+    async fn new_history_brings_a_failed_retry_forward_spaced_and_route_replacement_clears_it() {
         let (key, mut peer) = state(12);
+        // A first failure retries sooner than the spacing: new history leaves it alone.
+        peer.begin_attempt();
         peer.fail("unavailable");
         let due = peer.due;
         peer.nudge();
         assert_eq!(peer.due, due);
+        for _ in 0..8 {
+            tokio::time::advance(peer.due - Instant::now()).await;
+            peer.begin_attempt();
+            peer.fail("unavailable");
+        }
+        let started = Instant::now();
+        assert!(peer.due >= started + Duration::from_secs(128));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        for _ in 0..100 {
+            peer.nudge();
+        }
+        assert_eq!(
+            peer.due,
+            started + FAILED_NUDGE_SPACING,
+            "new history retries a long-failed peer once, spaced from its last attempt"
+        );
+        // History written during an attempt that then fails keeps the spaced retry.
+        tokio::time::advance(peer.due - Instant::now()).await;
+        let started = Instant::now();
+        peer.begin_attempt();
+        peer.nudge();
+        peer.fail("unavailable");
+        assert_eq!(peer.due, started + FAILED_NUDGE_SPACING);
+        // A confirmed refusal is waited out whatever history comes.
+        peer.begin_attempt();
+        peer.fail_at("peer_needs_update", Some(Duration::from_secs(3600)));
+        let blocked = peer.due;
+        peer.nudge();
+        assert_eq!(peer.due, blocked);
+        let due = peer.due;
         let mut states = BTreeMap::from([(key, peer)]);
         assert!(ready_peers(&states, &BTreeSet::new()).is_empty());
         tokio::time::advance(due - Instant::now()).await;

@@ -86,6 +86,8 @@ export const diagnosticsMessages = {
         return "After a route change";
       case "recovery_coalesced":
         return "After recovering";
+      case "sibling_ahead":
+        return "When another device had news";
       default:
         return trigger;
     }

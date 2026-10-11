@@ -111,6 +111,26 @@ impl ManifestRefreshIngress {
         }
     }
 
+    /// A same-account requester naming a manifest this device does not hold is a sibling
+    /// that is ahead; it cannot be answered until this device pulls, so it pulls now (see
+    /// `DeviceCatalogIngress`'s check of the same).
+    fn wake_if_sibling_ahead(&self, request: &ManifestRefreshRequest) {
+        let unsigned = &request.unsigned;
+        if unsigned.requester_account != unsigned.responder_account {
+            return;
+        }
+        if matches!(
+            self.app
+                .store()
+                .manifests()
+                .get_trusted(unsigned.requester_account, unsigned.requester_manifest_id),
+            Ok(None)
+        ) {
+            self.app
+                .wake_account_sync_from_sibling(unsigned.requester_account);
+        }
+    }
+
     fn prepare(
         &self,
         peer: AuthenticatedTransportPeer,
@@ -562,7 +582,11 @@ impl ManifestRefreshService for ManifestRefreshIngress {
         tokio::task::spawn_blocking(move || {
             let _peer_guard = peer_guard;
             let _permit = permit;
-            ingress.prepare(peer, &request)
+            let prepared = ingress.prepare(peer, &request);
+            if prepared.is_err() {
+                ingress.wake_if_sibling_ahead(&request);
+            }
+            prepared
         })
         .await
         .map_err(|_| ManifestRefreshServiceError::Rejected)?

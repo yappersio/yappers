@@ -1,3 +1,33 @@
+//! When this device syncs its account with each sibling (P-SIBLING-SYNC,
+//! `docs/design/proposals/P-SIBLING-SYNC.md`): event-driven wakes, a pull on every wake, and a
+//! slow anti-entropy pass as the safety net.
+//!
+//! - A pass with a sibling is an exchange: whichever device starts it, both end with the
+//!   union. So a change made here reaches an online sibling by this device starting a pass
+//!   with it.
+//! - **Wakes.** A change of the local account view (`AccountProjection`, whether authored
+//!   here or brought by another sibling's pass) wakes every route; so does a sibling that
+//!   showed it holds what this device can only take by pulling
+//!   (`HubApp::wake_account_sync_from_sibling`: it asked under a manifest this device does
+//!   not hold, or pushed a relationship lane this device holds no evidence for). A woken
+//!   route starts [`WAKE_DEBOUNCE`] after the burst's first wake, whatever idle or failure
+//!   delay it was waiting out; a woken route whose last pass failed waits until
+//!   [`FAILED_ROUTE_WAKE_SPACING`] after that pass started, so changes made while a sibling
+//!   is unreachable dial it at most that often; and a route woken by a sibling starts no
+//!   sooner than [`SIBLING_WAKE_SPACING`] after its last pass started, so a peer repeating
+//!   such requests cannot make this device pull more often. A wake is never lost: one that
+//!   lands while its route runs queues a rerun.
+//! - **Coalescing.** One pass per route runs at a time, and at most one rerun stays queued
+//!   behind it, however many wakes land meanwhile: a burst of changes takes at most two
+//!   passes per route.
+//! - **Only failures back off**: [`FAILURE_RETRY_BASE`] doubled per consecutive failure up to
+//!   [`FAILURE_RETRY_CAP`], with a per-route spread. A pass that did not fail clears it.
+//! - **Anti-entropy.** A pass that found nothing to exchange leaves the route idle until the
+//!   next anti-entropy pass ([`idle_resync_delay`]: ten intervals, at most five minutes, and
+//!   never longer after more quiet passes). Wakes never wait for it; it only catches what no
+//!   wake announced. An idle route costs one catalog exchange per that delay and no work per
+//!   change ever made.
+
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     future::Future,
@@ -23,6 +53,17 @@ use super::{
 };
 
 const MAX_ROUTES_PER_BATCH: usize = 4;
+/// The wait before the first retry of a failed pass; each further consecutive failure doubles
+/// it, up to [`FAILURE_RETRY_CAP`].
+const FAILURE_RETRY_BASE: Duration = Duration::from_secs(2);
+const FAILURE_RETRY_CAP: Duration = Duration::from_secs(300);
+/// How long after the first wake of a burst a woken route starts its pass, so the burst takes
+/// one pass.
+const WAKE_DEBOUNCE: Duration = Duration::from_millis(250);
+/// The least time between the start of a route's failed pass and a pass a wake starts.
+const FAILED_ROUTE_WAKE_SPACING: Duration = Duration::from_secs(5);
+/// The least time between the start of a route's pass and a pass a sibling's wake starts.
+const SIBLING_WAKE_SPACING: Duration = Duration::from_secs(5);
 
 static PASS_FAILURE_WARNINGS: crate::account_sync::WarnRateLimit<(
     AccountSyncFailureClass,
@@ -43,6 +84,7 @@ pub(super) fn spawn_runtime(
     observation_actor: Arc<crate::device_connection_observations::ObservationActor>,
 ) -> Result<JoinHandle<()>, AccountSyncRuntimeError> {
     let routes = initial_route_map(initial_routes)?;
+    let sibling_wakes = app.subscribe_account_sync_wakes();
     Ok(tokio::spawn(run_runtime(
         Arc::downgrade(&app),
         endpoint,
@@ -52,6 +94,7 @@ pub(super) fn spawn_runtime(
             routes,
             config,
             state_rx,
+            sibling_wakes,
             command_rx,
             snapshots,
             observation_actor,
@@ -74,12 +117,57 @@ fn initial_route_map(
     Ok(indexed)
 }
 
+/// The anti-entropy delay of a route whose last pass found nothing to exchange: ten
+/// intervals, at most five minutes, and never less than one interval. Fixed: quiet passes
+/// never lengthen it.
+fn idle_resync_delay(interval: Duration) -> Duration {
+    interval
+        .saturating_mul(10)
+        .min(Duration::from_secs(300))
+        .max(interval)
+}
+
+/// The wait before retrying a route after its `attempts`th consecutive failed pass, spread
+/// per route by up to a quarter, so siblings that failed together do not retry in step.
+fn failure_retry_delay(key: RouteKey, attempts: u8) -> Duration {
+    let delay = crate::backoff::capped_doubling(
+        u32::from(attempts),
+        FAILURE_RETRY_BASE,
+        8,
+        FAILURE_RETRY_CAP,
+    );
+    let sample = u32::from_le_bytes(
+        key.1.as_bytes()[..4]
+            .try_into()
+            .expect("device id is 32 bytes"),
+    );
+    let spread_ms = u64::try_from(delay.as_millis() / 4).unwrap_or(u64::MAX);
+    let jitter_ms =
+        u64::from(sample.wrapping_add(u32::from(attempts))) % spread_ms.saturating_add(1);
+    delay
+        .saturating_add(Duration::from_millis(jitter_ms))
+        .min(FAILURE_RETRY_CAP)
+}
+
+/// A wake of a route: the earliest start of its pass, and what woke it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Wake {
+    at: Instant,
+    trigger: AccountSyncTrigger,
+}
+
 #[derive(Default)]
 struct PendingRoutes {
     queue: VecDeque<RouteKey>,
     membership: BTreeSet<RouteKey>,
+    /// Consecutive failed passes and the earliest retry.
     failures: BTreeMap<RouteKey, (u8, Instant)>,
+    /// The next anti-entropy pass of a route whose last pass found nothing to exchange.
     idle_until: BTreeMap<RouteKey, Instant>,
+    /// Woken routes: a wake's start replaces the idle and failure delays.
+    woken: BTreeMap<RouteKey, Wake>,
+    /// When each route's last pass started.
+    last_started: BTreeMap<RouteKey, Instant>,
     activity_generations: BTreeMap<RouteKey, u64>,
 }
 
@@ -96,11 +184,15 @@ impl PendingRoutes {
         self.membership.remove(&key);
         self.failures.remove(&key);
         self.idle_until.remove(&key);
+        self.woken.remove(&key);
+        self.last_started.remove(&key);
         self.activity_generations.remove(&key);
     }
 
+    /// The route's destination changed: nothing it waited for still applies.
     fn succeeded(&mut self, key: RouteKey) {
         self.failures.remove(&key);
+        self.woken.remove(&key);
         self.reset_idle(key);
     }
 
@@ -114,7 +206,48 @@ impl PendingRoutes {
         *generation = generation.wrapping_add(1);
     }
 
-    fn completed(&mut self, key: RouteKey, generation: u64, idle: bool, base: Duration) {
+    /// Wakes `key` and queues it: its pass starts [`WAKE_DEBOUNCE`] after `not_before` (or
+    /// at an earlier wake of the same burst, which starts after it too), whatever idle or
+    /// failure delay it waited out; but no sooner than [`FAILED_ROUTE_WAKE_SPACING`] after the
+    /// start of its last pass when that pass failed, nor [`SIBLING_WAKE_SPACING`] after it
+    /// when a sibling woke it.
+    fn wake(&mut self, key: RouteKey, not_before: Instant, trigger: AccountSyncTrigger) {
+        self.reset_idle(key);
+        let mut at = not_before + WAKE_DEBOUNCE;
+        let spacing = if trigger == AccountSyncTrigger::SiblingAhead {
+            Some(SIBLING_WAKE_SPACING)
+        } else {
+            self.failures
+                .contains_key(&key)
+                .then_some(FAILED_ROUTE_WAKE_SPACING)
+        };
+        if let Some(spacing) = spacing
+            && let Some(started) = self.last_started.get(&key)
+        {
+            at = at.max(*started + spacing);
+        }
+        self.woken
+            .entry(key)
+            .and_modify(|wake| {
+                if at < wake.at {
+                    *wake = Wake { at, trigger };
+                }
+            })
+            .or_insert(Wake { at, trigger });
+        self.queue([key]);
+    }
+
+    /// An explicit request for a pass now (a route upsert), queued at once: the pass covers
+    /// any wake still waiting for its debounce or spacing. A failure backoff still holds it.
+    fn prompt(&mut self, key: RouteKey) {
+        self.reset_idle(key);
+        if !self.failures.contains_key(&key) {
+            self.woken.remove(&key);
+        }
+        self.queue([key]);
+    }
+
+    fn completed(&mut self, key: RouteKey, generation: u64, idle: bool, interval: Duration) {
         self.failures.remove(&key);
         // A mutation/upsert queued in flight belongs to a newer activity
         // generation. Its rerun must not inherit the old pass's idle delay.
@@ -122,36 +255,42 @@ impl PendingRoutes {
             return;
         }
         if idle {
-            let delay = base
-                .saturating_mul(10)
-                .min(Duration::from_secs(300))
-                .max(base);
-            self.idle_until.insert(key, Instant::now() + delay);
+            self.idle_until
+                .insert(key, Instant::now() + idle_resync_delay(interval));
         } else {
             self.reset_idle(key);
         }
     }
 
     fn ready_at(&self, key: RouteKey) -> Option<Instant> {
-        self.failures
+        let delayed = self
+            .failures
             .get(&key)
             .map(|(_, deadline)| *deadline)
             .into_iter()
             .chain(self.idle_until.get(&key).copied())
-            .max()
+            .max();
+        match (self.woken.get(&key), delayed) {
+            (Some(wake), Some(delayed)) => Some(wake.at.min(delayed)),
+            (Some(wake), None) => Some(wake.at),
+            (None, delayed) => delayed,
+        }
     }
 
-    fn failed(&mut self, key: RouteKey, base: Duration) {
+    /// A failed pass: its retry follows the failure backoff alone.
+    fn failed(&mut self, key: RouteKey) {
+        self.idle_until.remove(&key);
         let attempts = self
             .failures
             .get(&key)
             .map_or(1, |(attempts, _)| attempts.saturating_add(1));
-        let delay = base
-            .max(Duration::from_secs(1))
-            .saturating_mul(1_u32 << u32::from(attempts.saturating_sub(1)).min(8))
-            .min(Duration::from_secs(300));
-        self.failures
-            .insert(key, (attempts, Instant::now() + delay));
+        self.failures.insert(
+            key,
+            (
+                attempts,
+                Instant::now() + failure_retry_delay(key, attempts),
+            ),
+        );
     }
 
     fn retry_deadline(&self) -> Option<Instant> {
@@ -162,11 +301,13 @@ impl PendingRoutes {
             .min()
     }
 
+    /// Takes the queued routes that may start now, at most a batch, each with the trigger
+    /// of the wake that started it, if one did.
     fn take_available(
         &mut self,
         routes: &BTreeMap<RouteKey, AccountSyncRoute>,
         active: &BTreeSet<RouteKey>,
-    ) -> Vec<AccountSyncRoute> {
+    ) -> Vec<(AccountSyncRoute, Option<AccountSyncTrigger>)> {
         let available = MAX_ROUTES_PER_BATCH.saturating_sub(active.len());
         let mut selected = Vec::with_capacity(available);
         let mut remaining_scans = self.queue.len();
@@ -179,10 +320,8 @@ impl PendingRoutes {
                 self.queue.push_back(key);
                 continue;
             }
-            if self
-                .ready_at(key)
-                .is_some_and(|deadline| deadline > Instant::now())
-            {
+            let now = Instant::now();
+            if self.ready_at(key).is_some_and(|deadline| deadline > now) {
                 self.queue.push_back(key);
                 continue;
             }
@@ -190,7 +329,9 @@ impl PendingRoutes {
                 continue;
             }
             if let Some(route) = routes.get(&key) {
-                selected.push(route.clone());
+                let wake = self.woken.remove(&key);
+                self.last_started.insert(key, now);
+                selected.push((route.clone(), wake.map(|wake| wake.trigger)));
             }
         }
         selected
@@ -201,6 +342,7 @@ struct RuntimeInputs {
     routes: BTreeMap<RouteKey, AccountSyncRoute>,
     config: AccountSyncRuntimeConfig,
     state_rx: broadcast::Receiver<StateInvalidation>,
+    sibling_wakes: watch::Receiver<u64>,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<AccountSyncRuntimeSnapshot>>,
     observation_actor: Arc<crate::device_connection_observations::ObservationActor>,
@@ -217,10 +359,12 @@ async fn run_runtime(
         mut routes,
         config,
         mut state_rx,
+        mut sibling_wakes,
         mut command_rx,
         snapshots,
         observation_actor,
     } = inputs;
+    let mut sibling_wakes_open = true;
     let mut syncs = JoinSet::<SyncCompletion>::new();
     let mut task_owners = BTreeMap::new();
     let mut cancellations = BTreeMap::new();
@@ -261,11 +405,10 @@ async fn run_runtime(
                         if changed {
                             pending.succeeded(key);
                         }
-                        pending.reset_idle(key);
                         routes.insert(key, *route);
                         // Reconcile doubles as the local-mutation nudge. A no-op sync emits no
                         // account-state notification, so the reciprocal reconciliation stops.
-                        pending.queue([key]);
+                        pending.prompt(key);
                         if changed && active_routes.contains(&key) {
                             cancelled_routes.insert(key);
                             if let Some(cancel) = cancellations.get(&key) {
@@ -324,8 +467,10 @@ async fn run_runtime(
                     // Keep one coalesced rerun queued even when this route is currently
                     // syncing. Otherwise an account mutation that lands in-flight is lost
                     // when the active attempt completes from its older snapshot.
-                    for key in routes.keys().copied() { pending.reset_idle(key); }
-                    pending.queue(routes.keys().copied());
+                    let now = Instant::now();
+                    for key in routes.keys().copied() {
+                        pending.wake(key, now, AccountSyncTrigger::AccountMutation);
+                    }
                     spawn_available_routes(
                         &mut syncs,
                         &mut task_owners,
@@ -343,8 +488,10 @@ async fn run_runtime(
                 }
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    for key in routes.keys().copied() { pending.reset_idle(key); }
-                    pending.queue(routes.keys().copied());
+                    let now = Instant::now();
+                    for key in routes.keys().copied() {
+                        pending.wake(key, now, AccountSyncTrigger::AccountMutation);
+                    }
                     spawn_available_routes(
                         &mut syncs,
                         &mut task_owners,
@@ -364,6 +511,35 @@ async fn run_runtime(
                     abort_all_and_join(&mut syncs).await;
                     return;
                 },
+            },
+            // A sibling holds what this device can only take by pulling: pull from every
+            // sibling, each route spaced from its last pass.
+            changed = sibling_wakes.changed(), if sibling_wakes_open => match changed {
+                Ok(()) => {
+                    tracing::debug!(
+                        local = %short_device(identity.device_id()),
+                        "account sync: a sibling is ahead"
+                    );
+                    let now = Instant::now();
+                    for key in routes.keys().copied() {
+                        pending.wake(key, now, AccountSyncTrigger::SiblingAhead);
+                    }
+                    spawn_available_routes(
+                        &mut syncs,
+                        &mut task_owners,
+                        &mut cancellations,
+                        &app,
+                        &endpoint,
+                        identity,
+                        &local_device,
+                        &routes,
+                        &mut pending,
+                        &mut active_routes,
+                        config.attempt_timeout,
+                        AccountSyncTrigger::SiblingAhead,
+                    );
+                }
+                Err(_) => sibling_wakes_open = false,
             },
             _ = interval.tick() => {
                 pending.queue(routes.keys().copied());
@@ -431,12 +607,30 @@ async fn run_runtime(
                                 );
                             }
                             if completion.report.failed != 0 {
-                                pending.failed(completion.key, config.interval);
+                                pending.failed(completion.key);
                             } else {
                                 pending.completed(completion.key, completion.activity_generation,
                                     completion.report.changed_routes == 0,
                                     config.interval);
                             }
+                            tracing::debug!(
+                                local = %short_device(identity.device_id()),
+                                peer = %short_device(completion.key.1),
+                                trigger = ?completion.trigger,
+                                succeeded = completion.report.succeeded,
+                                deferred = completion.report.deferred,
+                                failed = completion.report.failed,
+                                changed = completion.report.changed_routes,
+                                catalog_failure = completion.report.last_catalog_failure,
+                                device_sync_failure = ?completion.report.last_device_sync_failure,
+                                local_state_failure = completion.report.last_local_state_failure,
+                                peer_governance_failure =
+                                    completion.report.last_peer_governance_failure,
+                                retry_in_ms = pending.ready_at(completion.key).map(|at| {
+                                    at.saturating_duration_since(Instant::now()).as_millis()
+                                }),
+                                "account sync: pass completed"
+                            );
                             snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
                                 trigger: completion.trigger,
                                 report: completion.report,
@@ -454,7 +648,7 @@ async fn run_runtime(
                             active_routes.remove(&key);
                             let cancelled = cancelled_routes.remove(&key);
                             if !cancelled {
-                                pending.failed(key, config.interval);
+                                pending.failed(key);
                                 snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
                                     trigger,
                                     report: runtime_task_failure_report(1),
@@ -510,6 +704,14 @@ async fn run_runtime(
     }
 }
 
+/// The first four bytes of a device id, for diagnostics.
+fn short_device(device: hub_core::ids::DeviceId) -> String {
+    device.as_bytes()[..4]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 async fn wait_retry_deadline(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -541,8 +743,15 @@ fn spawn_available_routes(
     if selected.is_empty() {
         return;
     }
-    for route in selected {
+    for (route, woken_by) in selected {
+        let trigger = woken_by.unwrap_or(trigger);
         let key = route.key();
+        tracing::debug!(
+            local = %short_device(identity.device_id()),
+            peer = %short_device(key.1),
+            ?trigger,
+            "account sync: pass started"
+        );
         let activity_generation = pending.activity_generation(key);
         let inserted = active_routes.insert(key);
         debug_assert!(inserted);
@@ -672,6 +881,13 @@ async fn sync_routes(
                 let detail = failure_detail(class, &error);
                 if PASS_FAILURE_WARNINGS.admit((class, detail), Instant::now()) {
                     tracing::warn!(
+                        class = class.name(),
+                        detail,
+                        ?error,
+                        "account sync: pass failed"
+                    );
+                } else {
+                    tracing::debug!(
                         class = class.name(),
                         detail,
                         ?error,
