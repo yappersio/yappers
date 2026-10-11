@@ -564,6 +564,61 @@ fn timeline_orders_backfill_by_created_at() {
     Store::open(Some(directory.path())).unwrap();
 }
 
+/// OR-12: a DM dated more than `ALLOWED_CLOCK_SKEW_MS` ahead of this device's clock is archived
+/// but listed only once it is due, so it never sorts last for good meanwhile; one dated within
+/// the skew lists at once.
+#[test]
+fn a_dm_dated_ahead_lists_only_once_it_is_due() {
+    use hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    const NOW_MS: u64 = 20_000;
+    const HOUR_MS: u64 = 3_600_000;
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(160);
+    let account = test_account(160);
+    let peer = test_account(161);
+    for (marker, created_at_ms) in [
+        (61, NOW_MS),
+        (62, NOW_MS + HOUR_MS),
+        (63, NOW_MS + ALLOWED_CLOCK_SKEW_MS),
+    ] {
+        let mut packet = envelope(
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Incoming,
+            marker,
+        );
+        packet.created_at_ms = created_at_ms;
+        refresh_packet_id(&mut packet);
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Incoming,
+            &packet,
+            b"dated",
+            NOW_MS + u64::from(marker),
+        )
+        .unwrap();
+    }
+    let listed = |now_ms: u64| {
+        store
+            .message_archive()
+            .page_at(account, peer, None, 10, now_ms)
+            .unwrap()
+            .messages
+            .iter()
+            .map(super::super::ArchivedMessage::created_at_ms)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(NOW_MS), [NOW_MS + ALLOWED_CLOCK_SKEW_MS, NOW_MS]);
+    assert_eq!(
+        listed(NOW_MS + HOUR_MS - ALLOWED_CLOCK_SKEW_MS),
+        [NOW_MS + HOUR_MS, NOW_MS + ALLOWED_CLOCK_SKEW_MS, NOW_MS]
+    );
+}
+
 #[test]
 fn log_keeps_one_row_per_subject() {
     let directory = tempfile::tempdir().unwrap();

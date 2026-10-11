@@ -95,6 +95,9 @@ mod denial_tests;
 // count and which attachments each message references, derived once from
 // what it decrypts and kept beside the content index.
 mod derived;
+// OR-3: shows content dated ahead of this device's clock once it is due,
+// beside each scoped session runtime.
+mod due_content;
 #[cfg(test)]
 mod end_to_end_tests;
 // ADR 0055 plan slice S17b: the issuing device's dialable address a scoped
@@ -4166,6 +4169,36 @@ impl ScopedRoomUseCases {
             .owner(room_id)
             .map_err(|_| ScopedRoomError::RoomLockUnavailable)?;
         Ok(governance::room_owner(&self.app, room_id, lock))
+    }
+
+    /// OR-3: shows what `room_id` holds back as dated ahead of this
+    /// device's clock and is due now (`index::release_due_held`), under the
+    /// room's lock.
+    pub(crate) fn release_due_content(&self, room_id: RoomId) -> Result<(), ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        index::release_due_held(&self.app, room_id)
+    }
+
+    /// OR-3: notes, for every room this device stores, the earliest time its
+    /// index holds content back until, so a release runs once it is due --
+    /// read once as the due-content task starts (`due_content`).
+    pub(super) fn seed_due_content(&self) -> Result<(), ScopedRoomError> {
+        for room_id in self.app.store().room_scoped_known_rooms()? {
+            if let Some(created_at_ms) = index::next_due(self.app.store(), room_id)? {
+                self.app
+                    .scoped_room_runtime
+                    .note_content_due(room_id, created_at_ms);
+            }
+        }
+        Ok(())
+    }
+
+    /// OR-3: the rooms holding content back that is due at this device's
+    /// clock.
+    pub(super) fn due_content_rooms(&self) -> Result<Vec<RoomId>, ScopedRoomError> {
+        let now_ms = governance::content_clock_ms(&self.app)?;
+        Ok(self.app.scoped_room_runtime.content_due_rooms(now_ms))
     }
 
     /// Commits one freshly authored operation and its companion channel

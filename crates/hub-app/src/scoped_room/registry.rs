@@ -602,6 +602,10 @@ pub(crate) struct ScopedRoomRuntime {
     /// ADR 0055 plan slice S46g: per room, how many operations its pending
     /// buffer ever dropped unadmitted; see [`Self::pending_drops`].
     pending_drops: Mutex<BTreeMap<RoomId, u64>>,
+    /// OR-3: per room, the earliest signed time of the content its index
+    /// holds back as dated ahead, as far as this app knows; see
+    /// [`Self::note_content_due`].
+    content_due: Mutex<BTreeMap<RoomId, u64>>,
     /// ADR 0055 plan slice S37c: the local account's Space directory, folded
     /// from the account view it was read from; see
     /// [`super::ScopedRoomUseCases::space_directory`].
@@ -1182,6 +1186,59 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         drops.get(&room_id).copied().unwrap_or(0)
+    }
+
+    /// OR-3: `room_id`'s index holds content back until `created_at_ms`
+    /// (`super::index::ContentStanding::NotDue`): the room's earliest such
+    /// time is kept, so a release runs once it is due.
+    pub(super) fn note_content_due(&self, room_id: RoomId, created_at_ms: u64) {
+        let mut due = self
+            .content_due
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        due.entry(room_id)
+            .and_modify(|earliest| *earliest = (*earliest).min(created_at_ms))
+            .or_insert(created_at_ms);
+    }
+
+    /// OR-3: `room_id`'s earliest held-back time as the store gives it after
+    /// a release, `None` once it holds none.
+    pub(super) fn set_content_due(&self, room_id: RoomId, created_at_ms: Option<u64>) {
+        let mut due = self
+            .content_due
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match created_at_ms {
+            Some(created_at_ms) => {
+                due.insert(room_id, created_at_ms);
+            }
+            None => {
+                due.remove(&room_id);
+            }
+        }
+    }
+
+    /// OR-3: whether `room_id` holds content back that is due at `now_ms`:
+    /// dated at most `ALLOWED_CLOCK_SKEW_MS` past it.
+    pub(super) fn content_due_by(&self, room_id: RoomId, now_ms: u64) -> bool {
+        let bound = now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+        self.content_due
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&room_id)
+            .is_some_and(|earliest| *earliest <= bound)
+    }
+
+    /// OR-3: the rooms holding content back that is due at `now_ms`.
+    pub(super) fn content_due_rooms(&self, now_ms: u64) -> Vec<RoomId> {
+        let bound = now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+        self.content_due
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(_, earliest)| **earliest <= bound)
+            .map(|(room_id, _)| *room_id)
+            .collect()
     }
 
     /// ADR 0055 plan slice S37g: remembers how this device's last digest
