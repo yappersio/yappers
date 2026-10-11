@@ -183,6 +183,10 @@ const MAX_RECOMPUTE_ROWS: usize = 5;
 /// How many chain positions or epoch rows one fallout step reads at once.
 const FALLOUT_READ_ROWS: usize = 64;
 
+/// How many touch rows below an edit that stops taking effect while it wins its message are
+/// walked for the next winner before a recount is queued instead (BE-09).
+pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
+
 /// The content index's own version (design section 3.3, "index version
 /// stamp", ADR 0055 plan slice S46e): bumped whenever a change to the lane
 /// profile, the content fingerprint or the content judge would make an index
@@ -1443,6 +1447,9 @@ pub(super) struct Rows<'a> {
     pub(super) bounded_budget: Option<std::cell::Cell<usize>>,
     #[cfg(test)]
     permission_row_counter: Option<&'a std::sync::atomic::AtomicUsize>,
+    /// Touch rows this batch read (BE-09): what an edit's aggregation costs.
+    #[cfg(test)]
+    touch_row_counter: Option<&'a std::sync::atomic::AtomicUsize>,
     mirror: Option<(
         &'a hub_store::MirrorCustodySourceSnapshot,
         u64,
@@ -1466,6 +1473,8 @@ impl<'a> Rows<'a> {
         Self {
             #[cfg(test)]
             permission_row_counter: None,
+            #[cfg(test)]
+            touch_row_counter: None,
             bounded_budget: None,
             room_id,
             mirror: None,
@@ -1497,6 +1506,8 @@ impl<'a> Rows<'a> {
     }
 
     pub(super) fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>, ScopedRoomError> {
+        #[cfg(test)]
+        self.note_touch_rows(table, 1);
         if let Some(written) = self.writes.get(&(table, key.to_vec())) {
             return Ok(written.clone());
         }
@@ -1585,6 +1596,8 @@ impl<'a> Rows<'a> {
         if let Some(counter) = self.permission_row_counter {
             counter.fetch_add(rows.len(), std::sync::atomic::Ordering::Relaxed);
         }
+        #[cfg(test)]
+        self.note_touch_rows(table, rows.len());
         Ok(rows)
     }
 
@@ -1644,6 +1657,8 @@ impl<'a> Rows<'a> {
             if let Some(counter) = self.permission_row_counter {
                 counter.fetch_add(rows.len(), std::sync::atomic::Ordering::Relaxed);
             }
+            #[cfg(test)]
+            self.note_touch_rows(table, rows.len());
             let Some((key, value)) = rows.pop() else {
                 return Ok(overlay);
             };
@@ -1672,6 +1687,16 @@ impl<'a> Rows<'a> {
             }
         }
         Ok(overlay)
+    }
+
+    /// Counts `rows` read of `table` when it is the touch table (BE-09).
+    #[cfg(test)]
+    fn note_touch_rows(&self, table: Table, rows: usize) {
+        if table == Table::Touches
+            && let Some(counter) = self.touch_row_counter
+        {
+            counter.fetch_add(rows, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     pub(super) fn put(&mut self, table: Table, key: &[u8], value: Vec<u8>) {
@@ -2057,6 +2082,7 @@ impl<'a> IndexBatch<'a> {
         #[cfg(test)]
         let rows = Rows {
             permission_row_counter: Some(&app.scoped_room_runtime.index_knobs().permission_rows),
+            touch_row_counter: Some(&app.scoped_room_runtime.index_knobs().touch_rows),
             ..rows
         };
         Self {
@@ -3310,9 +3336,21 @@ impl<'a> IndexBatch<'a> {
             }
             None => (Join::Unknown, false),
         };
+        let key = touches_key(target, row.kind.code(), row.created_at_ms, operation_id);
+        // An edit or tombstone stored again moves its message row only by what its own effect
+        // changes (BE-09).
+        let had_effect = if matches!(row.kind, ContentKind::Edit | ContentKind::Tombstone) {
+            self.rows
+                .get(Table::Touches, &key)?
+                .map(|raw| TouchRow::decode(&raw))
+                .transpose()?
+                .is_some_and(|touch| touch.effect)
+        } else {
+            false
+        };
         self.rows.put(
             Table::Touches,
-            &touches_key(target, row.kind.code(), row.created_at_ms, operation_id),
+            &key,
             TouchRow { joined, effect }.encode(row),
         );
         let mut value = target.as_bytes().to_vec();
@@ -3328,8 +3366,10 @@ impl<'a> IndexBatch<'a> {
             ),
             value,
         );
+        if effect != had_effect {
+            self.aggregate_touch(target, row.kind, (row.created_at_ms, operation_id), effect)?;
+        }
         if effect {
-            self.aggregate(target, row.kind)?;
             self.derive_reaction(operation_id, row, true)?;
         }
         Ok(())
@@ -3398,9 +3438,11 @@ impl<'a> IndexBatch<'a> {
         MessageRow::decode(&raw, create)
     }
 
-    /// Recomputes what the touches of `kind` of `target` add to its
-    /// message row: the tombstones with effect, or the greatest edit with
-    /// effect. Reactions add nothing to it.
+    /// Recounts what the touches of `kind` of `target` add to its message
+    /// row from every one of them: the tombstones with effect, or the
+    /// greatest edit with effect. Reactions add nothing to it. Only a create
+    /// stored after touches naming it recounts so, once; a touch stored or
+    /// re-judged later moves the row by itself ([`Self::aggregate_touch`]).
     fn aggregate(
         &mut self,
         target: RoomOperationId,
@@ -3410,25 +3452,7 @@ impl<'a> IndexBatch<'a> {
             return Ok(());
         }
         if self.permission_reconciling {
-            let topic = RoomScopeId::from_bytes(*target.as_bytes());
-            let tombstone = kind == ContentKind::Tombstone;
-            let key = fallout_key(
-                self.room_id,
-                topic,
-                u64::MAX - if tombstone { 2 } else { 1 },
-            );
-            self.rows.put(
-                Table::Fallout,
-                &key,
-                FalloutTask::Aggregate {
-                    target,
-                    tombstone,
-                    count: 0,
-                    latest: None,
-                    cursor: None,
-                }
-                .encode(),
-            );
+            self.queue_aggregate(target, kind == ContentKind::Tombstone);
             return Ok(());
         }
         let Some(create) = self
@@ -3461,22 +3485,170 @@ impl<'a> IndexBatch<'a> {
             // Touch keys ascend by `(created_at, op)`: the last one wins.
             message.edit = effective.last().copied();
         }
+        self.write_aggregate(
+            target,
+            &create,
+            before,
+            message,
+            kind == ContentKind::Tombstone,
+        )
+    }
+
+    /// What one touch of `kind` of `target`, at `touch` (its `(created_at, op)`), starting
+    /// (`effective`) or ceasing to take effect changes in the message row, read from that row
+    /// alone (BE-09), so a message's N edits cost O(N) rows in all: a tombstone moves the count
+    /// by one, an edit above the winner wins, and when the winner itself ceases the greatest edit
+    /// with effect below it wins, found walking down at most [`EDIT_WINNER_WALK_ROWS`] touch rows.
+    /// Past that walk, for a count that would fall below zero, and while a recount of the row is
+    /// queued, the row is recounted instead ([`Self::queue_aggregate`]).
+    fn aggregate_touch(
+        &mut self,
+        target: RoomOperationId,
+        kind: ContentKind,
+        touch: (u64, RoomOperationId),
+        effective: bool,
+    ) -> Result<(), ScopedRoomError> {
+        if !matches!(kind, ContentKind::Edit | ContentKind::Tombstone) {
+            return Ok(());
+        }
+        let tombstone = kind == ContentKind::Tombstone;
+        if self.permission_reconciling
+            || self
+                .rows
+                .get(Table::Fallout, &self.aggregate_task_key(target, tombstone))?
+                .is_some()
+        {
+            self.queue_aggregate(target, tombstone);
+            return Ok(());
+        }
+        let Some(create) = self
+            .content(target)?
+            .filter(|create| create.kind == ContentKind::Create)
+        else {
+            return Ok(());
+        };
+        let mut message = self.message(target, &create)?;
+        let before = message;
+        if tombstone {
+            let count = if effective {
+                Some(message.tombstones.saturating_add(1))
+            } else {
+                message.tombstones.checked_sub(1)
+            };
+            let Some(count) = count else {
+                self.queue_recount(target, true);
+                return Ok(());
+            };
+            message.tombstones = count;
+        } else if effective {
+            if message.edit.is_none_or(|winner| touch > winner) {
+                message.edit = Some(touch);
+            }
+        } else if message.edit == Some(touch) {
+            let Some(previous) = self.previous_effective_edit(target, touch)? else {
+                self.queue_recount(target, false);
+                return Ok(());
+            };
+            message.edit = previous;
+        }
+        self.write_aggregate(target, &create, before, message, tombstone)
+    }
+
+    /// The greatest edit of `target` with effect below `below`, walking down at most
+    /// [`EDIT_WINNER_WALK_ROWS`] touch rows: `Some(None)` when it has none, `None` when the walk
+    /// ends first.
+    #[allow(clippy::type_complexity)]
+    fn previous_effective_edit(
+        &self,
+        target: RoomOperationId,
+        below: (u64, RoomOperationId),
+    ) -> Result<Option<Option<(u64, RoomOperationId)>>, ScopedRoomError> {
+        let kind = ContentKind::Edit.code();
+        let start = touches_key(target, kind, 0, RoomOperationId::from_bytes(ZERO_ID));
+        let mut ceiling = touches_key(target, kind, below.0, below.1).to_vec();
+        for _ in 0..EDIT_WINNER_WALK_ROWS {
+            if ceiling.as_slice() <= start.as_slice() {
+                return Ok(Some(None));
+            }
+            let Some((key, value)) = self.rows.last(Table::Touches, &start, &before(&ceiling))?
+            else {
+                return Ok(Some(None));
+            };
+            if TouchRow::decode(&value)?.effect {
+                let (_, created_at_ms, edit) = touch_of(&key)?;
+                return Ok(Some(Some((created_at_ms, edit))));
+            }
+            ceiling = key;
+        }
+        Ok(None)
+    }
+
+    /// The fallout key of the queued recount of `target`'s tombstones or winning edit: one per
+    /// row and kind, so queuing it again starts it over.
+    fn aggregate_task_key(&self, target: RoomOperationId, tombstone: bool) -> Vec<u8> {
+        fallout_key(
+            self.room_id,
+            RoomScopeId::from_bytes(*target.as_bytes()),
+            u64::MAX - if tombstone { 2 } else { 1 },
+        )
+        .to_vec()
+    }
+
+    /// [`Self::queue_aggregate`] where an incremental move cannot say the row's next value.
+    fn queue_recount(&mut self, target: RoomOperationId, tombstone: bool) {
+        #[cfg(test)]
+        self.app
+            .scoped_room_runtime
+            .index_knobs()
+            .recounts
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.queue_aggregate(target, tombstone);
+    }
+
+    /// Queues a recount of `target`'s tombstones or winning edit from every touch stored so far,
+    /// which the fallout drain runs a few rows per transaction ([`Self::run_aggregate_task`]).
+    /// One already queued starts over, so it also counts what was stored since it started.
+    fn queue_aggregate(&mut self, target: RoomOperationId, tombstone: bool) {
+        let key = self.aggregate_task_key(target, tombstone);
+        self.rows.put(
+            Table::Fallout,
+            &key,
+            FalloutTask::Aggregate {
+                target,
+                tombstone,
+                count: 0,
+                latest: None,
+                cursor: None,
+            }
+            .encode(),
+        );
+    }
+
+    /// Writes `message`, the message row of the create `target` stored as `create`, when it
+    /// moved from `before`, and what follows from it: a tombstone count derives the message
+    /// again; another winning edit drops the references the one before derived until the new
+    /// winner's are derived.
+    fn write_aggregate(
+        &mut self,
+        target: RoomOperationId,
+        create: &ContentRow,
+        before: MessageRow,
+        message: MessageRow,
+        tombstone: bool,
+    ) -> Result<(), ScopedRoomError> {
         if message == before {
             return Ok(());
         }
         self.rows
             .put(Table::Messages, &messages_key(target), message.encode());
         let derived_before = derives(create.standing, before.tombstones);
-        if kind == ContentKind::Tombstone {
+        if tombstone {
             return self.derive_message(target, derived_before);
         }
-        // Another edit wins: the references of the one that won before
-        // leave until the new winner's are derived.
         if derived_before {
             let topic = channel_topic(self.room_id, create.chain.lane.channel_id)?;
             derived::forget_references(&mut self.rows, topic, target, create.created_at_ms)?;
-            let revision = message.edit.map_or(target, |(_, edit)| edit);
-            self.derive(revision)?;
+            self.derive(message.edit.map_or(target, |(_, edit)| edit))?;
         }
         Ok(())
     }
@@ -3648,19 +3820,7 @@ impl<'a> IndexBatch<'a> {
         } else {
             message.edit = latest;
         }
-        if message == before {
-            return Ok(true);
-        }
-        self.rows
-            .put(Table::Messages, &messages_key(target), message.encode());
-        let derived_before = derives(create.standing, before.tombstones);
-        if tombstone {
-            self.derive_message(target, derived_before)?;
-        } else if derived_before {
-            let topic = channel_topic(self.room_id, create.chain.lane.channel_id)?;
-            derived::forget_references(&mut self.rows, topic, target, create.created_at_ms)?;
-            self.derive(message.edit.map_or(target, |(_, edit)| edit))?;
-        }
+        self.write_aggregate(target, &create, before, message, tombstone)?;
         Ok(true)
     }
 
@@ -3859,7 +4019,7 @@ impl<'a> IndexBatch<'a> {
             }
             .encode(row),
         );
-        self.aggregate(target, row.kind)?;
+        self.aggregate_touch(target, row.kind, (row.created_at_ms, operation_id), effect)?;
         self.derive_reaction(operation_id, row, effect)
     }
 
@@ -8157,6 +8317,10 @@ pub(super) struct IndexTestKnobs {
     permission_pairs: std::sync::atomic::AtomicUsize,
     permission_chains: std::sync::atomic::AtomicUsize,
     permission_rows: std::sync::atomic::AtomicUsize,
+    /// Touch rows the index batches read (BE-09).
+    touch_rows: std::sync::atomic::AtomicUsize,
+    /// Recounts an incremental aggregate move queued instead (BE-09).
+    recounts: std::sync::atomic::AtomicUsize,
     /// Actual ChainPositions row results read for fork capacity/verdicts,
     /// including one overflow sentinel. No production atomic overhead.
     fork_scan_rows: std::sync::atomic::AtomicUsize,
@@ -8200,6 +8364,13 @@ impl IndexTestKnobs {
     pub(super) fn take_upgrade_work(&self) -> usize {
         self.upgrade_work
             .swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+    pub(super) fn take_touch_rows(&self) -> usize {
+        self.touch_rows
+            .swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+    pub(super) fn take_recounts(&self) -> usize {
+        self.recounts.swap(0, std::sync::atomic::Ordering::Relaxed)
     }
     pub(super) fn take_permission_rows(&self) -> usize {
         self.permission_rows
@@ -8457,7 +8628,8 @@ pub(super) fn rebuild(app: &HubApp, room_id: RoomId) -> Result<IndexRowSnapshot,
         }
         waiting = next;
     }
-    batch.run_fallout(usize::MAX)?;
+    // A queued recount (`IndexBatch::run_aggregate_task`) runs a chunk per call.
+    while !batch.run_fallout(usize::MAX)? {}
     Ok(batch
         .rows
         .writes
@@ -8478,6 +8650,32 @@ pub(super) fn stored_standing(
         .room_scoped_index_get(Table::Content, &content_key(operation_id))?
         .map(|raw| ContentRow::decode(&raw).map(|row| row.standing))
         .transpose()
+}
+
+/// The winning edit and the tombstone count the message row of the create
+/// `create_operation_id` holds, `None` when none is stored (BE-09).
+#[cfg(test)]
+pub(super) fn stored_aggregate(
+    store: &Store,
+    create_operation_id: RoomOperationId,
+) -> Result<Option<(Option<RoomOperationId>, u32)>, ScopedRoomError> {
+    let Some(create) = store
+        .room_scoped_index_get(Table::Content, &content_key(create_operation_id))?
+        .map(|raw| ContentRow::decode(&raw))
+        .transpose()?
+    else {
+        return Ok(None);
+    };
+    let Some(raw) =
+        store.room_scoped_index_get(Table::Messages, &messages_key(create_operation_id))?
+    else {
+        return Ok(None);
+    };
+    let message = MessageRow::decode(&raw, &create)?;
+    Ok(Some((
+        message.edit.map(|(_, edit)| edit),
+        message.tombstones,
+    )))
 }
 
 /// The standing a content row's value holds.

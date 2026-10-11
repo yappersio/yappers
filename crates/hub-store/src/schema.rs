@@ -392,6 +392,13 @@ pub(crate) const CONTENT_LEASE_EXPIRIES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_lease_expiries");
 pub(crate) const CONTENT_QUARANTINES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_quarantines");
+// BE-02 (schema 124): each pin by when an eligibility refresh first has work with it
+// (`due at || content id`) and by its ciphertext hash (`hash || content id`), empty rows derived
+// from the pin rows, so a collection reads the pins it concerns, not every pin.
+pub(crate) const CONTENT_PIN_DUE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("content_pin_due");
+pub(crate) const CONTENT_PIN_HASHES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("content_pin_hashes");
 pub(crate) const CONTENT_PROVIDER_BOOKS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_provider_books");
 pub(crate) const CONTENT_RESOURCE_POLICY: TableDefinition<&str, &[u8]> =
@@ -408,6 +415,10 @@ pub(crate) const PHYSICAL_BLOB_LEASES: TableDefinition<&[u8], &[u8]> =
     crate::physical_blobs::LEASES;
 pub(crate) const PHYSICAL_BLOB_GC_CLAIMS: TableDefinition<&[u8], &[u8]> =
     crate::physical_blobs::GC_CLAIMS;
+// BE-02 (schema 124): each record nothing holds by when it may be collected
+// (`eligible after || blob`), empty rows derived from the records.
+pub(crate) const PHYSICAL_BLOB_ELIGIBLE: TableDefinition<&[u8], &[u8]> =
+    crate::physical_blobs::ELIGIBLE;
 pub(crate) const STREAM_SESSIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("stream_sessions");
 pub(crate) const STREAM_RESUME_STATE: TableDefinition<&[u8], &[u8]> =
@@ -549,7 +560,7 @@ pub(crate) const RESTORE_RENDEZVOUS_GRANTS_HELD: TableDefinition<&[u8], &[u8]> =
 pub(crate) const RESTORE_RENDEZVOUS_GRANTS_SENT: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("restore_rendezvous_grants_sent");
 
-pub(crate) const TABLE_NAMES: [&str; 213] = [
+pub(crate) const TABLE_NAMES: [&str; 216] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -763,6 +774,9 @@ pub(crate) const TABLE_NAMES: [&str; 213] = [
     "restore_rendezvous_grants_held",
     "restore_rendezvous_grants_sent",
     "account_block_intervals",
+    "content_pin_due",
+    "content_pin_hashes",
+    "physical_blob_eligible",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

@@ -312,9 +312,14 @@ fn spawn_content_gc(state: Arc<DesktopState>) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        crate::content_gc_loop(interval, || {
+        crate::content_gc_loop(interval, crate::CONTENT_GC_RETRY_AFTER, |run| {
             let state = Arc::clone(&state);
-            async move { state.run_content_gc_maintenance().await }
+            async move {
+                match run {
+                    crate::ContentGcRun::Maintenance => state.run_content_gc_maintenance().await,
+                    crate::ContentGcRun::Retry => state.retry_content_gc_collection().await,
+                }
+            }
         })
         .await;
     });

@@ -262,6 +262,10 @@ mod tests {
             schema::RESTORE_RENDEZVOUS_GRANTS_SENT,
             // Schema 123 added the block intervals.
             schema::ACCOUNT_BLOCK_INTERVALS,
+            // Schema 124 added the collection indexes.
+            schema::CONTENT_PIN_DUE,
+            schema::CONTENT_PIN_HASHES,
+            schema::PHYSICAL_BLOB_ELIGIBLE,
         ] {
             write.delete_table(table).unwrap();
         }

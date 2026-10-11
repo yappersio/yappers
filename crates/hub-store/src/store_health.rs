@@ -156,6 +156,15 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     degraded("physical_blob_records", |store| {
         crate::physical_blobs::gc::audit(store.database()).map_err(reason)
     }),
+    // BE-02: the records by collection time are derived from the records and rebuilt from them
+    // when they disagree.
+    StoreCheck {
+        table: "physical_blob_eligible",
+        check: |store| {
+            crate::physical_blobs::gc::audit_eligible_rows(store.database()).map_err(reason)
+        },
+        repair: Some(crate::physical_blobs::gc::rebuild_eligible_rows),
+    },
     StoreCheck {
         table: "content_resource_policy",
         check: |store| crate::content_resource_policy::audit(store.database()).map_err(reason),

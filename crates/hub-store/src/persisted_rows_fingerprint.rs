@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 const CONTEXT: &str = "hub.persisted-rows-fingerprint.v1";
 // Explicit byte-family inventory. Schema additions/type changes must update this
 // diagnostic, and cannot be silently treated as absent or skipped tables.
-const BYTE_TABLE_NAMES: [&str; 197] = [
+const BYTE_TABLE_NAMES: [&str; 200] = [
     "account_backup_adoptions",
     "account_block_intervals",
     "account_blocks",
@@ -25,6 +25,8 @@ const BYTE_TABLE_NAMES: [&str; 197] = [
     "content_lease_contents",
     "content_lease_expiries",
     "content_leases",
+    "content_pin_due",
+    "content_pin_hashes",
     "content_pins",
     "content_provider_books",
     "content_quarantines",
@@ -106,6 +108,7 @@ const BYTE_TABLE_NAMES: [&str; 197] = [
     "peer_governance_usage",
     "peer_sync_states",
     "pending_account_restore",
+    "physical_blob_eligible",
     "physical_blob_gc_claims",
     "physical_blob_leases",
     "physical_blob_owner_locators",
@@ -319,7 +322,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let first = store.persisted_rows_fingerprint().unwrap();
-        assert_eq!(first.table_count, 213);
+        assert_eq!(first.table_count, 216);
         assert_eq!(first.table_count, schema::TABLE_NAMES.len());
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

@@ -10,11 +10,14 @@ pub(super) const PIN_USAGE_KEY: &str = "metadata_bytes";
 const LEASE_CONTENT_KEY_BYTES: usize = 32 + 16;
 const LEASE_EXPIRY_KEY_BYTES: usize = 8 + 16;
 const LEASE_INDEX_VALUE: &[u8] = &[];
+pub(crate) const PIN_DUE_KEY_BYTES: usize = 8 + 32;
+const PIN_HASH_KEY_BYTES: usize = 32 + 32;
+const PIN_INDEX_VALUE: &[u8] = &[];
 
 #[cfg(test)]
 thread_local! {
     /// Pin and lease rows this thread decoded, for the per-operation cost tests.
-    pub(super) static ROWS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(crate) static ROWS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Counts one decoded row for the per-operation cost tests; nothing outside tests.
@@ -398,19 +401,25 @@ pub(crate) fn read_pin_in_write(
 }
 
 /// Writes the pin row and keeps the rows' byte total, checked against the
-/// metadata quota without reading the other rows.
+/// metadata quota without reading the other rows, and the row's refresh and
+/// hash index rows (BE-02).
 pub(crate) fn write_pin(
     write: &redb::WriteTransaction,
     record: &ContentPinRecord,
 ) -> Result<(), ContentPinStoreError> {
     let value = encode_pin(record)?;
     let mut table = write.open_table(schema::CONTENT_PINS)?;
-    let replaced = table
-        .get(record.content_id.as_bytes().as_slice())?
-        .map_or(0, |existing| existing.value().len());
+    let (replaced_bytes, replaced) = match table.get(record.content_id.as_bytes().as_slice())? {
+        // A row that does not decode leaves its index rows to the derived-rows audit.
+        Some(existing) => (
+            existing.value().len(),
+            decode_pin(record.content_id, existing.value()).ok(),
+        ),
+        None => (0, None),
+    };
     let mut usage = write.open_table(schema::CONTENT_PIN_USAGE)?;
     let total = pin_usage(&usage)?
-        .saturating_sub(replaced as u64)
+        .saturating_sub(replaced_bytes as u64)
         .checked_add(value.len() as u64)
         .ok_or(ContentPinStoreError::MetadataQuota)?;
     if total > MAX_CONTENT_PIN_METADATA_BYTES_TOTAL as u64 {
@@ -418,7 +427,9 @@ pub(crate) fn write_pin(
     }
     table.insert(record.content_id.as_bytes().as_slice(), value.as_slice())?;
     usage.insert(PIN_USAGE_KEY, total)?;
-    Ok(())
+    drop(usage);
+    drop(table);
+    index_pin(write, replaced.as_ref(), Some(record))
 }
 
 pub(crate) fn remove_pin(
@@ -426,17 +437,120 @@ pub(crate) fn remove_pin(
     content_id: ContentId,
 ) -> Result<(), ContentPinStoreError> {
     let mut table = write.open_table(schema::CONTENT_PINS)?;
-    let removed = table
-        .remove(content_id.as_bytes().as_slice())?
-        .map_or(0, |removed| removed.value().len());
+    let (removed_bytes, removed) = match table.remove(content_id.as_bytes().as_slice())? {
+        Some(removed) => (
+            removed.value().len(),
+            decode_pin(content_id, removed.value()).ok(),
+        ),
+        None => (0, None),
+    };
     drop(table);
-    if removed != 0 {
+    if removed_bytes != 0 {
         let mut usage = write.open_table(schema::CONTENT_PIN_USAGE)?;
-        let total = pin_usage(&usage)?.saturating_sub(removed as u64);
+        let total = pin_usage(&usage)?.saturating_sub(removed_bytes as u64);
         usage.insert(PIN_USAGE_KEY, total)?;
     }
+    index_pin(write, removed.as_ref(), None)?;
     remove_quarantine_marker(write, content_id)?;
     Ok(())
+}
+
+/// When an eligibility refresh first has work with `record` (BE-02): the
+/// expiry of its earliest timed reference, 0 for a record without references
+/// that is not armed yet, and never for any other. A refresh at `now_ms`
+/// changes exactly the records due at or before it, less those a live lease
+/// or a collection claim holds.
+pub(crate) fn refresh_due_ms(record: &ContentPinRecord) -> Option<u64> {
+    let earliest = record
+        .references
+        .iter()
+        .filter_map(|reference| reference.expires_at_ms)
+        .min();
+    match earliest {
+        Some(expires_at_ms) => Some(expires_at_ms),
+        None if record.references.is_empty() && record.eligible_after_ms.is_none() => Some(0),
+        None => None,
+    }
+}
+
+pub(crate) fn pin_due_key(due_ms: u64, content_id: ContentId) -> [u8; PIN_DUE_KEY_BYTES] {
+    let mut key = [0_u8; PIN_DUE_KEY_BYTES];
+    key[..8].copy_from_slice(&due_ms.to_be_bytes());
+    key[8..].copy_from_slice(content_id.as_bytes());
+    key
+}
+
+/// The content id at the end of a refresh index key.
+pub(crate) fn decode_pin_due_key(key: &[u8]) -> Result<(u64, ContentId), ContentPinStoreError> {
+    if key.len() != PIN_DUE_KEY_BYTES {
+        return Err(ContentPinStoreError::InvalidRecord);
+    }
+    let due_ms = u64::from_be_bytes(
+        key[..8]
+            .try_into()
+            .map_err(|_| ContentPinStoreError::InvalidRecord)?,
+    );
+    Ok((due_ms, decode_content_key(&key[8..])?))
+}
+
+fn pin_hash_key(hash: CiphertextBlobHash, content_id: ContentId) -> [u8; PIN_HASH_KEY_BYTES] {
+    let mut key = [0_u8; PIN_HASH_KEY_BYTES];
+    key[..32].copy_from_slice(hash.as_bytes());
+    key[32..].copy_from_slice(content_id.as_bytes());
+    key
+}
+
+/// Moves a pin's refresh and hash index rows from what `old` needs to what
+/// `new` needs, `None` for a row that is not there.
+fn index_pin(
+    write: &redb::WriteTransaction,
+    old: Option<&ContentPinRecord>,
+    new: Option<&ContentPinRecord>,
+) -> Result<(), ContentPinStoreError> {
+    let old_due = old.and_then(|record| refresh_due_ms(record).map(|due| (due, record.content_id)));
+    let new_due = new.and_then(|record| refresh_due_ms(record).map(|due| (due, record.content_id)));
+    if old_due != new_due {
+        let mut due = write.open_table(schema::CONTENT_PIN_DUE)?;
+        if let Some((due_ms, content_id)) = old_due {
+            due.remove(pin_due_key(due_ms, content_id).as_slice())?;
+        }
+        if let Some((due_ms, content_id)) = new_due {
+            due.insert(pin_due_key(due_ms, content_id).as_slice(), PIN_INDEX_VALUE)?;
+        }
+    }
+    let old_hash = old.map(|record| (record.hash, record.content_id));
+    let new_hash = new.map(|record| (record.hash, record.content_id));
+    if old_hash != new_hash {
+        let mut hashes = write.open_table(schema::CONTENT_PIN_HASHES)?;
+        if let Some((hash, content_id)) = old_hash {
+            hashes.remove(pin_hash_key(hash, content_id).as_slice())?;
+        }
+        if let Some((hash, content_id)) = new_hash {
+            hashes.insert(pin_hash_key(hash, content_id).as_slice(), PIN_INDEX_VALUE)?;
+        }
+    }
+    Ok(())
+}
+
+/// Every content id whose pin binds `hash`, read through the hash index: the
+/// aliases one collected blob retires (BE-02).
+pub(crate) fn content_ids_for_hash_in_write(
+    write: &redb::WriteTransaction,
+    hash: CiphertextBlobHash,
+) -> Result<Vec<ContentId>, ContentPinStoreError> {
+    let hashes = write.open_table(schema::CONTENT_PIN_HASHES)?;
+    let start = pin_hash_key(hash, ContentId::from_bytes([0; 32]));
+    let end = pin_hash_key(hash, ContentId::from_bytes([0xff; 32]));
+    let mut content_ids = Vec::new();
+    for row in hashes.range(start.as_slice()..=end.as_slice())? {
+        let (key, _) = row?;
+        let key = key.value();
+        if key.len() != PIN_HASH_KEY_BYTES {
+            return Err(ContentPinStoreError::InvalidRecord);
+        }
+        content_ids.push(decode_content_key(&key[32..])?);
+    }
+    Ok(content_ids)
 }
 
 fn pin_usage(usage: &impl ReadableTable<&'static str, u64>) -> Result<u64, ContentPinStoreError> {
@@ -950,20 +1064,53 @@ pub(crate) fn fill_derived_rows(write: &redb::WriteTransaction) -> Result<(), St
     Ok(())
 }
 
-/// Repair of the derived-rows audit: drops the byte total and the lease
-/// indexes and derives them again.
+/// Schema 124 and the derived-rows repair (BE-02): each pin's refresh and hash
+/// index rows, from the pin rows. A pin row that does not decode gets none; the
+/// pins' own audit reports it.
+pub(crate) fn fill_pin_index_rows(write: &redb::WriteTransaction) -> Result<(), StoreError> {
+    let pins = write.open_table(schema::CONTENT_PINS)?;
+    let mut due = write.open_table(schema::CONTENT_PIN_DUE)?;
+    let mut hashes = write.open_table(schema::CONTENT_PIN_HASHES)?;
+    for row in pins.iter()? {
+        let (key, value) = row?;
+        let Some(record) = decode_content_key(key.value())
+            .and_then(|content_id| decode_pin(content_id, value.value()))
+            .ok()
+        else {
+            continue;
+        };
+        if let Some(due_ms) = refresh_due_ms(&record) {
+            due.insert(
+                pin_due_key(due_ms, record.content_id).as_slice(),
+                PIN_INDEX_VALUE,
+            )?;
+        }
+        hashes.insert(
+            pin_hash_key(record.hash, record.content_id).as_slice(),
+            PIN_INDEX_VALUE,
+        )?;
+    }
+    Ok(())
+}
+
+/// Repair of the derived-rows audit: drops the byte total, the lease indexes
+/// and the pin indexes and derives them again.
 pub(crate) fn rebuild_derived_rows(store: &Store) -> Result<(), StoreError> {
     let write = store.database().begin_write()?;
     write.delete_table(schema::CONTENT_PIN_USAGE)?;
     write.delete_table(schema::CONTENT_LEASE_CONTENTS)?;
     write.delete_table(schema::CONTENT_LEASE_EXPIRIES)?;
+    write.delete_table(schema::CONTENT_PIN_DUE)?;
+    write.delete_table(schema::CONTENT_PIN_HASHES)?;
     fill_derived_rows(&write)?;
+    fill_pin_index_rows(&write)?;
     write.commit()?;
     Ok(())
 }
 
-/// Checks the byte total against the pin rows, and that the lease indexes
-/// hold exactly the two rows of every lease row that decodes.
+/// Checks the byte total against the pin rows, that the lease indexes hold
+/// exactly the two rows of every lease row that decodes, and that the pin
+/// indexes hold exactly the rows of every pin row that decodes.
 pub(crate) fn audit_derived_rows(database: &redb::Database) -> Result<(), ContentPinStoreError> {
     let read = database.begin_read()?;
     let total = stored_pin_bytes(&read.open_table(schema::CONTENT_PINS)?)?;
@@ -989,6 +1136,38 @@ pub(crate) fn audit_derived_rows(database: &redb::Database) -> Result<(), Conten
         }
     }
     if contents.len()? != indexed || expiries.len()? != indexed {
+        return Err(ContentPinStoreError::InvalidRecord);
+    }
+    let pins = read.open_table(schema::CONTENT_PINS)?;
+    let due = read.open_table(schema::CONTENT_PIN_DUE)?;
+    let hashes = read.open_table(schema::CONTENT_PIN_HASHES)?;
+    let (mut due_rows, mut hash_rows) = (0_u64, 0_u64);
+    for row in pins.iter()? {
+        let (key, value) = row?;
+        let Some(record) = decode_content_key(key.value())
+            .and_then(|content_id| decode_pin(content_id, value.value()))
+            .ok()
+        else {
+            continue;
+        };
+        if let Some(due_ms) = refresh_due_ms(&record) {
+            due_rows += 1;
+            if due
+                .get(pin_due_key(due_ms, record.content_id).as_slice())?
+                .is_none()
+            {
+                return Err(ContentPinStoreError::InvalidRecord);
+            }
+        }
+        hash_rows += 1;
+        if hashes
+            .get(pin_hash_key(record.hash, record.content_id).as_slice())?
+            .is_none()
+        {
+            return Err(ContentPinStoreError::InvalidRecord);
+        }
+    }
+    if due.len()? != due_rows || hashes.len()? != hash_rows {
         return Err(ContentPinStoreError::InvalidRecord);
     }
     Ok(())

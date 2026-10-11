@@ -248,8 +248,8 @@ pub use audio_runtime::{
 };
 pub use content_contact::ContentContactError;
 pub use content_gc::{
-    ContentGcError, ContentGcRecoveryFailure, ContentGcRecoveryReport, ContentGcReport,
-    collect_next_content_gc, recover_content_gc_claims,
+    ContentGcError, ContentGcPassReport, ContentGcRecoveryFailure, ContentGcRecoveryReport,
+    ContentGcReport, collect_content_gc_pass, collect_next_content_gc, recover_content_gc_claims,
 };
 pub use content_lifecycle::{ContentAdmissionError, ContentOperationLease};
 pub use content_prepare::ContentPreparationError;

@@ -3236,3 +3236,241 @@ fn genuinely_empty_new_space_stamps_current_index_before_its_first_signed_admiss
     assert!(index::index_ready(owner.app.store(), room));
     assert_index_rebuilds(&owner, room, "empty genesis is not stuck Pending");
 }
+
+/// BE-09: an edit's admission reads a bounded number of touch rows however many edits its
+/// message already has, so N edits read O(N) touch rows in total, not 1 + 2 + ... + N -- on the
+/// device that authors them and on one that imports the whole edit history.
+#[test]
+fn edits_read_touch_rows_linearly_in_their_number() {
+    const EDITS: usize = 24;
+    let owner = TestAccount::create("be09-edit-cost-owner");
+    let member = TestAccount::create("be09-edit-cost-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    let owner_knobs = owner.app.scoped_room_runtime.index_knobs();
+    let member_knobs = member.app.scoped_room_runtime.index_knobs();
+    let mut at_ms = 2_000;
+    let mut measure = |edits: usize, label: &str| {
+        let message = send(&owner, room_id, channel_id, label, at_ms);
+        at_ms += 1;
+        import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+        owner_knobs.take_touch_rows();
+        for index in 0..edits {
+            owner
+                .app
+                .scoped_rooms()
+                .edit_text(
+                    owner.device(),
+                    room_id,
+                    channel_id,
+                    message.create_operation_id,
+                    &format!("{label} {index}"),
+                    at_ms,
+                )
+                .expect("edit the message");
+            at_ms += 1;
+        }
+        let authored = owner_knobs.take_touch_rows();
+        member_knobs.take_touch_rows();
+        import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+        (authored, member_knobs.take_touch_rows())
+    };
+    let (authored_n, imported_n) = measure(EDITS, "n");
+    let (authored_2n, imported_2n) = measure(2 * EDITS, "2n");
+    eprintln!(
+        "BE-09 touch rows read: authoring {EDITS} edits {authored_n}, {} edits {authored_2n}; \
+         importing {EDITS} edits {imported_n}, {} edits {imported_2n}",
+        2 * EDITS,
+        2 * EDITS
+    );
+    for (what, n, two_n) in [
+        ("authoring", authored_n, authored_2n),
+        ("importing", imported_n, imported_2n),
+    ] {
+        assert!(
+            n <= 2 * EDITS,
+            "{what}: {n} touch rows read for {EDITS} edits"
+        );
+        assert!(
+            two_n <= 2 * n + 8,
+            "{what}: {two_n} touch rows read for {} edits against {n} for {EDITS}",
+            2 * EDITS
+        );
+    }
+    assert_index_rebuilds(&owner, room_id, "the author");
+    assert_index_rebuilds(&member, room_id, "the importer");
+}
+
+/// BE-09: the winning edit is the greatest `(created_at, op)` with effect whatever order the
+/// edits are authored or arrive in -- an edit authored later with an earlier time never wins
+/// over a later one -- on the author, on a device that takes the lane in two imports and on
+/// one that takes it at once, and each index equals its rebuild.
+#[test]
+fn the_winning_edit_is_the_latest_whatever_order_edits_arrive_in() {
+    let owner = TestAccount::create("be09-order-owner");
+    let member = TestAccount::create("be09-order-member");
+    let third = TestAccount::create("be09-order-third");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[&third]);
+    import_governance(&owner, &third, room_id, channel_id);
+    let message = send(&owner, room_id, channel_id, "original", 1_100);
+    let edit = |text: &str, at_ms: u64| {
+        owner
+            .app
+            .scoped_rooms()
+            .edit_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                message.create_operation_id,
+                text,
+                at_ms,
+            )
+            .expect("edit the message")
+            .operation_id
+    };
+    let latest = edit("latest", 3_000);
+    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+    edit("earlier", 2_000);
+    edit("between", 2_500);
+    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+    import_lanes_of(&owner, &third, room_id, channel_id, owner.account_id());
+    for (holder, context) in [
+        (&owner, "the author"),
+        (&member, "two imports"),
+        (&third, "one import"),
+    ] {
+        assert_eq!(
+            index::stored_aggregate(holder.app.store(), message.create_operation_id)
+                .expect("read the message row"),
+            Some((Some(latest), 0)),
+            "{context}"
+        );
+        assert_index_rebuilds(holder, room_id, context);
+    }
+}
+
+/// BE-09: when a kick's cutoff takes effect away from edits a device already counted, the
+/// message's winner falls back to the last edit the cutoff keeps -- found walking down a few
+/// rows, or past [`index::EDIT_WINNER_WALK_ROWS`] by a recount in bounded transactions -- a
+/// deleted message's cut tombstone stops counting, and the index equals its rebuild, also
+/// after the device opens its store again.
+#[test]
+fn a_cut_winning_edit_falls_back_to_the_last_kept_edit() {
+    for (cut_edits, recounts, context) in [
+        (3, 0, "walk"),
+        (index::EDIT_WINNER_WALK_ROWS as u64 + 8, 1, "recount"),
+    ] {
+        let owner = TestAccount::create("be09-cut-owner");
+        let member = TestAccount::create("be09-cut-member");
+        let third_password = "be09-cut-third";
+        let third = TestAccount::create(third_password);
+        let (room_id, channel_id) = room_with_member(&owner, &member, &[&third]);
+        let edited = send(&member, room_id, channel_id, "edited", 1_100);
+        let deleted = send(&member, room_id, channel_id, "deleted", 1_101);
+        let edit = |text: &str, at_ms: u64| {
+            member
+                .app
+                .scoped_rooms()
+                .edit_text(
+                    member.device(),
+                    room_id,
+                    channel_id,
+                    edited.create_operation_id,
+                    text,
+                    at_ms,
+                )
+                .expect("edit the message")
+                .operation_id
+        };
+        let kept = edit("kept", 1_110);
+        import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+        let mut last_cut = kept;
+        for index in 0..cut_edits {
+            last_cut = edit(&format!("cut {index}"), 1_200 + index);
+        }
+        member
+            .app
+            .scoped_rooms()
+            .delete_message(
+                member.device(),
+                room_id,
+                channel_id,
+                deleted.create_operation_id,
+                1_300,
+            )
+            .expect("delete the message");
+        import_governance(&owner, &third, room_id, channel_id);
+        import_lanes_of(&member, &third, room_id, channel_id, member.account_id());
+        let aggregate = |holder: &TestAccount, create: RoomOperationId| {
+            index::stored_aggregate(holder.app.store(), create).expect("read the message row")
+        };
+        assert_eq!(
+            aggregate(&third, edited.create_operation_id),
+            Some((Some(last_cut), 0)),
+            "{context}: before the kick"
+        );
+        assert_eq!(
+            aggregate(&third, deleted.create_operation_id),
+            Some((None, 1)),
+            "{context}: before the kick"
+        );
+
+        owner
+            .app
+            .scoped_rooms()
+            .kick_member(owner.device(), room_id, member.account_id(), 2_000)
+            .expect("the owner kicks the member");
+        let knobs = third.app.scoped_room_runtime.index_knobs();
+        knobs.take_recounts();
+        knobs.take_touch_rows();
+        import_governance(&owner, &third, room_id, channel_id);
+        assert_eq!(
+            knobs.take_recounts(),
+            recounts,
+            "{context}: recounts queued"
+        );
+        let touch_rows = knobs.take_touch_rows();
+        eprintln!("BE-09 {context}: {cut_edits} cut edits, {touch_rows} touch rows read");
+        assert_eq!(
+            aggregate(&third, edited.create_operation_id),
+            Some((Some(kept), 0)),
+            "{context}: the winner falls back to the kept edit"
+        );
+        assert_eq!(
+            aggregate(&third, deleted.create_operation_id),
+            Some((None, 0)),
+            "{context}: the cut tombstone stops counting"
+        );
+        assert_index_rebuilds(&third, room_id, context);
+
+        let rows = index::index_rows(third.app.store()).expect("read the index");
+        let TestAccount {
+            _dir: dir,
+            app,
+            unlocked,
+            ..
+        } = third;
+        drop(unlocked);
+        drop(app);
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open the store again"));
+        let unlocked = app
+            .unlock_local_device_password(&VaultPassword::new(third_password), 3)
+            .expect("unlock the device again");
+        assert_eq!(
+            index::index_rows(app.store()).expect("read the index"),
+            rows,
+            "{context}: the reopened index"
+        );
+        assert_eq!(
+            index::rebuild(&app, room_id).expect("rebuild the index"),
+            rows,
+            "{context}: the reopened index equals its rebuild"
+        );
+        assert_eq!(
+            index::stored_aggregate(app.store(), edited.create_operation_id)
+                .expect("read the message row"),
+            Some((Some(kept), 0)),
+            "{context}: after reopening"
+        );
+        drop(unlocked);
+    }
+}

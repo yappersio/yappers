@@ -77,7 +77,10 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// Schema 122 (P-ACCOUNT-BACKUP restore locators): the restore rendezvous grants friends gave
 /// this account and the contacts this device sent its own grant to, both empty. The step reads
 /// no existing row.
-pub const CURRENT_SCHEMA_VERSION: u64 = 123;
+/// Schema 124 (BE-02): the pins by refresh time and by ciphertext hash, and the physical records
+/// by collection time, derived once from the pin and record rows, so a collection reads only
+/// the rows it concerns.
+pub const CURRENT_SCHEMA_VERSION: u64 = 124;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -99,7 +102,7 @@ const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
 const PHYSICAL_OWNER_LOCATORS: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("physical_owner_locators");
 
-static MIGRATIONS: [Migration; 48] = [
+static MIGRATIONS: [Migration; 49] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -617,6 +620,21 @@ static MIGRATIONS: [Migration; 48] = [
             Ok(())
         },
     },
+    // 124: derived from the pin and record rows, one pass over each; a row that does not decode
+    // gets no index row and is left to its table's audit, so the step never fails on it.
+    Migration {
+        from: 123,
+        added_tables: &[
+            "content_pin_due",
+            "content_pin_hashes",
+            "physical_blob_eligible",
+        ],
+        removed_tables: &[],
+        apply: |write| {
+            crate::pins::persistence::fill_pin_index_rows(write)?;
+            crate::physical_blobs::gc::fill_eligible_rows(write)
+        },
+    },
 ];
 
 #[cfg(test)]
@@ -734,6 +752,9 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_HELD)?;
     write.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_SENT)?;
     write.open_table(schema::ACCOUNT_BLOCK_INTERVALS)?;
+    write.open_table(schema::CONTENT_PIN_DUE)?;
+    write.open_table(schema::CONTENT_PIN_HASHES)?;
+    write.open_table(schema::PHYSICAL_BLOB_ELIGIBLE)?;
     Ok(())
 }
 
@@ -1228,7 +1249,7 @@ mod schema_114_cleanup_repair_tests {
         );
         initialize(&database).unwrap();
         let after = snapshot(&database);
-        assert_eq!(after.0.len(), 213);
+        assert_eq!(after.0.len(), 216);
         assert_eq!(
             after.1,
             vec![(
@@ -1265,7 +1286,7 @@ mod schema_114_cleanup_repair_tests {
         assert_eq!(snapshot(&database), before);
         initialize(&database).unwrap();
         let after = snapshot(&database);
-        assert_eq!(after.0.len(), 213);
+        assert_eq!(after.0.len(), 216);
         assert_eq!(
             after.1,
             vec![(

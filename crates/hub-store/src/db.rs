@@ -286,6 +286,22 @@ impl Store {
         &self.database
     }
 
+    /// Test support: takes the store's one writer, says so on `held`, and keeps it until
+    /// `release` yields or closes, or 30 s pass -- as a long write would -- for tests of what
+    /// waits on the writer. Writes nothing.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_writer_until(
+        &self,
+        held: &std::sync::mpsc::Sender<()>,
+        release: &std::sync::mpsc::Receiver<()>,
+    ) -> Result<(), StoreError> {
+        let write = self.database.begin_write()?;
+        let _ = held.send(());
+        let _ = release.recv_timeout(std::time::Duration::from_secs(30));
+        write.abort()?;
+        Ok(())
+    }
+
     /// The leases are the previous process's, so all go. A lease row that
     /// does not decode is dropped with them and reported repaired; a failure
     /// is reported degraded, never fatal.
