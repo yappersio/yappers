@@ -399,7 +399,10 @@ fn partition_notes(
         let Some(item) = ledger.items.get(nonce) else {
             continue;
         };
-        if !item.key.starts_with("fault/partition/a") || item.outcome != "ok" {
+        let side_a_item = item.key.starts_with("fault/partition/a")
+            || (item.key.starts_with("fault/partition/dm/")
+                && record.accounts.contains(&item.from));
+        if !side_a_item || item.outcome != "ok" {
             continue;
         }
         let early = side_b.iter().any(|device| {
@@ -415,9 +418,21 @@ fn partition_notes(
         }
     }
     for (kind, (early, total)) in crossed {
-        notes.push(format!(
-            "{early} of {total} side-A {kind} items were seen on side B before the heal"
-        ));
+        if kind == "space" {
+            // Space frames have no path around the split (DMs may take the
+            // mailbox): one seen early means the partition did not hold.
+            checks.push(Check {
+                name: "split_held".to_owned(),
+                pass: early == 0,
+                detail: format!(
+                    "{early} of {total} side-A channel messages were seen on side B before the heal"
+                ),
+            });
+        } else {
+            notes.push(format!(
+                "{early} of {total} side-A {kind} items were seen on side B before the heal"
+            ));
+        }
     }
     let changes: Vec<String> = record
         .items
