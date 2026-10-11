@@ -385,10 +385,22 @@ where
             .authority
             .as_ref()
             .ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?;
-        let install_outcome = store
+        let install_outcome = match store
             .pairing_bootstraps()
             .install_opened_for_pending_identity_platform_user(opened, authority.operations())
-            .await?;
+            .await
+        {
+            Err(hub_store::PairingBootstrapStoreError::InstallConflict)
+                if holds_same_authorization(store, opened.bundle())? =>
+            {
+                // SW-17: another bundle for this very authorization is installed already --
+                // through pairing recovery, while this approver was slow. This device holds the
+                // device the bundle authorizes, so the delivery is confirmed, not failed. Its own
+                // install event went out with that install.
+                hub_store::PairingBootstrapInstallOutcome::AlreadyInstalled
+            }
+            outcome => outcome?,
+        };
         pending.installed = true;
         if install_outcome == hub_store::PairingBootstrapInstallOutcome::Installed {
             pending
@@ -481,4 +493,21 @@ fn verify_bootstrap_governance(
     )
     .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;
     Ok((opened, authority))
+}
+
+/// Whether the installed bootstrap of `bundle`'s account is for the same pairing session,
+/// transcript and authorization: the same device, admitted by the same root operation.
+fn holds_same_authorization(
+    store: &hub_store::Store,
+    bundle: &hub_core::pairing_bootstrap::PairingBootstrapBundle,
+) -> Result<bool, PairingConfirmationServiceError> {
+    Ok(store
+        .pairing_bootstraps()
+        .get(bundle.manifest.id_body.account_id)?
+        .is_some_and(|installed| {
+            installed.bundle.session_id == bundle.session_id
+                && installed.bundle.transcript_digest == bundle.transcript_digest
+                && installed.bundle.authorization_operation_id == bundle.authorization_operation_id
+                && installed.bundle.authorization_operation == bundle.authorization_operation
+        }))
 }

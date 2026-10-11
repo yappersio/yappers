@@ -347,11 +347,25 @@ impl DeviceCatalogService for DeviceCatalogIngress {
         manifest_authority: ManifestAuthorityCarrier,
         authority_pages: Vec<ManifestAuthorityPage>,
     ) -> Result<Vec<CatalogPage>, DeviceCatalogServiceError> {
-        self.pages(peer, &request, &manifest_authority, &authority_pages)
+        let pages = self
+            .pages(peer, &request, &manifest_authority, &authority_pages)
             .map_err(|_| {
                 self.wake_if_sibling_ahead(&request);
                 DeviceCatalogServiceError::Rejected
-            })
+            })?;
+        // SW-17: the requester signed with its device key: it holds its credentials.
+        self.app.note_sibling_contact(
+            request.unsigned.account_id,
+            (
+                self.local_device.device_id(),
+                self.local_device.generation(),
+            ),
+            (
+                request.unsigned.requester_device_id,
+                request.unsigned.requester_device_generation,
+            ),
+        );
+        Ok(pages)
     }
 }
 

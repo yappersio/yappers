@@ -197,6 +197,12 @@ struct PairingFixture {
 
 impl PairingFixture {
     async fn open() -> Self {
+        Self::open_with(true).await
+    }
+
+    /// `start_owner_network: false` leaves the owner as an app start leaves it before its
+    /// spawned network start ran: no network and no content storage yet.
+    async fn open_with(start_owner_network: bool) -> Self {
         let mailbox_directory = tempfile::tempdir().unwrap();
         let mailbox = MailboxService::start(
             MailboxServiceConfig::load_or_create(
@@ -228,7 +234,9 @@ impl PairingFixture {
             .map(|position| phrase[position].clone())
             .to_vec();
         owner.confirm_account_backup(verification).await.unwrap();
-        owner.start_network().await.unwrap();
+        if start_owner_network {
+            owner.start_network().await.unwrap();
+        }
 
         let joiner_directory = tempfile::tempdir().unwrap();
         let joiner = Arc::new(
@@ -290,6 +298,55 @@ impl PairingFixture {
         assert!(self.owner.shutdown_network().await.is_clean());
         self.mailbox.shutdown().await.unwrap();
     }
+}
+
+/// SW-17: right after a restart the approval can come before the app's own network start
+/// opened the content storage. It starts the network itself, never fails as stopped.
+#[tokio::test]
+async fn pairing_approval_before_the_network_start_starts_the_network() {
+    timeout(Duration::from_secs(60), async {
+        let fixture = PairingFixture::open_with(false).await;
+
+        let approved = fixture
+            .owner
+            .approve_pairing(fixture.pairing_code.clone())
+            .await;
+        assert!(
+            approved.is_ok(),
+            "an approval before the network start: {:?}",
+            approved.err()
+        );
+        fixture.wait_for_joiner_ready().await;
+
+        fixture.shutdown().await;
+    })
+    .await
+    .expect("an approval before the network start must not hang");
+}
+
+/// SW-17: every command that starts the network lazily -- here a friend invite -- can come
+/// right after a start, before the app's own network start opened the content storage. It
+/// starts the network itself, never fails as stopped.
+#[tokio::test]
+async fn a_friend_invite_before_the_network_start_starts_the_network() {
+    timeout(Duration::from_secs(60), async {
+        let fixture = PairingFixture::open_with(false).await;
+
+        let invite = fixture.owner.prepare_friend_invite().await;
+        assert!(
+            invite.is_ok(),
+            "a friend invite before the network start: {:?}",
+            invite.err()
+        );
+        assert_eq!(
+            fixture.owner.network.lock().await.owner_kind(),
+            Some("full")
+        );
+
+        fixture.shutdown().await;
+    })
+    .await
+    .expect("a friend invite before the network start must not hang");
 }
 
 #[tokio::test]

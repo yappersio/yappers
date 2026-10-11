@@ -3,7 +3,7 @@ import { ChevronRight, Laptop } from "lucide-react";
 
 import type { DeviceSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { DeviceStateCue } from "./DeviceStateCue";
+import { DeviceNeverConnectedCue, DeviceStateCue } from "./DeviceStateCue";
 import {
   ACCOUNT_DEVICE_LIMIT,
   deviceDisplayName,
@@ -76,6 +76,7 @@ export function DeviceLedger({
                 <span data-scope="list-row" data-part="label" className="device-ledger-identity hub-has-scope hub-scope-list-row hub-has-part hub-part-label">
                   <strong>{name}</strong>
                   <DeviceStateCue status={device.status} />
+                  <DeviceNeverConnectedCue device={device} />
                   {accountId !== null && <DeviceConnectionCue accountId={accountId} device={device} />}
                 </span>
                 <span data-scope="list-row" data-part="end" aria-hidden="true"

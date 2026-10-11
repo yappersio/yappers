@@ -133,6 +133,8 @@ impl DesktopState {
             ScopedMemberPhoto::None => return Ok(Vec::new()),
             ScopedMemberPhoto::NotDownloaded => {}
         }
+        // SW-17: before any lock (see `open_network_content`).
+        self.open_network_content().await;
         let _slot = self.attachment_fetch_slot().await?;
         let mut network = self.network.lock().await;
         if self.shutting_down.load(Ordering::Acquire) {

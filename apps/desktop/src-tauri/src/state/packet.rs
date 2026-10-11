@@ -383,6 +383,8 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::PacketNetworkUnavailable)
             .await?;
+        // SW-17: before any lock (see `open_network_content`).
+        self.open_network_content().await;
         let (result, configured, running, failure, attempted_at_ms) = {
             let _network_owner = self.network_owner_transition.lock().await;
             if !self.network_operation_is_current(context) {
@@ -464,6 +466,8 @@ impl DesktopState {
             .await?;
         // Captured once, before transport, and reused for the local fallback below.
         let now_ms = now_ms()?;
+        // SW-17: before any lock (see `open_network_content`).
+        self.open_network_content().await;
         let (network_cancel, configured, running, failure) = {
             let _network_owner = self.network_owner_transition.lock().await;
             if !self.network_operation_is_current(context) {

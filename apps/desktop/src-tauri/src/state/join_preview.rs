@@ -115,6 +115,8 @@ impl DesktopState {
                 status: ScopedJoinPreviewStatus::Invalid,
             });
         }
+        // SW-17: before any lock (see `open_network_content`).
+        self.open_network_content().await;
         let previewer = {
             let mut network = self.network.lock().await;
             self.ensure_join_preview_current(context)?;

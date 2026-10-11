@@ -118,6 +118,12 @@ export const deviceMessages = {
   revokeConfirmDescription:
     "It will be signed out of your account and can no longer read new messages or act for you. It keeps anything it already has.",
   revoked: "Device revoked",
+  neverConnected: "Never connected",
+  neverConnectedNote: "This device never finished pairing.",
+  removeDevice: "Remove",
+  removeConfirmTitle: (name: string) => `Remove ${name}?`,
+  removeConfirmDescription: "It never finished pairing. It will be removed from your account.",
+  removeDone: "Device removed",
   revokeCommittedDegraded:
     "The device was revoked, but some views may take a moment to update.",
   pairDevice: "Pair device",

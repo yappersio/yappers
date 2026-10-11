@@ -13,7 +13,7 @@ import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
-import { DeviceStateCue } from "./DeviceStateCue";
+import { DeviceNeverConnectedCue, DeviceStateCue } from "./DeviceStateCue";
 import { deviceRevokeRequest } from "./deviceRevoke";
 import {
   deviceLabel,
@@ -56,16 +56,20 @@ export function DeviceInspector({
   const name = device === null ? text.inspectorTitle : text.deviceName(deviceLabel(device.deviceId));
 
   async function revoke() {
+    const neverConnected = device?.neverConnected === true;
     const answer = await confirm(
       deviceRevokeRequest({
         accountId: projection.accountId,
         target,
         name,
         text,
+        neverConnected,
         onSnapshot: (snapshot) => canonicalStore.getState().acceptSnapshot(snapshot),
       }),
     );
-    if (answer.status === "confirmed") toast.show({ tone: "positive", title: text.revoked });
+    if (answer.status === "confirmed") {
+      toast.show({ tone: "positive", title: neverConnected ? text.removeDone : text.revoked });
+    }
   }
 
   return (
@@ -105,6 +109,7 @@ export function DeviceInspector({
               <dt data-type="section-label">{text.statusLabel}</dt>
               <dd className="device-status-facts">
                 <DeviceStateCue status={device.status} />
+                <DeviceNeverConnectedCue device={device} />
                 <DeviceConnectionCue accountId={projection.accountId} device={device} />
               </dd>
             </div>
@@ -209,14 +214,14 @@ function RevokeSection({
   return (
     <section className="device-inspector-revoke">
       <p data-type="body">{revokeSentence(note, text)}</p>
-      {note === "revoke" && (
+      {(note === "revoke" || note === "remove") && (
         <HubButton
           type="button"
           variant="danger"
           icon={<ShieldOff aria-hidden="true" size={16} />}
           onClick={onRevoke}
         >
-          {text.revokeDevice}
+          {note === "remove" ? text.removeDevice : text.revokeDevice}
         </HubButton>
       )}
     </section>
@@ -227,6 +232,8 @@ function revokeSentence(note: RevokeNote, text: MessageCatalog["devices"]): stri
   switch (note) {
     case "revoke":
       return text.revokeExplanation;
+    case "remove":
+      return text.neverConnectedNote;
     case "local":
       return text.revokeLocalNote;
     case "revoked":

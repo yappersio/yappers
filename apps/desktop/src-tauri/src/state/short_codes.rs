@@ -194,6 +194,8 @@ impl DesktopState {
     /// the `network` lock is held only while it is taken.
     async fn short_code_client(&self) -> Result<AccountShortCodeClient, DesktopStateError> {
         self.require_ready_account().await?;
+        // SW-17: before any lock (see `open_network_content`).
+        self.open_network_content().await;
         let mut network = self.network.lock().await;
         network
             .short_code_client(Arc::clone(&self.app))

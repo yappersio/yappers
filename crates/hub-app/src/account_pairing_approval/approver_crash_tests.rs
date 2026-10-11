@@ -1,0 +1,194 @@
+//! SW-17: the approver crashes after it committed the new device and before the device holds
+//! its credentials. The joiner still runs; the approver comes back and the user approves the
+//! same code again.
+
+use std::{path::Path, sync::Arc, time::Duration};
+
+use hub_core::pairing_code::decode_pairing_qr;
+use hub_crypto::OsEntropy;
+use hub_net::{EndpointConfig, EndpointMode, PairingClient};
+use iroh::SecretKey;
+
+use crate::{
+    AccountNetworkSupervisor, DefaultMailboxRoute, DeviceAuthorityStatus, HubApp,
+    InitialVaultProtector, PendingDevicePairing,
+};
+
+const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+    abandon abandon abandon about";
+
+/// The app goes without closing its store, as a killed process does: the store's drop skips
+/// its closing commit on a panicking thread.
+fn crash(app: Arc<HubApp>) {
+    assert_eq!(
+        Arc::strong_count(&app),
+        1,
+        "nothing else holds the approver"
+    );
+    let crashed = std::thread::spawn(move || {
+        let _app = app;
+        panic!("simulated crash: the approver goes without closing its store");
+    })
+    .join();
+    assert!(crashed.is_err());
+}
+
+async fn reopen(directory: &Path) -> Arc<HubApp> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match HubApp::open(Some(directory)) {
+                Ok(app) => break Arc::new(app),
+                Err(hub_store::StoreError::DataDirLocked(_)) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("the approver's store must reopen: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("the crashed approver releases its data directory")
+}
+
+fn wall_ms() -> u64 {
+    hub_core::time::unix_now_ms().unwrap()
+}
+
+#[tokio::test]
+async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one_new_device() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let approver_directory = tempfile::tempdir().unwrap();
+        let joiner_directory = tempfile::tempdir().unwrap();
+        let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
+        approver
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let account_id = approver
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id();
+        let mailbox =
+            EndpointConfig::new(SecretKey::from_bytes(&[0x5d; 32]), EndpointMode::LocalOnly)
+                .bind()
+                .await
+                .unwrap();
+        let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+
+        let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+        let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+        let joiner_task = tokio::spawn(pending.complete());
+
+        // The approval up to its durable commit of the new device, as `approve_pairing` runs it.
+        let node = approver
+            .unlock_local_device_windows()
+            .unwrap()
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let prepared = approver
+            .prepare_pairing_transcript(&node, &qr, wall_ms(), &mut OsEntropy)
+            .unwrap();
+        PairingClient::new()
+            .confirm_with_authority_pages(
+                node.endpoint(),
+                prepared.destination(),
+                prepared.transcript(),
+                prepared.authority_pages(),
+                &qr.session_secret,
+                node.shared_signing_device().encryption_key(),
+                &mut OsEntropy,
+            )
+            .await
+            .unwrap();
+        let joined_device = {
+            let approval = approver.pairing_approval();
+            let received = approval
+                .request_authorization(
+                    node.endpoint(),
+                    prepared.destination(),
+                    prepared.transcript().clone(),
+                )
+                .await
+                .unwrap();
+            let ceremony = approval.prepare_root_authorization(received).unwrap();
+            let authorized = approval
+                .authorize_with_root(approver.unlock_local_root_windows().unwrap(), ceremony)
+                .unwrap();
+            approver.activate_local_account().unwrap().unwrap();
+            authorized.device_id()
+        };
+        assert_eq!(joined_device, qr.offer.initiator_device_id);
+
+        // The crash: the bootstrap that carries the device's credentials is never sent.
+        node.shutdown().await;
+        crash(approver);
+
+        let approver = reopen(approver_directory.path()).await;
+        // The account lists the device, and nothing shows it was ever seen: no account document
+        // synced with it and nothing it wrote.
+        assert_eq!(
+            approver
+                .project_ready_account(account_id, wall_ms())
+                .unwrap()
+                .unseen_devices,
+            vec![(joined_device, qr.offer.proposed_device_generation)],
+        );
+        let mut supervisor = AccountNetworkSupervisor::start(
+            Arc::clone(&approver),
+            EndpointMode::LocalOnly,
+            mailbox_route,
+        )
+        .await
+        .unwrap();
+
+        // Approving the same code again is the same approval, not a reuse of an active device.
+        let again = supervisor
+            .approve_pairing(&qr)
+            .await
+            .expect("re-approving the same joiner keys after the crash");
+        assert_eq!(again.bootstrap.account_id, account_id);
+        assert_eq!(again.bootstrap.device_id, joined_device);
+
+        // The joiner finishes the same session and becomes that device.
+        let joined = tokio::time::timeout(Duration::from_secs(60), joiner_task)
+            .await
+            .expect("the joiner finishes its pairing once the approver is back")
+            .unwrap()
+            .expect("the joiner holds the device the approver added");
+        assert_eq!(joined.identity.account_id(), account_id);
+        assert_eq!(joined.identity.device_id(), joined_device);
+        // Its catch-up synced the account's documents with the approver: it has been seen.
+        assert!(
+            approver
+                .project_ready_account(account_id, wall_ms())
+                .unwrap()
+                .unseen_devices
+                .is_empty()
+        );
+
+        // One new device, held by the joiner: no second one, no ghost.
+        let devices = approver.devices().list().unwrap();
+        assert_eq!(devices.devices.len(), 2, "{:?}", devices.devices);
+        assert!(
+            devices
+                .devices
+                .iter()
+                .all(|device| device.status == DeviceAuthorityStatus::Active)
+        );
+        assert!(
+            devices
+                .devices
+                .iter()
+                .any(|device| !device.is_local && device.device_id == joined_device)
+        );
+
+        supervisor.shutdown().await.unwrap();
+        mailbox.close().await;
+    })
+    .await
+    .expect("an approver crash mid-approval must not hang the pairing");
+}

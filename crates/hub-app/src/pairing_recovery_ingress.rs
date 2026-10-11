@@ -147,7 +147,18 @@ impl PairingRecoveryService for PairingRecoveryIngress {
         pending
             .source
             .ensure_current_governance(self.app.store())
-            .map_err(|_| PairingRecoveryServiceError::Unavailable)
+            .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+        // SW-17: the new device acknowledged its installed recovery: it holds its credentials.
+        let offer = &pending.source.transcript().offer;
+        self.app.note_sibling_contact(
+            pending.source.bundle().manifest.id_body.account_id,
+            (
+                self.local_device.device_id(),
+                self.local_device.generation(),
+            ),
+            (offer.initiator_device_id, offer.proposed_device_generation),
+        );
+        Ok(())
     }
 }
 

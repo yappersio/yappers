@@ -295,6 +295,115 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
     assert_eq!(restarted.bundle, installed.bundle);
 }
 
+/// SW-17: a slow approver's bootstrap arrives after the joiner already installed one for the same
+/// authorization (through pairing recovery, while the approver was slow), and the two bundles
+/// differ. The joiner holds that device, so it confirms the delivery instead of failing it.
+#[tokio::test]
+async fn a_late_bootstrap_for_an_authorization_already_installed_is_confirmed() {
+    let fixture = Fixture::new();
+    let (bundle, governance) = bootstrap_bundle(&fixture);
+    let account_id = bundle.manifest.id_body.account_id;
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(Some(directory.path())).unwrap());
+    let clock = FixedClock::new(PairingNow::new(1, 0));
+    let service = PairingConfirmationService::with_bootstrap_store(
+        Arc::clone(&fixture.initiator),
+        IrohEndpointSecret::from_bytes(fixture.initiator_transport.to_bytes()),
+        // The confirmation of the first delivery fails after its install.
+        FailOnceEntropy {
+            value: 80,
+            calls: 0,
+            fail_at: 2,
+        },
+        clock,
+        Arc::clone(&store),
+    );
+    service.create_local(fixture.qr_payload()).unwrap();
+    let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::Pairing, PairingHandler::new(service.clone()))
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let pairing = PairingClient::new();
+    pairing
+        .confirm(
+            &client,
+            router.endpoint().addr(),
+            &fixture.transcript,
+            &fixture.session_secret(),
+            fixture.approver.encryption_key(),
+            &mut PatternEntropy(90),
+        )
+        .await
+        .unwrap();
+    pairing
+        .request_authorization_proposal(&client, router.endpoint().addr(), &fixture.transcript)
+        .await
+        .unwrap();
+    let provider = GovernanceProvider {
+        approver: &fixture.approver,
+        manifest: bundle.manifest.clone(),
+        governance,
+        tamper_signature: false,
+    };
+
+    // The joiner installs one bundle for the authorization.
+    assert!(
+        pairing
+            .bootstrap(
+                &client,
+                router.endpoint().addr(),
+                &fixture.transcript,
+                &fixture.session_secret(),
+                &bundle,
+                fixture.approver.encryption_key(),
+                &mut PatternEntropy(100),
+                &provider,
+            )
+            .await
+            .is_err()
+    );
+    wait_for_installed_retry(&service, fixture.session_id()).await;
+
+    // The approver's own bundle for the same authorization comes late, and is another bundle.
+    let mut late = bundle.clone();
+    late.catch_up.document_catalog_page_records = 128;
+    late.validate_for_transcript(&fixture.transcript).unwrap();
+    pairing
+        .bootstrap(
+            &client,
+            router.endpoint().addr(),
+            &fixture.transcript,
+            &fixture.session_secret(),
+            &late,
+            fixture.approver.encryption_key(),
+            &mut PatternEntropy(110),
+            &provider,
+        )
+        .await
+        .expect("the joiner already holds the device this bootstrap authorizes");
+    assert_eq!(
+        store
+            .pairing_bootstraps()
+            .get(account_id)
+            .unwrap()
+            .unwrap()
+            .bundle,
+        bundle
+    );
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
 async fn wait_for_installed_retry<E, C>(
     service: &PairingConfirmationService<E, C>,
     session_id: hub_core::ids::PairingSessionId,

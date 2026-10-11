@@ -14,6 +14,10 @@
 //!   at its first snapshot as a ready account, which follows its creation, its import or its
 //!   pairing at once, and a device this machine approved, at the approval. A device that predates
 //!   the book, or that another device added, has no time (`null`).
+//! - **Approved and seen** (SW-17) back the "Never connected" mark: when this machine started
+//!   approving the device (booked before the approval commits it, so a crashed approval is still
+//!   booked), and when this machine first saw it hold its credentials (the account projection's
+//!   evidence, kept here because the run's contacts are RAM facts).
 //! - **Last active** is this device's own, and it is now. Nothing the desktop can read observes
 //!   another device's activity, so that is unknown (`null`).
 //!
@@ -46,6 +50,24 @@ struct BookedDevice {
     device_generation: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     added_at_ms: Option<u64>,
+    /// SW-17: when this machine started approving the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approved_at_ms: Option<u64>,
+    /// SW-17: when this machine first saw the device hold its credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seen_at_ms: Option<u64>,
+}
+
+impl BookedDevice {
+    fn new(device_id: &str, device_generation: u32) -> Self {
+        Self {
+            device_id: device_id.to_owned(),
+            device_generation,
+            added_at_ms: None,
+            approved_at_ms: None,
+            seen_at_ms: None,
+        }
+    }
 }
 
 /// The book as `device-book.json` holds it (see the module doc).
@@ -64,6 +86,19 @@ impl StoredDeviceBook {
 
     fn holds(&self, device_id: &str, device_generation: u32) -> bool {
         self.find(device_id, device_generation).is_some()
+    }
+
+    /// The device's record, added when the book does not hold it yet.
+    fn entry(&mut self, device_id: &str, device_generation: u32) -> &mut BookedDevice {
+        if !self.holds(device_id, device_generation) {
+            self.insert(BookedDevice::new(device_id, device_generation));
+        }
+        self.devices
+            .iter_mut()
+            .find(|booked| {
+                booked.device_id == device_id && booked.device_generation == device_generation
+            })
+            .expect("the device was just booked")
     }
 
     /// Adds a device the book does not hold yet, dropping the oldest at the bound; `true` when it
@@ -91,6 +126,10 @@ pub(crate) struct DeviceDetails {
     pub(crate) added_at_ms: Option<u64>,
     /// The last time the device was seen active: now, for this device only.
     pub(crate) last_active_at_ms: Option<u64>,
+    /// SW-17: when this machine started approving the device.
+    pub(crate) approved_at_ms: Option<u64>,
+    /// SW-17: when this machine first saw the device hold its credentials.
+    pub(crate) seen_at_ms: Option<u64>,
 }
 
 /// This machine's record of the account's devices (see the module doc), held by
@@ -114,11 +153,7 @@ impl DeviceBook {
             }
         };
         let predating = local.is_some_and(|(device_id, device_generation)| {
-            stored.insert(BookedDevice {
-                device_id,
-                device_generation,
-                added_at_ms: None,
-            })
+            stored.insert(BookedDevice::new(&device_id, device_generation))
         });
         if predating {
             save(&path, &stored);
@@ -136,13 +171,39 @@ impl DeviceBook {
     pub(crate) fn note_added(&self, device_id: &str, device_generation: u32, at_ms: u64) {
         let mut stored = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
         let added = stored.insert(BookedDevice {
-            device_id: device_id.to_owned(),
-            device_generation,
             added_at_ms: Some(at_ms),
+            ..BookedDevice::new(device_id, device_generation)
         });
         if added {
             save(&self.path, &stored);
         }
+    }
+
+    /// SW-17: records, before the approval can commit the device, that this machine is approving
+    /// it at `at_ms` -- and as its added time when it has none. The first approval time stays.
+    pub(crate) fn note_approving(&self, device_id: &str, device_generation: u32, at_ms: u64) {
+        let mut stored = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
+        let booked = stored.entry(device_id, device_generation);
+        if booked.approved_at_ms.is_some() {
+            return;
+        }
+        booked.approved_at_ms = Some(at_ms);
+        booked.added_at_ms.get_or_insert(at_ms);
+        save(&self.path, &stored);
+    }
+
+    /// SW-17: records that this machine saw the device hold its credentials at `at_ms`. The first
+    /// time stays; a device seen once never shows as "Never connected" again.
+    pub(crate) fn note_seen(&self, device_id: &str, device_generation: u32, at_ms: u64) {
+        let mut stored = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
+        if stored
+            .find(device_id, device_generation)
+            .is_some_and(|booked| booked.seen_at_ms.is_some())
+        {
+            return;
+        }
+        stored.entry(device_id, device_generation).seen_at_ms = Some(at_ms);
+        save(&self.path, &stored);
     }
 
     /// What the snapshot shows of a device beyond its ids and status, at `now_ms`.
@@ -153,15 +214,19 @@ impl DeviceBook {
         is_local: bool,
         now_ms: u64,
     ) -> DeviceDetails {
-        let added_at_ms = self
+        let (added_at_ms, approved_at_ms, seen_at_ms) = self
             .stored
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .find(device_id, device_generation)
-            .and_then(|booked| booked.added_at_ms);
+            .map_or((None, None, None), |booked| {
+                (booked.added_at_ms, booked.approved_at_ms, booked.seen_at_ms)
+            });
         if !is_local {
             return DeviceDetails {
                 added_at_ms,
+                approved_at_ms,
+                seen_at_ms,
                 ..DeviceDetails::default()
             };
         }
@@ -171,6 +236,8 @@ impl DeviceBook {
             platform: Some(machine.platform.to_owned()),
             added_at_ms,
             last_active_at_ms: Some(now_ms),
+            approved_at_ms,
+            seen_at_ms,
         }
     }
 }
@@ -327,12 +394,43 @@ mod tests {
                 platform: None,
                 added_at_ms: Some(2_000),
                 last_active_at_ms: None,
+                approved_at_ms: None,
+                seen_at_ms: None,
             }
         );
         assert_eq!(
             book.details("unknown", 1, false, 50_000),
             DeviceDetails::default()
         );
+    }
+
+    #[test]
+    fn an_approval_and_a_first_sighting_are_kept_across_restarts_and_the_first_stays() {
+        let directory = tempfile::tempdir().unwrap();
+        let book = DeviceBook::open(directory.path(), None);
+        book.note_approving(OTHER_ID, 1, 1_000);
+        book.note_approving(OTHER_ID, 1, 2_000);
+        // A successful approval books it as added again, which keeps the first time.
+        book.note_added(OTHER_ID, 1, 3_000);
+        let approved = book.details(OTHER_ID, 1, false, 9_000);
+        assert_eq!(approved.approved_at_ms, Some(1_000));
+        assert_eq!(approved.added_at_ms, Some(1_000));
+        assert_eq!(approved.seen_at_ms, None);
+
+        book.note_seen(OTHER_ID, 1, 4_000);
+        book.note_seen(OTHER_ID, 1, 5_000);
+        // A device another machine approved is seen without an approval of this machine's.
+        book.note_seen(OTHER_ID, 2, 6_000);
+        drop(book);
+
+        let reopened = DeviceBook::open(directory.path(), None);
+        let seen = reopened.details(OTHER_ID, 1, false, 9_000);
+        assert_eq!(seen.approved_at_ms, Some(1_000));
+        assert_eq!(seen.seen_at_ms, Some(4_000));
+        let elsewhere = reopened.details(OTHER_ID, 2, false, 9_000);
+        assert_eq!(elsewhere.approved_at_ms, None);
+        assert_eq!(elsewhere.added_at_ms, None);
+        assert_eq!(elsewhere.seen_at_ms, Some(6_000));
     }
 
     #[test]

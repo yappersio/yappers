@@ -405,6 +405,50 @@ pub(crate) fn selected_authorization_for_proposal(
     selected_active_device_authorization(reduction, payload, current_operations)
 }
 
+/// SW-17: an offer whose device the account already holds active, with the same generation,
+/// keys and endpoint, is an approval that already happened -- one that crashed after its commit
+/// and before the joiner held the device. Returns the current manifest and the selected
+/// authorization; any other overlap stays a reuse the transcript check refuses.
+pub(crate) fn approved_offer(
+    store: &Store,
+    account_id: AccountId,
+    offer: &hub_core::pairing::PairingSessionOffer,
+) -> Result<Option<(hub_core::ids::ManifestId, GovernanceOpId)>, PairingRootAuthorizationError> {
+    let governance = load_current_governance(store, account_id)?;
+    let complete = governance.complete();
+    let Some(generation) = complete
+        .reduction()
+        .devices
+        .iter()
+        .find(|device| device.device_id == offer.initiator_device_id)
+        .and_then(|device| {
+            device
+                .generations
+                .iter()
+                .find(|generation| generation.device_generation == offer.proposed_device_generation)
+        })
+    else {
+        return Ok(None);
+    };
+    let (Some(payload), Some(operation_id)) = (
+        generation.authorization.as_ref(),
+        generation.selected_authorization_id,
+    ) else {
+        return Ok(None);
+    };
+    if !generation.active
+        || generation.conflicting_authorizations
+        || !generation.conflict_resolved
+        || payload.signing_public_key != offer.signing_public_key
+        || payload.encryption_public_key != offer.encryption_public_key
+        || payload.iroh_endpoint_id != offer.initiator_endpoint_id
+    {
+        return Ok(None);
+    }
+    let manifest_id = complete.authority_snapshot()?.manifest().manifest_id;
+    Ok(Some((manifest_id, operation_id)))
+}
+
 fn output(
     proposal: &hub_core::pairing::PairingAuthorizationProposal,
     operation: RootGovernanceEnvelope,

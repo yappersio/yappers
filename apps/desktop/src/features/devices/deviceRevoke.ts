@@ -25,6 +25,8 @@ export interface DeviceRevokeContext {
   target: DeviceTarget;
   /** The device as the person reads it ("Device 3fa9c2"). */
   name: string;
+  /** SW-17: the device never finished pairing; the dialog says "Remove" (the same revocation). */
+  neverConnected?: boolean;
   text: MessageCatalog["devices"];
   /** Hands a newer snapshot to the canonical store. */
   onSnapshot(snapshot: AppSnapshot): void;
@@ -40,10 +42,11 @@ export function deviceRevokeRequest(
   context: DeviceRevokeContext,
 ): ConfirmRequest<DeviceRevokeResponse> {
   const { accountId, target, name, text } = context;
+  const remove = context.neverConnected === true;
   return {
-    title: text.revokeConfirmTitle(name),
-    description: text.revokeConfirmDescription,
-    confirmLabel: text.revokeDevice,
+    title: remove ? text.removeConfirmTitle(name) : text.revokeConfirmTitle(name),
+    description: remove ? text.removeConfirmDescription : text.revokeConfirmDescription,
+    confirmLabel: remove ? text.removeDevice : text.revokeDevice,
     tone: "danger",
     target: {
       key: `revoke:${deviceTargetKey(target)}`,

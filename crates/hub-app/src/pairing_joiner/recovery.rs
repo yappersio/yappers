@@ -144,6 +144,49 @@ impl PendingPairingRecovery {
         })
     }
 
+    /// SW-17: recovery for the attempt this process still runs, through its own pairing
+    /// endpoint: the approver may have crashed after it authorized this device and before it
+    /// sent the bootstrap, and serves the bootstrap again from its governance once back.
+    pub(super) fn for_running_attempt(
+        app: Arc<HubApp>,
+        device: Arc<DeviceKeyBundle>,
+        endpoint: IrohEndpoint,
+        session_id: PairingSessionId,
+    ) -> Result<Self, PairingRecoveryError> {
+        let paired = app
+            .store()
+            .bound_pairing_identity(session_id)?
+            .ok_or(PairingRecoveryError::Unavailable)?;
+        let endpoint_id = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
+        if paired.transcript().offer.session_id != session_id
+            || device.device_id() != paired.device_id()
+            || device.generation() != paired.device_generation()
+            || device.signing_key().public_key() != paired.signing_public_key()
+            || device.encryption_key().public_key() != paired.encryption_public_key()
+            || endpoint_id != paired.iroh_endpoint_id()
+        {
+            return Err(PairingRecoveryError::IdentityMismatch);
+        }
+        Ok(Self {
+            app,
+            account_id: paired.account_id(),
+            device,
+            endpoint,
+            transcript: paired.transcript().clone(),
+            proposal: paired.proposal().clone(),
+            verified_approver_manifest: paired.verified_approver_manifest().cloned(),
+        })
+    }
+
+    /// Whether a bootstrap for this attempt's account is installed, by either path.
+    pub(super) fn bootstrap_installed(&self) -> bool {
+        self.app
+            .store()
+            .pairing_bootstraps()
+            .get(self.account_id)
+            .is_ok_and(|bootstrap| bootstrap.is_some())
+    }
+
     pub async fn complete_until<C, F>(
         self,
         cancel: C,
@@ -170,7 +213,7 @@ impl PendingPairingRecovery {
         result
     }
 
-    async fn complete_inner<F>(
+    pub(super) async fn complete_inner<F>(
         &self,
         on_progress: &mut F,
     ) -> Result<DevicePairingReport, PairingRecoveryError>
@@ -287,7 +330,7 @@ impl PendingPairingRecovery {
         }
     }
 
-    async fn recover_bootstrap(&self) -> Result<(), PairingRecoveryError> {
+    pub(super) async fn recover_bootstrap(&self) -> Result<(), PairingRecoveryError> {
         let sources = verified_staged_recovery_sources(
             &self.transcript,
             self.verified_approver_manifest.as_ref(),

@@ -49,6 +49,13 @@ pub use recovery::{
 };
 
 const PUBLIC_ENDPOINT_ONLINE_WAIT: Duration = Duration::from_secs(10);
+/// SW-17: an authorized joiner waits this long for the approver's bootstrap, then asks for it
+/// itself through pairing recovery -- the approver may have crashed after it authorized this
+/// device and before it sent the bootstrap. The approver's recovery admission takes two asks a
+/// minute from one peer, so later asks are 30 s apart; each ask is bounded.
+const RUNNING_RECOVERY_FIRST_ASK: Duration = Duration::from_secs(10);
+const RUNNING_RECOVERY_ASK_INTERVAL: Duration = Duration::from_secs(30);
+const RUNNING_RECOVERY_ASK_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[cfg(test)]
 #[tokio::test]
@@ -231,14 +238,14 @@ impl PendingDevicePairing {
     where
         F: FnMut(DevicePairingProgress),
     {
-        let installed = match tokio::time::timeout(
+        let authorized = match tokio::time::timeout(
             Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS),
             self.wait_for_initial_stage(),
         )
         .await
         .map_err(|_| DevicePairingError::Timeout)??
         {
-            PairingWait::Bootstrap(installed) => *installed,
+            PairingWait::Bootstrap(installed) => AuthorizedBootstrap::Installed(installed),
             PairingWait::ValidationStarted => match tokio::time::timeout(
                 Duration::from_millis(PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS),
                 self.wait_for_validation_stage(),
@@ -246,7 +253,7 @@ impl PendingDevicePairing {
             .await
             .map_err(|_| DevicePairingError::Timeout)??
             {
-                PairingWait::Bootstrap(installed) => *installed,
+                PairingWait::Bootstrap(installed) => AuthorizedBootstrap::Installed(installed),
                 PairingWait::AuthorizationStaged => self.wait_for_authorized_bootstrap().await?,
                 PairingWait::DeviceLimitReached => {
                     return Err(DevicePairingError::DeviceLimitReached);
@@ -257,6 +264,16 @@ impl PendingDevicePairing {
             },
             PairingWait::AuthorizationStaged => self.wait_for_authorized_bootstrap().await?,
             PairingWait::DeviceLimitReached => return Err(DevicePairingError::DeviceLimitReached),
+        };
+        let installed = match authorized {
+            AuthorizedBootstrap::Installed(installed) => *installed,
+            // The recovery's own catch-up and adoption finish the same session.
+            AuthorizedBootstrap::Recovered(recovery) => {
+                return recovery
+                    .complete_inner(on_progress)
+                    .await
+                    .map_err(|error| DevicePairingError::Recovery(Box::new(error)));
+            }
         };
         let mut entropy = OsEntropy;
         on_progress(DevicePairingProgress::CatchingUp);
@@ -304,23 +321,44 @@ impl PendingDevicePairing {
         Ok(DevicePairingReport { identity, catch_up })
     }
 
+    /// Waits for the approver's bootstrap and, from a little after the authorization on, asks
+    /// for it through pairing recovery (SW-17): the device may be in the account already while
+    /// its approver crashed before sending it. Whichever comes first finishes the session.
     async fn wait_for_authorized_bootstrap(
         &mut self,
-    ) -> Result<PairingBootstrapInstalled, DevicePairingError> {
-        match tokio::time::timeout(
+    ) -> Result<AuthorizedBootstrap, DevicePairingError> {
+        let recovery = PendingPairingRecovery::for_running_attempt(
+            Arc::clone(&self.app),
+            Arc::clone(&self.device),
+            self.router.endpoint().clone(),
+            self.session_id,
+        );
+        let asks = ask_for_bootstrap(recovery.ok());
+        let wait = async {
+            tokio::select! {
+                biased;
+                wait = self.wait_for_bootstrap_install() => {
+                    match wait.map_err(DevicePairingError::BootstrapEvent)? {
+                        PairingWait::Bootstrap(installed) => {
+                            Ok(AuthorizedBootstrap::Installed(installed))
+                        }
+                        PairingWait::DeviceLimitReached => {
+                            Err(DevicePairingError::DeviceLimitReached)
+                        }
+                        PairingWait::ValidationStarted | PairingWait::AuthorizationStaged => {
+                            unreachable!("the bootstrap wait reports installs and refusals only")
+                        }
+                    }
+                }
+                recovery = asks => Ok(AuthorizedBootstrap::Recovered(Box::new(recovery))),
+            }
+        };
+        tokio::time::timeout(
             Duration::from_millis(PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS),
-            self.wait_for_bootstrap_install(),
+            wait,
         )
         .await
         .map_err(|_| DevicePairingError::Timeout)?
-        .map_err(DevicePairingError::BootstrapEvent)?
-        {
-            PairingWait::Bootstrap(installed) => Ok(*installed),
-            PairingWait::DeviceLimitReached => Err(DevicePairingError::DeviceLimitReached),
-            PairingWait::ValidationStarted | PairingWait::AuthorizationStaged => {
-                unreachable!("the bootstrap wait reports installs and refusals only")
-            }
-        }
     }
 
     async fn wait_for_initial_stage(&mut self) -> Result<PairingWait, broadcast::error::RecvError> {
@@ -400,6 +438,34 @@ impl PendingDevicePairing {
     }
 }
 
+/// Asks the account for this attempt's bootstrap until one is installed, by this ask or by the
+/// approver's own delivery. Without a staged identity to ask with, it never resolves and the
+/// wait is the approver's delivery alone.
+async fn ask_for_bootstrap(recovery: Option<PendingPairingRecovery>) -> PendingPairingRecovery {
+    let Some(recovery) = recovery else {
+        return pending().await;
+    };
+    let mut delay = RUNNING_RECOVERY_FIRST_ASK;
+    loop {
+        tokio::time::sleep(delay).await;
+        delay = RUNNING_RECOVERY_ASK_INTERVAL;
+        let asked =
+            tokio::time::timeout(RUNNING_RECOVERY_ASK_TIMEOUT, recovery.recover_bootstrap()).await;
+        match asked {
+            Ok(Ok(())) => {
+                tracing::info!(
+                    session_id = ?recovery.session_id(),
+                    "pairing: the bootstrap the approver did not send came through recovery"
+                );
+                return recovery;
+            }
+            _ if recovery.bootstrap_installed() => return recovery,
+            Ok(Err(error)) => tracing::debug!(%error, "pairing: bootstrap recovery ask failed"),
+            Err(_) => tracing::debug!("pairing: bootstrap recovery ask timed out"),
+        }
+    }
+}
+
 pub(super) fn admit_pending_pairing_routes(
     app: &HubApp,
     authority: &crate::CurrentManifestAuthority,
@@ -463,6 +529,12 @@ mod route_cache_error_tests {
             "pairing route test"
         )));
     }
+}
+
+enum AuthorizedBootstrap {
+    Installed(Box<PairingBootstrapInstalled>),
+    /// SW-17: the bootstrap came through pairing recovery, which finishes the session.
+    Recovered(Box<PendingPairingRecovery>),
 }
 
 enum PairingWait {
@@ -613,4 +685,7 @@ pub enum DevicePairingError {
     PairingStore(#[from] PairingBootstrapStoreError),
     #[error(transparent)]
     BootstrapEvent(#[from] broadcast::error::RecvError),
+    /// SW-17: the session finished through pairing recovery, and that failed.
+    #[error(transparent)]
+    Recovery(Box<PairingRecoveryError>),
 }
