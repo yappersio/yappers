@@ -82,6 +82,14 @@ impl ScopedRoomUseCases {
         operation_id: RoomOperationId,
     ) -> Result<ScopedMessageCursor, ScopedReadMarkerError> {
         let local_account_id = self.local_account_id()?;
+        if super::space_directory::departure_is_proven(&self.app, room_id) {
+            return Err(ScopedRoomError::NoChannelAccess {
+                room_id,
+                channel_id,
+                account_id: local_account_id,
+            }
+            .into());
+        }
         let store = self.app.store();
         let state = governance::state(&self.app, room_id)?;
         if state
@@ -158,15 +166,19 @@ impl ScopedRoomUseCases {
     /// Does not itself require channel access: a marker set while access
     /// was held simply keeps reading back afterwards, the same way every
     /// other durable row in this crate separates "does the data exist
-    /// locally" from "may this account act on it right now" -- a kick, ban
-    /// or leave (ADR 0055 plan slice S31b) ends channel access, never the
-    /// marker set while it lasted.
+    /// locally" from "may this account act on it right now". Losing channel
+    /// access alone does not clear it. Owner-approved LM-18 cleanup clears
+    /// positions after a proven account-directory LEFT-only departure;
+    /// retained own history must not reconstruct them while it stands.
     pub fn channel_read_marker(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
     ) -> Result<Option<ScopedMessageCursor>, ScopedReadMarkerError> {
         let local_account_id = self.local_account_id()?;
+        if super::space_directory::departure_is_proven(&self.app, room_id) {
+            return Ok(None);
+        }
         // Also reconcile valid held own messages from an older Ready index on
         // this app's first read; the bootstrap never consumes late arrivals.
         index::ensure_index_ready(&self.app, room_id)?;
@@ -227,6 +239,9 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
     ) -> Result<bool, ScopedRoomError> {
         let local_account_id = self.local_account_id()?;
+        if super::space_directory::departure_is_proven(&self.app, room_id) {
+            return Ok(false);
+        }
         let store = self.app.store();
         if store
             .room_scoped_read_marker(local_account_id, room_id, channel_id)?

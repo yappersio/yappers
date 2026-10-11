@@ -27,12 +27,14 @@ pub struct DocumentCatalog {
     scope_id: ScopeId,
     descriptors: BTreeMap<DocumentId, DocumentIdBody>,
     newest_core: u32,
-    earlier_cores: std::sync::OnceLock<BTreeMap<DocumentId, DocumentIdBody>>,
+    earlier_cores: Option<std::sync::OnceLock<BTreeMap<DocumentId, DocumentIdBody>>>,
 }
 
 impl PartialEq for DocumentCatalog {
     fn eq(&self, other: &Self) -> bool {
-        self.account_id == other.account_id && self.descriptors == other.descriptors
+        self.account_id == other.account_id
+            && self.descriptors == other.descriptors
+            && self.earlier_cores.is_some() == other.earlier_cores.is_some()
     }
 }
 
@@ -68,8 +70,25 @@ impl DocumentCatalog {
             scope_id: expected_scope,
             descriptors: catalog,
             newest_core,
-            earlier_cores: std::sync::OnceLock::new(),
+            earlier_cores: Some(std::sync::OnceLock::new()),
         })
+    }
+
+    /// A bounded catalog of explicit descriptors only. In particular, a sparse core generation
+    /// never infers any preceding generations. Backup validation uses this after validating
+    /// each descriptor against its account and matching the original signed document identity.
+    pub fn new_without_inferred_generations(
+        account_id: AccountId,
+        descriptors: &[DocumentIdBody],
+    ) -> Result<Self, DocumentCatalogError> {
+        enforce_descriptor_limit(descriptors.len())?;
+        for body in descriptors {
+            crate::account_document::AccountDocumentDescriptor::new(account_id, body.clone())
+                .map_err(|_| DocumentCatalogError::InvalidDescriptor)?;
+        }
+        let mut catalog = Self::new(account_id, descriptors)?;
+        catalog.earlier_cores = None;
+        Ok(catalog)
     }
 
     #[must_use]
@@ -81,7 +100,7 @@ impl DocumentCatalog {
     pub fn descriptor(&self, document_id: DocumentId) -> Option<&DocumentIdBody> {
         self.descriptors
             .get(&document_id)
-            .or_else(|| self.earlier_cores().get(&document_id))
+            .or_else(|| self.earlier_cores()?.get(&document_id))
     }
 
     /// The newest account-core generation the catalog lists, or one.
@@ -90,8 +109,8 @@ impl DocumentCatalog {
         self.newest_core
     }
 
-    fn earlier_cores(&self) -> &BTreeMap<DocumentId, DocumentIdBody> {
-        self.earlier_cores.get_or_init(|| {
+    fn earlier_cores(&self) -> Option<&BTreeMap<DocumentId, DocumentIdBody>> {
+        Some(self.earlier_cores.as_ref()?.get_or_init(|| {
             (1..=self.newest_core)
                 .filter_map(|generation| {
                     let body = DocumentIdBody {
@@ -105,7 +124,7 @@ impl DocumentCatalog {
                     (!self.descriptors.contains_key(&document_id)).then_some((document_id, body))
                 })
                 .collect()
-        })
+        }))
     }
 }
 
@@ -129,6 +148,8 @@ pub enum DocumentCatalogError {
     Encoding,
     #[error("different document descriptors derived the same identifier")]
     IdentifierCollision,
+    #[error("document descriptor is malformed")]
+    InvalidDescriptor,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -544,6 +565,54 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn explicit_catalog_checks_sparse_descriptors_without_inferring_generations() {
+        let owner = AccountId::from_bytes([44; 32]);
+        let core = crate::account_document::AccountDocumentDescriptor::account_core_generation(
+            owner,
+            u32::MAX,
+        )
+        .unwrap();
+        let catalog = DocumentCatalog::new_without_inferred_generations(
+            owner,
+            std::slice::from_ref(&core.body),
+        )
+        .unwrap();
+        assert_eq!(catalog.descriptor(core.document_id), Some(&core.body));
+        assert!(
+            catalog.earlier_cores.is_none(),
+            "there is no generation-range cache"
+        );
+        let first =
+            crate::account_document::AccountDocumentDescriptor::account_core(owner).unwrap();
+        assert_eq!(catalog.descriptor(first.document_id), None);
+        assert_ne!(
+            catalog,
+            DocumentCatalog::new(owner, &[core.body.clone()]).unwrap()
+        );
+
+        let mut malformed = core.body.clone();
+        malformed.partition = 1;
+        let foreign = crate::account_document::AccountDocumentDescriptor::account_core_generation(
+            AccountId::from_bytes([45; 32]),
+            u32::MAX,
+        )
+        .unwrap();
+        for body in [malformed, foreign.body] {
+            assert_eq!(
+                DocumentCatalog::new_without_inferred_generations(owner, &[body]),
+                Err(DocumentCatalogError::InvalidDescriptor),
+            );
+        }
+        assert!(matches!(
+            DocumentCatalog::new_without_inferred_generations(
+                owner,
+                &vec![core.body; MAX_DOCUMENT_DESCRIPTORS + 1],
+            ),
+            Err(DocumentCatalogError::QuotaExceeded { .. }),
+        ));
+    }
 
     #[test]
     fn document_descriptor_limit_accepts_boundary_and_rejects_plus_one() {

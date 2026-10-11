@@ -31,8 +31,9 @@
 //! A `LEFT` another device of the account recorded hides the Space here,
 //! whatever this device's own state still shows: the list leaves it out and
 //! the session runtime ends its sessions and dials nobody for it
-//! ([`space_hidden`]). Its local data stays, so a rejoin, a new incarnation
-//! the directory lists live again, reuses it.
+//! ([`space_hidden`]). Signed history and files stay for a rejoin to reuse.
+//! LM-18 reclaims only local read positions and delivery hints of proven
+//! LEFT-only rooms; a live or dropped-live rejoin vetoes that reclamation.
 //!
 //! # Needs sync
 //!
@@ -109,6 +110,7 @@ const MAX_SOURCE_HEAD_RETRIES: usize = 4;
 /// account has one.
 pub(super) struct CachedSpaceDirectory {
     view_id: Option<AccountViewCheckpointId>,
+    evidence_revision: u64,
     directory: Arc<SpaceDirectoryReduction>,
 }
 
@@ -232,8 +234,21 @@ pub(super) fn space_needs_sync(
 pub(crate) fn local_space_directory(
     app: &HubApp,
 ) -> Result<Arc<SpaceDirectoryReduction>, ScopedRoomError> {
+    read_directory_with_reclaimer(app, |account, revision, rooms| {
+        app.store()
+            .reclaim_departed_room_hints(account, revision, rooms)
+    })
+}
+
+/// The reclaimer is per invocation, so tests can model an ancillary CAS miss
+/// or store error without a global fault hook or affecting another app instance.
+pub(super) fn read_directory_with_reclaimer(
+    app: &HubApp,
+    reclaim: impl FnOnce(AccountId, u64, &BTreeSet<RoomId>) -> Result<bool, hub_store::StoreError>,
+) -> Result<Arc<SpaceDirectoryReduction>, ScopedRoomError> {
     let account_id = app.scoped_room_runtime.local_account_id(app.store())?;
     let store = app.store();
+    let evidence_revision = store.account_views().evidence_revision(account_id)?;
     let view_id = store
         .account_views()
         .load_current_checkpoint(account_id)
@@ -248,6 +263,7 @@ pub(crate) fn local_space_directory(
         if let Some(cached) = cached.as_ref()
             && view_id.is_some()
             && cached.view_id == view_id
+            && cached.evidence_revision == evidence_revision
         {
             return Ok(Arc::clone(&cached.directory));
         }
@@ -262,6 +278,23 @@ pub(crate) fn local_space_directory(
             ScopedRoomError::SpaceDirectoryUnavailable
         })?;
     let directory = Arc::new(prepared.base.space_directory().clone());
+    // Only a successful current-account fold supplies LEFT proof. No list-absence,
+    // inaccessible-channel or transient read failure can reach this cleanup.
+    let reclaimed = if view_id.is_some() {
+        match reclaim(account_id, evidence_revision, &directory.departed_rooms()) {
+            Ok(true) => true,
+            Ok(false) => {
+                tracing::debug!(account = ?account_id, "scoped rooms: hint cleanup deferred after concurrent evidence change");
+                false
+            }
+            Err(error) => {
+                tracing::warn!(account = ?account_id, ?error, "scoped rooms: hint cleanup failed; retaining directory and retrying later");
+                false
+            }
+        }
+    } else {
+        false
+    };
     if directory.dropped() > 0 {
         tracing::warn!(
             dropped = directory.dropped(),
@@ -272,10 +305,16 @@ pub(crate) fn local_space_directory(
     let mut cached = cache.lock().unwrap_or_else(PoisonError::into_inner);
     // No current checkpoint means no stable cache identity: evidence can
     // change again while a publication gate holds, with view_id still None.
-    *cached = view_id.map(|view_id| CachedSpaceDirectory {
-        view_id: Some(view_id),
-        directory: Arc::clone(&directory),
-    });
+    // Deferred cleanup also remains uncached so a later read retries it.
+    *cached = if reclaimed {
+        view_id.map(|view_id| CachedSpaceDirectory {
+            view_id: Some(view_id),
+            evidence_revision,
+            directory: Arc::clone(&directory),
+        })
+    } else {
+        None
+    };
     Ok(directory)
 }
 
@@ -291,6 +330,30 @@ pub(super) fn directory_lists(directory: &SpaceDirectoryReduction, room_id: Room
         .entries()
         .iter()
         .any(|entry| entry.room_id == room_id)
+}
+
+/// Once per room/batch: only a current verified LEFT-only fold suppresses new
+/// local hints. Missing authority/checkpoint or a concurrent write proves nothing.
+pub(super) fn departure_is_proven(app: &HubApp, room_id: RoomId) -> bool {
+    let Ok(account) = app.scoped_room_runtime.local_account_id(app.store()) else {
+        return false;
+    };
+    let store = app.store();
+    let Ok(before) = store.account_views().evidence_revision(account) else {
+        return false;
+    };
+    let Ok(directory) = local_space_directory(app) else {
+        return false;
+    };
+    directory.is_departed(room_id)
+        && store
+            .account_views()
+            .evidence_revision(account)
+            .is_ok_and(|after| before == after)
+        && store
+            .account_views()
+            .load_current_checkpoint(account)
+            .is_ok_and(|checkpoint| checkpoint.is_some())
 }
 
 impl ScopedRoomUseCases {
@@ -440,8 +503,8 @@ impl ScopedRoomUseCases {
     /// ADR 0055 plan slice S37c: the local account's own leave of `room_id`,
     /// ending `incarnation`, recorded in its Space directory at once as
     /// `device` -- the hook `super::denial`'s leave calls once its batch
-    /// committed. A record already live-ended, or an incarnation no record
-    /// lists, is left to [`Self::reconcile_space_directory`].
+    /// committed. The committed leave proves the incarnation ended even if
+    /// its JOINED has not arrived or was dropped from the displayed directory.
     pub(super) fn record_space_left(
         &self,
         device: &DeviceKeyBundle,
@@ -450,11 +513,7 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<(), SpaceDirectoryError> {
         let directory = self.space_directory()?;
-        let listed = directory
-            .entries()
-            .iter()
-            .any(|entry| entry.room_id == room_id && entry.membership_operation_id == incarnation);
-        if !listed {
+        if directory.has_left(room_id, incarnation) {
             return Ok(());
         }
         let record = DirectoryRecord::Left(SpaceDirectoryLeft {
@@ -731,6 +790,11 @@ impl ScopedRoomUseCases {
             }
         }
         self.app.rebuild_account_view(account_id)?;
+        // Apply local departure cleanup before returning; sibling imports and restart
+        // catch-up apply the same proof at their next directory read.
+        if let Err(error) = self.space_directory() {
+            tracing::warn!(account = ?account_id, ?error, "scoped rooms: directory records committed; hint cleanup deferred");
+        }
         self.app.notify_account_projection_changed(account_id);
         let _ = self
             .app
