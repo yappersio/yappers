@@ -48,7 +48,7 @@ const MAX_GENERATIONS: usize = 8;
 /// The first wait before another reopen when one failed.
 const FIRST_RETRY: Duration = Duration::from_millis(250);
 /// The longest wait between reopens that keep failing.
-const LAST_RETRY: Duration = Duration::from_secs(30);
+const LAST_RETRY: Duration = Duration::from_secs(15);
 
 pub(crate) struct DatabaseHandle {
     path: PathBuf,
