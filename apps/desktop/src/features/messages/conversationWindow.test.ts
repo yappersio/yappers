@@ -306,6 +306,43 @@ describe("the page around a DM, merged by position (audit FE-01)", () => {
   });
 });
 
+describe("a later read wins (audit FE-01, DMs)", () => {
+  /** Rows `from` down to `to`, newest first. */
+  const rows = (from: number, to: number) =>
+    Array.from({ length: from - to + 1 }, (_, index) => message(from - index));
+
+  it("a slow newest page never puts an older copy over a page around a DM read since", () => {
+    // The tail holds 20..1, read at 1. A newest page starts at 3 and is slow; meanwhile a page
+    // around DM 16, read from 5, finds 18 edited and 17 deleted.
+    const window = replaceConversationWindow(page(rows(20, 1), null), 1);
+    const edited = { ...message(18), text: "edited", editedAtMs: 30 };
+    const around = { ...page([...rows(22, 19), edited, ...rows(16, 12)], "12"), hasNewer: true };
+    const fresh = mergeConversationAround(window, around, 5);
+    expect(fresh.messages.find((row) => row.archiveSeq === "18")).toBe(edited);
+    expect(fresh.messages.some((row) => row.archiveSeq === "17")).toBe(false);
+
+    // The slow newest page lands: 21 is new, it still holds the old 18 and the deleted 17.
+    const slow = refreshConversationTail(fresh, page([message(21), ...rows(20, 11)], "11"), 3);
+
+    expect(slow.messages.find((row) => row.archiveSeq === "18")).toBe(edited);
+    expect(slow.messages.some((row) => row.archiveSeq === "17")).toBe(false);
+    expect(slow.messages.map((row) => Number(row.archiveSeq))).toEqual(
+      [21, 20, 19, 18, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1],
+    );
+    expect(slow.readAt?.get("delivery-18")).toBe(5);
+    expect(slow.readAt?.get("delivery-11")).toBe(3);
+  });
+
+  it("a later newest page still replaces what an earlier read returned", () => {
+    const window = replaceConversationWindow(page(rows(20, 1), null), 1);
+    const around = { ...page(rows(20, 12), "12"), hasNewer: false };
+    const read = mergeConversationAround(window, around, 2);
+    const edited = { ...message(19), text: "edited later" };
+    const later = refreshConversationTail(read, page([message(20), edited, ...rows(18, 11)], "11"), 4);
+    expect(later.messages.find((row) => row.archiveSeq === "19")).toBe(edited);
+  });
+});
+
 describe("the conversation window's byte bound", () => {
   it("keeps long DMs under the byte bound, a page at least, at either end", () => {
     const long = (sequence: number) => ({ ...message(sequence), text: "x".repeat(16_000) });

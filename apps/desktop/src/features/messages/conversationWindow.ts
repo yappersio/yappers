@@ -94,28 +94,22 @@ export function refreshConversationTail(
   if (current.mode === "archive") return current;
   const changedAt = current.changedAt ?? 0;
   if (current.pages.length === 0) return replaceConversationWindow(page, readAt, changedAt);
+  const rows = deduplicatePage(page.messages);
   // A complete read is authoritative, including an empty conversation after deletion.
-  if (page.nextBeforeSeq === null) return replaceConversationWindow(page, readAt, changedAt);
-  const oldest = page.messages.at(-1);
-  if (oldest === undefined) return current;
-  // The refreshed range replaces old rows. Keep only history before that range; a union would
-  // resurrect deleted messages. Creation time, then arrival sequence, is the page's order.
-  const outsideRange = current.pages.map((messages) => messages.filter((message) =>
-    message.createdAtMs < oldest.createdAtMs ||
-    (message.createdAtMs === oldest.createdAtMs &&
-      compareDecimalStrings(message.archiveSeq, oldest.archiveSeq) < 0)));
-  const [newest, ...older] = outsideRange;
-  const mergedNewest = mergeNewestFirstMessages(
-    newest ?? [],
-    page.messages,
-    "newer",
-  );
+  if (rows.length === 0) {
+    return page.nextBeforeSeq === null ? replaceConversationWindow(page, readAt, changedAt) : current;
+  }
+  // The refreshed range replaces old rows; history before it stays. A union would resurrect
+  // deleted messages. Creation time, then arrival sequence, is the page's order. A read that
+  // reaches the conversation's start speaks for all of it.
+  const low = page.nextBeforeSeq === null ? null : oldestOf(rows);
+  const { pages, applied } = replaceRange(current, rows, low, null, readAt);
   return normalizeWindow(
     "tail",
-    [mergedNewest, ...older],
-    current.nextBeforeSeq,
+    pages,
+    page.nextBeforeSeq === null ? null : current.nextBeforeSeq,
     "oldest",
-    { readAt: stampRows(current.readAt, page.messages, readAt), changedAt },
+    { readAt: stampRows(current.readAt, applied, readAt), changedAt },
   );
 }
 
@@ -179,36 +173,68 @@ export function mergeConversationAround(
   const low = reachesStart || compareConversationPosition(oldest, bottom) < 0 ? bottom : oldest;
   const high = !page.hasNewer || compareConversationPosition(newest, top) > 0 ? top : newest;
   if (compareConversationPosition(low, high) > 0) return current;
-  const inRange = (row: Position) =>
-    compareConversationPosition(row, low) >= 0 && compareConversationPosition(row, high) <= 0;
-  const block = incoming.filter(inRange);
-  const blockIds = new Set(block.map((row) => row.deliveryId));
-  const blockSequences = new Set(block.map((row) => row.archiveSeq));
-  let placed = false;
-  const pages = current.pages.map((rows) => {
-    const kept: ConversationMessageSnapshot[] = [];
-    for (const row of rows) {
-      if (inRange(row) || blockIds.has(row.deliveryId) || blockSequences.has(row.archiveSeq)) continue;
-      if (!placed && compareConversationPosition(row, low) < 0) {
-        kept.push(...block);
-        placed = true;
-      }
-      kept.push(row);
-    }
-    return kept;
-  });
-  if (!placed) {
-    const last = pages.length - 1;
-    if (last < 0) pages.push([...block]);
-    else pages[last] = [...pages[last], ...block];
-  }
+  const { pages, applied } = replaceRange(current, incoming, low, high, readAt);
   return normalizeWindow(
     current.mode,
     pages,
     current.nextBeforeSeq,
     current.mode === "archive" ? "newest" : "oldest",
-    { readAt: stampRows(current.readAt, block, readAt), changedAt: current.changedAt ?? 0 },
+    { readAt: stampRows(current.readAt, applied, readAt), changedAt: current.changedAt ?? 0 },
   );
+}
+
+/**
+ * Replaces the window's rows from `low` to `high` (open at a `null` end) with the read's rows
+ * there (audit FE-01). A later read wins: where rows a read started after this one already
+ * returned lie in the range, the span from the oldest to the newest of them keeps the window's
+ * rows, and this read applies only below and above it -- a slow newest page never puts an older
+ * copy over what a page around a DM read since, nor brings back a DM that read found deleted.
+ * The window's other rows keep their order and pages; a read row lands just before the first
+ * kept row older than it, in that row's page. Returns the pages and the rows applied.
+ */
+function replaceRange(
+  current: ConversationWindow,
+  incoming: readonly ConversationMessageSnapshot[],
+  low: Position | null,
+  high: Position | null,
+  readAt: number,
+): { pages: ConversationMessageSnapshot[][]; applied: ConversationMessageSnapshot[] } {
+  const inRange = (row: Position) =>
+    (low === null || compareConversationPosition(row, low) >= 0) &&
+    (high === null || compareConversationPosition(row, high) <= 0);
+  const fresher = current.messages.filter(
+    (row) => inRange(row) && (current.readAt?.get(row.deliveryId) ?? 0) > readAt,
+  );
+  const spanLow = oldestOf(fresher);
+  const spanHigh = newestOf(fresher);
+  const protectedRow = (row: Position) =>
+    spanLow !== null &&
+    spanHigh !== null &&
+    compareConversationPosition(row, spanLow) >= 0 &&
+    compareConversationPosition(row, spanHigh) <= 0;
+  const applied = incoming
+    .filter((row) => inRange(row) && !protectedRow(row))
+    .sort((a, b) => compareConversationPosition(b, a));
+  const appliedIds = new Set(applied.map((row) => row.deliveryId));
+  const appliedSequences = new Set(applied.map((row) => row.archiveSeq));
+  const pages: ConversationMessageSnapshot[][] = current.pages.map(() => []);
+  let next = 0;
+  current.pages.forEach((rows, index) => {
+    for (const row of rows) {
+      if (appliedIds.has(row.deliveryId) || appliedSequences.has(row.archiveSeq)) continue;
+      if (inRange(row) && !protectedRow(row)) continue;
+      while (next < applied.length && compareConversationPosition(applied[next], row) > 0) {
+        pages[index].push(applied[next]);
+        next += 1;
+      }
+      pages[index].push(row);
+    }
+  });
+  if (next < applied.length) {
+    if (pages.length === 0) pages.push([]);
+    pages[pages.length - 1].push(...applied.slice(next));
+  }
+  return { pages, applied };
 }
 
 /** A change notice for the conversation: every row read before `generation` is stale. */
