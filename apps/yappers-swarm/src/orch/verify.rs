@@ -1096,6 +1096,30 @@ pub fn verify(
 
     // Files.
     if let Some(attachments) = attachments {
+        // The departing authors' files members opened just before the
+        // removal, the author still a member: a failure there is a member
+        // who could not open a file (or one whose message had not reached
+        // that device yet), reported soft.
+        for space in ledger.spaces.values() {
+            for prefetch in &space.prefetched {
+                result.check("file_prefetch");
+                if !prefetch.ok {
+                    result.find(
+                        "file_prefetch_failed",
+                        false,
+                        &prefetch.device,
+                        &prefetch.account,
+                        ledger.items.get(&prefetch.item),
+                        format!(
+                            "{} before {}'s removal: {}",
+                            prefetch.file,
+                            prefetch.author,
+                            prefetch.error.as_deref().unwrap_or_default()
+                        ),
+                    );
+                }
+            }
+        }
         for ((device, item_nonce, file), outcome) in attachments {
             let Some(item) = ledger.items.get(item_nonce) else {
                 continue;

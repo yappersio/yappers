@@ -2135,11 +2135,12 @@ impl Exec {
     }
 
     /// Before `author` leaves `space` or is kicked from it, up to
-    /// [`PREFETCH_MEMBERS`] other members who stay open up to
-    /// [`PREFETCH_FILES`] of the author's files there, as people who saw
-    /// them would have: the Space then has holders besides the author, and
-    /// the file check expects those files to stay fetchable by members who
-    /// did not open them (`file_fetch_failed`), while a file nobody opened
+    /// [`PREFETCH_MEMBERS`] other members who stay -- never all of them, when
+    /// more than one stays -- open up to [`PREFETCH_FILES`] of the author's
+    /// files there, as people who saw them would have: the Space then has
+    /// holders besides the author, and the file check expects those files
+    /// to stay fetchable by the members who did not open them
+    /// (`file_fetch_failed`), while a file nobody opened
     /// before the removal has no holder left (`file_unheld_after_author_left`,
     /// soft). Each fetch goes through the viewer's download, export and hash
     /// (`fetch_verify`); what it gave lands in the Space's ledger record.
@@ -2168,7 +2169,10 @@ impl Exec {
         fetchers.dedup();
         crate::prng::Rng::stream(self.config.seed, &format!("prefetch-{}-{author}", space.id))
             .shuffle(&mut fetchers);
-        fetchers.truncate(PREFETCH_MEMBERS);
+        // At least one member that stays never opens them here, so the file
+        // check sees a member fetch them from the others after the removal.
+        let openers = fetchers.len().saturating_sub(1).clamp(1, PREFETCH_MEMBERS);
+        fetchers.truncate(openers);
         let files: Vec<(String, String, String, String)> = {
             let ledger = ledger::lock(&self.ledger);
             let mut items: Vec<&ItemRecord> = ledger
