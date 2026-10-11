@@ -533,6 +533,40 @@ async fn a_space_peer_s_stored_governance_leaves_the_account_projection_whole() 
 
 /// Plan slice S47: readers racing for a stale view share one rebuild, and
 /// every one of them sees the account's own profile.
+/// SW-19: an evidence write (here the account core written again) drops the stored account
+/// view until it is rebuilt. A DM sent in that window joins or runs the rebuild and goes out,
+/// instead of failing because the view is unavailable.
+#[tokio::test]
+async fn a_send_right_after_an_evidence_write_waits_for_the_rebuilt_view() {
+    let Friends { alice, bob } = friends().await;
+    invalidate_account_view(&alice.app, alice.account_id);
+
+    let delivery = alice
+        .app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&alice.device),
+            alice.authority.clone(),
+            bob.account_id,
+            hub_core::wire::ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            b"right after the evidence write",
+            3_000,
+            &mut PatternEntropy(77),
+        )
+        .unwrap_or_else(|error| panic!("the send failed: {error:?}"));
+    deliver(&alice, &bob, &delivery);
+    assert!(
+        alice
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(alice.account_id)
+            .unwrap()
+            .is_some()
+    );
+}
+
 #[tokio::test]
 async fn concurrent_readers_of_a_stale_view_share_one_rebuild() {
     let Friends { alice, .. } = friends().await;
