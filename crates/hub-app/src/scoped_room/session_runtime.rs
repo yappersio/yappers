@@ -250,7 +250,9 @@
 //! dials that one device ([`DialToward::Device`]) the same way, its waiters
 //! answered with whether that device's session is live; one device is never
 //! dialed twice in parallel, and a failed device dial starts no retry clock
-//! for the account.
+//! for the account. For the local account's own file it dials a sibling the
+//! same way: a device keeps one sibling session per Space, which may run
+//! with a sibling that never held the file.
 //!
 //! ## Introductions (ADR 0055 plan slice S34f)
 //!
@@ -1179,7 +1181,8 @@ enum RuntimeCommand {
         peer_account_id: AccountId,
         reply: oneshot::Sender<bool>,
     },
-    /// SW-4b: [`Self::EnsureSession`] for one device of the member -- see
+    /// SW-4b: [`Self::EnsureSession`] for one device of the member, or one
+    /// sibling when `peer_account_id` is the local account -- see
     /// [`ScopedRoomSessionClient::ensure_session_with_device`]. `reply`
     /// carries whether a session with that very device ended up live.
     EnsureDeviceSession {
@@ -1692,7 +1695,10 @@ impl ScopedRoomSessionClient {
     /// [`SCOPED_SESSION_ESTABLISH_DEADLINE`]; a dial of this same device
     /// already in flight is joined, never repeated. A failed dial starts no
     /// retry clock for the member: it says nothing of its other devices.
-    /// Answers whether a session with that very device is live.
+    /// `peer_account_id` the local account names a sibling, `device_id`
+    /// itself, which the one sibling session a device keeps per Space may
+    /// not be with; this device itself answers `false`. Answers whether a
+    /// session with that very device is live.
     pub(crate) async fn ensure_session_with_device(
         &self,
         room_id: RoomId,
@@ -3530,14 +3536,16 @@ async fn run(
                     // device already in flight is joined; otherwise one
                     // attempt dials that device alone, beside any dial of
                     // the member already in flight, which may land on
-                    // another of its devices.
+                    // another of its devices. A device of the local account
+                    // is a sibling, keyed by itself; this one is refused.
                     Some(RuntimeCommand::EnsureDeviceSession {
                         room_id,
                         peer_account_id,
                         device_id,
                         reply,
                     }) => {
-                        let key = (room_id, SessionPeer::Member(peer_account_id));
+                        let peer = SessionPeer::of(peer_account_id, device_id, local_account_id);
+                        let key = (room_id, peer);
                         let live = sessions
                             .get(&(room_id, key.1, device_id))
                             .is_some_and(|entry| !entry.handle.is_finished());
@@ -3547,9 +3555,11 @@ async fn run(
                                 *target == device_id && in_flight.get(*task_id) == Some(&key)
                             })
                             .map(|(task_id, _)| *task_id);
-                        if peer_account_id == local_account_id
-                            || blocks::is_blocked(&app, peer_account_id)
-                        {
+                        let refused = match peer {
+                            SessionPeer::Sibling(sibling) => sibling == device.device_id(),
+                            SessionPeer::Member(account_id) => blocks::is_blocked(&app, account_id),
+                        };
+                        if refused {
                             let _ = reply.send(false);
                         } else if live {
                             let _ = reply.send(serving.hold(key, Instant::now()));

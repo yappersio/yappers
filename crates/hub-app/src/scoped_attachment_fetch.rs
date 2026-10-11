@@ -196,7 +196,7 @@ use crate::{
     ScopedAttachmentState, ScopedMessageAttachmentReference, ScopedMessageContent,
     ScopedProjectionError, StateInvalidationScope,
     attachment_fetch_deadline::{CONNECT_DEADLINE, PERSIST_DEADLINE, PLAN_DEADLINE, within},
-    scoped_room::{ScopedAttachmentProvider, ScopedRoomSessionClient},
+    scoped_room::{ContentAuthorDevices, ScopedAttachmentProvider, ScopedRoomSessionClient},
 };
 
 use swarm::{
@@ -1051,8 +1051,11 @@ fn resolve_undownloaded_space_avatar(
 ///
 /// SW-4b: a member's file lives only on the device that uploaded it -- no
 /// device mirrors its siblings' uploads -- so a session with the holder
-/// account is not enough when it runs with another of its devices. The
-/// holder's devices are dialed one at a time, by device
+/// account is not enough when it runs with another of its devices; nor, for
+/// the local account's own file, is the one session a device keeps with a
+/// sibling per Space when it runs with another sibling. The holder's
+/// devices -- for the local account, its other devices, never this one --
+/// are dialed one at a time, by device
 /// ([`ScopedRoomSessionClient::ensure_session_with_device`]):
 /// `uploader_device_id`, the device that authored the content, first, then
 /// the account's other active devices in its manifest's order
@@ -1101,20 +1104,7 @@ async fn fetch_with_targeted_retry(
     else {
         return first_attempt;
     };
-    // The service pin owns the whole asynchronous handoff, including a caller
-    // paused between ensure and the permit retry. It remains bounded and is
-    // released on success, refusal, error or cancellation of this future.
-    // The dial is bounded by the session runtime's own establish deadline;
-    // these bound the asks too, should that runtime not answer.
-    let Ok(Some(_service)) = tokio::time::timeout(
-        CONNECT_DEADLINE,
-        scoped_room_sessions.acquire_service_demand(room_id, holder_account_id),
-    )
-    .await
-    else {
-        return first_attempt;
-    };
-    let devices = app
+    let author = app
         .scoped_rooms()
         .content_author_devices(room_id, holder_account_id, uploader_device_id)
         .unwrap_or_else(|error| {
@@ -1124,9 +1114,33 @@ async fn fetch_with_targeted_retry(
                 ?error,
                 "scoped attachment fetch: the holder's devices could not be read"
             );
-            Vec::new()
+            ContentAuthorDevices::default()
         });
+    // The service pin owns the whole asynchronous handoff, including a caller
+    // paused between ensure and the permit retry. It remains bounded and is
+    // released on success, refusal, error or cancellation of this future.
+    // The dial is bounded by the session runtime's own establish deadline;
+    // these bound the asks too, should that runtime not answer. A sibling's
+    // session is held by the hold its dial answers with, then by each permit
+    // request's own pin.
+    let _service = if author.own_account {
+        None
+    } else {
+        let Ok(Some(service)) = tokio::time::timeout(
+            CONNECT_DEADLINE,
+            scoped_room_sessions.acquire_service_demand(room_id, holder_account_id),
+        )
+        .await
+        else {
+            return first_attempt;
+        };
+        Some(service)
+    };
+    let devices = author.devices;
     if devices.is_empty() {
+        if author.own_account {
+            return first_attempt;
+        }
         if tokio::time::timeout(
             TARGETED_DIAL_DEADLINE,
             scoped_room_sessions.ensure_session_with(room_id, holder_account_id),
