@@ -37,6 +37,12 @@ pub(in crate::scoped_room) fn reconcile_own_read_for_commit(
     candidates: &[RoomOperationId],
     fresh_sources: &BTreeSet<RoomOperationId>,
 ) -> Result<bool, ScopedRoomError> {
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+    if crate::scoped_room::space_directory::departure_is_proven(app, room_id) {
+        return Ok(false);
+    }
     let result = reconcile_own_read_through_inner(app, room_id, candidates, fresh_sources);
     if result.is_err()
         && let Ok(account) = app.scoped_room_runtime.local_account_id(app.store())
@@ -187,6 +193,9 @@ pub(in crate::scoped_room) fn bootstrap_own_read(
     app: &HubApp,
     room_id: RoomId,
 ) -> Result<(), ScopedRoomError> {
+    if crate::scoped_room::space_directory::departure_is_proven(app, room_id) {
+        return Ok(());
+    }
     let Ok(account) = app.scoped_room_runtime.local_account_id(app.store()) else {
         return Ok(());
     };
@@ -194,6 +203,7 @@ pub(in crate::scoped_room) fn bootstrap_own_read(
         return Ok(());
     }
     let state = governance::state(app, room_id)?;
+    let mut changed = false;
     for (channel_id, _) in state.channels() {
         for (lane_account, membership) in channel_lanes(app.store(), room_id, channel_id)? {
             if lane_account != account {
@@ -201,8 +211,13 @@ pub(in crate::scoped_room) fn bootstrap_own_read(
             }
             let lane = authoring::writer_scope(room_id, channel_id, account, membership);
             let candidates = newest_positions(app.store(), derive_room_scope_id(&lane)?)?;
-            reconcile_own_read_through(app, room_id, &candidates, &BTreeSet::new())?;
+            // The room-level departure proof was checked once above, not once per lane.
+            changed |=
+                reconcile_own_read_through_inner(app, room_id, &candidates, &BTreeSet::new())?;
         }
+    }
+    if changed {
+        let _ = app.publish_state_invalidation(account, [crate::StateInvalidationScope::SpaceList]);
     }
     // Mark only after complete successful scan/revalidation. Eviction costs a later
     // safe cold scan; it never grants authority or rewrites stored format.

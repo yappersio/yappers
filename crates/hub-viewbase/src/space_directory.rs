@@ -65,6 +65,35 @@ impl SpaceDirectoryReduction {
         self.left.contains(&(room_id, membership_operation_id))
     }
 
+    /// Rooms with proven LEFT records and no live incarnation, including live
+    /// incarnations omitted from `entries` by the directory's display bound.
+    /// Absence from the list alone is never evidence of departure.
+    pub fn departed_rooms(&self) -> BTreeSet<RoomId> {
+        let live: BTreeSet<_> = self
+            .entries
+            .iter()
+            .map(|entry| entry.room_id)
+            .chain(self.dropped.iter().map(|(room, _)| *room))
+            .collect();
+        self.left
+            .iter()
+            .map(|(room, _)| *room)
+            .filter(|room| !live.contains(room))
+            .collect()
+    }
+
+    /// Point proof for hot readers: no live incarnation (listed or dropped),
+    /// plus an explicit LEFT record, without allocating the lifetime room sets.
+    pub fn is_departed(&self, room: RoomId) -> bool {
+        let incarnations = (room, RoomOperationId::from_bytes([0; 32]))
+            ..=(room, RoomOperationId::from_bytes([u8::MAX; 32]));
+        self.entries
+            .binary_search_by_key(&room, |entry| entry.room_id)
+            .is_err()
+            && self.dropped.range(incarnations.clone()).next().is_none()
+            && self.left.range(incarnations).next().is_some()
+    }
+
     /// How many live incarnations the fold dropped past
     /// [`SPACE_DIRECTORY_ROOMS`] (see the module doc).
     #[must_use]
@@ -257,6 +286,37 @@ mod tests {
             rotated.reverse();
             assert_eq!(fold_directory(rotated), expected);
         }
+    }
+
+    #[test]
+    fn departure_requires_left_and_excludes_rejoined_and_dropped_live_incarnations() {
+        let mut records = joined_rooms(1_100, |marker| u64::from(marker));
+        records.extend([
+            left(1, 1),
+            joined(1, 2, 0, 0),
+            left(1_100, 1),
+            left(2_000, 1),
+        ]);
+        let directory = fold_directory(records);
+        assert!(directory.is_dropped(room(1), incarnation(1, 2).1));
+        for (marker, expected) in [
+            (1, false),
+            (2, false),
+            (1_100, true),
+            (2_000, true),
+            (2_001, false),
+        ] {
+            assert_eq!(directory.is_departed(room(marker)), expected);
+            assert_eq!(directory.departed_rooms().contains(&room(marker)), expected);
+        }
+        assert_eq!(
+            directory.departed_rooms(),
+            BTreeSet::from([room(1_100), room(2_000)])
+        );
+        assert!(
+            !directory.departed_rooms().contains(&room(2_001)),
+            "unknown is not departed"
+        );
     }
 
     #[test]

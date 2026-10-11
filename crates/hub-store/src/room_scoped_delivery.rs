@@ -53,6 +53,112 @@ pub struct RoomScopedDeliveryChain {
 }
 
 impl Store {
+    /// Reclaims only this device's account's hints for rooms proven LEFT-only by
+    /// the caller's verified directory fold. The evidence revision is checked
+    /// inside the same write, so a concurrent account rejoin invalidates cleanup.
+    /// Neither signed history, ciphertext, pins nor other accounts' markers are touched.
+    pub fn reclaim_departed_room_hints(
+        &self,
+        account: hub_core::ids::AccountId,
+        evidence_revision: u64,
+        rooms: &std::collections::BTreeSet<RoomId>,
+    ) -> Result<bool, StoreError> {
+        if self
+            .local_identity()?
+            .is_none_or(|identity| identity.account_id() != account)
+        {
+            return Ok(false);
+        }
+        if rooms.is_empty() {
+            return Ok(true);
+        }
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
+        if crate::account_evidence::revision_in_write(&write, account)? != evidence_revision {
+            write.abort()?;
+            return Ok(false);
+        }
+        let mut removed =
+            crate::room_scoped_read_marker::reclaim_departed_in_write(&write, account, rooms)?;
+        {
+            let mut table = write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
+            let scopes = write.open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)?;
+            for room in rooms {
+                let mut start = [0; KEY_BYTES];
+                start[..RoomId::BYTE_LEN].copy_from_slice(room.as_bytes());
+                let mut end = start;
+                end[RoomId::BYTE_LEN..].fill(u8::MAX);
+                let mut owned = BTreeMap::new();
+                let mut keys = Vec::new();
+                for row in table.range(start.as_slice()..=end.as_slice())? {
+                    let (key, _) = row?;
+                    let key = key.value();
+                    if key.len() != KEY_BYTES {
+                        continue;
+                    }
+                    let registry_key: [u8; 64] =
+                        key[..64].try_into().expect("room and scope prefix");
+                    let is_own = if let Some(held) = owned.get(&registry_key) {
+                        *held
+                    } else {
+                        let own = match scopes.get(registry_key.as_slice())? {
+                            None => false,
+                            Some(row) => {
+                                let scope: hub_core::room_scope::RoomScopeIdBody =
+                                    hub_core::codec::decode_canonical_body(row.value()).map_err(
+                                        |_| StoreError::Corrupt("hint scope registry is invalid"),
+                                    )?;
+                                scope.room_id == *room
+                                    && scope.kind
+                                        == hub_core::room_scope::RoomScopeKind::WRITER_LANE
+                                    && scope.subject_account_id == Some(account)
+                            }
+                        };
+                        owned.insert(registry_key, own);
+                        own
+                    };
+                    if is_own {
+                        keys.push(key.to_vec());
+                    }
+                }
+                for key in keys {
+                    table.remove(key.as_slice())?;
+                    removed += 1;
+                }
+            }
+        }
+        if removed == 0 {
+            write.abort()?;
+        } else {
+            write.commit()?;
+        }
+        Ok(true)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fill_room_delivery_capacity_for_test(
+        &self,
+        room: RoomId,
+        scope: RoomScopeId,
+        device: DeviceId,
+    ) -> Result<(), StoreError> {
+        let write = self.database().begin_write()?;
+        {
+            let mut table = write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
+            let held = table.len()? as usize;
+            for index in held..MAX_ROOM_SCOPED_DELIVERY_WATERMARKS {
+                let chain = RoomScopedDeliveryChain {
+                    room_id: room,
+                    scope_id: scope,
+                    author_device_id: device,
+                    author_device_generation: u32::try_from(index + 100).unwrap(),
+                };
+                table.insert(encode_key(&chain).as_slice(), encode_value(1).as_slice())?;
+            }
+        }
+        write.commit()?;
+        Ok(())
+    }
     /// Deterministic fault fixture: discard this store's lossy delivery hints after
     /// their commit. Models permitted `Durability::None` loss, not OS power-loss timing.
     #[cfg(any(test, feature = "test-support"))]

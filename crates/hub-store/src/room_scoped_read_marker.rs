@@ -177,6 +177,59 @@ fn encode_key(
     key
 }
 
+pub(crate) fn reclaim_departed_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    rooms: &std::collections::BTreeSet<RoomId>,
+) -> Result<usize, StoreError> {
+    let mut table = write.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
+    let mut removed = 0;
+    for room in rooms {
+        let start = encode_key(account, *room, RoomChannelId::from_bytes([0; 32]));
+        let end = encode_key(account, *room, RoomChannelId::from_bytes([u8::MAX; 32]));
+        let keys = table
+            .range(start.as_slice()..=end.as_slice())?
+            .map(|row| row.map(|(key, _)| key.value().to_vec()))
+            .collect::<Result<Vec<_>, _>>()?;
+        for key in keys {
+            table.remove(key.as_slice())?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Store {
+    /// Valid-row cap fixture in one transaction, without a long series of fsyncs.
+    pub fn fill_room_read_marker_capacity_for_test(
+        &self,
+        account: AccountId,
+        room: RoomId,
+    ) -> Result<(), StoreError> {
+        let write = self.database().begin_write()?;
+        {
+            let mut table = write.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
+            let held = table.len()? as usize;
+            for index in held..MAX_ROOM_SCOPED_READ_MARKERS {
+                let mut bytes = [0x7d; 32];
+                bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                let key = encode_key(account, room, RoomChannelId::from_bytes(bytes));
+                table.insert(
+                    key.as_slice(),
+                    encode_value(RoomScopedReadMarkerPosition::new(
+                        1,
+                        RoomOperationId::from_bytes([0x7d; 32]),
+                    ))
+                    .as_slice(),
+                )?;
+            }
+        }
+        write.commit()?;
+        Ok(())
+    }
+}
+
 fn encode_value(position: RoomScopedReadMarkerPosition) -> [u8; VALUE_BYTES] {
     let mut value = [0_u8; VALUE_BYTES];
     value[..2].copy_from_slice(&VALUE_VERSION.to_be_bytes());

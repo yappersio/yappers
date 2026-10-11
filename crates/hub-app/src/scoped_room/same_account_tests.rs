@@ -2866,6 +2866,7 @@ async fn member_keeps_a_deleted_space_until_it_leaves() {
     assert!(!lists_space(&member, room_id));
 }
 
+mod departure_hint_tests;
 mod own_read_through_tests;
 
 /// Real 66-device bundle, a real account revocation and its signed Space
