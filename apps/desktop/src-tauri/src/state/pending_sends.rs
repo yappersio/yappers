@@ -126,7 +126,10 @@ impl DesktopState {
 
     /// This device's unsent messages for the ready account, in the order they
     /// were written, each with its intent opened and whether its last try
-    /// failed. A row whose seal does not open here is left out.
+    /// failed. A row whose seal does not open here is left out. The app asks
+    /// at every start and account switch, which first drops the rows and
+    /// receipts this account keeps under another device or device generation
+    /// (`hub_store::Store::drop_pending_sends_of_other_devices`).
     pub async fn pending_sends_list(&self) -> Result<Vec<PendingSendSnapshot>, DesktopStateError> {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::PendingSendStorage)
@@ -138,9 +141,15 @@ impl DesktopState {
                 return Err(DesktopStateError::PendingSendStorage);
             }
             self.pending_send_owner().and_then(|owner| {
-                hub_app::run_store_work(|| self.app.store().pending_sends(owner))
-                    .map(|rows| (owner, rows))
-                    .map_err(map_pending_send_error)
+                hub_app::run_store_work(|| {
+                    // What an older generation of this device, or another
+                    // device, sealed for this account can never be opened here.
+                    let store = self.app.store();
+                    store.drop_pending_sends_of_other_devices(owner)?;
+                    store.pending_sends(owner)
+                })
+                .map(|rows| (owner, rows))
+                .map_err(map_pending_send_error)
             })
         };
         let opened = rows.map(|(owner, rows)| {
