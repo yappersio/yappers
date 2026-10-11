@@ -127,6 +127,8 @@ impl HubApp {
     /// During a recovery-word restore, before any root is unlocked: keeps a backup file of the
     /// restoring account in the journal. Only its root signature is checked now; it is
     /// decrypted and adopted once the restore installed the account and the root unlocks.
+    /// The person picked this file, so it replaces any held copy, older or newer (the
+    /// explicit manual-import contract); a newer copy a friend serves later still wins.
     pub fn stage_account_backup_for_restore(
         &self,
         blob: &[u8],
@@ -139,30 +141,30 @@ impl HubApp {
     }
 
     /// A copy a friend served while this device restores: kept for adoption unless the journal
-    /// already holds the same or a higher version, as the newest valid copy wins. Returns
-    /// whether it was kept.
+    /// already holds the same or a higher version, as the newest valid copy wins. Several
+    /// friends answer at once: the Store compares and replaces in one write transaction, so the
+    /// order the offers commit in never matters. Returns whether it was kept.
     pub(crate) fn offer_retrieved_backup_for_restore(
         &self,
         blob: &[u8],
     ) -> Result<bool, AccountBackupImportError> {
+        self.offer_retrieved_backup_for_restore_with(blob, || {})
+    }
+
+    /// [`Self::offer_retrieved_backup_for_restore`]; `before_commit` runs after the offer's
+    /// checks, right before its journal write (tests hold concurrent offers there).
+    fn offer_retrieved_backup_for_restore_with(
+        &self,
+        blob: &[u8],
+        before_commit: impl FnOnce(),
+    ) -> Result<bool, AccountBackupImportError> {
         let account = self.restoring_backup_owner(blob)?;
-        let version = verify_account_backup(blob, account)?
-            .envelope()
-            .unsigned
-            .metadata
-            .backup_version;
-        if self
+        before_commit();
+        Ok(self
             .store()
             .account_backup_adoptions()
-            .pending(account)?
-            .is_some_and(|pending| pending.backup_version >= version)
-        {
-            return Ok(false);
-        }
-        self.store()
-            .account_backup_adoptions()
-            .begin(account, blob)?;
-        Ok(true)
+            .offer(account, blob)?
+            .journaled())
     }
 
     /// The installed or restoring account, which must own `blob`.

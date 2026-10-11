@@ -677,6 +677,86 @@ fn attempt_owns_identity_workflow_until_successful_discard() {
     store.account_backup().begin(paired.account_id()).unwrap();
 }
 
+/// BE-07: the pairing writer creates and syncs `paired-identity.pending.tmp` under
+/// `account_backup_guard`; a status read of the pending identity runs without it (the desktop's
+/// `event_account_id`, background invalidation). Held between sync and publication, the writer
+/// must survive any number of such reads, and restart and discard must still recover.
+#[cfg(windows)]
+#[test]
+fn status_reads_during_staging_never_unlink_the_writers_temp_journal() {
+    use std::sync::{Arc, mpsc};
+
+    let directory = tempfile::tempdir().unwrap();
+    let temp = directory.path().join("paired-identity.pending.tmp");
+    let journal = directory.path().join("paired-identity.pending");
+    let paired = paired_attempt(161);
+    let session = paired.transcript().offer.session_id;
+    let store = Arc::new(Store::open(Some(directory.path())).unwrap());
+    store.begin_pairing_attempt(session).unwrap();
+    store.bind_pairing_attempt(&paired).unwrap();
+
+    let (synced_tx, synced_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let writer = {
+        let store = Arc::clone(&store);
+        let paired = paired.clone();
+        std::thread::spawn(move || {
+            store.stage_paired_identity_with(&paired, move || {
+                synced_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            })
+        })
+    };
+    synced_rx.recv().unwrap();
+    // The writer's temp file is synced and unpublished: every read sees no journal yet.
+    let reads = (0..8)
+        .map(|_| {
+            store
+                .pending_paired_identity()
+                .map(|pending| pending.is_none())
+        })
+        .collect::<Vec<_>>();
+    let temp_survived = temp.is_file();
+    release_tx.send(()).unwrap();
+    let staged = writer.join().unwrap();
+    assert!(
+        reads.iter().all(|read| matches!(read, Ok(true))),
+        "{reads:?}"
+    );
+    assert!(
+        temp_survived && staged.is_ok(),
+        "temp journal survived the status reads: {temp_survived}; publication: {staged:?}"
+    );
+    assert!(journal.is_file() && !temp.exists());
+    assert!(
+        store
+            .pending_paired_identity()
+            .unwrap()
+            .unwrap()
+            .matches_authorization(paired.transcript(), paired.proposal())
+    );
+    drop(store);
+
+    // A temp file a crash left behind is still removed at restart, and the journal survives.
+    std::fs::write(&temp, b"stale").unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert!(!temp.exists());
+    assert!(
+        store
+            .pending_paired_identity()
+            .unwrap()
+            .unwrap()
+            .matches_authorization(paired.transcript(), paired.proposal())
+    );
+    // Discard still clears the journal, the temp file and the attempt.
+    std::fs::write(&temp, paired::encode(&paired).unwrap()).unwrap();
+    store.request_pairing_discard(session).unwrap();
+    finish_discard(&store, session).unwrap();
+    assert!(!journal.exists() && !temp.exists());
+    assert!(store.pending_paired_identity().unwrap().is_none());
+    assert!(store.current_pairing_attempt().unwrap().is_none());
+}
+
 fn pairing_transcript(initiator: &DeviceKeyBundle) -> PairingPreAuthorizationTranscript {
     pairing_transcript_for_session(initiator, PairingSessionId::from_bytes([40; 16]))
 }

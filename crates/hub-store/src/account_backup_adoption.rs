@@ -4,6 +4,12 @@
 //! crash or restart interrupted resumes from the same bytes once the root is unlocked again.
 //! Every adoption step is an idempotent merge of original signed records, so resuming repeats
 //! finished steps harmlessly. A row grants nothing: adoption verifies the file again.
+//!
+//! Two ways in. A file the person picked -- staged during a restore or adopted into the open
+//! account -- replaces whatever row is held, older or newer
+//! ([`AccountBackupAdoptionRepository::begin`]). A copy a friend served replaces only an older
+//! one, compared inside the same write transaction ([`AccountBackupAdoptionRepository::offer`]),
+//! so concurrent offers keep the newest copy whatever order they commit in.
 use hub_core::{account_backup::AccountBackupVersion, ids::AccountId};
 use hub_crypto::account_backup::verify_account_backup;
 use redb::{ReadableDatabase, ReadableTable};
@@ -32,6 +38,29 @@ pub struct PendingAccountBackupAdoption {
 impl PendingAccountBackupAdoption {
     pub fn blob(&self) -> &[u8] {
         &self.blob
+    }
+}
+
+/// What [`AccountBackupAdoptionRepository::offer`] did with a served copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountBackupOffer {
+    /// No readable row was held: the copy is journaled now.
+    Started,
+    /// An older copy was held: this one replaced it.
+    Replaced,
+    /// This exact copy is held already.
+    AlreadyHeld,
+    /// A copy of a higher version is held, and stays.
+    HeldNewer,
+    /// A copy of the same version under another ciphertext is held, and stays.
+    HeldConflicting,
+}
+
+impl AccountBackupOffer {
+    /// Whether the offered copy is the one the journal holds now because of this offer.
+    #[must_use]
+    pub const fn journaled(self) -> bool {
+        matches!(self, Self::Started | Self::Replaced)
     }
 }
 
@@ -70,27 +99,16 @@ impl AccountBackupAdoptionRepository<'_> {
         Ok(decode(owner, row.value()))
     }
 
-    /// Durably records the adoption of `blob` before any of its records is merged, replacing
-    /// an earlier unfinished one. The file must verify as `owner`'s root-signed backup.
+    /// The explicit manual-import contract: durably records the adoption of a file the person
+    /// picked, before any of its records is merged, replacing any unfinished one -- older or
+    /// newer, as the pick is deliberate. The file must verify as `owner`'s root-signed backup.
+    /// A copy a friend served goes through [`Self::offer`] instead.
     pub fn begin(
         &self,
         owner: AccountId,
         blob: &[u8],
     ) -> Result<PendingAccountBackupAdoption, AccountBackupAdoptionError> {
-        let verified = verify_account_backup(blob, owner)
-            .map_err(|_| AccountBackupAdoptionError::Unverified)?;
-        let unsigned = &verified.envelope().unsigned;
-        let pending = PendingAccountBackupAdoption {
-            backup_version: unsigned.metadata.backup_version,
-            ciphertext_hash: unsigned.ciphertext_hash,
-            blob: blob.to_vec(),
-        };
-        let mut value = Vec::with_capacity(HEADER_BYTES + blob.len());
-        value.extend_from_slice(&1u16.to_be_bytes());
-        value.extend_from_slice(&pending.backup_version.counter.to_be_bytes());
-        value.extend_from_slice(pending.backup_version.author_device_id.as_bytes());
-        value.extend_from_slice(&pending.ciphertext_hash);
-        value.extend_from_slice(blob);
+        let (pending, value) = prepare(owner, blob)?;
         let mut write = self
             .store
             .database()
@@ -104,6 +122,59 @@ impl AccountBackupAdoptionRepository<'_> {
             .map_err(StoreError::from)?;
         write.commit().map_err(StoreError::from)?;
         Ok(pending)
+    }
+
+    /// A copy of `owner`'s backup a friend served during a restore: journaled only over no
+    /// readable row or an older one, as the newest valid copy wins. The held row is read and
+    /// replaced in one write transaction, so concurrent offers keep the newest copy whatever
+    /// order they commit in. The same version under another ciphertext never replaces the held
+    /// copy. The file must verify as `owner`'s root-signed backup.
+    pub fn offer(
+        &self,
+        owner: AccountId,
+        blob: &[u8],
+    ) -> Result<AccountBackupOffer, AccountBackupAdoptionError> {
+        let (offered, value) = prepare(owner, blob)?;
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        durable(&mut write)?;
+        let outcome = {
+            let mut table = write
+                .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)
+                .map_err(StoreError::from)?;
+            let held = table
+                .get(owner.as_bytes().as_slice())
+                .map_err(StoreError::from)?
+                .and_then(|row| decode(owner, row.value()));
+            let outcome = match held {
+                None => AccountBackupOffer::Started,
+                Some(held) if held.backup_version < offered.backup_version => {
+                    AccountBackupOffer::Replaced
+                }
+                Some(held) if held.backup_version > offered.backup_version => {
+                    AccountBackupOffer::HeldNewer
+                }
+                Some(held) if held.ciphertext_hash == offered.ciphertext_hash => {
+                    AccountBackupOffer::AlreadyHeld
+                }
+                Some(_) => AccountBackupOffer::HeldConflicting,
+            };
+            if outcome.journaled() {
+                table
+                    .insert(owner.as_bytes().as_slice(), value.as_slice())
+                    .map_err(StoreError::from)?;
+            }
+            outcome
+        };
+        if outcome.journaled() {
+            write.commit().map_err(StoreError::from)?;
+        } else {
+            write.abort().map_err(StoreError::from)?;
+        }
+        Ok(outcome)
     }
 
     /// Ends the adoption of the file with `ciphertext_hash`. A row of another file -- a newer
@@ -144,6 +215,28 @@ impl AccountBackupAdoptionRepository<'_> {
     }
 }
 
+/// Verifies `blob` as `owner`'s backup and encodes its journal row, before any transaction.
+fn prepare(
+    owner: AccountId,
+    blob: &[u8],
+) -> Result<(PendingAccountBackupAdoption, Vec<u8>), AccountBackupAdoptionError> {
+    let verified =
+        verify_account_backup(blob, owner).map_err(|_| AccountBackupAdoptionError::Unverified)?;
+    let unsigned = &verified.envelope().unsigned;
+    let pending = PendingAccountBackupAdoption {
+        backup_version: unsigned.metadata.backup_version,
+        ciphertext_hash: unsigned.ciphertext_hash,
+        blob: blob.to_vec(),
+    };
+    let mut value = Vec::with_capacity(HEADER_BYTES + blob.len());
+    value.extend_from_slice(&1u16.to_be_bytes());
+    value.extend_from_slice(&pending.backup_version.counter.to_be_bytes());
+    value.extend_from_slice(pending.backup_version.author_device_id.as_bytes());
+    value.extend_from_slice(&pending.ciphertext_hash);
+    value.extend_from_slice(blob);
+    Ok((pending, value))
+}
+
 fn durable(write: &mut redb::WriteTransaction) -> Result<(), AccountBackupAdoptionError> {
     write
         .set_durability(redb::Durability::Immediate)
@@ -179,7 +272,126 @@ fn decode(owner: AccountId, bytes: &[u8]) -> Option<PendingAccountBackupAdoption
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account_backup_test_vectors::{BASE, NEXT, hex_blob, owner};
+    use crate::account_backup_test_vectors::{BASE, CONFLICT, NEXT, TIE, hex_blob, owner};
+
+    fn held(store: &Store) -> Option<Vec<u8>> {
+        store
+            .account_backup_adoptions()
+            .pending(owner())
+            .unwrap()
+            .map(|pending| pending.blob().to_vec())
+    }
+
+    /// BE-08: an older copy offered after a newer one -- the order two concurrent restore
+    /// offers can commit in -- never replaces it, after a reopen too; a newer copy always does.
+    #[test]
+    fn offers_keep_the_newest_copy_in_any_commit_order_and_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, tie, next) = (hex_blob(BASE), hex_blob(TIE), hex_blob(NEXT));
+        {
+            let store = Store::open(Some(dir.path())).unwrap();
+            let offers = store.account_backup_adoptions();
+            assert_eq!(
+                offers.offer(owner(), &next).unwrap(),
+                AccountBackupOffer::Started
+            );
+            for older in [&base, &tie] {
+                assert_eq!(
+                    offers.offer(owner(), older).unwrap(),
+                    AccountBackupOffer::HeldNewer
+                );
+            }
+            assert_eq!(held(&store), Some(next.clone()));
+        }
+        let store = Store::open(Some(dir.path())).unwrap();
+        assert_eq!(held(&store), Some(next.clone()));
+
+        // The other order: each newer version replaces the held one. The same counter by a
+        // higher device id is a higher version.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let offers = store.account_backup_adoptions();
+        assert_eq!(
+            offers.offer(owner(), &base).unwrap(),
+            AccountBackupOffer::Started
+        );
+        for newer in [&tie, &next] {
+            assert_eq!(
+                offers.offer(owner(), newer).unwrap(),
+                AccountBackupOffer::Replaced
+            );
+            assert_eq!(held(&store).as_ref(), Some(newer));
+        }
+    }
+
+    /// BE-08: the same copy again is already held; the same version under another ciphertext,
+    /// a file of another owner and a damaged row are each handled without losing the newest.
+    #[test]
+    fn offers_of_equal_conflicting_and_foreign_copies_keep_the_held_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let offers = store.account_backup_adoptions();
+        let (base, conflict) = (hex_blob(BASE), hex_blob(CONFLICT));
+        assert_eq!(
+            offers.offer(owner(), &base).unwrap(),
+            AccountBackupOffer::Started
+        );
+        assert_eq!(
+            offers.offer(owner(), &base).unwrap(),
+            AccountBackupOffer::AlreadyHeld
+        );
+        assert_eq!(
+            offers.offer(owner(), &conflict).unwrap(),
+            AccountBackupOffer::HeldConflicting
+        );
+        assert_eq!(held(&store), Some(base.clone()));
+        let other = AccountId::from_bytes([9; 32]);
+        assert!(matches!(
+            offers.offer(other, &base),
+            Err(AccountBackupAdoptionError::Unverified)
+        ));
+        assert_eq!(offers.pending(other).unwrap(), None);
+        assert_eq!(held(&store), Some(base.clone()));
+
+        // A damaged row reads as none, so an offer takes its place.
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)
+            .unwrap()
+            .insert(owner().as_bytes().as_slice(), &[0, 1, 2][..])
+            .unwrap();
+        write.commit().unwrap();
+        assert_eq!(
+            offers.offer(owner(), &conflict).unwrap(),
+            AccountBackupOffer::Started
+        );
+        assert_eq!(held(&store), Some(conflict));
+    }
+
+    /// The explicit manual-import contract: a picked file replaces any held row, older or
+    /// newer; a newer served copy then replaces the pick, an older one does not.
+    #[test]
+    fn a_picked_file_replaces_any_held_copy_and_offers_still_compare_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let adoptions = store.account_backup_adoptions();
+        let (base, tie, next) = (hex_blob(BASE), hex_blob(TIE), hex_blob(NEXT));
+        assert_eq!(
+            adoptions.offer(owner(), &next).unwrap(),
+            AccountBackupOffer::Started
+        );
+        adoptions.begin(owner(), &base).unwrap();
+        assert_eq!(held(&store), Some(base.clone()));
+        assert_eq!(
+            adoptions.offer(owner(), &base).unwrap(),
+            AccountBackupOffer::AlreadyHeld
+        );
+        assert_eq!(
+            adoptions.offer(owner(), &tie).unwrap(),
+            AccountBackupOffer::Replaced
+        );
+        assert_eq!(held(&store), Some(tie));
+    }
 
     #[test]
     fn journal_survives_restart_and_finishes_only_its_own_file() {
