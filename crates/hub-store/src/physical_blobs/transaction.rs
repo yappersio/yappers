@@ -4,7 +4,7 @@ use hub_core::ids::ContentId;
 use redb::{ReadableTable, ReadableTableMetadata};
 
 use super::{
-    GC_CLAIMS, LEASES, OWNERS, RECORDS,
+    ELIGIBLE, GC_CLAIMS, LEASES, OWNERS, RECORDS,
     codec::{
         claim_key, decode_lease, decode_lease_key, decode_owner, decode_owner_key, decode_record,
         encode_lease, encode_owner, encode_record, lease_key, owner_key, record_key,
@@ -20,8 +20,8 @@ use super::{
 use crate::StoreError;
 
 pub(crate) use super::gc::{
-    candidates_in_read, claim_in_write, claimed_keys_in_write, claims_in_read,
-    complete_claim_in_write, read_claim_in_write, release_claim_in_write,
+    candidates_in_read, claim_in_write, claims_in_read, complete_claim_in_write,
+    read_claim_in_write, release_claim_in_write,
 };
 
 pub(crate) fn get_in_read(
@@ -674,11 +674,7 @@ pub(crate) fn acquire_lease_in_write(
     let record_value = encode_record(&record)?;
     let lease_value = encode_lease(&lease)?;
     super::gc::apply_expired_lease_prune_in_write(write, prune)?;
-    write
-        .open_table(RECORDS)
-        .map_err(StoreError::from)?
-        .insert(record_key(key).as_slice(), record_value.as_slice())
-        .map_err(StoreError::from)?;
+    put_record_row(write, key, record.eligible_after_ms, &record_value)?;
     write
         .open_table(LEASES)
         .map_err(StoreError::from)?
@@ -796,11 +792,7 @@ pub(crate) fn renew_lease_in_write(
     let lease_value = encode_lease(&lease)?;
     drop(records);
     drop(leases);
-    write
-        .open_table(RECORDS)
-        .map_err(StoreError::from)?
-        .insert(record_key(record.key).as_slice(), record_value.as_slice())
-        .map_err(StoreError::from)?;
+    put_record_row(write, record.key, record.eligible_after_ms, &record_value)?;
     write
         .open_table(LEASES)
         .map_err(StoreError::from)?
@@ -826,26 +818,116 @@ fn write_record(
 ) -> Result<(), PhysicalBlobStoreError> {
     validate_record(record)?;
     let value = encode_record(record)?;
-    write
-        .open_table(RECORDS)
+    put_record_row(write, record.key, record.eligible_after_ms, &value)
+}
+
+/// The eligibility index key of a record collectable from `eligible_after_ms` (BE-02).
+pub(super) fn eligible_key(eligible_after_ms: u64, key: PhysicalBlobKey) -> [u8; 40] {
+    let mut out = [0_u8; 40];
+    out[..8].copy_from_slice(&eligible_after_ms.to_be_bytes());
+    out[8..].copy_from_slice(key.as_bytes());
+    out
+}
+
+/// The collection time and blob of an eligibility index key.
+pub(super) fn decode_eligible_key(
+    bytes: &[u8],
+) -> Result<(u64, PhysicalBlobKey), PhysicalBlobStoreError> {
+    if bytes.len() != 40 {
+        return Err(PhysicalBlobStoreError::InvalidRecord);
+    }
+    let eligible_after_ms = u64::from_be_bytes(
+        bytes[..8]
+            .try_into()
+            .map_err(|_| PhysicalBlobStoreError::InvalidRecord)?,
+    );
+    Ok((
+        eligible_after_ms,
+        super::codec::decode_record_key(&bytes[8..])?,
+    ))
+}
+
+/// Writes one encoded record row, collectable from `eligible_after_ms`, and
+/// moves its eligibility index row with it (BE-02). Every record write goes
+/// through here or [`remove_record_row`]. A replaced row that does not decode
+/// leaves its index row to the eligibility audit.
+pub(super) fn put_record_row(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+    eligible_after_ms: Option<u64>,
+    value: &[u8],
+) -> Result<(), PhysicalBlobStoreError> {
+    let mut records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let old = records
+        .insert(record_key(key).as_slice(), value)
         .map_err(StoreError::from)?
-        .insert(record_key(record.key).as_slice(), value.as_slice())
-        .map_err(StoreError::from)?;
+        .and_then(|old| decode_record(key, old.value()).ok())
+        .and_then(|old| old.eligible_after_ms);
+    drop(records);
+    reindex_eligible(write, key, old, eligible_after_ms)
+}
+
+/// Removes one record row and its eligibility index row (BE-02).
+pub(super) fn remove_record_row(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+) -> Result<(), PhysicalBlobStoreError> {
+    let mut records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let old = records
+        .remove(record_key(key).as_slice())
+        .map_err(StoreError::from)?
+        .and_then(|old| decode_record(key, old.value()).ok())
+        .and_then(|old| old.eligible_after_ms);
+    drop(records);
+    reindex_eligible(write, key, old, None)
+}
+
+fn reindex_eligible(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+    old: Option<u64>,
+    new: Option<u64>,
+) -> Result<(), PhysicalBlobStoreError> {
+    if old == new {
+        return Ok(());
+    }
+    let mut eligible = write.open_table(ELIGIBLE).map_err(StoreError::from)?;
+    if let Some(at) = old {
+        eligible
+            .remove(eligible_key(at, key).as_slice())
+            .map_err(StoreError::from)?;
+    }
+    if let Some(at) = new {
+        eligible
+            .insert(eligible_key(at, key).as_slice(), [].as_slice())
+            .map_err(StoreError::from)?;
+    }
     Ok(())
 }
+
+/// The owners of one blob, read through its key prefix (BE-02): never the
+/// other blobs' owner rows.
 fn list_owners(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     key: PhysicalBlobKey,
     limit: usize,
 ) -> Result<Vec<PhysicalBlobOwner>, PhysicalBlobStoreError> {
+    let end = owner_prefix_end(key);
+    let upper = end.as_ref().map_or(std::ops::Bound::Unbounded, |end| {
+        std::ops::Bound::Excluded(end.as_slice())
+    });
     let mut values = Vec::new();
-    for row in table.iter().map_err(StoreError::from)? {
+    for row in table
+        .range::<&[u8]>((std::ops::Bound::Included(key.as_bytes().as_slice()), upper))
+        .map_err(StoreError::from)?
+    {
         let (k, v) = row.map_err(StoreError::from)?;
-        if decode_owner_key(k.value())?.0 == key {
-            values.push(decode_owner(key, v.value())?);
-            if values.len() == limit {
-                break;
-            }
+        if decode_owner_key(k.value())?.0 != key {
+            return Err(PhysicalBlobStoreError::InvalidRecord);
+        }
+        values.push(decode_owner(key, v.value())?);
+        if values.len() == limit {
+            break;
         }
     }
     Ok(values)

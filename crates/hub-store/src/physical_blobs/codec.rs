@@ -82,11 +82,25 @@ fn encode<T: Serialize>(
     body.extend_from_slice(&blake3::derive_key(context, &body));
     Ok(body)
 }
+#[cfg(test)]
+thread_local! {
+    /// Physical row values and owner keys this thread decoded, for the
+    /// per-operation cost tests (BE-02).
+    pub(crate) static PHYSICAL_ROWS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one decoded row for the per-operation cost tests; nothing outside tests.
+fn note_row_read() {
+    #[cfg(test)]
+    PHYSICAL_ROWS_READ.set(PHYSICAL_ROWS_READ.get() + 1);
+}
+
 fn decode<T: for<'a> Deserialize<'a> + Serialize>(
     bytes: &[u8],
     context: &str,
     max: usize,
 ) -> Result<T, PhysicalBlobStoreError> {
+    note_row_read();
     if bytes.len() <= CHECKSUM_BYTES || bytes.len() > max {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     }
@@ -140,6 +154,7 @@ pub(super) fn owner_locator(owner: &PhysicalBlobOwner) -> Result<Vec<u8>, Physic
 pub(super) fn decode_owner_key(
     bytes: &[u8],
 ) -> Result<(PhysicalBlobKey, Vec<u8>), PhysicalBlobStoreError> {
+    note_row_read();
     if bytes.len() < 33 {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     }

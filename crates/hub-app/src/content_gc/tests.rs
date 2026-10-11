@@ -314,6 +314,99 @@ async fn recovery_releases_preflight_mismatch_and_continues_with_clock_rollback(
     blobs.shutdown().await.unwrap();
 }
 
+/// BE-02: a collection's store work runs off the async runtime's worker (`run_store_work`). On a
+/// one-worker runtime, while the collection waits for the store's writer, which another thread
+/// holds, a task on that worker still runs: here the very task that lets the writer go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_collection_waiting_on_the_store_leaves_the_worker_to_other_tasks() {
+    let directory = tempfile::tempdir().unwrap();
+    let content_id = ContentId::from_bytes([40; 32]);
+    let (app, blobs, hash, eligible_at_ms) = eligible_content(&directory, content_id, 41).await;
+    let app = std::sync::Arc::new(app);
+    let (held_send, held) = std::sync::mpsc::channel();
+    let (release, release_receive) = std::sync::mpsc::channel();
+    let holder = {
+        let app = std::sync::Arc::clone(&app);
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            app.store()
+                .hold_writer_until(&held_send, &release_receive)
+                .unwrap();
+            started.elapsed()
+        })
+    };
+    held.recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the writer is held");
+    let collection = tokio::spawn({
+        let app = std::sync::Arc::clone(&app);
+        let blobs = blobs.clone();
+        async move { collect_next_content_gc(&app, &blobs, eligible_at_ms).await }
+    });
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let _ = release.send(());
+    });
+    let held_for = tokio::task::spawn_blocking(move || holder.join().unwrap())
+        .await
+        .unwrap();
+    assert!(
+        held_for < std::time::Duration::from_secs(20),
+        "no task ran on the worker while the collection waited: the writer was held {held_for:?}"
+    );
+    let report = collection
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("the collection goes on once the writer is free");
+    assert_eq!(report.key, PhysicalBlobKey::from_bytes(*hash.as_bytes()));
+    blobs.shutdown().await.unwrap();
+}
+
+/// BE-02: one collection pass refreshes eligibility once and collects up to its limit, each blob
+/// under its own hold of the blob barrier; the next pass collects the rest.
+#[tokio::test]
+async fn a_collection_pass_collects_up_to_its_limit_and_the_next_one_the_rest() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(&directory.path().join("app"))).unwrap();
+    let blobs = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let mut eligible_at_ms = 0;
+    let mut hashes = Vec::new();
+    for marker in 50..53 {
+        let (hash, eligible) = add_eligible_content(
+            &app,
+            &blobs,
+            &directory,
+            ContentId::from_bytes([marker; 32]),
+            marker,
+        )
+        .await;
+        eligible_at_ms = eligible_at_ms.max(eligible);
+        hashes.push(hash);
+    }
+
+    let first = collect_content_gc_pass(&app, &blobs, eligible_at_ms, 2).await;
+    assert!(first.stopped.is_none(), "{:?}", first.stopped);
+    assert_eq!(first.completed.len(), 2);
+    let second = collect_content_gc_pass(&app, &blobs, eligible_at_ms, 2).await;
+    assert!(second.stopped.is_none(), "{:?}", second.stopped);
+    assert_eq!(second.completed.len(), 1);
+    for hash in hashes {
+        assert_eq!(
+            blobs.ciphertext_status(hash).await.unwrap(),
+            CiphertextBlobStatus::Missing
+        );
+    }
+    assert!(
+        collect_content_gc_pass(&app, &blobs, eligible_at_ms, 2)
+            .await
+            .completed
+            .is_empty()
+    );
+    blobs.shutdown().await.unwrap();
+}
+
 async fn claim_physical(
     app: &HubApp,
     blobs: &FilesystemBlobStore,

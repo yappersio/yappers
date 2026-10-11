@@ -2,20 +2,35 @@
 
 use std::collections::BTreeSet;
 
-use hub_core::ids::ContentId;
+use hub_core::ids::{CiphertextBlobHash, ContentId};
 use redb::ReadableTable;
 
 use crate::{
-    ContentPinRecord, ContentPinStoreError, PhysicalBlobApply, PhysicalBlobGcClaim,
-    PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobTag, Store, schema,
+    ContentPinStoreError, PhysicalBlobApply, PhysicalBlobGcClaim, PhysicalBlobGcClaimToken,
+    PhysicalBlobKey, PhysicalBlobTag, Store, schema,
 };
 
 use crate::pins::persistence::{
-    active_lease_count_in_write, arm_eligibility_with_floor, content_leases, decode_content_key,
-    decode_pin, has_live_reference, next_revision, remove_lease, remove_pin,
+    PIN_DUE_KEY_BYTES, active_lease_count_in_write, arm_eligibility_with_floor,
+    content_ids_for_hash_in_write, content_leases, decode_pin_due_key, has_live_reference,
+    next_revision, pin_due_key, read_pin_in_write, remove_lease, remove_pin,
     require_monotonic_time, unexpired_leases, write_pin,
 };
 use crate::pins::remove_physical_content_owner;
+
+/// The refresh index rows one eligibility refresh transaction visits at most
+/// (BE-02): a refresh never holds the writer for more than these pins.
+const REFRESH_PAGE_ROWS: usize = 128;
+
+/// The refresh index rows one eligibility refresh visits at most; what is due
+/// past them waits for the next refresh.
+const REFRESH_PASS_ROWS: usize = 64 * REFRESH_PAGE_ROWS;
+
+#[cfg(test)]
+thread_local! {
+    /// Write transactions eligibility refreshes ran on this thread (BE-02).
+    pub(crate) static REFRESH_TRANSACTIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhysicalBlobGcCompletion {
@@ -32,17 +47,88 @@ impl<'store> ContentGcRepository<'store> {
         Self { store }
     }
 
-    /// Arms records whose final timed reference has expired.
+    /// Prunes expired timed references and arms records nothing holds any
+    /// more. It reads only the pins due by `now_ms` through their refresh index
+    /// (BE-02) -- never every pin -- in write transactions of at most
+    /// [`REFRESH_PAGE_ROWS`] pins, at most [`REFRESH_PASS_ROWS`] per call, so
+    /// other writes run between them; what is due past that waits for the next
+    /// refresh. Returns how many records it changed.
     ///
     /// Caller must hold exclusive access to the process content-operation barrier.
     pub fn refresh_eligibility(&self, now_ms: u64) -> Result<usize, ContentPinStoreError> {
-        let write = self.store.database().begin_write()?;
-        let records = read_all_pins_in_write(&write)?;
-        let active = active_content_in_write(&write, self.store.content_lease_now_ms())?;
-        let physical_claimed = crate::physical_blobs::transaction::claimed_keys_in_write(&write)?;
         let mut changed = 0_usize;
-        for mut record in records {
-            if physical_claimed.contains(&PhysicalBlobKey::from_bytes(*record.hash.as_bytes())) {
+        let mut visited = 0_usize;
+        let mut after = None;
+        while visited < REFRESH_PASS_ROWS {
+            let page = self.refresh_eligibility_page(now_ms, after.as_ref())?;
+            changed = changed
+                .checked_add(page.changed)
+                .ok_or(ContentPinStoreError::RecordQuota)?;
+            visited += page.visited;
+            match page.last {
+                Some(last) if page.visited == REFRESH_PAGE_ROWS => after = Some(last),
+                _ => break,
+            }
+        }
+        Ok(changed)
+    }
+
+    /// One refresh transaction: the pins due by `now_ms` past `after`, at most
+    /// [`REFRESH_PAGE_ROWS`]. A pin it changes leaves the range or moves before
+    /// `after`; one a live lease or a collection claim holds stays for a later
+    /// refresh.
+    fn refresh_eligibility_page(
+        &self,
+        now_ms: u64,
+        after: Option<&[u8; PIN_DUE_KEY_BYTES]>,
+    ) -> Result<RefreshPage, ContentPinStoreError> {
+        #[cfg(test)]
+        REFRESH_TRANSACTIONS.set(REFRESH_TRANSACTIONS.get() + 1);
+        let write = self.store.database().begin_write()?;
+        let end = pin_due_key(now_ms, ContentId::from_bytes([0xff; 32]));
+        let due = {
+            let table = write.open_table(schema::CONTENT_PIN_DUE)?;
+            let lower = after.map_or(std::ops::Bound::Unbounded, |after| {
+                std::ops::Bound::Excluded(after.as_slice())
+            });
+            let mut due = Vec::new();
+            for row in table.range::<&[u8]>((lower, std::ops::Bound::Included(end.as_slice())))? {
+                let (key, _) = row?;
+                let key: [u8; PIN_DUE_KEY_BYTES] = key
+                    .value()
+                    .try_into()
+                    .map_err(|_| ContentPinStoreError::InvalidRecord)?;
+                due.push(key);
+                if due.len() == REFRESH_PAGE_ROWS {
+                    break;
+                }
+            }
+            due
+        };
+        let Some(last) = due.last().copied() else {
+            return Ok(RefreshPage {
+                changed: 0,
+                visited: 0,
+                last: None,
+            });
+        };
+        let active = active_content_in_write(&write, self.store.content_lease_now_ms())?;
+        let mut changed = 0_usize;
+        for key in &due {
+            let (_, content_id) = decode_pin_due_key(key)?;
+            let Some(mut record) = read_pin_in_write(&write, content_id)? else {
+                // A row naming no pin is derived and stale: dropped.
+                write
+                    .open_table(schema::CONTENT_PIN_DUE)?
+                    .remove(key.as_slice())?;
+                continue;
+            };
+            if crate::physical_blobs::transaction::read_claim_in_write(
+                &write,
+                PhysicalBlobKey::from_bytes(*record.hash.as_bytes()),
+            )?
+            .is_some()
+            {
                 continue;
             }
             require_monotonic_time(&record, now_ms)?;
@@ -85,7 +171,11 @@ impl<'store> ContentGcRepository<'store> {
             }
         }
         write.commit()?;
-        Ok(changed)
+        Ok(RefreshPage {
+            changed,
+            visited: due.len(),
+            last: Some(last),
+        })
     }
 
     /// Creates a durable physical claim before external tag/blob deletion.
@@ -135,11 +225,14 @@ impl<'store> ContentGcRepository<'store> {
             return Err(ContentPinStoreError::TimeRegression);
         }
 
-        let records = read_all_pins_in_write(&write)?;
+        // BE-02: the aliases come from the hash index, not from every pin.
+        let hash = CiphertextBlobHash::from_bytes(*key.as_bytes());
         let mut removed_content_ids = Vec::new();
-        for record in records {
-            if record.hash.as_bytes() != key.as_bytes() {
-                continue;
+        for content_id in content_ids_for_hash_in_write(&write, hash)? {
+            let record = read_pin_in_write(&write, content_id)?
+                .ok_or(ContentPinStoreError::InvalidRecord)?;
+            if record.hash != hash {
+                return Err(ContentPinStoreError::InvalidRecord);
             }
             if record.ciphertext_bytes != claim.exact_bytes {
                 return Err(ContentPinStoreError::BindingConflict);
@@ -179,16 +272,12 @@ impl<'store> ContentGcRepository<'store> {
     }
 }
 
-fn read_all_pins_in_write(
-    write: &redb::WriteTransaction,
-) -> Result<Vec<ContentPinRecord>, ContentPinStoreError> {
-    let table = write.open_table(schema::CONTENT_PINS)?;
-    let mut records = Vec::new();
-    for row in table.iter()? {
-        let (key, value) = row?;
-        records.push(decode_pin(decode_content_key(key.value())?, value.value())?);
-    }
-    Ok(records)
+/// What one refresh transaction did: the records it changed, the refresh
+/// index rows it visited, and the last of them.
+struct RefreshPage {
+    changed: usize,
+    visited: usize,
+    last: Option<[u8; PIN_DUE_KEY_BYTES]>,
 }
 
 fn active_content_in_write(
@@ -376,5 +465,208 @@ mod tests {
         assert!(store.content_pins().get(content(2)).unwrap().is_none());
         assert!(store.physical_blobs().get(key).unwrap().is_none());
         assert!(store.physical_blobs().claims(1).unwrap().is_empty());
+    }
+
+    /// A content id or hash numbered `index`, never all zero.
+    fn numbered(marker: u8, index: u32) -> [u8; 32] {
+        let mut bytes = [marker; 32];
+        bytes[..4].copy_from_slice(&index.to_be_bytes());
+        bytes
+    }
+
+    /// One reference held by `owner` from 10 on, until `expires_at_ms` if any.
+    fn reference(owner: u8, expires_at_ms: Option<u64>) -> ContentPinReference {
+        ContentPinReference {
+            owner_id: ContentPinOwnerId::from_bytes([owner; 16]),
+            reason: ContentPinReason::User,
+            created_at_ms: 10,
+            expires_at_ms,
+            retain_until_ms: 10,
+        }
+    }
+
+    /// Adds `unrelated` contents in one write: a third kept, a third whose
+    /// timed reference lasts past `now_ms`, and a third released at
+    /// `now_ms - 1`, so still in their grace at `now_ms`.
+    fn add_unrelated(store: &Store, unrelated: u32, now_ms: u64) {
+        let write = store.database().begin_write().unwrap();
+        for index in 0..unrelated {
+            let content_id = ContentId::from_bytes(numbered(0xA1, index));
+            let held = reference(1, (index % 3 == 1).then_some(now_ms + 1_000_000));
+            crate::pins::add_reference_in_write(
+                &write,
+                content_id,
+                CiphertextBlobHash::from_bytes(numbered(0xB2, index)),
+                100,
+                held.clone(),
+                10,
+            )
+            .unwrap();
+            if index % 3 == 2 {
+                crate::pins::remove_reference_in_write(
+                    &write,
+                    content_id,
+                    &held,
+                    now_ms - 1,
+                    store.content_lease_now_ms(),
+                )
+                .unwrap();
+            }
+        }
+        write.commit().unwrap();
+    }
+
+    /// BE-02: collecting one blob -- the eligibility refresh, its selection, its claim and its
+    /// completion -- decodes the same pin and physical rows whether the store holds 64 or
+    /// 2_048 unrelated contents (kept, timed past now, or released and still in their grace).
+    #[test]
+    fn collecting_one_blob_reads_rows_independent_of_unrelated_content() {
+        let measure = |unrelated: u32| -> (u64, u64) {
+            let directory = tempfile::tempdir().unwrap();
+            let store = Store::open(Some(directory.path())).unwrap();
+            let target = content(7);
+            let key = PhysicalBlobKey::from_bytes(*hash(8).as_bytes());
+            let held = reference(9, None);
+            store
+                .content_pins()
+                .add_reference(target, hash(8), 100, held.clone(), 10)
+                .unwrap();
+            let now_ms = store
+                .content_pins()
+                .remove_reference(target, &held, 20)
+                .unwrap()
+                .unwrap()
+                .eligible_after_ms
+                .unwrap();
+            add_unrelated(&store, unrelated, now_ms);
+
+            crate::pins::persistence::ROWS_READ.set(0);
+            crate::physical_blobs::PHYSICAL_ROWS_READ.set(0);
+            store.content_gc().refresh_eligibility(now_ms).unwrap();
+            let candidates = store.physical_blobs().candidates(now_ms, 1).unwrap();
+            assert_eq!(
+                candidates
+                    .iter()
+                    .map(|record| record.key)
+                    .collect::<Vec<_>>(),
+                vec![key]
+            );
+            let token = PhysicalBlobGcClaimToken::from_bytes([10; 16]);
+            store
+                .content_gc()
+                .claim_physical_blob(
+                    key,
+                    100,
+                    candidates[0].revision,
+                    token,
+                    vec![PhysicalBlobTag::Content(target)],
+                    now_ms,
+                )
+                .unwrap();
+            let completion = store
+                .content_gc()
+                .complete_physical_claim(key, token, now_ms)
+                .unwrap();
+            assert_eq!(completion.removed_content_ids, vec![target]);
+            (
+                crate::pins::persistence::ROWS_READ.get(),
+                crate::physical_blobs::PHYSICAL_ROWS_READ.get(),
+            )
+        };
+        let small = measure(64);
+        let large = measure(2_048);
+        eprintln!(
+            "BE-02 rows decoded collecting one blob (pin rows, physical rows): \
+             64 unrelated {small:?}, 2048 unrelated {large:?}"
+        );
+        assert_eq!(large, small, "rows read grow with unrelated content");
+    }
+
+    /// BE-02: a refresh writes in transactions of at most `REFRESH_PAGE_ROWS` pins and stops
+    /// after `REFRESH_PASS_ROWS`, the next refresh going on from there; and it reads only the
+    /// pins due, so one with nothing due reads none.
+    #[test]
+    fn a_refresh_runs_in_bounded_transactions_and_the_next_one_goes_on() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let due = u32::try_from(REFRESH_PASS_ROWS).unwrap() + 10;
+        let write = store.database().begin_write().unwrap();
+        for index in 0..due {
+            crate::pins::add_reference_in_write(
+                &write,
+                ContentId::from_bytes(numbered(0xC3, index)),
+                CiphertextBlobHash::from_bytes(numbered(0xD4, index)),
+                100,
+                reference(1, Some(20)),
+                10,
+            )
+            .unwrap();
+        }
+        write.commit().unwrap();
+        add_unrelated(&store, 300, 100);
+        let gc = ContentGcRepository::new(&store);
+
+        assert_eq!(gc.refresh_eligibility(19).unwrap(), 0);
+        REFRESH_TRANSACTIONS.set(0);
+        assert_eq!(gc.refresh_eligibility(20).unwrap(), REFRESH_PASS_ROWS);
+        assert_eq!(
+            REFRESH_TRANSACTIONS.get(),
+            u64::try_from(REFRESH_PASS_ROWS / REFRESH_PAGE_ROWS).unwrap()
+        );
+        assert_eq!(gc.refresh_eligibility(20).unwrap(), 10);
+        assert_eq!(gc.refresh_eligibility(20).unwrap(), 0);
+        crate::pins::persistence::ROWS_READ.set(0);
+        assert_eq!(gc.refresh_eligibility(21).unwrap(), 0);
+        assert_eq!(
+            crate::pins::persistence::ROWS_READ.get(),
+            0,
+            "nothing due, nothing read"
+        );
+        crate::pins::persistence::audit_derived_rows(store.database()).unwrap();
+        crate::physical_blobs::gc::audit_eligible_rows(store.database()).unwrap();
+    }
+
+    /// BE-02: schema 124 derives the pin refresh and hash indexes and the physical eligibility
+    /// index of a schema-123 store, which then collects as before.
+    #[test]
+    fn schema_124_migration_derives_the_collection_indexes() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let held = reference(9, None);
+        store
+            .content_pins()
+            .add_reference(content(7), hash(8), 100, held.clone(), 10)
+            .unwrap();
+        let now_ms = store
+            .content_pins()
+            .remove_reference(content(7), &held, 20)
+            .unwrap()
+            .unwrap()
+            .eligible_after_ms
+            .unwrap();
+        add_unrelated(&store, 30, now_ms);
+        let path = store.database_path();
+        drop(store);
+        let database = redb::Database::open(&path).unwrap();
+        let write = database.begin_write().unwrap();
+        crate::schema_init::rewind_in_write(&write, 123);
+        write.commit().unwrap();
+        drop(database);
+
+        let store = Store::open(Some(directory.path())).unwrap();
+        assert_eq!(
+            store.schema_version().unwrap(),
+            crate::CURRENT_SCHEMA_VERSION
+        );
+        crate::pins::persistence::audit_derived_rows(store.database()).unwrap();
+        crate::physical_blobs::gc::audit_eligible_rows(store.database()).unwrap();
+        let candidates = store.physical_blobs().candidates(now_ms, 8).unwrap();
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|record| record.key)
+                .collect::<Vec<_>>(),
+            vec![PhysicalBlobKey::from_bytes(*hash(8).as_bytes())]
+        );
     }
 }

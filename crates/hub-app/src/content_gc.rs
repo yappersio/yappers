@@ -26,6 +26,14 @@ pub struct ContentGcRecoveryFailure {
     pub error: ContentGcError,
 }
 
+/// What one collection pass ([`collect_content_gc_pass`]) collected, and the
+/// error it stopped at, if any.
+#[derive(Debug)]
+pub struct ContentGcPassReport {
+    pub completed: Vec<ContentGcReport>,
+    pub stopped: Option<ContentGcError>,
+}
+
 pub async fn collect_next_content_gc(
     app: &HubApp,
     blobs: &FilesystemBlobStore,
@@ -35,16 +43,58 @@ pub async fn collect_next_content_gc(
     collect_next_content_gc_with_token(app, blobs, now_ms, token).await
 }
 
+/// One collection pass (BE-02): refreshes eligibility once, then collects up to
+/// `limit` blobs, the earliest collectable first, each under its own hold of the
+/// physical blob barrier so content operations run between them, and stops at
+/// the first error. Every store read and write runs off the async worker
+/// ([`crate::run_store_work`]) and reads only the rows it concerns.
+pub async fn collect_content_gc_pass(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    now_ms: u64,
+    limit: usize,
+) -> ContentGcPassReport {
+    let mut report = ContentGcPassReport {
+        completed: Vec::new(),
+        stopped: None,
+    };
+    {
+        let _operation = app.acquire_physical_blob_operation().await;
+        if let Err(error) =
+            crate::run_store_work(|| app.store().content_gc().refresh_eligibility(now_ms))
+        {
+            report.stopped = Some(error.into());
+            return report;
+        }
+    }
+    for _ in 0..limit {
+        let collected = match random_claim_token() {
+            Ok(token) => collect_one(app, blobs, now_ms, token).await,
+            Err(error) => Err(error.into()),
+        };
+        match collected {
+            Ok(Some(collected)) => report.completed.push(collected),
+            Ok(None) => break,
+            Err(error) => {
+                report.stopped = Some(error);
+                break;
+            }
+        }
+    }
+    report
+}
+
 pub async fn recover_content_gc_claims(
     app: &HubApp,
     blobs: &FilesystemBlobStore,
     now_ms: u64,
 ) -> Result<ContentGcRecoveryReport, ContentGcError> {
     let _operation = app.acquire_physical_blob_operation().await;
-    let claims = app
-        .store()
-        .physical_blobs()
-        .claims(hub_store::MAX_PHYSICAL_BLOB_CLAIMS_PAGE)?;
+    let claims = crate::run_store_work(|| {
+        app.store()
+            .physical_blobs()
+            .claims(hub_store::MAX_PHYSICAL_BLOB_CLAIMS_PAGE)
+    })?;
     let cursor = *app
         .physical_gc_recovery_cursor
         .lock()
@@ -101,14 +151,28 @@ async fn collect_next_content_gc_with_token(
     now_ms: u64,
     token: PhysicalBlobGcClaimToken,
 ) -> Result<Option<ContentGcReport>, ContentGcError> {
+    {
+        let _operation = app.acquire_physical_blob_operation().await;
+        crate::run_store_work(|| app.store().content_gc().refresh_eligibility(now_ms))?;
+    }
+    collect_one(app, blobs, now_ms, token).await
+}
+
+/// Claims and collects the earliest collectable blob, under one hold of the
+/// physical blob barrier: the claim revalidates the candidate's revision,
+/// owners and leases in its own write, so nothing changed between selection and
+/// claim goes.
+async fn collect_one(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    now_ms: u64,
+    token: PhysicalBlobGcClaimToken,
+) -> Result<Option<ContentGcReport>, ContentGcError> {
     let _operation = app.acquire_physical_blob_operation().await;
-    app.store().content_gc().refresh_eligibility(now_ms)?;
-    let Some(candidate) = app
-        .store()
-        .physical_blobs()
-        .candidates(now_ms, 1)?
-        .into_iter()
-        .next()
+    let Some(candidate) =
+        crate::run_store_work(|| app.store().physical_blobs().candidates(now_ms, 1))?
+            .into_iter()
+            .next()
     else {
         return Ok(None);
     };
@@ -119,14 +183,16 @@ async fn collect_next_content_gc_with_token(
         .into_iter()
         .map(store_tag)
         .collect();
-    let (claim, _) = app.store().content_gc().claim_physical_blob(
-        candidate.key,
-        candidate.exact_bytes,
-        candidate.revision,
-        token,
-        expected_tags,
-        now_ms,
-    )?;
+    let (claim, _) = crate::run_store_work(|| {
+        app.store().content_gc().claim_physical_blob(
+            candidate.key,
+            candidate.exact_bytes,
+            candidate.revision,
+            token,
+            expected_tags,
+            now_ms,
+        )
+    })?;
     execute_claim(app, blobs, claim, now_ms, false)
         .await
         .map(Some)
@@ -149,18 +215,22 @@ async fn execute_claim(
     {
         Ok(collection) => collection,
         Err(error) if error.is_physical_gc_preflight_conflict() => {
-            app.store()
-                .physical_blobs()
-                .release_claim(claim.key, claim.token)?;
+            crate::run_store_work(|| {
+                app.store()
+                    .physical_blobs()
+                    .release_claim(claim.key, claim.token)
+            })?;
             return Err(error.into());
         }
         Err(error) => return Err(error.into()),
     };
-    app.store().content_gc().complete_physical_claim(
-        claim.key,
-        claim.token,
-        now_ms.max(claim.claimed_at_ms),
-    )?;
+    crate::run_store_work(|| {
+        app.store().content_gc().complete_physical_claim(
+            claim.key,
+            claim.token,
+            now_ms.max(claim.claimed_at_ms),
+        )
+    })?;
     drop(collection);
     Ok(ContentGcReport {
         key: claim.key,

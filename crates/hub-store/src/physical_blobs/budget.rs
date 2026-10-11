@@ -20,10 +20,10 @@ use super::{
     LEASES, OWNERS, RECORDS,
     codec::{
         decode_lease, decode_lease_key, decode_owner, decode_owner_key, decode_record,
-        decode_record_key, encode_record, record_key,
+        decode_record_key, encode_record,
     },
     model::{PhysicalBlobKey, PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobStoreError},
-    transaction::{next_revision, validate_record, validate_time},
+    transaction::{next_revision, put_record_row, validate_record, validate_time},
 };
 use crate::{StorageBudgetStatus, StoreError, store_health::CONTENT_STORAGE_FREE_RESERVE_BYTES};
 
@@ -197,7 +197,6 @@ pub(crate) fn enforce_in_write(
     }
     evictable.sort_by_key(|copy| (copy.record.last_used_at_ms, copy.record.key));
     let mut owners = write.open_table(OWNERS).map_err(StoreError::from)?;
-    let mut records = write.open_table(RECORDS).map_err(StoreError::from)?;
     for copy in evictable {
         if usage.held_bytes() <= budget_bytes {
             break;
@@ -227,12 +226,12 @@ pub(crate) fn enforce_in_write(
         let eligible_after_ms = effective_now_ms.max(record.retain_until_ms);
         record.eligible_after_ms = Some(eligible_after_ms);
         validate_record(&record)?;
-        records
-            .insert(
-                record_key(record.key).as_slice(),
-                encode_record(&record)?.as_slice(),
-            )
-            .map_err(StoreError::from)?;
+        put_record_row(
+            write,
+            record.key,
+            record.eligible_after_ms,
+            &encode_record(&record)?,
+        )?;
         usage.cache_bytes = usage.cache_bytes.saturating_sub(record.exact_bytes);
         if eligible_after_ms <= now_ms {
             usage.due_bytes = usage.due_bytes.saturating_add(record.exact_bytes);
@@ -261,14 +260,7 @@ pub(crate) fn seed_held_in_write(
         last_used_at_ms,
     };
     validate_record(&record)?;
-    write
-        .open_table(RECORDS)
-        .map_err(StoreError::from)?
-        .insert(
-            record_key(key).as_slice(),
-            encode_record(&record)?.as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    put_record_row(write, key, None, &encode_record(&record)?)?;
     write
         .open_table(OWNERS)
         .map_err(StoreError::from)?
