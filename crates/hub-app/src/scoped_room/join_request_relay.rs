@@ -21,7 +21,10 @@
 //! takes an entry -- a request or a denial -- only once that checks out
 //! ([`requester_signed`]), so a member holding `invite` can neither add a
 //! request its requester never made nor deny one that was never asked. A
-//! request stored before requests were signed is not relayed.
+//! request stored before requests were signed is not relayed. A denial is
+//! kept (`hub_store::RoomScopedJoinDenial`): a signed request of the same
+//! account and link no later than it is refused, by its signed time alone,
+//! however often a member relays it again.
 
 use std::sync::Arc;
 
@@ -116,8 +119,9 @@ pub(super) fn session_started(app: &HubApp, room_id: RoomId, peer: AccountId, qu
 /// Takes the peer's `JoinRequestRelay` of `topic` (see the module doc):
 /// nothing unless `topic` is the Space's and both accounts hold `invite`,
 /// and of the entries only those of this Space its requesters signed
-/// (TH-36). An entry that would change nothing here is passed over before
-/// any signature is checked.
+/// (TH-36), and of those no request a held denial covers. An entry that
+/// would change nothing here is passed over before any signature is
+/// checked.
 pub(super) fn received(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -149,18 +153,24 @@ pub(super) fn received(
         if request.statement.room_id != room_id {
             continue;
         }
-        let held = match store.room_scoped_join_request(room_id, requester) {
-            Ok(held) => held,
+        let link = Some(request.statement.link_operation_id);
+        let book = store
+            .room_scoped_join_request(room_id, requester)
+            .and_then(|held| Ok((held, store.room_scoped_join_denial(room_id, requester)?)));
+        let (held, denial) = match book {
+            Ok(book) => book,
             Err(error) => {
                 tracing::debug!(?error, "scoped join requests: the book did not read");
                 continue;
             }
         };
+        let covered = denial.is_some_and(|denial| denial.covers(link, requested_at_ms));
         let changes = if entry.denied {
-            held.is_some_and(|held| held.requested_at_ms <= requested_at_ms)
+            held.is_some_and(|held| held.requested_at_ms <= requested_at_ms) || !covered
         } else {
             !resolved(&state, requester, now_ms)
                 && held.is_none_or(|held| held.requested_at_ms < requested_at_ms)
+                && !covered
         };
         if !changes {
             continue;
@@ -173,7 +183,7 @@ pub(super) fn received(
             continue;
         }
         let outcome = if entry.denied {
-            store.remove_room_scoped_join_request_through(room_id, requester, requested_at_ms)
+            store.deny_room_scoped_join_request(room_id, requester, link, requested_at_ms)
         } else {
             store.merge_room_scoped_join_request(room_id, request)
         };

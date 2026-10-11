@@ -506,7 +506,14 @@ impl ScopedRoomUseCases {
         let Some(request) = store.room_scoped_join_request(room_id, requester_account_id)? else {
             return Ok(false);
         };
-        let removed = store.remove_room_scoped_join_request(room_id, requester_account_id)?;
+        // TH-36: the book keeps the denial, so the same request relayed
+        // again stays denied.
+        let removed = store.deny_room_scoped_join_request(
+            room_id,
+            requester_account_id,
+            request.link_operation_id,
+            request.requested_at_ms,
+        )?;
         // A request stored before requests were signed is denied here alone.
         if let Some(entry) = join_request_relay::relayed(&request, true) {
             join_request_relay::relay(&self.app, room_id, vec![entry]);

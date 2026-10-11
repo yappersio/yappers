@@ -1450,6 +1450,11 @@ fn join_link_refusal(error: &ScopedJoinRequestError) -> Option<RoomScopedJoinLin
             hub_store::RoomScopedJoinRequestError::RoomQuotaExceeded { .. }
             | hub_store::RoomScopedJoinRequestError::QuotaExceeded,
         ) => Some(RoomScopedJoinLinkRefusal::REQUEST_BOOK_FULL),
+        // TH-36: a request no later than a denial this device holds for the
+        // same account and link stays denied.
+        ScopedJoinRequestError::Store(hub_store::RoomScopedJoinRequestError::Denied) => {
+            Some(RoomScopedJoinLinkRefusal::POLICY_CLOSED)
+        }
         _ => None,
     }
 }
