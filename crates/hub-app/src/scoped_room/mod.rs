@@ -3942,6 +3942,20 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         peer_account_id: AccountId,
     ) -> Result<Vec<IrohEndpointId>, ScopedRoomError> {
+        Ok(self
+            .peer_active_devices(room_id, peer_account_id)?
+            .into_iter()
+            .map(|(_, endpoint_id)| endpoint_id)
+            .collect())
+    }
+
+    /// [`Self::peer_active_endpoint_ids`] with each endpoint's device, in
+    /// the manifest's order (SW-4b).
+    pub(super) fn peer_active_devices(
+        &self,
+        room_id: RoomId,
+        peer_account_id: AccountId,
+    ) -> Result<Vec<(DeviceId, IrohEndpointId)>, ScopedRoomError> {
         let authority = match self.resolve_authority(room_id, peer_account_id) {
             Ok(authority) => authority,
             Err(ScopedRoomError::AuthorityUnavailable { .. }) => return Ok(Vec::new()),
@@ -3953,8 +3967,47 @@ impl ScopedRoomUseCases {
             .active_devices
             .as_slice()
             .iter()
-            .map(|entry| entry.iroh_endpoint_id)
+            .map(|entry| (entry.device_id, entry.iroh_endpoint_id))
             .collect())
+    }
+
+    /// SW-4b: the devices of `account_id`, a member's account, that a fetch
+    /// of content it authored asks one by one: `first` -- the device that
+    /// uploaded it -- when it is still active, then the account's other
+    /// active devices in its manifest's order. Bounded by the manifest's
+    /// own device bound; empty when this device holds no authority for the
+    /// account, or for the local account, whose devices its sibling
+    /// sessions already reach.
+    pub(crate) fn content_author_devices(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+        first: Option<DeviceId>,
+    ) -> Result<Vec<DeviceId>, ScopedRoomError> {
+        if account_id == self.local_account_id()? {
+            return Ok(Vec::new());
+        }
+        let mut devices: Vec<DeviceId> = self
+            .peer_active_devices(room_id, account_id)?
+            .into_iter()
+            .map(|(device_id, _)| device_id)
+            .collect();
+        if let Some(first) = first
+            && let Some(position) = devices.iter().position(|device_id| *device_id == first)
+        {
+            devices[..=position].rotate_right(1);
+        }
+        Ok(devices)
+    }
+
+    /// SW-4b: the device that authored the attachment origin
+    /// `origin_operation_id`, when this device stores it: the one device
+    /// certain to have held its ciphertext.
+    pub(crate) fn attachment_origin_device(
+        &self,
+        origin_operation_id: RoomOperationId,
+    ) -> Result<Option<DeviceId>, ScopedRoomError> {
+        index::attachment_origin_device(self.app.store(), origin_operation_id)
     }
 
     /// Resolves `account_id`'s accepted authority for `room_id`: for the

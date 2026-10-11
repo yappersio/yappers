@@ -177,7 +177,7 @@ use std::{
 };
 
 use hub_core::ids::{
-    AccountId, CiphertextBlobHash, ContentId, IrohEndpointId, RoomChannelId, RoomId,
+    AccountId, CiphertextBlobHash, ContentId, DeviceId, IrohEndpointId, RoomChannelId, RoomId,
     RoomOperationId,
 };
 use hub_crypto::DeviceKeyBundle;
@@ -206,7 +206,7 @@ use swarm::{
 
 /// How long a fetch waits for a targeted dial to its holder: the session
 /// runtime's own establish deadline (20 s), and a margin for its answer.
-const TARGETED_DIAL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(25);
+pub(crate) const TARGETED_DIAL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// Result of a successful [`fetch_scoped_attachment_ciphertext`]: the exact
 /// identity the downloaded (or already-local) ciphertext is now custodied
@@ -687,6 +687,13 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
     let (verified, provider_account_id) = match prepared {
         SpaceBlobFetchPreparation::Local(verified) => (verified, None),
         SpaceBlobFetchPreparation::Remote(_) => {
+            // SW-4b: the device that uploaded it, asked first; only an
+            // order, so an unreadable one asks in the ordinary order.
+            let uploader_device_id = app
+                .scoped_rooms()
+                .attachment_origin_device(origin_operation_id)
+                .ok()
+                .flatten();
             fetch_with_targeted_retry(
                 &app,
                 endpoint,
@@ -696,6 +703,7 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
                 origin_operation_id,
                 &expected,
                 reference.origin_account_id,
+                uploader_device_id,
             )
             .await?
         }
@@ -896,6 +904,7 @@ pub(crate) async fn fetch_scoped_space_avatar_ciphertext(
                 reference.avatar_operation_id,
                 &expected,
                 reference.author_account_id,
+                None,
             )
             .await?
         }
@@ -963,6 +972,7 @@ pub(crate) async fn fetch_scoped_member_photo_ciphertext(
                 reference.origin_operation_id(),
                 &expected,
                 Some(account_id),
+                None,
             )
             .await?
             .0
@@ -1029,23 +1039,39 @@ fn resolve_undownloaded_space_avatar(
 /// ([`ScopedCiphertextFetchError::NoConnectedPeer`]/`EveryPeerRefused` --
 /// deliberately never `EveryTransferFailed`, where some peer *did* grant a
 /// permit but the transfer itself then failed: a different, unrelated
-/// problem a second peer would not fix), asks `holder_account_id` -- if
-/// this call's own caller could resolve one -- to be dialed
-/// ([`ScopedRoomSessionClient::ensure_session_with`]), then retries
-/// exactly once more through the ordinary holder swarm, which, once that
-/// session is live, now asks `holder_account_id` first, before whichever
-/// peers were already connected. A bounded device (this slice's own fan-out
-/// cap, `ScopedSessionFanout::outbound_target_per_room`) may simply not
-/// have dialed the one member actually holding this content; this is what
-/// closes that gap for a person actively waiting on this exact fetch,
-/// without changing what an ordinary, unattended reconcile pass dials on
-/// its own.
+/// problem a second peer would not fix), dials `holder_account_id` -- if
+/// this call's own caller could resolve one -- and retries through the
+/// ordinary holder swarm, which, once that session is live, asks it first,
+/// before whichever peers were already connected. A bounded device (this
+/// slice's own fan-out cap, `ScopedSessionFanout::outbound_target_per_room`)
+/// may simply not have dialed the one member actually holding this content;
+/// this is what closes that gap for a person actively waiting on this exact
+/// fetch, without changing what an ordinary, unattended reconcile pass dials
+/// on its own.
+///
+/// SW-4b: a member's file lives only on the device that uploaded it -- no
+/// device mirrors its siblings' uploads -- so a session with the holder
+/// account is not enough when it runs with another of its devices. The
+/// holder's devices are dialed one at a time, by device
+/// ([`ScopedRoomSessionClient::ensure_session_with_device`]):
+/// `uploader_device_id`, the device that authored the content, first, then
+/// the account's other active devices in its manifest's order
+/// ([`crate::ScopedRoomUseCases::content_author_devices`]), skipping every
+/// device already asked. Each live one is asked, ahead of its account's
+/// other devices, in one more swarm over every connected holder not yet
+/// asked. The dials share
+/// [`TARGETED_DIAL_DEADLINE`], each device but the last waited on for its
+/// even share of what is left; at most one swarm per device, so the whole
+/// retry is bounded by the manifest's device bound. When this device knows
+/// none of the account's devices, the account itself is dialed, as before
+/// SW-4b ([`ScopedRoomSessionClient::ensure_session_with`]).
 ///
 /// `holder_account_id: None` (this call's own caller could not resolve one)
-/// or the retry's own outcome still failing both return the *original*
-/// error unchanged, exactly as if this whole retry had never been
-/// attempted -- this never turns one honest failure into a different,
-/// less honest one.
+/// or every retry still failing the same way returns the *original* error
+/// unchanged, exactly as if this whole retry had never been attempted --
+/// this never turns one honest failure into a different, less honest one.
+/// A retry that got further (a device granted a permit, then its transfer
+/// failed or stalled) answers with that.
 // Every parameter is a distinct piece the fetch threads through.
 #[allow(clippy::too_many_arguments)]
 async fn fetch_with_targeted_retry(
@@ -1057,24 +1083,22 @@ async fn fetch_with_targeted_retry(
     origin_operation_id: RoomOperationId,
     expected: &ExpectedScopedCiphertext,
     holder_account_id: Option<AccountId>,
+    uploader_device_id: Option<DeviceId>,
 ) -> Result<(VerifiedSpaceBlobDownload, Option<AccountId>), ScopedCiphertextFetchError> {
-    let first_attempt = fetch_from_a_connected_peer(
+    let swarm = ConnectedHolders {
         app,
         endpoint,
         blobs,
-        scoped_room_sessions,
+        sessions: scoped_room_sessions,
         room_id,
         origin_operation_id,
         expected,
-        holder_account_id,
-    )
-    .await;
-    let retryable = matches!(
-        first_attempt,
-        Err(ScopedCiphertextFetchError::NoConnectedPeer)
-            | Err(ScopedCiphertextFetchError::EveryPeerRefused(_))
-    );
-    let Some(holder_account_id) = holder_account_id.filter(|_| retryable) else {
+        author_account_id: holder_account_id,
+    };
+    let mut asked = BTreeSet::new();
+    let first_attempt = fetch_from_a_connected_peer(&swarm, uploader_device_id, &mut asked).await;
+    let Some(holder_account_id) = holder_account_id.filter(|_| no_permit_granted(&first_attempt))
+    else {
         return first_attempt;
     };
     // The service pin owns the whole asynchronous handoff, including a caller
@@ -1090,26 +1114,88 @@ async fn fetch_with_targeted_retry(
     else {
         return first_attempt;
     };
-    if tokio::time::timeout(
-        TARGETED_DIAL_DEADLINE,
-        scoped_room_sessions.ensure_session_with(room_id, holder_account_id),
-    )
-    .await
-    .is_err()
-    {
-        return first_attempt;
+    let devices = app
+        .scoped_rooms()
+        .content_author_devices(room_id, holder_account_id, uploader_device_id)
+        .unwrap_or_else(|error| {
+            tracing::debug!(
+                room = ?room_id,
+                holder = ?holder_account_id,
+                ?error,
+                "scoped attachment fetch: the holder's devices could not be read"
+            );
+            Vec::new()
+        });
+    if devices.is_empty() {
+        if tokio::time::timeout(
+            TARGETED_DIAL_DEADLINE,
+            scoped_room_sessions.ensure_session_with(room_id, holder_account_id),
+        )
+        .await
+        .is_err()
+        {
+            return first_attempt;
+        }
+        let retry = fetch_from_a_connected_peer(&swarm, uploader_device_id, &mut asked).await;
+        return if no_permit_granted(&retry) {
+            first_attempt
+        } else {
+            retry
+        };
     }
-    fetch_from_a_connected_peer(
-        app,
-        endpoint,
-        blobs,
-        scoped_room_sessions,
-        room_id,
-        origin_operation_id,
-        expected,
-        Some(holder_account_id),
+    let mut left: Vec<DeviceId> = devices
+        .into_iter()
+        .filter(|device_id| !asked.contains(&(holder_account_id, *device_id)))
+        .collect();
+    let dial_deadline = tokio::time::Instant::now() + TARGETED_DIAL_DEADLINE;
+    while !left.is_empty() {
+        let device_id = left.remove(0);
+        if asked.contains(&(holder_account_id, device_id)) {
+            continue;
+        }
+        let now = tokio::time::Instant::now();
+        let devices_left = u32::try_from(left.len()).unwrap_or(u32::MAX);
+        let share = dial_deadline.saturating_duration_since(now) / devices_left.saturating_add(1);
+        let ensured = tokio::time::timeout(
+            share,
+            scoped_room_sessions.ensure_session_with_device(room_id, holder_account_id, device_id),
+        )
+        .await;
+        if tokio::time::Instant::now() >= dial_deadline && ensured.is_err() {
+            break;
+        }
+        if ensured != Ok(true) {
+            continue;
+        }
+        let retry = fetch_from_a_connected_peer(&swarm, Some(device_id), &mut asked).await;
+        if !no_permit_granted(&retry) {
+            return retry;
+        }
+    }
+    first_attempt
+}
+
+/// Whether a fetch ended before any holder granted a permit: none was
+/// connected, or every one asked refused -- what dialing another holder
+/// may cure.
+fn no_permit_granted<T>(attempt: &Result<T, ScopedCiphertextFetchError>) -> bool {
+    matches!(
+        attempt,
+        Err(ScopedCiphertextFetchError::NoConnectedPeer
+            | ScopedCiphertextFetchError::EveryPeerRefused(_))
     )
-    .await
+}
+
+/// What one swarm over the connected holders fetches, and from whom.
+struct ConnectedHolders<'a> {
+    app: &'a Arc<HubApp>,
+    endpoint: &'a IrohEndpoint,
+    blobs: &'a FilesystemBlobStore,
+    sessions: &'a ScopedRoomSessionClient,
+    room_id: RoomId,
+    origin_operation_id: RoomOperationId,
+    expected: &'a ExpectedScopedCiphertext,
+    author_account_id: Option<AccountId>,
 }
 
 /// See this module's own "Several holders at once" doc. Shared by the
@@ -1118,36 +1204,44 @@ async fn fetch_with_targeted_retry(
 /// before calling in, never a peer's own claim (see this module's own "The
 /// reference is the authority, not the peer" doc, which applies identically
 /// to an avatar's own resolved ciphertext identity). The peers that
-/// announced the ciphertext are asked first, then `author_account_id`'s
-/// devices.
+/// announced the ciphertext are asked first, then the author's devices --
+/// `first_device_id` before the others (SW-4b). Every holder in
+/// `asked`, by account and device, is left out -- one a previous swarm of
+/// this fetch already asked -- and every holder this swarm lists is added
+/// to it: a swarm that ends without the ciphertext has asked each.
 async fn fetch_from_a_connected_peer(
-    app: &Arc<HubApp>,
-    endpoint: &IrohEndpoint,
-    blobs: &FilesystemBlobStore,
-    scoped_room_sessions: &ScopedRoomSessionClient,
-    room_id: RoomId,
-    origin_operation_id: RoomOperationId,
-    expected: &ExpectedScopedCiphertext,
-    author_account_id: Option<AccountId>,
+    holders: &ConnectedHolders<'_>,
+    first_device_id: Option<DeviceId>,
+    asked: &mut BTreeSet<(AccountId, DeviceId)>,
 ) -> Result<(VerifiedSpaceBlobDownload, Option<AccountId>), ScopedCiphertextFetchError> {
+    let ConnectedHolders {
+        app,
+        endpoint,
+        blobs,
+        sessions,
+        room_id,
+        origin_operation_id,
+        expected,
+        author_account_id,
+    } = *holders;
     let providers = within(
         AttachmentFetchPhase::Connect,
         CONNECT_DEADLINE,
-        async {
-            Ok(scoped_room_sessions
-                .connected_attachment_providers(room_id)
-                .await)
-        },
+        async { Ok(sessions.connected_attachment_providers(room_id).await) },
         ScopedCiphertextFetchError::Stalled,
     )
     .await?;
+    let providers: Vec<ScopedAttachmentProvider> = providers
+        .into_iter()
+        .filter(|provider| !asked.contains(&(provider.account_id(), provider.device_id())))
+        .collect();
     if providers.is_empty() {
         return Err(ScopedCiphertextFetchError::NoConnectedPeer);
     }
     let source = Arc::new(HolderSwarm {
         endpoint: endpoint.clone(),
         blobs: blobs.clone(),
-        sessions: scoped_room_sessions.clone(),
+        sessions: sessions.clone(),
         room_id,
         origin_operation_id,
         expected: *expected,
@@ -1156,14 +1250,31 @@ async fn fetch_from_a_connected_peer(
         .scoped_rooms()
         .announced_attachment_holders(room_id, expected.content_id);
     let mirrors = app.scoped_rooms().mirrored_peers(room_id);
-    let holders = holder_order_with_mirrors(
+    let mut ordered = holder_order_with_mirrors(
         providers,
         ScopedAttachmentProvider::account_id,
         &announced,
         author_account_id,
         &mirrors,
     );
-    match swarm::fetch_from_holders(source, holders).await? {
+    // SW-4b: the device that authored it goes before the author's other
+    // devices, never before the peers that announced a copy.
+    if let (Some(author), Some(first)) = (author_account_id, first_device_id)
+        && let Some(position) = ordered
+            .iter()
+            .position(|provider| provider.account_id() == author && provider.device_id() == first)
+        && let Some(group) = ordered
+            .iter()
+            .position(|provider| provider.account_id() == author)
+    {
+        ordered[group..=position].rotate_right(1);
+    }
+    asked.extend(
+        ordered
+            .iter()
+            .map(|provider| (provider.account_id(), provider.device_id())),
+    );
+    match swarm::fetch_from_holders(source, ordered).await? {
         SwarmOutcome::Whole { done, served_by } => {
             Ok((done, served_by.map(ScopedAttachmentProvider::account_id)))
         }

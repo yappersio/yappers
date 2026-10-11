@@ -6941,6 +6941,28 @@ pub(super) fn indexed_attachment(
     }))
 }
 
+/// SW-4b: the device that authored the attachment origin
+/// `origin_operation_id`, when this device stores it as one: one point read
+/// of its content row and one of the operation. Only what a fetch asks
+/// first; never an authorization.
+pub(super) fn attachment_origin_device(
+    store: &Store,
+    origin_operation_id: RoomOperationId,
+) -> Result<Option<DeviceId>, ScopedRoomError> {
+    let Some(raw) =
+        store.room_scoped_index_get(Table::Content, &content_key(origin_operation_id))?
+    else {
+        return Ok(None);
+    };
+    let row = ContentRow::decode(&raw)?;
+    if row.kind != ContentKind::Attachment {
+        return Ok(None);
+    }
+    Ok(store
+        .room_scoped_durable_operation(row.chain.lane_scope, origin_operation_id)?
+        .map(|origin| origin.unsigned.id_body.author_device_id))
+}
+
 pub(super) fn content_account(value: &[u8]) -> Result<AccountId, ScopedRoomError> {
     Ok(ContentRow::decode(value)?.chain.lane.account_id)
 }
