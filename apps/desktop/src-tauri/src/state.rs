@@ -15,7 +15,7 @@ use hub_app::{
     ContentPinReconciliationError, ContentPinReconciliationReport, ContentResourceSignals,
     FriendPrivateDecisionError, HubApp, LocalAccountActivationError, LocalDeviceUnlockError,
     ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot, StateInvalidation,
-    collect_next_content_gc, reconcile_content_pins, recover_content_gc_claims,
+    collect_content_gc_pass, reconcile_content_pins, recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -1137,6 +1137,9 @@ pub enum DesktopContentInitializationError {
 pub(crate) struct ContentStorageInitializationReport {
     content_pins: ContentPinReconciliationReport,
     gc_deferred: bool,
+    /// A collection gave way to content in use: the GC loop tries it again
+    /// soon (BE-02).
+    collection_gave_way: bool,
 }
 
 impl ContentStorageInitializationReport {
@@ -1725,19 +1728,18 @@ impl DesktopState {
         blobs: &FilesystemBlobStore,
         now_ms: u64,
     ) -> Result<ContentStorageInitializationReport, ContentPinReconciliationError> {
-        let recovery = recover_content_gc_claims(&self.app, blobs, now_ms).await?;
-        // A collection that gave way to content in use (a serve, a transfer)
-        // runs again on the next pass; storage is not degraded by it.
-        let mut gc_deferred = recovery
-            .failures
-            .iter()
-            .any(|failure| !failure.error.is_deferred_by_use());
-        if let Some(failure) = recovery
-            .failures
-            .into_iter()
-            .find(|failure| failure.error.is_terminal())
+        let (gc_deferred, recovery_gave_way) =
+            Self::recover_content_gc(&self.app, blobs, now_ms).await?;
+        // BE-03: names the pins own attachment uploads still lack -- once after
+        // every start, and after a pin failure that followed a committed send.
+        // A pass that cannot name one is asked for again on the next one.
+        if let Err(error) = self
+            .app
+            .scoped_rooms()
+            .repair_scoped_attachment_pins(blobs)
+            .await
         {
-            return Err(failure.error.into());
+            tracing::warn!(?error, "own attachment pins were not repaired");
         }
         let report = reconcile_content_pins(&self.app, blobs, now_ms).await?;
         // Test round 1, T38: copies of others' files past the contribution
@@ -1745,27 +1747,64 @@ impl DesktopState {
         // reclaims them once their grace ends. A copy not released now is
         // tried again on the next pass.
         let _ = hub_app::enforce_content_custody(&self.app, now_ms).await;
-        for _ in 0..CONTENT_GC_BATCH_LIMIT {
-            match collect_next_content_gc(&self.app, blobs, now_ms).await {
-                Ok(Some(_)) => {}
-                Ok(None) => break,
-                Err(error) if error.is_terminal() => return Err(error.into()),
-                Err(error) if error.is_deferred_by_use() => break,
-                Err(_) => {
-                    gc_deferred = true;
-                    break;
-                }
-            }
-        }
+        let (collection_deferred, collection_gave_way) =
+            Self::collect_content_gc(&self.app, blobs, now_ms).await?;
         Ok(ContentStorageInitializationReport {
             content_pins: report,
-            gc_deferred,
+            gc_deferred: gc_deferred || collection_deferred,
+            collection_gave_way: recovery_gave_way || collection_gave_way,
         })
     }
 
-    pub async fn run_content_gc_maintenance(&self) -> Result<(), ContentPinReconciliationError> {
+    /// Finishes the collection claims a pass left: whether one failed for a
+    /// reason other than content in use (storage degraded), and whether one
+    /// gave way to content in use (a serve, a transfer), which runs again
+    /// later and degrades nothing.
+    async fn recover_content_gc(
+        app: &HubApp,
+        blobs: &FilesystemBlobStore,
+        now_ms: u64,
+    ) -> Result<(bool, bool), ContentPinReconciliationError> {
+        let recovery = recover_content_gc_claims(app, blobs, now_ms).await?;
+        let deferred = recovery
+            .failures
+            .iter()
+            .any(|failure| !failure.error.is_deferred_by_use());
+        let gave_way = recovery
+            .failures
+            .iter()
+            .any(|failure| failure.error.is_deferred_by_use());
+        if let Some(failure) = recovery
+            .failures
+            .into_iter()
+            .find(|failure| failure.error.is_terminal())
+        {
+            return Err(failure.error.into());
+        }
+        Ok((deferred, gave_way))
+    }
+
+    /// One bounded collection pass (BE-02): whether it stopped for a reason
+    /// other than content in use, and whether it gave way to content in use.
+    async fn collect_content_gc(
+        app: &HubApp,
+        blobs: &FilesystemBlobStore,
+        now_ms: u64,
+    ) -> Result<(bool, bool), ContentPinReconciliationError> {
+        let pass = collect_content_gc_pass(app, blobs, now_ms, CONTENT_GC_BATCH_LIMIT).await;
+        match pass.stopped {
+            Some(error) if error.is_terminal() => Err(error.into()),
+            Some(error) if error.is_deferred_by_use() => Ok((false, true)),
+            Some(_) => Ok((true, false)),
+            None => Ok((false, false)),
+        }
+    }
+
+    /// One maintenance pass; `Ok(true)` when a collection gave way to content
+    /// in use, so the GC loop retries the collection soon (BE-02).
+    pub async fn run_content_gc_maintenance(&self) -> Result<bool, ContentPinReconciliationError> {
         if self.shutting_down.load(Ordering::Acquire) {
-            return Ok(());
+            return Ok(false);
         }
         let now_ms = match now_ms() {
             Ok(now_ms) => now_ms,
@@ -1776,13 +1815,51 @@ impl DesktopState {
         };
         let content_blobs = self.content_blobs.lock().await;
         let Some(blobs) = content_blobs.as_ref() else {
-            return Ok(());
+            return Ok(false);
         };
         let result = self.initialize_open_content_storage(blobs, now_ms).await;
         self.set_content_storage_degraded_if_active(
             result.as_ref().map_or(true, |report| report.degraded()),
         );
-        result.map(|_| ())
+        result.map(|report| report.collection_gave_way)
+    }
+
+    /// The collection alone, again (BE-02): the claims a pass left and one
+    /// bounded collection pass, without the whole-store reconciliation of a
+    /// maintenance pass. Run by the GC loop a few times after a pass whose
+    /// collection gave way to content in use, so a device that is always
+    /// serving still collects within minutes. `Ok(true)` when it gave way
+    /// again.
+    pub async fn retry_content_gc_collection(&self) -> Result<bool, ContentPinReconciliationError> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let now_ms = match now_ms() {
+            Ok(now_ms) => now_ms,
+            Err(_) => {
+                self.set_content_storage_degraded_if_active(true);
+                return Err(ContentPinReconciliationError::ClockUnavailable);
+            }
+        };
+        let content_blobs = self.content_blobs.lock().await;
+        let Some(blobs) = content_blobs.as_ref() else {
+            return Ok(false);
+        };
+        let result = async {
+            let (recovery_deferred, recovery_gave_way) =
+                Self::recover_content_gc(&self.app, blobs, now_ms).await?;
+            let (collection_deferred, collection_gave_way) =
+                Self::collect_content_gc(&self.app, blobs, now_ms).await?;
+            Ok::<_, ContentPinReconciliationError>((
+                recovery_deferred || collection_deferred,
+                recovery_gave_way || collection_gave_way,
+            ))
+        }
+        .await;
+        self.set_content_storage_degraded_if_active(
+            result.as_ref().map_or(true, |(deferred, _)| *deferred),
+        );
+        result.map(|(_, gave_way)| gave_way)
     }
 
     #[must_use]

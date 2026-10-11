@@ -955,14 +955,16 @@ pub fn generate(config: &Config) -> Plan {
         }
     }
 
-    // Voice.
-    let voice = plan_voice(
+    // Voice, one device in voice per account at a time (the app's one
+    // voice session per account; `voice_policy`).
+    let mut voice = plan_voice(
         config,
         &mut spaces,
         &accounts,
         window(config.voice.start_share),
         window(config.voice.end_share),
     );
+    super::voice_policy::one_session_per_account(&mut voice, &spaces, &accounts);
     let voice_devices: BTreeSet<String> = voice
         .iter()
         .flat_map(|space| {

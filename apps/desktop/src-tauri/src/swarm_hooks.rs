@@ -26,6 +26,9 @@
 //! - [`SyntheticVoice`] stands in for the audio devices: voice media opens
 //!   on a backend that submits synthetic frames into the real capture path
 //!   and drains the real playback mix (`synthetic_voice.rs`).
+//! - [`modified_client`] is hub-app's `swarm_hooks`: the client-side
+//!   refusals a spammer bot skips to stand for a modified client
+//!   (P-SPAM-DEFENSE-2), all off until a bot turns them on.
 
 use std::{
     path::{Path, PathBuf},
@@ -35,6 +38,7 @@ use std::{
 use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
 
 mod synthetic_voice;
+pub use hub_app::swarm_hooks as modified_client;
 pub use synthetic_voice::{LOUD_RMS, PERIOD_FRAMES, SyntheticVoice, VOICED_FRAMES};
 
 pub use crate::commands::CommandError;
@@ -312,9 +316,14 @@ fn spawn_content_gc(state: Arc<DesktopState>) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        crate::content_gc_loop(interval, || {
+        crate::content_gc_loop(interval, crate::CONTENT_GC_RETRY_AFTER, |run| {
             let state = Arc::clone(&state);
-            async move { state.run_content_gc_maintenance().await }
+            async move {
+                match run {
+                    crate::ContentGcRun::Maintenance => state.run_content_gc_maintenance().await,
+                    crate::ContentGcRun::Retry => state.retry_content_gc_collection().await,
+                }
+            }
         })
         .await;
     });

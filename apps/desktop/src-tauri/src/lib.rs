@@ -766,13 +766,17 @@ fn spawn_content_gc(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        content_gc_loop(interval, || async {
+        let app = &app;
+        content_gc_loop(interval, CONTENT_GC_RETRY_AFTER, |run| async move {
             let state = app.state::<state::DesktopState>();
             let before = state.revision();
-            let result = state.run_content_gc_maintenance().await;
+            let result = match run {
+                ContentGcRun::Maintenance => state.run_content_gc_maintenance().await,
+                ContentGcRun::Retry => state.retry_content_gc_collection().await,
+            };
             let after = state.revision();
             if result.is_err() || after != before {
-                commands::emit_revision(&app, after);
+                commands::emit_revision(app, after);
             }
             result
         })
@@ -780,15 +784,53 @@ fn spawn_content_gc(app: AppHandle) {
     });
 }
 
-async fn content_gc_loop<F, Fut>(mut interval: tokio::time::Interval, mut maintain: F)
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<(), hub_app::ContentPinReconciliationError>>,
+/// How long after a GC run whose collection gave way to content in use (a
+/// serve, a transfer) the collection alone is tried again, and how many times
+/// before the next regular maintenance (BE-02): a device that is always
+/// serving still collects within minutes rather than never, for one bounded
+/// collection pass per retry.
+const CONTENT_GC_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+const CONTENT_GC_RETRIES: u32 = 3;
+
+/// What one GC loop run does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContentGcRun {
+    /// The regular maintenance: claims, reconciliation, custody, collection.
+    Maintenance,
+    /// The collection alone, soon after a run whose collection gave way.
+    Retry,
+}
+
+/// Runs `run` at every `interval` tick after the first, and after a run that
+/// returns `Ok(true)` (its collection gave way to content in use) up to
+/// [`CONTENT_GC_RETRIES`] collection retries `retry_after` apart, until one
+/// does not give way or the next tick comes.
+async fn content_gc_loop<F, Fut>(
+    mut interval: tokio::time::Interval,
+    retry_after: std::time::Duration,
+    mut run: F,
+) where
+    F: FnMut(ContentGcRun) -> Fut,
+    Fut: std::future::Future<Output = Result<bool, hub_app::ContentPinReconciliationError>>,
 {
     interval.tick().await;
+    let mut retries = 0_u32;
     loop {
-        interval.tick().await;
-        let _ = maintain().await;
+        let kind = if retries == 0 {
+            interval.tick().await;
+            ContentGcRun::Maintenance
+        } else {
+            tokio::select! {
+                _ = interval.tick() => ContentGcRun::Maintenance,
+                () = tokio::time::sleep(retry_after) => ContentGcRun::Retry,
+            }
+        };
+        let gave_way = matches!(run(kind).await, Ok(true));
+        retries = match (kind, gave_way) {
+            (_, false) => 0,
+            (ContentGcRun::Maintenance, true) => CONTENT_GC_RETRIES,
+            (ContentGcRun::Retry, true) => retries - 1,
+        };
     }
 }
 
@@ -800,7 +842,8 @@ mod tests {
         let mut count = 0;
         let task = tokio::spawn(super::content_gc_loop(
             tokio::time::interval(std::time::Duration::from_millis(1)),
-            move || {
+            std::time::Duration::from_secs(3_600),
+            move |_| {
                 let send = send.clone();
                 count += 1;
                 let attempt = count;
@@ -809,7 +852,7 @@ mod tests {
                     if attempt == 1 {
                         Err(hub_app::ContentPinReconciliationError::ClockUnavailable)
                     } else {
-                        Ok(())
+                        Ok(false)
                     }
                 }
             },
@@ -822,5 +865,55 @@ mod tests {
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         observed.expect("GC stopped after the first error");
+    }
+
+    /// The kinds of the first `count` GC loop runs when a run gives way to content in use as
+    /// `gives_way` says (BE-02).
+    async fn gc_loop_runs(
+        count: usize,
+        gives_way: fn(super::ContentGcRun, usize) -> bool,
+    ) -> Vec<super::ContentGcRun> {
+        let (send, mut receive) = tokio::sync::mpsc::channel(count);
+        let mut runs = 0;
+        let task = tokio::spawn(super::content_gc_loop(
+            tokio::time::interval(std::time::Duration::from_secs(1)),
+            std::time::Duration::from_millis(1),
+            move |kind| {
+                let send = send.clone();
+                runs += 1;
+                let gave_way = gives_way(kind, runs);
+                async move {
+                    let _ = send.send(kind).await;
+                    Ok(gave_way)
+                }
+            },
+        ));
+        let mut kinds = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while kinds.len() < count {
+                kinds.push(receive.recv().await.unwrap());
+            }
+        })
+        .await
+        .expect("the GC loop ran");
+        task.abort();
+        kinds
+    }
+
+    #[tokio::test]
+    async fn content_gc_retries_a_collection_that_gave_way_a_bounded_number_of_times() {
+        use super::ContentGcRun::{Maintenance, Retry};
+        assert_eq!(
+            gc_loop_runs(5, |_, _| true).await,
+            vec![Maintenance, Retry, Retry, Retry, Maintenance]
+        );
+        assert_eq!(
+            gc_loop_runs(3, |kind, _| kind == Maintenance).await,
+            vec![Maintenance, Retry, Maintenance]
+        );
+        assert_eq!(
+            gc_loop_runs(2, |_, _| false).await,
+            vec![Maintenance, Maintenance]
+        );
     }
 }

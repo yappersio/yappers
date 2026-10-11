@@ -817,6 +817,41 @@ pub(super) fn parse_scoped_account_id(value: &str) -> Result<AccountId, DesktopS
         .ok_or_else(scoped_invalid_input)
 }
 
+/// The accounts a mention picker picked for one message, text or attachment
+/// send alike (P-PRESENCE-SCALE D4, FE-03): one invalid id refuses the send
+/// before it does anything.
+pub(super) fn parse_scoped_mentions(
+    mentions: &[String],
+) -> Result<Vec<AccountId>, DesktopStateError> {
+    mentions
+        .iter()
+        .map(|account_id| parse_scoped_account_id(account_id))
+        .collect()
+}
+
+impl DesktopState {
+    /// Tells `mentions` of the message `operation_id` this device just sent
+    /// (`ScopedRoomUseCases::notify_mentions`), best effort: the message is
+    /// already sent, and a mention reached by no notice shows once the
+    /// message arrives.
+    pub(super) fn notify_scoped_mentions(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        operation_id: RoomOperationId,
+        mentions: &[AccountId],
+    ) {
+        if !mentions.is_empty()
+            && let Err(error) =
+                self.app
+                    .scoped_rooms()
+                    .notify_mentions(room_id, channel_id, operation_id, mentions)
+        {
+            tracing::debug!(?error, "scoped send: the mention notices did not go out");
+        }
+    }
+}
+
 // -- Error mapping --
 
 pub(super) fn map_scoped_room_error(error: ScopedRoomError) -> DesktopStateError {
@@ -1424,10 +1459,7 @@ impl DesktopState {
             .as_deref()
             .map(parse_scoped_operation_id)
             .transpose()?;
-        let mentions = mentions
-            .iter()
-            .map(|account_id| parse_scoped_account_id(account_id))
-            .collect::<Result<Vec<AccountId>, _>>()?;
+        let mentions = parse_scoped_mentions(&mentions)?;
         let now = now_ms()?;
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -1457,16 +1489,7 @@ impl DesktopState {
             .app
             .scoped_rooms()
             .set_typing(room_id, channel_id, false);
-        if !mentions.is_empty()
-            && let Err(error) = self.app.scoped_rooms().notify_mentions(
-                room_id,
-                channel_id,
-                sent.operation_id,
-                &mentions,
-            )
-        {
-            tracing::debug!(?error, "scoped send: the mention notices did not go out");
-        }
+        self.notify_scoped_mentions(room_id, channel_id, sent.operation_id, &mentions);
         Ok(ScopedMessageSentResponse {
             message_id: encode_id(sent.message_id.as_bytes()),
             operation_id: encode_id(sent.operation_id.as_bytes()),

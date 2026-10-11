@@ -169,7 +169,10 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             });
             Ok(json!({}))
         }
-        _ => Err(CmdError::new("unknown_command", cmd)),
+        other => match super::spam::dispatch(bot, other, &args).await {
+            Some(result) => result,
+            None => Err(CmdError::new("unknown_command", cmd)),
+        },
     }
 }
 
@@ -678,7 +681,7 @@ async fn send_space_files(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 .map_err(|error| CmdError::new("selection", error.to_string()))?;
         let response = bot
             .state
-            .scoped_send_attachments(space, channel, Some(text), None, selection)
+            .scoped_send_attachments(space, channel, Some(text), None, Vec::new(), selection)
             .await?;
         to_json(&response)
     }

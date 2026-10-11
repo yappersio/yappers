@@ -5,6 +5,8 @@
 
 pub(crate) mod budget;
 mod codec;
+#[cfg(test)]
+pub(crate) use codec::PHYSICAL_ROWS_READ;
 pub(crate) mod gc;
 mod model;
 pub(crate) mod owner_locator_index;
@@ -20,6 +22,9 @@ pub(crate) const LEASES: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("physical_blob_leases");
 pub(crate) const GC_CLAIMS: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("physical_blob_gc_claims");
+/// BE-02: `eligible after || blob` of every record with a collection time, empty values.
+pub(crate) const ELIGIBLE: redb::TableDefinition<&[u8], &[u8]> =
+    redb::TableDefinition::new("physical_blob_eligible");
 
 pub use model::{
     MAX_PHYSICAL_BLOB_CLAIMS_PAGE, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASE_TTL_MS,

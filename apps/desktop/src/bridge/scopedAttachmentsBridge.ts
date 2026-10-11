@@ -30,6 +30,7 @@ import {
   assertOptionalScopedId,
   assertSafeCount,
   assertScopedId,
+  assertScopedMentions,
   exactKeys,
   record,
   U32_MAX,
@@ -177,7 +178,9 @@ function parseScopedPreviewAttachmentResponse(value: unknown): ArrayBuffer {
 /**
  * Sends the selected files with `text`; `replyTo`, a message's
  * `createOperationId` in the same channel, makes the message a reply (test
- * round 1, T20), refused as `scopedSendMessage` refuses one.
+ * round 1, T20), refused as `scopedSendMessage` refuses one. `mentions`, the
+ * accounts the mention picker picked, are each told of the message, as
+ * `scopedSendMessage` tells them (FE-03).
  */
 export async function scopedSendAttachments(
   spaceId: string,
@@ -185,17 +188,20 @@ export async function scopedSendAttachments(
   text: string | null,
   attachmentSelection: ScopedAttachmentSelectionRef,
   replyTo: string | null = null,
+  mentions: readonly string[] = [],
 ): Promise<ScopedSendAttachmentsResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
   assertScopedAttachmentSelectionRef(attachmentSelection);
   assertOptionalScopedId(replyTo, "replyTo");
+  assertScopedMentions(mentions);
   return invoke<unknown>("scoped_send_attachments", {
     spaceId,
     channelId,
     text,
     replyTo,
     attachmentSelection,
+    ...(mentions.length === 0 ? {} : { mentions: [...mentions] }),
   }).then(parseScopedSendAttachmentsResponse);
 }
 

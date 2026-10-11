@@ -436,7 +436,7 @@ mod tests {
         assert!(Store::open(Some(directory.path())).is_err());
 
         let store = Store::open(Some(directory.path())).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 123);
+        assert_eq!(store.schema_version().unwrap(), 124);
         assert!(store.restore_rendezvous_grants_sent().unwrap().is_empty());
         assert_eq!(store.profile_card_publications().unwrap().len(), 1);
         let device = device();

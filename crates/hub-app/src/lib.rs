@@ -138,6 +138,8 @@ mod stream_control_authoring;
 mod stream_progress;
 mod stream_runtime;
 mod supported_friend_content;
+#[cfg(feature = "swarm-hooks")]
+pub mod swarm_hooks;
 pub mod sync;
 
 pub use attachment_fetch_deadline::AttachmentFetchPhase;
@@ -248,8 +250,8 @@ pub use audio_runtime::{
 };
 pub use content_contact::ContentContactError;
 pub use content_gc::{
-    ContentGcError, ContentGcRecoveryFailure, ContentGcRecoveryReport, ContentGcReport,
-    collect_next_content_gc, recover_content_gc_claims,
+    ContentGcError, ContentGcPassReport, ContentGcRecoveryFailure, ContentGcRecoveryReport,
+    ContentGcReport, collect_content_gc_pass, collect_next_content_gc, recover_content_gc_claims,
 };
 pub use content_lifecycle::{ContentAdmissionError, ContentOperationLease};
 pub use content_prepare::ContentPreparationError;
@@ -469,28 +471,29 @@ pub use scoped_room::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
     SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedAttachmentExportOutcome,
     ScopedAttachmentInspection, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
-    ScopedAttachmentState, ScopedCategorySummary, ScopedChannelNeighbors, ScopedChannelSummary,
-    ScopedConnectedPeerIdentities, ScopedConnectedPeerIdentity, ScopedDashboardChannel,
-    ScopedDashboardParticipant, ScopedEndpointHint, ScopedEndpointHintError, ScopedImportRejection,
-    ScopedImportReport, ScopedInviteRedemptionError, ScopedInviteTicket, ScopedJoinError,
-    ScopedJoinGuardStatus, ScopedJoinLinkCreateError, ScopedJoinLinkOptions,
-    ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedJoinLinkSummary,
-    ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary, ScopedMemberPhoto,
-    ScopedMemberPresence, ScopedMessageAroundPage, ScopedMessageAttachmentReference,
-    ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage,
-    ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageSearchCursor,
-    ScopedMessageSearchError, ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView,
-    ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
-    ScopedNewcomerRestriction, ScopedOutgoingAttachment, ScopedPeerLink, ScopedProjectionError,
-    ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow, ScopedReactionSummary,
-    ScopedReadMarkerError, ScopedReplyState, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError,
-    ScopedRoomUseCases, ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError,
-    ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan,
-    ScopedSpaceCreated, ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage,
-    ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError,
-    ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTypingChange,
-    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError,
-    ScopedVoiceParticipant, establish_and_join_scoped_session, scoped_session_accept,
+    ScopedAttachmentPinRepair, ScopedAttachmentState, ScopedCategorySummary,
+    ScopedChannelNeighbors, ScopedChannelSummary, ScopedConnectedPeerIdentities,
+    ScopedConnectedPeerIdentity, ScopedDashboardChannel, ScopedDashboardParticipant,
+    ScopedEndpointHint, ScopedEndpointHintError, ScopedImportRejection, ScopedImportReport,
+    ScopedInviteRedemptionError, ScopedInviteTicket, ScopedJoinError, ScopedJoinGuardStatus,
+    ScopedJoinLinkCreateError, ScopedJoinLinkOptions, ScopedJoinLinkRedemption,
+    ScopedJoinLinkRedemptionError, ScopedJoinLinkSummary, ScopedJoinRequestError,
+    ScopedJoinRequestRecorded, ScopedJoinRequestSummary, ScopedMemberPhoto, ScopedMemberPresence,
+    ScopedMessageAroundPage, ScopedMessageAttachmentReference, ScopedMessageContent,
+    ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest,
+    ScopedMessageReply, ScopedMessageSearchCursor, ScopedMessageSearchError,
+    ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView, ScopedModerationLogCursor,
+    ScopedModerationLogPage, ScopedModerationLogRow, ScopedNewcomerRestriction,
+    ScopedOutgoingAttachment, ScopedPeerLink, ScopedProjectionError, ScopedPrunePreview,
+    ScopedPurgePreview, ScopedPurgeWindow, ScopedReactionSummary, ScopedReadMarkerError,
+    ScopedReplyState, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases,
+    ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError, ScopedSessionVisibility,
+    ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan, ScopedSpaceCreated,
+    ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage, ScopedSpaceModeration,
+    ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle,
+    ScopedSyncingSpace, ScopedSyncingState, ScopedTypingChange, ScopedVoiceLinkRetry,
+    ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
+    establish_and_join_scoped_session, scoped_attachment_caption, scoped_session_accept,
     scoped_session_initiate, spawn_scoped_sync,
 };
 pub use scoped_room::{
@@ -628,6 +631,10 @@ pub struct HubApp {
     dm_attachment_audience_owner: Mutex<std::sync::Weak<dm_attachment_audience::DmServeContext>>,
     dm_pin_cleanup_requested: std::sync::atomic::AtomicBool,
     dm_pin_cleanup_after: std::sync::atomic::AtomicU64,
+    /// Audit BE-03: an own attachment upload may lack its pin, so the next
+    /// content maintenance pass runs `repair_scoped_attachment_pins`. Set at
+    /// start and by a pin failure after an attachment send committed.
+    scoped_pin_repair_requested: std::sync::atomic::AtomicBool,
     state_invalidations: state_invalidation::StateInvalidationPublisher,
     scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime,
     device_connection_observations:
@@ -779,6 +786,7 @@ impl HubApp {
             dm_attachment_audience_owner: Mutex::new(std::sync::Weak::new()),
             dm_pin_cleanup_requested: std::sync::atomic::AtomicBool::new(true),
             dm_pin_cleanup_after: std::sync::atomic::AtomicU64::new(0),
+            scoped_pin_repair_requested: std::sync::atomic::AtomicBool::new(true),
             state_invalidations: state_invalidation::StateInvalidationPublisher::new(),
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
             device_connection_observations: Arc::new(
