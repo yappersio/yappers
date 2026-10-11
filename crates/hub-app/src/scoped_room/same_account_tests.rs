@@ -3605,19 +3605,15 @@ async fn a_revoked_only_reader_bundle_recipient_rotates_without_a_space_device_l
     );
 }
 
-/// One connected pair of `ScopedLink`s over `network` between two arbitrary
-/// endpoints derived from `seeds`: the dialer's link and the one accepted.
-/// Copied from `voice_presence_tests.rs`'s `dial_pair`.
-async fn seeded_link_pair(
+/// One connected pair of `ScopedLink`s between the endpoints the devices'
+/// manifests name (TH-35): the dialer's link and the one accepted.
+async fn device_link_pair(
     network: &MemoryNetwork,
-    seeds: (u8, u8),
+    dialer_id: IrohEndpointId,
+    listener_id: IrohEndpointId,
 ) -> (Arc<dyn ScopedLink>, Arc<dyn ScopedLink>) {
-    let endpoint = |seed: u8| {
-        let public = iroh::SecretKey::from_bytes(&[seed; 32]).public();
-        (public, IrohEndpointId::from_bytes(*public.as_bytes()))
-    };
-    let (listener_public, listener_id) = endpoint(seeds.1);
-    let (_, dialer_id) = endpoint(seeds.0);
+    let listener_public =
+        iroh::EndpointId::from_bytes(listener_id.as_bytes()).expect("a valid endpoint key");
     let listener = network.listen(listener_id, ROOM_SCOPED_SESSION_ALPN);
     let dialer = network.dialer(dialer_id);
     let (dialed, accepted) = tokio::join!(
@@ -3640,9 +3636,9 @@ async fn hand_session(
     dialer: &Device,
     acceptor: &Device,
     room_id: RoomId,
-    seeds: (u8, u8),
 ) -> [sync::ScopedSyncHandle; 2] {
-    let (dialed, accepted) = seeded_link_pair(network, seeds).await;
+    let (dialed, accepted) =
+        device_link_pair(network, dialer.endpoint_id(), acceptor.endpoint_id()).await;
     let now_ms = test_now_ms();
     let (initiated, acceptance) = tokio::join!(
         scoped_session_initiate(&dialer.app, dialed.clone(), room_id, &dialer.device, now_ms),
@@ -3726,8 +3722,8 @@ async fn a_sibling_sees_its_accounts_voice_call_through_a_member_of_another_acco
     // The speaker and its sibling each hold a session with the owner, none
     // with each other.
     let network = MemoryNetwork::new();
-    let speaker_sessions = hand_session(&network, &speaker, &owner, room_id, (40, 41)).await;
-    let sibling_sessions = hand_session(&network, &sibling, &owner, room_id, (42, 43)).await;
+    let speaker_sessions = hand_session(&network, &speaker, &owner, room_id).await;
+    let sibling_sessions = hand_session(&network, &sibling, &owner, room_id).await;
     for _ in 0..200 {
         tokio::task::yield_now().await;
     }
