@@ -2497,8 +2497,9 @@ fn a_members_extra_devices_fill_spare_places_and_its_account_takes_one_place() {
 
     let mut admitted = Vec::new();
     for marker in 1..=4 {
-        let (slot, evict) = InboundSlot::admit(&slots, crowded, slot_device(marker), limit)
-            .expect("every device of the account fits while the room has room");
+        let (slot, evict) =
+            InboundSlot::admit(&slots, crowded, slot_device(marker), limit, |_| false)
+                .expect("every device of the account fits while the room has room");
         assert_eq!(evict, None);
         admitted.push(slot);
     }
@@ -2507,7 +2508,7 @@ fn a_members_extra_devices_fill_spare_places_and_its_account_takes_one_place() {
             room_id,
             SessionPeer::Member(AccountId::from_bytes([marker; 32])),
         );
-        let (slot, _) = InboundSlot::admit(&slots, other, slot_device(marker), limit)
+        let (slot, _) = InboundSlot::admit(&slots, other, slot_device(marker), limit, |_| false)
             .expect("another member still gets a place");
         admitted.push(slot);
     }
@@ -2516,12 +2517,12 @@ fn a_members_extra_devices_fill_spare_places_and_its_account_takes_one_place() {
         SessionPeer::Member(AccountId::from_bytes([0x45; 32])),
     );
     assert!(
-        InboundSlot::admit(&slots, late, slot_device(0x45), limit).is_none(),
+        InboundSlot::admit(&slots, late, slot_device(0x45), limit, |_| false).is_none(),
         "three accounts fill a cap of three"
     );
     drop(admitted);
     assert!(
-        InboundSlot::admit(&slots, late, slot_device(0x45), limit).is_some(),
+        InboundSlot::admit(&slots, late, slot_device(0x45), limit, |_| false).is_some(),
         "a dropped admission frees its place"
     );
 }
@@ -2540,70 +2541,128 @@ fn a_device_holding_a_place_is_admitted_again_in_a_full_room() {
     );
     let slots = Arc::new(Mutex::new(RoomSessionSlots::default()));
     let limit = 1;
-    let first = InboundSlot::admit(&slots, member, slot_device(1), limit).expect("first");
-    let second = InboundSlot::admit(&slots, member, slot_device(2), limit).expect("second");
+    let first =
+        InboundSlot::admit(&slots, member, slot_device(1), limit, |_| false).expect("first");
+    let second =
+        InboundSlot::admit(&slots, member, slot_device(2), limit, |_| false).expect("second");
     assert!(
-        InboundSlot::admit(&slots, member, slot_device(3), limit).is_none(),
+        InboundSlot::admit(&slots, member, slot_device(3), limit, |_| false).is_none(),
         "a cap of one account holds two of its devices"
     );
-    let again = InboundSlot::admit(&slots, member, slot_device(1), limit)
+    let again = InboundSlot::admit(&slots, member, slot_device(1), limit, |_| false)
         .expect("the first device reconnects into its own place");
     assert_eq!(again.1, None);
     drop((first, second, again));
 }
 
-/// SW-18: a full room gives an extra device's place -- one past the two an
-/// account is sure of, of the account holding the most -- to a device of an
-/// account holding fewer than two, never to another extra device; and a
-/// sibling of the local account is never refused.
+/// SW-18: a full room gives an extra device's place -- a live session past
+/// the two an account is sure of, of the account holding the most -- to a
+/// device of an account holding fewer than two, never to another extra
+/// device; each place given away goes to one admission alone; and a sibling
+/// of the local account is never refused.
 #[test]
 fn a_full_room_gives_an_extra_devices_place_to_a_member_holding_fewer() {
     use session_runtime::{InboundSlot, RoomSessionSlots, SessionPeer};
 
     let room_id = RoomId::from_bytes([0x61; 32]);
-    let crowded_account = AccountId::from_bytes([0x62; 32]);
-    let crowded = (room_id, SessionPeer::Member(crowded_account));
+    let crowded = SessionPeer::Member(AccountId::from_bytes([0x62; 32]));
     let slots = Arc::new(Mutex::new(RoomSessionSlots::default()));
     let limit = 3;
-    let mut admitted = Vec::new();
-    for marker in 1..=5 {
-        admitted.push(InboundSlot::admit(&slots, crowded, slot_device(marker), limit).unwrap());
+    {
+        let mut guard = slots.lock().unwrap();
+        for marker in 1..=5 {
+            guard.track_for_test((room_id, crowded, slot_device(marker)), Default::default());
+        }
     }
     let second = (
         room_id,
         SessionPeer::Member(AccountId::from_bytes([0x63; 32])),
     );
-    admitted.push(InboundSlot::admit(&slots, second, slot_device(0x63), limit).unwrap());
-    assert!(
-        admitted.iter().all(|(_, evict)| evict.is_none()),
-        "six devices fill a cap of three accounts"
-    );
+    let (_second, evict) =
+        InboundSlot::admit(&slots, second, slot_device(0x63), limit, |_| false).unwrap();
+    assert_eq!(evict, None, "six devices fill a cap of three accounts");
 
     let newcomer = (
         room_id,
         SessionPeer::Member(AccountId::from_bytes([0x64; 32])),
     );
-    let (_slot, evict) = InboundSlot::admit(&slots, newcomer, slot_device(0x64), limit)
-        .expect("a new account's device takes an extra device's place");
+    let (_newcomer, evict) =
+        InboundSlot::admit(&slots, newcomer, slot_device(0x64), limit, |_| false)
+            .expect("a new account's device takes an extra device's place");
+    assert_eq!(evict, Some((room_id, crowded, slot_device(5))));
+    let (_second_again, evict) =
+        InboundSlot::admit(&slots, second, slot_device(0x65), limit, |_| false)
+            .expect("an account's second device takes an extra device's place");
     assert_eq!(
         evict,
-        Some((
-            room_id,
-            SessionPeer::Member(crowded_account),
-            slot_device(5)
-        ))
+        Some((room_id, crowded, slot_device(4))),
+        "a place already given away is never given twice"
     );
-    let (_slot, evict) = InboundSlot::admit(&slots, second, slot_device(0x65), limit)
-        .expect("an account's second device takes an extra device's place");
-    assert!(evict.is_some());
     assert!(
-        InboundSlot::admit(&slots, crowded, slot_device(6), limit).is_none(),
+        InboundSlot::admit(&slots, (room_id, crowded), slot_device(6), limit, |_| false).is_none(),
         "an extra device never takes another's place"
     );
     let sibling = (room_id, SessionPeer::Sibling(slot_device(0x66)));
     assert!(
-        InboundSlot::admit(&slots, sibling, slot_device(0x66), limit).is_some(),
+        InboundSlot::admit(&slots, sibling, slot_device(0x66), limit, |_| false).is_some(),
         "a sibling is never refused"
+    );
+}
+
+/// SW-18: an extra device's session busy with content keeps its place in a
+/// full room until that transfer ends or passes its own deadline -- one
+/// serving its peer a transfer (a granted permit's
+/// [`super::sync::ServingWindow`]) or one this device fetches content over
+/// (the run loop's service demand). Another extra device gives way, or the
+/// newcomer is refused.
+#[tokio::test(start_paused = true)]
+async fn a_full_room_never_takes_the_place_of_a_session_busy_with_content() {
+    use session_runtime::{InboundSlot, RoomSessionSlots, SessionPeer};
+
+    let room_id = RoomId::from_bytes([0x71; 32]);
+    let crowded = SessionPeer::Member(AccountId::from_bytes([0x72; 32]));
+    let slots = Arc::new(Mutex::new(RoomSessionSlots::default()));
+    let limit = 2;
+    let serving = super::sync::ServingWindow::default();
+    {
+        let mut guard = slots.lock().unwrap();
+        for marker in 1..=3 {
+            guard.track_for_test((room_id, crowded, slot_device(marker)), Default::default());
+        }
+        guard.track_for_test((room_id, crowded, slot_device(4)), serving.clone());
+    }
+    serving.note_grant(tokio::time::Instant::now());
+    let newcomer = (
+        room_id,
+        SessionPeer::Member(AccountId::from_bytes([0x73; 32])),
+    );
+
+    let (admitted, evict) =
+        InboundSlot::admit(&slots, newcomer, slot_device(0x73), limit, |_| false)
+            .expect("an extra device serving nothing gives way");
+    assert_eq!(
+        evict,
+        Some((room_id, crowded, slot_device(3))),
+        "the session serving its peer a transfer keeps its place"
+    );
+    drop(admitted);
+
+    assert!(
+        InboundSlot::admit(&slots, newcomer, slot_device(0x73), limit, |key| {
+            key == (room_id, crowded)
+        })
+        .is_none(),
+        "no session of an account this device fetches content from gives way"
+    );
+
+    tokio::time::advance(super::sync::SCOPED_SYNC_SERVING_HOLD).await;
+    let (_admitted, evict) =
+        InboundSlot::admit(&slots, newcomer, slot_device(0x73), limit, |_| false)
+            .expect("an extra device gives way");
+    assert_eq!(
+        evict,
+        Some((room_id, crowded, slot_device(4))),
+        "a transfer past its own deadline holds its session no longer"
     );
 }
 

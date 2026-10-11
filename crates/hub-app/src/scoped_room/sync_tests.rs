@@ -2872,6 +2872,95 @@ async fn attachment_permit_request_grants_with_provider_endpoint() {
     let _ = owner_handle.stop().await;
 }
 
+/// SW-18: a session that grants its peer an attachment permit is in use
+/// for the transfer it admits -- marked before the grant leaves, for
+/// [`sync::SCOPED_SYNC_SERVING_HOLD`] -- so the session runtime never ends
+/// it for another session's sake meanwhile; the requesting side's own
+/// session serves nothing.
+#[tokio::test(start_paused = true)]
+async fn a_granted_attachment_permit_marks_its_session_serving_until_its_hold_ends() {
+    let owner = TestAccount::create("sw18-serving-owner").await;
+    let member = TestAccount::create("sw18-serving-member").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
+    let staging_dir = tempfile::tempdir().unwrap();
+    let sent = send_attachment_message(
+        &owner,
+        &blobs,
+        staging_dir.path(),
+        room_id,
+        channel_id,
+        "a file",
+        b"hello attachment",
+        1_100,
+    )
+    .await;
+    let reference = attachment_reference(&owner, room_id, channel_id, sent.operation_id);
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &member, &owner).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+        owner.device_arc(),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+        member.device_arc(),
+    );
+    assert!(
+        !owner_handle
+            .serving_window()
+            .in_use(tokio::time::Instant::now()),
+        "a session serves nothing before a grant"
+    );
+
+    let before = tokio::time::Instant::now();
+    member_handle
+        .request_attachment_permit(reference.origin_operation_id, whole_blob_ranges())
+        .await
+        .expect("member's request for the owner's live attachment is granted");
+    let granted = tokio::time::Instant::now();
+    assert!(
+        owner_handle.serving_window().in_use(granted),
+        "the granting session is in use once its grant arrives"
+    );
+    assert!(
+        owner_handle
+            .serving_window()
+            .in_use(before + sync::SCOPED_SYNC_SERVING_HOLD - Duration::from_millis(1)),
+        "it stays in use for the transfer the permit admits"
+    );
+    assert!(
+        !owner_handle
+            .serving_window()
+            .in_use(granted + sync::SCOPED_SYNC_SERVING_HOLD),
+        "a transfer that asks no further permit lets the session go"
+    );
+    assert!(
+        !member_handle.serving_window().in_use(granted),
+        "the requesting side serves nothing"
+    );
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn attachment_permit_request_returns_typed_refusal() {
     let owner = TestAccount::create("s23c2a-owner-2").await;
