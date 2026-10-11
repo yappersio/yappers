@@ -743,7 +743,7 @@ macro_rules! open_u16_registry {
             /// Whether this build knows the code.
             #[must_use]
             pub const fn is_known(self) -> bool {
-                matches!(self.0, $($code)|+)
+                false $(|| self.0 == $code)+
             }
         }
 

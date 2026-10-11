@@ -2106,15 +2106,14 @@ impl RoomScopedFrameKind {
                 Ok(())
             }
             Self::OpsPush { ops, objects, ext } => {
-                if let Some(round) = &ext.opening_complete {
-                    if all_zero(round.as_bytes())
+                if let Some(round) = &ext.opening_complete
+                    && (all_zero(round.as_bytes())
                         || !ops.is_empty()
                         || !objects.is_empty()
                         || ext.not_held_below.is_some()
-                        || ext.opening_catalog.is_some()
-                    {
-                        return Err(RoomScopedSessionShapeError::InvalidHeadsDigest);
-                    }
+                        || ext.opening_catalog.is_some())
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidHeadsDigest);
                 }
                 if let Some(catalog) = &ext.opening_catalog {
                     catalog.validate_shape()?;

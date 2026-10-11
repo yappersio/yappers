@@ -352,7 +352,7 @@ pub fn verify_checkpoint_page(
             let Some(other) = siblings.next() else {
                 return false;
             };
-            hash = if position % 2 == 0 {
+            hash = if position.is_multiple_of(2) {
                 node_hash(&hash, other)
             } else {
                 node_hash(other, &hash)

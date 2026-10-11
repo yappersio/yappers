@@ -107,7 +107,7 @@ impl MailboxClient {
                 return Err(Error::InvalidHistory);
             }
             let snapshot = match record.decode_payload().map_err(|_| Error::InvalidHistory)? {
-                DecodedMailboxRecord::RecoveryReadSnapshot(snapshot) => snapshot,
+                DecodedMailboxRecord::RecoveryReadSnapshot(snapshot) => *snapshot,
                 DecodedMailboxRecord::RecoveryReadOutcomeResponse(response)
                     if response.outcome == hub_core::wire::MailboxOutcome::NOT_FOUND =>
                 {

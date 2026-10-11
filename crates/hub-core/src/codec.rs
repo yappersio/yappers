@@ -434,8 +434,8 @@ const fn restorable_tail<T: CanonicalBody>() -> usize {
 fn restore_tail<T: CanonicalBody>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
     let truncated = || CanonicalWireError::Decode(postcard::Error::DeserializeUnexpectedEnd);
     let mut restored = bytes.to_vec();
-    for _ in 0..restorable_tail::<T>() {
-        restored.push(0);
+    for missing in 1..=restorable_tail::<T>() {
+        restored.resize(bytes.len() + missing, 0);
         match parse_canonical_body::<T>(&restored) {
             Ok(value) => {
                 if value.extensions().is_some_and(|region| !region.is_empty()) {

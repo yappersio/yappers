@@ -396,7 +396,9 @@ mod tests {
         assert_eq!(backup_file_chunks(1), 1);
         assert_eq!(backup_file_chunks(BACKUP_FILE_CHUNK_BYTES as u32), 1);
         assert_eq!(backup_file_chunks(MAX_ACCOUNT_BACKUP_BYTES as u32), 4);
-        assert!(BACKUP_FILE_CHUNK_BODY_BYTES <= crate::limits::ABSOLUTE_FRAME_BODY_BYTES);
+        const {
+            assert!(BACKUP_FILE_CHUNK_BODY_BYTES <= crate::limits::ABSOLUTE_FRAME_BODY_BYTES);
+        }
         assert_eq!(BackupBuddyRequest::MESSAGE_TYPE.code(), 0x0028);
         assert_eq!(BackupBuddyResponse::MESSAGE_TYPE.code(), 0x0029);
         assert_eq!(BackupFileChunk::MESSAGE_TYPE.code(), 0x002a);
