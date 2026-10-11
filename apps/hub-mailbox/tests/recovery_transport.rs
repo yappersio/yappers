@@ -101,10 +101,16 @@ async fn installed_word_restore_merges_a_concurrent_published_child_before_retry
         .unwrap()
         + 1;
     let first_child = root
-        .authorize_device(
-            device.device(),
-            pending.status().endpoint_id,
-            inbox,
+        .authorize_pending_device_payload(
+            hub_core::governance::DeviceAuthorizedPayload {
+                version: WireVersion::new(),
+                device_id: device.device().device_id(),
+                device_generation: device.device().generation(),
+                signing_public_key: device.device().signing_key().public_key(),
+                encryption_public_key: device.device().encryption_key().public_key(),
+                iroh_endpoint_id: pending.status().endpoint_id,
+                mailbox_inbox_id: inbox,
+            },
             fetched
                 .snapshot()
                 .commitment
@@ -113,12 +119,34 @@ async fn installed_word_restore_merges_a_concurrent_published_child_before_retry
             height,
         )
         .unwrap();
+    let first_activation = device
+        .device()
+        .signing_key()
+        .activate_device(
+            hub_core::governance::DeviceActivatedPayload {
+                version: WireVersion::new(),
+                account_id: root.account_id(),
+                device_id: device.device().device_id(),
+                device_generation: device.device().generation(),
+                authorization_op_id: first_child.unsigned.governance_op_id,
+                bootstrap_hash: hub_core::governance::derive_device_restore_install_hash(
+                    &first_child,
+                    &fetched.snapshot().commitment,
+                )
+                .unwrap(),
+            },
+            hub_core::governance::GovernanceRefs::new(vec![first_child.unsigned.governance_op_id])
+                .unwrap(),
+            height.checked_add(1).unwrap(),
+        )
+        .unwrap();
     first
         .store()
         .finalize_account_restore(
             pending.status().attempt_generation,
             &verified,
             &first_child,
+            &first_activation,
             device.opened_binding().unwrap(),
             1,
         )
@@ -126,7 +154,7 @@ async fn installed_word_restore_merges_a_concurrent_published_child_before_retry
     endpoint.close().await;
     drop(device);
 
-    // Deterministic lost publish race: the first child is durable locally,
+    // Deterministic lost publish race: authorization and activation are durable locally,
     // while another real restoring device publishes under the same old heads.
     let second_dir = tempfile::tempdir().unwrap();
     let second = Arc::new(HubApp::open(Some(second_dir.path())).unwrap());
@@ -162,6 +190,11 @@ async fn installed_word_restore_merges_a_concurrent_published_child_before_retry
         !competing_heads
             .as_slice()
             .contains(&first_child.unsigned.governance_op_id)
+    );
+    assert!(
+        !competing_heads
+            .as_slice()
+            .contains(&first_activation.unsigned.governance_op_id)
     );
 
     let first_runtime = AccountRestoreRuntime::start_with_password(
@@ -213,7 +246,7 @@ async fn installed_word_restore_merges_a_concurrent_published_child_before_retry
         .unwrap()
         .unwrap();
     let mut expected = competing_heads.into_inner();
-    expected.push(first_child.unsigned.governance_op_id);
+    expected.push(first_activation.unsigned.governance_op_id);
     expected.sort();
     expected.dedup();
     assert_eq!(

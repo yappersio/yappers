@@ -155,12 +155,43 @@ mod tests {
             )
             .unwrap();
         let child = root
-            .authorize_device(
-                opened.device(),
-                status.endpoint_id,
-                inbox,
+            .authorize_pending_device_payload(
+                hub_core::governance::DeviceAuthorizedPayload {
+                    version: WireVersion::new(),
+                    device_id: opened.device().device_id(),
+                    device_generation: opened.device().generation(),
+                    signing_public_key: opened.device().signing_key().public_key(),
+                    encryption_public_key: opened.device().encryption_key().public_key(),
+                    iroh_endpoint_id: status.endpoint_id,
+                    mailbox_inbox_id: inbox,
+                },
                 manifest.id_body.governance_heads.clone(),
                 1,
+            )
+            .unwrap();
+        let activation = opened
+            .device()
+            .signing_key()
+            .activate_device(
+                hub_core::governance::DeviceActivatedPayload {
+                    version: WireVersion::new(),
+                    account_id: status.account_id,
+                    device_id: opened.device().device_id(),
+                    device_generation: opened.device().generation(),
+                    authorization_op_id: child.unsigned.governance_op_id,
+                    bootstrap_hash: hub_core::governance::derive_device_restore_install_hash(
+                        &child,
+                        &snapshot.commitment,
+                    )
+                    .unwrap(),
+                },
+                GovernanceRefs::new(vec![child.unsigned.governance_op_id]).unwrap(),
+                child
+                    .unsigned
+                    .id_body
+                    .logical_height
+                    .checked_add(1)
+                    .unwrap(),
             )
             .unwrap();
         let installed = state
@@ -170,6 +201,7 @@ mod tests {
                 status.attempt_generation,
                 &verified,
                 &child,
+                &activation,
                 opened.opened_binding().unwrap(),
                 100,
             )
