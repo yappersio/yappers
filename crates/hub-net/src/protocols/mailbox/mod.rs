@@ -52,6 +52,13 @@ pub use recovery::{
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+/// TH-33: the most friend recovery reads of a request before it knows the
+/// request is a root read: one frame, room for a root read's command at its
+/// largest -- [`RecoveryReadRequest`](hub_core::mailbox_recovery::RecoveryReadRequest)'s
+/// own body bound, wrapped in its record and command, with the same again
+/// to spare. Anything else is refused at this first frame.
+const FRIEND_RECOVERY_REQUEST_BYTES: usize = FRAME_HEADER_LEN
+    + 2 * <hub_core::mailbox_recovery::RecoveryReadRequest as hub_core::codec::CanonicalBody>::MAX_BODY_BYTES;
 pub const MAX_MAILBOX_RESOLVER_GOVERNANCE_SESSION_BYTES: usize = 128 * 1024 * 1024;
 /// Covers one maximum 64 MiB authority closure, its item frame, and fetch framing.
 pub const MAX_MAILBOX_FETCH_RESPONSE_BYTES: usize = ARTIFACT_AUTHORITY_SESSION_BYTES;
@@ -466,7 +473,13 @@ impl<S: MailboxProtocolService> MailboxProtocolHandler<S> {
         let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)
             .map_err(AcceptError::from_err)?;
         let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
-        let request = read_request(&mut stream, deadline, &mut authority_admission).await?;
+        let request = read_request(
+            &mut stream,
+            deadline,
+            &mut authority_admission,
+            self.recovery_only,
+        )
+        .await?;
         tokio::time::timeout_at(
             request.phase_deadline,
             stream.require_request_end(FINISH_TIMEOUT),
@@ -589,10 +602,15 @@ struct MailboxInboundRequest {
     admitted_bytes: u64,
 }
 
+/// Reads one request. TH-33: friend recovery (`recovery_only`) serves root
+/// reads alone, so it reads a first frame of at most
+/// [`FRIEND_RECOVERY_REQUEST_BYTES`] and refuses anything but a root read
+/// there, before any item or authority page is read or charged.
 async fn read_request(
     stream: &mut crate::HubBiStream,
     deadline: AuthorityExchangeDeadline,
     authority_admission: &mut AuthorityTransferPermit,
+    recovery_only: bool,
 ) -> Result<MailboxInboundRequest, AcceptError> {
     let initial_phase = mailbox_phase_deadline(
         deadline,
@@ -600,7 +618,11 @@ async fn read_request(
             .map_err(AcceptError::from_err)?,
     )
     .map_err(AcceptError::from_err)?;
-    let mut budget = AuthorityExchangeFrameBudget::new(ARTIFACT_AUTHORITY_SESSION_BYTES);
+    let mut budget = AuthorityExchangeFrameBudget::new(if recovery_only {
+        FRIEND_RECOVERY_REQUEST_BYTES
+    } else {
+        ARTIFACT_AUTHORITY_SESSION_BYTES
+    });
     let carrier: MailboxCommand =
         read_mailbox_session_body(stream, deadline, initial_phase, &mut budget)
             .await
@@ -608,7 +630,14 @@ async fn read_request(
     let record = carrier.decode_record().map_err(AcceptError::from_err)?;
     let request_id = record.request_id;
     let operation = record.operation;
-    match record.decode_payload().map_err(AcceptError::from_err)? {
+    let payload = record.decode_payload().map_err(AcceptError::from_err)?;
+    if recovery_only && !matches!(payload, DecodedMailboxRecord::RecoveryReadRequest(_)) {
+        let _ = stream.recv_mut().stop(0u8.into());
+        return Err(AcceptError::from_err(
+            MailboxProtocolServiceError::Rejected("friend recovery accepts only root reads"),
+        ));
+    }
+    match payload {
         DecodedMailboxRecord::RecoveryReadRequest(request) => mailbox_inbound_request(
             PendingMailboxProtocolRequest::Ready(MailboxProtocolRequest::RecoveryRead {
                 request_id,
