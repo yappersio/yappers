@@ -5,7 +5,10 @@
 // "New messages" dividers, the jump pill, windowing above 400 messages, the
 // jump to a message with its 2 s highlight, arrival motion and throttled
 // announcements, and a row the reader toggles (a collapsed run shown or
-// hidden) held exactly where it is through the resize it causes.
+// hidden) held exactly where it is through the resize it causes. An owner
+// whose window stops short of the newest message (`hasNewer`) gets newer
+// pages below the last group as the reader scrolls down, and the jump pill
+// takes the reader back to the newest messages.
 //
 // Groups stay in normal flow in both modes: windowed, spacers stand in for
 // the unmounted groups. Unwindowed, the browser's scroll anchoring
@@ -77,6 +80,7 @@ import {
   mountedIndexes,
   pruneSettled,
   resolveAnchorIndex,
+  shouldLoadNewer,
   shouldLoadOlder,
   shouldWindow,
   windowSlices,
@@ -132,6 +136,23 @@ export interface HubTimelineProps<G> {
   announce?(count: number): string;
   /** Group keys that must stay mounted while windowed (the message being edited). */
   keepMounted?: readonly string[];
+  /**
+   * Newer messages exist below the last group (the owner's window stops short of the newest
+   * message): the timeline never follows the bottom, a band below the last group loads the
+   * next newer page as the reader scrolls there, and the jump pill shows the newest again.
+   */
+  hasNewer?: boolean;
+  newerStatus?: OlderStatus;
+  /** Loads the next newer page (near the bottom while the reader scrolls there, or from Retry). */
+  onLoadNewer?(): void;
+  /** The newer band's copy. */
+  newerCopy?: { loading: string; failed: string; retry: string };
+  /** The jump pill while `hasNewer`: the owner shows the newest again; the timeline follows it. */
+  onJumpToNewest?(): void;
+  /** The reader's top row (a message key) after they scrolled, or null while following the newest. */
+  onReaderRow?(key: string | null): void;
+  /** Each change scrolls to the newest message and follows it (a send while older ones were shown). */
+  followToken?: number;
 }
 
 /** Heights survive remounts (a channel left and opened again starts from its real heights). */
@@ -139,6 +160,7 @@ const heightCache = new HeightCache();
 
 const one = () => 1;
 const never = () => false;
+const NO_GROWTH = { fromOthers: 0, own: false };
 
 interface Arrival {
   token: number;
@@ -176,6 +198,13 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     olderCopy,
     announce,
     keepMounted,
+    hasNewer = false,
+    newerStatus = "idle",
+    onLoadNewer,
+    newerCopy,
+    onJumpToNewest,
+    onReaderRow,
+    followToken = 0,
   } = props;
   const { effective, reduced } = useAppearance();
   const ArrivalEffect = useDecor("ArrivalEffect");
@@ -244,8 +273,10 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   );
   const committedTail = useRef<TailMark | null>(null);
   const committedArrival = useRef<Arrival | null>(null);
+  /** The committed groups stopped short of the newest: what lands below them is a page, not an arrival. */
+  const committedNewer = useRef(hasNewer);
   const growth = useMemo(
-    () => tailGrowth(committedTail.current, groups, tailAccessors),
+    () => (committedNewer.current ? NO_GROWTH : tailGrowth(committedTail.current, groups, tailAccessors)),
     // The previous tail is read once per new `groups`.
     [groups, tailAccessors],
   );
@@ -370,6 +401,41 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   loadOlder.current = onLoadOlder;
   const older = useRef({ hasOlder, olderStatus });
   older.current = { hasOlder, olderStatus };
+  // Newer pages: the reader's own scrolling only (the last wheel, touch, pointer or key).
+  const newer = useRef({ hasNewer, newerStatus });
+  newer.current = { hasNewer, newerStatus };
+  const loadNewer = useRef(onLoadNewer);
+  loadNewer.current = onLoadNewer;
+  const intentAt = useRef(Number.NEGATIVE_INFINITY);
+  const newerRequested = useRef(false);
+  /** The pill (or a send) asked for the newest while newer pages were missing: follow it once it lands. */
+  const awaitingNewest = useRef(false);
+  const requestNewer = useCallback((metrics: ScrollMetrics) => {
+    const { hasNewer: more, newerStatus: status } = newer.current;
+    // The newest messages are on their way back: no page in between.
+    if (newerRequested.current || loadNewer.current === undefined || awaitingNewest.current) return;
+    const input = {
+      hasNewer: more,
+      status,
+      distanceFromBottom: distanceFromBottom(metrics),
+      clientHeight: metrics.clientHeight,
+      sinceIntentMs: performance.now() - intentAt.current,
+    };
+    if (!shouldLoadNewer(input)) return;
+    newerRequested.current = true;
+    loadNewer.current();
+  }, []);
+  const readerReport = useRef(onReaderRow);
+  readerReport.current = onReaderRow;
+  const reportedRow = useRef<string | null | undefined>(undefined);
+  /** Tells the owner the reader's top row when it changed (null while following the newest). */
+  const reportReader = useCallback(() => {
+    const row = stick.current.pinned ? null : (anchor.current?.row ?? null);
+    if (row === reportedRow.current) return;
+    reportedRow.current = row;
+    readerReport.current?.(row);
+  }, []);
+
   // One request per page: cleared when the groups or the status change.
   const olderRequested = useRef(false);
   const requestOlder = useCallback((metrics: ScrollMetrics) => {
@@ -402,6 +468,17 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     viewport.scrollTop = bottomTop(metricsOf(viewport));
     syncEngine(viewport.scrollTop);
   }, [syncEngine]);
+
+  /**
+   * Follows the newest messages after the owner replaced the groups (the newest shown again):
+   * the bottom of shorter content can lie above the old position, and that write must not read
+   * as the reader scrolling up when its scroll event arrives.
+   */
+  const followNewest = useCallback(() => {
+    const viewport = viewportRef.current;
+    scrollToBottom();
+    if (viewport !== null) stick.current = { ...stick.current, lastTop: viewport.scrollTop };
+  }, [scrollToBottom]);
 
   const stopGeometryRestore = useCallback(() => {
     if (geometryTarget.current === null && geometryFrame.current === null) return;
@@ -495,12 +572,17 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const metrics = metricsOf(viewport);
     const wasPinned = stick.current.pinned;
     stick.current = stickOnScroll(stick.current, metrics);
+    // Short of the newest message the bottom is not the newest: nothing to follow there.
+    if (newer.current.hasNewer && !awaitingNewest.current) stick.current = stickRelease(stick.current);
+    if (!stick.current.pinned) awaitingNewest.current = false;
     lastTop.current = metrics.scrollTop;
     recordAnchor(true);
     syncPill(stick.current, metrics);
+    reportReader();
     if (!wasPinned && stick.current.pinned) reachNewest.current?.();
     requestOlder(metrics);
-  }, [syncPill, requestOlder, recordAnchor, setSlack]);
+    requestNewer(metrics);
+  }, [syncPill, requestOlder, requestNewer, recordAnchor, reportReader, setSlack]);
 
   /**
    * Keeps the held row at its offset after a resize (inside the ResizeObserver callback, before
@@ -582,7 +664,10 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     observer.observe(viewport);
     observer.observe(content);
     const timeline = viewport.closest<HTMLElement>('[data-scope="timeline"][data-part="root"]');
-    const intent = () => stopGeometryRestore();
+    const intent = () => {
+      intentAt.current = performance.now();
+      stopGeometryRestore();
+    };
     for (const kind of ["wheel", "pointerdown", "touchstart", "keydown"]) {
       timeline?.addEventListener(kind, intent, { capture: true, passive: true });
     }
@@ -593,6 +678,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       viewport.scrollTop = lastTop.current;
       syncEngine(viewport.scrollTop);
     }
+    reportReader();
     return () => {
       anchorDirty.current = true;
       stopGeometryRestore();
@@ -601,7 +687,15 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       }
       observer.disconnect();
     };
-  }, [applyHold, scrollToBottom, syncEngine, recordAnchor, observeGeometryScope, stopGeometryRestore]);
+  }, [
+    applyHold,
+    scrollToBottom,
+    syncEngine,
+    recordAnchor,
+    observeGeometryScope,
+    stopGeometryRestore,
+    reportReader,
+  ]);
 
   // Windowing turned on: hand the mounted groups to the engine.
   useLayoutEffect(() => {
@@ -639,10 +733,20 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
 
   const appliedGroups = useRef<readonly G[] | null>(null);
   useLayoutEffect(() => {
+    const hadNewer = committedNewer.current;
     committedTail.current = tailMark(groups, tailAccessors);
     committedArrival.current = arrival;
+    committedNewer.current = hasNewer;
     if (appliedGroups.current === groups) return;
     appliedGroups.current = groups;
+    // The newest messages are shown again after the pill or a send asked for them: follow them.
+    if (hadNewer && !hasNewer && stick.current.pinned) {
+      awaitingNewest.current = false;
+      if (slack.current > 0) setSlack(0);
+      followNewest();
+      reachNewest.current?.();
+      return;
+    }
     if (growth.fromOthers === 0 && !growth.own) return;
     // An arrival lands under the list, never under slack.
     if (slack.current > 0) setSlack(0);
@@ -661,7 +765,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     syncPill(stick.current, viewport === null ? null : metricsOf(viewport));
     if (stick.current.pinned) reachNewest.current?.();
     announcer.current?.push(growth.fromOthers);
-  }, [groups, tailAccessors, arrival, growth, scrollToBottom, syncPill, setSlack]);
+  }, [groups, tailAccessors, arrival, growth, hasNewer, scrollToBottom, followNewest, syncPill, setSlack]);
 
   // A page that did not fill the viewport asks for the next one.
   useEffect(() => {
@@ -669,6 +773,22 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const viewport = viewportRef.current;
     if (viewport !== null && viewport.clientHeight > 0) requestOlder(metricsOf(viewport));
   }, [groups, hasOlder, olderStatus, requestOlder]);
+
+  // Newer pages: a reader still scrolling down at the bottom gets the next one when one lands.
+  useEffect(() => {
+    newerRequested.current = false;
+    const viewport = viewportRef.current;
+    if (viewport !== null && viewport.clientHeight > 0) requestNewer(metricsOf(viewport));
+  }, [groups, hasNewer, newerStatus, requestNewer]);
+
+  // The window stopped short of the newest message (an older page trimmed it): stop following
+  // the bottom, unless the reader asked for the newest and it is on its way.
+  useLayoutEffect(() => {
+    if (!hasNewer || awaitingNewest.current || !stick.current.pinned) return;
+    stick.current = stickRelease(stick.current);
+    const viewport = viewportRef.current;
+    syncPill(stick.current, viewport === null ? null : metricsOf(viewport));
+  }, [hasNewer, syncPill]);
 
   // -------------------------------------------------------------------------
   // Jump to a message and its highlight. A key that is not loaded yet clears the
@@ -775,10 +895,32 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   // -------------------------------------------------------------------------
   // Jump pill. Keyboard focus moves to the newest message once its group is mounted.
 
+  // A send while older messages were shown: the newest messages, followed.
+  const followSeen = useRef(followToken);
+  useLayoutEffect(() => {
+    if (followSeen.current === followToken) return;
+    followSeen.current = followToken;
+    stopJump();
+    awaitingNewest.current = hasNewer;
+    stick.current = stickToNewest(stick.current);
+    syncPill(stick.current, null);
+    followNewest();
+  }, [followToken, hasNewer, followNewest, stopJump, syncPill]);
+
   const pillRef = useRef<HTMLButtonElement>(null);
   function jumpToNewest() {
     const viewport = viewportRef.current;
     if (viewport === null) return;
+    if (hasNewer) {
+      // The owner shows the newest messages again; their commit scrolls to them.
+      stopJump();
+      pendingFocus.current = pillRef.current !== null && document.activeElement === pillRef.current;
+      awaitingNewest.current = true;
+      stick.current = stickToNewest(stick.current);
+      syncPill(stick.current, null);
+      onJumpToNewest?.();
+      return;
+    }
     stopJump();
     pendingFocus.current = pillRef.current !== null && document.activeElement === pillRef.current;
     stick.current = stickToNewest(stick.current);
@@ -790,7 +932,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     reachNewest.current?.();
   }
   useLayoutEffect(() => {
-    if (!pendingFocus.current || groups.length === 0) return;
+    // While the newest messages are on their way, the last group is not the newest yet.
+    if (!pendingFocus.current || groups.length === 0 || awaitingNewest.current) return;
     const item = elements.current.get(groupKey(groups[groups.length - 1]));
     // A newest group with no message row (a collapsed run) offers its last control instead.
     const row = lastRowOf(item) ?? lastFocusableOf(item);
@@ -880,6 +1023,14 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
               })}
             </ol>
           </AnchorKeeper>
+          {hasNewer && (
+            <OlderBand
+              status={newerStatus}
+              copy={newerCopy ?? olderCopy}
+              onRetry={onLoadNewer ?? never}
+              edge="newer"
+            />
+          )}
           <div ref={slackRef} data-scope="timeline" data-part="slack" aria-hidden="true" className="hub-has-scope hub-scope-timeline hub-has-part hub-part-slack" />
         </div>
       </div>
@@ -888,8 +1039,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
         type="button"
         data-scope="timeline"
         data-part="jump"
-        data-state={pill.visible ? "open" : "closed"}
-        inert={!pill.visible}
+        data-state={pill.visible || hasNewer ? "open" : "closed"}
+        inert={!(pill.visible || hasNewer)}
         onClick={jumpToNewest} className="hub-has-scope hub-scope-timeline hub-has-part hub-part-jump"
       >
         <ArrowDown aria-hidden="true" focusable={false} data-scope="timeline" data-part="jump-icon" className="hub-has-scope hub-scope-timeline hub-has-part hub-part-jump-icon" />

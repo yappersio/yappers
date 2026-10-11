@@ -83,6 +83,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   timelineLabel: (channelName: string) => `${channelName} kanalındaki mesajlar`,
   loadOlder: "Eskileri yükle",
   loadingOlder: "Daha eski mesajlar yükleniyor…",
+  loadingNewer: "Daha yeni mesajlar yükleniyor…",
 
   editedMarker: "(düzenlendi)",
   // Space'in çift tiki (plan dilimi M07e2, sahip kararı 57): mesajın
@@ -564,6 +565,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   newMessagesDivider: "Yeni mesajlar",
   newMessagesAnnouncement: (count: number) => `${count} yeni mesaj`,
   olderFailed: "Eski mesajlar yüklenemedi.",
+  newerFailed: "Yeni mesajlar yüklenemedi.",
   messageActions: "Mesaj işlemleri",
   copyText: "Metni kopyala",
   deleteMessageTitle: "Bu mesaj silinsin mi?",

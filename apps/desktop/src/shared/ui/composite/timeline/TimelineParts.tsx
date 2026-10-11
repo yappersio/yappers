@@ -133,19 +133,23 @@ export function lastOf(keys: ReadonlySet<string>): string | null {
 }
 
 // ---------------------------------------------------------------------------
-// The older-page band: reserved space above the oldest message.
+// The page band: reserved space above the oldest message, or (`edge` "newer") below the newest
+// one of a window that stops short of the newest message.
 
 export function OlderBand({
   status,
   copy,
   onRetry,
+  edge = "older",
 }: {
   status: OlderStatus;
   copy: { loading: string; failed: string; retry: string };
   onRetry(): void;
+  edge?: "older" | "newer";
 }) {
   return (
     <div data-scope="timeline" data-part="older" data-state={status} aria-busy={status === "loading" || undefined}
+      data-edge={edge === "newer" ? "newer" : undefined}
       className="hub-has-scope hub-scope-timeline hub-has-part hub-part-older"
     >
       <div data-scope="timeline" data-part="older-skeleton" aria-hidden="true"
