@@ -29,9 +29,9 @@
 //! The owner's hybrid choice (R-FRIEND-1, 2026-10-06):
 //! - the short friend code, `XXXXX-XXXXX`, lives [`FRIEND_CODE_LIFETIME_MS`]
 //!   and is made anew once less than [`FRIEND_CODE_RENEW_BEFORE_MS`] of it
-//!   is left, whether asked for or by the republisher; this device's Space
-//!   member cards carry the current one, so a member's friend request stays
-//!   one click;
+//!   is left, whether asked for or by the republisher; Space member cards
+//!   carry no code, and a member asks the device for the invite instead
+//!   (`crate::AccountShortCodeClient::member_friend_invite`);
 //! - the permanent friend code, `hubcode1:...`, is shared by QR, link or
 //!   copy and lives until it is rotated.
 //!
@@ -252,8 +252,7 @@ pub struct ShortCodeRepublishReport {
     pub published: usize,
     pub failed: usize,
     pub expired: usize,
-    /// Whether the short friend code was made anew, which the Space member
-    /// cards are then to carry.
+    /// Whether the short friend code was made anew.
     pub renewed_friend_code: bool,
 }
 
@@ -1199,8 +1198,7 @@ impl<'a> Reader<'a> {
 /// pass for the friend codes alone at once, which publishes them only when
 /// their invite changed. So does a check of the work asked of strangers,
 /// every [`WORK_LEVEL_CHECK_EVERY`] and as requests arrive, which publishes
-/// them only when the level changed. A pass that makes the short friend
-/// code anew has the Space member cards carry the new one.
+/// them only when the level changed.
 pub fn spawn_short_code_republisher(
     app: Arc<HubApp>,
     registry: Arc<dyn ShortCodeRegistry>,
@@ -1295,8 +1293,7 @@ struct RepublishPass {
 /// One pass of [`spawn_short_code_republisher`]: the friend codes follow the
 /// current card, made with `device`; then every kept code (or those in
 /// `only`) is published again when `every_code`, else the friend codes
-/// alone when their invite or the work they ask changed. A renewed short
-/// friend code goes out on this device's member cards.
+/// alone when their invite or the work they ask changed.
 async fn republish_pass(
     app: &Arc<HubApp>,
     registry: &dyn ShortCodeRegistry,
@@ -1335,10 +1332,7 @@ async fn republish_pass(
         Ok((ShortCodeRepublishReport::default(), Vec::new()))
     };
     match republished {
-        Ok((report, failed_keys)) => {
-            if report.renewed_friend_code {
-                app.scoped_rooms().announce_member_profile(device);
-            }
+        Ok((_, failed_keys)) => {
             for key in failed_keys {
                 if !pass.failed_keys.contains(&key) {
                     pass.failed_keys.push(key);

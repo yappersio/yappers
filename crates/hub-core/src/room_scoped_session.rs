@@ -60,6 +60,11 @@
 //! A decoded request proves that its tips, window and ranges are well
 //! formed, never that the requester may read the topic or holds the chains
 //! it names.
+//!
+//! Owner decision R-FRIEND-1 (2026-10-06) takes the friend code out of member
+//! cards and adds a request for the session's peer's friend invite and its
+//! answer. A decoded answer proves only that it carries at most a friend
+//! invite's worth of bytes.
 
 use std::fmt;
 
@@ -87,7 +92,7 @@ use crate::{
         RoomOperationId, RoomScopeId,
     },
     limits::{
-        CHECKPOINT_ATTESTATIONS_KEPT, CHECKPOINT_STUB_DETAILS_PER_PAGE,
+        CHECKPOINT_ATTESTATIONS_KEPT, CHECKPOINT_STUB_DETAILS_PER_PAGE, QR_HUB_CARD_PAYLOAD_BYTES,
         ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES, ROOM_SCOPED_JOIN_LINK_NOTE_BYTES,
         ROOM_SCOPED_JOIN_LINK_NOTE_CHARS, ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS,
         ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES, ROOM_SCOPED_SESSION_CONTROL_TTL_MS,
@@ -149,6 +154,10 @@ pub type RoomScopedKeyBundleParts = BoundedVec<u16, ROOM_SCOPED_SESSION_KEY_BUND
 /// P-KEY-BUNDLE: one key bundle part's bytes, as [`RoomScopedFrameKind::KeyBundlePart`] carries
 /// them.
 pub type RoomScopedKeyBundlePartBytes = BoundedBytes<ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES>;
+/// R-FRIEND-1: the canonical HubCard bytes a
+/// [`RoomScopedFrameKind::MemberInviteResponse`] carries, at most what a friend
+/// invite holds.
+pub type RoomScopedMemberInviteCard = BoundedBytes<QR_HUB_CARD_PAYLOAD_BYTES>;
 /// P-SPACE-CHECKPOINTS section 6: the attestations one
 /// [`RoomScopedFrameKind::CheckpointAttestations`] carries.
 pub type RoomScopedCheckpointAttestations =
@@ -1892,6 +1901,23 @@ pub enum RoomScopedFrameKind {
         entries: RoomScopedRelayedJoinRequests,
         ext: OpaqueExtensions,
     },
+    /// R-FRIEND-1 (owner decision, 2026-10-06): asks the session's peer for
+    /// its account's friend invite, for a friend request from a Space the two
+    /// share, since member cards carry no friend code. `nonce`, sixteen
+    /// bytes the requester picks, not all zero, correlates the answer.
+    /// Nothing here shows that the requester may have the invite: the peer's
+    /// device decides.
+    MemberInviteRequest {
+        nonce: [u8; 16],
+    },
+    /// The answer to one `MemberInviteRequest`, echoing its `nonce`: the
+    /// canonical bytes of the peer account's HubCard as its friend invite
+    /// carries it, or `None`, one answer for every refusal. The requester
+    /// checks that the bytes make a friend invite naming the session's peer.
+    MemberInviteResponse {
+        nonce: [u8; 16],
+        invite: Option<RoomScopedMemberInviteCard>,
+    },
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a frame as `CanonicalWireError::Unknown` without
     /// reading past the tag, so no decoded frame carries it and no build
@@ -2582,6 +2608,18 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
+            Self::MemberInviteRequest { nonce } => {
+                if *nonce == [0; 16] {
+                    return Err(RoomScopedSessionShapeError::InvalidMemberInvite);
+                }
+                Ok(())
+            }
+            Self::MemberInviteResponse { nonce, invite } => {
+                if *nonce == [0; 16] || invite.as_ref().is_some_and(|invite| invite.is_empty()) {
+                    return Err(RoomScopedSessionShapeError::InvalidMemberInvite);
+                }
+                Ok(())
+            }
             Self::Unknown { tag } => Err(RoomScopedSessionShapeError::UnknownFrameKind(*tag)),
         }
     }
@@ -3064,6 +3102,20 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(topic)?;
                 tuple.serialize_element(entries)?;
                 tuple.serialize_element(ext)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::MemberInviteRequest { nonce } => {
+                tuple.serialize_element(&57_u16)?;
+                tuple.serialize_element(nonce)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::MemberInviteResponse { nonce, invite } => {
+                tuple.serialize_element(&58_u16)?;
+                tuple.serialize_element(nonce)?;
+                tuple.serialize_element(invite)?;
+                tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
             }
             Self::Unknown { tag } => {
@@ -3943,6 +3995,31 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                             ext,
                         }
                     }
+                    57 => {
+                        let nonce = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        for index in 2..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::MemberInviteRequest { nonce }
+                    }
+                    58 => {
+                        let nonce = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let invite = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        for index in 3..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::MemberInviteResponse { nonce, invite }
+                    }
                     // Not this build's to read past: the frame stops here,
                     // and the codec reports it unknown.
                     tag => RoomScopedFrameKind::Unknown { tag },
@@ -4189,6 +4266,9 @@ pub enum RoomScopedSessionShapeError {
     MemberProfileCardTopicMismatch,
     #[error("room scoped member profile cards must be strictly ascending by account")]
     InvalidMemberProfileCardOrder,
+    /// R-FRIEND-1.
+    #[error("room scoped member invite nonce must not be zero and a present invite not empty")]
+    InvalidMemberInvite,
     #[error("room scoped presence query answer counts fewer online members than it names")]
     InvalidPresenceQueryAnswer,
     #[error("room scoped viewing notice names a zero channel")]

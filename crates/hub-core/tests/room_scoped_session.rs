@@ -1118,7 +1118,7 @@ fn member_profile_unsigned(account: u8) -> RoomMemberProfileCardUnsigned {
         profile_revision: 1,
         display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
         issued_at_ms: 1_790_000_000_000,
-        friend_code: None,
+        retired_friend_code: None,
         ext: MemberCardExt::default(),
     }
 }
@@ -1287,6 +1287,9 @@ fn frame_round_trips_every_tag() {
         RoomScopedFrameKind::TopicPull(topic_pull_objects()),
         topic_pull_end_kind(),
         RoomScopedFrameKind::Unsupported { kind: 99 },
+        RoomScopedFrameKind::MemberInviteRequest { nonce: [43; 16] },
+        member_invite_response_kind(Some(vec![7; 300])),
+        member_invite_response_kind(None),
     ];
     let kinds = kinds
         .into_iter()
@@ -1763,6 +1766,75 @@ fn attachment_permit_response_correlates_by_nonce_not_origin_alone() {
     };
     assert_ne!(first, second);
     second.validate_shape().unwrap();
+}
+
+/// R-FRIEND-1: a member invite answer, to the request of nonce `[43; 16]`,
+/// carrying `invite` as the HubCard's bytes.
+fn member_invite_response_kind(invite: Option<Vec<u8>>) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::MemberInviteResponse {
+        nonce: [43; 16],
+        invite: invite.map(|bytes| RoomScopedMemberInviteCard::new(bytes).unwrap()),
+    }
+}
+
+/// R-FRIEND-1: a member invite request and its answer keep their tags, 57
+/// and 58, and need a nonce; a present invite is not empty.
+#[test]
+fn member_invite_frames_keep_their_tags_and_need_a_nonce() {
+    let kind = RoomScopedFrameKind::MemberInviteRequest { nonce: [43; 16] };
+    let request = encode_canonical_body(&frame(kind)).unwrap();
+    assert_eq!(request.len(), 1 + 1 + 16);
+    assert_eq!(request[1], 57);
+    let refused = encode_canonical_body(&frame(member_invite_response_kind(None))).unwrap();
+    assert_eq!(refused.len(), 1 + 1 + 16 + 1);
+    assert_eq!(refused[1], 58);
+
+    assert!(matches!(
+        RoomScopedFrameKind::MemberInviteRequest { nonce: [0; 16] }.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidMemberInvite)
+    ));
+    let zero_nonce = RoomScopedFrameKind::MemberInviteResponse {
+        nonce: [0; 16],
+        invite: None,
+    };
+    assert!(matches!(
+        zero_nonce.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidMemberInvite)
+    ));
+    assert!(matches!(
+        member_invite_response_kind(Some(Vec::new())).validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidMemberInvite)
+    ));
+}
+
+/// R-FRIEND-1: an answer carries at most a friend invite's HubCard, and the
+/// largest one is exactly its frame bound; one byte more does not decode.
+#[test]
+fn member_invite_response_meets_its_exact_bound() {
+    use hub_core::limits::{
+        QR_HUB_CARD_PAYLOAD_BYTES, ROOM_SCOPED_SESSION_MEMBER_INVITE_RESPONSE_FRAME_BYTES,
+    };
+    let card = vec![7; QR_HUB_CARD_PAYLOAD_BYTES];
+    let largest = frame(member_invite_response_kind(Some(card)));
+    let encoded = encode_canonical_body(&largest).unwrap();
+    assert_eq!(
+        encoded.len(),
+        ROOM_SCOPED_SESSION_MEMBER_INVITE_RESPONSE_FRAME_BYTES
+    );
+    assert_eq!(
+        decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+        largest
+    );
+    assert!(RoomScopedMemberInviteCard::new(vec![7; QR_HUB_CARD_PAYLOAD_BYTES + 1]).is_err());
+
+    // The same frame with the length prefix and one more byte: 2,049 is
+    // 0x81 0x10 as a Postcard varint, where 2,048 is 0x80 0x10.
+    let prefix_at = 1 + 1 + 16 + 1;
+    assert_eq!(encoded[prefix_at..prefix_at + 2], [0x80, 0x10]);
+    let mut longer = encoded;
+    longer[prefix_at] = 0x81;
+    longer.push(7);
+    assert!(decode_canonical_body::<RoomScopedFrame>(&longer).is_err());
 }
 
 // ---------------------------------------------------------------------------
@@ -3027,7 +3099,7 @@ fn member_profile_frames_meet_their_exact_bounds() {
             profile_revision: u64::MAX,
             display_name: ProfileDisplayName::new("a".repeat(128)).unwrap(),
             issued_at_ms: u64::MAX,
-            friend_code: MemberFriendCode::new(*b"7K2P9QXMAB"),
+            retired_friend_code: MemberFriendCode::new(*b"7K2P9QXMAB"),
             ext: MemberCardExt {
                 photo: Some(MemberPhoto {
                     hash: CiphertextBlobHash::from_bytes([0x70; 32]),

@@ -964,6 +964,13 @@ impl AccountNetworkRuntime {
         AccountScopedSessions::new(ScopedRoomSessionClient::clone(&self.scoped_room_sessions))
     }
 
+    /// R-FRIEND-1: a cheap clone of this runtime's scoped session client, which
+    /// short codes ask a Space member's device for its friend invite through
+    /// (`crate::AccountShortCodeClient::member_friend_invite`).
+    pub(crate) fn scoped_room_session_client(&self) -> ScopedRoomSessionClient {
+        ScopedRoomSessionClient::clone(&self.scoped_room_sessions)
+    }
+
     /// Test round 1, T8: the Space-name display hint a link to `room_id`
     /// this runtime's endpoint names carries, signed by that endpoint's key;
     /// `None` when this device holds no name for the Space.

@@ -693,12 +693,13 @@ async fn a_short_code_request_reaches_an_offline_recipient() {
     .expect("the short-code friendship flow must not hang");
 }
 
-/// Test round 1, T33: a request to a Space member by the friend code its
-/// member card carries -- what the desktop's `request_friend_from_space`
-/// sends -- reaches the member that went offline with no always-on
-/// mailbox. The request waits in the sender's outbox under a backoff of two
-/// minutes and more; the Space session the member opens as it comes back
-/// shows the sender that it is reachable, and the request goes at once.
+/// Test round 1, T33: a request to a Space member by the friend invite its
+/// device handed out over the Space session (R-FRIEND-1) -- what the
+/// desktop's `request_friend_from_space` sends -- reaches the member that
+/// went offline with no always-on mailbox. The request waits in the
+/// sender's outbox under a backoff of two minutes and more; the Space
+/// session the member opens as it comes back shows the sender that it is
+/// reachable, and the request goes at once.
 #[tokio::test]
 async fn a_space_member_request_reaches_a_member_that_was_offline() {
     tokio::time::timeout(Duration::from_secs(300), async {
@@ -749,32 +750,22 @@ async fn a_space_member_request_reaches_a_member_that_was_offline() {
             .unwrap()
             .unwrap();
         assert_eq!(joined, room_id);
-        let code = network_b
-            .friend_short_code(current_time_ms())
+        // The member holds a current card, and its device hands the invite
+        // out over the Space session while it is online.
+        network_b
+            .prepare_friend_invite(current_time_ms())
             .await
             .unwrap();
-        tokio::time::timeout(CONTACT_WAIT, async {
-            loop {
-                let shared = app_a
-                    .scoped_rooms()
-                    .member_friend_code(room_id, account_b)
-                    .unwrap();
-                if shared == Some(code) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("the member's card must bring its friend code");
+        let member = network_a
+            .member_friend_invite(room_id, account_b, current_time_ms())
+            .await
+            .unwrap();
+        assert_eq!(member.invite.card().unsigned.account_id, account_b);
+        assert_eq!(member.request_work_bits, 0);
+        let invite = member.invite;
         network_b.shutdown().await.unwrap();
         mailbox.shutdown().await.unwrap();
 
-        let invite = network_a
-            .member_friend_invite(room_id, account_b, current_time_ms())
-            .await
-            .unwrap()
-            .invite;
         let requested = network_a
             .request_friend_invite(invite, display_name("Account A"), None, current_time_ms())
             .await

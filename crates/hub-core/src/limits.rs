@@ -1155,9 +1155,10 @@ pub const ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTE
 /// room, account and manifest ids + five-byte manifest generation + 32-byte
 /// signer device id + five-byte signer generation + 32-byte signer key +
 /// ten-byte profile revision + display name (two-byte length prefix and 128
-/// bytes) + ten-byte issue time + (plan slice FF1) an optional ten-character
-/// friend code (one tag byte and ten bytes) = 332, then its extension region
-/// = 332 + 256 = 588.
+/// bytes) + ten-byte issue time + the retired slot of plan slice FF1's
+/// optional ten-character friend code (one tag byte and ten bytes, which
+/// cards signed by older builds fill) = 332, then its extension region =
+/// 332 + 256 = 588.
 pub const ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES: usize = 1
     + 3 * 32
     + 5
@@ -1201,6 +1202,19 @@ const _: () = assert!(
     ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
         && ROOM_SCOPED_SESSION_MEMBER_CARDS_REQUEST_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES,
     "every member profile frame must fit the scoped session frame budget"
+);
+/// R-FRIEND-1: exact maximum canonical `MemberInviteResponse` frame: V1
+/// byte + tag byte + 16-byte nonce + `Some` byte + two-byte length prefix +
+/// a friend invite's largest HubCard = 1 + 1 + 16 + 1 + 2 + 2,048 = 2,069.
+pub const ROOM_SCOPED_SESSION_MEMBER_INVITE_RESPONSE_FRAME_BYTES: usize =
+    1 + 1 + 16 + 1 + 2 + QR_HUB_CARD_PAYLOAD_BYTES;
+const _: () = assert!(
+    QR_HUB_CARD_PAYLOAD_BYTES >= 1 << 7 && QR_HUB_CARD_PAYLOAD_BYTES < 1 << 14,
+    "a full member invite's length prefix must be exactly two Postcard varint bytes"
+);
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_MEMBER_INVITE_RESPONSE_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES,
+    "a member invite response must fit the scoped session frame budget"
 );
 
 /// ADR 0055 plan slice S46g (the S46 design's section 6.1): a `TopicPull`
