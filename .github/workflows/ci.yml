@@ -516,3 +516,30 @@ jobs:
 
       - name: Run fuzz smoke corpus
         run: bash scripts/fuzz-smoke.sh
+
+  # Every fuzz target once over its committed seed corpus (-runs=0: no mutation).
+  # Linux is the fuzz host; like every full job, this runs on a manual run and on
+  # the release run of a v* tag only.
+  fuzz-corpus:
+    name: Fuzz corpus regression
+    if: inputs.full == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned fuzz nightly
+        run: |
+          toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' fuzz/rust-toolchain.toml)"
+          test -n "$toolchain"
+          rustup toolchain install "$toolchain" --profile minimal --component rust-src
+
+      - name: Install cargo-fuzz 0.13.2
+        run: |
+          toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' fuzz/rust-toolchain.toml)"
+          cargo "+$toolchain" install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Build every fuzz target and run each over its corpus
+        run: bash scripts/fuzz-corpus.sh

@@ -59,7 +59,13 @@ unresolved `main`; the fuzz executables take `main` from libFuzzer and link with
 unresolved. On the Windows host they were built on, the executables do not run: with
 AddressSanitizer the MSVC 14.29 runtime fails to initialize (`STATUS_DLL_INIT_FAILED`), and
 with `-s none` libFuzzer faults in `VCRUNTIME140.dll` before it loads a corpus, old and new
-targets alike. Corpus runs need a Linux or macOS host.
+targets alike.
+
+Linux is the fuzz host. Corpus runs happen in the `fuzz-corpus` CI job (manual runs and the
+release run of a `v*` tag), which runs `scripts/fuzz-corpus.sh`: it builds every target
+with the pinned toolchain and runs each once over a copy of its `fuzz/corpus/<target>`
+with `-runs=0`, executing every seed without mutating. The same script runs on any Linux
+or macOS host with that toolchain and cargo-fuzz installed.
 
 Corpus `.seed` files reuse committed `testdata/wire-v1` body/frame hex vectors,
 and the root recovery-read goldens in `testdata/wire-protocol/mailbox-recovery-vectors.txt`,
