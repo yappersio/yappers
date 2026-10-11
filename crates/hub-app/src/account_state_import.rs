@@ -187,10 +187,19 @@ impl HubApp {
         if verified.envelope().unsigned.metadata.payload_schema != ACCOUNT_STATE_EXPORT_SCHEMA {
             return Err(AccountBackupImportError::Unsupported);
         }
-        self.store()
+        match self
+            .store()
             .own_account_backup_versions()
-            .observe_signed_floor(owner, &verified)?;
-        Ok(())
+            .observe_signed_floor(owner, &verified)
+        {
+            Ok(_) | Err(hub_store::OwnAccountBackupVersionError::Rollback) => Ok(()),
+            // A valid older copy may be selected deliberately, but a same-version different
+            // ciphertext must never displace a known copy, even when the journal holds older.
+            Err(hub_store::OwnAccountBackupVersionError::Conflict) => {
+                Err(AccountBackupImportError::Conflict)
+            }
+            Err(error) => Err(AccountBackupImportError::Version(error)),
+        }
     }
 
     /// A copy a friend served while this device restores: kept for adoption unless the journal
@@ -212,7 +221,11 @@ impl HubApp {
         before_commit: impl FnOnce(),
     ) -> Result<bool, AccountBackupImportError> {
         let account = self.restoring_backup_owner(blob)?;
-        self.observe_restore_backup_floor(account, blob)?;
+        match self.observe_restore_backup_floor(account, blob) {
+            Ok(()) => {}
+            Err(AccountBackupImportError::Conflict) => return Ok(false),
+            Err(error) => return Err(error),
+        }
         before_commit();
         Ok(self
             .store()

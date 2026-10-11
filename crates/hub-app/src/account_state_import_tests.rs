@@ -432,19 +432,27 @@ fn concurrent_restore_offers_keep_the_newest_backup_whatever_order_they_commit_i
         let newer_offer = scope.spawn(|| {
             restoring.offer_retrieved_backup_for_restore_with(&offers.newer, move || {
                 ready.send(()).unwrap();
-                newer_wait.recv().unwrap();
+                newer_wait
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("newer offer must be released within the bounded test");
             })
         });
         let ready = ready_tx.clone();
         let older_offer = scope.spawn(|| {
             restoring.offer_retrieved_backup_for_restore_with(&offers.older, move || {
                 ready.send(()).unwrap();
-                older_wait.recv().unwrap();
+                older_wait
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("older offer must be released within the bounded test");
             })
         });
-        // Both offers passed every check; neither has written.
-        ready_rx.recv().unwrap();
-        ready_rx.recv().unwrap();
+        // Both offers passed every check; neither has journaled its copy yet.
+        ready_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("first offer must reach the checked-before-commit boundary");
+        ready_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("second offer must reach the checked-before-commit boundary");
         newer_go.send(()).unwrap();
         let newer_kept = newer_offer.join().unwrap().unwrap();
         older_go.send(()).unwrap();
@@ -557,6 +565,21 @@ fn restore_offers_keep_equal_conflicting_older_and_foreign_copies_out() {
         .confirm_older_account_backup_for_restore(&offers.older, picked.ciphertext_hash)
         .unwrap();
     assert_eq!(confirmed.blob(), offers.older.as_slice());
+    // The journal now holds an older copy, but its known higher signed floor still binds
+    // that version's exact ciphertext. A conflicting higher offer cannot replace the pick.
+    assert!(
+        !restoring
+            .offer_retrieved_backup_for_restore(&conflicting)
+            .unwrap()
+    );
+    assert!(matches!(
+        restoring.stage_account_backup_for_restore(&conflicting),
+        Err(AccountBackupImportError::Conflict)
+    ));
+    assert_eq!(
+        held_restore_backup(restoring, owner),
+        Some(offers.older.clone())
+    );
     assert!(
         restoring
             .offer_retrieved_backup_for_restore(&offers.newer)
