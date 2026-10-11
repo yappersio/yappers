@@ -131,3 +131,117 @@ fn a_message_dated_an_hour_ahead_waits_for_its_time_and_then_shows() {
     assert_eq!(unread(&owner, room_id, channel_id), 3);
     assert_eq!(index::next_due(owner.app.store(), room_id).unwrap(), None);
 }
+
+/// Opens `author`'s writer lane, sends `text` dated `at_ms` and hands the
+/// lane to `reader`, which judges it.
+fn hand_over(
+    author: &TestAccount,
+    reader: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    text: &str,
+    at_ms: u64,
+) {
+    let rooms = author.app.scoped_rooms();
+    rooms
+        .ensure_writer_lane(author.device(), room_id, channel_id, 2_000)
+        .unwrap();
+    rooms
+        .send_text(author.device(), room_id, channel_id, text, at_ms)
+        .unwrap();
+    let lane = channel_lane(reader, room_id, channel_id, author.account_id());
+    move_writer_lane(
+        &author.app,
+        &reader.app,
+        room_id,
+        channel_id,
+        author.account_id(),
+        lane,
+    );
+}
+
+/// OR-3, no polling: with nothing held back the due-content task arms no
+/// timer -- an hour of virtual time passes without it waking once. A message
+/// held back arms it for when that message is due; one held back later but
+/// due earlier moves the timer earlier; one due later leaves it. The
+/// assertions read the timer the task armed, not what showed when.
+#[tokio::test(start_paused = true)]
+async fn the_due_timer_is_armed_only_for_held_content_and_moves_for_an_earlier_one() {
+    let owner = TestAccount::create("or3-timer-owner");
+    let member = TestAccount::create("or3-timer-member");
+    let third = TestAccount::create("or3-timer-third");
+    let (room_id, channel_id) = setup_shared_channel(&owner, &member, 1_000);
+    admit_to_shared_channel(&owner, &[&member], &third, room_id, channel_id, 1_100);
+    governance::set_admission_clock(&owner.app, NOW_MS);
+    let due_at = |created_at_ms: u64| Some(created_at_ms - ALLOWED_CLOCK_SKEW_MS);
+
+    let mut armed = owner.app.scoped_room_runtime.content_deadline();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let task = super::super::due_content::spawn(Arc::clone(&owner.app), cancel.clone());
+    armed
+        .changed()
+        .await
+        .expect("the task arms its first timer");
+    assert_eq!(*armed.borrow_and_update(), None, "nothing is held");
+    tokio::time::sleep(std::time::Duration::from_secs(3_600)).await;
+    assert!(
+        !armed.has_changed().unwrap(),
+        "an idle Space wakes the task never"
+    );
+
+    let wait_until = |expected: Option<u64>| {
+        let mut armed = armed.clone();
+        async move {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                armed.wait_for(|deadline| *deadline == expected),
+            )
+            .await
+            .expect("the timer moves")
+            .expect("the task runs");
+        }
+    };
+    hand_over(
+        &member,
+        &owner,
+        room_id,
+        channel_id,
+        "in an hour",
+        NOW_MS + HOUR_MS,
+    );
+    wait_until(due_at(NOW_MS + HOUR_MS)).await;
+
+    hand_over(
+        &third,
+        &owner,
+        room_id,
+        channel_id,
+        "in half an hour",
+        NOW_MS + HOUR_MS / 2,
+    );
+    wait_until(due_at(NOW_MS + HOUR_MS / 2)).await;
+
+    hand_over(
+        &member,
+        &owner,
+        room_id,
+        channel_id,
+        "in two hours",
+        NOW_MS + 2 * HOUR_MS,
+    );
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        *armed.borrow(),
+        due_at(NOW_MS + HOUR_MS / 2),
+        "a later hold leaves the timer where it is"
+    );
+    assert_eq!(
+        owner.app.scoped_room_runtime.earliest_content_due(),
+        Some(NOW_MS + HOUR_MS / 2)
+    );
+
+    cancel.cancel();
+    task.await.unwrap();
+}

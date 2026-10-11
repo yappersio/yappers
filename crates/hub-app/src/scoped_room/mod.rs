@@ -4194,13 +4194,6 @@ impl ScopedRoomUseCases {
         Ok(())
     }
 
-    /// OR-3: the rooms holding content back that is due at this device's
-    /// clock.
-    pub(super) fn due_content_rooms(&self) -> Result<Vec<RoomId>, ScopedRoomError> {
-        let now_ms = governance::content_clock_ms(&self.app)?;
-        Ok(self.app.scoped_room_runtime.content_due_rooms(now_ms))
-    }
-
     /// Commits one freshly authored operation and its companion channel
     /// objects (a `MESSAGE`'s own ciphertext) in one atomic batch. Thin
     /// wrapper around [`Self::commit_operations`] for the (still by far the
