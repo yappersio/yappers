@@ -97,6 +97,13 @@ impl VoiceLinkAuthority for TestAuthority {
     }
 }
 
+/// What Bob's router hands his handshake.
+type Inbound = InboundVoiceLink;
+
+/// BE-01: how long a stranger's inbound link may take from its admission to
+/// an authorized handshake.
+const STRANGER_DEADLINE: Duration = STRANGER_VOICE_LINK_DEADLINE;
+
 /// Alice dials, Bob listens, both in one voice channel of one room.
 struct Fixture {
     network: MemoryVoiceNetwork,
@@ -149,7 +156,24 @@ impl Fixture {
 
     async fn accept(&self) -> Result<VoiceLink, VoiceLinkError> {
         let transport = self.listener.accept().await?;
-        accept_voice_link(transport, &self.bob_capacity, &self.bob).await
+        let Some(inbound) = self.admit(transport, true) else {
+            return Err(VoiceLinkError::Refused {
+                reason: VoiceLinkCloseReason::BUSY,
+                detail: "Bob's router refused the link",
+            });
+        };
+        self.answer(inbound).await
+    }
+
+    /// BE-01: what Bob's router does with an inbound transport before any
+    /// handshake, for a member's endpoint (`known`) or a stranger's.
+    fn admit(&self, transport: Arc<dyn VoiceLinkTransport>, known: bool) -> Option<Inbound> {
+        self.bob_capacity.admit_inbound(transport, known)
+    }
+
+    /// Bob's side of the handshake on a link his router admitted.
+    async fn answer(&self, inbound: Inbound) -> Result<VoiceLink, VoiceLinkError> {
+        accept_voice_link(inbound, &self.bob).await
     }
 
     /// Alice's side and Bob's side of one attempt.
@@ -684,6 +708,117 @@ async fn a_device_at_its_link_cap_answers_busy() {
         fixture.dial().await,
         Err(VoiceLinkError::CapacityReached)
     ));
+}
+
+/// BE-01: a device at its link cap closes an inbound connection `BUSY` at
+/// once, before the peer opens any stream, instead of waiting for one.
+#[tokio::test(start_paused = true)]
+async fn a_device_at_its_link_cap_refuses_a_link_before_any_stream() {
+    let fixture = Fixture::new();
+    let _held: Vec<VoiceLinkPermit> = (0..MAX_VOICE_LINKS)
+        .map(|_| fixture.bob_capacity.try_acquire().unwrap())
+        .collect();
+    let dialed = fixture
+        .network
+        .dialer(fixture.alice_endpoint)
+        .dial(fixture.bob_addr.clone())
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let admitted = fixture.admit(fixture.listener.accept().await.unwrap(), true);
+    let answering = async {
+        if let Some(inbound) = admitted {
+            let _ = fixture.answer(inbound).await;
+        }
+        std::future::pending::<()>().await;
+    };
+    let closed = tokio::select! {
+        closed = dialed.closed() => closed,
+        () = answering => unreachable!(),
+    };
+    assert!(
+        started.elapsed() < Duration::from_millis(100),
+        "refused only after {:?}",
+        started.elapsed()
+    );
+    assert_eq!(closed.code, u32::from(VoiceLinkCloseReason::BUSY.code()));
+    assert_eq!(fixture.bob_capacity.held(), MAX_VOICE_LINKS);
+}
+
+/// BE-01: a stranger's link that never opens its stream holds no link place
+/// and is closed at the stranger's deadline.
+#[tokio::test(start_paused = true)]
+async fn a_link_that_never_opens_its_stream_is_dropped_at_its_deadline() {
+    let fixture = Fixture::new();
+    let dialed = fixture
+        .network
+        .dialer(fixture.alice_endpoint)
+        .dial(fixture.bob_addr.clone())
+        .await
+        .unwrap();
+    let inbound = fixture
+        .admit(fixture.listener.accept().await.unwrap(), false)
+        .unwrap();
+    let started = Instant::now();
+    let answering = fixture.answer(inbound);
+    tokio::pin!(answering);
+    let early = STRANGER_DEADLINE - Duration::from_millis(10);
+    assert!(
+        tokio::time::timeout(early, &mut answering).await.is_err(),
+        "the link ended before its deadline"
+    );
+    assert_eq!(fixture.bob_capacity.held(), 0);
+    assert!(answering.await.is_err());
+    assert!(
+        started.elapsed() <= STRANGER_DEADLINE + Duration::from_millis(10),
+        "dropped only after {:?}",
+        started.elapsed()
+    );
+    tokio::time::timeout(Duration::from_secs(1), dialed.closed())
+        .await
+        .expect("the stalled link's connection closes");
+    assert_eq!(fixture.bob_capacity.held(), 0);
+}
+
+/// BE-01: a stranger that opens its stream and sends only part of its hello
+/// holds no link place while Bob waits for the rest, and is closed at the
+/// stranger's deadline.
+#[tokio::test(start_paused = true)]
+async fn a_link_that_sends_part_of_its_hello_holds_no_link_place() {
+    let fixture = Fixture::new();
+    let dialed = fixture
+        .network
+        .dialer(fixture.alice_endpoint)
+        .dial(fixture.bob_addr.clone())
+        .await
+        .unwrap();
+    let (mut send, _recv) = dialed.open_bi().await.unwrap();
+    send.write_all(&[0x00, 0x01, 0x02]).await.unwrap();
+    let inbound = fixture
+        .admit(fixture.listener.accept().await.unwrap(), false)
+        .unwrap();
+    let started = Instant::now();
+    let answering = fixture.answer(inbound);
+    tokio::pin!(answering);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), &mut answering)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        fixture.bob_capacity.held(),
+        0,
+        "an unauthenticated peer holds a link place"
+    );
+    assert!(answering.await.is_err());
+    assert!(
+        started.elapsed() <= STRANGER_DEADLINE + Duration::from_millis(10),
+        "dropped only after {:?}",
+        started.elapsed()
+    );
+    tokio::time::timeout(Duration::from_secs(1), dialed.closed())
+        .await
+        .expect("the stalled link's connection closes");
 }
 
 #[tokio::test(start_paused = true)]

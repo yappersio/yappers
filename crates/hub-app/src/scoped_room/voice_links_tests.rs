@@ -37,8 +37,9 @@ use hub_net::{
     AuthenticatedTransportPeer, EndpointMode, HubTransportPath, MemoryNetwork, ScopedDialer,
     ScopedLink, ScopedListener, endpoint_addr_from_device_route, read_frame_generic,
     voice_link::{
-        MemoryVoiceNetwork, VoiceLink, VoiceLinkAuthority, VoiceLinkCapacity, VoiceLinkError,
-        VoiceLinkParticipant, VoiceLinkTransport, dial_voice_link,
+        MAX_PENDING_VOICE_LINKS, MemoryVoiceNetwork, VoiceLink, VoiceLinkAuthority,
+        VoiceLinkCapacity, VoiceLinkDialer, VoiceLinkError, VoiceLinkParticipant,
+        VoiceLinkTransport, dial_voice_link,
     },
     write_frame_generic,
 };
@@ -433,10 +434,15 @@ async fn wait_known(
 /// own endpoint, and whatever dials that endpoint reaches its voice links.
 fn attach_transport(network: &MemoryVoiceNetwork, account: &TestAccount) {
     let listener = network.listen(account.endpoint());
-    let (inbound, receiver) = mpsc::unbounded_channel();
+    let capacity = voice_links::voice_link_capacity(&account.app);
+    let (inbound, receiver) = mpsc::channel(MAX_PENDING_VOICE_LINKS);
     tokio::spawn(async move {
         while let Ok(link) = listener.accept().await {
-            if inbound.send(link).is_err() {
+            // As the router admits them: every test peer is a Space member.
+            let Some(link) = capacity.admit_inbound(link, true) else {
+                continue;
+            };
+            if inbound.send(link).await.is_err() {
                 return;
             }
         }
@@ -1791,4 +1797,38 @@ async fn voice_stays_clear_under_video_with_loss_and_a_throttle() {
 
     let _ = member_session.stop().await;
     let _ = owner_session.stop().await;
+}
+
+/// BE-01: once the router's channel closes, an inbound handshake still
+/// waiting for its peer is aborted and its connection closed at once,
+/// instead of running on to its deadline.
+#[tokio::test(start_paused = true)]
+async fn closing_the_voice_link_channel_closes_waiting_handshakes() {
+    let account = TestAccount::create("be01-drain").await;
+    let network = MemoryVoiceNetwork::new();
+    let listener = network.listen(account.endpoint());
+    let (inbound, receiver) = mpsc::channel(MAX_PENDING_VOICE_LINKS);
+    voice_links::attach_voice_link_transport(
+        &account.app,
+        network.dialer(account.endpoint()),
+        receiver,
+    );
+    let capacity = voice_links::voice_link_capacity(&account.app);
+    let remote = endpoint_addr_from_device_route(account.endpoint(), None).expect("a dialable id");
+    let dialed = network
+        .dialer(CoreEndpointId::from_bytes([0x5b; 32]))
+        .dial(remote)
+        .await
+        .expect("the stranger connects");
+    let link = listener.accept().await.expect("the link arrives");
+    let link = capacity
+        .admit_inbound(link, true)
+        .expect("the router admits it");
+    inbound.send(link).await.expect("the drain takes it");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    drop(inbound);
+    tokio::time::timeout(Duration::from_secs(1), dialed.closed())
+        .await
+        .expect("a waiting handshake outlived its router's channel");
 }

@@ -41,11 +41,11 @@ use hub_crypto::{
 use tokio::{
     io::AsyncWriteExt,
     sync::{Mutex as TokioMutex, watch},
-    time::{MissedTickBehavior, interval, timeout},
+    time::{MissedTickBehavior, interval, timeout, timeout_at},
 };
 
 use super::{
-    VoiceLinkCapacity, VoiceLinkPermit,
+    InboundVoiceLink, VoiceLinkCapacity, VoiceLinkPermit,
     transport::{VoiceLinkDatagramError, VoiceLinkDialer, VoiceLinkStats, VoiceLinkTransport},
     video::{SOUND_STREAM_PRIORITY, VIDEO_STREAM_PRIORITY, VideoSendStream},
 };
@@ -198,7 +198,14 @@ pub async fn dial_voice_link<A: VoiceLinkAuthority>(
         .try_acquire()
         .ok_or(VoiceLinkError::CapacityReached)?;
     let transport = dialer.dial(remote).await?;
-    let (mut send, mut recv) = transport.open_bi().await?;
+    let (mut send, mut recv) = match transport.open_bi().await {
+        Ok(streams) => streams,
+        Err(error) => {
+            let error = closed_busy(&*transport).await.unwrap_or(error.into());
+            transport.close(u32::from(VoiceLinkCloseReason::DONE.code()), CLOSE_LABEL);
+            return Err(error);
+        }
+    };
     match initiate(&*transport, &mut send, &mut recv, participant, authority).await {
         Ok((transcript, digest)) => Ok(VoiceLink::new(
             transport,
@@ -208,43 +215,70 @@ pub async fn dial_voice_link<A: VoiceLinkAuthority>(
             (send, recv),
             permit,
         )),
-        Err(error) => Err(abort(&*transport, &mut send, error).await),
+        Err(error) => {
+            let error = closed_busy(&*transport).await.unwrap_or(error);
+            Err(abort(&*transport, &mut send, error).await)
+        }
     }
 }
 
-/// Opens an inbound voice link as the responder. Beyond
-/// [`super::MAX_VOICE_LINKS`] held links it answers `BUSY` with a retry hint
-/// instead.
+/// BE-01: a responder at its link cap closes the connection `BUSY` before it
+/// takes any stream. The initiator reads that close as the refusal it is,
+/// with the retry hint the close frame of a later refusal carries.
+async fn closed_busy(transport: &dyn VoiceLinkTransport) -> Option<VoiceLinkError> {
+    let closed = timeout(Duration::ZERO, transport.closed()).await.ok()?;
+    (closed.code == u32::from(VoiceLinkCloseReason::BUSY.code())).then_some(
+        VoiceLinkError::ClosedByPeer {
+            reason: VoiceLinkCloseReason::BUSY,
+            retry_after_ms: Some(BUSY_RETRY_AFTER_MS),
+        },
+    )
+}
+
+/// Opens an inbound voice link its device admitted, as the responder, by the
+/// link's deadline ([`InboundVoiceLink::deadline`]): waiting for its stream
+/// and the whole handshake count against it, and a link that misses it is
+/// closed `TIMEOUT`. Only an authorized peer takes a place among the
+/// device's [`super::MAX_VOICE_LINKS`] links; beyond them it is answered
+/// `BUSY` with a retry hint.
 pub async fn accept_voice_link<A: VoiceLinkAuthority>(
-    transport: Arc<dyn VoiceLinkTransport>,
-    capacity: &VoiceLinkCapacity,
+    mut inbound: InboundVoiceLink,
     authority: &A,
 ) -> Result<VoiceLink, VoiceLinkError> {
-    let (mut send, mut recv) =
-        match timeout(VOICE_LINK_HANDSHAKE_TIMEOUT, transport.accept_bi()).await {
-            Ok(streams) => streams?,
-            Err(_) => {
-                let reason = VoiceLinkCloseReason::TIMEOUT;
-                transport.close(u32::from(reason.code()), CLOSE_LABEL);
-                return Err(GenericFrameIoError::ReadTimeout.into());
-            }
-        };
-    let Some(permit) = capacity.try_acquire() else {
-        let busy = refused(
-            VoiceLinkCloseReason::BUSY,
-            "this device holds its most voice links",
-        );
-        return Err(abort(&*transport, &mut send, busy).await);
+    let transport = inbound.transport();
+    let deadline = inbound.deadline();
+    let (mut send, mut recv) = match timeout_at(deadline, transport.accept_bi()).await {
+        Ok(streams) => streams?,
+        Err(_) => {
+            let reason = VoiceLinkCloseReason::TIMEOUT;
+            transport.close(u32::from(reason.code()), CLOSE_LABEL);
+            return Err(GenericFrameIoError::ReadTimeout.into());
+        }
     };
-    match respond(&*transport, &mut send, &mut recv, authority).await {
-        Ok((transcript, digest)) => Ok(VoiceLink::new(
-            transport,
-            VoiceLinkRole::RESPONDER,
-            transcript,
-            digest,
-            (send, recv),
-            permit,
-        )),
+    let responded = timeout_at(
+        deadline,
+        respond(
+            &*transport,
+            &mut send,
+            &mut recv,
+            inbound.capacity(),
+            authority,
+        ),
+    )
+    .await
+    .unwrap_or_else(|_| Err(GenericFrameIoError::ReadTimeout.into()));
+    match responded {
+        Ok((transcript, digest, permit)) => {
+            inbound.established();
+            Ok(VoiceLink::new(
+                transport,
+                VoiceLinkRole::RESPONDER,
+                transcript,
+                digest,
+                (send, recv),
+                permit,
+            ))
+        }
         Err(error) => Err(abort(&*transport, &mut send, error).await),
     }
 }
@@ -304,12 +338,22 @@ async fn initiate<A: VoiceLinkAuthority>(
     Ok((transcript, digest))
 }
 
+/// The responder's handshake. The authorized peer's link takes its place in
+/// `capacity` before the responder's proof goes out.
 async fn respond<A: VoiceLinkAuthority>(
     transport: &dyn VoiceLinkTransport,
     send: &mut ScopedSendStream,
     recv: &mut ScopedRecvStream,
+    capacity: &VoiceLinkCapacity,
     authority: &A,
-) -> Result<(VoiceLinkTranscript, VoiceLinkTranscriptDigest), VoiceLinkError> {
+) -> Result<
+    (
+        VoiceLinkTranscript,
+        VoiceLinkTranscriptDigest,
+        VoiceLinkPermit,
+    ),
+    VoiceLinkError,
+> {
     let now_ms = authority.now_ms();
     let initiator: VoiceLinkHello =
         read_message(recv, transport, VOICE_LINK_HANDSHAKE_TIMEOUT).await?;
@@ -345,6 +389,12 @@ async fn respond<A: VoiceLinkAuthority>(
         .admit_peer(transport.remote(), &transcript, VoiceLinkRole::RESPONDER)
         .await
         .map_err(|reason| refused(reason, "the initiator may not link"))?;
+    let permit = capacity.try_acquire().ok_or_else(|| {
+        refused(
+            VoiceLinkCloseReason::BUSY,
+            "this device holds its most voice links",
+        )
+    })?;
     let proof = sign_voice_link_proof(
         &participant.device,
         &transcript,
@@ -357,7 +407,7 @@ async fn respond<A: VoiceLinkAuthority>(
         transcript_digest: digest,
     };
     write_message(send, &ready, VOICE_LINK_HANDSHAKE_TIMEOUT).await?;
-    Ok((transcript, digest))
+    Ok((transcript, digest, permit))
 }
 
 /// Both hellos must name one room and one voice channel -- a peer in another
@@ -577,6 +627,7 @@ impl VoiceLink {
         (send, recv): (ScopedSendStream, ScopedRecvStream),
         permit: VoiceLinkPermit,
     ) -> Self {
+        transport.opened();
         Self {
             transport,
             role,

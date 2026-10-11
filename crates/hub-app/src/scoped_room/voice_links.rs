@@ -37,7 +37,11 @@
 //! router and hands its receiver here ([`attach_voice_link_transport`]); one
 //! task drains it for as long as the router lives and answers each link in
 //! a task of its own. One [`VoiceLinkCapacity`] per device counts dials and
-//! accepts together.
+//! accepts together, and (BE-01) the router admits every inbound link into
+//! it before anything is done for it ([`voice_link_capacity`]): each waits
+//! for its handshake among a bounded number of pending links, by a deadline,
+//! and the answers still running when the router's channel closes are
+//! aborted, which closes their connections.
 //!
 //! ## Authority
 //!
@@ -146,14 +150,14 @@ use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{
     AuthenticatedTransportPeer, HubTransportPath, ScopedLinkError, endpoint_addr_from_device_route,
     voice_link::{
-        VoiceLink, VoiceLinkAuthority, VoiceLinkCapacity, VoiceLinkDialer, VoiceLinkError,
-        VoiceLinkParticipant, VoiceLinkTransport, accept_voice_link, dial_voice_link,
+        InboundVoiceLink, VoiceLink, VoiceLinkAuthority, VoiceLinkCapacity, VoiceLinkDialer,
+        VoiceLinkError, VoiceLinkParticipant, accept_voice_link, dial_voice_link,
     },
 };
 use hub_room::ScopedVoiceStanding;
 use tokio::{
     sync::{broadcast, mpsc, watch},
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
     time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout},
 };
 use tokio_util::sync::CancellationToken;
@@ -589,14 +593,21 @@ pub(super) fn local_capacity(app: &Arc<HubApp>, forwarders: usize) -> u8 {
     reported_capacity(settings, relay.upload_estimate_bps, forwarders)
 }
 
+/// The device's voice link capacity, which its router admits inbound links
+/// into (`hub_net::voice_link::IrohVoiceLinkAcceptHandler::channel`) and its
+/// dials and accepts share.
+pub(crate) fn voice_link_capacity(app: &HubApp) -> VoiceLinkCapacity {
+    app.scoped_voice_links.capacity.clone()
+}
+
 /// Takes the account's voice link transport: `dialer` dials from its
-/// endpoint, and every link its router accepts arrives on `inbound`, which
+/// endpoint, and every link its router admits arrives on `inbound`, which
 /// one task drains for as long as the router lives. A later transport
 /// replaces this one; the dialer is forgotten once its router is gone.
 pub(crate) fn attach_voice_link_transport(
     app: &Arc<HubApp>,
     dialer: Arc<dyn VoiceLinkDialer>,
-    inbound: mpsc::UnboundedReceiver<Arc<dyn VoiceLinkTransport>>,
+    inbound: mpsc::Receiver<InboundVoiceLink>,
 ) {
     let transport = {
         let mut state = app.scoped_voice_links.state();
@@ -625,29 +636,39 @@ pub(super) fn set_media_flags(app: &HubApp, muted: bool, deafened: bool) {
     }
 }
 
-/// Answers every inbound link of one transport, each in a task of its own,
-/// until its router closes the channel.
+/// Answers every inbound link of one transport, each in a task of its own
+/// that ends by the link's deadline, until its router closes the channel;
+/// the answers still running then are aborted, closing their links.
 async fn drain_inbound(
     app: Weak<HubApp>,
     transport: u64,
-    mut inbound: mpsc::UnboundedReceiver<Arc<dyn VoiceLinkTransport>>,
+    mut inbound: mpsc::Receiver<InboundVoiceLink>,
 ) {
-    while let Some(connection) = inbound.recv().await {
-        let Some(strong) = app.upgrade() else {
-            return;
-        };
-        let capacity = strong.scoped_voice_links.capacity.clone();
-        drop(strong);
-        let authority = ScopedVoiceLinkAuthority { app: app.clone() };
-        tokio::spawn(async move {
-            match accept_voice_link(connection, &capacity, &authority).await {
-                Ok(link) => authority.deliver(link),
-                Err(error) => {
-                    tracing::debug!(?error, "scoped voice links: an inbound link did not open");
+    let mut answering = JoinSet::new();
+    loop {
+        tokio::select! {
+            link = inbound.recv() => {
+                let Some(link) = link else { break };
+                if app.strong_count() == 0 {
+                    return;
                 }
+                let authority = ScopedVoiceLinkAuthority { app: app.clone() };
+                answering.spawn(async move {
+                    match accept_voice_link(link, &authority).await {
+                        Ok(link) => authority.deliver(link),
+                        Err(error) => {
+                            tracing::debug!(
+                                ?error,
+                                "scoped voice links: an inbound link did not open"
+                            );
+                        }
+                    }
+                });
             }
-        });
+            Some(_) = answering.join_next(), if !answering.is_empty() => {}
+        }
     }
+    drop(answering);
     if let Some(app) = app.upgrade() {
         let mut state = app.scoped_voice_links.state();
         if state

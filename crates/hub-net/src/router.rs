@@ -22,7 +22,7 @@ use tokio::time::timeout;
 use crate::{
     AuthorityTransferResources, BlobProtocol, HubConnection, HubConnectionEvent,
     HubConnectionEvents, ProtocolResourceError, ProtocolRuntime,
-    voice_link::IrohVoiceLinkAcceptHandler,
+    voice_link::{IrohVoiceLinkAcceptHandler, VOICE_LINK_HANDSHAKE_TIMEOUT},
 };
 
 const HANDSHAKE_ADMISSION_WINDOW: Duration = Duration::from_secs(1);
@@ -505,7 +505,9 @@ impl HubRouterBuilder {
     /// bare Iroh connection: a voice link lives as long as its participants
     /// stay in the channel, holds its own per-device link cap
     /// ([`crate::voice_link::VoiceLinkCapacity`]) and needs the connection's
-    /// datagrams and path. One registration per builder.
+    /// datagrams and path. BE-01: the handler admits each connection before
+    /// anything is done for it, a peer the router's known peers do not name
+    /// into the strangers' share. One registration per builder.
     pub fn accept_voice_link(
         mut self,
         handler: IrohVoiceLinkAcceptHandler,
@@ -513,6 +515,10 @@ impl HubRouterBuilder {
         if self.voice_link_registered {
             return Err(HubRouterBuildError::DuplicateVoiceLinkProtocol);
         }
+        let handler = AdmittedVoiceLinks {
+            inner: handler,
+            admission: Arc::clone(&self.admission),
+        };
         let handler = NotesPeerSpeaks::new(self.local_endpoint_id, ALPN_VOICE_LINK, handler);
         self.inner = self.inner.accept(ALPN_VOICE_LINK, handler);
         self.voice_link_registered = true;
@@ -577,6 +583,41 @@ impl ProtocolHandler for DeclineUnserved {
             iroh::endpoint::VarInt::from_u32(INBOUND_ENDED_CLOSE_CODE),
             b"protocol not served now",
         );
+        Ok(())
+    }
+}
+
+/// The voice link ALPN's handler (BE-01): the TLS handshake gets the voice
+/// handshake's bound, and each connection is admitted as known when the
+/// router's known peers (R-NET-1), read at that moment, name its endpoint.
+#[derive(Debug)]
+struct AdmittedVoiceLinks {
+    inner: IrohVoiceLinkAcceptHandler,
+    admission: Arc<Mutex<HandshakeAdmission>>,
+}
+
+impl ProtocolHandler for AdmittedVoiceLinks {
+    async fn on_accepting(
+        &self,
+        accepting: Accepting,
+    ) -> Result<Connection, iroh::protocol::AcceptError> {
+        timeout(VOICE_LINK_HANDSHAKE_TIMEOUT, accepting)
+            .await
+            .map_err(|_| {
+                iroh::protocol::AcceptError::from_err(ProtocolResourceError::AcceptTimeout)
+            })
+            .and_then(|result| result.map_err(iroh::protocol::AcceptError::from_err))
+    }
+
+    async fn accept(&self, connection: Connection) -> Result<(), iroh::protocol::AcceptError> {
+        let known = self
+            .admission
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .known
+            .clone();
+        let known = known.contains(&connection.remote_id());
+        self.inner.accept_admitted(connection, known).await;
         Ok(())
     }
 }
