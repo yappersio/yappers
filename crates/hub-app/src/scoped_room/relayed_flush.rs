@@ -14,13 +14,20 @@
 //! waker and flushes a last time. It waits on no channel, so a runtime
 //! shutting down never leaves it spinning.
 //!
-//! What a session acknowledges with `OpsAdmitted` is therefore admitted,
-//! and durable only within the flush window: a crash inside it loses the
-//! relayed commits not flushed yet, and their authors show delivered for
-//! them until anti-entropy brings them back from a peer. The decrypt
-//! worker's deferred index commits count as relayed commits too.
+//! SP-4: a crash inside the flush window loses the relayed commits not
+//! flushed yet, so nothing that makes their authors show "Delivered" leaves
+//! this device before the flush that holds them: a session's `OpsAdmitted`,
+//! a heads round of its peer's writer lanes and a heads digest wait in its
+//! writer queue ([`DurabilityGate`], `super::writer`) until the flusher
+//! publishes that the relayed commits made before they were queued are on
+//! disk. Flushes stay batched: evidence waits for the next one, at most
+//! [`RELAYED_FLUSH_INTERVAL`]. Anti-entropy brings back what a crash lost.
+//! The decrypt worker's deferred index commits count as relayed commits too.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use hub_store::RelayedFlushWaker;
 use tokio::{
@@ -69,24 +76,94 @@ async fn run(
     flush(&app).await;
 }
 
-/// Puts `app`'s relayed admissions on disk if any wait. A failure is logged
-/// and left for the next tick; the relayed operations stay admitted either
-/// way.
+/// Puts `app`'s relayed admissions on disk if any wait, then publishes how
+/// many are on disk (SP-4) -- also when another durable commit put them
+/// there. A failure is logged and left for the next tick; the relayed
+/// operations stay admitted either way.
 async fn flush(app: &Arc<HubApp>) {
-    if app.store().relayed_dirty_since().is_none() {
-        return;
+    if app.store().relayed_dirty_since().is_some() {
+        let flushing = Arc::clone(app);
+        let task = tokio::task::spawn_blocking(move || flushing.store().flush_relayed_admissions());
+        match task.await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => tracing::warn!(
+                ?error,
+                "relayed flush: putting relayed admissions on disk failed; trying again later"
+            ),
+            Err(error) => tracing::warn!(
+                ?error,
+                "relayed flush: the flush task ended early; trying again later"
+            ),
+        }
     }
-    let flushing = Arc::clone(app);
-    let task = tokio::task::spawn_blocking(move || flushing.store().flush_relayed_admissions());
-    match task.await {
-        Ok(Ok(_)) => {}
-        Ok(Err(error)) => tracing::warn!(
-            ?error,
-            "relayed flush: putting relayed admissions on disk failed; trying again later"
-        ),
-        Err(error) => tracing::warn!(
-            ?error,
-            "relayed flush: the flush task ended early; trying again later"
-        ),
+    publish_durable(app);
+}
+
+/// SP-4: publishes how many of `app`'s relayed commits are on disk now.
+pub(super) fn publish_durable(app: &HubApp) {
+    let (_, durable) = app.store().relayed_commit_counts();
+    app.scoped_room_runtime.publish_relayed_durable(durable);
+}
+
+/// SP-4: what a session's writer queue asks before delivery evidence leaves
+/// (`super::writer`): how many relayed commits the store made, how many are
+/// on disk, and a wait for more of them to be. Holds the app weakly, so a
+/// writer task never keeps it alive.
+pub(super) struct DurabilityGate {
+    app: Weak<HubApp>,
+}
+
+impl DurabilityGate {
+    pub(super) fn new(app: &Arc<HubApp>) -> Self {
+        Self {
+            app: Arc::downgrade(app),
+        }
+    }
+
+    /// The relayed commits a frame queued now waits for -- every one made so
+    /// far -- or `None` while every one is on disk, or the app is gone.
+    pub(super) fn mark(&self) -> Option<u64> {
+        let app = self.app.upgrade()?;
+        let (committed, durable) = app.store().relayed_commit_counts();
+        (committed > durable).then_some(committed)
+    }
+
+    /// How many relayed commits are on disk; with the app gone, every one
+    /// there will ever be.
+    pub(super) fn durable(&self) -> u64 {
+        self.app
+            .upgrade()
+            .map_or(u64::MAX, |app| app.store().relayed_commit_counts().1)
+    }
+
+    /// Waits until `mark` relayed commits are on disk: the flusher's next
+    /// flush publishes it. With no flusher registered -- a session run
+    /// outside a session runtime -- this flushes itself, at most once per
+    /// [`RELAYED_FLUSH_INTERVAL`] after a failure. Returns at once with the
+    /// app gone.
+    pub(super) async fn reached(&self, mark: u64) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if app.store().relayed_flusher_registered() {
+            let mut published = app.scoped_room_runtime.relayed_durable();
+            drop(app);
+            let _ = published.wait_for(|durable| *durable >= mark).await;
+            return;
+        }
+        let flushing = Arc::clone(&app);
+        drop(app);
+        let flushed =
+            tokio::task::spawn_blocking(move || flushing.store().flush_relayed_admissions()).await;
+        if !matches!(flushed, Ok(Ok(_))) {
+            tracing::warn!(
+                ?flushed,
+                "relayed flush: a flush for delivery evidence failed; trying again later"
+            );
+            tokio::time::sleep(RELAYED_FLUSH_INTERVAL).await;
+        }
+        if let Some(app) = self.app.upgrade() {
+            publish_durable(&app);
+        }
     }
 }

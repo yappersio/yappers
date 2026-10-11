@@ -143,6 +143,35 @@ impl TestAccount {
         // before reopening; `device` (and the endpoint node it came from)
         // is already dropped by the destructuring above.
         drop(app);
+        Self::reopen(dir, password, now_ms).await
+    }
+
+    /// SP-4: [`Self::restart`] after a crash rather than a clean exit. The
+    /// app goes on a thread that is panicking, so its store's database
+    /// writes nothing as it closes -- redb skips its closing commit and
+    /// header -- and what was committed without waiting for the disk is
+    /// lost, as a killed process loses it.
+    async fn crash_and_restart(self, now_ms: u64) -> Self {
+        let TestAccount {
+            dir,
+            password,
+            app,
+            device,
+            ..
+        } = self;
+        drop(device);
+        assert_eq!(Arc::strong_count(&app), 1, "nothing else holds the app");
+        let crashed = std::thread::spawn(move || {
+            let _app = app;
+            panic!("simulated crash: the app goes without closing its store");
+        })
+        .join();
+        assert!(crashed.is_err());
+        Self::reopen(dir, password, now_ms).await
+    }
+
+    /// Opens the account kept in `dir` again, unlocked with `password`.
+    async fn reopen(dir: tempfile::TempDir, password: String, now_ms: u64) -> Self {
         let app = Arc::new(HubApp::open(Some(dir.path())).expect("reopen app"));
         let identity = app
             .store()
@@ -4083,6 +4112,138 @@ async fn own_message_turns_delivered_once_the_peer_admits_it() {
         .expect("the member holds the owner's message");
     assert_eq!(member_view.delivery, None);
     assert!(!owner_handle.is_finished() && !member_handle.is_finished());
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
+
+/// Starts a sync session between `member` (dialing) and `owner` over a
+/// fresh memory network, both ends running; returns their handles once the
+/// opening round settled.
+async fn connect(
+    owner: &TestAccount,
+    member: &TestAccount,
+    room_id: RoomId,
+    seeds: (u8, u8),
+    now_ms: u64,
+) -> (sync::ScopedSyncHandle, sync::ScopedSyncHandle) {
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, seeds.0, seeds.1).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            now_ms
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), now_ms),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+        member.device_arc(),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+        owner.device_arc(),
+    );
+    settle().await;
+    (owner_handle, member_handle)
+}
+
+/// SP-4: the member holds the owner's message as soon as it admits it, but
+/// what would make the owner show it delivered -- its `OpsAdmitted`, its
+/// heads, an equal digest -- waits until the relayed commit holding it is on
+/// the member's disk. Its flusher is registered and never flushes here, so
+/// through two anti-entropy rounds the owner still reads "Sent". The member
+/// then crashes before any flush: the message is lost with the commit, and
+/// after the restart the next session brings it back from the owner, which
+/// shows it delivered once the member's copy is on disk.
+#[tokio::test(start_paused = true)]
+async fn delivered_waits_for_the_receivers_flush_and_a_crash_before_it_resyncs() {
+    let owner = TestAccount::create("sp4-owner-1").await;
+    let member = TestAccount::create("sp4-member-1").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+    let parked: hub_store::RelayedFlushWaker = Arc::new(|| {});
+    member
+        .app
+        .store()
+        .set_relayed_flush_waker(Arc::clone(&parked));
+
+    let (owner_handle, member_handle) = connect(&owner, &member, room_id, (172, 173), 2_000).await;
+    tokio::time::timeout(
+        DELIVERY_BOUND,
+        wait_for(|| {
+            member
+                .app
+                .scoped_rooms()
+                .channels(room_id)
+                .is_ok_and(|channels| {
+                    channels
+                        .iter()
+                        .any(|summary| summary.channel_id == channel_id)
+                })
+        }),
+    )
+    .await
+    .expect("the member syncs the channel");
+    // What the member holds so far is on its disk, as a flush would leave it.
+    member.app.store().flush_relayed_admissions().unwrap();
+    super::relayed_flush::publish_durable(&member.app);
+    settle().await;
+    let _ = sync::take_written_frames();
+
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "tick", 2_500)
+        .expect("owner sends text");
+    tokio::time::timeout(
+        DELIVERY_BOUND,
+        wait_for(|| message_view(&member, room_id, channel_id, sent.operation_id).is_some()),
+    )
+    .await
+    .expect("the member admits the message");
+    tokio::time::sleep(sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL * 2 + Duration::from_secs(1)).await;
+    assert!(
+        member.app.store().relayed_dirty_since().is_some(),
+        "the message is not on the member's disk yet"
+    );
+    assert_eq!(
+        message_view(&owner, room_id, channel_id, sent.operation_id)
+            .expect("the owner reads its message")
+            .delivery,
+        Some(ScopedMessageDelivery::Sent),
+        "nothing told the owner its message is delivered"
+    );
+    assert_eq!(sync::take_written_frames().ops_admitted, 0);
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+    settle().await;
+    let member = member.crash_and_restart(3_000).await;
+    assert!(
+        message_view(&member, room_id, channel_id, sent.operation_id).is_none(),
+        "the crash lost the relayed commit"
+    );
+
+    let (owner_handle, member_handle) = connect(&owner, &member, room_id, (174, 175), 3_000).await;
+    tokio::time::timeout(
+        DELIVERY_BOUND,
+        wait_for(|| message_view(&member, room_id, channel_id, sent.operation_id).is_some()),
+    )
+    .await
+    .expect("the member gets the message back from the owner");
+    tokio::time::timeout(
+        DELIVERY_BOUND,
+        wait_for(|| reads_delivered(&owner, room_id, channel_id, sent.operation_id)),
+    )
+    .await
+    .expect("the owner shows it delivered once the member holds it on disk");
 
     let _ = member_handle.stop().await;
     let _ = owner_handle.stop().await;

@@ -33,6 +33,12 @@
 //!    exactly this device's heads of the topic, those of the local account's
 //!    lanes in it among them, and their causal past.
 //!
+//! SP-4: a device sends none of these three to a peer of another account
+//! before what it names is on its disk: a relayed admission reaches the disk
+//! only with the relayed flusher's next flush, and the frame waits for it in
+//! the session's writer queue (`super::writer`). So "delivered" means a
+//! device of another account holds the message durably.
+//!
 //! ## Watermarks
 //!
 //! A device's operations in one lane form a chain: `author_seq` counts up per

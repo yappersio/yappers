@@ -271,6 +271,8 @@ export interface ActivityItemSnapshot {
     lastAttemptAtMs: number | null;
     nextRetryAtMs: number | null;
     terminalAtMs: number | null;
+    /** DM-7: a mailbox of the peer accepted a copy of the newest revision; no receipt yet. */
+    mailboxStored?: boolean;
   } | null;
   /** Derived query facts; optional only for controlled legacy fixtures. New native rows always include it. */
   issue?: ActivityDeliveryIssue;

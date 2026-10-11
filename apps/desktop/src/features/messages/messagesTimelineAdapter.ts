@@ -11,7 +11,6 @@ import type {
   PacketDeliveryResponse,
 } from "../../bridge/backend";
 import {
-  directDeliveryTick,
   tickOffersRetry,
   type DeliveryTickState,
 } from "../../shared/ui/composite/deliveryTickModel";
@@ -20,6 +19,7 @@ import {
   localDayKey,
 } from "../../shared/ui/composite/messageGrouping";
 import { projectMessageDelivery } from "./deliveryProjector";
+import { projectedDirectTick, type DirectDeliveryLabel } from "./directDeliveryState";
 import {
   chronologicalMessages,
   compareDecimalStrings,
@@ -211,9 +211,11 @@ export function messageTimeFormat(localeTag: string): Intl.DateTimeFormat {
   });
 }
 
-/** One own message's delivery, as the row shows it: the tick and the actions it offers. */
+/** One own message's delivery, as the row shows it: the tick, its label and the actions it offers. */
 export interface DirectDeliveryView {
   tick: DeliveryTickState;
+  /** The state the tick names (DM-7). */
+  label: DirectDeliveryLabel;
   /** Retry and Cancel are offered (the projection's own eligibility). */
   actionable: boolean;
 }
@@ -247,12 +249,12 @@ export function directDeliveryView(
     activity.get(`d:${message.peerAccountId}:${message.deliveryId}`) ??
     activity.get(`p:${message.peerAccountId}:${message.packetId}`);
   const projection = projectMessageDelivery(message, response, match === undefined ? [] : [match]);
-  if (projection.kind === "sent") return { tick: "sent", actionable: false };
-  const tick = directDeliveryTick(projection.kind);
+  const tick = projectedDirectTick(projection.kind);
   if (tick === null) return null;
   return {
-    tick,
-    actionable: tickOffersRetry(tick, projection.retryEligible),
+    tick: tick.state,
+    label: tick.label,
+    actionable: projection.kind !== "sent" && tickOffersRetry(tick.state, projection.retryEligible),
   };
 }
 

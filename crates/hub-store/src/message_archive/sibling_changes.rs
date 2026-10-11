@@ -326,6 +326,31 @@ pub(super) fn copied_tombstone_in_write(
         .transpose()
 }
 
+/// PM-16: drops a sibling's copied delete of `target`, a DM arriving incoming from `peer`, when
+/// it was written while this account blocked `peer`. Only a DM's author deletes it for everyone,
+/// so the delete was the peer's, and the block rule ignores it as the packet ingress would.
+pub(super) fn drop_blocked_copied_delete_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+) -> Result<(), MessageArchiveStoreError> {
+    let Some(tombstone) = copied_tombstone_in_write(write, account, target)? else {
+        return Ok(());
+    };
+    if tombstone.peer_account_id == peer
+        && crate::account_blocks::sent_while_blocked_in_write(
+            write,
+            account,
+            peer,
+            tombstone.deleted_at_ms,
+        )?
+    {
+        super::copied_tombstones::drop_in_write(write, account, peer, target)?;
+    }
+    Ok(())
+}
+
 pub(super) fn suppressed_in_write(
     write: &redb::WriteTransaction,
     account: AccountId,
@@ -611,6 +636,17 @@ impl MessageArchiveRepository<'_> {
         if hinted.is_some_and(|hint| hint != direction) {
             return Err(MessageArchiveStoreError::DeliveryConflict);
         }
+        // PM-16: the peer's edit written while this account blocked it is never applied.
+        if direction == LocalMessageDirection::Incoming
+            && crate::account_blocks::sent_while_blocked_in_write(
+                &write,
+                account,
+                peer,
+                body.edited_at_ms,
+            )?
+        {
+            return Ok(false);
+        }
         if super::changes::copied_edit_is_replay_in_write(
             &write, device, account, peer, direction, body,
         )? {
@@ -741,6 +777,20 @@ impl MessageArchiveRepository<'_> {
             if body.deleted_at_ms <= tombstone.deleted_at_ms {
                 return Ok(false);
             }
+        }
+        // PM-16: a delete of the peer's DM is the peer's; written while this account blocked
+        // it, it is never applied. One of a DM not held yet is judged once the DM arrives
+        // (`drop_blocked_copied_delete_in_write`).
+        if record_in_write(&write, account, body.target)?
+            .is_some_and(|(message, _)| message.direction() == LocalMessageDirection::Incoming)
+            && crate::account_blocks::sent_while_blocked_in_write(
+                write,
+                account,
+                peer,
+                body.deleted_at_ms,
+            )?
+        {
+            return Ok(false);
         }
         let mut known_author = None;
         if let Some((message, bytes)) = record_in_write(&write, account, body.target)? {

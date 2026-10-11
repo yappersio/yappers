@@ -42,7 +42,7 @@ use hub_core::{
 use hub_crypto::ChannelEpochKey;
 use hub_room::{AcceptedRoomAccountAuthority, GovernanceState, VerifiedRoomScopedOperation};
 use hub_store::{RoomScopedAdmissionObject, RoomScopedRoomOrigin, Store};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring, gossip, index, projection};
 use crate::HubApp;
@@ -602,6 +602,19 @@ pub(crate) struct ScopedRoomRuntime {
     /// ADR 0055 plan slice S46g: per room, how many operations its pending
     /// buffer ever dropped unadmitted; see [`Self::pending_drops`].
     pending_drops: Mutex<BTreeMap<RoomId, u64>>,
+    /// OR-3: per room, the earliest signed time of the content its index
+    /// holds back as dated ahead, as far as this app knows; see
+    /// [`Self::note_content_due`].
+    content_due: Mutex<BTreeMap<RoomId, u64>>,
+    /// OR-3: wakes the due-content task when content is held back earlier
+    /// than its timer; see [`Self::note_content_due`].
+    content_due_wake: Notify,
+    /// OR-3: the timer the due-content task armed last; see
+    /// [`Self::publish_content_deadline`].
+    content_deadline: watch::Sender<Option<u64>>,
+    /// SP-4: how many of the store's relayed commits are on disk, as the
+    /// relayed flusher last found; see [`Self::relayed_durable`].
+    relayed_durable: watch::Sender<u64>,
     /// ADR 0055 plan slice S37c: the local account's Space directory, folded
     /// from the account view it was read from; see
     /// [`super::ScopedRoomUseCases::space_directory`].
@@ -1182,6 +1195,114 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         drops.get(&room_id).copied().unwrap_or(0)
+    }
+
+    /// SP-4: publishes `durable`, how many of the store's relayed commits are
+    /// on disk now, waking every session holding delivery evidence back
+    /// (`super::writer`). It never goes down.
+    pub(super) fn publish_relayed_durable(&self, durable: u64) {
+        self.relayed_durable.send_if_modified(|published| {
+            let moved = durable > *published;
+            *published = (*published).max(durable);
+            moved
+        });
+    }
+
+    /// SP-4: how many of the store's relayed commits are on disk, as last
+    /// published, and every later publication.
+    pub(super) fn relayed_durable(&self) -> watch::Receiver<u64> {
+        self.relayed_durable.subscribe()
+    }
+
+    /// OR-3: `room_id`'s index holds content back until `created_at_ms`
+    /// (`super::index::ContentStanding::NotDue`): the room's earliest such
+    /// time is kept, so a release runs once it is due. One earlier than every
+    /// held time so far wakes the due-content task to move its timer
+    /// (`super::due_content`).
+    pub(super) fn note_content_due(&self, room_id: RoomId, created_at_ms: u64) {
+        let earlier = {
+            let mut due = self
+                .content_due
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let earliest = due.values().min().copied();
+            due.entry(room_id)
+                .and_modify(|held| *held = (*held).min(created_at_ms))
+                .or_insert(created_at_ms);
+            earliest.is_none_or(|earliest| created_at_ms < earliest)
+        };
+        if earlier {
+            self.content_due_wake.notify_one();
+        }
+    }
+
+    /// OR-3: the earliest time any room holds content back until, `None`
+    /// while none holds any.
+    pub(super) fn earliest_content_due(&self) -> Option<u64> {
+        self.content_due
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .min()
+            .copied()
+    }
+
+    /// OR-3: what wakes the due-content task when content is held back
+    /// earlier than its timer (`super::due_content`).
+    pub(super) fn content_due_wake(&self) -> &Notify {
+        &self.content_due_wake
+    }
+
+    /// OR-3: the due-content task armed its timer for `deadline_ms`, or none
+    /// for `None`; every arming is published, an unchanged one included.
+    pub(super) fn publish_content_deadline(&self, deadline_ms: Option<u64>) {
+        self.content_deadline.send_replace(deadline_ms);
+    }
+
+    /// Test-only: every timer the due-content task arms, as it arms it.
+    #[cfg(test)]
+    pub(super) fn content_deadline(&self) -> watch::Receiver<Option<u64>> {
+        self.content_deadline.subscribe()
+    }
+
+    /// OR-3: `room_id`'s earliest held-back time as the store gives it after
+    /// a release, `None` once it holds none.
+    pub(super) fn set_content_due(&self, room_id: RoomId, created_at_ms: Option<u64>) {
+        let mut due = self
+            .content_due
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match created_at_ms {
+            Some(created_at_ms) => {
+                due.insert(room_id, created_at_ms);
+            }
+            None => {
+                due.remove(&room_id);
+            }
+        }
+    }
+
+    /// OR-3: whether `room_id` holds content back that is due at `now_ms`:
+    /// dated at most `ALLOWED_CLOCK_SKEW_MS` past it.
+    pub(super) fn content_due_by(&self, room_id: RoomId, now_ms: u64) -> bool {
+        let bound = now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+        self.content_due
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&room_id)
+            .is_some_and(|earliest| *earliest <= bound)
+    }
+
+    /// OR-3: the rooms holding content back that is due at `now_ms`.
+    pub(super) fn content_due_rooms(&self, now_ms: u64) -> Vec<RoomId> {
+        let bound = now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+        self.content_due
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(_, earliest)| **earliest <= bound)
+            .map(|(room_id, _)| *room_id)
+            .collect()
     }
 
     /// ADR 0055 plan slice S37g: remembers how this device's last digest

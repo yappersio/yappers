@@ -1200,6 +1200,9 @@ pub(crate) struct ScopedRoomSessionRuntime {
     /// ADR 0055 plan slice PB-B: the task putting what these sessions admit
     /// on disk (`super::relayed_flush`).
     relayed_flush: JoinHandle<()>,
+    /// OR-3: the task showing content dated ahead once it is due
+    /// (`super::due_content`).
+    due_content: JoinHandle<()>,
 }
 
 /// A bounded explicit service pin spanning the caller's ensure/permit handoff.
@@ -1311,6 +1314,7 @@ impl ScopedRoomSessionRuntime {
         let task_cancel = cancel.clone();
         let (commands_tx, commands_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         let relayed_flush = super::relayed_flush::spawn(Arc::clone(&app), cancel.clone());
+        let due_content = super::due_content::spawn(Arc::clone(&app), cancel.clone());
         let client_app = Arc::downgrade(&app);
         let join = tokio::spawn(run(
             app,
@@ -1332,6 +1336,7 @@ impl ScopedRoomSessionRuntime {
                 app: client_app,
             },
             relayed_flush,
+            due_content,
         }
     }
 
@@ -1342,8 +1347,10 @@ impl ScopedRoomSessionRuntime {
         self.cancel.cancel();
         let sessions = self.join.await;
         let flush = self.relayed_flush.await;
+        let due = self.due_content.await;
         sessions
             .and(flush)
+            .and(due)
             .map_err(|_join_error| ScopedRoomSessionRuntimeError::TaskPanicked)
     }
 }

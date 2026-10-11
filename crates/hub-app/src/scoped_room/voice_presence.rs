@@ -57,9 +57,15 @@
 //! supersession is checked first, so a copy already held is never verified
 //! again. A valid new state replaces its account's -- ending this device's
 //! own participation when it is another device of the same account -- and is
-//! forwarded to every session of every other peer that may read the channel
-//! (its topic's neighbours, [`gossip::GossipReaders`]), never back to the
-//! peer it came from. Every presence frame travels on the writer
+//! forwarded to every other session whose peer may read the channel (its
+//! topic's neighbours, [`gossip::GossipReaders`]), never back over the
+//! session it came on. The other devices of the account it came from are
+//! forwarded it too: each holds a book of its own, and one may hold no
+//! session with the device that sent it -- the session runtime keeps one
+//! sibling session per Space -- so it sees its own account's call, and the
+//! takeover a newer participation means, only through a member of another
+//! account. A copy reaching a device that holds it already is not taken, so
+//! nothing goes round. Every presence frame travels on the writer
 //! queue's control class and is dropped past its budget like any control
 //! frame; the next heartbeat repeats what it carried.
 //!
@@ -435,12 +441,26 @@ impl RoomPresence {
         self.held.insert(account_id, held);
     }
 
-    /// The writer queue of every live session of every peer but `except`
-    /// that may read `topic`.
-    fn readers_of(&self, topic: &RoomScopeId, except: Option<AccountId>) -> Vec<WriterQueue> {
-        self.session_queues(topic, except)
+    /// The writer queue of every live session whose peer may read `topic`.
+    fn readers_of(&self, topic: &RoomScopeId) -> Vec<WriterQueue> {
+        self.session_queues(topic, None)
             .into_iter()
             .map(|(_, queue)| queue)
+            .collect()
+    }
+
+    /// The writer queue of every live session but `except_session` whose
+    /// peer may read `topic`: where a state another session brought goes on,
+    /// the other devices of its sender's account included (see the module
+    /// doc's "Sessions").
+    fn readers_but_session(&self, topic: &RoomScopeId, except_session: u64) -> Vec<WriterQueue> {
+        self.sessions
+            .iter()
+            .rev()
+            .filter(|session| {
+                session.id != except_session && session.readers.reads(session.peer, topic)
+            })
+            .filter_map(|session| session.queue.upgrade())
             .collect()
     }
 
@@ -675,7 +695,7 @@ impl ScopedVoicePresence {
                 effects.changed.entry(left_room_id).or_default(),
             );
             effects.outgoing.push(Outgoing {
-                queues: room.readers_of(&left_topic, None),
+                queues: room.readers_of(&left_topic),
                 frames,
             });
             room.wake();
@@ -691,7 +711,7 @@ impl ScopedVoicePresence {
             topic,
         }));
         effects.outgoing.push(Outgoing {
-            queues: room.readers_of(&topic, None),
+            queues: room.readers_of(&topic),
             frames,
         });
         room.wake();
@@ -721,7 +741,7 @@ impl ScopedVoicePresence {
         let frames = state_frames(topic, std::slice::from_ref(&leaving));
         room.hold(leaving, topic, effects.changed.entry(room_id).or_default());
         effects.outgoing.push(Outgoing {
-            queues: room.readers_of(&topic, None),
+            queues: room.readers_of(&topic),
             frames,
         });
         room.wake();
@@ -768,7 +788,7 @@ impl ScopedVoicePresence {
         let frames = state_frames(topic, std::slice::from_ref(&next));
         room.hold(next, topic, changed);
         effects.outgoing.push(Outgoing {
-            queues: room.readers_of(&topic, None),
+            queues: room.readers_of(&topic),
             frames,
         });
         room.wake();
@@ -817,7 +837,7 @@ impl ScopedVoicePresence {
         let frames = state_frames(topic, std::slice::from_ref(&next));
         room.hold(next, topic, effects.changed.entry(room_id).or_default());
         effects.outgoing.push(Outgoing {
-            queues: room.readers_of(&topic, None),
+            queues: room.readers_of(&topic),
             frames,
         });
         room.wake();
@@ -891,7 +911,7 @@ impl ScopedVoicePresence {
                         let frames = state_frames(join.topic, std::slice::from_ref(&next));
                         room.hold(next, join.topic, &mut changed);
                         effects.outgoing.push(Outgoing {
-                            queues: room.readers_of(&join.topic, None),
+                            queues: room.readers_of(&join.topic),
                             frames,
                         });
                     }
@@ -955,13 +975,14 @@ impl ScopedVoicePresence {
             .is_none_or(|held| unsigned.supersedes(&held.state.unsigned))
     }
 
-    /// Takes `states`, each already validated, which `from` sent on `topic`
-    /// in `room_id`: every one still superseding what the book holds is
-    /// held, and forwarded to every other peer that may read the channel.
+    /// Takes `states`, each already validated, which the session
+    /// `from_session` brought on `topic` in `room_id`: every one still
+    /// superseding what the book holds is held, and forwarded over every
+    /// other session whose peer may read the channel.
     fn admit(
         &self,
         room_id: RoomId,
-        from: AccountId,
+        from_session: u64,
         topic: RoomScopeId,
         states: Vec<SignedVoiceState>,
     ) -> Effects {
@@ -993,7 +1014,7 @@ impl ScopedVoicePresence {
         let mut effects = Effects::default();
         if !taken.is_empty() {
             effects.outgoing.push(Outgoing {
-                queues: room.readers_of(&topic, Some(from)),
+                queues: room.readers_but_session(&topic, from_session),
                 frames: state_frames(topic, &taken),
             });
             // A new expiry to wait for.
@@ -1344,7 +1365,7 @@ impl SessionVoice {
             return;
         }
         presence
-            .admit(self.room_id, self.peer, topic, valid)
+            .admit(self.room_id, self.session, topic, valid)
             .apply(&self.app);
     }
 

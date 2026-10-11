@@ -95,6 +95,9 @@ mod denial_tests;
 // count and which attachments each message references, derived once from
 // what it decrypts and kept beside the content index.
 mod derived;
+// OR-3: shows content dated ahead of this device's clock once it is due,
+// beside each scoped session runtime.
+mod due_content;
 #[cfg(test)]
 mod end_to_end_tests;
 // ADR 0055 plan slice S17b: the issuing device's dialable address a scoped
@@ -4268,6 +4271,29 @@ impl ScopedRoomUseCases {
         Ok(governance::room_owner(&self.app, room_id, lock))
     }
 
+    /// OR-3: shows what `room_id` holds back as dated ahead of this
+    /// device's clock and is due now (`index::release_due_held`), under the
+    /// room's lock.
+    pub(crate) fn release_due_content(&self, room_id: RoomId) -> Result<(), ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        index::release_due_held(&self.app, room_id)
+    }
+
+    /// OR-3: notes, for every room this device stores, the earliest time its
+    /// index holds content back until, so a release runs once it is due --
+    /// read once as the due-content task starts (`due_content`).
+    pub(super) fn seed_due_content(&self) -> Result<(), ScopedRoomError> {
+        for room_id in self.app.store().room_scoped_known_rooms()? {
+            if let Some(created_at_ms) = index::next_due(self.app.store(), room_id)? {
+                self.app
+                    .scoped_room_runtime
+                    .note_content_due(room_id, created_at_ms);
+            }
+        }
+        Ok(())
+    }
+
     /// Commits one freshly authored operation and its companion channel
     /// objects (a `MESSAGE`'s own ciphertext) in one atomic batch. Thin
     /// wrapper around [`Self::commit_operations`] for the (still by far the
@@ -4521,24 +4547,57 @@ impl ScopedRoomUseCases {
         drop(occupancy);
         let commit_us = crate::latency_trace::micros_since(committing);
         governance::committed(&self.app, room_id, &authored_governance);
+        // SP-5: the commit above is this write's commit point. Each step
+        // below finishes derived state something later finishes too -- the
+        // fallout a drain left queued is drained before the room's next
+        // commit (SP-2), an own-read marker not reconciled is inferred again
+        // on the next read -- so a failure there is a warning: the
+        // operations are committed, go out live and are reported as written,
+        // and no caller writes them a second time.
         // PERF1: read the fallout queue again only when the commit left any
         // there, so the broadcast below goes out one read sooner.
-        if fallout_left {
-            index::drain(&self.app, room_id)?;
+        #[cfg(test)]
+        let post_commit_fails = self
+            .app
+            .scoped_room_runtime
+            .index_knobs()
+            .post_commit_fails();
+        #[cfg(not(test))]
+        let post_commit_fails = false;
+        let drained = if post_commit_fails {
+            Err(hub_store::StoreError::Corrupt("test: a step after the commit").into())
+        } else if fallout_left {
+            index::drain(&self.app, room_id)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = drained {
+            tracing::warn!(
+                room = ?room_id,
+                ?error,
+                "scoped commit: draining its fallout failed; the room's next commit drains it"
+            );
         }
         purge::continue_moderation_deletion(&self.app, room_id);
         let fresh_own = content
             .iter()
             .map(|operation| operation.unsigned.operation_id)
             .collect();
-        if index::reconcile_own_read_for_commit(
+        match index::reconcile_own_read_for_commit(
             &self.app,
             room_id,
             &own_read_candidates,
             &fresh_own,
-        )? && !invalidation_scopes.contains(&StateInvalidationScope::SpaceList)
-        {
-            invalidation_scopes.push(StateInvalidationScope::SpaceList);
+        ) {
+            Ok(true) if !invalidation_scopes.contains(&StateInvalidationScope::SpaceList) => {
+                invalidation_scopes.push(StateInvalidationScope::SpaceList);
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(
+                room = ?room_id,
+                ?error,
+                "scoped commit: the own read marker was not reconciled; the next read infers it"
+            ),
         }
         tracing::info!(
             target: "hub_latency",

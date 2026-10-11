@@ -319,40 +319,70 @@ export const messagesMessages: MessageCatalog["messages"] = {
     }
   },
 
-  // Delivery (design-system 6.48: never "read").
+  // Delivery (design-system 6.48: never "read"; DM-7: one label per real state).
   deliveryTickLabel: (
-    state: "sending" | "queued" | "sent" | "delivered" | "failed" | "degraded",
+    label:
+      | "waiting"
+      | "sending"
+      | "notSent"
+      | "queuedHere"
+      | "inMailbox"
+      | "sent"
+      | "delivered"
+      | "notDelivered"
+      | "unknown",
   ) => {
-    switch (state) {
+    switch (label) {
+      case "waiting":
+        return "Gönderilmeyi bekliyor";
       case "sending":
-        return "Alındı bilgisi bekleniyor";
-      case "queued":
-        return "Posta kutusunda sırada";
+        return "Gönderiliyor";
+      case "notSent":
+        return "Gönderilmedi";
+      case "queuedHere":
+        return "Bu cihazda sırada";
+      case "inMailbox":
+        return "Posta kutusunda";
       case "sent":
         return "Gönderildi";
       case "delivered":
         return "İletildi";
-      case "failed":
+      case "notDelivered":
         return "İletilmedi";
-      case "degraded":
+      case "unknown":
         return "İletim bilinmiyor";
     }
   },
   deliveryTickDescription: (
-    state: "sending" | "queued" | "sent" | "delivered" | "failed" | "degraded",
+    label:
+      | "waiting"
+      | "sending"
+      | "notSent"
+      | "queuedHere"
+      | "inMailbox"
+      | "sent"
+      | "delivered"
+      | "notDelivered"
+      | "unknown",
   ) => {
-    switch (state) {
+    switch (label) {
+      case "waiting":
+        return "Önceki mesajlardan sonra gönderilir.";
       case "sending":
-        return "Cihazlarından henüz hiçbiri onaylamadı.";
-      case "queued":
-        return "Cihazlarından biri alana kadar bir posta kutusunda bekliyor.";
+        return "Bu cihaza kaydediliyor.";
+      case "notSent":
+        return "Kaydedilmedi. Yeniden dene ya da sil.";
+      case "queuedHere":
+        return "Bu cihaza kaydedildi. Cihazlarından henüz hiçbiri onaylamadı.";
+      case "inMailbox":
+        return "Cihazlarından biri alana kadar posta kutularında bekliyor.";
       case "sent":
-        return "Bu cihaza kaydedildi.";
+        return "Hesabından gönderildi. Bu cihazda alındı bilgisi tutulmuyor.";
       case "delivered":
         return "Cihazlarından biri ulaştığını onayladı.";
-      case "failed":
+      case "notDelivered":
         return "İletim durdu. Mesaj bu cihazda kalır.";
-      case "degraded":
+      case "unknown":
         return "İletim durumu tam yenilenemedi.";
     }
   },

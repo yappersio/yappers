@@ -1221,6 +1221,26 @@ impl Store {
         state.committed - state.durable
     }
 
+    /// SP-4: how many relayed commits this store made since it opened, and
+    /// how many of them an immediately durable commit put on disk. Whatever a
+    /// read now sees of relayed commits is on disk once the second reaches
+    /// the first as it is now.
+    pub fn relayed_commit_counts(&self) -> (u64, u64) {
+        let state = self.relayed_durability.state();
+        (state.committed, state.durable)
+    }
+
+    /// SP-4: whether a flusher registered its waker
+    /// ([`Self::set_relayed_flush_waker`]), so relayed commits reach the disk
+    /// without anyone else asking.
+    pub fn relayed_flusher_registered(&self) -> bool {
+        self.relayed_durability
+            .waker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
     /// Registers `waker`, replacing any earlier one, to be called once
     /// [`ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS`] relayed commits wait for the
     /// disk (ADR 0055 plan slice PB-B).

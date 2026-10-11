@@ -427,6 +427,31 @@ fn apply_prepared_in_write(
     if global != expected_global || message.archive_seq != global.next_seq {
         return Err(MessageArchiveStoreError::PreparedStateChanged);
     }
+    if message.direction == LocalMessageDirection::Incoming {
+        // PM-16: a DM the peer wrote while this account blocked it is never shown, however it
+        // came -- a sibling's copy included -- and a sibling's delete of one the peer wrote
+        // before, written during the block, was the peer's and keeps nothing out.
+        if crate::account_blocks::sent_while_blocked_in_write(
+            write,
+            message.account_id,
+            message.peer_account_id,
+            message.created_at_ms,
+        )? {
+            super::changes::discard_pending_in_write(
+                write,
+                message.account_id,
+                message.peer_account_id,
+                message.delivery_id,
+            )?;
+            return Ok(MessageArchiveInsertOutcome::Deleted);
+        }
+        super::sibling_changes::drop_blocked_copied_delete_in_write(
+            write,
+            message.account_id,
+            message.peer_account_id,
+            message.delivery_id,
+        )?;
+    }
     if super::sibling_changes::suppressed_in_write(
         write,
         message.account_id,

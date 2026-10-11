@@ -176,9 +176,13 @@ const FIRST_CHUNK_ROWS: usize = 1_024;
 const DRAIN_CHUNK_ROWS: usize = 4_096;
 
 /// The most rows re-judging one operation writes: its content row, its
-/// timeline row, its message row, its touch row and the message row it
-/// touches.
-const MAX_RECOMPUTE_ROWS: usize = 5;
+/// timeline row, its message row, its touch row, the message row it
+/// touches and its due row (OR-3).
+const MAX_RECOMPUTE_ROWS: usize = 6;
+
+/// OR-3: how many operations held back as not due one release transaction
+/// judges again ([`release_due_held`]).
+const DUE_RELEASE_ROWS: usize = 64;
 
 /// How many chain positions or epoch rows one fallout step reads at once.
 const FALLOUT_READ_ROWS: usize = 64;
@@ -531,15 +535,31 @@ impl ContentKind {
     const fn touches(self) -> bool {
         matches!(self, Self::Edit | Self::Reaction | Self::Tombstone)
     }
+
+    /// OR-3: whether it changes what a channel shows, so waits for its time
+    /// when dated ahead: a create, edit, reaction or tombstone.
+    const fn waits_for_its_time(self) -> bool {
+        matches!(
+            self,
+            Self::Create | Self::Edit | Self::Reaction | Self::Tombstone
+        )
+    }
 }
 
 /// A content row's standing (design section 3.2): with effect, without it, or held
-/// on an epoch not announced yet -- the only hold a row is written with.
+/// on an epoch not announced yet or until its time is due -- the only holds a row
+/// is written with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ContentStanding {
     Effective,
     NoEffect(ScopedRejectReason),
     EpochUnknown,
+    /// OR-3: another account's message, edit, reaction or tombstone dated
+    /// more than `ALLOWED_CLOCK_SKEW_MS` ahead of this device's clock, as a
+    /// governance record waits (`hub_room::FUTURE_DATED_MS`): stored, with a
+    /// due row beside it ([`not_due_key`]), but neither listed nor taking
+    /// effect, until [`release_due_held`] judges it again once it is due.
+    NotDue,
 }
 
 impl ContentStanding {
@@ -548,6 +568,7 @@ impl ContentStanding {
             Self::Effective => out.bytes(&[0, 0]),
             Self::NoEffect(reason) => out.bytes(&[1, reason_code(reason)]),
             Self::EpochUnknown => out.bytes(&[2, 0]),
+            Self::NotDue => out.bytes(&[3, 0]),
         }
     }
 
@@ -558,6 +579,7 @@ impl ContentStanding {
             0 => Ok(Self::Effective),
             1 => Ok(Self::NoEffect(reason_of(reason))),
             2 => Ok(Self::EpochUnknown),
+            3 => Ok(Self::NotDue),
             _ => Err(corrupt()),
         }
     }
@@ -1972,6 +1994,10 @@ pub(super) struct IndexBatch<'a> {
     /// seed, by chain key, read before the store's own floors for this batch
     /// alone; `None` holds the chain from its start.
     history_floors: BTreeMap<[u8; LANE_CHAIN_KEY_BYTES], Option<hub_store::RoomScopedLaneFloor>>,
+    /// OR-3: the latest signed time content of another account takes effect
+    /// at -- this device's clock plus `ALLOWED_CLOCK_SKEW_MS` -- read once per
+    /// batch.
+    due_bound: Option<u64>,
 }
 
 /// What one batch did to a channel's unread counters.
@@ -2099,6 +2125,7 @@ impl<'a> IndexBatch<'a> {
             own_read_candidates: BTreeSet::new(),
             counters: BTreeMap::new(),
             history_floors: BTreeMap::new(),
+            due_bound: None,
         }
     }
 
@@ -2541,6 +2568,41 @@ impl<'a> IndexBatch<'a> {
     /// J_reach for one operation (design section 3.2): its chain's `Reach` verdict
     /// for what it needs, then its epoch's standing, then the fork verdict.
     #[allow(clippy::too_many_arguments)]
+    /// OR-3: whether content of `kind` in `chain`, dated `created_at_ms`,
+    /// waits for its time: it changes what a channel shows, another account
+    /// wrote it -- the local account's own content shows on its own devices
+    /// as written -- and it is dated past this device's clock plus
+    /// `ALLOWED_CLOCK_SKEW_MS`, the bound a governance record waits for
+    /// (`hub_room::FUTURE_DATED_MS`). Every device holds it until its own
+    /// clock reaches that time, so all come to judge it alike.
+    fn waits_for_its_time(
+        &mut self,
+        chain: &IndexChain,
+        kind: ContentKind,
+        created_at_ms: u64,
+    ) -> Result<bool, ScopedRoomError> {
+        if !kind.waits_for_its_time() || created_at_ms <= self.due_bound()? {
+            return Ok(false);
+        }
+        Ok(self
+            .app
+            .scoped_room_runtime
+            .local_account_id(self.app.store())
+            .map_or(true, |local| local != chain.lane.account_id))
+    }
+
+    /// OR-3: the latest signed time content takes effect at here: this
+    /// device's clock plus `ALLOWED_CLOCK_SKEW_MS`, read once per batch.
+    fn due_bound(&mut self) -> Result<u64, ScopedRoomError> {
+        if let Some(bound) = self.due_bound {
+            return Ok(bound);
+        }
+        let bound = governance::content_clock_ms(self.app)?
+            .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+        self.due_bound = Some(bound);
+        Ok(bound)
+    }
+
     fn standing(
         &mut self,
         state: &GovernanceState,
@@ -2550,7 +2612,11 @@ impl<'a> IndexBatch<'a> {
         operation_id: RoomOperationId,
         kind: ContentKind,
         epoch: Option<ChannelKeyEpochId>,
+        created_at_ms: u64,
     ) -> Result<ContentStanding, ScopedRoomError> {
+        if self.waits_for_its_time(&chain, kind, created_at_ms)? {
+            return Ok(ContentStanding::NotDue);
+        }
         match chain_state.profile.at(seq).reach[kind.need().index()] {
             LaneVerdict::NoEffect(reason) => return Ok(ContentStanding::NoEffect(reason)),
             // A stored operation whose author lost every source of access
@@ -2948,6 +3014,7 @@ impl<'a> IndexBatch<'a> {
             operation_id,
             parsed.kind,
             parsed.epoch,
+            body.created_at_ms,
         )?;
         if first_oversized_fork {
             // Preserve the first opposing signature, but never temporarily
@@ -3013,6 +3080,9 @@ impl<'a> IndexBatch<'a> {
         );
         self.rows
             .put(Table::Content, &content_key(operation_id), row.encode());
+        if row.standing == ContentStanding::NotDue {
+            self.keep_due_row(operation_id, &row, true);
+        }
         let anchored = matches!(row.kind, ContentKind::Anchored | ContentKind::Opened)
             && row.standing == ContentStanding::Effective
             && self.store_anchor(operation, &chain, row.seq)?;
@@ -3824,6 +3894,21 @@ impl<'a> IndexBatch<'a> {
         Ok(true)
     }
 
+    /// OR-3: writes `operation_id`'s due row while `row`, its content row,
+    /// is held back as not due (`held`), and drops it once it is not, so
+    /// [`release_due_held`] finds what came due by time alone.
+    fn keep_due_row(&mut self, operation_id: RoomOperationId, row: &ContentRow, held: bool) {
+        let key = not_due_key(self.room_id, row.created_at_ms, operation_id);
+        if held {
+            self.rows.put(Table::IndexMeta, &key, Vec::new());
+            self.app
+                .scoped_room_runtime
+                .note_content_due(self.room_id, row.created_at_ms);
+        } else {
+            self.rows.delete(Table::IndexMeta, &key);
+        }
+    }
+
     /// Re-judges one stored operation against the current chain states and
     /// governance (design section 5.2 `recompute_op`), rewriting its rows where its
     /// standing moved.
@@ -3842,6 +3927,7 @@ impl<'a> IndexBatch<'a> {
             operation_id,
             row.kind,
             row.epoch,
+            row.created_at_ms,
         )?;
         let moderates = row.kind == ContentKind::Tombstone
             && chain_state.profile.at(row.seq).reach[ContentNeed::ModDelete.index()]
@@ -3851,10 +3937,14 @@ impl<'a> IndexBatch<'a> {
         }
         let was_listed = row.listed();
         let was_effective = row.standing == ContentStanding::Effective;
+        let was_not_due = row.standing == ContentStanding::NotDue;
         row.standing = standing;
         row.moderates = moderates;
         self.rows
             .put(Table::Content, &content_key(operation_id), row.encode());
+        if was_not_due != (standing == ContentStanding::NotDue) {
+            self.keep_due_row(operation_id, &row, !was_not_due);
+        }
         match row.kind {
             ContentKind::Create => {
                 self.counter_stale(row.chain.lane.channel_id);
@@ -4965,7 +5055,9 @@ impl<'a> IndexBatch<'a> {
     ) -> Result<(), ScopedRoomError> {
         match row.standing {
             ContentStanding::NoEffect(reason) => return Err(ScopedRoomError::Rejected(reason)),
-            ContentStanding::EpochUnknown => return Err(ScopedRoomError::Pending { missing: 0 }),
+            ContentStanding::EpochUnknown | ContentStanding::NotDue => {
+                return Err(ScopedRoomError::Pending { missing: 0 });
+            }
             ContentStanding::Effective => {}
         }
         let state = self.state()?;
@@ -6105,9 +6197,117 @@ pub(super) fn drain(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError
                 &own_read_candidates.into_iter().collect::<Vec<_>>(),
                 &BTreeSet::new(),
             )?;
+            // OR-3: what the room held back until now is released by the
+            // admission that finds it due, under the lock it holds. A failure
+            // leaves it held for the next one, never failing this drain.
+            if app
+                .scoped_room_runtime
+                .content_due_by(room_id, governance::content_clock_ms(app)?)
+                && let Err(error) = release_due_held(app, room_id)
+            {
+                tracing::warn!(
+                    room = ?room_id,
+                    ?error,
+                    "scoped index: showing content that came due failed; trying again later"
+                );
+            }
             return Ok(());
         }
     }
+}
+
+/// OR-3: the IndexMeta key family of the content a room holds back as not
+/// due ([`ContentStanding::NotDue`]), by its signed time: room ++ tag ++
+/// time ++ operation, so what is due at a time is one range from the start.
+const NOT_DUE_TAG: u8 = 0x75;
+const NOT_DUE_KEY_BYTES: usize = 32 + 1 + 8 + 32;
+
+fn not_due_key(room: RoomId, created_at_ms: u64, operation_id: RoomOperationId) -> Vec<u8> {
+    let mut key = Vec::with_capacity(NOT_DUE_KEY_BYTES);
+    key.extend(room.as_bytes());
+    key.push(NOT_DUE_TAG);
+    key.extend(created_at_ms.to_be_bytes());
+    key.extend(operation_id.as_bytes());
+    key
+}
+
+/// The signed time and operation a [`not_due_key`] names.
+fn not_due_of(key: &[u8]) -> Result<(u64, RoomOperationId), ScopedRoomError> {
+    if key.len() != NOT_DUE_KEY_BYTES {
+        return Err(corrupt());
+    }
+    let created_at_ms = key
+        .get(33..41)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(u64::from_be_bytes)
+        .ok_or_else(corrupt)?;
+    let operation_id = key
+        .get(41..)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(RoomOperationId::from_bytes)
+        .ok_or_else(corrupt)?;
+    Ok((created_at_ms, operation_id))
+}
+
+/// OR-3: the earliest signed time of the content `room_id` holds back as not
+/// due, `None` while it holds none: one row read.
+pub(super) fn next_due(store: &Store, room_id: RoomId) -> Result<Option<u64>, ScopedRoomError> {
+    let (start, end) = (
+        not_due_key(room_id, 0, RoomOperationId::from_bytes(ZERO_ID)),
+        not_due_key(room_id, u64::MAX, RoomOperationId::from_bytes(MAX_ID)),
+    );
+    store
+        .room_scoped_index_range(Table::IndexMeta, &start, &end, 1)?
+        .first()
+        .map(|(key, _)| not_due_of(key).map(|(created_at_ms, _)| created_at_ms))
+        .transpose()
+}
+
+/// OR-3: judges again everything `room_id` holds back as not due that is due
+/// at this device's clock -- in transactions of at most [`DUE_RELEASE_ROWS`]
+/// operations, oldest first -- so each lists, counts, derives and takes
+/// effect as any other content; then drains what that queued, notes the
+/// room's next due time and tells the channels that changed. Run under the
+/// room lock.
+pub(super) fn release_due_held(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError> {
+    let mut channels = BTreeSet::new();
+    loop {
+        let mut batch = IndexBatch::new(app, room_id);
+        let bound = batch.due_bound()?;
+        let (start, end) = (
+            not_due_key(room_id, 0, RoomOperationId::from_bytes(ZERO_ID)),
+            not_due_key(room_id, bound, RoomOperationId::from_bytes(MAX_ID)),
+        );
+        let due = batch
+            .rows
+            .range(Table::IndexMeta, &start, &end, DUE_RELEASE_ROWS)?;
+        if due.is_empty() {
+            break;
+        }
+        let more = due.len() == DUE_RELEASE_ROWS;
+        for (key, _) in due {
+            let (_, operation_id) = not_due_of(&key)?;
+            if let Some(row) = batch.content(operation_id)? {
+                channels.insert(row.chain.lane.channel_id);
+            }
+            batch.recompute(operation_id)?;
+            batch.rederive_reaction(operation_id)?;
+            batch.rows.delete(Table::IndexMeta, &key);
+        }
+        batch.settle_counters()?;
+        let delta = batch.rows.into_delta();
+        app.store().commit_room_scoped_index(&delta)?;
+        if !more {
+            break;
+        }
+    }
+    app.scoped_room_runtime
+        .set_content_due(room_id, next_due(app.store(), room_id)?);
+    if !channels.is_empty() {
+        drain(app, room_id)?;
+        derived::publish_channels(app, room_id, &channels);
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -6759,6 +6959,7 @@ pub(super) fn mirror_indexed_attachment(
         target.origin_operation_id,
         row.kind,
         row.epoch,
+        row.created_at_ms,
     )? != ContentStanding::Effective
     {
         return Ok(None);
@@ -7146,7 +7347,7 @@ pub(super) fn gossip_forwards(
         return Ok(false);
     }
     match row.standing {
-        ContentStanding::EpochUnknown => return Ok(false),
+        ContentStanding::EpochUnknown | ContentStanding::NotDue => return Ok(false),
         ContentStanding::NoEffect(_) => return Ok(true),
         ContentStanding::Effective => {}
     }
@@ -7315,6 +7516,7 @@ impl<'a> ModerationLogReader<'a> {
             id,
             touch.kind,
             touch.epoch,
+            touch.created_at_ms,
         )?;
         let segment = chain.profile.at(touch.seq);
         touch.moderates = segment.reach[ContentNeed::ModDelete.index()] == LaneVerdict::Admit;
@@ -7322,7 +7524,11 @@ impl<'a> ModerationLogReader<'a> {
             || (touch.chain.lane.account_id != create.chain.lane.account_id
                 && segment.held[ContentNeed::ModDelete.index()].is_some());
         let message = batch.message(target, &create)?;
-        let (status, reason) = if held || touch.standing == ContentStanding::EpochUnknown {
+        let (status, reason) = if held
+            || matches!(
+                touch.standing,
+                ContentStanding::EpochUnknown | ContentStanding::NotDue
+            ) {
             ("held", Some("awaiting_evidence"))
         } else if batch.touch_effect(&touch, joined, &message) {
             ("effective", None)
@@ -7964,7 +8170,10 @@ impl ScopedRoomUseCases {
         {
             return Ok(None);
         }
-        if matches!(create_row.standing, ContentStanding::NoEffect(_)) {
+        if matches!(
+            create_row.standing,
+            ContentStanding::NoEffect(_) | ContentStanding::NotDue
+        ) {
             return Ok(None);
         }
         let create = batch
@@ -8346,6 +8555,9 @@ pub(super) struct IndexTestKnobs {
     /// content by the rate limit, lane times, slow mode or the new-member
     /// wait, for a test about something else that sends in bursts.
     pace_freely: std::sync::atomic::AtomicBool,
+    /// SP-5: how many authored commits still to come have a step after
+    /// their commit fail, as a drain or own-read error there would.
+    post_commit_failures: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -8531,6 +8743,20 @@ impl IndexTestKnobs {
         self.drain_transactions
             .store(value, std::sync::atomic::Ordering::Relaxed);
     }
+
+    /// SP-5: the next authored commit has a step after its commit fail.
+    pub(super) fn fail_next_post_commit(&self) {
+        self.post_commit_failures
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether this commit's steps after it fail, spending one failure.
+    pub(super) fn post_commit_fails(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.post_commit_failures
+            .fetch_update(Relaxed, Relaxed, |left| left.checked_sub(1))
+            .is_ok()
+    }
 }
 
 /// Test-only (review round 1, M2): overwrites `room_id`'s index meta row
@@ -8708,6 +8934,7 @@ pub(super) fn current_standing(
         operation_id,
         row.kind,
         row.epoch,
+        row.created_at_ms,
     )?;
     Ok(Some(standing))
 }

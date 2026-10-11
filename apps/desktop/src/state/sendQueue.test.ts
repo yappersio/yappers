@@ -139,6 +139,23 @@ describe("the channel send queue (MC3 finding F2)", () => {
     expect(queue.store.getState().aliases.get("m7")).toBe(localId);
   });
 
+  it("never marks a committed message failed, so Retry cannot send it twice (SP-5)", async () => {
+    const backend = manualBackend<ScopedMessageSentResponse>();
+    const refresh = vi.fn(() => {
+      throw new Error("the page refresh failed");
+    });
+    const queue = createSendQueue(scopedSendDependencies(backend.send, refresh));
+    const localId = queue.enqueue(TARGET, "once");
+    queue.enqueue(TARGET, "after");
+    await settle();
+    backend.calls[0]?.resolve(sent(1));
+    await settle();
+    expect(queue.store.getState().status[localId]).toMatchObject({ state: "sent", confirmationId: "m1" });
+    queue.retry(localId);
+    await settle();
+    expect(backend.calls.map((call) => call.text)).toEqual(["once", "after"]);
+  });
+
   it("goes on sending while no composer shows the channel (a channel switch mid-queue)", async () => {
     const { queue, backend } = spaceQueue();
     queue.enqueue(TARGET, "one");

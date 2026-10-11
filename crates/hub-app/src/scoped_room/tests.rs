@@ -753,6 +753,61 @@ fn edit_text_rejects_text_one_byte_over_bound() {
     );
 }
 
+/// SP-5 (the text twin of BE-03): a step after a message's commit fails --
+/// as the fallout drain or the own-read reconcile there can. The message is
+/// committed, so the send answers with its identity, publishes it live and
+/// leaves one message: the caller has nothing to retry into a second one.
+#[test]
+fn a_failure_after_the_commit_still_reports_the_committed_message_as_sent() {
+    let owner = TestAccount::create("sp5-post-commit-owner");
+    let scoped = owner.app.scoped_rooms();
+    let room_id = scoped
+        .create_space(owner.device(), "Owner Space", 1_000)
+        .unwrap()
+        .room_id;
+    let channel_id = scoped
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    scoped
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
+        .unwrap();
+    let mut live = owner.app.scoped_room_runtime.subscribe_live(room_id);
+
+    owner
+        .app
+        .scoped_room_runtime
+        .index_knobs()
+        .fail_next_post_commit();
+    let sent = scoped
+        .send_text(owner.device(), room_id, channel_id, "only once", 1_030)
+        .expect("a committed message is sent even when a step after its commit fails");
+
+    let published = live
+        .try_recv()
+        .expect("the committed message goes out live");
+    assert!(
+        published
+            .operations
+            .iter()
+            .any(|live| live.operation.unsigned.operation_id == sent.operation_id),
+        "{published:?}"
+    );
+    let page = scoped
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            super::ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    assert_eq!(page.messages.len(), 1, "{page:?}");
+    assert_eq!(page.messages[0].create_operation_id, sent.operation_id);
+    assert_eq!(page.messages[0].message_id, sent.message_id);
+}
+
 /// ADR 0055 plan slice S18: local authoring publishes exactly the
 /// `StateInvalidationScope` set chosen for each action and nothing else --
 /// the whole `owner_creates_space_and_channel_and_sends_text` sequence

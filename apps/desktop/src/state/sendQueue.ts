@@ -167,6 +167,48 @@ export function createSendQueue<Target, Result>(
     });
   }
 
+  /**
+   * Marks `row` sent with `result`, the backend's answer, then tells the owner. A hook that throws
+   * here (a page refresh, a listener) changes nothing: the message is committed. An answer without
+   * a usable id leaves no row to settle on, so the row goes; the page shows it.
+   */
+  function confirmSent(row: PendingSend<Target>, started: number, result: Result) {
+    const { key, localId } = row;
+    let confirmationId: string;
+    try {
+      confirmationId = dependencies.confirmationIdOf(result);
+    } catch {
+      remove(key, new Set([localId]));
+      return;
+    }
+    store.setState((state) => {
+      const aliases = new Map(state.aliases);
+      aliases.set(confirmationId, localId);
+      while (aliases.size > SEND_ALIASES) {
+        const oldest = aliases.keys().next().value;
+        if (oldest === undefined) break;
+        aliases.delete(oldest);
+      }
+      // A row discarded meanwhile has no status to set.
+      if (state.status[localId] === undefined) return { aliases };
+      return {
+        aliases,
+        status: { ...state.status, [localId]: { state: "sent", errorCode: null, confirmationId } },
+      };
+    });
+    try {
+      dependencies.trace?.("send.done", {
+        key,
+        localId,
+        id8: confirmationId.slice(0, 8),
+        ms: dependencies.now() - started,
+      });
+      dependencies.onSent(row.target, result);
+    } catch {
+      // The row stays sent: its message is committed, and the page shows it on its next read.
+    }
+  }
+
   /** Sends the key's rows one by one, in order; a failure stops the loop until retried or discarded. */
   async function drain(key: string) {
     if (draining.has(key)) return;
@@ -184,31 +226,9 @@ export function createSendQueue<Target, Result>(
         setStatus(next.localId, { state: "sending", errorCode: null, confirmationId: null });
         const started = dependencies.now();
         dependencies.trace?.("send.start", { key, localId: next.localId });
+        let result: Result;
         try {
-          const result = await dependencies.send(next.target, next.text, next.requestId);
-          const confirmationId = dependencies.confirmationIdOf(result);
-          dependencies.trace?.("send.done", {
-            key,
-            localId: next.localId,
-            id8: confirmationId.slice(0, 8),
-            ms: dependencies.now() - started,
-          });
-          store.setState((state) => {
-            const aliases = new Map(state.aliases);
-            aliases.set(confirmationId, next.localId);
-            while (aliases.size > SEND_ALIASES) {
-              const oldest = aliases.keys().next().value;
-              if (oldest === undefined) break;
-              aliases.delete(oldest);
-            }
-            // A row discarded meanwhile has no status to set.
-            if (state.status[next.localId] === undefined) return { aliases };
-            return {
-              aliases,
-              status: { ...state.status, [next.localId]: { state: "sent", errorCode: null, confirmationId } },
-            };
-          });
-          dependencies.onSent(next.target, result);
+          result = await dependencies.send(next.target, next.text, next.requestId);
         } catch (error) {
           const errorCode = dependencies.errorCodeOf(error);
           dependencies.trace?.("send.failed", { key, localId: next.localId, errorCode });
@@ -218,6 +238,9 @@ export function createSendQueue<Target, Result>(
           }
           return;
         }
+        // SP-5: the backend answered, so the message is committed. Nothing after this point marks
+        // the row failed -- a Retry would send it a second time.
+        confirmSent(next, started, result);
       }
     } finally {
       draining.delete(key);

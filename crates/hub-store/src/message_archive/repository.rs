@@ -84,7 +84,10 @@ impl MessageArchiveRepository<'_> {
 
     /// The newest-first page of the conversation with `peer_account_id` older than `before` in
     /// its timeline (P-MULTI-DEVICE-DM, D3): ordered by when each message was written, then by
-    /// archive sequence, with the newest edit of each message that has one (D4).
+    /// archive sequence, with the newest edit of each message that has one (D4). OR-12: a DM
+    /// written more than `ALLOWED_CLOCK_SKEW_MS` after this device's clock is held, archived but
+    /// not listed until it is due, as a Space holds such content (OR-3), so it never sorts last
+    /// for good: every listed DM is written at or before the clock plus the skew.
     pub fn page(
         &self,
         account_id: AccountId,
@@ -126,8 +129,14 @@ impl MessageArchiveRepository<'_> {
         let records = read
             .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
             .map_err(StoreError::from)?;
-        let (start, end) = timeline_range(account_id, peer_account_id);
-        let end = before.map_or(end, |cursor| {
+        let (start, _) = timeline_range(account_id, peer_account_id);
+        let due = timeline_key(
+            account_id,
+            peer_account_id,
+            now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS),
+            u64::MAX,
+        );
+        let before = before.map(|cursor| {
             timeline_key(
                 account_id,
                 peer_account_id,
@@ -136,8 +145,8 @@ impl MessageArchiveRepository<'_> {
             )
         });
         let rows = match before {
-            Some(_) => timeline.range(start.as_slice()..end.as_slice()),
-            None => timeline.range(start.as_slice()..=end.as_slice()),
+            Some(end) if end <= due => timeline.range(start.as_slice()..end.as_slice()),
+            _ => timeline.range(start.as_slice()..=due.as_slice()),
         }
         .map_err(StoreError::from)?;
         let mut messages = Vec::with_capacity(limit);

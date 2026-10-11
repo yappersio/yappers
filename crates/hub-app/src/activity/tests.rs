@@ -42,6 +42,7 @@ fn outbox(state: OutboxState, attempt_count: u32) -> Option<LocalActivityFact> {
     Some(LocalActivityFact::Outbox {
         status: status(state, attempt_count),
         received_receipt: None,
+        mailbox_stored: false,
     })
 }
 
@@ -80,6 +81,32 @@ fn activity_reasons_distinguish_expected_wait_cancelled_stopped_and_missing_loca
     assert_eq!(other_device.state, NetworkActivityState::Sent);
 }
 
+/// DM-7: a pending delivery a mailbox of the peer holds says so, so the conversation can show it
+/// in the mailbox rather than as waiting for a receipt; once settled, nothing claims a copy.
+#[test]
+fn a_pending_delivery_a_mailbox_holds_reports_it() {
+    let activity = record(1, 0, ActivityDirection::SENT);
+    let stored = |state: OutboxState, mailbox_stored: bool| {
+        project_record(
+            OWNER,
+            &activity,
+            Some(LocalActivityFact::Outbox {
+                status: status(state, 2),
+                received_receipt: None,
+                mailbox_stored,
+            }),
+        )
+        .unwrap()
+        .local_delivery
+        .unwrap()
+        .mailbox_stored
+    };
+    assert!(stored(OutboxState::Pending, true));
+    assert!(!stored(OutboxState::Pending, false));
+    assert!(!stored(OutboxState::Delivered, true));
+    assert!(!stored(OutboxState::Cancelled, true));
+}
+
 #[test]
 fn outgoing_state_comes_only_from_local_outbox_fact() {
     let activity = record(1, 0, ActivityDirection::SENT);
@@ -110,6 +137,7 @@ fn archived_receipt_selects_exact_acknowledged_revision() {
                 delivery_revision: 0,
                 packet_id: acknowledged,
             }),
+            mailbox_stored: false,
         }),
     )
     .unwrap();

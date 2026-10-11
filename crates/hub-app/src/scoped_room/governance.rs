@@ -550,6 +550,13 @@ fn admission_now_ms(app: &HubApp) -> Result<u64, ScopedRoomError> {
     Ok(clock.unwrap_or(u64::MAX))
 }
 
+/// OR-3: the clock the content index holds content dated ahead against --
+/// the one admissions judge future-dated governance records against, so a
+/// test's clock ([`set_admission_clock`]) sets both.
+pub(super) fn content_clock_ms(app: &HubApp) -> Result<u64, ScopedRoomError> {
+    admission_now_ms(app)
+}
+
 /// Test-only: sets the clock this app's admissions judge future-dated
 /// records against, for rooms loaded from now on.
 #[cfg(test)]

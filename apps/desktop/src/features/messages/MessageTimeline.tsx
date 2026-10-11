@@ -91,7 +91,7 @@ import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
 import { DmReplyQuote } from "../messageBody/ReplyQuote";
 import { useMessageBody } from "../messageBody/useMessageBody";
 import { isEmojiOnlyMessage } from "./messagePresentation";
-import { sendTick } from "../../state/sendQueue";
+import { pendingDirectTick } from "./directDeliveryState";
 import { directSendKey, directSendQueue, useDirectPendingStatus } from "./directSendQueue";
 import { highestIncomingArchiveSequence } from "./messagesModel";
 import {
@@ -173,7 +173,10 @@ function createDeliveryViewStore(): DeliveryViewStore {
         const before = current.get(id);
         next.set(
           id,
-          before !== undefined && before.tick === view.tick && before.actionable === view.actionable
+          before !== undefined &&
+            before.tick === view.tick &&
+            before.label === view.label &&
+            before.actionable === view.actionable
             ? before
             : view,
         );
@@ -863,7 +866,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
     );
 
   if (pending !== undefined && pendingId !== null) {
-    const tick = sendTick(pending.state);
+    const tick = pendingDirectTick(pending.state);
     const failedCode = pending.errorCode ?? "message_send_failed";
     // The same element as a confirmed row's first child, so confirming keeps the DOM row.
     return (
@@ -889,7 +892,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
             event.currentTarget.focus({ preventScroll: true });
             setMenu({ position: { x: event.clientX, y: event.clientY }, anchor: event.currentTarget });
           } : undefined}
-          tick={<DeliveryIndicator state={tick} />}
+          tick={<DeliveryIndicator tick={tick} />}
           reactions={
             pending.state === "failed" ? (
               <p data-scope="space-message" data-part="failed" data-type="caption" role="status"
@@ -980,7 +983,11 @@ const DirectMessageRow = memo(function DirectMessageRow({
         highlighted={highlighted}
         mentioned={!own && (body.mentionsReader || message.replyTo?.mentionsReader === true)}
         metaPlacement={metaPlacement}
-        tick={delivery === undefined ? undefined : <DeliveryIndicator state={delivery.tick} />}
+        tick={
+          delivery === undefined ? undefined : (
+            <DeliveryIndicator tick={{ state: delivery.tick, label: delivery.label }} />
+          )
+        }
         aria-busy={reactionBusy || undefined}
         reactions={<ScopedReactionBar reactions={visibleReactions} naming={reactionNaming}
           localReactorsSummary={localReactorsSummary}

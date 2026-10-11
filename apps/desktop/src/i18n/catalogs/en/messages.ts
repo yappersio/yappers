@@ -311,40 +311,70 @@ export const messagesMessages = {
     }
   },
 
-  // Delivery (design-system 6.48: never "read").
+  // Delivery (design-system 6.48: never "read"; DM-7: one label per real state).
   deliveryTickLabel: (
-    state: "sending" | "queued" | "sent" | "delivered" | "failed" | "degraded",
+    label:
+      | "waiting"
+      | "sending"
+      | "notSent"
+      | "queuedHere"
+      | "inMailbox"
+      | "sent"
+      | "delivered"
+      | "notDelivered"
+      | "unknown",
   ) => {
-    switch (state) {
+    switch (label) {
+      case "waiting":
+        return "Waiting to send";
       case "sending":
-        return "Waiting for a receipt";
-      case "queued":
-        return "Queued in a mailbox";
+        return "Sending";
+      case "notSent":
+        return "Not sent";
+      case "queuedHere":
+        return "Queued on this device";
+      case "inMailbox":
+        return "In their mailbox";
       case "sent":
         return "Sent";
       case "delivered":
         return "Delivered";
-      case "failed":
+      case "notDelivered":
         return "Not delivered";
-      case "degraded":
+      case "unknown":
         return "Delivery unknown";
     }
   },
   deliveryTickDescription: (
-    state: "sending" | "queued" | "sent" | "delivered" | "failed" | "degraded",
+    label:
+      | "waiting"
+      | "sending"
+      | "notSent"
+      | "queuedHere"
+      | "inMailbox"
+      | "sent"
+      | "delivered"
+      | "notDelivered"
+      | "unknown",
   ) => {
-    switch (state) {
+    switch (label) {
+      case "waiting":
+        return "Goes out after the messages before it.";
       case "sending":
-        return "No device of theirs has confirmed it yet.";
-      case "queued":
-        return "Held in a mailbox until one of their devices picks it up.";
+        return "Being saved on this device.";
+      case "notSent":
+        return "It was not saved. Try again or discard it.";
+      case "queuedHere":
+        return "Saved on this device. No device of theirs has confirmed it yet.";
+      case "inMailbox":
+        return "Their mailbox holds it until one of their devices picks it up.";
       case "sent":
-        return "Saved on this device.";
+        return "Sent from your account. This device keeps no receipt for it.";
       case "delivered":
         return "A device of theirs confirmed it arrived.";
-      case "failed":
+      case "notDelivered":
         return "Delivery stopped. The message stays on this device.";
-      case "degraded":
+      case "unknown":
         return "The delivery state could not be fully refreshed.";
     }
   },

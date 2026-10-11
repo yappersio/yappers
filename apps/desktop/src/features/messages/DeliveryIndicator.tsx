@@ -9,25 +9,27 @@ import {
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubDeliveryTick } from "../../shared/ui/composite/HubDeliveryTick";
-import type { DeliveryTickState } from "../../shared/ui/composite/deliveryTickModel";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 
+import type { DirectTick } from "./directDeliveryState";
+
 /**
  * An own direct message's delivery tick (design-system 6.48): the active
- * experience's glyph for the projection's state, named and described from
- * the catalog. "Delivered" means a verified receipt from a device of the
- * other person, never that they read it.
+ * experience's glyph for `tick.state`, named and described from the catalog
+ * by `tick.label`, the state the message is really in (DM-7). "Delivered"
+ * means a verified receipt from a device of the other person, never that
+ * they read it.
  */
-export function DeliveryIndicator({ state }: { state: DeliveryTickState }) {
+export function DeliveryIndicator({ tick }: { tick: DirectTick }) {
   const { messages } = useI18n();
   const text = messages.messages;
   return (
     <HubDeliveryTick
-      state={state}
-      label={text.deliveryTickLabel(state)}
-      description={text.deliveryTickDescription(state)}
+      state={tick.state}
+      label={text.deliveryTickLabel(tick.label)}
+      description={text.deliveryTickDescription(tick.label)}
     />
   );
 }

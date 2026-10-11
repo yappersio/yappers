@@ -60,6 +60,9 @@ pub struct LocalDeliveryDetails {
     pub last_attempt_at_ms: Option<u64>,
     pub next_retry_at_ms: Option<u64>,
     pub terminal_at_ms: Option<u64>,
+    /// DM-7: a mailbox of the peer accepted a copy of the newest revision while no device of
+    /// the peer confirmed it yet. Only a pending delivery has one.
+    pub mailbox_stored: bool,
 }
 
 /// One packet of the account's local activity index (P-ACCOUNT-LOG AL2), with its local
@@ -107,6 +110,7 @@ impl<'app> NetworkActivityUseCases<'app> {
         };
         let received_receipt = repository.archived_received_receipt_identity(record.delivery_id)?;
         let delivery = repository.get(record.delivery_id)?;
+        let mut mailbox_stored = false;
         match (status.state, delivery) {
             (OutboxState::Pending, Some(delivery)) => {
                 let envelope = &delivery.envelope;
@@ -128,6 +132,9 @@ impl<'app> NetworkActivityUseCases<'app> {
                 {
                     return Err(NetworkActivityError::InconsistentOutbox);
                 }
+                mailbox_stored = delivery
+                    .mailbox_copy
+                    .is_some_and(|copy| copy.delivery_revision == envelope.delivery_revision);
             }
             (OutboxState::Pending, None) | (_, Some(_)) => {
                 return Err(NetworkActivityError::InconsistentOutbox);
@@ -137,6 +144,7 @@ impl<'app> NetworkActivityUseCases<'app> {
         Ok(Some(LocalActivityFact::Outbox {
             status,
             received_receipt,
+            mailbox_stored,
         }))
     }
 
@@ -182,6 +190,8 @@ enum LocalActivityFact {
     Outbox {
         status: OutboxStatus,
         received_receipt: Option<OutboxReceivedReceiptIdentity>,
+        /// A mailbox holds a copy of the pending delivery's newest revision (DM-7).
+        mailbox_stored: bool,
     },
     InboxReceived,
 }
@@ -204,7 +214,11 @@ fn project_record(
         _ => (record.delivery_revision, record.packet_id),
     };
     let local_delivery = match fact {
-        Some(LocalActivityFact::Outbox { status, .. }) => Some(local_delivery_details(status)),
+        Some(LocalActivityFact::Outbox {
+            status,
+            mailbox_stored,
+            ..
+        }) => Some(local_delivery_details(status, mailbox_stored)),
         None | Some(LocalActivityFact::InboxReceived) => None,
     };
     Ok(NetworkActivityItem {
@@ -248,12 +262,14 @@ fn project_state(
     }
 }
 
-fn local_delivery_details(status: OutboxStatus) -> LocalDeliveryDetails {
+fn local_delivery_details(status: OutboxStatus, mailbox_stored: bool) -> LocalDeliveryDetails {
+    let pending = status.state == OutboxState::Pending;
     LocalDeliveryDetails {
         attempt_count: status.attempt_count,
         last_attempt_at_ms: status.last_attempt_at_ms,
-        next_retry_at_ms: (status.state == OutboxState::Pending).then_some(status.next_retry_at_ms),
+        next_retry_at_ms: pending.then_some(status.next_retry_at_ms),
         terminal_at_ms: status.terminal_at_ms,
+        mailbox_stored: pending && mailbox_stored,
     }
 }
 

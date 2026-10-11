@@ -282,7 +282,7 @@ impl FriendPacketIngress {
         // A message its sender wrote while the receiving account blocked it is never shown, not
         // even after the unblock (swarm finding, 2026-10-11): receipted and dropped, so neither
         // the sender's outbox nor a mailbox offers it again. The time is the sender's signed one.
-        let dropped = shows_message_content(content)
+        let dropped = peer_authored_dm_item(content)
             && self
                 .app
                 .store()
@@ -730,10 +730,12 @@ impl FriendPacketService for FriendPacketIngress {
     }
 }
 
-/// Whether `content` shows something its sender wrote -- a DM, a reply, files, an edit or a
-/// reaction -- which a block keeps from ever showing. A delete only takes away, and a call, a
-/// stream or a profile card written during a block has expired or been replaced since.
-fn shows_message_content(content: SupportedFriendPacketContent) -> bool {
+/// Whether `content` is something its sender wrote on the DM side -- a DM, a reply, files, an
+/// edit, a reaction or a delete for everyone -- which a block keeps from ever taking effect
+/// (PM-16: a delete too, so a DM written before the block is not taken away by one written
+/// during it). A call, a stream or a profile card written during a block has expired or been
+/// replaced since.
+fn peer_authored_dm_item(content: SupportedFriendPacketContent) -> bool {
     matches!(
         content,
         SupportedFriendPacketContent::TextPlain
@@ -741,6 +743,7 @@ fn shows_message_content(content: SupportedFriendPacketContent) -> bool {
             | SupportedFriendPacketContent::DirectMessageAttachments
             | SupportedFriendPacketContent::DirectMessageEdit
             | SupportedFriendPacketContent::DirectMessageReaction
+            | SupportedFriendPacketContent::DirectMessageDelete
     )
 }
 
