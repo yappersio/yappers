@@ -71,6 +71,24 @@ struct TestAccount {
 }
 
 impl TestAccount {
+    async fn restart(self, password: &str) -> Self {
+        let Self { _dir, app, .. } = self;
+        drop(app);
+        let app = Arc::new(HubApp::open(Some(_dir.path())).expect("reopen app"));
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let unlocked = app
+            .unlock_local_device_password(&VaultPassword::new(password), 3_000)
+            .expect("unlock restarted device");
+        let node = unlocked.bind(EndpointMode::LocalOnly).await.unwrap();
+        let device = node.shared_signing_device();
+        Self {
+            _dir,
+            app,
+            identity,
+            device,
+        }
+    }
+
     /// An account whose profile shows `name`.
     async fn create(password: &str, name: &str) -> Self {
         let dir = tempfile::tempdir().expect("create test data directory");
@@ -623,6 +641,120 @@ async fn a_joiner_and_the_owner_see_each_other_s_names() {
 
     let _ = joiner_session.stop().await;
     let _ = owner_session.stop().await;
+}
+
+/// DUR-3: permitted loss of a None-committed card and its derived names row.
+/// This models volatile-row loss; it does not exercise OS power-loss timing.
+#[tokio::test(start_paused = true)]
+async fn lost_member_profile_cache_is_refetched_after_restart_over_an_authenticated_session() {
+    let password = "as7-cache-owner";
+    let owner = TestAccount::create(password, "Owner").await;
+    let member = TestAccount::create("as7-cache-member", "Member").await;
+    let (room_id, ticket) = space_inviting(&owner, &member);
+    let member_id = member.account_id();
+    let network = MemoryNetwork::new();
+    let (owner_session, member_session) =
+        fresh_join(&network, &owner, &member, room_id, &ticket, (102, 103)).await;
+    assert!(
+        eventually(LIVE_BOUND, || name_of(&owner, room_id, member_id)
+            .as_deref()
+            == Some("Member"))
+        .await
+    );
+    let cached = owner
+        .app
+        .store()
+        .room_scoped_member_cards(room_id, &[member_id])
+        .unwrap();
+    assert_eq!(cached.len(), 1);
+    let revision = cached[0].unsigned.profile_revision;
+    assert!(revision > 0);
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+
+    // Use the existing paired-cache deletion to deterministically model the permitted
+    // loss of these two None rows only, without changing signed membership/profile data.
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .delete_room_scoped_member_profiles(room_id, &[member_id])
+            .unwrap(),
+        1
+    );
+    let owner = owner.restart(password).await;
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_member_cards(room_id, &[member_id])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!stores_card_of(&owner, room_id, member_id));
+    assert_eq!(name_of(&owner, room_id, member_id), None);
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .space_members(room_id)
+            .unwrap()
+            .iter()
+            .any(|listed| listed.account_id == member_id),
+        "cache loss must not remove membership"
+    );
+
+    // No card greeting is sent by this hand-driven, authenticated peer. The real
+    // owner session must request the lost revision before we answer over the wire.
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (104, 105)).await;
+    peer.start(cards_request(room_id, vec![(owner.account_id(), 0)]))
+        .await;
+    let wanted = peer
+        .next_frame(LIVE_BOUND, |kind| match kind {
+            RoomScopedFrameKind::MemberCardsRequest { wanted, .. } => {
+                Some(wanted.as_slice().to_vec())
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        wanted,
+        Some(vec![RoomScopedWantedCard {
+            account_id: member_id,
+            held_revision: 0
+        }])
+    );
+    assert!(
+        !stores_card_of(&owner, room_id, member_id),
+        "the handshake/request alone cannot recreate a signed card"
+    );
+    peer.write(member_profiles(room_id, cached)).await;
+    assert!(
+        eventually(LIVE_BOUND, || name_of(&owner, room_id, member_id)
+            .as_deref()
+            == Some("Member"))
+        .await
+    );
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_member_cards(room_id, &[member_id])
+            .unwrap()[0]
+            .unsigned
+            .profile_revision,
+        revision
+    );
+    let names = owner.app.store().room_scoped_member_names(room_id).unwrap();
+    assert_eq!(
+        names
+            .iter()
+            .find(|name| name.account_id == member_id)
+            .unwrap()
+            .profile_revision,
+        revision
+    );
+    peer.stop().await;
 }
 
 /// Plan slice S47b: a member that renames itself announces its new card to
