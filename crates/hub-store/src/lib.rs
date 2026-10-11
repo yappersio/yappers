@@ -413,12 +413,12 @@ pub use stream_resume_ticket::{
 };
 pub use stream_session::{
     MAX_STREAM_RESUME_TRANSPORT_LEASE_MS, MAX_STREAM_SESSION_PAGE, MAX_STREAM_SESSION_RECORDS,
-    MAX_STREAM_START_LEASE_MS, StreamControl, StreamResumeTransportAttemptLease,
-    StreamResumeTransportLeaseId, StreamResumeTransportLeaseRequest,
-    StreamResumeTransportLeaseToken, StreamSessionAcceptance, StreamSessionPage,
-    StreamSessionRecord, StreamSessionRejection, StreamSessionRepository, StreamSessionRole,
-    StreamSessionState, StreamSessionStop, StreamSessionStoreError, StreamStartAttemptLease,
-    StreamStartLeaseId, StreamStartLeaseToken,
+    MAX_STREAM_SESSION_RECORDS_PER_PEER, MAX_STREAM_START_LEASE_MS, StreamControl,
+    StreamResumeTransportAttemptLease, StreamResumeTransportLeaseId,
+    StreamResumeTransportLeaseRequest, StreamResumeTransportLeaseToken, StreamSessionAcceptance,
+    StreamSessionPage, StreamSessionRecord, StreamSessionRejection, StreamSessionRepository,
+    StreamSessionRole, StreamSessionState, StreamSessionStop, StreamSessionStoreError,
+    StreamStartAttemptLease, StreamStartLeaseId, StreamStartLeaseToken,
 };
 pub use vault::{
     VaultAccessError, VaultKey, VaultRepository, VaultSnapshot, read_vault_records,
@@ -442,7 +442,7 @@ pub use account_view::{
 pub use audio_session::{
     AudioControl, AudioSessionAcceptance, AudioSessionRecord, AudioSessionRejection,
     AudioSessionRepository, AudioSessionRole, AudioSessionState, AudioSessionStop,
-    AudioSessionStoreError, MAX_AUDIO_SESSION_RECORDS,
+    AudioSessionStoreError, MAX_AUDIO_SESSION_RECORDS, MAX_AUDIO_SESSION_RECORDS_PER_PEER,
 };
 pub use local_diagnostics::{
     LocalDiagnosticDirection, LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation,

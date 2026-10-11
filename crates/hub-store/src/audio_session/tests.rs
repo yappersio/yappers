@@ -343,7 +343,13 @@ fn write_control(
     control: AudioControl<'_>,
 ) -> Result<AudioSessionWriteOutcome, AudioSessionStoreError> {
     let write = store.database().begin_write().unwrap();
-    let outcome = record_control_in_write(&write, local_account_id, envelope, control)?;
+    let outcome = record_control_in_write(
+        &write,
+        local_account_id,
+        envelope,
+        control,
+        envelope.created_at_ms,
+    )?;
     write.commit().unwrap();
     Ok(outcome)
 }
@@ -397,3 +403,5 @@ fn envelope(
         device_signature: Ed25519Signature::from_bytes([0x7C; 64]),
     }
 }
+
+mod retention;
