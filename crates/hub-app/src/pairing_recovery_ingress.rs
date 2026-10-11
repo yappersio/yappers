@@ -81,18 +81,20 @@ impl PairingRecoveryIngress {
             &exporter,
         )
         .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+        // Validate the current active source and the exact pending authorization
+        // before any activation changes durable account governance.
+        let mut source = PairingBootstrapSource::prepare_recovery(
+            &request, Arc::clone(&self.local_device), self.app.store(),
+        ).map_err(|_| PairingRecoveryServiceError::Unavailable)?;
         if let Some(activation) = &request.unsigned.activation {
             let authority = crate::pairing_activation::accept_pairing_activation(self.app.store(), activation)
                 .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
             self.app.install_current_authority(&authority)
                 .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+            source = PairingBootstrapSource::prepare_recovery(
+                &request, Arc::clone(&self.local_device), self.app.store(),
+            ).map_err(|_| PairingRecoveryServiceError::Unavailable)?;
         }
-        let source = PairingBootstrapSource::prepare_recovery(
-            &request,
-            Arc::clone(&self.local_device),
-            self.app.store(),
-        )
-        .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
         let bootstrap = seal_pairing_recovery_bootstrap(
             &self.local_device,
             &verified,

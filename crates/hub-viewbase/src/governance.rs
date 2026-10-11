@@ -340,6 +340,7 @@ fn reduce_semantic_governance(
         mailbox_inbox_id,
         limits.max_ancestry_steps,
         &mut ancestry_steps,
+        None,
     )?;
     let manifest = derive_manifest(
         account_id,
@@ -792,7 +793,7 @@ fn validate_device_activations(
         }
         let causal_ids: Vec<_> = causal.into_iter().collect();
         let mailbox = establish_mailbox(&causal_ids, nodes);
-        let devices = reduce_devices(&causal_ids, nodes, mailbox, max_ancestry_steps, steps)?;
+        let devices = reduce_devices(&causal_ids, nodes, mailbox, max_ancestry_steps, steps, Some(payload.device_id))?;
         let selected = devices.iter().find(|device| device.device_id == payload.device_id)
             .and_then(|device| device.generations.last());
         let valid = selected.is_some_and(|generation| {
@@ -957,6 +958,7 @@ fn reduce_devices(
     mailbox: Option<MailboxInboxId>,
     max_ancestry_steps: usize,
     work: &mut usize,
+    only_device: Option<DeviceId>,
 ) -> Result<Vec<DeviceGovernanceState>, GovernanceReduceError> {
     let Some(mailbox) = mailbox else {
         return Ok(Vec::new());
@@ -971,13 +973,14 @@ fn reduce_devices(
     let mut revocations: BTreeMap<(DeviceId, u32), Vec<Revocation>> = BTreeMap::new();
     for id in accepted_ids {
         match &nodes[id].action {
-            Action::Authorize(payload) if payload.mailbox_inbox_id == mailbox => {
+            Action::Authorize(payload) if payload.mailbox_inbox_id == mailbox
+                && only_device.is_none_or(|device| device == payload.device_id) => {
                 authorizations
                     .entry((payload.device_id, payload.device_generation))
                     .or_default()
                     .push((*id, payload.as_ref().clone()));
             }
-            Action::Revoke(payload) => {
+            Action::Revoke(payload) if only_device.is_none_or(|device| device == payload.device_id) => {
                 revocations
                     .entry((payload.device_id, payload.device_generation))
                     .or_default()
@@ -989,7 +992,7 @@ fn reduce_devices(
                         room_lane_map_root: None,
                     });
             }
-            Action::RevokeWithLanes(payload) => {
+            Action::RevokeWithLanes(payload) if only_device.is_none_or(|device| device == payload.device_id) => {
                 revocations
                     .entry((payload.device_id, payload.device_generation))
                     .or_default()
@@ -1001,7 +1004,7 @@ fn reduce_devices(
                         room_lane_map_root: payload.room_lane_map_root,
                     });
             }
-            Action::Authorize(_) | Action::Activate(_) => {}
+            Action::Authorize(_) | Action::Activate(_) | Action::Revoke(_) | Action::RevokeWithLanes(_) => {}
         }
     }
 
