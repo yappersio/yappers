@@ -4367,11 +4367,11 @@ async fn connect(
     owner: &TestAccount,
     member: &TestAccount,
     room_id: RoomId,
-    seeds: (u8, u8),
     now_ms: u64,
 ) -> (sync::ScopedSyncHandle, sync::ScopedSyncHandle) {
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, seeds.0, seeds.1).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -4417,7 +4417,7 @@ async fn delivered_waits_for_the_receivers_flush_and_a_crash_before_it_resyncs()
         .store()
         .set_relayed_flush_waker(Arc::clone(&parked));
 
-    let (owner_handle, member_handle) = connect(&owner, &member, room_id, (172, 173), 2_000).await;
+    let (owner_handle, member_handle) = connect(&owner, &member, room_id, 2_000).await;
     tokio::time::timeout(
         DELIVERY_BOUND,
         wait_for(|| {
@@ -4474,7 +4474,7 @@ async fn delivered_waits_for_the_receivers_flush_and_a_crash_before_it_resyncs()
         "the crash lost the relayed commit"
     );
 
-    let (owner_handle, member_handle) = connect(&owner, &member, room_id, (174, 175), 3_000).await;
+    let (owner_handle, member_handle) = connect(&owner, &member, room_id, 3_000).await;
     tokio::time::timeout(
         DELIVERY_BOUND,
         wait_for(|| message_view(&member, room_id, channel_id, sent.operation_id).is_some()),
@@ -4500,7 +4500,8 @@ async fn lost_delivery_hint_falls_back_to_sent_and_next_session_recovers() {
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 170, 171).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -4578,7 +4579,8 @@ async fn lost_delivery_hint_falls_back_to_sent_and_next_session_recovers() {
         "admitted message data survives hint loss"
     );
     let _ = sync::take_written_frames();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 174, 175).await;
+    let (dialer_link, acceptor_link) =
+        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
