@@ -569,6 +569,7 @@ impl FilesystemBlobStore {
             .set(name, hash)
             .await
             .map_err(|error| BlobStoreError::upstream("write scoped attachment pin", error))?;
+        self.persist_pins().await?;
         Ok(SpaceAttachmentPinInstall::Inserted)
     }
 
@@ -630,6 +631,7 @@ impl FilesystemBlobStore {
             .set(name, hash)
             .await
             .map_err(|error| BlobStoreError::upstream("write content pin", error))?;
+        self.persist_pins().await?;
         Ok(true)
     }
 
@@ -1028,7 +1030,38 @@ impl FilesystemBlobStore {
             .tags()
             .set(pin_name, hash)
             .await
-            .map_err(|error| BlobStoreError::upstream("write content pin", error))
+            .map_err(|error| BlobStoreError::upstream("write content pin", error))?;
+        self.persist_pins().await
+    }
+
+    /// SW-22: Iroh Blobs answers a tag write before the write batch holding
+    /// it commits (up to a second later, waiting for more writes), so a pin
+    /// that only `set` returned can be lost to a crash after the caller
+    /// recorded it durably. This ends the batch and waits for its commit, so
+    /// a pin is on disk before anyone records it (data before metadata): a
+    /// crash leaves at most a pin without its record, which reconciliation
+    /// reclaims.
+    async fn persist_pins(&self) -> Result<(), BlobStoreError> {
+        self.inner
+            .sync_db()
+            .await
+            .map_err(|error| BlobStoreError::upstream("persist pin", error))
+    }
+
+    /// Names `content_id`'s pin on `hash` again, for reconciliation's repair
+    /// of a durable pin record whose blob-store pin a crash lost while the
+    /// blob itself is complete. The caller checked the blob.
+    pub async fn restore_content_pin(
+        &self,
+        content_id: ContentId,
+        hash: CiphertextBlobHash,
+    ) -> Result<(), BlobStoreError> {
+        if content_id.as_bytes() == &[0; 32] {
+            return Err(BlobStoreError::InvalidContentPin);
+        }
+        let _operation = self.operations.read().await;
+        self.pin_hash(content_id, Hash::from_bytes(hash.into_bytes()))
+            .await
     }
 
     /// ADR 0055 plan slice S23b2. Expects the caller already holds

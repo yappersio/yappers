@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::ids::ContentId;
-use hub_net::{CiphertextBlobStatus, FilesystemBlobStore};
+use hub_net::{CiphertextBlobStatus, ContentPin, FilesystemBlobStore};
 use hub_store::PhysicalBlobKey;
 
 use crate::HubApp;
@@ -12,6 +12,15 @@ pub struct ContentPinReconciliationReport {
     pub retained_pins: usize,
     pub removed_orphans: usize,
     pub admitted_unowned_blobs: usize,
+    /// SW-22: durable pins whose blob-store pin was missing or named another
+    /// blob while their own blob was complete: pinned again.
+    pub repinned: usize,
+    /// SW-22: durable pins whose blob was missing, partial or of another
+    /// size: their references dropped, so the content shows as not held and
+    /// a fetch can bring it back.
+    pub dropped_unbacked: usize,
+    /// Repairs that failed; the pass goes on and the next start tries again.
+    pub unrepaired: usize,
 }
 
 pub async fn reconcile_content_pins(
@@ -41,19 +50,52 @@ pub async fn reconcile_content_pins(
         return Err(ContentPinReconciliationError::DuplicatePin);
     }
 
+    // SW-22: a pin record and its blob-store pin are written one after the
+    // other, so a crash can leave one without the other. A record is repaired
+    // toward what the blob store holds, never a reason to stop: content
+    // storage, and the network that needs it, start whatever a crash left.
+    let mut repinned = 0_usize;
+    let mut dropped_unbacked = 0_usize;
+    let mut unrepaired = 0_usize;
+    let mut retained = 0_usize;
     for record in &pinned_records {
         let content_id = record.content_id;
-        let pin = pins_by_content
-            .remove(&content_id)
-            .ok_or(ContentPinReconciliationError::MissingPin(content_id))?;
-        if pin.hash != record.hash {
-            return Err(ContentPinReconciliationError::PinHashMismatch(content_id));
+        let pin = pins_by_content.remove(&content_id);
+        let status = blobs.ciphertext_status(record.hash).await?;
+        let repair = match (
+            pin,
+            validate_pinned_blob_status(content_id, record.ciphertext_bytes, status),
+        ) {
+            (Some(pin), Ok(())) if pin.hash == record.hash => {
+                retained += 1;
+                continue;
+            }
+            (pin, Ok(())) => repin(blobs, record, pin).await.map(|()| {
+                repinned += 1;
+                retained += 1;
+            }),
+            (pin, Err(_)) => drop_unbacked(app, blobs, record, pin, now_ms)
+                .await
+                .map(|()| {
+                    dropped_unbacked += 1;
+                }),
+        };
+        if let Err(error) = repair {
+            tracing::warn!(
+                ?content_id,
+                ?error,
+                "content pins: a pin could not be repaired"
+            );
+            unrepaired += 1;
         }
-        validate_pinned_blob_status(
-            content_id,
-            record.ciphertext_bytes,
-            blobs.ciphertext_status(pin.hash).await?,
-        )?;
+    }
+    if repinned + dropped_unbacked + unrepaired > 0 {
+        tracing::warn!(
+            repinned,
+            dropped_unbacked,
+            unrepaired,
+            "content pins: repaired what a crash left between the pin records and the blob store"
+        );
     }
 
     let mut admitted_keys = BTreeSet::new();
@@ -83,10 +125,54 @@ pub async fn reconcile_content_pins(
     }
     Ok(ContentPinReconciliationReport {
         scanned_pins: pins.len(),
-        retained_pins: pinned_records.len(),
+        retained_pins: retained,
         removed_orphans,
         admitted_unowned_blobs: admitted_keys.len(),
+        repinned,
+        dropped_unbacked,
+        unrepaired,
     })
+}
+
+/// Names the blob-store pin of a record whose blob is complete: the pin was
+/// lost (a crash before it reached the disk) or names another blob.
+async fn repin(
+    blobs: &FilesystemBlobStore,
+    record: &hub_store::ContentPinRecord,
+    pin: Option<ContentPin>,
+) -> Result<(), ContentPinReconciliationError> {
+    if let Some(pin) = pin {
+        blobs.remove_content_pin_if_hash(pin).await?;
+    }
+    blobs
+        .restore_content_pin(record.content_id, record.hash)
+        .await?;
+    Ok(())
+}
+
+/// A record whose blob is missing, partial or of another size cannot be
+/// served or opened from this device: its references go (the content shows
+/// as not held, and a fetch can bring it back), then the blob-store pin
+/// that would keep the partial blob, so collection reclaims both.
+async fn drop_unbacked(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    record: &hub_store::ContentPinRecord,
+    pin: Option<ContentPin>,
+    now_ms: u64,
+) -> Result<(), ContentPinReconciliationError> {
+    crate::run_store_work(|| {
+        for reference in &record.references {
+            app.store()
+                .content_pins()
+                .remove_reference(record.content_id, reference, now_ms)?;
+        }
+        Ok::<_, ContentPinReconciliationError>(())
+    })?;
+    if let Some(pin) = pin {
+        blobs.remove_content_pin_if_hash(pin).await?;
+    }
+    Ok(())
 }
 
 fn admit_complete_unowned(
@@ -351,6 +437,146 @@ mod tests {
             blobs.ciphertext_status(deferred.hash).await.unwrap(),
             CiphertextBlobStatus::Complete { size: 32 }
         );
+        blobs.shutdown().await.unwrap();
+    }
+
+    fn reference(owner: u8) -> hub_store::ContentPinReference {
+        hub_store::ContentPinReference {
+            owner_id: hub_store::ContentPinOwnerId::from_bytes([owner; 16]),
+            reason: hub_store::ContentPinReason::User,
+            created_at_ms: 1,
+            expires_at_ms: None,
+            retain_until_ms: 1,
+        }
+    }
+
+    /// SW-22: a crash between the durable pin record and the blob store's own
+    /// pin left the record alone. The blob is complete, so the pass pins it
+    /// again instead of failing (which kept content storage, and with it the
+    /// network, from starting on every restart).
+    #[tokio::test]
+    async fn a_durable_pin_without_its_blob_store_pin_is_pinned_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("lost-pin.bin");
+        std::fs::write(&source, [30_u8; 64]).unwrap();
+        let blobs = FilesystemBlobStore::load(directory.path().join("lost-pin-blobs"))
+            .await
+            .unwrap();
+        let content_id = ContentId::from_bytes([31; 32]);
+        let stored = blobs
+            .import_pinned_ciphertext(&source, content_id)
+            .await
+            .unwrap();
+        let app = HubApp::open(Some(&directory.path().join("lost-pin-app"))).unwrap();
+        app.store()
+            .content_pins()
+            .add_reference(
+                content_id,
+                stored.hash,
+                stored.ciphertext_size,
+                reference(32),
+                1,
+            )
+            .unwrap();
+        // The crash: the blob-store pin is gone, the blob is still complete.
+        assert!(blobs.unpin(content_id).await.unwrap());
+
+        let report = reconcile_content_pins(&app, &blobs, 100)
+            .await
+            .unwrap_or_else(|error| panic!("reconciliation stopped: {error:?}"));
+
+        assert_eq!((report.repinned, report.dropped_unbacked), (1, 0));
+        assert_eq!(report.retained_pins, 1);
+        assert_eq!(
+            blobs.list_content_pins().await.unwrap(),
+            vec![ContentPin {
+                content_id,
+                hash: stored.hash
+            }]
+        );
+        let record = app.store().content_pins().get(content_id).unwrap().unwrap();
+        assert!(record.has_live_reference(100));
+        // And the next pass finds nothing to repair.
+        let again = reconcile_content_pins(&app, &blobs, 101).await.unwrap();
+        assert_eq!((again.repinned, again.dropped_unbacked), (0, 0));
+        blobs.shutdown().await.unwrap();
+    }
+
+    /// SW-22: a durable pin whose blob is gone (never imported, or a pin on a
+    /// blob that is missing) cannot be repaired from this device: its
+    /// references go, so the content shows as not held, and the pass goes on
+    /// to keep what is healthy.
+    #[tokio::test]
+    async fn a_durable_pin_without_its_blob_is_dropped_and_the_rest_kept() {
+        let directory = tempfile::tempdir().unwrap();
+        let blobs = FilesystemBlobStore::load(directory.path().join("unbacked-blobs"))
+            .await
+            .unwrap();
+        let app = HubApp::open(Some(&directory.path().join("unbacked-app"))).unwrap();
+        // A record whose blob never reached the blob store.
+        let lost_id = ContentId::from_bytes([33; 32]);
+        let lost_hash = CiphertextBlobHash::from_bytes([34; 32]);
+        app.store()
+            .content_pins()
+            .add_reference(lost_id, lost_hash, 64, reference(35), 1)
+            .unwrap();
+        // A record whose blob-store pin names a blob that is not there.
+        let dangling_id = ContentId::from_bytes([36; 32]);
+        let dangling_hash = CiphertextBlobHash::from_bytes([37; 32]);
+        app.store()
+            .content_pins()
+            .add_reference(dangling_id, dangling_hash, 64, reference(38), 1)
+            .unwrap();
+        blobs
+            .restore_content_pin(dangling_id, dangling_hash)
+            .await
+            .unwrap();
+        // And a healthy one.
+        let source = directory.path().join("healthy.bin");
+        std::fs::write(&source, [39_u8; 64]).unwrap();
+        let healthy_id = ContentId::from_bytes([40; 32]);
+        let healthy = blobs
+            .import_pinned_ciphertext(&source, healthy_id)
+            .await
+            .unwrap();
+        app.store()
+            .content_pins()
+            .add_reference(
+                healthy_id,
+                healthy.hash,
+                healthy.ciphertext_size,
+                reference(41),
+                1,
+            )
+            .unwrap();
+
+        let report = reconcile_content_pins(&app, &blobs, 100)
+            .await
+            .unwrap_or_else(|error| panic!("reconciliation stopped: {error:?}"));
+
+        assert_eq!((report.repinned, report.dropped_unbacked), (0, 2));
+        assert_eq!(report.unrepaired, 0);
+        for id in [lost_id, dangling_id] {
+            let record = app.store().content_pins().get(id).unwrap().unwrap();
+            assert!(!record.has_live_reference(100));
+        }
+        assert!(
+            app.store()
+                .content_pins()
+                .get(healthy_id)
+                .unwrap()
+                .unwrap()
+                .has_live_reference(100)
+        );
+        assert_eq!(
+            blobs.list_content_pins().await.unwrap(),
+            vec![ContentPin {
+                content_id: healthy_id,
+                hash: healthy.hash
+            }]
+        );
+        let again = reconcile_content_pins(&app, &blobs, 101).await.unwrap();
+        assert_eq!((again.repinned, again.dropped_unbacked), (0, 0));
         blobs.shutdown().await.unwrap();
     }
 
