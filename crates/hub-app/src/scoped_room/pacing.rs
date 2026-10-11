@@ -283,8 +283,12 @@ impl ScopedRoomUseCases {
         if index::pacing_exempt(state, account_id) {
             return Ok(now_ms);
         }
+        // A modified client signs whatever time it likes, an earlier one
+        // than its lane predecessor's included (AS-7, OR-4).
         #[cfg(test)]
-        if self.app.scoped_room_runtime.index_knobs().paces_freely() {
+        if MODIFIED_CLIENT.with(std::cell::Cell::get)
+            || self.app.scoped_room_runtime.index_knobs().paces_freely()
+        {
             return Ok(now_ms);
         }
         let (_, previous) = authoring::next_author_step(
