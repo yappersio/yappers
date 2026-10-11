@@ -26,6 +26,9 @@
 //! from the block's time, included, to the unblock's, excluded. No clock skew widens either
 //! end: honest clients' clocks are close enough, a dishonest sender can sign any time it likes
 //! anyway, and a widened end would drop genuine messages written right after the unblock.
+//! The rule covers everything the peer writes on the DM side -- a DM, an edit, a reaction, a
+//! delete for everyone -- however it arrives: straight from the peer, from a mailbox, or
+//! copied from a sibling's DM history ([`sent_while_blocked_in_write`], PM-16).
 //!
 //! Schema 123 added the table empty: the signed times live in the policies, and each account's
 //! next view publication fills its intervals.
@@ -110,6 +113,32 @@ impl Store {
             .iter()
             .any(|interval| interval_covers(interval, authored_at_ms)))
     }
+}
+
+/// [`Store::sent_while_blocked`] read inside `write`, for a write that applies what
+/// `peer_account` wrote (PM-16): a copy a sibling's DM history brings is judged as the packet
+/// ingress judges the original.
+pub(crate) fn sent_while_blocked_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    peer_account: AccountId,
+    authored_at_ms: u64,
+) -> Result<bool, StoreError> {
+    let table = write.open_table(schema::ACCOUNT_BLOCK_INTERVALS)?;
+    sent_while_blocked_in(&table, account_id, peer_account, authored_at_ms)
+}
+
+/// [`Store::sent_while_blocked`] over `table`, the block intervals as an open transaction
+/// reads them.
+pub(crate) fn sent_while_blocked_in(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    account_id: AccountId,
+    peer_account: AccountId,
+    authored_at_ms: u64,
+) -> Result<bool, StoreError> {
+    Ok(read_peer_intervals(table, account_id, peer_account)?
+        .values()
+        .any(|interval| interval_covers(interval, authored_at_ms)))
 }
 
 /// Whether `interval` holds `authored_at_ms`: from the block's time, included, to the

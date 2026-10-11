@@ -317,14 +317,31 @@ async fn a_space_member_who_is_no_contact_can_be_blocked_and_unblocked() {
 
 /// `from` queues a DM to `to` written at `at_ms`, as its outbox holds it.
 fn queue_dm(from: &LocalAccount, to: &LocalAccount, text: &str, at_ms: u64) -> OutboxDelivery {
+    queue_packet(
+        from,
+        to,
+        ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+        text.as_bytes(),
+        at_ms,
+    )
+}
+
+/// `from` queues a packet of `content_type` to `to` written at `at_ms`, as its outbox holds it.
+fn queue_packet(
+    from: &LocalAccount,
+    to: &LocalAccount,
+    content_type: ContentType,
+    payload: &[u8],
+    at_ms: u64,
+) -> OutboxDelivery {
     from.app
         .friend_packet_authoring()
         .enqueue(
             Arc::clone(&from.device),
             from.authority.clone(),
             to.account_id,
-            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            text.as_bytes(),
+            content_type,
+            payload,
             at_ms,
             &mut PatternEntropy(u8::try_from(at_ms % 251).unwrap()),
         )
@@ -484,6 +501,80 @@ async fn a_dm_written_during_a_block_never_shows_after_the_unblock() {
     assert_eq!(
         shown_dms(&alice, bob.account_id),
         vec!["written after the unblock".to_owned()]
+    );
+}
+
+/// PM-16: a delete for everyone its sender wrote while the recipient blocked it is ignored like
+/// any other item written then -- receipted, never applied -- whether it arrives straight from
+/// the sender's device or as its mailbox copy, so the DM it names, written before the block,
+/// still shows after the unblock.
+#[tokio::test]
+async fn a_delete_written_during_a_block_is_ignored_after_the_unblock() {
+    const BLOCKED_AT: u64 = 1_000_000;
+    const UNBLOCKED_AT: u64 = 1_600_000;
+    let Friends { alice, bob } = friends().await;
+    let before = queue_dm(
+        &bob,
+        &alice,
+        "written before the block",
+        BLOCKED_AT - 60_000,
+    );
+    deliver_dm(
+        &bob,
+        &alice,
+        &before,
+        Path::Direct {
+            now_ms: BLOCKED_AT - 59_000,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        shown_dms(&alice, bob.account_id),
+        vec!["written before the block".to_owned()]
+    );
+
+    let decisions = alice.app.friend_private_decisions();
+    let mut blocked = decisions
+        .block_ending_friendship(&alice.device, bob.account_id, BLOCKED_AT)
+        .unwrap();
+    let removal = blocked.ended.remove(0);
+    // Bob, not yet told, deletes it for everyone while Alice blocks him.
+    let draft = bob
+        .app
+        .message_history()
+        .prepare_delete_draft(
+            bob.account_id,
+            alice.account_id,
+            before.envelope.delivery_id,
+        )
+        .unwrap();
+    let delete = queue_packet(
+        &bob,
+        &alice,
+        draft.content_type,
+        &draft.payload,
+        BLOCKED_AT + 60_000,
+    );
+    deliver_removal(&bob, removal);
+    decisions
+        .unblock(&alice.device, bob.account_id, UNBLOCKED_AT)
+        .unwrap();
+    befriend(&alice, &bob, UNBLOCKED_AT + 200, 150);
+
+    deliver_dm(
+        &bob,
+        &alice,
+        &delete,
+        Path::Direct {
+            now_ms: UNBLOCKED_AT + 3_000,
+        },
+    )
+    .expect("a delete written during the block is receipted");
+    deliver_dm(&bob, &alice, &delete, Path::Mailbox)
+        .expect("its mailbox copy is receipted as a duplicate");
+    assert_eq!(
+        shown_dms(&alice, bob.account_id),
+        vec!["written before the block".to_owned()]
     );
 }
 

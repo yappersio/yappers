@@ -961,3 +961,184 @@ fn deleting_an_unrelated_archived_dm_keeps_the_read_cursor() {
     assert_eq!(read_through(&reopened).read_through_seq, None);
     super::super::audit::audit(reopened.database()).unwrap();
 }
+
+/// PM-16: what the peer wrote while this account blocked it -- its signed time in
+/// `[block, unblock)` -- is never shown when a sibling's DM history copies it either: a DM, an
+/// edit, a reaction and a delete for everyone, as the packet ingress drops them. A sibling's
+/// delete whose target this device learns only later is the peer's once the target arrives
+/// incoming, and is ignored then. The account's own DM written meanwhile, and the peer's edit
+/// written after the unblock, apply.
+#[test]
+fn copied_peer_items_written_during_a_block_are_never_shown() {
+    use std::collections::BTreeMap;
+
+    use hub_core::{
+        channel_reaction::ChannelReactionEmoji, dm_history::DmHistoryReaction, ids::OperationId,
+    };
+    use hub_viewbase::BlockInterval;
+
+    const BLOCKED_AT: u64 = 1_000_000;
+    const UNBLOCKED_AT: u64 = 1_600_000;
+    const DURING: u64 = 1_300_000;
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(170);
+    let account = test_account(170);
+    let peer = test_account(171);
+    let write = store.database().begin_write().unwrap();
+    crate::account_blocks::record_intervals_in_write(
+        &write,
+        account,
+        &BTreeMap::from([(
+            peer,
+            vec![BlockInterval {
+                block_operation_id: OperationId::from_bytes([9; 32]),
+                blocked_at_ms: BLOCKED_AT,
+                unblocked_at_ms: Some(UNBLOCKED_AT),
+            }],
+        )]),
+    )
+    .unwrap();
+    write.commit().unwrap();
+    let archive = store.message_archive();
+    let delivery = |marker: u8| DeliveryId::from_bytes([marker; 16]);
+    let edit_at = |target: u8, edited_at_ms: u64| DmHistoryEdit {
+        edited_at_ms,
+        ..edit(target, Some(ActivityDirection::RECEIVED))
+    };
+
+    let before = copied(
+        &store,
+        &device,
+        account,
+        peer,
+        71,
+        900_000,
+        LocalMessageDirection::Incoming,
+    );
+    assert!(matches!(
+        before,
+        MessageArchiveInsertOutcome::Inserted { .. }
+    ));
+    let during = copied(
+        &store,
+        &device,
+        account,
+        peer,
+        72,
+        DURING,
+        LocalMessageDirection::Incoming,
+    );
+    assert!(
+        !matches!(during, MessageArchiveInsertOutcome::Inserted { .. }),
+        "a DM the peer wrote during the block is not shown: {during:?}"
+    );
+    let own = copied(
+        &store,
+        &device,
+        account,
+        peer,
+        73,
+        DURING,
+        LocalMessageDirection::Outgoing,
+    );
+    assert!(matches!(own, MessageArchiveInsertOutcome::Inserted { .. }));
+
+    assert!(
+        !archive
+            .admit_copied_edit(
+                &device,
+                account,
+                peer,
+                &edit_at(71, DURING),
+                20_000,
+                &mut TestEntropy(1)
+            )
+            .unwrap(),
+        "the peer's edit written during the block"
+    );
+    let reaction = DmHistoryReaction {
+        target: delivery(71),
+        reaction_delivery_id: delivery(91),
+        reactor: peer,
+        emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
+        present: true,
+        reacted_at_ms: DURING,
+        ext: Default::default(),
+    };
+    assert!(
+        !archive
+            .admit_copied_reaction(
+                &device,
+                account,
+                peer,
+                &reaction,
+                20_000,
+                &mut TestEntropy(2)
+            )
+            .unwrap(),
+        "the peer's reaction written during the block"
+    );
+    assert!(
+        !copied_delete(&store, account, peer, delivery(71), DURING),
+        "the peer's delete written during the block"
+    );
+    // A delete of a DM this device does not hold yet: whose it is shows once the DM arrives.
+    copied_delete(&store, account, peer, delivery(74), DURING);
+    let late = copied(
+        &store,
+        &device,
+        account,
+        peer,
+        74,
+        800_000,
+        LocalMessageDirection::Incoming,
+    );
+    assert!(
+        matches!(late, MessageArchiveInsertOutcome::Inserted { .. }),
+        "the peer's delete written during the block keeps no DM out: {late:?}"
+    );
+
+    let shown = |now_ms: u64| {
+        let page = archive.page_at(account, peer, None, 10, now_ms).unwrap();
+        let mut texts: Vec<(u64, Option<String>)> = page
+            .messages
+            .iter()
+            .map(|message| {
+                let edit = page
+                    .edits
+                    .iter()
+                    .find(|edit| edit.target == message.delivery_id)
+                    .map(|_| "edited".to_owned());
+                (message.created_at_ms(), edit)
+            })
+            .collect();
+        texts.reverse();
+        texts
+    };
+    assert_eq!(
+        shown(2_000_000),
+        [(800_000, None), (900_000, None), (DURING, None)]
+    );
+    assert!(
+        archive
+            .admit_copied_edit(
+                &device,
+                account,
+                peer,
+                &edit_at(71, UNBLOCKED_AT + 1_000),
+                20_000,
+                &mut TestEntropy(3)
+            )
+            .unwrap(),
+        "the peer's edit written after the unblock applies"
+    );
+    assert_eq!(
+        shown(2_000_000),
+        [
+            (800_000, None),
+            (900_000, Some("edited".to_owned())),
+            (DURING, None)
+        ]
+    );
+}

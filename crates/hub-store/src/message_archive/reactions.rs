@@ -1240,6 +1240,14 @@ impl super::model::MessageArchiveRepository<'_> {
         copied
             .validate_shape()
             .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+        // PM-16: the peer's reaction written while this account blocked it is never applied.
+        if copied.reactor == peer
+            && self
+                .store
+                .sent_while_blocked(account, peer, copied.reacted_at_ms)?
+        {
+            return Ok(false);
+        }
         let body = DirectMessageReaction {
             version: hub_core::wire::WireVersion::new(),
             target: copied.target,
@@ -1375,9 +1383,23 @@ fn read_reaction_suppression(
         if proof.peer_account_id != message.peer_account_id {
             return Err(MessageArchiveStoreError::DeliveryConflict);
         }
-        return Ok(Some(PreparedReactionSuppression::Copied(
-            value.value().to_vec(),
-        )));
+        // PM-16: a sibling's delete of a DM arriving incoming was the peer's; written while
+        // this account blocked the peer, it keeps nothing out, and the write drops it
+        // (`drop_blocked_copied_delete_in_write`).
+        let blocked = message.direction() == LocalMessageDirection::Incoming
+            && crate::account_blocks::sent_while_blocked_in(
+                &read
+                    .open_table(schema::ACCOUNT_BLOCK_INTERVALS)
+                    .map_err(StoreError::from)?,
+                message.account_id,
+                message.peer_account_id,
+                proof.deleted_at_ms,
+            )?;
+        if !blocked {
+            return Ok(Some(PreparedReactionSuppression::Copied(
+                value.value().to_vec(),
+            )));
+        }
     }
     if apply_clear {
         let table = read
