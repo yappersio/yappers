@@ -535,7 +535,8 @@ impl DesktopState {
     /// [`scoped_invalid_input`] -- checked again explicitly even though the
     /// selection registry's own `register` already refuses an empty
     /// selection at the source, so this stays correct even if that
-    /// invariant ever changes.
+    /// invariant ever changes. A caption over the message's bound is
+    /// `scoped_invalid_input` before any file is touched (BE-04).
     ///
     /// `attachment_selection` retains on any failure below (via
     /// [`super::attachment_selections::AttachmentSelectionRegistry::finish`]),
@@ -632,6 +633,9 @@ impl DesktopState {
         if text.is_empty() && lease.files.is_empty() {
             return Err(scoped_invalid_input());
         }
+        // BE-04: a caption the message cannot carry is refused before any
+        // file is encrypted or imported; the commit checks it again.
+        hub_app::scoped_attachment_caption(text).map_err(map_scoped_room_error)?;
         let blobs = self
             .content_blobs
             .lock()
@@ -1762,6 +1766,109 @@ mod tests {
             original_bytes,
             "the first export's file must be untouched by the second"
         );
+    }
+
+    /// Creates a Space with one open channel; returns their ids.
+    async fn create_space_channel(state: &DesktopState) -> (String, String) {
+        let created = state
+            .scoped_create_space("Commit Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+        let created_channel = state
+            .scoped_create_channel(
+                space_id.clone(),
+                "general".to_owned(),
+                crate::state::ScopedChannelAccessChoice::Open,
+                None,
+            )
+            .await
+            .unwrap();
+        let created_channel = serde_json::to_value(created_channel).unwrap();
+        let channel_id = created_channel["channelId"].as_str().unwrap().to_owned();
+        (space_id, channel_id)
+    }
+
+    /// The messages `channel_id` shows, newest first.
+    async fn channel_messages(
+        state: &DesktopState,
+        space_id: &str,
+        channel_id: &str,
+    ) -> Vec<serde_json::Value> {
+        let page = state
+            .scoped_channel_messages(space_id.to_owned(), channel_id.to_owned(), None, 16)
+            .await
+            .unwrap();
+        serde_json::to_value(page).unwrap()["messages"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    /// BE-04: a caption the message cannot carry is refused before any file
+    /// is encrypted or imported, and the selection stays for a retry, which
+    /// then sends with a caption exactly at the bound.
+    #[tokio::test]
+    async fn an_oversized_caption_is_refused_before_any_file_is_staged() {
+        use hub_core::channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES;
+
+        let (_directory, state) = ready_state().await;
+        let (space_id, channel_id) = create_space_channel(&state).await;
+        let source_directory = tempfile::tempdir().unwrap();
+        let source_path = source_directory.path().join("caption.txt");
+        std::fs::write(&source_path, b"a file under a long caption").unwrap();
+        let selection = register_selection(&state, &space_id, &channel_id, source_path);
+        let retry = ScopedAttachmentSelectionRef {
+            selection_token: selection.selection_token.clone(),
+            generation: selection.generation,
+        };
+
+        // "é" is two UTF-8 bytes: one over the (odd) bound, then exactly at it.
+        let over = "é".repeat(CHANNEL_MESSAGE_TEXT_BYTES / 2 + 1);
+        let refused = state
+            .scoped_send_attachments(
+                space_id.clone(),
+                channel_id.clone(),
+                Some(over),
+                None,
+                selection,
+            )
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+            ),
+            "{refused:?}"
+        );
+        let blobs = state.content_blobs.lock().await.clone().unwrap();
+        assert!(
+            blobs.list_ciphertext_hashes().await.unwrap().is_empty(),
+            "an oversized caption encrypts and imports nothing"
+        );
+        assert!(
+            channel_messages(&state, &space_id, &channel_id)
+                .await
+                .is_empty()
+        );
+
+        let exact = format!("{}x", "é".repeat(CHANNEL_MESSAGE_TEXT_BYTES / 2));
+        let sent = state
+            .scoped_send_attachments(
+                space_id.clone(),
+                channel_id.clone(),
+                Some(exact.clone()),
+                None,
+                retry,
+            )
+            .await
+            .expect("the kept selection sends with a caption at the bound");
+        let sent = serde_json::to_value(sent).unwrap();
+        let messages = channel_messages(&state, &space_id, &channel_id).await;
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["createOperationId"], sent["operationId"]);
+        assert_eq!(messages[0]["content"]["text"], exact.as_str());
     }
 
     /// Creates a Space and a channel, sends one attachment named `note.txt`

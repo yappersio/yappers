@@ -67,6 +67,8 @@ use super::{
     },
 };
 
+mod commit_point_tests;
+
 struct TestAccount {
     _dir: tempfile::TempDir,
     _staging_dir: tempfile::TempDir,

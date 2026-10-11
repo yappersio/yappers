@@ -343,6 +343,7 @@ mod writer;
 
 pub use attachment_authoring::{
     SCOPED_ATTACHMENT_MAX_FILE_BYTES, ScopedOutgoingAttachment, ScopedStagedAttachments,
+    scoped_attachment_caption,
 };
 pub use attachment_export::{ScopedAttachmentExportOutcome, ScopedAttachmentInspection};
 pub use endpoint_hint::{ScopedEndpointHint, ScopedEndpointHintError};

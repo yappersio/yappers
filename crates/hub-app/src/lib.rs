@@ -490,8 +490,8 @@ pub use scoped_room::{
     ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError,
     ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTypingChange,
     ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError,
-    ScopedVoiceParticipant, establish_and_join_scoped_session, scoped_session_accept,
-    scoped_session_initiate, spawn_scoped_sync,
+    ScopedVoiceParticipant, establish_and_join_scoped_session, scoped_attachment_caption,
+    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
 };
 pub use scoped_room::{
     MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,
