@@ -78,9 +78,11 @@
 //!   either the join exchange or the ordinary sync loop as appropriate --
 //!   this runtime never has to branch on that itself. The one exception
 //!   (ADR 0055 plan slice S27, owner decision 24): a peer this handshake
-//!   classifies an ordinary `Member`, in a room that already holds 15
-//!   ([`ScopedSessionFanout::inbound_limit_per_room`]) sessions on this
-//!   device, is refused a typed `BUSY` close instead -- see
+//!   classifies an ordinary `Member`, in a room whose member places on this
+//!   device are full -- 15 accounts ([`ScopedSessionFanout::inbound_limit_per_room`]),
+//!   twice that many devices (SW-18) -- is refused a typed `BUSY` close
+//!   instead, unless its device already holds a place or takes an extra
+//!   device's place -- see
 //!   [`run_inbound_accept`]/[`sync::refuse_inbound_member_busy`], and
 //!   [`RoomSessionSlots`] for exactly what that count holds. Since ADR 0055
 //!   plan slice S27c an `Invitee` join or a join-link `Requester` exchange
@@ -1945,6 +1947,14 @@ impl SessionPeer {
     const fn is_sibling(self) -> bool {
         matches!(self, Self::Sibling(_))
     }
+
+    /// The sibling's device, `None` for a member.
+    const fn sibling_device(self) -> Option<DeviceId> {
+        match self {
+            Self::Sibling(device_id) => Some(device_id),
+            Self::Member(_) => None,
+        }
+    }
 }
 
 /// One dial, and the peer it counts toward: its room and its peer. A member
@@ -2001,104 +2011,189 @@ struct InboundEstablished {
     /// released by `run` once the session is installed; `None` for an
     /// invitee join or a join-link requester, which the cap never refuses.
     slot: Option<InboundSlot>,
+    /// SW-18: the session of another account's extra device this admission
+    /// takes the place of in a full room, which `run` ends once this one is
+    /// installed.
+    evict: Option<SessionSlot>,
 }
 
-/// ADR 0055 plan slice S37d: the most sessions one member account's devices
-/// hold in one room on this device. Each device of an account keeps a
-/// session of its own ([`SessionSlot`]), but an account with many devices
-/// must not fill a room's cap and shut every other member out.
+/// ADR 0055 plan slice S37d, SW-18: the sessions one member account's
+/// devices are sure of in one room on this device. Each device of an account
+/// keeps a session of its own ([`SessionSlot`]) while the room has room; a
+/// device past these two holds an extra place, which a full room gives to a
+/// device of an account holding fewer, so an account with many devices
+/// never shuts another member out.
 const MAX_MEMBER_DEVICE_SESSIONS: usize = 2;
 
 /// Per-room session accounting behind owner decision 24's inbound cap
 /// ([`ScopedSessionFanout::inbound_limit_per_room`]), shared between `run`
 /// and every [`run_inbound_accept`] task it spawns (ADR 0055 plan slices S27
-/// and S27c). A room's held count ([`Self::held`]) is every peer this device
-/// has a session with there or is about to have: its live tracked sessions
-/// in either direction, its outbound attempts in flight, and its member
-/// sessions admitted but not yet installed -- counted by peer, a member
-/// account or a sibling device (ADR 0055 plan slice S37d), so the devices of
-/// one account take one place, and at most [`MAX_MEMBER_DEVICE_SESSIONS`]
-/// sessions. A member is admitted only while that count is below the cap,
-/// or while its account already holds a place with room for another of its
-/// devices, and the admission counts from that very moment
-/// ([`InboundSlot`]); a reconcile pass dials a member only into a slot it
-/// takes the same way ([`Self::take_dial_slots`], ADR 0055 plan slice
-/// M11d). Concurrent accepts can therefore never overrun the cap together,
-/// nor can inbound members and this device's own dials. An invitee join, a
+/// and S27c). A room counts its member places by account and by device
+/// (SW-18): every member device this device has a session with there or is
+/// about to have -- its live tracked sessions in either direction, its
+/// outbound attempts in flight (whose device is not known yet), and its
+/// member sessions admitted but not yet installed -- each device once,
+/// however many sessions or attempts it has. Up to the cap's number of
+/// member accounts hold places, and up to [`MAX_MEMBER_DEVICE_SESSIONS`]
+/// times the cap member devices, so the room never holds more sessions than
+/// it did when every account was held to two devices.
+///
+/// A device that already holds a place -- a reconnect after a restart while
+/// its old session has not ended yet, a double dial -- is always admitted:
+/// one place per peer device. Any other member device is admitted while the
+/// room has places for it. In a full room a device of an account holding
+/// fewer than [`MAX_MEMBER_DEVICE_SESSIONS`] places takes the place of an
+/// extra device -- one past those two of the account holding the most -- and
+/// `run` ends that session ([`InboundEstablished::evict`]); an extra device
+/// is refused. A sibling device of the local account is never refused, and
+/// takes no member place. The admission counts from that very moment
+/// ([`InboundSlot`]); a reconcile pass dials a member only into a place it
+/// takes the same way ([`Self::take_dial_slots`], ADR 0055 plan slice M11d).
+/// Concurrent accepts can therefore never overrun the cap together, nor can
+/// inbound members and this device's own dials. An invitee join, a
 /// join-link requester and a caller-driven dial (a redemption,
 /// [`ScopedRoomSessionRuntime::ensure_session_with`]) are never refused by
 /// it, though each counts once it is tracked.
 #[derive(Default)]
 pub(super) struct RoomSessionSlots {
-    /// Per room, per peer: live tracked sessions (either direction) plus
-    /// outbound attempts in flight, replaced wholesale by
+    /// Per room, per peer: the places of live tracked sessions (either
+    /// direction) and outbound attempts in flight, replaced wholesale by
     /// [`refresh_session_slots_for_rooms`].
-    tracked: BTreeMap<RoomId, BTreeMap<SessionPeer, usize>>,
-    /// Per room, per peer: member sessions a [`run_inbound_accept`] task
-    /// admitted that `run` has not yet installed or discarded, one per live
-    /// [`InboundSlot`].
-    admitting: BTreeMap<RoomId, BTreeMap<SessionPeer, usize>>,
+    tracked: BTreeMap<RoomId, BTreeMap<SessionPeer, Places>>,
+    /// Per room, per peer: the places of member sessions a
+    /// [`run_inbound_accept`] task admitted that `run` has not yet installed
+    /// or discarded, one per live [`InboundSlot`].
+    admitting: BTreeMap<RoomId, BTreeMap<SessionPeer, Places>>,
+}
+
+/// One peer's sessions and attempts in one room: by device, and those whose
+/// device is not known yet (an outbound attempt in flight).
+#[derive(Clone, Debug, Default)]
+struct Places {
+    devices: BTreeMap<DeviceId, usize>,
+    unknown: usize,
+}
+
+impl Places {
+    fn add(&mut self, device: Option<DeviceId>) {
+        match device {
+            Some(device) => *self.devices.entry(device).or_insert(0) += 1,
+            None => self.unknown += 1,
+        }
+    }
+
+    fn remove(&mut self, device: Option<DeviceId>) {
+        match device {
+            Some(device) => {
+                if let Some(count) = self.devices.get_mut(&device) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        self.devices.remove(&device);
+                    }
+                }
+            }
+            None => self.unknown = self.unknown.saturating_sub(1),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.devices.is_empty() && self.unknown == 0
+    }
+}
+
+/// Whether one more session toward a peer device fits in its room
+/// ([`RoomSessionSlots::fits`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fit {
+    Yes,
+    /// It fits once the session of this extra device ends.
+    Evict(SessionSlot),
+    No,
 }
 
 impl RoomSessionSlots {
-    /// Every peer `room_id` holds a session with on this device or is about
-    /// to; see this type's own doc.
-    fn held(&self, room_id: RoomId) -> usize {
-        let tracked = self
-            .tracked
-            .get(&room_id)
-            .into_iter()
-            .flat_map(BTreeMap::keys);
-        let admitting = self
-            .admitting
-            .get(&room_id)
-            .into_iter()
-            .flat_map(BTreeMap::keys);
-        tracked.chain(admitting).collect::<BTreeSet<_>>().len()
+    /// The member places `room_id` holds: by account, its devices and
+    /// attempts of unknown device together.
+    fn member_places(&self, room_id: RoomId) -> BTreeMap<AccountId, (BTreeSet<DeviceId>, usize)> {
+        let mut places: BTreeMap<AccountId, (BTreeSet<DeviceId>, usize)> = BTreeMap::new();
+        for map in [&self.tracked, &self.admitting] {
+            for (peer, held) in map.get(&room_id).into_iter().flatten() {
+                let SessionPeer::Member(account) = peer else {
+                    continue;
+                };
+                let entry = places.entry(*account).or_default();
+                entry.0.extend(held.devices.keys().copied());
+                entry.1 += held.unknown;
+            }
+        }
+        places
     }
 
-    /// How many sessions `key`'s peer holds, or is about to, in its room.
-    fn sessions_of(&self, key: SessionKey) -> usize {
-        let count = |map: &BTreeMap<RoomId, BTreeMap<SessionPeer, usize>>| {
+    /// Whether `device` of `key`'s peer already holds a place in its room.
+    fn holds_device(&self, key: SessionKey, device: DeviceId) -> bool {
+        [&self.tracked, &self.admitting].into_iter().any(|map| {
             map.get(&key.0)
                 .and_then(|peers| peers.get(&key.1))
-                .copied()
-                .unwrap_or(0)
-        };
-        count(&self.tracked) + count(&self.admitting)
+                .is_some_and(|held| held.devices.contains_key(&device))
+        })
     }
 
-    /// Whether one more session toward `key` fits under `limit`: a peer
-    /// new to the room needs a free place; a member account already there
-    /// may bring its devices up to [`MAX_MEMBER_DEVICE_SESSIONS`], and a
-    /// sibling device its double dial.
-    fn fits(&self, key: SessionKey, limit: usize) -> bool {
-        match (self.sessions_of(key), key.1) {
-            (0, _) => self.held(key.0) < limit,
-            (held, SessionPeer::Member(_)) => held < MAX_MEMBER_DEVICE_SESSIONS,
-            (_, SessionPeer::Sibling(_)) => true,
+    /// Whether one more session toward `key`'s peer -- its `device` when
+    /// known -- fits under `limit`; see this type's own doc.
+    fn fits(&self, key: SessionKey, device: Option<DeviceId>, limit: usize) -> Fit {
+        let SessionPeer::Member(account) = key.1 else {
+            return Fit::Yes;
+        };
+        if device.is_some_and(|device| self.holds_device(key, device)) {
+            return Fit::Yes;
         }
+        let places = self.member_places(key.0);
+        let count = |held: &(BTreeSet<DeviceId>, usize)| held.0.len() + held.1;
+        let own = places.get(&account).map_or(0, count);
+        if own == 0 && places.len() >= limit {
+            return Fit::No;
+        }
+        let devices: usize = places.values().map(count).sum();
+        if devices < limit.saturating_mul(MAX_MEMBER_DEVICE_SESSIONS) {
+            return Fit::Yes;
+        }
+        if own >= MAX_MEMBER_DEVICE_SESSIONS {
+            return Fit::No;
+        }
+        // A full room: the extra device of the account holding the most.
+        places
+            .iter()
+            .filter(|(_, held)| count(held) > MAX_MEMBER_DEVICE_SESSIONS)
+            .max_by_key(|(peer, held)| (count(held), **peer))
+            .and_then(|(peer, held)| {
+                held.0
+                    .last()
+                    .map(|device| Fit::Evict((key.0, SessionPeer::Member(*peer), *device)))
+            })
+            .unwrap_or(Fit::No)
     }
 
     /// ADR 0055 plan slice M11d: keeps of `targets`, a reconcile pass's
     /// dials in each room's preference order, each one while it fits
-    /// ([`Self::fits`]), counting it in `tracked` at once, under the same
-    /// lock an inbound admission takes. Before this, a pass dialed up to its
-    /// outbound target whatever the room held: a device whose inbound
-    /// members filled the room while one of its own dials was down (refused
-    /// `BUSY`, or ended) dialed back up to its target, over the cap.
+    /// ([`Self::fits`]; a dial never ends another's session), counting it in
+    /// `tracked` at once, under the same lock an inbound admission takes.
+    /// Before this, a pass dialed up to its outbound target whatever the
+    /// room held: a device whose inbound members filled the room while one
+    /// of its own dials was down (refused `BUSY`, or ended) dialed back up to
+    /// its target, over the cap.
     fn take_dial_slots(&mut self, targets: Vec<SessionKey>, limit: usize) -> Vec<SessionKey> {
         let mut taken = Vec::with_capacity(targets.len());
         for key in targets {
-            if !self.fits(key, limit) {
+            let device = key.1.sibling_device();
+            if self.fits(key, device, limit) != Fit::Yes {
                 continue;
             }
-            *self
-                .tracked
+            self.tracked
                 .entry(key.0)
                 .or_default()
                 .entry(key.1)
-                .or_insert(0) += 1;
+                .or_default()
+                .add(device);
             taken.push(key);
         }
         taken
@@ -2114,30 +2209,41 @@ impl RoomSessionSlots {
 pub(super) struct InboundSlot {
     slots: Arc<Mutex<RoomSessionSlots>>,
     key: SessionKey,
+    device: DeviceId,
 }
 
 impl InboundSlot {
-    /// Admits one more member session toward `key` if it fits in its room
-    /// on this device ([`RoomSessionSlots::fits`]), counting it at once.
+    /// Admits one more member session toward `key`'s `device` if it fits in
+    /// its room on this device ([`RoomSessionSlots::fits`]), counting it at
+    /// once; with the session of the extra device it takes the place of,
+    /// when the room is full.
     pub(super) fn admit(
         slots: &Arc<Mutex<RoomSessionSlots>>,
         key: SessionKey,
+        device: DeviceId,
         limit: usize,
-    ) -> Option<Self> {
+    ) -> Option<(Self, Option<SessionSlot>)> {
         let mut guard = slots.lock().unwrap_or_else(PoisonError::into_inner);
-        if !guard.fits(key, limit) {
-            return None;
-        }
-        *guard
+        let evict = match guard.fits(key, Some(device), limit) {
+            Fit::Yes => None,
+            Fit::Evict(victim) => Some(victim),
+            Fit::No => return None,
+        };
+        guard
             .admitting
             .entry(key.0)
             .or_default()
             .entry(key.1)
-            .or_insert(0) += 1;
-        Some(Self {
-            slots: Arc::clone(slots),
-            key,
-        })
+            .or_default()
+            .add(Some(device));
+        Some((
+            Self {
+                slots: Arc::clone(slots),
+                key,
+                device,
+            },
+            evict,
+        ))
     }
 }
 
@@ -2148,9 +2254,9 @@ impl Drop for InboundSlot {
         let Some(peers) = guard.admitting.get_mut(&room_id) else {
             return;
         };
-        if let Some(count) = peers.get_mut(&peer) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
+        if let Some(places) = peers.get_mut(&peer) {
+            places.remove(Some(self.device));
+            if places.is_empty() {
                 peers.remove(&peer);
             }
         }
@@ -2923,6 +3029,7 @@ async fn run(
                         peer_account_id,
                         handle,
                         slot,
+                        evict,
                     } = established;
                     let peer =
                         SessionPeer::of(peer_account_id, handle.peer_device_id(), local_account_id);
@@ -2940,6 +3047,20 @@ async fn run(
                     .await;
                     retries.note_connected(key);
                     bootstrap_failures.remove(&room_id);
+                    // SW-18: in a full room this session took an extra
+                    // device's place, whose session ends now.
+                    if let Some(victim) = evict
+                        && let Some(entry) = sessions.remove(&victim)
+                    {
+                        tracing::info!(
+                            account = ?local_account_id,
+                            room = ?victim.0,
+                            peer = ?victim.1,
+                            reason = "extra_device",
+                            "scoped session runtime: a full room gives an extra device's place                              to a member's device; ending its session"
+                        );
+                        let _ = entry.handle.stop().await;
+                    }
                     // `tracked` counts the session from this refresh on, so
                     // only now may its admission slot go: releasing it first
                     // would leave a moment where neither counts it.
@@ -3579,14 +3700,19 @@ fn refresh_session_slots_for_rooms(
     let mut slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
     for room in rooms {
         let (first, last) = room_session_bounds(*room);
-        let mut tracked = BTreeMap::new();
-        for (_, peer) in sessions
+        let mut tracked: BTreeMap<SessionPeer, Places> = BTreeMap::new();
+        for (peer, device) in sessions
             .range(first..=last)
             .filter(|(_, entry)| !entry.handle.is_finished())
-            .map(|(slot, _)| slot_key(slot))
-            .chain(in_flight.values().copied().filter(|key| key.0 == *room))
+            .map(|(slot, _)| (slot.1, Some(slot.2)))
+            .chain(
+                in_flight
+                    .values()
+                    .filter(|key| key.0 == *room)
+                    .map(|key| (key.1, key.1.sibling_device())),
+            )
         {
-            *tracked.entry(peer).or_insert(0usize) += 1;
+            tracked.entry(peer).or_default().add(device);
         }
         if tracked.is_empty() {
             slots.tracked.remove(room);
@@ -5920,8 +6046,13 @@ async fn run_inbound_accept_inner(
     // releases it on its own.
     let slot = if session.visibility == ScopedSessionVisibility::Member {
         let peer = SessionPeer::of(peer_account_id, session.peer_device_id, local_account_id);
-        match InboundSlot::admit(&session_slots, (room_id, peer), inbound_limit_per_room) {
-            Some(slot) => Some(slot),
+        match InboundSlot::admit(
+            &session_slots,
+            (room_id, peer),
+            session.peer_device_id,
+            inbound_limit_per_room,
+        ) {
+            Some(admitted) => Some(admitted),
             None => {
                 tracing::info!(
                     account = ?local_account_id,
@@ -5946,6 +6077,7 @@ async fn run_inbound_accept_inner(
     } else {
         None
     };
+    let (slot, evict) = slot.map_or((None, None), |(slot, evict)| (Some(slot), evict));
     // ADR 0055 plan slice S25b2, owner decision 23: a `Requester` peer runs
     // the join-link exchange instead of `establish_and_join_scoped_session`
     // -- that function's own dispatch only ever fires for `Invitee`, so a
@@ -5960,6 +6092,7 @@ async fn run_inbound_accept_inner(
                 peer_account_id,
                 handle,
                 slot,
+                evict,
             }),
             Ok(ScopedJoinLinkAnswer::Ended) => None,
             Err(error) => {
@@ -5993,6 +6126,7 @@ async fn run_inbound_accept_inner(
         peer_account_id,
         handle,
         slot,
+        evict,
     })
 }
 

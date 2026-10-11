@@ -1681,6 +1681,50 @@ async fn a_space_known_only_from_the_directory_is_fetched_after_a_restart() {
     let _ = owner_runtime.shutdown().await;
 }
 
+/// SW-18: every device of a member account holds a session of its own with
+/// a peer while the peer's room has room. A third device of an account used
+/// to be refused `BUSY` for as long as two of its siblings held sessions
+/// there -- a first-come cap any two long-lived sessions held for good.
+#[tokio::test(start_paused = true)]
+async fn every_device_of_a_three_device_member_gets_its_own_session() {
+    let seed = fresh_seed();
+    let owner = Device::create("sw18-owner").await;
+    let a1 = Device::import("sw18-a1", &seed).await;
+    let a2 = Device::import("sw18-a2", &seed).await;
+    let a3 = Device::import("sw18-a3", &seed).await;
+    pair_all(&[&a1, &a2, &a3]);
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _) = room_with_members(&owner, &[&a1], base);
+    import_room(&owner, &a2, room_id, channel_id);
+    import_room(&owner, &a3, room_id, channel_id);
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let runtimes = [
+        spawn_runtime(&a1, &network),
+        spawn_runtime(&a2, &network),
+        spawn_runtime(&a3, &network),
+    ];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+    let mut held = 0;
+    while tokio::time::Instant::now() < deadline {
+        held = owner_runtime.installed_session_count(room_id).await;
+        if held >= 3 {
+            break;
+        }
+        tokio::time::sleep(WAIT_FOR_POLL).await;
+    }
+    assert!(
+        held >= 3,
+        "the owner holds sessions with {held} of the account's three devices"
+    );
+
+    for runtime in runtimes {
+        let _ = runtime.shutdown().await;
+    }
+    let _ = owner_runtime.shutdown().await;
+}
+
 /// ADR 0055 plan slice S37d (C3-5): revoking a sibling ends its live session
 /// with every other device of the account, and a device paired in its place
 /// gets one of its own.
