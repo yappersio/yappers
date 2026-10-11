@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     hub_card::HubCard,
     hub_card_governance_bootstrap::derive_hub_card_hash,
     ids::{AccountId, DeviceId, GovernanceOpId, HubCardHash, ManifestId},
@@ -385,7 +385,7 @@ impl<'store> HubCardRepository<'store> {
         local_account: AccountId,
         validated_manifest: &ValidatedManifest,
         verified_card: &CryptographicallyVerifiedHubCard,
-        governance: &[RootGovernanceEnvelope],
+        governance: &[GovernanceEnvelope],
     ) -> Result<HubCardPutOutcome, HubCardStoreError> {
         let peer_account = verified_card.card().unsigned.account_id;
         let governance = ValidatedGovernanceClosure::validate(peer_account, governance.to_vec())
@@ -479,7 +479,7 @@ impl<'store> HubCardRepository<'store> {
         local_account: AccountId,
         validated_manifest: &ValidatedManifest,
         verified_card: &CryptographicallyVerifiedHubCard,
-        governance: &[RootGovernanceEnvelope],
+        governance: &[GovernanceEnvelope],
     ) -> Result<PreparedHubCardContact, HubCardStoreError> {
         let peer_account = verified_card.card().unsigned.account_id;
         let governance = ValidatedGovernanceClosure::validate(peer_account, governance.to_vec())
@@ -2021,7 +2021,7 @@ fn card_authority(card: &HubCard) -> Option<CardAuthority> {
 fn detached_authority(
     local_account: AccountId,
     manifest: &DeviceManifest,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
 ) -> Result<CardAuthority, HubCardStoreError> {
     #[cfg(test)]
     crate::peer_governance::record_prepared_writer_hub_card_trust();
@@ -2082,7 +2082,7 @@ pub(crate) fn prepare_pairing_contact_in_read(
     local_account: AccountId,
     validated_manifest: &ValidatedManifest,
     verified_card: &CryptographicallyVerifiedHubCard,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
 ) -> Result<PreparedHubCardMutation, HubCardStoreError> {
     let card = verified_card.card();
     if validated_manifest.manifest() != verified_card.resolved_manifest()
@@ -2180,7 +2180,7 @@ fn prepare_bootstrap_contact_validated_in_read(
 pub(crate) struct PairingContactBatchInput<'a> {
     pub(crate) validated_manifest: &'a ValidatedManifest,
     pub(crate) verified_card: &'a CryptographicallyVerifiedHubCard,
-    pub(crate) governance: &'a [RootGovernanceEnvelope],
+    pub(crate) governance: &'a [GovernanceEnvelope],
 }
 
 /// Read-side accepted-contact preparation. The caller owns the accepted-contact
@@ -2188,7 +2188,7 @@ pub(crate) struct PairingContactBatchInput<'a> {
 pub(crate) struct AcceptedContactBatchInput<'a> {
     pub(crate) validated_manifest: &'a ValidatedManifest,
     pub(crate) verified_card: &'a CryptographicallyVerifiedHubCard,
-    pub(crate) governance: &'a [RootGovernanceEnvelope],
+    pub(crate) governance: &'a [GovernanceEnvelope],
 }
 
 pub(crate) fn prepare_pairing_contacts_batch_in_read(
@@ -3139,7 +3139,7 @@ mod tests {
         root: RootSigningKey,
         device_a: DeviceKeyBundle,
         device_b: DeviceKeyBundle,
-        governance: Vec<RootGovernanceEnvelope>,
+        governance: Vec<GovernanceEnvelope>,
         manifest: ValidatedManifest,
     }
 
@@ -3254,7 +3254,7 @@ mod tests {
             verify_hub_card(&card, self.manifest.manifest()).expect("verified card")
         }
 
-        fn revoke_device_a(&self) -> RootGovernanceEnvelope {
+        fn revoke_device_a(&self) -> GovernanceEnvelope {
             self.root
                 .revoke_device(
                     self.device_a.device_id(),

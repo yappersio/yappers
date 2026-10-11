@@ -1,6 +1,6 @@
 ﻿use hub_core::{
     codec::encode_canonical_body,
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     wire::WireVersion,
@@ -631,7 +631,7 @@ fn validated_manifest(mnemonic: &str, marker: u8) -> ValidatedManifest {
         },
     )
     .expect("device");
-    let operation: RootGovernanceEnvelope = root
+    let operation: GovernanceEnvelope = root
         .authorize_device(
             &device,
             IrohEndpointId::from_bytes([marker.wrapping_add(150); 32]),

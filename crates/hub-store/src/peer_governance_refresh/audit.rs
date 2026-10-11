@@ -63,7 +63,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceRefreshSto
             {
                 return Err(PeerGovernanceRefreshStoreError::Corrupt);
             }
-            let envelope: RootGovernanceEnvelope = decode_exact(staged_value.value())?;
+            let envelope: GovernanceEnvelope = decode_exact(staged_value.value())?;
             if envelope.unsigned.governance_op_id != operation_id
                 || envelope.unsigned.id_body.account_id != peer
             {

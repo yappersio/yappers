@@ -1,6 +1,6 @@
 use hub_core::{
     device_catalog::PeerGovernanceSummary,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     hub_card::HubCard,
     hub_card_governance_bootstrap::{
         HubCardGovernanceBootstrapRequest, HubCardGovernanceBootstrapRequestUnsigned,
@@ -401,7 +401,7 @@ fn persist_verified_bootstrap(
     local_account: AccountId,
     card: &HubCard,
     manifest: &DeviceManifest,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
 ) -> Result<ImportedHubCard, HubCardBootstrapImportError> {
     if local_account == card.unsigned.account_id {
         return Err(HubCardBootstrapImportError::AuthorityMismatch);
@@ -426,7 +426,7 @@ fn persist_verified_bootstrap(
 fn validate_verified_bootstrap(
     card: &HubCard,
     manifest: &DeviceManifest,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
 ) -> Result<(CryptographicallyVerifiedHubCard, ValidatedManifest), HubCardBootstrapImportError> {
     if card.unsigned.inline_manifest_proof.is_some()
         || card.unsigned.account_id != manifest.id_body.account_id
@@ -601,7 +601,7 @@ mod tests {
         }
     }
 
-    fn manifest_of(account: AccountId, operations: &[RootGovernanceEnvelope]) -> DeviceManifest {
+    fn manifest_of(account: AccountId, operations: &[GovernanceEnvelope]) -> DeviceManifest {
         hub_viewbase::validate_complete_governance(account, operations)
             .unwrap()
             .authority_snapshot()

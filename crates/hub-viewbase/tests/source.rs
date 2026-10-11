@@ -667,7 +667,7 @@ struct TrustedFixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
     manifest: DeviceManifest,
-    authorize: hub_core::governance::RootGovernanceEnvelope,
+    authorize: hub_core::governance::GovernanceEnvelope,
     governance: CompleteGovernance,
     catalog: ManifestCatalog,
 }

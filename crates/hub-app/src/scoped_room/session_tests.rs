@@ -1196,7 +1196,7 @@ fn signed_authorization(
     parents: Vec<hub_core::ids::GovernanceOpId>,
     height: u64,
     endpoint_marker: u8,
-) -> hub_core::governance::RootGovernanceEnvelope {
+) -> hub_core::governance::GovernanceEnvelope {
     let account_id = account.account_id();
     let current = load_current_governance(account.app.store(), account_id).expect("governance");
     let payload = DeviceAuthorizedPayload {
@@ -1230,7 +1230,7 @@ fn signed_authorization(
 fn branch_authority(
     account: &TestAccount,
     room_id: RoomId,
-    mut operations: Vec<hub_core::governance::RootGovernanceEnvelope>,
+    mut operations: Vec<hub_core::governance::GovernanceEnvelope>,
 ) -> AcceptedRoomAccountAuthority {
     operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
     let account_id = account.account_id();

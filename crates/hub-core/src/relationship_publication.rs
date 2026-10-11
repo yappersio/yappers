@@ -10,7 +10,7 @@ use crate::{
     },
     document::{DocumentDescriptorError, RelationshipDocumentIdBody},
     domains::IdentifierDomain,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{
         AccountId, DeliveryId, DocumentId, PacketId, RelationshipEventId,
         RelationshipFreezeEvidenceId,
@@ -29,7 +29,7 @@ const PROOF_HASH_CONTEXT: &str = "hub.relationship-proof-hash.v1";
 const STAGING_HASH_CONTEXT: &str = "hub.relationship-staging-hash.v1";
 
 pub type RelationshipGovernanceEvidence =
-    BoundedVec<RootGovernanceEnvelope, RELATIONSHIP_STAGING_GOVERNANCE>;
+    BoundedVec<GovernanceEnvelope, RELATIONSHIP_STAGING_GOVERNANCE>;
 pub type RelationshipDocumentRecords =
     BoundedVec<RelationshipDocumentRecord, RELATIONSHIP_DOCUMENT_RECORDS>;
 pub type RelationshipDocumentRecordBytes = BoundedBytes<RELATIONSHIP_DOCUMENT_RECORD_BYTES>;

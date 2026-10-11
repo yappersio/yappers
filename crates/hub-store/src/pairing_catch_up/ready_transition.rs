@@ -231,7 +231,7 @@ fn prepare_hub_card_batch(
     let mut authorities = Vec::<(
         ValidatedManifest,
         CryptographicallyVerifiedHubCard,
-        Vec<hub_core::governance::RootGovernanceEnvelope>,
+        Vec<hub_core::governance::GovernanceEnvelope>,
     )>::with_capacity(prepared.hub_cards.len());
     for card in &prepared.hub_cards {
         let peer_account = card.unsigned.account_id;

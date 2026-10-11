@@ -325,7 +325,7 @@ struct GeneratedViewerMember {
     device: DeviceKeyBundle,
     manifest: hub_core::ids::ManifestId,
     commitment: hub_core::manifest_authority::ManifestAuthorityCommitment,
-    envelopes: Vec<hub_core::governance::RootGovernanceEnvelope>,
+    envelopes: Vec<hub_core::governance::GovernanceEnvelope>,
 }
 impl GeneratedViewerMember {
     fn generate() -> Self {

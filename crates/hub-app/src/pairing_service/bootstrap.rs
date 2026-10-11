@@ -34,7 +34,7 @@ pub struct PendingPairingBootstrap {
     authority: Option<crate::CurrentManifestAuthority>,
     handoff_stage: BootstrapHandoffStage,
     installed: bool,
-    activation: Option<hub_core::governance::RootGovernanceEnvelope>,
+    activation: Option<hub_core::governance::GovernanceEnvelope>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

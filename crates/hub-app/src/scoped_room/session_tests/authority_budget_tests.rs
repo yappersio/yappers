@@ -9,7 +9,7 @@
 use std::{future::Future, pin::Pin, task::Poll};
 
 use hub_core::{
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     manifest_authority::ManifestAuthorityCommitment,
     room_scoped_session::{RoomScopedAuthorityEnvelopes, SignedRoomScopedProof},
 };
@@ -67,7 +67,7 @@ fn inflated(
     account: &TestAccount,
     room_id: RoomId,
     declared_bytes: u64,
-) -> (ManifestAuthorityCommitment, Vec<RootGovernanceEnvelope>) {
+) -> (ManifestAuthorityCommitment, Vec<GovernanceEnvelope>) {
     let authority = account
         .app
         .scoped_rooms()
@@ -99,7 +99,7 @@ async fn hold_after_first_page(
     link: Arc<dyn ScopedLink>,
     room_id: RoomId,
     account: &TestAccount,
-    (commitment, envelopes): (ManifestAuthorityCommitment, Vec<RootGovernanceEnvelope>),
+    (commitment, envelopes): (ManifestAuthorityCommitment, Vec<GovernanceEnvelope>),
     more: usize,
     mut release: watch::Receiver<bool>,
 ) -> Ending {

@@ -1004,9 +1004,9 @@ async fn a_relayed_request_its_requester_never_signed_is_refused() {
     // The requester's own request, its root's signature on the device's
     // authorization tampered with.
     let mut tampered = sign(&requester, room_id, None);
-    let mut root_signature = *tampered.device_authorization.root_signature.as_bytes();
+    let mut root_signature = *tampered.device_authorization.signature.as_bytes();
     root_signature[0] ^= 1;
-    tampered.device_authorization.root_signature = Ed25519Signature::from_bytes(root_signature);
+    tampered.device_authorization.signature = Ed25519Signature::from_bytes(root_signature);
     relay(tampered, false);
     assert!(!has_pending(&owner, room_id));
     // The requester's own request, its note changed on the way.

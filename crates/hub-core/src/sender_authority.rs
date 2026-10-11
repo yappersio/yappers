@@ -11,7 +11,7 @@ use crate::{
         private,
     },
     frame::FRAME_HEADER_LEN,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{ArtifactSubjectId, DeviceId, GovernanceOpId, PacketId, ReceiptAuthoritySubjectId},
     limits::{
         ARTIFACT_AUTHORITY_CARRIER_BODY_BYTES, ARTIFACT_AUTHORITY_COMBINED_CLOSURE_BYTES,
@@ -39,7 +39,7 @@ pub use paging::{
 pub type ArtifactAuthorityEvidenceSlots =
     BoundedVec<ArtifactAuthorityEvidence, ARTIFACT_AUTHORITY_EVIDENCE_SLOTS>;
 pub type ArtifactAuthorityPageEnvelopes =
-    BoundedVec<RootGovernanceEnvelope, ARTIFACT_AUTHORITY_PAGE_OPERATIONS>;
+    BoundedVec<GovernanceEnvelope, ARTIFACT_AUTHORITY_PAGE_OPERATIONS>;
 
 /// Explicit stable kind selector for one immutable artifact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -489,7 +489,7 @@ impl ArtifactAuthorityPage {
 impl ArtifactAuthorityEvidenceSource {
     pub fn new(
         manifest: DeviceManifest,
-        envelopes: Arc<[RootGovernanceEnvelope]>,
+        envelopes: Arc<[GovernanceEnvelope]>,
         inline_manifest_proof: Option<ManifestProofBytes>,
     ) -> Result<Self, ArtifactAuthorityShapeError> {
         Self::from_closure_source(

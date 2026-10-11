@@ -188,7 +188,7 @@ impl<P> std::fmt::Debug for PreparedPairingBootstrap<P> {
 pub trait PairingGovernanceProvider: Send + Sync {
     fn accept_activation(
         &self,
-        _activation: &hub_core::governance::RootGovernanceEnvelope,
+        _activation: &hub_core::governance::GovernanceEnvelope,
     ) -> impl Future<Output = bool> + Send {
         async { false }
     }

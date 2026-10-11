@@ -108,7 +108,7 @@ struct Fixture {
     sender_account: AccountId,
     sender: DeviceKeyBundle,
     receiver: DeviceKeyBundle,
-    sender_governance: Vec<hub_core::governance::RootGovernanceEnvelope>,
+    sender_governance: Vec<hub_core::governance::GovernanceEnvelope>,
     sender_manifest: DeviceManifest,
     receiver_manifest: DeviceManifest,
 }

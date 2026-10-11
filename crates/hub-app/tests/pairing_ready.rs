@@ -10,7 +10,7 @@ use hub_core::{
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     governance::{
-        DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
+        DocumentIdBody, GovernanceRefs, OperationIdBody, GovernanceEnvelope, ScopeIdBody,
         SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
     hub_card::HubCardUnsigned,
@@ -525,7 +525,7 @@ struct Fixture {
     root: RootSigningKey,
     first: DeviceKeyBundle,
     second: DeviceKeyBundle,
-    governance: Vec<RootGovernanceEnvelope>,
+    governance: Vec<GovernanceEnvelope>,
     bundle: PairingBootstrapBundle,
     first_endpoint: IrohEndpointId,
     second_endpoint: IrohEndpointId,
@@ -862,7 +862,7 @@ impl Fixture {
 
     fn refresh(
         &self,
-        mut governance: Vec<RootGovernanceEnvelope>,
+        mut governance: Vec<GovernanceEnvelope>,
     ) -> (
         hub_core::manifest::DeviceManifest,
         AssembledManifestRefreshClosure,

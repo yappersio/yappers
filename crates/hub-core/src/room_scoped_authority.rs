@@ -46,7 +46,7 @@ use std::time::Duration;
 
 use crate::{
     codec::encode_canonical_body,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     limits::{
         ROOM_SCOPED_AUTHORITY_MAX_CLOSURE_BYTES, ROOM_SCOPED_AUTHORITY_MAX_OPERATIONS,
         ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPE_BYTES,
@@ -104,7 +104,7 @@ pub const fn room_scoped_authority_transfer_allowance(closure_bytes: u32) -> Dur
 /// The canonical bytes of one envelope, the measure the commitment's
 /// `aggregate_closure_byte_count` sums.
 fn envelope_bytes(
-    envelope: &RootGovernanceEnvelope,
+    envelope: &GovernanceEnvelope,
 ) -> Result<u64, RoomScopedAuthorityContractError> {
     encode_canonical_body(envelope)
         .map(|body| body.len() as u64)
@@ -159,8 +159,8 @@ pub fn authority_page_lengths(
 /// The sending half (module doc "Sending"): `envelopes` -- one account's
 /// whole closure, in commitment order -- as the pages it goes out as.
 pub fn authority_pages(
-    envelopes: &[RootGovernanceEnvelope],
-) -> Result<Vec<&[RootGovernanceEnvelope]>, RoomScopedAuthorityContractError> {
+    envelopes: &[GovernanceEnvelope],
+) -> Result<Vec<&[GovernanceEnvelope]>, RoomScopedAuthorityContractError> {
     let sizes = envelopes
         .iter()
         .map(envelope_bytes)
@@ -270,7 +270,7 @@ impl RoomScopedAuthorityLedger {
 #[derive(Clone, Debug, Default)]
 pub struct RoomScopedAuthorityAssembly {
     commitment: Option<ManifestAuthorityCommitment>,
-    envelopes: Vec<RootGovernanceEnvelope>,
+    envelopes: Vec<GovernanceEnvelope>,
     ledger: RoomScopedAuthorityLedger,
 }
 
@@ -292,11 +292,11 @@ impl RoomScopedAuthorityAssembly {
     pub fn push_page(
         &mut self,
         commitment: ManifestAuthorityCommitment,
-        envelopes: Vec<RootGovernanceEnvelope>,
+        envelopes: Vec<GovernanceEnvelope>,
         page_index: u32,
         last: bool,
     ) -> Result<
-        Option<(ManifestAuthorityCommitment, Vec<RootGovernanceEnvelope>)>,
+        Option<(ManifestAuthorityCommitment, Vec<GovernanceEnvelope>)>,
         RoomScopedAuthorityContractError,
     > {
         match &self.commitment {
@@ -340,7 +340,7 @@ mod tests {
     use crate::{
         bounded::{BoundedBytes, BoundedVec},
         governance::{
-            DeviceAuthorizedPayload, GovernanceOpIdBody, RootGovernanceUnsigned,
+            DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceUnsigned,
             derive_governance_op_id,
         },
         ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestId},
@@ -363,7 +363,7 @@ mod tests {
 
     /// `count` structurally valid authorize envelopes of one account, one
     /// parent each, sorted by id as a commitment orders them.
-    fn envelopes(count: usize) -> Vec<RootGovernanceEnvelope> {
+    fn envelopes(count: usize) -> Vec<GovernanceEnvelope> {
         let version = WireVersion::new();
         let mut parent = GovernanceOpId::from_bytes([9; 32]);
         let mut envelopes = (0..count)
@@ -389,16 +389,16 @@ mod tests {
                     action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap())
                         .unwrap(),
                 };
-                let envelope =
-                    RootGovernanceEnvelope::Root(crate::governance::GovernanceEnvelopeFields {
+                let envelope = GovernanceEnvelope {
+        signer: crate::governance::GovernanceSigner::Root,
+                    version,
+                    unsigned: GovernanceUnsigned {
                         version,
-                        unsigned: RootGovernanceUnsigned {
-                            version,
-                            governance_op_id: derive_governance_op_id(&id_body).unwrap(),
-                            id_body,
-                        },
-                        root_signature: Ed25519Signature::from_bytes([8; 64]),
-                    });
+                        governance_op_id: derive_governance_op_id(&id_body).unwrap(),
+                        id_body,
+                    },
+                    signature: Ed25519Signature::from_bytes([8; 64]),
+                };
                 parent = envelope.unsigned.governance_op_id;
                 envelope
             })
@@ -409,7 +409,7 @@ mod tests {
 
     /// A well-formed commitment declaring `envelopes` (only its counts are
     /// checked here; the evidence hash is its consumer's to verify).
-    fn commitment_for(envelopes: &[RootGovernanceEnvelope]) -> ManifestAuthorityCommitment {
+    fn commitment_for(envelopes: &[GovernanceEnvelope]) -> ManifestAuthorityCommitment {
         ManifestAuthorityCommitment {
             version: WireVersion::new(),
             account_id: account(),
@@ -429,9 +429,9 @@ mod tests {
     /// Feeds `pages` to a fresh assembly as the sender sends them.
     fn assemble(
         commitment: &ManifestAuthorityCommitment,
-        pages: &[&[RootGovernanceEnvelope]],
+        pages: &[&[GovernanceEnvelope]],
     ) -> Result<
-        Option<(ManifestAuthorityCommitment, Vec<RootGovernanceEnvelope>)>,
+        Option<(ManifestAuthorityCommitment, Vec<GovernanceEnvelope>)>,
         RoomScopedAuthorityContractError,
     > {
         let mut assembly = RoomScopedAuthorityAssembly::new();

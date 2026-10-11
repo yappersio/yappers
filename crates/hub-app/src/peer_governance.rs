@@ -5,7 +5,7 @@ use std::{
 
 use hub_core::{
     bounded::BoundedVec,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{
         AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId, PeerGovernanceRequestId,
     },
@@ -406,7 +406,7 @@ impl Drop for BegunRefresh {
 fn select_closure(
     request: &PeerGovernanceRequest,
     snapshot: &PeerGovernanceSnapshot,
-) -> Result<Vec<RootGovernanceEnvelope>, PeerGovernanceError> {
+) -> Result<Vec<GovernanceEnvelope>, PeerGovernanceError> {
     let by_id = snapshot
         .operations
         .iter()
@@ -453,7 +453,7 @@ fn select_closure(
 
 fn closure_body(
     request: &PeerGovernanceRequest,
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
 ) -> Result<PeerGovernanceClosureIdBody, PeerGovernanceError> {
     let entries = operations
         .iter()
@@ -486,7 +486,7 @@ fn paginate(
     manifest: &DeviceManifest,
     local_device: &DeviceKeyBundle,
     closure_id: hub_core::ids::PeerGovernanceClosureId,
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
 ) -> Result<Vec<PeerGovernancePage>, PeerGovernanceError> {
     let limit = usize::from(request.unsigned.limit);
     let mut pages = Vec::new();

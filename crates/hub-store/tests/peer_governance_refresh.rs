@@ -1,6 +1,6 @@
 use hub_core::{
     bounded::BoundedVec,
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{
         AccountId, GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestId,
         PeerGovernanceRequestId,
@@ -35,7 +35,7 @@ impl EntropySource for ScriptEntropy {
 fn peer_closure() -> (
     AccountId,
     DeviceKeyBundle,
-    RootGovernanceEnvelope,
+    GovernanceEnvelope,
     ManifestId,
 ) {
     let root = AccountMnemonic::import(
@@ -489,7 +489,7 @@ fn authorize_peer_device(
     seed: u8,
     parents: Vec<GovernanceOpId>,
     logical_height: u64,
-) -> RootGovernanceEnvelope {
+) -> GovernanceEnvelope {
     root.authorize_device(
         &test_device(seed),
         IrohEndpointId::from_bytes([seed; 32]),
@@ -500,7 +500,7 @@ fn authorize_peer_device(
     .unwrap()
 }
 
-fn sorted(mut operations: Vec<RootGovernanceEnvelope>) -> Vec<RootGovernanceEnvelope> {
+fn sorted(mut operations: Vec<GovernanceEnvelope>) -> Vec<GovernanceEnvelope> {
     operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
     operations
 }
@@ -509,7 +509,7 @@ fn sorted(mut operations: Vec<RootGovernanceEnvelope>) -> Vec<RootGovernanceEnve
 fn sibling_exchange(
     local_account: AccountId,
     peer_account: AccountId,
-    served: &[RootGovernanceEnvelope],
+    served: &[GovernanceEnvelope],
     seed: u8,
 ) -> (
     PeerGovernanceRequest,

@@ -217,7 +217,7 @@ pub enum MailboxProtocolResponse {
 impl MailboxProtocolResponse {
     pub fn from_recovery_history(
         snapshot: hub_core::mailbox_recovery::RecoveryReadSnapshot,
-        operations: &[hub_core::governance::RootGovernanceEnvelope],
+        operations: &[hub_core::governance::GovernanceEnvelope],
         limit: u16,
     ) -> Result<Self, MailboxProtocolServiceError> {
         use hub_core::{
@@ -1920,8 +1920,8 @@ mod resolver_governance_tests {
         bounded::{BoundedBytes, BoundedVec},
         codec::encode_canonical_body,
         governance::{
-            DeviceRevokedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
-            RootGovernanceUnsigned, derive_governance_op_id,
+            DeviceRevokedPayload, GovernanceOpIdBody, GovernanceRefs, GovernanceEnvelope,
+            GovernanceUnsigned, derive_governance_op_id,
         },
         hub_card::{HubCard, HubCardUnsigned},
         hub_card_governance_bootstrap::{
@@ -1962,7 +1962,7 @@ mod resolver_governance_tests {
     const INBOX: MailboxInboxId = MailboxInboxId::from_bytes([5; 32]);
     const REQUEST: MailboxRequestId = MailboxRequestId::from_bytes([6; 16]);
 
-    fn envelope(marker: u8, parents: Vec<GovernanceOpId>, height: u64) -> RootGovernanceEnvelope {
+    fn envelope(marker: u8, parents: Vec<GovernanceOpId>, height: u64) -> GovernanceEnvelope {
         let payload = DeviceRevokedPayload {
             version: WireVersion::new(),
             device_id: DeviceId::from_bytes([marker; 32]),
@@ -1979,15 +1979,15 @@ mod resolver_governance_tests {
             action_schema_version: 1,
             action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };
-        RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-            version: WireVersion::new(),
-            unsigned: RootGovernanceUnsigned {
+        GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Root,
+            unsigned: GovernanceUnsigned {
                 version: WireVersion::new(),
                 governance_op_id: derive_governance_op_id(&id_body).unwrap(),
                 id_body,
             },
-            root_signature: Ed25519Signature::from_bytes([marker.wrapping_add(60); 64]),
-        })
+            signature: Ed25519Signature::from_bytes([marker.wrapping_add(60); 64]),
+        }
     }
 
     fn proofless_card() -> HubCard {

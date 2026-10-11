@@ -1,5 +1,5 @@
 use hub_core::{
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{
         AccountId, IrohEndpointId, MailboxInboxId, ManifestAuthorityEvidenceSetHash, ManifestId,
         RoomId,
@@ -19,7 +19,7 @@ const MNEMONIC: &str =
 
 struct Fixture {
     root: RootSigningKey,
-    envelopes: Vec<RootGovernanceEnvelope>,
+    envelopes: Vec<GovernanceEnvelope>,
     current: DeviceManifest,
     historical: DeviceManifest,
 }
@@ -142,7 +142,7 @@ fn rejects_historical_manifests_over_catalog_capacity_before_crypto() {
 fn rejects_tampered_same_size_envelope() {
     let fixture = Fixture::new();
     let mut envelopes = fixture.envelopes.clone();
-    envelopes[0].root_signature = Ed25519Signature::from_bytes([0; 64]);
+    envelopes[0].signature = Ed25519Signature::from_bytes([0; 64]);
 
     assert!(matches!(
         AcceptedRoomAccountAuthority::new(
@@ -237,7 +237,7 @@ fn authorize(
     parents: GovernanceRefs,
     logical_height: u64,
     marker: u8,
-) -> RootGovernanceEnvelope {
+) -> GovernanceEnvelope {
     root.authorize_device(
         device,
         IrohEndpointId::from_bytes([marker; 32]),

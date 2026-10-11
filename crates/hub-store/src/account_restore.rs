@@ -124,7 +124,7 @@ struct Journal {
 
 pub struct VerifiedAccountRestoreHistory {
     snapshot: hub_core::mailbox_recovery::RecoveryReadSnapshot,
-    governance: Vec<hub_core::governance::RootGovernanceEnvelope>,
+    governance: Vec<hub_core::governance::GovernanceEnvelope>,
     manifest: hub_viewbase::ValidatedManifest,
     card: hub_crypto::CryptographicallyVerifiedHubCard,
 }
@@ -132,7 +132,7 @@ impl VerifiedAccountRestoreHistory {
     pub fn snapshot(&self) -> &hub_core::mailbox_recovery::RecoveryReadSnapshot {
         &self.snapshot
     }
-    pub fn governance(&self) -> &[hub_core::governance::RootGovernanceEnvelope] {
+    pub fn governance(&self) -> &[hub_core::governance::GovernanceEnvelope] {
         &self.governance
     }
 }
@@ -550,7 +550,7 @@ impl Store {
     pub fn repair_initialized_account_recovery(
         &self,
         history: &VerifiedAccountRestoreHistory,
-        authorization: &hub_core::governance::RootGovernanceEnvelope,
+        authorization: &hub_core::governance::GovernanceEnvelope,
         binding: &hub_crypto::OpenedDeviceVaultBinding,
         _now_ms: u64,
     ) -> StoreResult<hub_core::manifest::DeviceManifest> {
@@ -698,7 +698,7 @@ impl Store {
     pub fn prepare_account_restore_history(
         &self,
         snapshot: &hub_core::mailbox_recovery::RecoveryReadSnapshot,
-        governance: &[hub_core::governance::RootGovernanceEnvelope],
+        governance: &[hub_core::governance::GovernanceEnvelope],
     ) -> StoreResult<VerifiedAccountRestoreHistory> {
         snapshot
             .validate_shape()
@@ -764,7 +764,7 @@ impl Store {
         &self,
         expected_generation: u64,
         history: &VerifiedAccountRestoreHistory,
-        authorization: &hub_core::governance::RootGovernanceEnvelope,
+        authorization: &hub_core::governance::GovernanceEnvelope,
         device_binding: &hub_crypto::OpenedDeviceVaultBinding,
         now_ms: u64,
     ) -> StoreResult<FinalizedAccountRestore> {
@@ -1324,7 +1324,7 @@ mod tests {
         endpoint: IrohEndpointSecret,
         password: VaultPassword,
         opened: hub_crypto::DeviceVaultSession,
-        governance: Vec<hub_core::governance::RootGovernanceEnvelope>,
+        governance: Vec<hub_core::governance::GovernanceEnvelope>,
         status: AccountRestoreJournalStatus,
     }
 
@@ -2178,7 +2178,7 @@ mod tests {
             )
             .unwrap();
             let wrong = root
-                .sign_governance(hub_core::governance::RootGovernanceUnsigned {
+                .sign_governance(hub_core::governance::GovernanceUnsigned {
                     version: WireVersion::new(),
                     governance_op_id: hub_core::governance::derive_governance_op_id(&body).unwrap(),
                     id_body: body,

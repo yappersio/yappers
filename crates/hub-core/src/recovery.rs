@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::BoundedVec,
     codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, WireBody, extensions, private},
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{AccountId, DeviceId, IrohEndpointId, RecoveryTopicId},
     message::MessageType,
     wire::{RecoveryProof, WireVersion},
@@ -14,7 +14,7 @@ use crate::{
 pub const ACCOUNT_RECOVERY_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_RECOVERY_GOVERNANCE_ENVELOPES: usize = 64;
 pub type RecoveryGovernanceEnvelopes =
-    BoundedVec<RootGovernanceEnvelope, MAX_RECOVERY_GOVERNANCE_ENVELOPES>;
+    BoundedVec<GovernanceEnvelope, MAX_RECOVERY_GOVERNANCE_ENVELOPES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryProbeBody {
@@ -310,7 +310,7 @@ impl RecoveryAncestryRequestBody {
 
 /// Selection checks the signed action target, never inclusion in its ancestry.
 pub fn is_claimant_operation(
-    op: &RootGovernanceEnvelope,
+    op: &GovernanceEnvelope,
     device: DeviceId,
     generation: u32,
 ) -> bool {
@@ -332,7 +332,7 @@ pub fn is_claimant_operation(
 }
 
 pub fn recovery_chain_commitment(
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
 ) -> Result<([u8; 32], u32), CanonicalShapeError> {
     if operations.is_empty()
         || operations.len() > MAX_RECOVERY_CHAIN_OPERATIONS

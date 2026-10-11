@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    governance::{DeviceRevokedWithLanesPayload, RootGovernanceEnvelope},
+    governance::{DeviceRevokedWithLanesPayload, GovernanceEnvelope},
     ids::{AccountId, GovernanceOpId},
     limits::GOVERNANCE_SIGNED_OP_BODY_BYTES,
     wire::GovernanceActionKind,
@@ -38,7 +38,7 @@ const MAX_PAGE_RECORDS: usize = 512;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernancePage {
     pub frontier: Vec<GovernanceOpId>,
-    pub operations: Vec<RootGovernanceEnvelope>,
+    pub operations: Vec<GovernanceEnvelope>,
     pub encoded_bytes: usize,
     pub next_operation_id: Option<GovernanceOpId>,
 }
@@ -46,7 +46,7 @@ pub struct GovernancePage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GovernanceReadSnapshot {
     pub(crate) frontier: Vec<GovernanceOpId>,
-    pub(crate) operations: Vec<RootGovernanceEnvelope>,
+    pub(crate) operations: Vec<GovernanceEnvelope>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,7 +68,7 @@ impl<'store> GovernanceRepository<'store> {
         &self,
         account_id: AccountId,
         operation_id: GovernanceOpId,
-    ) -> Result<Option<RootGovernanceEnvelope>, GovernanceStoreError> {
+    ) -> Result<Option<GovernanceEnvelope>, GovernanceStoreError> {
         let read = self
             .store
             .database()
@@ -192,7 +192,7 @@ impl<'store> GovernanceRepository<'store> {
     pub fn room_authority_guard(
         &self,
         account_id: AccountId,
-        operations: &[RootGovernanceEnvelope],
+        operations: &[GovernanceEnvelope],
         expected_frontier: &[GovernanceOpId],
     ) -> Result<crate::RoomAccountAuthorityGuard, GovernanceStoreError> {
         let complete = validate_complete_governance(account_id, operations)
@@ -236,7 +236,7 @@ impl<'store> GovernanceRepository<'store> {
 
     pub fn append(
         &self,
-        envelope: &RootGovernanceEnvelope,
+        envelope: &GovernanceEnvelope,
         expected_frontier: &[GovernanceOpId],
     ) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
         let mut write = self
@@ -256,7 +256,7 @@ impl<'store> GovernanceRepository<'store> {
 
     pub fn merge_closure(
         &self,
-        operations: &[RootGovernanceEnvelope],
+        operations: &[GovernanceEnvelope],
         expected_final_frontier: &[GovernanceOpId],
     ) -> Result<(), GovernanceStoreError> {
         let mut write = self
@@ -304,7 +304,7 @@ pub(crate) fn assert_frontier_in_write(
 
 pub(crate) fn append_in_write(
     write: &redb::WriteTransaction,
-    envelope: &RootGovernanceEnvelope,
+    envelope: &GovernanceEnvelope,
     expected_frontier: &[GovernanceOpId],
 ) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
     validate_frontier(
@@ -318,18 +318,15 @@ pub(crate) fn append_in_write(
     let account_id = body.account_id;
     verify_governance_operation_crypto(account_id, envelope)
         .map_err(|_| GovernanceStoreError::InvalidOperation)?;
-    if matches!(envelope, RootGovernanceEnvelope::Device { .. }) {
+    if matches!(envelope.signer, hub_core::governance::GovernanceSigner::Device { .. }) {
         let snapshot = snapshot_in_write(write, account_id)?;
         let mut candidate = snapshot.operations;
         candidate.push(envelope.clone());
         let complete = validate_complete_governance(account_id, &candidate)
             .map_err(|_| GovernanceStoreError::InvalidOperation)?;
         if !complete.reduction().rejected.is_empty()
-            || !complete
-                .reduction()
-                .accepted
-                .iter()
-                .any(|node| node.governance_op_id == envelope.unsigned.governance_op_id)
+            || !complete.reduction().accepted.iter().any(|node|
+                node.governance_op_id == envelope.unsigned.governance_op_id)
         {
             return Err(GovernanceStoreError::InvalidOperation);
         }
@@ -441,7 +438,7 @@ pub(crate) fn append_in_write(
 }
 
 fn reject_unpublished_room_freeze(
-    envelope: &RootGovernanceEnvelope,
+    envelope: &GovernanceEnvelope,
 ) -> Result<(), GovernanceStoreError> {
     if envelope.unsigned.id_body.action_kind != GovernanceActionKind::REVOKE_WITH_LANES {
         return Ok(());
@@ -458,7 +455,7 @@ fn reject_unpublished_room_freeze(
 
 pub(crate) fn merge_closure_in_write(
     write: &redb::WriteTransaction,
-    incoming: &[RootGovernanceEnvelope],
+    incoming: &[GovernanceEnvelope],
     expected_final_frontier: &[GovernanceOpId],
 ) -> Result<(), GovernanceStoreError> {
     if incoming.is_empty() {
@@ -473,10 +470,7 @@ pub(crate) fn merge_closure_in_write(
     )?;
 
     let account_id = incoming[0].unsigned.id_body.account_id;
-    if incoming
-        .iter()
-        .any(|node| matches!(node, RootGovernanceEnvelope::Device { .. }))
-    {
+    if incoming.iter().any(|node| matches!(node.signer, hub_core::governance::GovernanceSigner::Device { .. })) {
         let complete = validate_complete_governance(account_id, incoming)
             .map_err(|_| GovernanceStoreError::InvalidOperation)?;
         if !complete.reduction().rejected.is_empty()
@@ -635,7 +629,7 @@ pub(crate) fn get_operation_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
     operation_id: GovernanceOpId,
-) -> Result<Option<RootGovernanceEnvelope>, GovernanceStoreError> {
+) -> Result<Option<GovernanceEnvelope>, GovernanceStoreError> {
     let table = read
         .open_table(schema::GOVERNANCE)
         .map_err(StoreError::from)?;
@@ -903,7 +897,7 @@ fn decode_operation(
     encoded: &[u8],
     account_id: AccountId,
     operation_id: GovernanceOpId,
-) -> Result<RootGovernanceEnvelope, GovernanceStoreError> {
+) -> Result<GovernanceEnvelope, GovernanceStoreError> {
     if encoded.len() < VALUE_HEADER_BYTES {
         return Err(GovernanceStoreError::Corrupt(
             "governance value header is truncated",
@@ -925,7 +919,7 @@ fn decode_operation(
             "governance value length mismatch",
         ));
     }
-    let envelope = decode_canonical_body::<RootGovernanceEnvelope>(&encoded[VALUE_HEADER_BYTES..])
+    let envelope = decode_canonical_body::<GovernanceEnvelope>(&encoded[VALUE_HEADER_BYTES..])
         .map_err(|_| GovernanceStoreError::Corrupt("governance canonical value is invalid"))?;
     if envelope.unsigned.id_body.account_id != account_id
         || envelope.unsigned.governance_op_id != operation_id
@@ -1207,7 +1201,7 @@ pub enum GovernanceStoreError {
 #[cfg(test)]
 mod tests {
     use hub_core::{
-        governance::{GovernanceRefs, RootGovernanceEnvelope},
+        governance::{GovernanceRefs, GovernanceEnvelope},
         ids::{DeviceId, GovernanceOpId},
         wire::SparseMerkleRoot,
     };
@@ -1235,7 +1229,7 @@ mod tests {
         marker: u8,
         parents: Vec<GovernanceOpId>,
         logical_height: u64,
-    ) -> RootGovernanceEnvelope {
+    ) -> GovernanceEnvelope {
         root.revoke_device(
             DeviceId::from_bytes([marker; 32]),
             1,
@@ -1247,13 +1241,13 @@ mod tests {
         .expect("governance operation")
     }
 
-    fn id(operation: &RootGovernanceEnvelope) -> GovernanceOpId {
+    fn id(operation: &GovernanceEnvelope) -> GovernanceOpId {
         operation.unsigned.governance_op_id
     }
 
     fn merge(
         store: &Store,
-        operations: &[RootGovernanceEnvelope],
+        operations: &[GovernanceEnvelope],
         expected_frontier: &[GovernanceOpId],
     ) -> Result<(), GovernanceStoreError> {
         let write = store.database().begin_write().map_err(StoreError::from)?;

@@ -16,7 +16,7 @@ use hub_core::{
     },
     bounded::BoundedString,
     codec::encode_canonical_body,
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::{
@@ -266,7 +266,7 @@ impl PairingBootstrapService for BootstrapService {
 struct GovernanceProvider {
     approver: Arc<DeviceKeyBundle>,
     manifest: DeviceManifest,
-    governance: Vec<RootGovernanceEnvelope>,
+    governance: Vec<GovernanceEnvelope>,
     reject: bool,
 }
 
@@ -453,7 +453,7 @@ struct Fixture {
     initiator: Arc<DeviceKeyBundle>,
     transcript: PairingPreAuthorizationTranscript,
     bundle: PairingBootstrapBundle,
-    governance: Vec<RootGovernanceEnvelope>,
+    governance: Vec<GovernanceEnvelope>,
 }
 
 impl Fixture {

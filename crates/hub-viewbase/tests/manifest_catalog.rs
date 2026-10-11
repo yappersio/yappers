@@ -1,5 +1,5 @@
 use hub_core::{
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId},
     manifest::{
         ActiveDevices, DeviceManifest, DeviceManifestCheckpointUnsigned, derive_manifest_id,
@@ -454,13 +454,13 @@ fn trusted_seed_checks_current_closure_and_ignores_rejected_or_unrelated_extras(
     let extra = fixture.authorize(&fixture.device(3, 1), refs([]), 0, 12);
     let historical = manifest(&fixture, std::slice::from_ref(&first));
     let mut tampered = second.clone();
-    let mut signature = tampered.root_signature.into_bytes();
+    let mut signature = tampered.signature.into_bytes();
     signature[0] ^= 1;
-    tampered.root_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
+    tampered.signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
     let mut rejected_extra = extra.clone();
-    let mut rejected_signature = rejected_extra.root_signature.into_bytes();
+    let mut rejected_signature = rejected_extra.signature.into_bytes();
     rejected_signature[0] ^= 1;
-    rejected_extra.root_signature =
+    rejected_extra.signature =
         hub_core::wire::Ed25519Signature::from_bytes(rejected_signature);
     let noisy_complete = validate_complete_governance(
         fixture.root.account_id(),
@@ -761,9 +761,9 @@ fn reachable_mixed_valid_and_invalid_duplicates_are_order_independent() {
     let valid = fixture.authorize(&fixture.device_a, refs([]), 0, 10);
     let advertised = manifest(&fixture, std::slice::from_ref(&valid));
     let mut invalid = valid.clone();
-    let mut signature = invalid.root_signature.into_bytes();
+    let mut signature = invalid.signature.into_bytes();
     signature[0] ^= 1;
-    invalid.root_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
+    invalid.signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
 
     let mut first = ManifestCatalog::new();
     first
@@ -842,7 +842,7 @@ fn historical_manifests_derive_a_state_over_concurrent_heads() {
 #[test]
 fn historical_manifests_of_a_wide_governance_stay_within_their_bound() {
     let fixture = Fixture::new(MNEMONIC_A);
-    let operations: Vec<RootGovernanceEnvelope> = (0..10_u8)
+    let operations: Vec<GovernanceEnvelope> = (0..10_u8)
         .map(|index| {
             let device = fixture.device(index + 2, 1);
             fixture.authorize(&device, refs([]), 0, 20 + index)
@@ -880,7 +880,7 @@ fn concurrent_multi_head_closure_derives_exact_manifest() {
     assert_eq!(catalog.manifest(advertised.manifest_id), Some(&advertised));
 }
 
-fn manifest(fixture: &Fixture, operations: &[RootGovernanceEnvelope]) -> DeviceManifest {
+fn manifest(fixture: &Fixture, operations: &[GovernanceEnvelope]) -> DeviceManifest {
     reduce_governance(fixture.root.account_id(), operations)
         .unwrap()
         .manifest
@@ -916,7 +916,7 @@ impl Fixture {
         parents: GovernanceRefs,
         height: u64,
         endpoint_byte: u8,
-    ) -> RootGovernanceEnvelope {
+    ) -> GovernanceEnvelope {
         self.root
             .authorize_device(
                 device,
@@ -957,7 +957,7 @@ fn refs<const N: usize>(ids: [GovernanceOpId; N]) -> GovernanceRefs {
     GovernanceRefs::new(ids.into()).unwrap()
 }
 
-fn id(operation: &RootGovernanceEnvelope) -> GovernanceOpId {
+fn id(operation: &GovernanceEnvelope) -> GovernanceOpId {
     operation.unsigned.governance_op_id
 }
 

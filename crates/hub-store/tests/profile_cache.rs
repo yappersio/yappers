@@ -1,6 +1,6 @@
 use hub_core::{
     domain::{ProfileBannerKey, ProfileDisplayName, ProfileText},
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     profile_card::{ProfileCardExt, ProfileCardUnsigned},
     wire::WireVersion,
@@ -34,7 +34,7 @@ impl EntropySource for ScriptEntropy {
 struct Fixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
-    governance: RootGovernanceEnvelope,
+    governance: GovernanceEnvelope,
 }
 
 impl Fixture {

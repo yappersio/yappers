@@ -5,7 +5,7 @@ use hub_core::{
     device_catalog::{
         CatalogIdBody, CatalogPageUnsigned, CatalogRequestUnsigned, derive_catalog_id,
     },
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     hub_card::{HubCard, HubCardUnsigned},
     ids::{
         AccountId, AccountViewCheckpointId, IrohEndpointId, MailboxInboxId, ManifestId,
@@ -59,8 +59,8 @@ struct Fixture {
     root: RootSigningKey,
     requester: DeviceKeyBundle,
     responder: DeviceKeyBundle,
-    initial_governance: Vec<RootGovernanceEnvelope>,
-    target_governance: Vec<RootGovernanceEnvelope>,
+    initial_governance: Vec<GovernanceEnvelope>,
+    target_governance: Vec<GovernanceEnvelope>,
     initial_manifest: DeviceManifest,
     target_manifest: DeviceManifest,
     initial_responder: DeviceRouteEnvelope,
@@ -614,7 +614,7 @@ fn device_route(
         .unwrap()
 }
 
-fn authority(operations: &[RootGovernanceEnvelope]) -> GovernanceAuthoritySnapshot {
+fn authority(operations: &[GovernanceEnvelope]) -> GovernanceAuthoritySnapshot {
     hub_viewbase::validate_complete_governance(
         operations[0].unsigned.id_body.account_id,
         operations,
@@ -624,7 +624,7 @@ fn authority(operations: &[RootGovernanceEnvelope]) -> GovernanceAuthoritySnapsh
     .unwrap()
 }
 
-fn validated(operations: &[RootGovernanceEnvelope]) -> ValidatedManifest {
+fn validated(operations: &[GovernanceEnvelope]) -> ValidatedManifest {
     let authority = authority(operations);
     let mut catalog = ManifestCatalog::new();
     catalog

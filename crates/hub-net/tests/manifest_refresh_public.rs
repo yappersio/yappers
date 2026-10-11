@@ -10,8 +10,8 @@ use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
     governance::{
-        DeviceRevokedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
-        RootGovernanceUnsigned, derive_governance_op_id,
+        DeviceRevokedPayload, GovernanceOpIdBody, GovernanceRefs, GovernanceEnvelope,
+        GovernanceUnsigned, derive_governance_op_id,
     },
     hub_card::{HubCard, HubCardUnsigned},
     hub_card_governance_bootstrap::{
@@ -51,7 +51,7 @@ fn endpoint_id(key: &SecretKey) -> IrohEndpointId {
     IrohEndpointId::from_bytes(*key.public().as_bytes())
 }
 
-fn governance_envelope(account_id: AccountId, marker: u8) -> RootGovernanceEnvelope {
+fn governance_envelope(account_id: AccountId, marker: u8) -> GovernanceEnvelope {
     let payload = DeviceRevokedPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([marker; 32]),
@@ -68,15 +68,15 @@ fn governance_envelope(account_id: AccountId, marker: u8) -> RootGovernanceEnvel
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
     };
-    RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-        version: WireVersion::new(),
-        unsigned: RootGovernanceUnsigned {
+    GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Root,
+        unsigned: GovernanceUnsigned {
             version: WireVersion::new(),
             governance_op_id: derive_governance_op_id(&id_body).unwrap(),
             id_body,
         },
-        root_signature: Ed25519Signature::from_bytes([marker + 40; 64]),
-    })
+        signature: Ed25519Signature::from_bytes([marker + 40; 64]),
+    }
 }
 
 fn candidate_card(

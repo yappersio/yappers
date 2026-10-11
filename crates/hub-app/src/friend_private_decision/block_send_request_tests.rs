@@ -127,7 +127,7 @@ async fn a_send_request_racing_local_revocation_never_retries_as_the_revoked_dev
                 .derive_root_signing_key()
                 .unwrap();
             let sibling = DeviceKeyBundle::generate(1, &mut PatternEntropy(202)).unwrap();
-            let append = |operation: hub_core::governance::RootGovernanceEnvelope| {
+            let append = |operation: hub_core::governance::GovernanceEnvelope| {
                 let before = app.current_manifest_authority(account).unwrap();
                 let mut operations = before.operations().to_vec();
                 operations.push(operation.clone());

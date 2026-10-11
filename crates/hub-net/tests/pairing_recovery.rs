@@ -15,7 +15,7 @@ use hub_core::{
     },
     bounded::BoundedString,
     codec::encode_canonical_body,
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::{
@@ -78,7 +78,7 @@ struct RecoveryService {
     source_selector: PairingRecoveryDeviceSelector,
     source_endpoint_id: IrohEndpointId,
     bundle: PairingBootstrapBundle,
-    governance: Vec<RootGovernanceEnvelope>,
+    governance: Vec<GovernanceEnvelope>,
     entropy: Mutex<PatternEntropy>,
     finalized: Arc<AtomicBool>,
     behavior: RecoveryBehavior,
@@ -274,7 +274,7 @@ struct Fixture {
     source_selector: PairingRecoveryDeviceSelector,
     source_endpoint_id: IrohEndpointId,
     bundle: PairingBootstrapBundle,
-    governance: Vec<RootGovernanceEnvelope>,
+    governance: Vec<GovernanceEnvelope>,
 }
 
 impl Fixture {
@@ -511,7 +511,7 @@ impl Fixture {
 fn governance_page(
     source: &DeviceKeyBundle,
     bundle: &PairingBootstrapBundle,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
     request: &AccountGovernanceRequest,
 ) -> Result<AccountGovernancePage, PairingRecoveryServiceError> {
     let mut governance = governance.to_vec();

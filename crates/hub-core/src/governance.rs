@@ -68,133 +68,27 @@ pub struct GovernanceOpIdBody {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RootGovernanceUnsigned {
+pub struct GovernanceUnsigned {
     pub version: WireVersion,
     pub governance_op_id: GovernanceOpId,
     pub id_body: GovernanceOpIdBody,
 }
 
+/// The explicit v1 governance signer tag. Device=0 and Root=1 are frozen wire codes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GovernanceSigner {
+    Device { signing_public_key: Ed25519PublicKey },
+    Root,
+}
+
+/// Root and device authority share one unsigned operation body, but signature
+/// domains and accepted actions remain distinct. The reducer binds a device
+/// signer to its exact selected root authorization.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GovernanceEnvelopeFields {
-    pub version: WireVersion,
-    pub unsigned: RootGovernanceUnsigned,
-    pub root_signature: Ed25519Signature,
-}
-
-/// Root rows keep their original untagged encoding. Device nodes have an explicit
-/// discriminator and an independently verified signing key. The reducer binds that
-/// key to the selected root authorization; possession alone grants no authority.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GovernanceEnvelope {
-    Device { device: DeviceGovernanceEnvelope },
-    Root(GovernanceEnvelopeFields),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeviceGovernanceEnvelope {
-    pub signing_public_key: Ed25519PublicKey,
-    pub envelope: GovernanceEnvelopeFields,
-}
-
-// Existing APIs retain their source name while carrying both explicit forms.
-pub type RootGovernanceEnvelope = GovernanceEnvelope;
-
-// Postcard has no deserialize_any. Dispatch on the first u16 directly: old root
-// rows begin with wire version 1; 0 is reserved for the new device-only form.
-// Each visitor consumes exactly its own fields even when nested in a vector.
-impl Serialize for GovernanceEnvelope {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeTuple;
-        let mut tuple =
-            serializer.serialize_tuple(if matches!(self, Self::Root(_)) { 3 } else { 4 })?;
-        match self {
-            Self::Root(envelope) => {
-                tuple.serialize_element(&envelope.version)?;
-                tuple.serialize_element(&envelope.unsigned)?;
-                tuple.serialize_element(&envelope.root_signature)?;
-            }
-            Self::Device { device } => {
-                tuple.serialize_element(&0_u16)?;
-                tuple.serialize_element(&device.signing_public_key)?;
-                tuple.serialize_element(&device.envelope.unsigned)?;
-                tuple.serialize_element(&device.envelope.root_signature)?;
-            }
-        }
-        tuple.end()
-    }
-}
-
-impl<'de> Deserialize<'de> for GovernanceEnvelope {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct EnvelopeVisitor;
-        impl<'de> serde::de::Visitor<'de> for EnvelopeVisitor {
-            type Value = GovernanceEnvelope;
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a root or device governance envelope")
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> Result<Self::Value, A::Error> {
-                use serde::de::Error;
-                let code: u16 = seq
-                    .next_element()?
-                    .ok_or_else(|| A::Error::custom("missing governance discriminator"))?;
-                let signing_public_key = match code {
-                    0 => Some(
-                        seq.next_element()?
-                            .ok_or_else(|| A::Error::custom("missing device signing key"))?,
-                    ),
-                    1 => None,
-                    _ => {
-                        return Err(A::Error::custom(
-                            "unknown governance envelope discriminator",
-                        ));
-                    }
-                };
-                let envelope = GovernanceEnvelopeFields {
-                    version: WireVersion::new(),
-                    unsigned: seq
-                        .next_element()?
-                        .ok_or_else(|| A::Error::custom("missing governance unsigned body"))?,
-                    root_signature: seq
-                        .next_element()?
-                        .ok_or_else(|| A::Error::custom("missing governance signature"))?,
-                };
-                Ok(match signing_public_key {
-                    Some(signing_public_key) => GovernanceEnvelope::Device {
-                        device: DeviceGovernanceEnvelope {
-                            signing_public_key,
-                            envelope,
-                        },
-                    },
-                    None => GovernanceEnvelope::Root(envelope),
-                })
-            }
-        }
-        deserializer.deserialize_tuple(4, EnvelopeVisitor)
-    }
-}
-
-impl std::ops::Deref for GovernanceEnvelope {
-    type Target = GovernanceEnvelopeFields;
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Root(envelope) => envelope,
-            Self::Device { device } => &device.envelope,
-        }
-    }
-}
-
-impl std::ops::DerefMut for GovernanceEnvelope {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        match self {
-            Self::Root(envelope) => envelope,
-            Self::Device { device } => &mut device.envelope,
-        }
-    }
+pub struct GovernanceEnvelope {
+    pub signer: GovernanceSigner,
+    pub unsigned: GovernanceUnsigned,
+    pub signature: Ed25519Signature,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,8 +98,6 @@ pub struct DeviceActivatedPayload {
     pub device_id: DeviceId,
     pub device_generation: u32,
     pub authorization_op_id: GovernanceOpId,
-    /// Commitment to the installed pairing bootstrap, or the separately
-    /// domain-separated recovery installation when restoring from words.
     pub bootstrap_hash: crate::pairing_bootstrap::PairingBootstrapHash,
 }
 
@@ -433,7 +325,7 @@ impl OperationIdBody {
     }
 }
 
-impl RootGovernanceUnsigned {
+impl GovernanceUnsigned {
     pub fn validate_integrity(&self) -> Result<(), GovernanceShapeError> {
         self.id_body.validate_shape()?;
         let derived = derive_governance_op_id(&self.id_body)
@@ -445,10 +337,10 @@ impl RootGovernanceUnsigned {
     }
 }
 
-impl RootGovernanceEnvelope {
+impl GovernanceEnvelope {
     pub fn validate_integrity(&self) -> Result<(), GovernanceShapeError> {
         self.unsigned.validate_integrity()?;
-        if matches!(self, Self::Device { .. })
+        if matches!(self.signer, GovernanceSigner::Device { .. })
             != (self.unsigned.id_body.action_kind == GovernanceActionKind::DEVICE_ACTIVATED)
         {
             return Err(GovernanceShapeError::InvalidActionPayload);
@@ -535,7 +427,7 @@ pub fn derive_governance_op_id(
 /// exact pending authorization and authenticated history being installed.
 /// The opened vault provenance is checked by the Store's atomic installation.
 pub fn derive_device_restore_install_hash(
-    authorization: &RootGovernanceEnvelope,
+    authorization: &GovernanceEnvelope,
     history: &crate::manifest_authority::ManifestAuthorityCommitment,
 ) -> Result<crate::pairing_bootstrap::PairingBootstrapHash, CanonicalWireError> {
     let authorization = crate::codec::encode_canonical_body(authorization)?;
@@ -628,16 +520,16 @@ canonical_body!(
     GovernanceOpIdBody::validate_shape
 );
 canonical_body!(
-    RootGovernanceUnsigned,
+    GovernanceUnsigned,
     "root-governance-unsigned-v1",
     GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    RootGovernanceUnsigned::validate_integrity
+    GovernanceUnsigned::validate_integrity
 );
 canonical_body!(
-    RootGovernanceEnvelope,
+    GovernanceEnvelope,
     "root-governance-v1",
     GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    RootGovernanceEnvelope::validate_integrity
+    GovernanceEnvelope::validate_integrity
 );
 canonical_body!(
     ScopeIdBody,
@@ -665,7 +557,7 @@ canonical_body!(
     SignedOp::validate_integrity
 );
 
-impl WireBody for RootGovernanceEnvelope {
+impl WireBody for GovernanceEnvelope {
     const MESSAGE_TYPE: MessageType = MessageType::RootGovernance;
 }
 

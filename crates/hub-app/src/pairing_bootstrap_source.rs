@@ -15,7 +15,7 @@ use hub_core::{
     },
     codec::{decode_canonical_body, encode_canonical_body},
     device_sync::SyncHeads,
-    governance::{DeviceAuthorizedPayload, RootGovernanceEnvelope},
+    governance::{DeviceAuthorizedPayload, GovernanceEnvelope},
     limits::{PAIRING_BOOTSTRAP_CATALOG_PAGE_RECORDS, PAIRING_BOOTSTRAP_GOVERNANCE_PAGE_RECORDS},
     pairing::{PairingPreAuthorizationTranscript, derive_pairing_transcript_digest},
     pairing_bootstrap::{
@@ -344,7 +344,7 @@ impl PairingBootstrapSource {
         &self,
         request: &AccountGovernanceRequest,
         closure: &AccountGovernanceClosureBody,
-        envelopes: &[RootGovernanceEnvelope],
+        envelopes: &[GovernanceEnvelope],
     ) -> Option<Vec<AccountGovernancePage>> {
         let per_page =
             usize::from(request.unsigned.limit).min(MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES);
@@ -419,7 +419,7 @@ impl PairingBootstrapSource {
 fn build_bundle(
     session_id: hub_core::ids::PairingSessionId,
     transcript_digest: hub_core::wire::PairingTranscriptDigest,
-    authorization_operation: RootGovernanceEnvelope,
+    authorization_operation: GovernanceEnvelope,
     manifest: hub_core::manifest::DeviceManifest,
     source_device_id: hub_core::ids::DeviceId,
     source_device_generation: u32,
@@ -580,9 +580,9 @@ fn validate_approver(
 }
 
 fn exact_ancestor_closure(
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
     target_heads: &[hub_core::ids::GovernanceOpId],
-) -> Option<Vec<RootGovernanceEnvelope>> {
+) -> Option<Vec<GovernanceEnvelope>> {
     let mut by_id = BTreeMap::new();
     for operation in governance {
         if by_id

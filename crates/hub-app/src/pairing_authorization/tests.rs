@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use hub_core::{
     bounded::BoundedString,
     codec::{decode_canonical_body, encode_canonical_body},
-    governance::{DeviceAuthorizedPayload, GovernanceRefs, RootGovernanceEnvelope},
+    governance::{DeviceAuthorizedPayload, GovernanceRefs, GovernanceEnvelope},
     ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{ACTIVE_DEVICES, DIRECT_ADDRESS_STRING_BYTES},
     manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
@@ -441,7 +441,7 @@ pub(crate) struct Fixture {
     new_device: DeviceKeyBundle,
     transcript: PairingPreAuthorizationTranscript,
     verified: hub_crypto::VerifiedPairingAuthorizationProposal,
-    current_operations: Vec<RootGovernanceEnvelope>,
+    current_operations: Vec<GovernanceEnvelope>,
     stale_head: hub_core::ids::GovernanceOpId,
     current_head: hub_core::ids::GovernanceOpId,
     mailbox_inbox_id: MailboxInboxId,

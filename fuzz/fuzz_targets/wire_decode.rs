@@ -11,7 +11,7 @@ use hub_core::{
     friend_code::FriendCode,
     governance::{
         DeviceAuthorizedPayload, DeviceRevokedPayload, DocumentIdBody, GovernanceOpIdBody,
-        OperationIdBody, RootGovernanceEnvelope, RootGovernanceUnsigned, ScopeIdBody,
+        OperationIdBody, GovernanceEnvelope, GovernanceUnsigned, ScopeIdBody,
         SignedOpUnsigned, SignedOp,
     },
     hub_card::{HubCardUnsigned, HubCard},
@@ -46,8 +46,8 @@ fn exercise(data: &[u8]) {
     decode_body::<DeviceAuthorizedPayload>(data);
     decode_body::<DeviceRevokedPayload>(data);
     decode_body::<GovernanceOpIdBody>(data);
-    decode_body::<RootGovernanceUnsigned>(data);
-    decode_body::<RootGovernanceEnvelope>(data);
+    decode_body::<GovernanceUnsigned>(data);
+    decode_body::<GovernanceEnvelope>(data);
     decode_body::<ScopeIdBody>(data);
     decode_body::<DocumentIdBody>(data);
     decode_body::<OperationIdBody>(data);
@@ -74,7 +74,7 @@ fn exercise(data: &[u8]) {
     decode_wire::<DeviceSyncBody>(data);
     decode_wire::<PairingBody>(data);
     decode_wire::<MailboxCommand>(data);
-    decode_wire::<RootGovernanceEnvelope>(data);
+    decode_wire::<GovernanceEnvelope>(data);
     decode_wire::<SignedOp>(data);
     decode_wire::<HubCard>(data);
     decode_wire::<DeviceRouteEnvelope>(data);

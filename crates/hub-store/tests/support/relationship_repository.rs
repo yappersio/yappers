@@ -18,7 +18,7 @@ pub(super) struct Fixture {
     pub(super) sender_manifest: DeviceManifest,
     pub(super) initial_sender_manifest: DeviceManifest,
     pub(super) peer_manifest: DeviceManifest,
-    pub(super) peer_authorize: RootGovernanceEnvelope,
+    pub(super) peer_authorize: GovernanceEnvelope,
     pub(super) sender_governance: RelationshipGovernanceEvidence,
     pub(super) initial_sender_governance: RelationshipGovernanceEvidence,
     pub(super) governance: CompleteGovernance,
@@ -190,7 +190,7 @@ impl Fixture {
         }
     }
 
-    pub(super) fn sender_governance_after_current(&self) -> Vec<RootGovernanceEnvelope> {
+    pub(super) fn sender_governance_after_current(&self) -> Vec<GovernanceEnvelope> {
         let device = DeviceKeyBundle::generate(
             1,
             &mut ScriptEntropy {
@@ -231,7 +231,7 @@ impl Fixture {
             .1
     }
 
-    pub(super) fn governance_after_peer_revoke(&self) -> Vec<RootGovernanceEnvelope> {
+    pub(super) fn governance_after_peer_revoke(&self) -> Vec<GovernanceEnvelope> {
         let replacement = DeviceKeyBundle::generate(
             1,
             &mut ScriptEntropy {

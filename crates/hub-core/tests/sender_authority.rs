@@ -5,8 +5,8 @@ use hub_core::{
     codec::encode_canonical_body,
     friend::{FriendCarrierError, FriendPacketBody},
     governance::{
-        DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
-        RootGovernanceUnsigned, derive_governance_op_id,
+        DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceRefs, GovernanceEnvelope,
+        GovernanceUnsigned, derive_governance_op_id,
     },
     ids::{
         AccountId, ArtifactSubjectId, DeliveryId, DeviceId, EncryptionKeyId, GovernanceOpId,
@@ -897,11 +897,11 @@ fn commitment(
     }
 }
 
-fn exact_commitment(operation: &RootGovernanceEnvelope) -> ManifestAuthorityCommitment {
+fn exact_commitment(operation: &GovernanceEnvelope) -> ManifestAuthorityCommitment {
     exact_commitment_many(std::slice::from_ref(operation))
 }
 
-fn exact_commitment_many(operations: &[RootGovernanceEnvelope]) -> ManifestAuthorityCommitment {
+fn exact_commitment_many(operations: &[GovernanceEnvelope]) -> ManifestAuthorityCommitment {
     ManifestAuthorityCommitment {
         version: WireVersion::new(),
         account_id: ACCOUNT,
@@ -924,7 +924,7 @@ fn exact_commitment_many(operations: &[RootGovernanceEnvelope]) -> ManifestAutho
     }
 }
 
-fn operation(marker: u8) -> RootGovernanceEnvelope {
+fn operation(marker: u8) -> GovernanceEnvelope {
     let payload = DeviceAuthorizedPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([marker; 32]),
@@ -943,20 +943,20 @@ fn operation(marker: u8) -> RootGovernanceEnvelope {
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
     };
-    RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-        version: WireVersion::new(),
-        unsigned: RootGovernanceUnsigned {
+    GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Root,
+        unsigned: GovernanceUnsigned {
             version: WireVersion::new(),
             governance_op_id: derive_governance_op_id(&id_body).unwrap(),
             id_body,
         },
-        root_signature: Ed25519Signature::from_bytes([marker.wrapping_add(5); 64]),
-    })
+        signature: Ed25519Signature::from_bytes([marker.wrapping_add(5); 64]),
+    }
 }
 
 fn authority_source(
     account_id: AccountId,
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
 ) -> (ArtifactAuthorityEvidenceSource, DeviceManifest) {
     let manifest_body = ManifestIdBody {
         version: WireVersion::new(),
@@ -995,7 +995,7 @@ fn authority_source(
 
 fn inline_authority_source(
     account_id: AccountId,
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
 ) -> (ArtifactAuthorityEvidenceSource, DeviceManifest) {
     let (_, manifest) = authority_source(account_id, operations);
     let proof = ManifestGovernanceProof {

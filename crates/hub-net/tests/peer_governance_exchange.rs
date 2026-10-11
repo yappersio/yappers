@@ -2,7 +2,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
     governance::{
-        DeviceRevokedPayload, GovernanceOpIdBody, RootGovernanceEnvelope, RootGovernanceUnsigned,
+        DeviceRevokedPayload, GovernanceOpIdBody, GovernanceEnvelope, GovernanceUnsigned,
         derive_governance_op_id,
     },
     ids::{
@@ -27,7 +27,7 @@ use hub_net::{
 };
 use iroh::SecretKey;
 
-fn envelope(peer_account: AccountId) -> RootGovernanceEnvelope {
+fn envelope(peer_account: AccountId) -> GovernanceEnvelope {
     let revoked = DeviceRevokedPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([8; 32]),
@@ -44,15 +44,15 @@ fn envelope(peer_account: AccountId) -> RootGovernanceEnvelope {
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&revoked).unwrap()).unwrap(),
     };
-    RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-        version: WireVersion::new(),
-        unsigned: RootGovernanceUnsigned {
+    GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Root,
+        unsigned: GovernanceUnsigned {
             version: WireVersion::new(),
             governance_op_id: derive_governance_op_id(&id_body).unwrap(),
             id_body,
         },
-        root_signature: Ed25519Signature::from_bytes([9; 64]),
-    })
+        signature: Ed25519Signature::from_bytes([9; 64]),
+    }
 }
 
 #[derive(Debug)]

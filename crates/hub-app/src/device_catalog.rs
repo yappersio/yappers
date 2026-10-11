@@ -734,7 +734,7 @@ fn install_local_historical_manifests(
 fn install_historical_manifest_group(
     app: &HubApp,
     current: &hub_core::manifest::DeviceManifest,
-    operations: &[hub_core::governance::RootGovernanceEnvelope],
+    operations: &[hub_core::governance::GovernanceEnvelope],
     manifests: &[hub_core::manifest::DeviceManifest],
 ) -> Result<(), DeviceCatalogError> {
     let mut catalog = ManifestCatalog::new();

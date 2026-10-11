@@ -1,7 +1,7 @@
 use hub_core::{
     bounded::LimitError,
     codec::encode_canonical_body,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{
         AccountId, CatalogRequestId, DeviceId, GovernanceOpId, PairingSessionId,
         PeerGovernanceRequestId,
@@ -39,7 +39,7 @@ use crate::{AccountRebuildError, HubApp, rebuild::load_governance};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CurrentManifestAuthority {
     manifest: DeviceManifest,
-    operations: Arc<[RootGovernanceEnvelope]>,
+    operations: Arc<[GovernanceEnvelope]>,
     governance: Arc<CompleteGovernance>,
     catalog: Arc<ManifestCatalog>,
     commitment: ManifestAuthorityCommitment,
@@ -225,7 +225,7 @@ impl From<CurrentManifestAuthority> for LocalManifestAuthority {
 impl CurrentManifestAuthority {
     pub(crate) fn from_manifest_and_operations(
         manifest: DeviceManifest,
-        operations: Vec<RootGovernanceEnvelope>,
+        operations: Vec<GovernanceEnvelope>,
     ) -> Result<Self, ManifestAuthorityError> {
         let governance = validate_complete_governance(manifest.id_body.account_id, &operations)?;
         Self::from_validated(manifest, operations, governance)
@@ -233,7 +233,7 @@ impl CurrentManifestAuthority {
 
     pub(crate) fn from_validated(
         manifest: DeviceManifest,
-        operations: Vec<RootGovernanceEnvelope>,
+        operations: Vec<GovernanceEnvelope>,
         governance: CompleteGovernance,
     ) -> Result<Self, ManifestAuthorityError> {
         Self::from_validated_shared(manifest, operations.into(), Arc::new(governance))
@@ -241,7 +241,7 @@ impl CurrentManifestAuthority {
 
     pub(crate) fn from_validated_shared(
         manifest: DeviceManifest,
-        operations: Arc<[RootGovernanceEnvelope]>,
+        operations: Arc<[GovernanceEnvelope]>,
         governance: Arc<CompleteGovernance>,
     ) -> Result<Self, ManifestAuthorityError> {
         if governance.authority_snapshot()?.manifest() != &manifest {
@@ -278,7 +278,7 @@ impl CurrentManifestAuthority {
     }
 
     #[must_use]
-    pub fn operations(&self) -> &[RootGovernanceEnvelope] {
+    pub fn operations(&self) -> &[GovernanceEnvelope] {
         &self.operations
     }
 
@@ -656,14 +656,14 @@ fn prepared_mailbox_mutation_authority(
 
 fn inline_manifest_proof_for(
     manifest: &DeviceManifest,
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
 ) -> Result<Option<ManifestProofBytes>, ManifestAuthorityError> {
     inline_manifest_proof_for_iter(manifest, operations.iter())
 }
 
 fn inline_manifest_proof_for_iter<'a>(
     manifest: &DeviceManifest,
-    operations: impl ExactSizeIterator<Item = &'a RootGovernanceEnvelope>,
+    operations: impl ExactSizeIterator<Item = &'a GovernanceEnvelope>,
 ) -> Result<Option<ManifestProofBytes>, ManifestAuthorityError> {
     if operations.len() > MANIFEST_PROOF_OPERATIONS {
         return Ok(None);

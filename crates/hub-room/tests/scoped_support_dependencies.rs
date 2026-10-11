@@ -1,6 +1,6 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::*,
     limits::ROOM_OPERATION_CAUSAL_PARENTS,
     manifest::DeviceManifest,
@@ -57,7 +57,7 @@ struct Fixture {
     first: DeviceKeyBundle,
     first_next_generation: DeviceKeyBundle,
     sibling: DeviceKeyBundle,
-    governance: Vec<RootGovernanceEnvelope>,
+    governance: Vec<GovernanceEnvelope>,
     historical: DeviceManifest,
     refreshed: DeviceManifest,
     current: DeviceManifest,

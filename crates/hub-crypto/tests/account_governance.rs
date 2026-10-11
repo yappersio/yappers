@@ -5,7 +5,7 @@ use hub_core::{
         AccountGovernanceRequestUnsigned, AccountGovernanceTargetHeads,
         derive_account_governance_closure_id,
     },
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{DeviceId, IrohEndpointId, ManifestId},
     pairing_bootstrap::PairingBootstrapHash,
     wire::{AccountGovernanceRequestNonce, WireVersion},
@@ -138,7 +138,7 @@ fn request_unsigned(device: &DeviceKeyBundle) -> AccountGovernanceRequestUnsigne
     }
 }
 
-fn governance_envelope(root: &hub_crypto::RootSigningKey) -> RootGovernanceEnvelope {
+fn governance_envelope(root: &hub_crypto::RootSigningKey) -> GovernanceEnvelope {
     root.revoke_device(
         DeviceId::from_bytes([60; 32]),
         1,

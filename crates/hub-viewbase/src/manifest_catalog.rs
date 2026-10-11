@@ -5,7 +5,7 @@ use std::{
 
 use hub_core::{
     codec::encode_canonical_body,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{AccountId, DeviceId, GovernanceOpId, ManifestId},
     manifest::{ActiveDeviceEntry, DeviceManifest, DeviceManifestCheckpoint},
     manifest_authority_closure::{ManifestAuthorityClosure, ManifestAuthorityClosureSource},
@@ -42,7 +42,7 @@ impl ManifestCatalogLimits {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ManifestCatalog {
     manifests: BTreeMap<ManifestId, DeviceManifest>,
-    governance: Arc<BTreeMap<GovernanceOpId, RootGovernanceEnvelope>>,
+    governance: Arc<BTreeMap<GovernanceOpId, GovernanceEnvelope>>,
     governance_bytes: usize,
 }
 
@@ -66,7 +66,7 @@ pub struct TrustedHistoricalManifest {
 
 #[derive(Debug)]
 struct HistoricalClosureSource {
-    governance: Arc<BTreeMap<GovernanceOpId, RootGovernanceEnvelope>>,
+    governance: Arc<BTreeMap<GovernanceOpId, GovernanceEnvelope>>,
     operation_ids: Arc<[GovernanceOpId]>,
 }
 
@@ -111,7 +111,7 @@ impl TrustedHistoricalManifest {
     #[must_use]
     pub fn operations(
         &self,
-    ) -> impl DoubleEndedIterator<Item = &RootGovernanceEnvelope> + ExactSizeIterator {
+    ) -> impl DoubleEndedIterator<Item = &GovernanceEnvelope> + ExactSizeIterator {
         self.closure_source.iter()
     }
 
@@ -126,7 +126,7 @@ impl ManifestAuthorityClosure for HistoricalClosureSource {
         self.operation_ids.len()
     }
 
-    fn envelope(&self, index: usize) -> Option<&RootGovernanceEnvelope> {
+    fn envelope(&self, index: usize) -> Option<&GovernanceEnvelope> {
         self.operation_ids
             .get(index)
             .and_then(|operation_id| self.governance.get(operation_id))
@@ -154,7 +154,7 @@ impl ManifestCatalog {
     pub fn validate_and_insert(
         &mut self,
         advertised: &DeviceManifest,
-        governance: &[RootGovernanceEnvelope],
+        governance: &[GovernanceEnvelope],
     ) -> Result<(), ManifestCatalogError> {
         self.validate_and_insert_inner(
             advertised,
@@ -167,7 +167,7 @@ impl ManifestCatalog {
     pub fn validate_and_insert_with_checkpoint(
         &mut self,
         advertised: &DeviceManifest,
-        governance: &[RootGovernanceEnvelope],
+        governance: &[GovernanceEnvelope],
         trusted_checkpoint: &DeviceManifestCheckpoint,
     ) -> Result<(), ManifestCatalogError> {
         self.validate_and_insert_inner(
@@ -182,7 +182,7 @@ impl ManifestCatalog {
     pub fn seed_from_complete_governance(
         &mut self,
         current: &DeviceManifest,
-        operations: &[RootGovernanceEnvelope],
+        operations: &[GovernanceEnvelope],
         complete: &CompleteGovernance,
     ) -> Result<(), ManifestCatalogError> {
         self.seed_from_complete_governance_inner(
@@ -465,7 +465,7 @@ impl ManifestCatalog {
     pub(crate) fn validate_and_insert_inner(
         &mut self,
         advertised: &DeviceManifest,
-        governance: &[RootGovernanceEnvelope],
+        governance: &[GovernanceEnvelope],
         trusted_checkpoint: Option<&DeviceManifestCheckpoint>,
         limits: ManifestCatalogLimits,
     ) -> Result<(), ManifestCatalogError> {
@@ -541,7 +541,7 @@ impl ManifestCatalog {
     pub(crate) fn seed_from_complete_governance_inner(
         &mut self,
         current: &DeviceManifest,
-        operations: &[RootGovernanceEnvelope],
+        operations: &[GovernanceEnvelope],
         complete: &CompleteGovernance,
         limits: ManifestCatalogLimits,
     ) -> Result<(), ManifestCatalogError> {
@@ -598,7 +598,7 @@ impl ManifestCatalog {
         input_count: usize,
         input_bytes: usize,
         limits: ManifestCatalogLimits,
-    ) -> Result<Vec<&'a RootGovernanceEnvelope>, ManifestCatalogError> {
+    ) -> Result<Vec<&'a GovernanceEnvelope>, ManifestCatalogError> {
         verify_manifest_checkpoint(account_id, checkpoint)
             .map_err(|_| ManifestCatalogError::InvalidCheckpoint)?;
         let anchor = self
@@ -722,12 +722,12 @@ pub enum ManifestCatalogError {
 
 fn validate_advertised_manifest(
     advertised: &DeviceManifest,
-    governance: &[RootGovernanceEnvelope],
-    anchor_evidence: &[&RootGovernanceEnvelope],
-    trusted_governance: &BTreeMap<GovernanceOpId, RootGovernanceEnvelope>,
+    governance: &[GovernanceEnvelope],
+    anchor_evidence: &[&GovernanceEnvelope],
+    trusted_governance: &BTreeMap<GovernanceOpId, GovernanceEnvelope>,
     trusted_governance_bytes: usize,
     limits: ManifestCatalogLimits,
-) -> Result<Vec<RootGovernanceEnvelope>, ManifestCatalogError> {
+) -> Result<Vec<GovernanceEnvelope>, ManifestCatalogError> {
     let evidence_count = governance.len().checked_add(anchor_evidence.len()).ok_or(
         ManifestCatalogError::InputLimit {
             actual: usize::MAX,
@@ -745,7 +745,7 @@ fn validate_advertised_manifest(
         .map_err(|_| ManifestCatalogError::InvalidAdvertisedManifest)?;
 
     let account_id = advertised.id_body.account_id;
-    let mut grouped: BTreeMap<GovernanceOpId, Vec<&RootGovernanceEnvelope>> = BTreeMap::new();
+    let mut grouped: BTreeMap<GovernanceOpId, Vec<&GovernanceEnvelope>> = BTreeMap::new();
     for envelope in governance.iter().chain(anchor_evidence.iter().copied()) {
         grouped
             .entry(envelope.unsigned.governance_op_id)
@@ -829,11 +829,11 @@ fn validate_advertised_manifest(
 fn trusted_seed_closure<'a>(
     account_id: AccountId,
     heads: &hub_core::governance::GovernanceRefs,
-    operations: &'a [RootGovernanceEnvelope],
+    operations: &'a [GovernanceEnvelope],
     complete: &CompleteGovernance,
     limits: ManifestCatalogLimits,
-) -> Result<(Vec<&'a RootGovernanceEnvelope>, usize), ManifestCatalogError> {
-    let mut grouped: BTreeMap<GovernanceOpId, Vec<&RootGovernanceEnvelope>> = BTreeMap::new();
+) -> Result<(Vec<&'a GovernanceEnvelope>, usize), ManifestCatalogError> {
+    let mut grouped: BTreeMap<GovernanceOpId, Vec<&GovernanceEnvelope>> = BTreeMap::new();
     for operation in operations {
         grouped
             .entry(operation.unsigned.governance_op_id)
@@ -888,11 +888,11 @@ fn trusted_seed_closure<'a>(
 
 fn trusted_closure<'a>(
     heads: &hub_core::governance::GovernanceRefs,
-    governance: &'a BTreeMap<GovernanceOpId, RootGovernanceEnvelope>,
+    governance: &'a BTreeMap<GovernanceOpId, GovernanceEnvelope>,
     input_count: usize,
     input_bytes: usize,
     limits: ManifestCatalogLimits,
-) -> Result<Vec<&'a RootGovernanceEnvelope>, ManifestCatalogError> {
+) -> Result<Vec<&'a GovernanceEnvelope>, ManifestCatalogError> {
     let mut closure = BTreeSet::new();
     let mut evidence_count = input_count;
     let mut evidence_bytes = input_bytes;
@@ -940,10 +940,10 @@ fn trusted_closure<'a>(
 fn trusted_manifest_closure<'a>(
     account_id: AccountId,
     heads: &hub_core::governance::GovernanceRefs,
-    governance: &'a BTreeMap<GovernanceOpId, RootGovernanceEnvelope>,
+    governance: &'a BTreeMap<GovernanceOpId, GovernanceEnvelope>,
     allowed_ids: Option<&BTreeSet<GovernanceOpId>>,
     limits: ManifestCatalogLimits,
-) -> Result<Vec<&'a RootGovernanceEnvelope>, ManifestCatalogError> {
+) -> Result<Vec<&'a GovernanceEnvelope>, ManifestCatalogError> {
     let mut closure = BTreeSet::new();
     let mut evidence_bytes = 0_usize;
     let mut pending = heads.as_slice().to_vec();
@@ -988,7 +988,7 @@ fn trusted_manifest_closure<'a>(
 }
 
 fn preflight_evidence_bytes(
-    evidence: &[RootGovernanceEnvelope],
+    evidence: &[GovernanceEnvelope],
     initial_bytes: usize,
     max_governance_bytes: usize,
 ) -> Result<usize, ManifestCatalogError> {

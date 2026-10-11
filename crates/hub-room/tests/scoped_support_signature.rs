@@ -1,7 +1,7 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::*,
     manifest::DeviceManifest,
     manifest_authority::ManifestAuthorityCommitment,
@@ -46,7 +46,7 @@ fn governance_body(control: &RoomScopedControlAction) -> Vec<u8> {
 struct Fixture {
     root: RootSigningKey,
     first: DeviceKeyBundle,
-    operations: Vec<RootGovernanceEnvelope>,
+    operations: Vec<GovernanceEnvelope>,
     historical: DeviceManifest,
     current: DeviceManifest,
 }
@@ -398,7 +398,7 @@ fn device_loss_provenance_needs_a_manifest_descending_from_the_revocation() {
             2,
         )
         .unwrap();
-    let manifest_of = |operations: &[RootGovernanceEnvelope]| {
+    let manifest_of = |operations: &[GovernanceEnvelope]| {
         let mut operations = operations.to_vec();
         operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
         let manifest = validate_complete_governance(f.root.account_id(), &operations)

@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use hub_core::{
     codec::encode_canonical_body,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{AccountId, GovernanceOpId, PeerGovernanceEnvelopeDigest},
     manifest::DeviceManifest,
     manifest_authority::ManifestAuthorityCommitment,
@@ -180,7 +180,7 @@ impl PeerGovernanceRepository<'_> {
         &self,
         local_account: AccountId,
         peer_account: AccountId,
-        incoming: &[RootGovernanceEnvelope],
+        incoming: &[GovernanceEnvelope],
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
         let incoming = validate_governance_closure(peer_account, incoming)?;
         self.prepare_merge_validated(local_account, peer_account, &incoming)
@@ -240,7 +240,7 @@ impl PeerGovernanceRepository<'_> {
         read: &redb::ReadTransaction,
         local_account: AccountId,
         peer_account: AccountId,
-        incoming: &[RootGovernanceEnvelope],
+        incoming: &[GovernanceEnvelope],
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
         let incoming = validate_governance_closure(peer_account, incoming)?;
         self.prepare_contact_refresh_merge_validated_in_read(
@@ -325,7 +325,7 @@ impl PeerGovernanceRepository<'_> {
         &self,
         local_account: AccountId,
         peer_account: AccountId,
-        incoming: &[RootGovernanceEnvelope],
+        incoming: &[GovernanceEnvelope],
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
         if local_account == peer_account {
             return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
@@ -617,7 +617,7 @@ impl PeerGovernanceRepository<'_> {
 
 fn validate_governance_closure(
     peer_account: AccountId,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
 ) -> Result<ValidatedGovernanceClosure, PeerGovernanceDeltaPrepareError> {
     if governance.is_empty() {
         return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
@@ -630,7 +630,7 @@ fn validate_governance_closure(
 
 fn validate_durable_governance(
     peer_account: AccountId,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
 ) -> Result<ValidatedGovernanceClosure, PeerGovernanceDeltaPrepareError> {
     let closure = ValidatedGovernanceClosure::validate(peer_account, governance.iter().cloned());
     #[cfg(test)]
@@ -639,8 +639,8 @@ fn validate_durable_governance(
 }
 
 fn contained_operation_ids(
-    current: &[RootGovernanceEnvelope],
-    proposed: &[RootGovernanceEnvelope],
+    current: &[GovernanceEnvelope],
+    proposed: &[GovernanceEnvelope],
 ) -> Result<BTreeSet<GovernanceOpId>, PeerGovernanceDeltaPrepareError> {
     let mut current_index = 0;
     let mut proposed_index = 0;

@@ -13,7 +13,7 @@ use std::fmt;
 use hub_core::{
     codec::decode_canonical_body,
     domains::SignatureDomain,
-    governance::{DeviceAuthorizedPayload, RootGovernanceEnvelope},
+    governance::{DeviceAuthorizedPayload, GovernanceEnvelope},
     ids::{AccountId, DeviceId, RoomId, RoomOperationId},
     room_join_link::{
         RoomJoinLinkPossession, RoomJoinLinkRequestStatement, SignedRoomJoinLinkRequest,
@@ -124,7 +124,7 @@ pub fn verify_join_link_possession(
 pub fn sign_join_link_request(
     device: &DeviceKeyBundle,
     statement: RoomJoinLinkRequestStatement,
-    device_authorization: RootGovernanceEnvelope,
+    device_authorization: GovernanceEnvelope,
 ) -> Result<SignedRoomJoinLinkRequest, CryptoError> {
     if statement.device_id != device.device_id()
         || statement.device_generation != device.generation()
@@ -174,7 +174,7 @@ pub fn verify_join_link_request(
 }
 
 fn authorized_device(
-    authorization: &RootGovernanceEnvelope,
+    authorization: &GovernanceEnvelope,
 ) -> Result<DeviceAuthorizedPayload, CryptoError> {
     if authorization.unsigned.id_body.action_kind != GovernanceActionKind::AUTHORIZE {
         return Err(CryptoError::InvalidProtocolBody);
@@ -324,7 +324,7 @@ mod tests {
     fn authorization(
         root: &crate::RootSigningKey,
         device: &DeviceKeyBundle,
-    ) -> RootGovernanceEnvelope {
+    ) -> GovernanceEnvelope {
         root.authorize_device_payload(
             DeviceAuthorizedPayload {
                 version: WireVersion::new(),

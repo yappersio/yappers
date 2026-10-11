@@ -666,7 +666,7 @@ struct InitialAccountMaterial {
     device: DeviceKeyBundle,
     endpoint_secret: IrohEndpointSecret,
     endpoint_id: IrohEndpointId,
-    authorization: hub_core::governance::RootGovernanceEnvelope,
+    authorization: hub_core::governance::GovernanceEnvelope,
 }
 
 /// Credentials are prepared before discovery. This carries no governance record and

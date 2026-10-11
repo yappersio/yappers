@@ -31,8 +31,8 @@ fn authorize_restored_device(
     history: &hub_core::manifest_authority::ManifestAuthorityCommitment,
 ) -> Result<
     (
-        hub_core::governance::RootGovernanceEnvelope,
-        hub_core::governance::RootGovernanceEnvelope,
+        hub_core::governance::GovernanceEnvelope,
+        hub_core::governance::GovernanceEnvelope,
     ),
     hub_crypto::CryptoError,
 > {

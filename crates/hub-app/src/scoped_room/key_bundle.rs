@@ -678,7 +678,7 @@ pub(super) struct AccountRevocationExposure {
     pub account: hub_core::ids::AccountId,
     pub device: DeviceId,
     pub generation: u32,
-    pub original: hub_core::governance::RootGovernanceEnvelope,
+    pub original: hub_core::governance::GovernanceEnvelope,
     pub freeze: hub_viewbase::FreezeConstraint,
     pub authority_commitment: hub_core::manifest_authority::ManifestAuthorityCommitment,
     pub epoch: hub_core::ids::ChannelKeyEpochId,
@@ -693,7 +693,7 @@ fn exact_account_freeze(
     device: DeviceId,
     generation: u32,
     freeze: &hub_viewbase::FreezeConstraint,
-) -> Option<hub_core::governance::RootGovernanceEnvelope> {
+) -> Option<hub_core::governance::GovernanceEnvelope> {
     use hub_core::{
         codec::decode_canonical_body,
         governance::{DeviceRevokedPayload, DeviceRevokedWithLanesPayload},

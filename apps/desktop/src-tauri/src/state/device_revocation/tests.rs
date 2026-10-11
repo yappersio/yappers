@@ -7,7 +7,7 @@ use std::{future::Future, sync::atomic::Ordering, task::Poll};
 const SEED: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
-fn admit(into: &DesktopState, operations: &[hub_core::governance::RootGovernanceEnvelope]) {
+fn admit(into: &DesktopState, operations: &[hub_core::governance::GovernanceEnvelope]) {
     let account = into
         .app
         .store()

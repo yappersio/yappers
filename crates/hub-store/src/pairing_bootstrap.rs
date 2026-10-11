@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::decode_canonical_body,
-    governance::{DeviceAuthorizedPayload, RootGovernanceEnvelope},
+    governance::{DeviceAuthorizedPayload, GovernanceEnvelope},
     ids::{AccountId, GovernanceOpId, IrohEndpointId},
     pairing_bootstrap::{
         PairingBootstrapBundle, PairingBootstrapHash, derive_pairing_bootstrap_hash,
@@ -230,7 +230,7 @@ impl<'store> PairingBootstrapRepository<'store> {
     pub fn install_opened_for_pending_identity(
         &self,
         opened: &OpenedPairingBootstrap,
-        governance: &[RootGovernanceEnvelope],
+        governance: &[GovernanceEnvelope],
     ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
         self.install_opened_for_pending_identity_ref(
             OpenedBootstrapRef::initial(opened)?,
@@ -241,7 +241,7 @@ impl<'store> PairingBootstrapRepository<'store> {
     pub fn install_opened_recovery_for_pending_identity(
         &self,
         opened: &OpenedPairingRecoveryBootstrap,
-        governance: &[RootGovernanceEnvelope],
+        governance: &[GovernanceEnvelope],
     ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
         self.install_opened_for_pending_identity_ref(
             OpenedBootstrapRef::recovery(opened)?,
@@ -252,7 +252,7 @@ impl<'store> PairingBootstrapRepository<'store> {
     pub async fn install_opened_for_pending_identity_platform_user(
         &self,
         opened: &OpenedPairingBootstrap,
-        governance: &[RootGovernanceEnvelope],
+        governance: &[GovernanceEnvelope],
     ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
         self.install_opened_for_pending_identity_ref_platform_user(
             OpenedBootstrapRef::initial(opened)?,
@@ -264,7 +264,7 @@ impl<'store> PairingBootstrapRepository<'store> {
     pub async fn install_opened_recovery_for_pending_identity_platform_user(
         &self,
         opened: &OpenedPairingRecoveryBootstrap,
-        governance: &[RootGovernanceEnvelope],
+        governance: &[GovernanceEnvelope],
     ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
         self.install_opened_for_pending_identity_ref_platform_user(
             OpenedBootstrapRef::recovery(opened)?,
@@ -276,7 +276,7 @@ impl<'store> PairingBootstrapRepository<'store> {
     async fn install_opened_for_pending_identity_ref_platform_user(
         &self,
         opened: OpenedBootstrapRef<'_>,
-        governance: &[RootGovernanceEnvelope],
+        governance: &[GovernanceEnvelope],
     ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
         let bundle = opened.bundle;
         let pending = {
@@ -326,7 +326,7 @@ impl<'store> PairingBootstrapRepository<'store> {
     fn install_opened_for_pending_identity_ref(
         &self,
         opened: OpenedBootstrapRef<'_>,
-        governance: &[RootGovernanceEnvelope],
+        governance: &[GovernanceEnvelope],
     ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
         let bundle = opened.bundle;
         let _identity_guard = self
@@ -581,9 +581,9 @@ pub(crate) fn audit_pairing_bootstraps(database: &redb::Database) -> Result<(), 
 }
 
 fn select_exact_ancestor_closure(
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
     target_heads: &[GovernanceOpId],
-) -> Result<Vec<RootGovernanceEnvelope>, PairingBootstrapStoreError> {
+) -> Result<Vec<GovernanceEnvelope>, PairingBootstrapStoreError> {
     let mut by_id = BTreeMap::new();
     for operation in governance {
         if by_id
@@ -714,15 +714,15 @@ fn verify_ready_install_in_read(
 
 struct PreparedBootstrap {
     account_id: AccountId,
-    operations_by_id: BTreeMap<GovernanceOpId, RootGovernanceEnvelope>,
-    topological_operations: Vec<RootGovernanceEnvelope>,
+    operations_by_id: BTreeMap<GovernanceOpId, GovernanceEnvelope>,
+    topological_operations: Vec<GovernanceEnvelope>,
     validated_manifest: ValidatedManifest,
 }
 
 impl PreparedBootstrap {
     fn new(
         opened: &OpenedBootstrapRef<'_>,
-        governance: &[RootGovernanceEnvelope],
+        governance: &[GovernanceEnvelope],
     ) -> Result<Self, PairingBootstrapStoreError> {
         let bundle = opened.bundle;
         let bootstrap_hash = derive_pairing_bootstrap_hash(bundle)
@@ -871,7 +871,7 @@ fn pairing_source(
 }
 
 fn validate_exact_ancestor_closure(
-    operations: &BTreeMap<GovernanceOpId, RootGovernanceEnvelope>,
+    operations: &BTreeMap<GovernanceOpId, GovernanceEnvelope>,
     target_heads: &[GovernanceOpId],
 ) -> Result<(), PairingBootstrapStoreError> {
     if operations.is_empty() || target_heads.is_empty() {

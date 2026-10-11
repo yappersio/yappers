@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use crate::governance::RootGovernanceEnvelope;
+use crate::governance::GovernanceEnvelope;
 
 pub trait ManifestAuthorityClosure: std::fmt::Debug + Send + Sync {
     fn len(&self) -> usize;
-    fn envelope(&self, index: usize) -> Option<&RootGovernanceEnvelope>;
+    fn envelope(&self, index: usize) -> Option<&GovernanceEnvelope>;
 
     fn is_empty(&self) -> bool {
         self.len() == 0
@@ -20,7 +20,7 @@ pub struct ManifestAuthorityClosureSource {
 
 #[derive(Debug)]
 struct ArcClosure {
-    envelopes: Arc<[RootGovernanceEnvelope]>,
+    envelopes: Arc<[GovernanceEnvelope]>,
 }
 
 pub struct ManifestAuthorityClosureIter<'a> {
@@ -36,7 +36,7 @@ impl ManifestAuthorityClosureSource {
     }
 
     #[must_use]
-    pub fn from_arc(envelopes: Arc<[RootGovernanceEnvelope]>) -> Self {
+    pub fn from_arc(envelopes: Arc<[GovernanceEnvelope]>) -> Self {
         Self::new(Arc::new(ArcClosure { envelopes }))
     }
 
@@ -51,7 +51,7 @@ impl ManifestAuthorityClosureSource {
     }
 
     #[must_use]
-    pub fn envelope(&self, index: usize) -> Option<&RootGovernanceEnvelope> {
+    pub fn envelope(&self, index: usize) -> Option<&GovernanceEnvelope> {
         self.inner.envelope(index)
     }
 
@@ -75,13 +75,13 @@ impl ManifestAuthorityClosure for ArcClosure {
         self.envelopes.len()
     }
 
-    fn envelope(&self, index: usize) -> Option<&RootGovernanceEnvelope> {
+    fn envelope(&self, index: usize) -> Option<&GovernanceEnvelope> {
         self.envelopes.get(index)
     }
 }
 
 impl<'a> Iterator for ManifestAuthorityClosureIter<'a> {
-    type Item = &'a RootGovernanceEnvelope;
+    type Item = &'a GovernanceEnvelope;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.front >= self.back {

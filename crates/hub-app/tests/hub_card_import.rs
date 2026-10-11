@@ -32,7 +32,7 @@ struct Fixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
     endpoint_id: IrohEndpointId,
-    authorize: hub_core::governance::RootGovernanceEnvelope,
+    authorize: hub_core::governance::GovernanceEnvelope,
     mailbox: MailboxInboxId,
 }
 

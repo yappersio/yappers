@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use hub_core::{
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{AccountId, IrohEndpointId},
     peer_governance_exchange::{PeerGovernancePageUnsigned, PeerGovernanceRequestUnsigned},
     wire::{ContentType, PeerGovernanceRequestNonce, WireVersion},
@@ -39,7 +39,7 @@ impl TestAccount {
     }
 }
 
-fn append_governance(app: &HubApp, account: AccountId, operation: RootGovernanceEnvelope) {
+fn append_governance(app: &HubApp, account: AccountId, operation: GovernanceEnvelope) {
     let loaded = load_governance(app.store(), account).unwrap();
     let mut operations = loaded.operations;
     operations.push(operation.clone());

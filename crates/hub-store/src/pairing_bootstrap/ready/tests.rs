@@ -3,7 +3,7 @@ use hub_core::{
     device_catalog::{
         CatalogIdBody, CatalogPageUnsigned, CatalogRequestUnsigned, derive_catalog_id,
     },
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{
         AccountId, AccountViewCheckpointId, IrohEndpointId, MailboxInboxId, ManifestId,
         PairingSessionId,
@@ -44,7 +44,7 @@ struct Fixture {
     root: RootSigningKey,
     responder: DeviceKeyBundle,
     writer: DeviceKeyBundle,
-    governance: Vec<RootGovernanceEnvelope>,
+    governance: Vec<GovernanceEnvelope>,
     snapshot: PairingBootstrapSnapshot,
 }
 
@@ -174,7 +174,7 @@ impl Fixture {
         target
     }
 
-    fn revoke_writer(&self) -> RootGovernanceEnvelope {
+    fn revoke_writer(&self) -> GovernanceEnvelope {
         self.root
             .revoke_device(
                 self.writer.device_id(),

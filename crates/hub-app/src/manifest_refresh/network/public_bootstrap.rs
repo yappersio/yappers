@@ -156,7 +156,7 @@ fn paginate_public_response(
     request: &HubCardGovernanceBootstrapRequest,
     candidate_card: hub_core::hub_card::HubCard,
     anchor: &hub_core::hub_card_governance_bootstrap::HubCardGovernanceBootstrapAnchor,
-    operations: &[hub_core::governance::RootGovernanceEnvelope],
+    operations: &[hub_core::governance::GovernanceEnvelope],
     local_device: &hub_crypto::DeviceKeyBundle,
 ) -> Result<PreparedHubCardGovernanceBootstrapResponse, ManifestRefreshNetworkError> {
     let envelope_budget = MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES

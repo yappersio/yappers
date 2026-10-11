@@ -5,7 +5,7 @@
 
 use hub_core::{
     codec::encode_canonical_body,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{DeviceId, GovernanceOpId, IrohEndpointId},
     manifest::DeviceManifest,
     manifest_authority::{ManifestAuthorityCommitment, derive_receipt_authority_subject_id},
@@ -200,8 +200,8 @@ fn ensure_historical_ancestor(
 }
 
 fn ensure_historical_operations_ancestor(
-    historical_operations: &[RootGovernanceEnvelope],
-    current_operations: &[RootGovernanceEnvelope],
+    historical_operations: &[GovernanceEnvelope],
+    current_operations: &[GovernanceEnvelope],
 ) -> Result<(), ValidatedArtifactGovernanceError> {
     let mut historical_index = 0;
     let mut current_index = 0;
@@ -544,7 +544,7 @@ mod tests {
     use hub_core::{
         bounded::BoundedVec,
         codec::encode_canonical_body,
-        governance::{GovernanceRefs, RootGovernanceEnvelope},
+        governance::{GovernanceRefs, GovernanceEnvelope},
         ids::{AccountId, DeliveryId, GovernanceOpId, MailboxInboxId, PacketId},
         manifest::{ManifestGovernanceProof, ManifestProofBytes, derive_manifest_id},
         packet::derive_packet_id,
@@ -751,7 +751,7 @@ mod tests {
         let fixture = Fixture::new(MNEMONIC);
         let operation = fixture.authorize(16, refs([]), 0);
         let mut distinct_bytes = operation.clone();
-        distinct_bytes.root_signature = tamper(distinct_bytes.root_signature);
+        distinct_bytes.signature = tamper(distinct_bytes.signature);
 
         assert!(matches!(
             ensure_historical_operations_ancestor(&[operation], &[distinct_bytes]),
@@ -770,7 +770,7 @@ mod tests {
                 .manifest()
                 .clone();
         let mut tampered_operations = operations;
-        tampered_operations[0].root_signature = tamper(tampered_operations[0].root_signature);
+        tampered_operations[0].signature = tamper(tampered_operations[0].signature);
         let tampered = evidence_for_manifest(manifest.clone(), &tampered_operations);
         let (carrier, finalized) = finalized_evidence(subject, tampered, None, false);
         assert!(matches!(
@@ -952,7 +952,7 @@ mod tests {
         ));
     }
 
-    fn signed_packet(fixture: &Fixture, operations: &[RootGovernanceEnvelope]) -> PacketEnvelope {
+    fn signed_packet(fixture: &Fixture, operations: &[GovernanceEnvelope]) -> PacketEnvelope {
         let sender = device(1);
         let sender_manifest =
             ValidatedGovernanceClosure::validate(fixture.account(), operations.iter().cloned())
@@ -1034,7 +1034,7 @@ mod tests {
             marker: u16,
             parents: GovernanceRefs,
             logical_height: u64,
-        ) -> RootGovernanceEnvelope {
+        ) -> GovernanceEnvelope {
             let device = device(marker);
             self.root
                 .authorize_device(
@@ -1047,7 +1047,7 @@ mod tests {
                 .unwrap()
         }
 
-        fn chain(&self, length: usize) -> Vec<RootGovernanceEnvelope> {
+        fn chain(&self, length: usize) -> Vec<GovernanceEnvelope> {
             let mut operations = Vec::with_capacity(length);
             let mut previous = None;
             for index in 0..length {
@@ -1069,7 +1069,7 @@ mod tests {
 
     fn evidence_for(
         account_id: AccountId,
-        operations: &[RootGovernanceEnvelope],
+        operations: &[GovernanceEnvelope],
     ) -> ArtifactAuthorityEvidence {
         let mut operations = operations.to_vec();
         operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
@@ -1082,7 +1082,7 @@ mod tests {
 
     fn evidence_for_manifest(
         manifest: DeviceManifest,
-        operations: &[RootGovernanceEnvelope],
+        operations: &[GovernanceEnvelope],
     ) -> ArtifactAuthorityEvidence {
         let mut operations = operations.to_vec();
         operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
@@ -1091,7 +1091,7 @@ mod tests {
 
     fn evidence_for_canonical_manifest(
         manifest: DeviceManifest,
-        operations: Vec<RootGovernanceEnvelope>,
+        operations: Vec<GovernanceEnvelope>,
     ) -> ArtifactAuthorityEvidence {
         let proof = ManifestGovernanceProof {
             version: WireVersion::new(),
@@ -1116,7 +1116,7 @@ mod tests {
     fn proofless_shared_finalized_evidence(
         subject: ArtifactSubject,
         account_id: AccountId,
-        operations: &[RootGovernanceEnvelope],
+        operations: &[GovernanceEnvelope],
     ) -> (ArtifactAuthorityCarrier, FinalizedArtifactAuthorityEvidence) {
         let mut operations = operations.to_vec();
         operations.sort_by_key(|operation| operation.unsigned.governance_op_id);

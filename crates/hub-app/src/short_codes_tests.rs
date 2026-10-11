@@ -1373,7 +1373,7 @@ fn hub_card(
 struct AccountFixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
-    authorization: hub_core::governance::RootGovernanceEnvelope,
+    authorization: hub_core::governance::GovernanceEnvelope,
     endpoint_secret: IrohEndpointSecret,
 }
 

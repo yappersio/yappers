@@ -46,7 +46,7 @@ impl ExchangeBudget {
 
 pub(super) struct Fragment {
     pub(super) header: RecoveryClaimHeaderBody,
-    pub(super) operations: Vec<RootGovernanceEnvelope>,
+    pub(super) operations: Vec<GovernanceEnvelope>,
     authority_heads: Vec<GovernanceOpId>,
 }
 
@@ -55,7 +55,7 @@ fn header(
     kind: RecoveryClaimKind,
     endpoint: IrohEndpointId,
     nonce: [u8; 32],
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
 ) -> Result<RecoveryClaimHeaderBody, AccountRecoveryError> {
     let (digest, bytes) =
         recovery_chain_commitment(operations).map_err(|_| AccountRecoveryError::InvalidClaim)?;
@@ -98,7 +98,7 @@ async fn send_fragment(
     budget: &mut ExchangeBudget,
     context: &AccountRecoveryContext,
     body: RecoveryClaimHeaderBody,
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
     ancestry: bool,
 ) -> Result<(), AccountRecoveryError> {
     let mut ext = RecoveryHeaderExt::default();

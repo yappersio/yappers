@@ -191,7 +191,7 @@ fn hub_card_rejects_tampered_inline_governance_proof() {
     let mut card = fixture.card();
     let mut proof = fixture.proof.clone();
     let mut operations = proof.governance_operations.into_inner();
-    operations[0].root_signature = tampered(operations[0].root_signature);
+    operations[0].signature = tampered(operations[0].signature);
     proof.governance_operations = GovernanceProofOperations::new(operations).unwrap();
     card.unsigned.inline_manifest_proof =
         Some(ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap());

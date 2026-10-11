@@ -3,7 +3,7 @@
 use std::fmt;
 
 use hub_core::{
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     hub_card::HubCard,
     manifest::{ActiveDeviceEntry, DeviceManifest},
 };
@@ -52,7 +52,7 @@ impl ValidatedHubCardGovernanceBootstrap {
     }
 
     #[must_use]
-    pub fn governance_envelopes(&self) -> &[RootGovernanceEnvelope] {
+    pub fn governance_envelopes(&self) -> &[GovernanceEnvelope] {
         &self.root_verified_evidence.assembled().envelopes
     }
 

@@ -5,8 +5,8 @@ use hub_core::{
     codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
     control::{PairingBody, PairingControlError},
     governance::{
-        DeviceAuthorizedPayload, GovernanceOpIdBody, RootGovernanceEnvelope,
-        RootGovernanceUnsigned, derive_governance_op_id,
+        DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceEnvelope,
+        GovernanceUnsigned, derive_governance_op_id,
     },
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{
@@ -745,16 +745,15 @@ fn challenge() -> PairingApproverChallenge {
         action_payload: BoundedBytes::new(encode_canonical_body(&authorization_payload).unwrap())
             .unwrap(),
     };
-    let authorization_operation =
-        RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
+    let authorization_operation = GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Root,
+        unsigned: GovernanceUnsigned {
             version: WireVersion::new(),
-            unsigned: RootGovernanceUnsigned {
-                version: WireVersion::new(),
-                governance_op_id: derive_governance_op_id(&governance_id_body).unwrap(),
-                id_body: governance_id_body,
-            },
-            root_signature: Ed25519Signature::from_bytes([17; 64]),
-        });
+            governance_op_id: derive_governance_op_id(&governance_id_body).unwrap(),
+            id_body: governance_id_body,
+        },
+        signature: Ed25519Signature::from_bytes([17; 64]),
+    };
     let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
@@ -830,15 +829,15 @@ fn unrelated_authority_page() -> ManifestAuthorityPage {
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
     };
-    let operation = RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-        version: WireVersion::new(),
-        unsigned: RootGovernanceUnsigned {
+    let operation = GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Root,
+        unsigned: GovernanceUnsigned {
             version: WireVersion::new(),
             governance_op_id: derive_governance_op_id(&id_body).unwrap(),
             id_body,
         },
-        root_signature: Ed25519Signature::from_bytes([47; 64]),
-    });
+        signature: Ed25519Signature::from_bytes([47; 64]),
+    };
     let manifest_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,

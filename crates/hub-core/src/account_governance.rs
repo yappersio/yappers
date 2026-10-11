@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::BoundedVec,
     codec::{CanonicalBody, CanonicalShapeError, encode_canonical_body, private},
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{
         AccountGovernanceClosureId, AccountGovernanceEnvelopeDigest,
         AccountGovernanceEvidenceSetHash, AccountGovernancePageId, AccountGovernanceRequestId,
@@ -48,7 +48,7 @@ pub const MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES: usize = MAX_ACCOUNT_GOVERN
 pub type AccountGovernanceTargetHeads =
     BoundedVec<GovernanceOpId, MAX_ACCOUNT_GOVERNANCE_TARGET_HEADS>;
 pub type AccountGovernancePageEnvelopes =
-    BoundedVec<RootGovernanceEnvelope, MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES>;
+    BoundedVec<GovernanceEnvelope, MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES>;
 pub type AccountGovernanceEvidenceEntries =
     BoundedVec<AccountGovernanceEvidenceEntry, MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS>;
 
@@ -134,7 +134,7 @@ pub struct AccountGovernancePage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssembledAccountGovernanceClosure {
     pub closure: AccountGovernanceClosureBody,
-    pub envelopes: Vec<RootGovernanceEnvelope>,
+    pub envelopes: Vec<GovernanceEnvelope>,
 }
 
 impl AccountGovernanceRequestUnsigned {
@@ -169,7 +169,7 @@ impl AccountGovernanceRequest {
 
 impl AccountGovernanceEvidenceEntry {
     pub fn from_envelope(
-        envelope: &RootGovernanceEnvelope,
+        envelope: &GovernanceEnvelope,
     ) -> Result<Self, AccountGovernanceShapeError> {
         envelope
             .validate_integrity()
@@ -203,7 +203,7 @@ impl AccountGovernanceEvidenceSetBody {
 
     pub fn from_envelopes(
         account_id: AccountId,
-        envelopes: &[RootGovernanceEnvelope],
+        envelopes: &[GovernanceEnvelope],
     ) -> Result<Self, AccountGovernanceShapeError> {
         validate_envelopes(account_id, envelopes)?;
         let entries = envelopes
@@ -430,7 +430,7 @@ pub fn assemble_account_governance_pages(
         if let (Some(previous), Some(next)) = (
             envelopes
                 .last()
-                .map(|value: &RootGovernanceEnvelope| value.unsigned.governance_op_id),
+                .map(|value: &GovernanceEnvelope| value.unsigned.governance_op_id),
             page.unsigned
                 .envelopes
                 .as_slice()
@@ -457,7 +457,7 @@ pub fn assemble_account_governance_pages(
 
 pub fn account_governance_closure_byte_count(
     account_id: AccountId,
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Result<usize, AccountGovernanceShapeError> {
     validate_envelopes(account_id, envelopes)?;
     let encoded_bytes = encoded_account_governance_envelopes_len(envelopes)?;
@@ -483,7 +483,7 @@ pub fn checked_account_governance_page_transfer_bytes(
 }
 
 fn encoded_account_governance_envelopes_len(
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Result<usize, AccountGovernanceShapeError> {
     envelopes.iter().try_fold(0usize, |total, envelope| {
         let encoded_len = encode_canonical_body(envelope)
@@ -497,7 +497,7 @@ fn encoded_account_governance_envelopes_len(
 
 fn account_governance_page_accepts_next_envelope(
     page: &AccountGovernancePage,
-    next_envelope: &RootGovernanceEnvelope,
+    next_envelope: &GovernanceEnvelope,
 ) -> bool {
     if page.unsigned.envelopes.len() == MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES {
         return false;
@@ -519,7 +519,7 @@ fn account_governance_page_accepts_next_envelope(
 
 fn validate_exact_ancestor_closure(
     target_heads: &[GovernanceOpId],
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Result<(), AccountGovernanceShapeError> {
     let by_id = envelopes
         .iter()
@@ -554,7 +554,7 @@ pub fn derive_account_governance_request_id(
 }
 
 pub fn derive_account_governance_envelope_digest(
-    envelope: &RootGovernanceEnvelope,
+    envelope: &GovernanceEnvelope,
 ) -> Result<AccountGovernanceEnvelopeDigest, AccountGovernanceShapeError> {
     envelope
         .validate_integrity()
@@ -614,7 +614,7 @@ fn all_zero(bytes: &[u8]) -> bool {
 
 fn validate_envelopes(
     account_id: AccountId,
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Result<(), AccountGovernanceShapeError> {
     if envelopes.is_empty()
         || envelopes

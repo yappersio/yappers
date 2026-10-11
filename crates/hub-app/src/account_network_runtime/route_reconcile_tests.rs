@@ -1094,7 +1094,7 @@ async fn authority_committed_before_projection_is_rebuilt_before_point_route_pla
     mailbox.close().await;
 }
 
-fn revoked_primary_history(peer: &Peer) -> Vec<hub_core::governance::RootGovernanceEnvelope> {
+fn revoked_primary_history(peer: &Peer) -> Vec<hub_core::governance::GovernanceEnvelope> {
     let replacement = DeviceKeyBundle::generate(
         1,
         &mut Entropy {

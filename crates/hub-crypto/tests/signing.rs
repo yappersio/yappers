@@ -4,7 +4,7 @@ use hub_core::{
     domains::{SignatureDomain, signature_preimage},
     governance::{
         DeviceRevokedPayload, GovernanceActionPayload, GovernanceOpIdBody, GovernanceRefs,
-        RootGovernanceUnsigned, derive_governance_op_id,
+        GovernanceUnsigned, derive_governance_op_id,
     },
     ids::{
         AccountId, DeliveryId, DeviceId, FriendRequestId, GovernanceOpId, IrohEndpointId,
@@ -120,9 +120,9 @@ fn root_governance_signature_is_strict_and_account_bound() {
     );
 
     let mut tampered = envelope.clone();
-    let mut signature = tampered.root_signature.into_bytes();
+    let mut signature = tampered.signature.into_bytes();
     signature[0] ^= 1;
-    tampered.root_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
+    tampered.signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
     assert_eq!(
         verify_root_governance(root.account_id(), &tampered).unwrap_err(),
         CryptoError::InvalidSignature
@@ -310,7 +310,7 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
     }
 }
 
-fn governance_unsigned(account_id: hub_core::ids::AccountId) -> RootGovernanceUnsigned {
+fn governance_unsigned(account_id: hub_core::ids::AccountId) -> GovernanceUnsigned {
     let payload = DeviceRevokedPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([9; 32]),
@@ -328,7 +328,7 @@ fn governance_unsigned(account_id: hub_core::ids::AccountId) -> RootGovernanceUn
         action_payload: GovernanceActionPayload::new(encode_canonical_body(&payload).unwrap())
             .unwrap(),
     };
-    RootGovernanceUnsigned {
+    GovernanceUnsigned {
         version: WireVersion::new(),
         governance_op_id: derive_governance_op_id(&id_body).unwrap(),
         id_body,

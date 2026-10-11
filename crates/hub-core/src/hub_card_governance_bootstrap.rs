@@ -9,7 +9,7 @@ use crate::{
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
     },
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     hub_card::HubCard,
     ids::{
         AccountId, DeviceId, GovernanceOpId, HubCardGovernanceBootstrapAnchorId,
@@ -40,7 +40,7 @@ pub const MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES: usize =
     MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES;
 
 pub type HubCardGovernanceBootstrapPageEnvelopes =
-    BoundedVec<RootGovernanceEnvelope, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES>;
+    BoundedVec<GovernanceEnvelope, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES>;
 pub type HubCardGovernanceBootstrapEvidenceEntries = BoundedVec<
     HubCardGovernanceBootstrapEvidenceEntry,
     MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS,
@@ -157,7 +157,7 @@ pub struct HubCardGovernanceBootstrapPage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssembledHubCardGovernanceBootstrap {
     pub anchor: HubCardGovernanceBootstrapAnchor,
-    pub envelopes: Vec<RootGovernanceEnvelope>,
+    pub envelopes: Vec<GovernanceEnvelope>,
 }
 
 struct BootstrapBinding<'a> {
@@ -486,7 +486,7 @@ pub fn assemble_hub_card_governance_bootstrap_pages(
         if let (Some(previous), Some(next)) = (
             envelopes
                 .last()
-                .map(|value: &RootGovernanceEnvelope| value.unsigned.governance_op_id),
+                .map(|value: &GovernanceEnvelope| value.unsigned.governance_op_id),
             page.unsigned
                 .envelopes
                 .as_slice()
@@ -580,7 +580,7 @@ pub fn derive_hub_card_governance_bootstrap_page_id(
 }
 
 pub fn derive_hub_card_governance_bootstrap_aggregate_closure_byte_count(
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Result<u32, HubCardGovernanceBootstrapShapeError> {
     let byte_count = envelopes.iter().try_fold(0usize, |total, envelope| {
         let bytes = encode_canonical_body(envelope)
@@ -597,14 +597,14 @@ pub fn derive_hub_card_governance_bootstrap_aggregate_closure_byte_count(
 
 pub fn derive_hub_card_governance_bootstrap_evidence_set_hash(
     account_id: AccountId,
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Result<HubCardGovernanceBootstrapEvidenceSetHash, HubCardGovernanceBootstrapShapeError> {
     derive_closure_commitment(account_id, envelopes)
 }
 
 fn derive_closure_commitment(
     account_id: AccountId,
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Result<HubCardGovernanceBootstrapEvidenceSetHash, HubCardGovernanceBootstrapShapeError> {
     if !valid_envelopes(account_id, envelopes) {
         return Err(HubCardGovernanceBootstrapShapeError::InvalidEvidenceSet);
@@ -634,7 +634,7 @@ fn derive_closure_commitment(
 }
 
 pub fn derive_hub_card_governance_bootstrap_envelope_digest(
-    envelope: &RootGovernanceEnvelope,
+    envelope: &GovernanceEnvelope,
 ) -> Result<HubCardGovernanceBootstrapEnvelopeDigest, HubCardGovernanceBootstrapShapeError> {
     envelope
         .validate_integrity()
@@ -675,7 +675,7 @@ fn valid_heads(heads: &[GovernanceOpId]) -> bool {
         && heads.windows(2).all(|pair| pair[0] < pair[1])
 }
 
-fn valid_envelopes(account_id: AccountId, envelopes: &[RootGovernanceEnvelope]) -> bool {
+fn valid_envelopes(account_id: AccountId, envelopes: &[GovernanceEnvelope]) -> bool {
     !envelopes.is_empty()
         && envelopes
             .windows(2)
@@ -688,7 +688,7 @@ fn valid_envelopes(account_id: AccountId, envelopes: &[RootGovernanceEnvelope]) 
 
 fn validate_exact_ancestor_closure(
     target_heads: &[GovernanceOpId],
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Result<(), HubCardGovernanceBootstrapShapeError> {
     let by_id = envelopes
         .iter()

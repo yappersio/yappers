@@ -8,7 +8,7 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, decode_canonical_body,
         encode_canonical_body, private,
     },
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     hub_card::HubCard,
     hub_card_governance_bootstrap::{
         HubCardGovernanceBootstrapAnchor, HubCardGovernanceBootstrapPage,
@@ -31,7 +31,7 @@ pub const MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES: usize = 262_000;
 pub type ManifestRefreshEvidenceEntries =
     BoundedVec<ManifestRefreshEvidenceEntry, MAX_MANIFEST_REFRESH_RECORDS>;
 pub type ManifestRefreshPageEnvelopes =
-    BoundedVec<RootGovernanceEnvelope, MAX_MANIFEST_REFRESH_PAGE_ENVELOPES>;
+    BoundedVec<GovernanceEnvelope, MAX_MANIFEST_REFRESH_PAGE_ENVELOPES>;
 pub type ManifestRefreshPayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,7 +122,7 @@ pub struct ManifestRefreshBody {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssembledManifestRefreshClosure {
     pub closure: ManifestRefreshClosureIdBody,
-    pub envelopes: Vec<RootGovernanceEnvelope>,
+    pub envelopes: Vec<GovernanceEnvelope>,
     pub route_card: HubCard,
 }
 
@@ -526,7 +526,7 @@ pub fn derive_manifest_refresh_request_id(
 }
 
 pub fn derive_manifest_refresh_envelope_digest(
-    envelope: &RootGovernanceEnvelope,
+    envelope: &GovernanceEnvelope,
 ) -> Result<ManifestRefreshEnvelopeDigest, CanonicalWireError> {
     let bytes = encode_canonical_body(envelope)?;
     Ok(ManifestRefreshEnvelopeDigest::from_bytes(
@@ -577,7 +577,7 @@ pub fn derive_manifest_refresh_page_id(
 
 fn validate_envelopes(
     responder_account: AccountId,
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Result<(), ManifestRefreshShapeError> {
     if envelopes.is_empty()
         || envelopes
@@ -595,7 +595,7 @@ fn validate_envelopes(
 
 fn validate_exact_ancestor_closure(
     target_heads: &[GovernanceOpId],
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Result<(), ManifestRefreshShapeError> {
     let by_id = envelopes
         .iter()

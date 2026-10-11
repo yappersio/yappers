@@ -67,7 +67,7 @@ pub(crate) struct AccountFixture {
     pub(crate) root: RootSigningKey,
     pub(crate) devices: Vec<Arc<DeviceKeyBundle>>,
     pub(crate) endpoint_secrets: Vec<IrohSecretKey>,
-    governance: Vec<hub_core::governance::RootGovernanceEnvelope>,
+    governance: Vec<hub_core::governance::GovernanceEnvelope>,
     pub(crate) proof: ManifestGovernanceProof,
 }
 

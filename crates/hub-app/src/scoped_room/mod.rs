@@ -470,7 +470,7 @@ use hub_core::{
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     channel_tombstone::ChannelMessageTombstone,
     codec::encode_canonical_body,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{
         AccountId, ChannelKeyEpochId, DeviceId, IrohEndpointId, ManifestId, RoomCategoryId,
         RoomChannelId, RoomId, RoomMessageId, RoomOperationId,
@@ -4789,7 +4789,7 @@ fn accepted_authority_with_history(
     room_id: RoomId,
     account_id: AccountId,
     commitment: ManifestAuthorityCommitment,
-    operations: Vec<RootGovernanceEnvelope>,
+    operations: Vec<GovernanceEnvelope>,
     historical: Vec<DeviceManifest>,
 ) -> Result<AcceptedRoomAccountAuthority, ScopedRoomError> {
     if historical.is_empty() {

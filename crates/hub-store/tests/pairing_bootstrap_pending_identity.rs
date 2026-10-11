@@ -3,7 +3,7 @@
 use hub_core::{
     bounded::BoundedString,
     codec::{decode_canonical_body, encode_canonical_body},
-    governance::{DeviceAuthorizedPayload, GovernanceRefs, RootGovernanceEnvelope},
+    governance::{DeviceAuthorizedPayload, GovernanceRefs, GovernanceEnvelope},
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
@@ -51,7 +51,7 @@ struct Fixture {
     endpoint_secret: IrohEndpointSecret,
     transcript: PairingPreAuthorizationTranscript,
     proposal: PairingAuthorizationProposal,
-    governance: Vec<RootGovernanceEnvelope>,
+    governance: Vec<GovernanceEnvelope>,
     bundle: PairingBootstrapBundle,
 }
 
@@ -720,7 +720,7 @@ fn non_selected_matching_authorization_fails_closed_without_partial_rows() {
 fn assert_pending_mismatch(
     store: &Store,
     opened: &OpenedPairingBootstrap,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
 ) {
     let pending = store.pending_paired_identity().unwrap().unwrap();
     let transcript = pending.transcript().clone();

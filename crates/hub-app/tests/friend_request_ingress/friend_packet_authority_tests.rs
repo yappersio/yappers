@@ -1882,7 +1882,7 @@ async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke
 
 fn governance_after_sender_revoke(
     sender: &AccountFixture,
-) -> Vec<hub_core::governance::RootGovernanceEnvelope> {
+) -> Vec<hub_core::governance::GovernanceEnvelope> {
     let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(210)).unwrap();
     let endpoint_secret = SecretKey::from_bytes(&[211; 32]);
     let endpoint_id = IrohEndpointId::from_bytes(*endpoint_secret.public().as_bytes());
@@ -1916,7 +1916,7 @@ fn governance_after_sender_revoke(
 fn governance_after_additional_device(
     account: &AccountFixture,
 ) -> (
-    Vec<hub_core::governance::RootGovernanceEnvelope>,
+    Vec<hub_core::governance::GovernanceEnvelope>,
     hub_core::manifest::DeviceManifest,
 ) {
     let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(220)).unwrap();
@@ -1947,8 +1947,8 @@ fn governance_after_additional_device(
 fn governance_after_additional_device_then_revoke_original(
     account: &AccountFixture,
 ) -> (
-    Vec<hub_core::governance::RootGovernanceEnvelope>,
-    Vec<hub_core::governance::RootGovernanceEnvelope>,
+    Vec<hub_core::governance::GovernanceEnvelope>,
+    Vec<hub_core::governance::GovernanceEnvelope>,
 ) {
     let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(222)).unwrap();
     let endpoint_secret = SecretKey::from_bytes(&[223; 32]);

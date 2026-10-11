@@ -71,7 +71,7 @@ fn verified_peer_closure_round_trips_across_restart() {
     assert_eq!(snapshot.operations, vec![authorize.clone()]);
 
     let mut tampered = authorize;
-    tampered.root_signature = hub_core::wire::Ed25519Signature::from_bytes([0; 64]);
+    tampered.signature = hub_core::wire::Ed25519Signature::from_bytes([0; 64]);
     assert!(matches!(
         reopened.peer_governance().merge_verified_closure(
             local_account,

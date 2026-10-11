@@ -1115,8 +1115,8 @@ mod tests {
         use hub_core::{
             bounded::{BoundedBytes, BoundedString, BoundedVec},
             governance::{
-                DeviceAuthorizedPayload, GovernanceOpIdBody, RootGovernanceEnvelope,
-                RootGovernanceUnsigned,
+                DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceEnvelope,
+                GovernanceUnsigned,
             },
             ids::{DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId},
             room_join_link::RoomJoinLinkRequestStatement,
@@ -1149,25 +1149,23 @@ mod tests {
                 note: None,
             },
             device_signature: Ed25519Signature::from_bytes([14; 64]),
-            device_authorization: RootGovernanceEnvelope::Root(
-                hub_core::governance::GovernanceEnvelopeFields {
+            device_authorization: GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Root,
+                unsigned: GovernanceUnsigned {
                     version: WireVersion::new(),
-                    unsigned: RootGovernanceUnsigned {
+                    governance_op_id: GovernanceOpId::from_bytes([15; 32]),
+                    id_body: GovernanceOpIdBody {
                         version: WireVersion::new(),
-                        governance_op_id: GovernanceOpId::from_bytes([15; 32]),
-                        id_body: GovernanceOpIdBody {
-                            version: WireVersion::new(),
-                            account_id,
-                            parents: BoundedVec::new(Vec::new()).unwrap(),
-                            logical_height: 1,
-                            action_kind: GovernanceActionKind::AUTHORIZE,
-                            action_schema_version: 1,
-                            action_payload: BoundedBytes::new(payload).unwrap(),
-                        },
+                        account_id,
+                        parents: BoundedVec::new(Vec::new()).unwrap(),
+                        logical_height: 1,
+                        action_kind: GovernanceActionKind::AUTHORIZE,
+                        action_schema_version: 1,
+                        action_payload: BoundedBytes::new(payload).unwrap(),
                     },
-                    root_signature: Ed25519Signature::from_bytes([16; 64]),
                 },
-            ),
+                signature: Ed25519Signature::from_bytes([16; 64]),
+            },
         }
     }
 

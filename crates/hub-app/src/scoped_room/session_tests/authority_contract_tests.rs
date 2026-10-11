@@ -11,7 +11,7 @@
 //! peer drives the handshake before and after.
 
 use hub_core::{
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::GovernanceOpId,
     manifest_authority::ManifestAuthorityCommitment,
     room_scoped_session::{RoomScopedAuthorityEnvelopes, RoomScopedReady, SignedRoomScopedProof},
@@ -32,7 +32,7 @@ const OLD_ENVELOPE_BOUND: usize = 64 * 512;
 /// previous one -- a plain linear history of that length would exhaust the
 /// replay's own ancestry budget long before 32,768 envelopes. When one
 /// envelope is left over, its device stays authorized.
-fn wide_closure(account: &TestAccount, total: usize) -> Vec<RootGovernanceEnvelope> {
+fn wide_closure(account: &TestAccount, total: usize) -> Vec<GovernanceEnvelope> {
     let account_id = account.account_id();
     let current = load_current_governance(account.app.store(), account_id).expect("governance");
     let reduction = current.complete().reduction();
@@ -142,7 +142,7 @@ async fn present_authority(
     room_id: RoomId,
     account: &TestAccount,
     commitment: &ManifestAuthorityCommitment,
-    pages: &[&[RootGovernanceEnvelope]],
+    pages: &[&[GovernanceEnvelope]],
 ) -> Result<usize, String> {
     let (mut send, mut recv) = link.open_bi().await.expect("open the handshake stream");
     let hello = test_hello(
@@ -213,7 +213,7 @@ async fn present_authority(
 
 /// `closure` in pages of 512 envelopes, as the writer paged before the
 /// contract.
-fn pages_of_512(closure: &[RootGovernanceEnvelope]) -> Vec<&[RootGovernanceEnvelope]> {
+fn pages_of_512(closure: &[GovernanceEnvelope]) -> Vec<&[GovernanceEnvelope]> {
     closure.chunks(512).collect()
 }
 
@@ -224,7 +224,7 @@ async fn handshake_with(
     member: &TestAccount,
     room_id: RoomId,
     authority: &AcceptedRoomAccountAuthority,
-    pages: &[&[RootGovernanceEnvelope]],
+    pages: &[&[GovernanceEnvelope]],
     _seeds: (u8, u8),
 ) -> (
     Result<super::super::EstablishedScopedSession, ScopedSessionError>,
@@ -288,7 +288,7 @@ async fn a_closure_split_past_its_page_bound_is_refused_with_the_contract_error(
     accepted.expect("one page, the bound, crosses");
     presented.expect("the responder answers");
 
-    let split: [&[RootGovernanceEnvelope]; 2] = [&closure[..1], &closure[1..]];
+    let split: [&[GovernanceEnvelope]; 2] = [&closure[..1], &closure[1..]];
     let (accepted, presented) =
         handshake_with(&owner, &member, room_id, &authority, &split, (134, 135)).await;
     assert!(

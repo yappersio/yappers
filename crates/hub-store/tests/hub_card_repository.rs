@@ -1,6 +1,6 @@
 ﻿use hub_core::{
     codec::encode_canonical_body,
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     hub_card::HubCardUnsigned,
     ids::{IrohEndpointId, MailboxInboxId},
     manifest::{
@@ -38,9 +38,9 @@ struct Fixture {
     device_a: DeviceKeyBundle,
     device_b: DeviceKeyBundle,
     mailbox: MailboxInboxId,
-    authorize_a: RootGovernanceEnvelope,
-    authorize_b: RootGovernanceEnvelope,
-    revoke_a: RootGovernanceEnvelope,
+    authorize_a: GovernanceEnvelope,
+    authorize_b: GovernanceEnvelope,
+    revoke_a: GovernanceEnvelope,
 }
 
 impl Fixture {
@@ -91,7 +91,7 @@ impl Fixture {
         }
     }
 
-    fn proof(&self, operations: &[RootGovernanceEnvelope]) -> ManifestGovernanceProof {
+    fn proof(&self, operations: &[GovernanceEnvelope]) -> ManifestGovernanceProof {
         let reduction = reduce_governance(self.root.account_id(), operations).unwrap();
         assert!(reduction.buffered.is_empty());
         assert!(reduction.rejected.is_empty());

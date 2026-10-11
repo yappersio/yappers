@@ -6,7 +6,7 @@ use std::{
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     manifest::DeviceManifest,
     wire::GovernanceActionKind,
 };
@@ -41,14 +41,14 @@ const MAX_JOURNAL_BYTES: usize = 72 * 1024;
 pub struct InitialIdentity {
     root_vault: VaultRecord,
     device_vault: VaultRecord,
-    authorization: RootGovernanceEnvelope,
+    authorization: GovernanceEnvelope,
 }
 
 impl InitialIdentity {
     pub fn new(
         root_vault: VaultRecord,
         device_vault: VaultRecord,
-        authorization: RootGovernanceEnvelope,
+        authorization: GovernanceEnvelope,
     ) -> StoreResult<Self> {
         let value = Self {
             root_vault,
@@ -245,7 +245,7 @@ pub(crate) fn ensure_vault(store: &Store, record: &VaultRecord) -> StoreResult<(
 
 fn ensure_authority(
     store: &Store,
-    authorization: &RootGovernanceEnvelope,
+    authorization: &GovernanceEnvelope,
     manifest: &ValidatedManifest,
 ) -> StoreResult<()> {
     let account_id = authorization.unsigned.id_body.account_id;

@@ -12,7 +12,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use hub_core::governance::RootGovernanceEnvelope;
+use hub_core::governance::GovernanceEnvelope;
 use hub_net::{IrohEndpoint, IrohScopedDialer, IrohScopedListener, scoped_link::MemoryStreamWrite};
 use iroh::endpoint::{PortmapperConfig, QuicTransportConfig, VarInt, presets};
 use tokio::sync::Notify;
@@ -121,7 +121,7 @@ fn closure_bytes(account: &TestAccount, room_id: RoomId) -> usize {
     authority
         .governance_envelopes()
         .iter()
-        .map(|envelope: &RootGovernanceEnvelope| {
+        .map(|envelope: &GovernanceEnvelope| {
             encode_canonical_body(envelope)
                 .expect("encode envelope")
                 .len()

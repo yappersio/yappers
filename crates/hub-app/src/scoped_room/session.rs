@@ -182,7 +182,7 @@ use std::{
 use hub_core::{
     bounded::LimitError,
     codec::{CanonicalWireError, WireBody, decode_canonical_body, encode_canonical_body},
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId, RoomId},
     limits::ROOM_SCOPED_AUTHORITY_MAX_OPERATIONS,
     manifest::DeviceManifest,
@@ -1012,7 +1012,7 @@ pub(super) fn union_current_manifest<'a>(
     if presented_ids.is_subset(&stored_ids) {
         return Ok(Cow::Borrowed(stored.current_manifest()));
     }
-    let mut merged: BTreeMap<GovernanceOpId, &RootGovernanceEnvelope> = BTreeMap::new();
+    let mut merged: BTreeMap<GovernanceOpId, &GovernanceEnvelope> = BTreeMap::new();
     for envelope in stored
         .governance_envelopes()
         .iter()
@@ -1022,7 +1022,7 @@ pub(super) fn union_current_manifest<'a>(
             .entry(envelope.unsigned.governance_op_id)
             .or_insert(envelope);
     }
-    let operations: Vec<RootGovernanceEnvelope> = merged.into_values().cloned().collect();
+    let operations: Vec<GovernanceEnvelope> = merged.into_values().cloned().collect();
     let governance =
         hub_viewbase::validate_complete_governance(presented.account_id(), &operations)
             .map_err(|_| ScopedSessionError::Unauthorized)?;
@@ -1246,7 +1246,7 @@ async fn refuse_busy(
 async fn write_authority_pages(
     send: &mut ScopedSendStream,
     commitment: &ManifestAuthorityCommitment,
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
     allowance: &AuthorityAllowance,
 ) -> Result<(), ScopedSessionError> {
     let pages = authority_pages(envelopes)?;
@@ -1303,7 +1303,7 @@ async fn read_authority_pages(
 ) -> Result<
     (
         ManifestAuthorityCommitment,
-        Vec<RootGovernanceEnvelope>,
+        Vec<GovernanceEnvelope>,
         AuthorityReservation,
     ),
     ScopedSessionError,

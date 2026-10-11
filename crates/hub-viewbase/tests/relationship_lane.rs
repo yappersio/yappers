@@ -493,7 +493,7 @@ struct Fixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
     peer: AccountId,
-    authorize: hub_core::governance::RootGovernanceEnvelope,
+    authorize: hub_core::governance::GovernanceEnvelope,
     governance: CompleteGovernance,
     manifest_id: ManifestId,
     catalog: ManifestCatalog,
@@ -714,7 +714,7 @@ impl Fixture {
         head: &RelationshipLaneHead,
         marker: u64,
     ) -> (
-        hub_core::governance::RootGovernanceEnvelope,
+        hub_core::governance::GovernanceEnvelope,
         RelationshipLaneFreezeOpening,
     ) {
         let map = RelationshipLaneMap::from_heads(std::slice::from_ref(head)).unwrap();
@@ -855,7 +855,7 @@ fn id(event: &SignedRelationshipEvent) -> RelationshipEventId {
     event.unsigned.event_id
 }
 
-fn governance_id(operation: &hub_core::governance::RootGovernanceEnvelope) -> GovernanceOpId {
+fn governance_id(operation: &hub_core::governance::GovernanceEnvelope) -> GovernanceOpId {
     operation.unsigned.governance_op_id
 }
 

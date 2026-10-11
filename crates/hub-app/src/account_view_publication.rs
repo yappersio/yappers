@@ -876,7 +876,7 @@ fn build_peer_contexts(
 fn build_manifest_catalog(
     account_id: AccountId,
     governance: &CompleteGovernance,
-    operations: &[hub_core::governance::RootGovernanceEnvelope],
+    operations: &[hub_core::governance::GovernanceEnvelope],
     persisted: &[hub_core::manifest::DeviceManifest],
 ) -> Result<ManifestCatalog, AccountViewPublicationError> {
     let current = governance

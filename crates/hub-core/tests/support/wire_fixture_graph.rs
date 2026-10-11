@@ -7,7 +7,7 @@ use hub_core::{
     friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendRequestBody, FriendRequestPayload},
     governance::{
         DeviceAuthorizedPayload, DeviceRevokedPayload, DocumentIdBody, GovernanceOpIdBody,
-        OperationIdBody, RootGovernanceEnvelope, RootGovernanceUnsigned, ScopeIdBody, SignedOp,
+        OperationIdBody, GovernanceEnvelope, GovernanceUnsigned, ScopeIdBody, SignedOp,
         SignedOpUnsigned, derive_document_id, derive_governance_op_id, derive_operation_id,
         derive_scope_id,
     },
@@ -50,8 +50,8 @@ pub(super) struct FixtureGraph {
     pub(super) device_authorized: DeviceAuthorizedPayload,
     pub(super) device_revoked: DeviceRevokedPayload,
     pub(super) governance_id_body: GovernanceOpIdBody,
-    pub(super) root_governance_unsigned: RootGovernanceUnsigned,
-    pub(super) root_governance: RootGovernanceEnvelope,
+    pub(super) root_governance_unsigned: GovernanceUnsigned,
+    pub(super) root_governance: GovernanceEnvelope,
     pub(super) scope_id_body: ScopeIdBody,
     pub(super) document_id_body: DocumentIdBody,
     pub(super) operation_id_body: OperationIdBody,
@@ -136,18 +136,18 @@ impl FixtureGraph {
             )
             .expect("fixture authorization payload must fit"),
         };
-        let root_governance_unsigned = RootGovernanceUnsigned {
+        let root_governance_unsigned = GovernanceUnsigned {
             version,
             governance_op_id: derive_governance_op_id(&governance_id_body)
                 .expect("fixture governance id must derive"),
             id_body: governance_id_body.clone(),
         };
-        let root_governance =
-            RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-                version,
-                unsigned: root_governance_unsigned.clone(),
-                root_signature: signature_bytes(9),
-            });
+        let root_governance = GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Root,
+            version,
+            unsigned: root_governance_unsigned.clone(),
+            signature: signature_bytes(9),
+        };
 
         let manifest_id_body = ManifestIdBody {
             version,

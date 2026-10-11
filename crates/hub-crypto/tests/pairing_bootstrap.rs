@@ -702,7 +702,7 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
     assert!(verify_account_governance_pages(&opened, &request, &[wrong_manifest_page]).is_err());
 
     let mut bad_operations = page.unsigned.envelopes.clone().into_inner();
-    bad_operations[0].root_signature = hub_core::wire::Ed25519Signature::from_bytes([96; 64]);
+    bad_operations[0].signature = hub_core::wire::Ed25519Signature::from_bytes([96; 64]);
     let bad_evidence = AccountGovernanceEvidenceSetBody::from_envelopes(
         request.unsigned.account_id,
         &bad_operations,
@@ -828,7 +828,7 @@ struct Fixture {
     initiator: DeviceKeyBundle,
     transcript: PairingPreAuthorizationTranscript,
     bundle: PairingBootstrapBundle,
-    governance: Vec<hub_core::governance::RootGovernanceEnvelope>,
+    governance: Vec<hub_core::governance::GovernanceEnvelope>,
 }
 
 impl Fixture {

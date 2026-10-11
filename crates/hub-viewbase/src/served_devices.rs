@@ -1,16 +1,10 @@
 //! Every active manifest device is eligible for service. Network concurrency is
 //! bounded independently and never removes a device from authority or key fan-out.
 
-use hub_core::{
-    governance::RootGovernanceEnvelope,
-    manifest::{ActiveDeviceEntry, DeviceManifest},
-};
+use hub_core::{governance::GovernanceEnvelope, manifest::{ActiveDeviceEntry, DeviceManifest}};
 
 #[must_use]
-pub fn served_devices(
-    manifest: &DeviceManifest,
-    _governance: &[RootGovernanceEnvelope],
-) -> Vec<ActiveDeviceEntry> {
+pub fn served_devices(manifest: &DeviceManifest, _governance: &[GovernanceEnvelope]) -> Vec<ActiveDeviceEntry> {
     manifest.id_body.active_devices.as_slice().to_vec()
 }
 
@@ -43,7 +37,7 @@ mod tests {
         count: u8,
     ) -> (
         DeviceManifest,
-        Vec<RootGovernanceEnvelope>,
+        Vec<GovernanceEnvelope>,
         Vec<DeviceKeyBundle>,
     ) {
         let root = AccountMnemonic::import(MNEMONIC)
@@ -57,7 +51,7 @@ mod tests {
             let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(marker)).unwrap();
             let parents = governance
                 .last()
-                .map(|operation: &RootGovernanceEnvelope| vec![operation.unsigned.governance_op_id])
+                .map(|operation: &GovernanceEnvelope| vec![operation.unsigned.governance_op_id])
                 .unwrap_or_default();
             governance.push(
                 root.authorize_device(

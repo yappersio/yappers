@@ -5,7 +5,7 @@ use hub_core::{
         AccountViewSnapshot, ContactViews, TrustedRelationshipLaneHeads, derive_account_view_id,
     },
     bounded::BoundedVec,
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     relationship_store::RelationshipQuarantineFrontier,
@@ -36,11 +36,11 @@ impl EntropySource for ScriptEntropy {
 
 struct Fixture {
     root: RootSigningKey,
-    authorize_a: RootGovernanceEnvelope,
-    authorize_b: RootGovernanceEnvelope,
-    authorize_c: RootGovernanceEnvelope,
-    authorize_d: RootGovernanceEnvelope,
-    revoke_a: RootGovernanceEnvelope,
+    authorize_a: GovernanceEnvelope,
+    authorize_b: GovernanceEnvelope,
+    authorize_c: GovernanceEnvelope,
+    authorize_d: GovernanceEnvelope,
+    revoke_a: GovernanceEnvelope,
 }
 
 impl Fixture {
@@ -103,15 +103,15 @@ impl Fixture {
         self.root.account_id()
     }
 
-    fn base(&self) -> Vec<RootGovernanceEnvelope> {
+    fn base(&self) -> Vec<GovernanceEnvelope> {
         sorted(vec![self.authorize_a.clone()])
     }
 
-    fn descendant(&self) -> Vec<RootGovernanceEnvelope> {
+    fn descendant(&self) -> Vec<GovernanceEnvelope> {
         sorted(vec![self.authorize_a.clone(), self.authorize_b.clone()])
     }
 
-    fn newer_descendant(&self) -> Vec<RootGovernanceEnvelope> {
+    fn newer_descendant(&self) -> Vec<GovernanceEnvelope> {
         sorted(vec![
             self.authorize_a.clone(),
             self.authorize_b.clone(),
@@ -119,7 +119,7 @@ impl Fixture {
         ])
     }
 
-    fn long_chain(&self, length: usize) -> Vec<RootGovernanceEnvelope> {
+    fn long_chain(&self, length: usize) -> Vec<GovernanceEnvelope> {
         let mut operations = Vec::with_capacity(length);
         let mut parent = None;
         let mut active = None;
@@ -183,7 +183,7 @@ fn authorize(
     mailbox: MailboxInboxId,
     parents: Vec<hub_core::ids::GovernanceOpId>,
     logical_height: u64,
-) -> RootGovernanceEnvelope {
+) -> GovernanceEnvelope {
     root.authorize_device(
         device,
         IrohEndpointId::from_bytes([endpoint; 32]),
@@ -194,12 +194,12 @@ fn authorize(
     .unwrap()
 }
 
-fn sorted(mut operations: Vec<RootGovernanceEnvelope>) -> Vec<RootGovernanceEnvelope> {
+fn sorted(mut operations: Vec<GovernanceEnvelope>) -> Vec<GovernanceEnvelope> {
     operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
     operations
 }
 
-fn manifest(operations: &[RootGovernanceEnvelope]) -> DeviceManifest {
+fn manifest(operations: &[GovernanceEnvelope]) -> DeviceManifest {
     validate_complete_governance(operations[0].unsigned.id_body.account_id, operations)
         .unwrap()
         .authority_snapshot()
@@ -212,8 +212,8 @@ fn prepare(
     store: &Store,
     local_account: AccountId,
     peer_account: AccountId,
-    _current: Option<&[RootGovernanceEnvelope]>,
-    proposed: &[RootGovernanceEnvelope],
+    _current: Option<&[GovernanceEnvelope]>,
+    proposed: &[GovernanceEnvelope],
 ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
     let proposed = ValidatedGovernanceClosure::validate(peer_account, proposed.to_vec())
         .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;

@@ -583,7 +583,7 @@ impl PairingRecoveryInstallSession {
     pub async fn acknowledge_activation(
         mut self,
         requester: &DeviceKeyBundle,
-        activation: Option<hub_core::governance::RootGovernanceEnvelope>,
+        activation: Option<hub_core::governance::GovernanceEnvelope>,
     ) -> Result<PairingRecoveryInstalled, PairingRecoveryClientError> {
         let installed = create_pairing_recovery_installed_with_activation(
             requester,

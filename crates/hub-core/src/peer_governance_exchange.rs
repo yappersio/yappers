@@ -6,7 +6,7 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, decode_canonical_body,
         encode_canonical_body, private,
     },
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{
         AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId, PeerGovernanceClosureId,
         PeerGovernanceEvidenceSetHash, PeerGovernancePageId, PeerGovernanceRequestId,
@@ -29,7 +29,7 @@ pub const MAX_PEER_GOVERNANCE_WIRE_BODY_BYTES: usize = MAX_PEER_GOVERNANCE_SELEC
 
 pub type PeerGovernanceTargets = BoundedVec<GovernanceOpId, MAX_PEER_GOVERNANCE_TARGETS>;
 pub type PeerGovernancePageEnvelopes =
-    BoundedVec<RootGovernanceEnvelope, MAX_PEER_GOVERNANCE_PAGE_ENVELOPES>;
+    BoundedVec<GovernanceEnvelope, MAX_PEER_GOVERNANCE_PAGE_ENVELOPES>;
 pub type PeerGovernancePayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,7 +323,7 @@ fn validate_targets(targets: &[GovernanceOpId]) -> Result<(), PeerGovernanceExch
 
 fn validate_envelopes(
     peer_account: AccountId,
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Result<(), PeerGovernanceExchangeShapeError> {
     if envelopes.is_empty()
         || envelopes

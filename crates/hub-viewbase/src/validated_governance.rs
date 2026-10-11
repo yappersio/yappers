@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hub_core::{
     codec::encode_canonical_body,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{AccountId, GovernanceOpId},
     manifest::DeviceManifest,
     manifest_authority::{ManifestAuthorityCommitment, ManifestAuthorityShapeError},
@@ -25,7 +25,7 @@ pub struct ValidatedGovernanceClosure(Arc<ValidatedGovernanceClosureInner>);
 #[derive(Debug)]
 struct ValidatedGovernanceClosureInner {
     account_id: AccountId,
-    operations: Arc<[RootGovernanceEnvelope]>,
+    operations: Arc<[GovernanceEnvelope]>,
     operation_ids: Arc<[GovernanceOpId]>,
     complete_governance: CompleteGovernance,
     manifest: DeviceManifest,
@@ -78,14 +78,14 @@ impl ValidatedGovernanceClosure {
     /// Validates one complete account closure once and retains every reusable authority artifact.
     pub fn validate(
         account_id: AccountId,
-        operations: impl IntoIterator<Item = RootGovernanceEnvelope>,
+        operations: impl IntoIterator<Item = GovernanceEnvelope>,
     ) -> Result<Self, ValidatedGovernanceClosureError> {
         Self::validate_with_limit(account_id, operations, MAX_GOVERNANCE_OPERATIONS)
     }
 
     fn validate_with_limit(
         account_id: AccountId,
-        operations: impl IntoIterator<Item = RootGovernanceEnvelope>,
+        operations: impl IntoIterator<Item = GovernanceEnvelope>,
         limit: usize,
     ) -> Result<Self, ValidatedGovernanceClosureError> {
         let mut operations = operations
@@ -154,7 +154,7 @@ impl ValidatedGovernanceClosure {
 
     fn from_complete(
         account_id: AccountId,
-        operations: Vec<RootGovernanceEnvelope>,
+        operations: Vec<GovernanceEnvelope>,
         complete_governance: CompleteGovernance,
     ) -> Result<Self, ValidatedGovernanceClosureError> {
         if let Some(rejected) = complete_governance.reduction().rejected.first() {
@@ -217,7 +217,7 @@ impl ValidatedGovernanceClosure {
     }
 
     #[must_use]
-    pub fn operations(&self) -> &[RootGovernanceEnvelope] {
+    pub fn operations(&self) -> &[GovernanceEnvelope] {
         &self.0.operations
     }
 
@@ -263,9 +263,9 @@ impl ValidatedGovernanceClosure {
 }
 
 fn merge_operations(
-    left: &[RootGovernanceEnvelope],
-    right: &[RootGovernanceEnvelope],
-) -> Result<Vec<RootGovernanceEnvelope>, ValidatedGovernanceClosureUnionError> {
+    left: &[GovernanceEnvelope],
+    right: &[GovernanceEnvelope],
+) -> Result<Vec<GovernanceEnvelope>, ValidatedGovernanceClosureUnionError> {
     let mut merged = Vec::with_capacity(left.len().saturating_add(right.len()));
     let (mut left_index, mut right_index) = (0, 0);
     while left_index < left.len() && right_index < right.len() {
@@ -311,7 +311,7 @@ fn merge_operations(
 }
 
 fn reject_duplicate_ids(
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
 ) -> Result<(), ValidatedGovernanceClosureError> {
     let mut group_start = 0;
     let mut duplicate_governance_op_id = None;
@@ -456,7 +456,7 @@ mod tests {
         let fixture = Fixture::new();
         let operation = fixture.authorize(1, refs([]), 0);
         let mut conflicting = operation.clone();
-        conflicting.root_signature = tamper(conflicting.root_signature);
+        conflicting.signature = tamper(conflicting.signature);
         assert!(matches!(
             ValidatedGovernanceClosure::validate(
                 fixture.account(),
@@ -485,7 +485,7 @@ mod tests {
             (second, first)
         };
         let mut differing = later.clone();
-        differing.root_signature = tamper(differing.root_signature);
+        differing.signature = tamper(differing.signature);
 
         assert!(matches!(
             ValidatedGovernanceClosure::validate(
@@ -500,7 +500,7 @@ mod tests {
     fn rejects_signature_tamper() {
         let fixture = Fixture::new();
         let mut operation = fixture.authorize(1, refs([]), 0);
-        operation.root_signature = tamper(operation.root_signature);
+        operation.signature = tamper(operation.signature);
         assert!(matches!(
             ValidatedGovernanceClosure::validate(fixture.account(), [operation]),
             Err(ValidatedGovernanceClosureError::RejectedGovernanceOperation { .. })
@@ -638,7 +638,7 @@ mod tests {
         let fixture = Fixture::new();
         let operation = fixture.authorize(1, refs([]), 0);
         let mut conflicting = operation.clone();
-        conflicting.root_signature = tamper(conflicting.root_signature);
+        conflicting.signature = tamper(conflicting.signature);
 
         assert!(matches!(
             merge_operations(&[operation], &[conflicting]),
@@ -820,7 +820,7 @@ mod tests {
             marker: u16,
             parents: GovernanceRefs,
             logical_height: u64,
-        ) -> RootGovernanceEnvelope {
+        ) -> GovernanceEnvelope {
             let device = device(marker);
             self.root
                 .authorize_device(
@@ -833,7 +833,7 @@ mod tests {
                 .unwrap()
         }
 
-        fn chain(&self, length: usize) -> Vec<RootGovernanceEnvelope> {
+        fn chain(&self, length: usize) -> Vec<GovernanceEnvelope> {
             let mut operations = Vec::with_capacity(length);
             let mut previous = None;
             for index in 0..length {

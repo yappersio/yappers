@@ -1,7 +1,7 @@
 ﻿use std::collections::BTreeSet;
 
 use hub_core::{
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     hub_card::{HubCard, HubCardUnsigned},
     hub_card_governance_bootstrap::{
         HubCardGovernanceBootstrapAnchor, HubCardGovernanceBootstrapAnchorUnsigned,
@@ -47,7 +47,7 @@ struct Fixture {
     responder: DeviceKeyBundle,
     other: DeviceKeyBundle,
     mailbox_inbox_id: MailboxInboxId,
-    operations: Vec<RootGovernanceEnvelope>,
+    operations: Vec<GovernanceEnvelope>,
     manifest: DeviceManifest,
 }
 
@@ -131,7 +131,7 @@ impl Fixture {
         &self,
         card: HubCard,
         signer: &DeviceKeyBundle,
-        operations: &[RootGovernanceEnvelope],
+        operations: &[GovernanceEnvelope],
         page_size: usize,
     ) -> CryptographicallyVerifiedHubCardGovernanceBootstrapEvidence {
         let (request, anchor, pages) = bootstrap(signer, &card, operations, page_size);
@@ -384,7 +384,7 @@ fn authority_debug_is_bounded_and_redacted() {
 fn bootstrap(
     responder: &DeviceKeyBundle,
     card: &HubCard,
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
     page_size: usize,
 ) -> (
     HubCardGovernanceBootstrapRequest,
@@ -486,7 +486,7 @@ fn request_for(card: &HubCard, page_size: usize) -> HubCardGovernanceBootstrapRe
     }
 }
 
-fn structural_heads(operations: &[RootGovernanceEnvelope]) -> GovernanceRefs {
+fn structural_heads(operations: &[GovernanceEnvelope]) -> GovernanceRefs {
     let mut heads = operations
         .iter()
         .map(|operation| operation.unsigned.governance_op_id)

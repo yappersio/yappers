@@ -9,7 +9,7 @@ use hub_core::{
     frame::encode_frame,
     governance::{
         DeviceAuthorizedPayload, DeviceRevokedPayload, DeviceRevokedWithLanesPayload,
-        GovernanceOpIdBody, OperationIdBody, RootGovernanceEnvelope, RootGovernanceUnsigned,
+        GovernanceOpIdBody, OperationIdBody, GovernanceEnvelope, GovernanceUnsigned,
         ScopeIdBody, SignedOp, SignedOpUnsigned, derive_document_id, derive_governance_op_id,
         derive_operation_id, derive_scope_id,
     },
@@ -37,7 +37,7 @@ fn endpoint() -> IrohEndpointId {
     IrohEndpointId::from_bytes(bytes32(3))
 }
 
-fn root_envelope(account_id: AccountId, device_id: DeviceId) -> RootGovernanceEnvelope {
+fn root_envelope(account_id: AccountId, device_id: DeviceId) -> GovernanceEnvelope {
     let authorized = DeviceAuthorizedPayload {
         version: WireVersion::new(),
         device_id,
@@ -56,15 +56,15 @@ fn root_envelope(account_id: AccountId, device_id: DeviceId) -> RootGovernanceEn
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&authorized).unwrap()).unwrap(),
     };
-    RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-        version: WireVersion::new(),
-        unsigned: RootGovernanceUnsigned {
+    GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Root,
+        unsigned: GovernanceUnsigned {
             version: WireVersion::new(),
             governance_op_id: derive_governance_op_id(&id_body).unwrap(),
             id_body,
         },
-        root_signature: Ed25519Signature::from_bytes([8; 64]),
-    })
+        signature: Ed25519Signature::from_bytes([8; 64]),
+    }
 }
 
 fn signed_op(account_id: AccountId, device_id: DeviceId) -> SignedOp {
@@ -148,7 +148,7 @@ fn governance_and_signed_op_use_derived_ids_and_separate_messages() {
     let root = root_envelope(account_id, device_id);
     let root_frame = encode_wire_frame(&root).unwrap();
     assert_eq!(
-        decode_wire_frame::<RootGovernanceEnvelope>(&root_frame).unwrap(),
+        decode_wire_frame::<GovernanceEnvelope>(&root_frame).unwrap(),
         root
     );
 
@@ -665,36 +665,19 @@ fn canonical_identifier_vectors() -> [(&'static str, Vec<u8>); 10] {
     ]
 }
 
+
 #[test]
-fn governance_root_encoding_keeps_stored_bytes_and_device_form_round_trips_nested() {
-    use hub_core::{
-        codec::{decode_canonical_body, encode_canonical_body},
-        governance::{DeviceGovernanceEnvelope, GovernanceEnvelope},
-        ids::AccountId,
-        wire::Ed25519PublicKey,
-    };
-    let root = root_envelope(
-        AccountId::from_bytes([1; 32]),
-        DeviceId::from_bytes([2; 32]),
-    );
-    let legacy_bytes = postcard::to_allocvec(&*root).unwrap();
-    assert_eq!(encode_canonical_body(&root).unwrap(), legacy_bytes);
-    assert_eq!(
-        decode_canonical_body::<RootGovernanceEnvelope>(&legacy_bytes).unwrap(),
-        root
-    );
-    // Raw serializer coverage: the activation shape itself is checked separately by core/crypto.
-    let device = GovernanceEnvelope::Device {
-        device: DeviceGovernanceEnvelope {
-            signing_public_key: Ed25519PublicKey::from_bytes([3; 32]),
-            envelope: (*root).clone(),
-        },
-    };
+fn governance_signer_tags_round_trip_in_nested_closure() {
+    use hub_core::{codec::{encode_canonical_body, decode_canonical_body}, governance::GovernanceSigner, ids::AccountId, wire::Ed25519PublicKey};
+    let root = root_envelope(AccountId::from_bytes([1; 32]), DeviceId::from_bytes([2; 32]));
+    let bytes = encode_canonical_body(&root).unwrap();
+    assert_eq!(bytes[0], 1);
+    assert_eq!(decode_canonical_body::<GovernanceEnvelope>(&bytes).unwrap(), root);
+    // Raw carrier serialization; action/signature authority is checked by core/crypto.
+    let mut device = root.clone();
+    device.signer = GovernanceSigner::Device { signing_public_key: Ed25519PublicKey::from_bytes([3; 32]) };
     let mixed = vec![root.clone(), device.clone(), root];
     let encoded = postcard::to_allocvec(&mixed).unwrap();
-    assert_eq!(
-        postcard::from_bytes::<Vec<RootGovernanceEnvelope>>(&encoded).unwrap(),
-        mixed
-    );
+    assert_eq!(postcard::from_bytes::<Vec<GovernanceEnvelope>>(&encoded).unwrap(), mixed);
     assert_eq!(postcard::to_allocvec(&device).unwrap()[0], 0);
 }

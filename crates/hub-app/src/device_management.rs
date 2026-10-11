@@ -144,7 +144,7 @@ impl<'app> DeviceManagementUseCases<'app> {
         &self,
         identity: hub_store::LocalIdentity,
         governance_frontier: &[GovernanceOpId],
-        governance_operations: &[hub_core::governance::RootGovernanceEnvelope],
+        governance_operations: &[hub_core::governance::GovernanceEnvelope],
     ) -> Result<AccountDeviceList, DeviceManagementError> {
         let complete = validate_complete_governance(identity.account_id(), governance_operations)?;
         if complete.reduction().governance_heads.as_slice() != governance_frontier {

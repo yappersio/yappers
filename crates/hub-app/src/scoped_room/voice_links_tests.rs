@@ -815,7 +815,7 @@ async fn a_kick_closes_the_kicked_devices_links() {
 fn revoke_the_device_in_voice(
     account: &TestAccount,
     password: &str,
-) -> Vec<hub_core::governance::RootGovernanceEnvelope> {
+) -> Vec<hub_core::governance::GovernanceEnvelope> {
     use hub_core::governance::GovernanceRefs;
     use hub_crypto::{OsEntropy, VaultRecordKind};
 

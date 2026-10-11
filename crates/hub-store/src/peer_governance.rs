@@ -5,7 +5,7 @@ use std::cell::Cell;
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{AccountId, GovernanceOpId},
     manifest::{DeviceManifest, ManifestGovernanceProof},
     peer_governance::{
@@ -65,13 +65,13 @@ const MAX_BYTES_PER_DIRECTORY: u64 = 2 * MAX_BYTES_PER_ACCOUNT;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PeerGovernanceReadSnapshot {
     pub(crate) frontier: PeerGovernanceFrontier,
-    pub(crate) operations: Vec<RootGovernanceEnvelope>,
+    pub(crate) operations: Vec<GovernanceEnvelope>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerGovernanceSnapshot {
     pub frontier: PeerGovernanceFrontier,
-    pub operations: Vec<RootGovernanceEnvelope>,
+    pub operations: Vec<GovernanceEnvelope>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -342,7 +342,7 @@ impl<'store> PeerGovernanceRepository<'store> {
         &self,
         local_account: AccountId,
         peer_account: AccountId,
-        governance: &[RootGovernanceEnvelope],
+        governance: &[GovernanceEnvelope],
     ) -> Result<PeerGovernanceFrontier, PeerGovernanceStoreError> {
         let prepared = self
             .prepare_merge(local_account, peer_account, governance)
@@ -398,7 +398,7 @@ impl<'store> PeerGovernanceRepository<'store> {
         &self,
         local_account: AccountId,
         peer_account: AccountId,
-        operations: &[RootGovernanceEnvelope],
+        operations: &[GovernanceEnvelope],
         expected_frontier: &PeerGovernanceFrontier,
     ) -> Result<crate::RoomAccountAuthorityGuard, PeerGovernanceStoreError> {
         let current = self
@@ -865,7 +865,7 @@ pub(crate) fn frontier_matches_evidence(
     frontier: &PeerGovernanceFrontier,
     local_account: AccountId,
     peer_account: AccountId,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
 ) -> Result<bool, PeerGovernanceStoreError> {
     if frontier.refresh_required {
         return Ok(false);
@@ -893,7 +893,7 @@ pub(crate) fn frontier_matches_evidence(
 pub(crate) fn validate_closure(
     local_account: AccountId,
     peer_account: AccountId,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
 ) -> Result<(), PeerGovernanceStoreError> {
     #[cfg(test)]
     record_prepared_writer_trust_reduction();
@@ -917,7 +917,7 @@ pub(crate) fn build_frontier(
     peer_account: AccountId,
     revision: u64,
     refresh_required: bool,
-    union: &BTreeMap<GovernanceOpId, RootGovernanceEnvelope>,
+    union: &BTreeMap<GovernanceOpId, GovernanceEnvelope>,
 ) -> Result<PeerGovernanceFrontier, PeerGovernanceStoreError> {
     let mut bytes = 0_u64;
     let entries = union
@@ -962,7 +962,7 @@ fn load_pair_in_write(
     write: &WriteTransaction,
     local_account: AccountId,
     peer_account: AccountId,
-) -> Result<BTreeMap<GovernanceOpId, RootGovernanceEnvelope>, PeerGovernanceStoreError> {
+) -> Result<BTreeMap<GovernanceOpId, GovernanceEnvelope>, PeerGovernanceStoreError> {
     #[cfg(test)]
     LOAD_PAIR_IN_WRITE_CALLS.set(LOAD_PAIR_IN_WRITE_CALLS.get() + 1);
     let table = write
@@ -975,7 +975,7 @@ fn load_pair<T>(
     table: &T,
     local_account: AccountId,
     peer_account: AccountId,
-) -> Result<BTreeMap<GovernanceOpId, RootGovernanceEnvelope>, PeerGovernanceStoreError>
+) -> Result<BTreeMap<GovernanceOpId, GovernanceEnvelope>, PeerGovernanceStoreError>
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
@@ -991,7 +991,7 @@ where
         let (_, _, operation_id) = decode_evidence_key(key.value())?;
         #[cfg(test)]
         record_prepared_writer_closure_decode();
-        let envelope = decode_canonical_body::<RootGovernanceEnvelope>(value.value())
+        let envelope = decode_canonical_body::<GovernanceEnvelope>(value.value())
             .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
         if envelope.unsigned.governance_op_id != operation_id
             || result.insert(operation_id, envelope).is_some()
@@ -1029,14 +1029,14 @@ pub(crate) fn get_in_read(
     local_account: AccountId,
     peer_account: AccountId,
     operation_id: GovernanceOpId,
-) -> Result<Option<RootGovernanceEnvelope>, PeerGovernanceStoreError> {
+) -> Result<Option<GovernanceEnvelope>, PeerGovernanceStoreError> {
     let key = evidence_key(local_account, peer_account, operation_id);
     read.open_table(schema::PEER_GOVERNANCE_EVIDENCE)
         .map_err(StoreError::from)?
         .get(key.as_slice())
         .map_err(StoreError::from)?
         .map(|value| {
-            let envelope = decode_canonical_body::<RootGovernanceEnvelope>(value.value())
+            let envelope = decode_canonical_body::<GovernanceEnvelope>(value.value())
                 .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
             if envelope.unsigned.governance_op_id != operation_id
                 || envelope.unsigned.id_body.account_id != peer_account
@@ -1063,11 +1063,11 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
         return Err(PeerGovernanceStoreError::QuotaExceeded);
     }
     let mut pairs =
-        BTreeMap::<(AccountId, AccountId), BTreeMap<GovernanceOpId, RootGovernanceEnvelope>>::new();
+        BTreeMap::<(AccountId, AccountId), BTreeMap<GovernanceOpId, GovernanceEnvelope>>::new();
     for entry in evidence.iter().map_err(StoreError::from)? {
         let (key, value) = entry.map_err(StoreError::from)?;
         let (local, peer, operation_id) = decode_evidence_key(key.value())?;
-        let envelope = decode_canonical_body::<RootGovernanceEnvelope>(value.value())
+        let envelope = decode_canonical_body::<GovernanceEnvelope>(value.value())
             .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
         if envelope.unsigned.governance_op_id != operation_id
             || envelope.unsigned.id_body.account_id != peer
@@ -1226,7 +1226,7 @@ mod tests {
     }
 
     /// A fresh account's one-record governance closure.
-    fn peer_closure(entropy: &mut CountingEntropy) -> (AccountId, Vec<RootGovernanceEnvelope>) {
+    fn peer_closure(entropy: &mut CountingEntropy) -> (AccountId, Vec<GovernanceEnvelope>) {
         let root = AccountMnemonic::generate(entropy)
             .unwrap()
             .derive_root_signing_key()

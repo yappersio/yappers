@@ -3,7 +3,7 @@ use hub_core::{
     codec::encode_canonical_body,
     document::RelationshipDocumentIdBody,
     friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestPayload},
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     hub_card::HubCardUnsigned,
     ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId},
     manifest::{
@@ -43,7 +43,7 @@ const SENDER_MNEMONIC: &str =
 pub struct MissingGovernanceCase {
     pub local_account: AccountId,
     pub sender_account: AccountId,
-    pub sender_governance: Vec<RootGovernanceEnvelope>,
+    pub sender_governance: Vec<GovernanceEnvelope>,
 }
 
 struct PatternEntropy(u8);
@@ -59,7 +59,7 @@ impl EntropySource for PatternEntropy {
 struct SenderAccount {
     root: RootSigningKey,
     device: DeviceKeyBundle,
-    authorization: RootGovernanceEnvelope,
+    authorization: GovernanceEnvelope,
     manifest: DeviceManifest,
     route: hub_core::manifest::DeviceRouteEnvelope,
 }
@@ -112,7 +112,7 @@ impl SenderAccount {
         self.root.account_id()
     }
 
-    fn governance(&self) -> Vec<RootGovernanceEnvelope> {
+    fn governance(&self) -> Vec<GovernanceEnvelope> {
         vec![self.authorization.clone()]
     }
 

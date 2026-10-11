@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::encode_canonical_body,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{GovernanceOpId, ManifestId},
     manifest::DeviceManifest,
     manifest_authority::ManifestAuthorityCommitment,
@@ -198,7 +198,7 @@ pub fn verify_device_loss_provenance(
 /// the account's governance, as `envelopes` hold it, reaches each from
 /// `descendant`'s heads through their parents.
 fn descends_from(
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
     descendant: &DeviceManifest,
     ancestor: &DeviceManifest,
 ) -> bool {

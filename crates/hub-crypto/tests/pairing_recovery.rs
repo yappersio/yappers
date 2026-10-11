@@ -254,7 +254,7 @@ struct Fixture {
     transcript: PairingPreAuthorizationTranscript,
     proposal: hub_core::pairing::PairingAuthorizationProposal,
     bundle: PairingBootstrapBundle,
-    other_authorization: hub_core::governance::RootGovernanceEnvelope,
+    other_authorization: hub_core::governance::GovernanceEnvelope,
 }
 
 impl Fixture {

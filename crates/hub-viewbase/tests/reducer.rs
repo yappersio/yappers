@@ -10,7 +10,7 @@ use hub_core::{
     },
     governance::{
         DocumentIdBody, DomainOperationPayload, GovernanceRefs, OperationIdBody,
-        RootGovernanceEnvelope, ScopeIdBody, SignedOp, SignedOpUnsigned, derive_document_id,
+        GovernanceEnvelope, ScopeIdBody, SignedOp, SignedOpUnsigned, derive_document_id,
         derive_operation_id, derive_scope_id,
     },
     ids::{
@@ -1878,7 +1878,7 @@ struct Fixture {
     manifests: ManifestCatalog,
     documents: DocumentCatalog,
     manifest_id: hub_core::ids::ManifestId,
-    governance_operations: Vec<RootGovernanceEnvelope>,
+    governance_operations: Vec<GovernanceEnvelope>,
 }
 
 impl Fixture {

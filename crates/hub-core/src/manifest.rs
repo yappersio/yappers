@@ -12,7 +12,7 @@ use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, private},
     domains::IdentifierDomain,
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{
         AccountId, DeviceId, DeviceRouteEnvelopeDigest, IrohEndpointId, MailboxInboxId, ManifestId,
     },
@@ -31,7 +31,7 @@ pub type RelayUrls = BoundedVec<BoundedString<RELAY_URL_BYTES>, RELAY_URLS>;
 pub type DeviceRouteDirectAddresses = BoundedVec<DirectRouteAddress, ENDPOINT_DIRECT_ADDRESSES>;
 pub type ActiveDevices = BoundedVec<ActiveDeviceEntry, ACTIVE_DEVICES>;
 pub type ManifestProofBytes = BoundedBytes<MANIFEST_PROOF_BYTES>;
-pub type GovernanceProofOperations = BoundedVec<RootGovernanceEnvelope, MANIFEST_PROOF_OPERATIONS>;
+pub type GovernanceProofOperations = BoundedVec<GovernanceEnvelope, MANIFEST_PROOF_OPERATIONS>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DeviceRouteHintMode(u8);

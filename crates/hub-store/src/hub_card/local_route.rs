@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::encode_canonical_body,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     hub_card::HubCard,
     ids::{AccountId, GovernanceOpId},
     limits::{DEFAULT_MAILBOX_COPY_TTL_MS, HUB_CARD_NETWORK_BODY_BYTES},
@@ -225,7 +225,7 @@ pub(crate) fn prepare_refresh_route_in_read(
     read: &redb::ReadTransaction,
     validated_manifest: &ValidatedManifest,
     card: &HubCard,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
     now_ms: u64,
 ) -> Result<PreparedLocalRouteMutation, HubCardStoreError> {
     prepare_route_in_read(
@@ -242,7 +242,7 @@ pub(crate) fn prepare_selected_refresh_route_in_read(
     read: &redb::ReadTransaction,
     validated_manifest: &ValidatedManifest,
     card: &HubCard,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
     now_ms: u64,
 ) -> Result<PreparedLocalRouteMutation, HubCardStoreError> {
     prepare_route_in_read(
@@ -259,7 +259,7 @@ pub(crate) fn prepare_adopted_refresh_route_in_read(
     read: &redb::ReadTransaction,
     target_manifest: &DeviceManifest,
     card: &HubCard,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
     now_ms: u64,
 ) -> Result<PreparedLocalRouteMutation, HubCardStoreError> {
     prepare_route_in_read(read, target_manifest, card, governance, now_ms, false)
@@ -269,7 +269,7 @@ fn prepare_route_in_read(
     read: &redb::ReadTransaction,
     target_manifest: &DeviceManifest,
     card: &HubCard,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
     now_ms: u64,
     require_persisted_target: bool,
 ) -> Result<PreparedLocalRouteMutation, HubCardStoreError> {
@@ -540,7 +540,7 @@ pub(crate) fn apply_checked_refresh_route_in_write(
 fn persisted_route_authority(
     read: &redb::ReadTransaction,
     target_manifest: &DeviceManifest,
-    incoming: &[RootGovernanceEnvelope],
+    incoming: &[GovernanceEnvelope],
 ) -> Result<RouteAuthority, HubCardStoreError> {
     let trusted = manifest::trusted_manifest_in_read(
         read,
@@ -1000,7 +1000,7 @@ pub(crate) fn prepare_conflicted_removal_in_read(
     read: &redb::ReadTransaction,
     validated_manifest: &ValidatedManifest,
     card: &HubCard,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
 ) -> Result<PreparedConflictedLocalRouteRemoval, HubCardStoreError> {
     let target_manifest = validated_manifest.manifest();
     if card.unsigned.account_id != target_manifest.id_body.account_id
@@ -1347,7 +1347,7 @@ fn historical_authority_in_read(
 
 fn authority_from_governance(
     manifest: DeviceManifest,
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
 ) -> Result<RouteAuthority, HubCardStoreError> {
     let operations = operations
         .iter()
@@ -1592,7 +1592,7 @@ mod tests {
 
     struct Fixture {
         account_id: AccountId,
-        governance: Vec<RootGovernanceEnvelope>,
+        governance: Vec<GovernanceEnvelope>,
         manifest: ValidatedManifest,
         first: HubCard,
         second: HubCard,

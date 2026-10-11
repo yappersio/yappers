@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use hub_core::{
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{AccountId, RoomId},
     manifest::DeviceManifest,
     manifest_authority::ManifestAuthorityCommitment,
@@ -16,7 +16,7 @@ pub struct AcceptedRoomAccountAuthority {
     room_id: RoomId,
     account_id: AccountId,
     commitment: ManifestAuthorityCommitment,
-    governance_envelopes: Vec<RootGovernanceEnvelope>,
+    governance_envelopes: Vec<GovernanceEnvelope>,
     governance: CompleteGovernance,
     manifests: ManifestCatalog,
     current_manifest: DeviceManifest,
@@ -28,7 +28,7 @@ impl AcceptedRoomAccountAuthority {
         room_id: RoomId,
         account_id: AccountId,
         commitment: ManifestAuthorityCommitment,
-        governance_envelopes: Vec<RootGovernanceEnvelope>,
+        governance_envelopes: Vec<GovernanceEnvelope>,
         historical_manifests: Vec<DeviceManifest>,
     ) -> Result<Self, RoomAccountAuthorityError> {
         if is_zero(room_id.as_bytes()) || is_zero(account_id.as_bytes()) {
@@ -119,7 +119,7 @@ impl AcceptedRoomAccountAuthority {
     }
 
     #[must_use]
-    pub fn governance_envelopes(&self) -> &[RootGovernanceEnvelope] {
+    pub fn governance_envelopes(&self) -> &[GovernanceEnvelope] {
         &self.governance_envelopes
     }
 

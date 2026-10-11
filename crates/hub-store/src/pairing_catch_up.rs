@@ -483,7 +483,7 @@ fn validate_retained_peer_governance_targets_in_read(
 fn validate_retained_peer_governance_target(
     local_account: AccountId,
     summary: &PeerGovernanceSummary,
-    operations: &[hub_core::governance::RootGovernanceEnvelope],
+    operations: &[hub_core::governance::GovernanceEnvelope],
 ) -> Result<(), PairingCatchUpStoreError> {
     let by_id = operations
         .iter()
@@ -546,7 +546,7 @@ fn validate_retained_peer_governance_target(
 
 fn validate_peer_governance_target(
     summary: &PeerGovernanceSummary,
-    operations: &[hub_core::governance::RootGovernanceEnvelope],
+    operations: &[hub_core::governance::GovernanceEnvelope],
 ) -> Result<(), PairingCatchUpStoreError> {
     let authority =
         validate_complete_governance(summary.peer_account, operations)?.authority_snapshot()?;

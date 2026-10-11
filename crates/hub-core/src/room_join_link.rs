@@ -38,7 +38,7 @@ use crate::{
         CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions,
         decode_canonical_body, private,
     },
-    governance::{DeviceAuthorizedPayload, RootGovernanceEnvelope},
+    governance::{DeviceAuthorizedPayload, GovernanceEnvelope},
     ids::{AccountId, DeviceId, RoomId, RoomOperationId},
     limits::{
         ROOM_JOIN_LINK_CREATED_ACTION_BYTES, ROOM_JOIN_LINK_MAX_USES,
@@ -214,7 +214,7 @@ impl RoomJoinLinkRequestStatement {
 pub struct SignedRoomJoinLinkRequest {
     pub statement: RoomJoinLinkRequestStatement,
     pub device_signature: Ed25519Signature,
-    pub device_authorization: RootGovernanceEnvelope,
+    pub device_authorization: GovernanceEnvelope,
 }
 
 impl SignedRoomJoinLinkRequest {

@@ -5,7 +5,7 @@ use std::{
 };
 
 use hub_core::{
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId},
     manifest::DeviceManifest,
 };
@@ -47,7 +47,7 @@ pub enum LocalIdentityKind {
 
 impl LocalIdentity {
     pub(crate) fn from_restored_authority(
-        authorization: &RootGovernanceEnvelope,
+        authorization: &GovernanceEnvelope,
         manifest: &DeviceManifest,
     ) -> StoreResult<Self> {
         let payload = hub_core::codec::decode_canonical_body::<
@@ -85,7 +85,7 @@ impl LocalIdentity {
         })
     }
     pub(super) fn from_initial_authority(
-        authorization: &RootGovernanceEnvelope,
+        authorization: &GovernanceEnvelope,
         manifest: &DeviceManifest,
     ) -> StoreResult<Self> {
         let account_id = authorization.unsigned.id_body.account_id;

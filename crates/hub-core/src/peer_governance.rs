@@ -5,7 +5,7 @@ use crate::{
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
     },
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{AccountId, GovernanceOpId, PeerGovernanceEnvelopeDigest, PeerGovernanceEvidenceSetHash},
     wire::WireVersion,
 };
@@ -85,7 +85,7 @@ impl PeerGovernanceFrontier {
 }
 
 pub fn derive_peer_governance_envelope_digest(
-    envelope: &RootGovernanceEnvelope,
+    envelope: &GovernanceEnvelope,
 ) -> Result<PeerGovernanceEnvelopeDigest, CanonicalWireError> {
     let bytes = encode_canonical_body(envelope)?;
     Ok(PeerGovernanceEnvelopeDigest::from_bytes(

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use hub_core::{
     codec::encode_canonical_body,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{AccountId, GovernanceOpId},
     manifest::DeviceManifest,
 };
@@ -196,7 +196,7 @@ pub enum GovernanceDeltaApplyOutcome {
 impl GovernanceRepository<'_> {
     pub fn prepare_append(
         &self,
-        envelope: &RootGovernanceEnvelope,
+        envelope: &GovernanceEnvelope,
         expected_frontier: &[GovernanceOpId],
     ) -> Result<PreparedGovernanceDelta, GovernanceDeltaPrepareError> {
         let account_id = envelope.unsigned.id_body.account_id;
@@ -222,7 +222,7 @@ impl GovernanceRepository<'_> {
 
     pub fn prepare_full_closure(
         &self,
-        operations: &[RootGovernanceEnvelope],
+        operations: &[GovernanceEnvelope],
         expected_final_frontier: &[GovernanceOpId],
     ) -> Result<PreparedGovernanceDelta, GovernanceDeltaPrepareError> {
         let read = self
@@ -236,7 +236,7 @@ impl GovernanceRepository<'_> {
 
     pub fn prepare_install_closure(
         &self,
-        operations: &[RootGovernanceEnvelope],
+        operations: &[GovernanceEnvelope],
         expected_final_frontier: &[GovernanceOpId],
     ) -> Result<PreparedGovernanceDelta, GovernanceDeltaPrepareError> {
         let account_id = closure_account_id(operations)?;
@@ -284,7 +284,7 @@ impl GovernanceRepository<'_> {
 }
 
 fn closure_account_id(
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
 ) -> Result<AccountId, GovernanceDeltaPrepareError> {
     operations
         .first()
@@ -294,7 +294,7 @@ fn closure_account_id(
 
 pub(crate) fn prepare_full_closure_in_read(
     read: &redb::ReadTransaction,
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
     expected_frontier: &[GovernanceOpId],
 ) -> Result<PreparedFullClosure, GovernanceDeltaPrepareError> {
     let account_id = closure_account_id(operations)?;
@@ -332,10 +332,10 @@ fn prepare_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
     kind: PreparedKind,
-    incoming: &[RootGovernanceEnvelope],
+    incoming: &[GovernanceEnvelope],
     expected_final_frontier: Option<&[GovernanceOpId]>,
     current_frontier: &[GovernanceOpId],
-    current: &[RootGovernanceEnvelope],
+    current: &[GovernanceEnvelope],
 ) -> Result<PreparedGovernanceDelta, GovernanceDeltaPrepareError> {
     if incoming.is_empty() || incoming.len() > MAX_GOVERNANCE_OPERATIONS {
         return Err(GovernanceDeltaPrepareError::InvalidClosure);

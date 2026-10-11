@@ -5,7 +5,7 @@
 //! as detached authority and no self-account card may be stored this way.
 
 use hub_core::{
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     hub_card::HubCardUnsigned,
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     manifest::{DirectAddresses, RelayUrls},
@@ -36,7 +36,7 @@ impl EntropySource for ScriptEntropy {
 
 struct PeerFixture {
     root: RootSigningKey,
-    governance: Vec<RootGovernanceEnvelope>,
+    governance: Vec<GovernanceEnvelope>,
     validated: ValidatedManifest,
     verified_card: CryptographicallyVerifiedHubCard,
 }

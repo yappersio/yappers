@@ -14,7 +14,7 @@ use hub_app::ScopedInviteTicket;
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, RoomId},
     manifest_authority::ManifestAuthorityCommitment,
     room_operation::RoomOperationKind,
@@ -41,7 +41,7 @@ pub struct PoolMember {
     device: DeviceKeyBundle,
     manifest_id: ManifestId,
     commitment: ManifestAuthorityCommitment,
-    envelopes: Vec<RootGovernanceEnvelope>,
+    envelopes: Vec<GovernanceEnvelope>,
 }
 
 impl PoolMember {

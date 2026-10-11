@@ -2,8 +2,8 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
-        DeviceRevokedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
-        RootGovernanceUnsigned, derive_governance_op_id,
+        DeviceRevokedPayload, GovernanceOpIdBody, GovernanceRefs, GovernanceEnvelope,
+        GovernanceUnsigned, derive_governance_op_id,
     },
     hub_card::{HubCard, HubCardUnsigned},
     hub_card_governance_bootstrap::{
@@ -43,7 +43,7 @@ struct Fixture {
     request: HubCardGovernanceBootstrapRequest,
     anchor: HubCardGovernanceBootstrapAnchor,
     pages: Vec<HubCardGovernanceBootstrapPage>,
-    envelopes: Vec<RootGovernanceEnvelope>,
+    envelopes: Vec<GovernanceEnvelope>,
     root_operation_id: GovernanceOpId,
 }
 
@@ -93,7 +93,7 @@ fn route_card() -> HubCard {
 fn governance_chain(
     account_id: AccountId,
     count: usize,
-) -> (Vec<RootGovernanceEnvelope>, GovernanceOpId, GovernanceOpId) {
+) -> (Vec<GovernanceEnvelope>, GovernanceOpId, GovernanceOpId) {
     let mut envelopes = Vec::with_capacity(count);
     let mut parent = None;
     let mut root = None;
@@ -117,17 +117,15 @@ fn governance_chain(
         };
         let operation_id = derive_governance_op_id(&id_body).unwrap();
         root.get_or_insert(operation_id);
-        envelopes.push(RootGovernanceEnvelope::Root(
-            hub_core::governance::GovernanceEnvelopeFields {
+        envelopes.push(GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Root,
+            unsigned: GovernanceUnsigned {
                 version: WireVersion::new(),
-                unsigned: RootGovernanceUnsigned {
-                    version: WireVersion::new(),
-                    governance_op_id: operation_id,
-                    id_body,
-                },
-                root_signature: Ed25519Signature::from_bytes([marker; 64]),
+                governance_op_id: operation_id,
+                id_body,
             },
-        ));
+            signature: Ed25519Signature::from_bytes([marker; 64]),
+        });
         parent = Some(operation_id);
     }
     let head = parent.unwrap();
@@ -161,7 +159,7 @@ fn request_for(card: &HubCard) -> HubCardGovernanceBootstrapRequest {
 fn anchor_for(
     request: &HubCardGovernanceBootstrapRequest,
     heads: GovernanceRefs,
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> HubCardGovernanceBootstrapAnchor {
     let request_body = &request.unsigned;
     let unsigned = HubCardGovernanceBootstrapAnchorUnsigned {
@@ -199,14 +197,14 @@ fn anchor_for(
 
 fn pages_for(
     anchor: &HubCardGovernanceBootstrapAnchor,
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Vec<HubCardGovernanceBootstrapPage> {
     pages_for_chunk_size(anchor, envelopes, usize::from(anchor.unsigned.limit))
 }
 
 fn pages_for_chunk_size(
     anchor: &HubCardGovernanceBootstrapAnchor,
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
     chunk_size: usize,
 ) -> Vec<HubCardGovernanceBootstrapPage> {
     assert!((1..=usize::from(anchor.unsigned.limit)).contains(&chunk_size));

@@ -2122,7 +2122,7 @@ mod tests {
     use crate::room_scoped_index::content_key;
     use hub_core::{
         bounded::BoundedVec,
-        governance::{GovernanceRefs, RootGovernanceEnvelope},
+        governance::{GovernanceRefs, GovernanceEnvelope},
         ids::{IrohEndpointId, MailboxInboxId, RoomChannelId},
         manifest::DeviceManifest,
         manifest_authority::ManifestAuthorityCommitment,
@@ -2186,7 +2186,7 @@ mod tests {
     struct Account {
         root: RootSigningKey,
         device: DeviceKeyBundle,
-        governance: Vec<RootGovernanceEnvelope>,
+        governance: Vec<GovernanceEnvelope>,
         manifest: DeviceManifest,
     }
 

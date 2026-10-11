@@ -19,7 +19,7 @@ use hub_core::{
         CONTENT_AEAD_TAG_BYTES, CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_PREFIX_BYTES,
         CONTENT_CONTAINER_VERSION, ContentDescriptorBinding, ContentKind,
     },
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::*,
     limits::CHANNEL_OBJECT_IDENTITY_BYTES,
     manifest::DeviceManifest,
@@ -127,7 +127,7 @@ fn genesis_generation_id(scope_id: RoomScopeId) -> RoomScopeGenerationId {
 struct Account {
     root: RootSigningKey,
     device: DeviceKeyBundle,
-    governance: Vec<RootGovernanceEnvelope>,
+    governance: Vec<GovernanceEnvelope>,
     manifest: DeviceManifest,
 }
 

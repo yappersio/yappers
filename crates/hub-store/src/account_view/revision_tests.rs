@@ -8,7 +8,7 @@ use hub_core::{
     },
     bounded::{BoundedBytes, BoundedVec},
     governance::{
-        DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
+        DocumentIdBody, GovernanceRefs, OperationIdBody, GovernanceEnvelope, ScopeIdBody,
         SignedOp, SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
@@ -37,7 +37,7 @@ impl EntropySource for PatternEntropy {
 struct Identity {
     root: RootSigningKey,
     account: AccountId,
-    operations: Vec<RootGovernanceEnvelope>,
+    operations: Vec<GovernanceEnvelope>,
 }
 
 impl Identity {

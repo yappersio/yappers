@@ -441,9 +441,9 @@ mod tests {
         let fixture = Fixture::new();
         let mut proof = fixture.proof.clone();
         let mut operations = proof.governance_operations.into_inner();
-        let mut signature = operations[0].root_signature.into_bytes();
+        let mut signature = operations[0].signature.into_bytes();
         signature[0] ^= 1;
-        operations[0].root_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
+        operations[0].signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
         proof.governance_operations = GovernanceProofOperations::new(operations).unwrap();
         let transcript = fixture.transcript(&proof);
 

@@ -80,7 +80,7 @@ struct LocalAccount {
     root: RootSigningKey,
     device: Arc<DeviceKeyBundle>,
     manifest: hub_core::manifest::DeviceManifest,
-    authorization: hub_core::governance::RootGovernanceEnvelope,
+    authorization: hub_core::governance::GovernanceEnvelope,
     endpoint_secret: SecretKey,
 }
 

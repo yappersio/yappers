@@ -7,7 +7,7 @@ use hub_core::{
         derive_account_governance_closure_id,
     },
     codec::decode_canonical_body,
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     manifest::{DeviceManifest, ManifestGovernanceProof},
     pairing::derive_pairing_transcript_digest,
     pairing_bootstrap::{
@@ -48,16 +48,15 @@ impl hub_crypto::EntropySource for FailOnceEntropy {
 struct GovernanceProvider<'device> {
     approver: &'device hub_crypto::DeviceKeyBundle,
     manifest: DeviceManifest,
-    governance: Vec<RootGovernanceEnvelope>,
+    governance: Vec<GovernanceEnvelope>,
     tamper_signature: bool,
     activation_store: Option<Arc<Store>>,
 }
 
 impl PairingGovernanceProvider for GovernanceProvider<'_> {
-    async fn accept_activation(&self, activation: &RootGovernanceEnvelope) -> bool {
-        self.activation_store.as_ref().is_some_and(|store| {
-            crate::pairing_activation::accept_pairing_activation(store, activation).is_ok()
-        })
+    async fn accept_activation(&self, activation: &GovernanceEnvelope) -> bool {
+        self.activation_store.as_ref().is_some_and(|store|
+            crate::pairing_activation::accept_pairing_activation(store, activation).is_ok())
     }
 
     async fn governance_pages(
@@ -127,42 +126,23 @@ async fn bootstrap_crash_retry(pending: bool) {
     if pending {
         let legacy = bundle.authorization_operation.clone();
         let payload = bundle.authorized_target().unwrap();
-        let authorization = fixture
-            .root
-            .authorize_pending_device_payload(
-                payload,
-                legacy.unsigned.id_body.parents.clone(),
-                legacy.unsigned.id_body.logical_height,
-            )
-            .unwrap();
-        governance
-            .retain(|node| node.unsigned.governance_op_id != legacy.unsigned.governance_op_id);
+        let authorization = fixture.root.authorize_pending_device_payload(payload,
+            legacy.unsigned.id_body.parents.clone(), legacy.unsigned.id_body.logical_height).unwrap();
+        governance.retain(|node| node.unsigned.governance_op_id != legacy.unsigned.governance_op_id);
         governance.push(authorization.clone());
         bundle.authorization_operation_id = authorization.unsigned.governance_op_id;
         bundle.authorization_operation = authorization;
-        bundle.manifest = validate_complete_governance(fixture.root.account_id(), &governance)
-            .unwrap()
-            .authority_snapshot()
-            .unwrap()
-            .manifest()
-            .clone();
+        bundle.manifest = validate_complete_governance(fixture.root.account_id(), &governance).unwrap()
+            .authority_snapshot().unwrap().manifest().clone();
         bundle.catch_up.governance_heads = bundle.manifest.id_body.governance_heads.clone();
         assert_eq!(bundle.manifest.id_body.active_devices.len(), 1);
     }
     let approver_directory = tempfile::tempdir().unwrap();
     let activation_store = Arc::new(Store::open(Some(approver_directory.path())).unwrap());
     let mut catalog = hub_viewbase::ManifestCatalog::new();
-    catalog
-        .validate_and_insert(&bundle.manifest, &governance)
-        .unwrap();
-    activation_store
-        .merge_governance_with_manifest(
-            &governance,
-            &catalog
-                .validated_manifest(bundle.manifest.manifest_id)
-                .unwrap(),
-        )
-        .unwrap();
+    catalog.validate_and_insert(&bundle.manifest, &governance).unwrap();
+    activation_store.merge_governance_with_manifest(&governance,
+        &catalog.validated_manifest(bundle.manifest.manifest_id).unwrap()).unwrap();
     let governance_len = governance.len();
     let account_id = bundle.manifest.id_body.account_id;
     let directory = tempfile::tempdir().unwrap();
@@ -316,34 +296,10 @@ async fn bootstrap_crash_retry(pending: bool) {
     assert_eq!(install_event.account_id, account_id);
     assert_eq!(install_event.transcript, fixture.transcript);
     if pending {
-        assert_eq!(
-            install_event
-                .authority
-                .manifest()
-                .id_body
-                .active_devices
-                .len(),
-            2
-        );
-        assert_eq!(
-            install_event.authority.operations().len(),
-            governance_len + 1
-        );
-        let local_activation = crate::pairing_activation::activate_installed_pairing(
-            &store,
-            account_id,
-            &fixture.initiator,
-        )
-        .unwrap()
-        .0
-        .unwrap();
-        assert_eq!(
-            activation_store
-                .governance()
-                .get(account_id, local_activation.unsigned.governance_op_id)
-                .unwrap(),
-            Some(local_activation)
-        );
+        assert_eq!(install_event.authority.manifest().id_body.active_devices.len(), 2);
+        assert_eq!(install_event.authority.operations().len(), governance_len + 1);
+        let local_activation = crate::pairing_activation::activate_installed_pairing(&store, account_id, &fixture.initiator).unwrap().0.unwrap();
+        assert_eq!(activation_store.governance().get(account_id, local_activation.unsigned.governance_op_id).unwrap(), Some(local_activation));
     } else {
         assert_eq!(install_event.authority.manifest(), &bundle.manifest);
         assert_eq!(install_event.authority.operations().len(), governance_len);
@@ -508,7 +464,7 @@ async fn wait_for_installed_retry<E, C>(
     panic!("installed bootstrap retry handoff was not produced");
 }
 
-fn bootstrap_bundle(fixture: &Fixture) -> (PairingBootstrapBundle, Vec<RootGovernanceEnvelope>) {
+fn bootstrap_bundle(fixture: &Fixture) -> (PairingBootstrapBundle, Vec<GovernanceEnvelope>) {
     let proof = decode_canonical_body::<ManifestGovernanceProof>(
         fixture
             .transcript

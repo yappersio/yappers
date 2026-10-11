@@ -292,9 +292,9 @@ async fn real_mailbox_recovers_retained_history_and_rejects_raw_wrong_root_bindi
         }
         let mut wrong = root.sign_recovery_read(body).unwrap();
         if mutation == 0 {
-            let mut signature = *wrong.root_signature.as_bytes();
+            let mut signature = *wrong.signature.as_bytes();
             signature[0] ^= 1;
-            wrong.root_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
+            wrong.signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
         }
         if mutation == 1 {
             wrong.unsigned.nonce[0] ^= 1;

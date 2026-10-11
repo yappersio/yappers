@@ -34,7 +34,7 @@ struct Fixture {
     account_id: AccountId,
     endpoint_id: IrohEndpointId,
     authority: GovernanceAuthoritySnapshot,
-    authorization: hub_core::governance::RootGovernanceEnvelope,
+    authorization: hub_core::governance::GovernanceEnvelope,
 }
 
 impl Fixture {

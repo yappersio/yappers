@@ -5,7 +5,7 @@ use std::{
 
 use hub_core::{
     friend::{FriendPacketBody, ReceiptBody},
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{DeliveryId, IrohEndpointId, MailboxInboxId},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, GovernanceProofOperations,
@@ -48,7 +48,7 @@ impl EntropySource for PatternEntropy {
 struct AccountFixture {
     device: DeviceKeyBundle,
     manifest: DeviceManifest,
-    operations: Arc<[RootGovernanceEnvelope]>,
+    operations: Arc<[GovernanceEnvelope]>,
 }
 impl AccountFixture {
     fn new(marker: u8) -> Self {

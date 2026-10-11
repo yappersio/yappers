@@ -22,7 +22,7 @@ use hub_core::{
         FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendPacketBody, FriendRequestBody,
         FriendRequestPayload,
     },
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     hub_card::{HubCard, HubCardUnsigned},
     ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId},
     manifest::{
@@ -80,7 +80,7 @@ struct DmAccount {
     root: RootSigningKey,
     device: Arc<DeviceKeyBundle>,
     manifest: DeviceManifest,
-    authorization: RootGovernanceEnvelope,
+    authorization: GovernanceEnvelope,
     endpoint_bytes: [u8; 32],
 }
 

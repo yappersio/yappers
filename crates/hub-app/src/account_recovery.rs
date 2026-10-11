@@ -5,7 +5,7 @@ mod responder_negative_tests;
 
 use hub_core::{
     codec::decode_canonical_body,
-    governance::{DeviceAuthorizedPayload, RootGovernanceEnvelope},
+    governance::{DeviceAuthorizedPayload, GovernanceEnvelope},
     ids::{AccountId, DeviceId, IrohEndpointId},
     recovery::{
         RecoveryClaim, RecoveryClaimBody, RecoveryClaimKind, RecoveryGovernanceEnvelopes,
@@ -33,7 +33,7 @@ pub(crate) struct AccountRecoveryContext {
     account_id: AccountId,
     device_id: DeviceId,
     device_generation: u32,
-    governance: Vec<RootGovernanceEnvelope>,
+    governance: Vec<GovernanceEnvelope>,
     authority_heads: Vec<hub_core::ids::GovernanceOpId>,
 }
 
@@ -474,7 +474,7 @@ fn merge_operations(
     app: &HubApp,
     context: &AccountRecoveryContext,
     payload: &DeviceAuthorizedPayload,
-    incoming: &[RootGovernanceEnvelope],
+    incoming: &[GovernanceEnvelope],
     endpoint: IrohEndpointId,
 ) -> Result<(), AccountRecoveryError> {
     let current = load_current_governance(app.store(), context.account_id)?;
@@ -561,7 +561,7 @@ fn selected_authorization(
     governance: &GovernanceSnapshot,
     device_id: DeviceId,
     device_generation: u32,
-) -> Result<RootGovernanceEnvelope, AccountRecoveryError> {
+) -> Result<GovernanceEnvelope, AccountRecoveryError> {
     let selected = governance
         .complete()
         .reduction()

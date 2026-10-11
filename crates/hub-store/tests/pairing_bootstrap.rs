@@ -4,7 +4,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedString},
     codec::encode_canonical_body,
     governance::{
-        DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
+        DocumentIdBody, GovernanceRefs, OperationIdBody, GovernanceEnvelope, ScopeIdBody,
         SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
@@ -53,7 +53,7 @@ struct Fixture {
     root: RootSigningKey,
     first: DeviceKeyBundle,
     second: DeviceKeyBundle,
-    governance: Vec<RootGovernanceEnvelope>,
+    governance: Vec<GovernanceEnvelope>,
     bundle: PairingBootstrapBundle,
     transcript: PairingPreAuthorizationTranscript,
     proposal: PairingAuthorizationProposal,

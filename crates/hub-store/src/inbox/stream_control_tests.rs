@@ -17,7 +17,7 @@ use hub_core::{
     codec::encode_canonical_body as encode,
     device_sync::SyncHeads,
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{
         AccountId, AudioSessionId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId,
         ManifestId, RelationshipEventId, StreamSessionId,
@@ -68,7 +68,7 @@ struct Fixture {
     answerer_account: AccountId,
     offerer: DeviceKeyBundle,
     offerer_root: RootSigningKey,
-    offerer_governance: Vec<RootGovernanceEnvelope>,
+    offerer_governance: Vec<GovernanceEnvelope>,
     answerer: DeviceKeyBundle,
     offerer_manifest: DeviceManifest,
     answerer_manifest: DeviceManifest,
@@ -113,7 +113,7 @@ impl Fixture {
         }
     }
 
-    fn governance_after_offerer_revoke(&self) -> Vec<RootGovernanceEnvelope> {
+    fn governance_after_offerer_revoke(&self) -> Vec<GovernanceEnvelope> {
         let replacement = DeviceKeyBundle::generate(1, &mut PatternEntropy(130)).unwrap();
         let authorization = self
             .offerer_root

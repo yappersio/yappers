@@ -559,8 +559,8 @@ pub const fn backend_status() -> BackendStatus {
 }
 
 pub(crate) fn canonical_governance_set_matches(
-    expected: &[hub_core::governance::RootGovernanceEnvelope],
-    actual: &[hub_core::governance::RootGovernanceEnvelope],
+    expected: &[hub_core::governance::GovernanceEnvelope],
+    actual: &[hub_core::governance::GovernanceEnvelope],
 ) -> bool {
     if expected.len() != actual.len() {
         return false;

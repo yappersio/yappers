@@ -5,7 +5,7 @@ use hub_core::{
     codec::encode_canonical_body,
     document::RelationshipDocumentIdBody,
     friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestPayload},
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     hub_card::HubCardUnsigned,
     ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, PacketId},
     manifest::{DeviceManifest, DirectAddresses, RelayUrls},
@@ -78,7 +78,7 @@ impl EntropySource for PatternEntropy {
 struct TestAccount {
     root: RootSigningKey,
     device: DeviceKeyBundle,
-    authorization: RootGovernanceEnvelope,
+    authorization: GovernanceEnvelope,
     manifest: DeviceManifest,
     endpoint_secret: IrohEndpointSecret,
 }
@@ -118,7 +118,7 @@ impl TestAccount {
         self.root.account_id()
     }
 
-    fn governance(&self) -> Vec<RootGovernanceEnvelope> {
+    fn governance(&self) -> Vec<GovernanceEnvelope> {
         vec![self.authorization.clone()]
     }
 
@@ -464,7 +464,7 @@ impl TestPair {
             .unwrap();
     }
 
-    fn replacement_authorization(&self) -> RootGovernanceEnvelope {
+    fn replacement_authorization(&self) -> GovernanceEnvelope {
         let replacement = DeviceKeyBundle::generate(1, &mut PatternEntropy(201)).unwrap();
         self.sender
             .root

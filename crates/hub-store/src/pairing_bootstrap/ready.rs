@@ -546,7 +546,7 @@ fn current_manifest_id_in_write(
 
 fn current_manifest_id(
     account_id: AccountId,
-    operations: &[hub_core::governance::RootGovernanceEnvelope],
+    operations: &[hub_core::governance::GovernanceEnvelope],
 ) -> Result<ManifestId, PairingBootstrapStoreError> {
     Ok(validate_complete_governance(account_id, operations)?
         .authority_snapshot()?

@@ -1,5 +1,5 @@
 use hub_core::{
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     hub_card::{HubCard, HubCardUnsigned},
     hub_card_governance_bootstrap::{
         HubCardGovernanceBootstrapAnchor, HubCardGovernanceBootstrapAnchorUnsigned,
@@ -45,7 +45,7 @@ struct Fixture {
     responder: DeviceKeyBundle,
     other: DeviceKeyBundle,
     manifest: DeviceManifest,
-    operation: RootGovernanceEnvelope,
+    operation: GovernanceEnvelope,
     card: HubCard,
     request: HubCardGovernanceBootstrapRequest,
     anchor: HubCardGovernanceBootstrapAnchor,
@@ -163,7 +163,7 @@ fn signed_anchor_page_and_root_verified_evidence_succeed() {
 #[test]
 fn root_operation_tamper_is_rejected_before_authority_use() {
     let mut fixture = Fixture::new();
-    fixture.operation.root_signature = tampered(fixture.operation.root_signature);
+    fixture.operation.signature = tampered(fixture.operation.signature);
     fixture.rebuild_bootstrap();
     assert_eq!(
         verify_hub_card_governance_bootstrap_evidence(
@@ -266,7 +266,7 @@ fn evidence_debug_is_redacted_and_explicitly_non_authoritative() {
 fn bootstrap(
     responder: &DeviceKeyBundle,
     manifest: &DeviceManifest,
-    operation: &RootGovernanceEnvelope,
+    operation: &GovernanceEnvelope,
     card: &HubCard,
 ) -> (
     HubCardGovernanceBootstrapRequest,

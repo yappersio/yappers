@@ -6,7 +6,7 @@ use hub_core::{
     domains::{SignatureDomain, signature_preimage},
     governance::{
         DeviceRevokedPayload, DeviceRevokedWithLanesPayload, GovernanceOpIdBody,
-        RootGovernanceEnvelope, RootGovernanceUnsigned, derive_governance_op_id,
+        GovernanceEnvelope, GovernanceUnsigned, derive_governance_op_id,
     },
     ids::{
         AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, OperationId,
@@ -153,33 +153,32 @@ fn append_governance_vectors(output: &mut Vec<(&'static str, Vec<u8>)>) {
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
     };
-    let unsigned = RootGovernanceUnsigned {
+    let unsigned = GovernanceUnsigned {
         version: WireVersion::new(),
         governance_op_id: derive_governance_op_id(&id_body).unwrap(),
         id_body,
     };
-    let envelope = RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-        version: WireVersion::new(),
+    let envelope = GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Root,
         unsigned: unsigned.clone(),
-        root_signature: Ed25519Signature::from_bytes([0xa5; 64]),
-    });
+        signature: Ed25519Signature::from_bytes([0xa5; 64]),
+    };
     let mut room_payload = payload.clone();
     room_payload.room_lane_map_root = Some(SparseMerkleRoot::from_bytes([9; 32]));
     let room_id_body = GovernanceOpIdBody {
         action_payload: BoundedBytes::new(encode_canonical_body(&room_payload).unwrap()).unwrap(),
         ..unsigned.id_body.clone()
     };
-    let room_unsigned = RootGovernanceUnsigned {
+    let room_unsigned = GovernanceUnsigned {
         version: WireVersion::new(),
         governance_op_id: derive_governance_op_id(&room_id_body).unwrap(),
         id_body: room_id_body,
     };
-    let room_envelope =
-        RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-            version: WireVersion::new(),
-            unsigned: room_unsigned.clone(),
-            root_signature: Ed25519Signature::from_bytes([0xa5; 64]),
-        });
+    let room_envelope = GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Root,
+        unsigned: room_unsigned.clone(),
+        signature: Ed25519Signature::from_bytes([0xa5; 64]),
+    };
     output.extend([
         (
             "legacy-code-two-payload",

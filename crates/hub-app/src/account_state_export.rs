@@ -496,7 +496,7 @@ impl HubApp {
 
 fn current_peer_endpoints(
     account: hub_core::ids::AccountId,
-    operations: &[hub_core::governance::RootGovernanceEnvelope],
+    operations: &[hub_core::governance::GovernanceEnvelope],
 ) -> Result<Vec<hub_core::ids::IrohEndpointId>, AccountStateExportError> {
     let complete = hub_viewbase::validate_complete_governance(account, operations)
         .map_err(|_| AccountStateExportError::Incomplete)?;

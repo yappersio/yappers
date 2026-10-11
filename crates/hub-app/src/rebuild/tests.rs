@@ -62,7 +62,7 @@ fn stale_cached_authority_falls_back_and_same_id_tampering_is_rejected() {
     .expect("prepare cached checkpoint before frontier advance");
     assert!(prepared_before.used_cached_authority);
     let mut tampered = authority.operations().to_vec();
-    tampered[0].root_signature = hub_core::wire::Ed25519Signature::from_bytes([42; 64]);
+    tampered[0].signature = hub_core::wire::Ed25519Signature::from_bytes([42; 64]);
     assert!(!canonical_governance_set_matches(
         authority.operations(),
         &tampered
@@ -301,7 +301,7 @@ struct RebuildFixture {
     account_id: AccountId,
     document: DocumentIdBody,
     governance_head: hub_core::ids::GovernanceOpId,
-    next_governance: RootGovernanceEnvelope,
+    next_governance: GovernanceEnvelope,
     source_head: SourceHead,
     next_source: LocallyAuthoredSourceOperation,
     replicated_source: SignedOp,

@@ -1,6 +1,6 @@
 use hub_core::{
     codec::encode_canonical_body,
-    governance::{DocumentIdBody, RootGovernanceEnvelope, SignedOp},
+    governance::{DocumentIdBody, GovernanceEnvelope, SignedOp},
     ids::{AccountId, GovernanceOpId, ManifestId},
 };
 use hub_store::{
@@ -100,7 +100,7 @@ pub enum DeferredPersistedSourceReason {
 pub struct PersistedAccountRebuild {
     pub account: AccountReduction,
     pub governance: Arc<CompleteGovernance>,
-    pub governance_operations: Arc<[RootGovernanceEnvelope]>,
+    pub governance_operations: Arc<[GovernanceEnvelope]>,
     pub durable_governance_frontier: Vec<GovernanceOpId>,
     pub sources: Vec<SourceReduction>,
     pub rejected_manifests: Vec<RejectedPersistedManifest>,
@@ -177,7 +177,7 @@ fn rebuild_account_from_store_with_checkpoint(
     let loaded_governance = load_governance(store, account_id)?;
     checkpoint(RebuildCheckpoint::GovernanceSnapshot);
     let durable_governance_frontier = loaded_governance.frontier.clone();
-    let governance_operations: Arc<[RootGovernanceEnvelope]> = loaded_governance.operations.into();
+    let governance_operations: Arc<[GovernanceEnvelope]> = loaded_governance.operations.into();
     let governance = Arc::new(validate_complete_governance(
         account_id,
         &governance_operations,
@@ -435,7 +435,7 @@ fn load_document_evidence(
 }
 
 pub(crate) struct LoadedGovernance {
-    pub(crate) operations: Vec<RootGovernanceEnvelope>,
+    pub(crate) operations: Vec<GovernanceEnvelope>,
     pub(crate) frontier: Vec<hub_core::ids::GovernanceOpId>,
 }
 

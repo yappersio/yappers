@@ -82,7 +82,7 @@ use crate::{
         WireBody, encode_canonical_body, extensions, private,
     },
     content::{CONTENT_CONTAINER_PREFIX_BYTES, CONTENT_MAX_CIPHERTEXT_BYTES},
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     governance_checkpoint::{
         CHECKPOINT_PAGE_BYTES, CheckpointList, MAX_CHECKPOINT_PROOF_DEPTH,
         SignedCheckpointAttestation, checkpoint_page_entries,
@@ -167,7 +167,7 @@ pub type RoomScopedCheckpointAttestations =
 /// One bounded page of the G11 peer account-authority exchange (see
 /// `AuthorityPage` on [`RoomScopedFrameKind`]).
 pub type RoomScopedAuthorityEnvelopes =
-    BoundedVec<RootGovernanceEnvelope, ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES>;
+    BoundedVec<GovernanceEnvelope, ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES>;
 /// ADR 0055 plan slice S25b2, owner decision 23: a join-link requester's
 /// bounded, self-asserted display name -- see [`RoomScopedFrameKind::JoinLinkRequest`].
 /// Bytes alone are bounded here; [`RoomScopedFrameKind::validate_shape`] additionally

@@ -825,7 +825,7 @@ fn manifest_proof(app: &HubApp, account_id: hub_core::ids::AccountId) -> Manifes
 fn governance_operations(
     app: &HubApp,
     account_id: hub_core::ids::AccountId,
-) -> Vec<hub_core::governance::RootGovernanceEnvelope> {
+) -> Vec<hub_core::governance::GovernanceEnvelope> {
     let repository = app.store().governance();
     let first = repository.load_page(account_id, None, 512).unwrap();
     let frontier = first.frontier.clone();

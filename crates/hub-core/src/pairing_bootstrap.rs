@@ -8,7 +8,7 @@ use crate::{
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     governance::{
-        DeviceAuthorizedPayload, GovernanceRefs, RootGovernanceEnvelope, ScopeIdBody,
+        DeviceAuthorizedPayload, GovernanceRefs, GovernanceEnvelope, ScopeIdBody,
         derive_scope_id,
     },
     ids::{DeviceId, DocumentId, GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
@@ -80,7 +80,7 @@ pub struct PairingBootstrapBundle {
     pub session_id: PairingSessionId,
     pub transcript_digest: PairingTranscriptDigest,
     pub authorization_operation_id: GovernanceOpId,
-    pub authorization_operation: RootGovernanceEnvelope,
+    pub authorization_operation: GovernanceEnvelope,
     pub manifest: DeviceManifest,
     pub source_device_id: DeviceId,
     pub source_device_generation: u32,
@@ -110,7 +110,7 @@ pub struct PairingBootstrapConfirmation {
     pub bootstrap_hash: PairingBootstrapHash,
     pub encapsulation: HpkeEncapsulation,
     pub ciphertext: PairingConfirmationCiphertext,
-    pub activation: Option<RootGovernanceEnvelope>,
+    pub activation: Option<GovernanceEnvelope>,
 }
 
 impl PairingBootstrapDocumentHint {

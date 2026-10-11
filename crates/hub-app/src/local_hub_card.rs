@@ -4,7 +4,7 @@ use hub_core::{
     bounded::{BoundedString, LimitError},
     codec::{CanonicalWireError, encode_canonical_body},
     friend_code::FriendCode,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     hub_card::{HubCard, HubCardUnsigned},
     hub_card_governance_bootstrap::{
         HubCardGovernanceBootstrapPath, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
@@ -577,9 +577,9 @@ fn resolver_update_authority(
 }
 
 fn governance_ancestor_closure(
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
     heads: &[hub_core::ids::GovernanceOpId],
-) -> Result<Vec<RootGovernanceEnvelope>, LocalHubCardError> {
+) -> Result<Vec<GovernanceEnvelope>, LocalHubCardError> {
     let by_id = operations
         .iter()
         .map(|operation| (operation.unsigned.governance_op_id, operation))
@@ -608,7 +608,7 @@ fn governance_ancestor_closure(
 fn paginate_resolver_governance(
     request_id: MailboxRequestId,
     manifest: &hub_core::manifest::DeviceManifest,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
     evidence_set_hash: hub_core::ids::HubCardGovernanceBootstrapEvidenceSetHash,
     operation_count: u32,
     aggregate_closure_byte_count: u32,
@@ -849,7 +849,7 @@ mod tests;
 /// outgrow the card at about 150 operations.
 fn inline_card_proof(
     manifest: &hub_core::manifest::DeviceManifest,
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
 ) -> Result<Option<ManifestProofBytes>, LocalHubCardError> {
     if operations.len() > MANIFEST_PROOF_OPERATIONS {
         return Ok(None);

@@ -996,7 +996,7 @@ struct JoinedFriendRestoreFixture {
     holder_addr: hub_net::IrohEndpointAddr,
     mailbox: crate::DefaultMailboxRoute,
     nonce: [u8; 32],
-    old_governance: Vec<hub_core::governance::RootGovernanceEnvelope>,
+    old_governance: Vec<hub_core::governance::GovernanceEnvelope>,
     /// The lost device's exported backup, when the fixture was asked for one.
     owner_backup: Option<Vec<u8>>,
 }

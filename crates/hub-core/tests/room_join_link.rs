@@ -10,8 +10,8 @@ use hub_core::{
         encode_canonical_body,
     },
     governance::{
-        DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
-        RootGovernanceUnsigned,
+        DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceRefs, GovernanceEnvelope,
+        GovernanceUnsigned,
     },
     ids::{
         AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId, RoomId,
@@ -77,7 +77,7 @@ fn space_topic() -> hub_core::ids::RoomScopeId {
 
 /// TH-36: the root-signed authorization of device `[7; 32]` of `account`, with `parents`
 /// parents. Its signature is a shape only.
-fn authorization(account: AccountId, parents: usize) -> RootGovernanceEnvelope {
+fn authorization(account: AccountId, parents: usize) -> GovernanceEnvelope {
     let payload = encode_canonical_body(&DeviceAuthorizedPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([7; 32]),
@@ -91,9 +91,9 @@ fn authorization(account: AccountId, parents: usize) -> RootGovernanceEnvelope {
     let parents = (0..parents)
         .map(|index| GovernanceOpId::from_bytes([u8::try_from(index).unwrap(); 32]))
         .collect();
-    RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-        version: WireVersion::new(),
-        unsigned: RootGovernanceUnsigned {
+    GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Root,
+        unsigned: GovernanceUnsigned {
             version: WireVersion::new(),
             governance_op_id: GovernanceOpId::from_bytes([12; 32]),
             id_body: GovernanceOpIdBody {
@@ -106,8 +106,8 @@ fn authorization(account: AccountId, parents: usize) -> RootGovernanceEnvelope {
                 action_payload: BoundedBytes::new(payload).unwrap(),
             },
         },
-        root_signature: Ed25519Signature::from_bytes([13; 64]),
-    })
+        signature: Ed25519Signature::from_bytes([13; 64]),
+    }
 }
 
 /// TH-36: a join request of `account` as its device would sign it. The signatures are shapes

@@ -2,7 +2,7 @@
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body},
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     hub_card::HubCard,
     ids::AccountId,
     manifest::{DeviceManifest, ManifestGovernanceProof},
@@ -246,7 +246,7 @@ pub(crate) fn validate_import(
     (
         hub_viewbase::ValidatedManifest,
         CryptographicallyVerifiedHubCard,
-        Vec<RootGovernanceEnvelope>,
+        Vec<GovernanceEnvelope>,
     ),
     ImportHubCardError,
 > {

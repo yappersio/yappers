@@ -8,7 +8,7 @@ use hub_core::{
     bounded::{BoundedString, BoundedVec},
     codec::decode_canonical_body,
     domain::{ProfileSet, SpaceDirectoryJoined},
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{DeviceId, IrohEndpointId, RoomId, RoomOperationId},
 };
 use hub_crypto::{
@@ -235,7 +235,7 @@ impl Fixture {
         generations
     }
 
-    fn append_governance(&self, operation: RootGovernanceEnvelope) {
+    fn append_governance(&self, operation: GovernanceEnvelope) {
         let loaded = load_governance(self.app().store(), self.account_id).unwrap();
         let mut operations = loaded.operations;
         operations.push(operation.clone());

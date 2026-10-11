@@ -2,7 +2,7 @@ use std::{fmt, time::Duration};
 
 use hub_core::{
     codec::decode_canonical_body,
-    governance::{DeviceAuthorizedPayload, GovernanceRefs, RootGovernanceEnvelope},
+    governance::{DeviceAuthorizedPayload, GovernanceRefs, GovernanceEnvelope},
     ids::{AccountId, GovernanceOpId, PairingSessionId},
     limits::ACTIVE_DEVICES,
     manifest::{DeviceManifest, DeviceRouteEnvelope},
@@ -26,7 +26,7 @@ const GOVERNANCE_PAGE_RECORDS: usize = 512;
 pub(crate) struct QuarantinedDeviceAuthorization {
     session_id: PairingSessionId,
     transcript_digest: PairingTranscriptDigest,
-    operation: RootGovernanceEnvelope,
+    operation: GovernanceEnvelope,
     manifest: DeviceManifest,
     governance: GovernanceSnapshot,
     initial_route: Option<DeviceRouteEnvelope>,
@@ -41,7 +41,7 @@ impl QuarantinedDeviceAuthorization {
         self.transcript_digest
     }
 
-    pub(crate) fn operation(&self) -> &RootGovernanceEnvelope {
+    pub(crate) fn operation(&self) -> &GovernanceEnvelope {
         &self.operation
     }
 
@@ -148,7 +148,7 @@ fn authorize_prepared_with_ttl(
 
 fn validated_manifest(
     output: &QuarantinedDeviceAuthorization,
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
 ) -> Result<ValidatedManifest, PairingRootAuthorizationError> {
     let mut catalog = ManifestCatalog::new();
     catalog.validate_and_insert(output.manifest(), operations)?;
@@ -200,7 +200,7 @@ impl fmt::Debug for RootLockGuard {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GovernanceSnapshot {
     frontier: Vec<GovernanceOpId>,
-    operations: Vec<RootGovernanceEnvelope>,
+    operations: Vec<GovernanceEnvelope>,
     complete: CompleteGovernance,
 }
 
@@ -209,7 +209,7 @@ impl GovernanceSnapshot {
         &self.frontier
     }
 
-    pub(crate) fn operations(&self) -> &[RootGovernanceEnvelope] {
+    pub(crate) fn operations(&self) -> &[GovernanceEnvelope] {
         &self.operations
     }
 
@@ -334,8 +334,8 @@ fn plan_authorization(
 pub(crate) fn selected_active_device_authorization(
     reduction: &GovernanceReduction,
     payload: &DeviceAuthorizedPayload,
-    current_operations: &[RootGovernanceEnvelope],
-) -> Result<Option<RootGovernanceEnvelope>, PairingRootAuthorizationError> {
+    current_operations: &[GovernanceEnvelope],
+) -> Result<Option<GovernanceEnvelope>, PairingRootAuthorizationError> {
     let Some(generation) = reduction
         .devices
         .iter()
@@ -377,8 +377,8 @@ pub(crate) fn selected_active_device_authorization(
 pub(crate) fn selected_authorization_for_proposal(
     reduction: &GovernanceReduction,
     proposal: &hub_core::pairing::PairingAuthorizationProposal,
-    current_operations: &[RootGovernanceEnvelope],
-) -> Result<Option<RootGovernanceEnvelope>, PairingRootAuthorizationError> {
+    current_operations: &[GovernanceEnvelope],
+) -> Result<Option<GovernanceEnvelope>, PairingRootAuthorizationError> {
     let Some(generation) = reduction
         .devices
         .iter()
@@ -458,7 +458,7 @@ pub(crate) fn approved_offer(
 
 fn output(
     proposal: &hub_core::pairing::PairingAuthorizationProposal,
-    operation: RootGovernanceEnvelope,
+    operation: GovernanceEnvelope,
     manifest: DeviceManifest,
     governance: GovernanceSnapshot,
 ) -> QuarantinedDeviceAuthorization {

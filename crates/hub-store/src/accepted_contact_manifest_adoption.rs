@@ -1,7 +1,7 @@
 //! Atomic accepted-contact manifest refresh adoption.
 
 use hub_core::{
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{AccountId, IrohEndpointId, ManifestId},
     manifest::{DeviceRouteEnvelope, derive_device_route_envelope_digest},
     peer_governance::PeerGovernanceFrontier,
@@ -147,7 +147,7 @@ impl Store {
         &self,
         local_account: AccountId,
         peer_account: AccountId,
-        governance: &[RootGovernanceEnvelope],
+        governance: &[GovernanceEnvelope],
         validated_manifest: &ValidatedManifest,
         verified_card: &CryptographicallyVerifiedHubCard,
         embedded_route: &DeviceRouteEnvelope,
@@ -192,7 +192,7 @@ impl Store {
         &self,
         local_account: AccountId,
         peer_account: AccountId,
-        governance: &[RootGovernanceEnvelope],
+        governance: &[GovernanceEnvelope],
         validated_manifest: &ValidatedManifest,
         verified_card: &CryptographicallyVerifiedHubCard,
         observed_now_ms: u64,
@@ -230,7 +230,7 @@ fn prepare_accepted_contact_adoption(
     store: &Store,
     local_account: AccountId,
     peer_account: AccountId,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
     validated_manifest: &ValidatedManifest,
     verified_card: &CryptographicallyVerifiedHubCard,
     observed_now_ms: u64,
@@ -252,7 +252,7 @@ fn prepare_accepted_contact_adoption_inner(
     store: &Store,
     local_account: AccountId,
     peer_account: AccountId,
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
     validated_manifest: &ValidatedManifest,
     verified_card: &CryptographicallyVerifiedHubCard,
     observed_now_ms: u64,
@@ -753,7 +753,7 @@ mod tests {
         device_sync::SyncHeads,
         document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
         governance::{
-            DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
+            DocumentIdBody, GovernanceRefs, OperationIdBody, GovernanceEnvelope, ScopeIdBody,
             SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
         },
         hub_card::HubCardUnsigned,
@@ -834,7 +834,7 @@ mod tests {
     struct PeerFixture {
         account: AccountId,
         current_device: DeviceKeyBundle,
-        governance: Vec<RootGovernanceEnvelope>,
+        governance: Vec<GovernanceEnvelope>,
         old_manifest: ValidatedManifest,
         old_card: CryptographicallyVerifiedHubCard,
         manifest: ValidatedManifest,
@@ -1060,7 +1060,7 @@ mod tests {
 
     fn validated_manifest(
         manifest: &DeviceManifest,
-        governance: &[RootGovernanceEnvelope],
+        governance: &[GovernanceEnvelope],
     ) -> ValidatedManifest {
         let mut catalog = ManifestCatalog::new();
         catalog.validate_and_insert(manifest, governance).unwrap();
@@ -1235,7 +1235,7 @@ mod tests {
         local: AccountId,
         peer: &PeerFixture,
         nonce: u8,
-        envelope: RootGovernanceEnvelope,
+        envelope: GovernanceEnvelope,
     ) -> crate::PeerGovernanceRefresh {
         use hub_core::peer_governance_exchange::{
             PeerGovernancePageUnsigned, PeerGovernanceRequestUnsigned,

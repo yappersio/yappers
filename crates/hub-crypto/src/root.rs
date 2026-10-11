@@ -3,7 +3,7 @@
 use std::fmt;
 
 use hub_core::{
-    governance::{RootGovernanceEnvelope, RootGovernanceUnsigned},
+    governance::{GovernanceEnvelope, GovernanceUnsigned},
     ids::AccountId,
     manifest::{DeviceManifestCheckpoint, DeviceManifestCheckpointUnsigned},
     wire::Ed25519PublicKey,
@@ -39,8 +39,8 @@ impl RootSigningKey {
 
     pub fn sign_governance(
         &self,
-        unsigned: RootGovernanceUnsigned,
-    ) -> Result<RootGovernanceEnvelope, CryptoError> {
+        unsigned: GovernanceUnsigned,
+    ) -> Result<GovernanceEnvelope, CryptoError> {
         if unsigned.id_body.account_id != self.account_id() {
             return Err(CryptoError::SigningIdentityMismatch);
         }

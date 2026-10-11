@@ -102,9 +102,9 @@ async fn stranger_endpoint() -> IrohEndpoint {
 /// The claimant's context with its first operation's root signature broken.
 fn unsigned_context(context: &AccountRecoveryContext) -> AccountRecoveryContext {
     let mut tampered = context.clone();
-    let mut signature = *tampered.governance[0].root_signature.as_bytes();
+    let mut signature = *tampered.governance[0].signature.as_bytes();
     signature[0] ^= 0xff;
-    tampered.governance[0].root_signature = Ed25519Signature::from_bytes(signature);
+    tampered.governance[0].signature = Ed25519Signature::from_bytes(signature);
     tampered
 }
 

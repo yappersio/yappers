@@ -17,7 +17,7 @@ use hub_core::{
         OperationCausalParents, ProfileSet, SpaceDirectoryJoined, SpaceDirectoryLeft,
     },
     governance::{
-        DomainOperationPayload, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, SignedOp,
+        DomainOperationPayload, GovernanceRefs, OperationIdBody, GovernanceEnvelope, SignedOp,
         SignedOpUnsigned, derive_operation_id,
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, OperationId, RoomId, RoomOperationId},
@@ -48,7 +48,7 @@ struct World {
     root: RootSigningKey,
     account_id: AccountId,
     keys: Vec<DeviceKeyBundle>,
-    governance_operations: Vec<RootGovernanceEnvelope>,
+    governance_operations: Vec<GovernanceEnvelope>,
     governance: CompleteGovernance,
     manifests: ManifestCatalog,
 }
@@ -60,7 +60,7 @@ impl World {
             .derive_root_signing_key()
             .unwrap();
         let keys: Vec<_> = (0..devices).map(|index| device_key(index + 1)).collect();
-        let mut governance_operations: Vec<RootGovernanceEnvelope> = Vec::new();
+        let mut governance_operations: Vec<GovernanceEnvelope> = Vec::new();
         for (height, key) in keys.iter().enumerate() {
             let parents = governance_operations
                 .last()

@@ -9,8 +9,8 @@ use hub_core::{
     },
     domain::ProfileDisplayName,
     governance::{
-        DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
-        RootGovernanceUnsigned, derive_governance_op_id,
+        DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceRefs, GovernanceEnvelope,
+        GovernanceUnsigned, derive_governance_op_id,
     },
     ids::{
         AccountId, CiphertextBlobHash, ContentId, DeviceId, GovernanceOpId, IrohEndpointId,
@@ -467,7 +467,7 @@ fn join_link_response_refused_kind() -> RoomScopedFrameKind {
 
 // ---- G11 peer account-authority exchange fixtures. ----
 
-fn root_envelope(account_id: AccountId, device_id: DeviceId, nonce: u8) -> RootGovernanceEnvelope {
+fn root_envelope(account_id: AccountId, device_id: DeviceId, nonce: u8) -> GovernanceEnvelope {
     let authorized = DeviceAuthorizedPayload {
         version: WireVersion::new(),
         device_id,
@@ -486,15 +486,15 @@ fn root_envelope(account_id: AccountId, device_id: DeviceId, nonce: u8) -> RootG
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&authorized).unwrap()).unwrap(),
     };
-    RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-        version: WireVersion::new(),
-        unsigned: RootGovernanceUnsigned {
+    GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Root,
+        unsigned: GovernanceUnsigned {
             version: WireVersion::new(),
             governance_op_id: derive_governance_op_id(&id_body).unwrap(),
             id_body,
         },
-        root_signature: Ed25519Signature::from_bytes([nonce; 64]),
-    })
+        signature: Ed25519Signature::from_bytes([nonce; 64]),
+    }
 }
 
 /// A structurally valid commitment. This module checks only per-page shape

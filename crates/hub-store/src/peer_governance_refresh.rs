@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use hub_core::{
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     ids::{
         AccountId, DeviceId, GovernanceOpId, ManifestId, PeerGovernanceClosureId,
         PeerGovernanceRequestId,
@@ -105,7 +105,7 @@ impl PreparedContactRefreshCleanup {
                     .expected
                     .as_deref()
                     .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
-                let staged: RootGovernanceEnvelope = decode_exact(raw)?;
+                let staged: GovernanceEnvelope = decode_exact(raw)?;
                 let Some(operation) = operations.get(&staged.unsigned.governance_op_id) else {
                     return Err(PeerGovernanceRefreshStoreError::InvalidEvidence);
                 };
@@ -814,7 +814,7 @@ fn abort_marker_in_write(
 fn prepare_staging_guards(
     read: &redb::ReadTransaction,
     marker: &PeerGovernanceRefresh,
-) -> Result<(Vec<RootGovernanceEnvelope>, Vec<RefreshRawGuard>), PeerGovernanceRefreshStoreError> {
+) -> Result<(Vec<GovernanceEnvelope>, Vec<RefreshRawGuard>), PeerGovernanceRefreshStoreError> {
     let table = read
         .open_table(schema::PEER_GOVERNANCE_STAGING)
         .map_err(StoreError::from)?;
@@ -848,7 +848,7 @@ fn prepare_staging_guards(
                 .try_into()
                 .map_err(|_| PeerGovernanceRefreshStoreError::Corrupt)?,
         );
-        let operation: RootGovernanceEnvelope = decode_exact(value.value())?;
+        let operation: GovernanceEnvelope = decode_exact(value.value())?;
         if operation.unsigned.governance_op_id != operation_id {
             return Err(PeerGovernanceRefreshStoreError::Corrupt);
         }
@@ -1166,7 +1166,7 @@ fn validate_page_continuity(
 fn evidence_set_hash(
     local: AccountId,
     peer: AccountId,
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
 ) -> Result<hub_core::ids::PeerGovernanceEvidenceSetHash, PeerGovernanceRefreshStoreError> {
     let entries = operations
         .iter()

@@ -5,7 +5,7 @@ use std::{
 
 use hub_core::{
     codec::encode_canonical_body,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     hub_card::{HubCard, HubCardUnsigned},
     ids::{DeviceId, GovernanceOpId, IrohEndpointId},
     manifest::{
@@ -734,7 +734,7 @@ async fn acquire_manifest_refresh_responder_permit()
 fn validate_manifest_lineage(
     historical: &DeviceManifest,
     current: &DeviceManifest,
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
 ) -> Result<(), ManifestRefreshNetworkError> {
     if historical.id_body.account_id != current.id_body.account_id {
         return Err(ManifestRefreshNetworkError::Unauthorized);
@@ -748,9 +748,9 @@ fn validate_manifest_lineage(
 }
 
 fn ancestor_closure(
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
     heads: &[GovernanceOpId],
-) -> Result<Vec<RootGovernanceEnvelope>, ManifestRefreshNetworkError> {
+) -> Result<Vec<GovernanceEnvelope>, ManifestRefreshNetworkError> {
     let by_id = operations
         .iter()
         .map(|operation| (operation.unsigned.governance_op_id, operation))
@@ -775,7 +775,7 @@ fn ancestor_closure(
 
 fn closure_body(
     manifest: &DeviceManifest,
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
     route_card: &HubCard,
 ) -> Result<ManifestRefreshClosureIdBody, ManifestRefreshNetworkError> {
     let evidence = ManifestRefreshEvidenceSetHashBody::new(
@@ -805,7 +805,7 @@ fn closure_body(
 fn paginate_response(
     request: &ManifestRefreshRequest,
     manifest: &DeviceManifest,
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
     route_card: HubCard,
     local_device: &DeviceKeyBundle,
     closure_id: hub_core::ids::ManifestRefreshClosureId,

@@ -15,7 +15,7 @@ use hub_core::{
     },
     governance::{
         DocumentIdBody, DomainOperationPayload, GovernanceRefs, OperationIdBody,
-        RootGovernanceEnvelope, ScopeIdBody, SignedOp, SignedOpUnsigned, derive_operation_id,
+        GovernanceEnvelope, ScopeIdBody, SignedOp, SignedOpUnsigned, derive_operation_id,
         derive_scope_id,
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
@@ -323,7 +323,7 @@ fn three_devices_converge_profile_and_block_after_empty_multi_peer_catch_up() {
     assert_eq!(rebuilt_a.account.snapshot(), direct.snapshot());
 }
 
-fn install_governance(app: &HubApp, operations: &[RootGovernanceEnvelope]) {
+fn install_governance(app: &HubApp, operations: &[GovernanceEnvelope]) {
     let mut frontier = Vec::new();
     for operation in operations {
         frontier = app

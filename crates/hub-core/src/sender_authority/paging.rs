@@ -1,7 +1,7 @@
 use std::{ops::Range, sync::Arc};
 
 use crate::{
-    codec::encode_canonical_body, frame::FRAME_HEADER_LEN, governance::RootGovernanceEnvelope,
+    codec::encode_canonical_body, frame::FRAME_HEADER_LEN, governance::GovernanceEnvelope,
     ids::GovernanceOpId, manifest_authority::ManifestAuthorityCommitment,
     manifest_authority_closure::ManifestAuthorityClosureSource, wire::WireVersion,
 };
@@ -50,7 +50,7 @@ struct ExpectedEvidence {
     commitment: ManifestAuthorityCommitment,
     next_page_index: u32,
     previous_operation: Option<GovernanceOpId>,
-    closure: Vec<RootGovernanceEnvelope>,
+    closure: Vec<GovernanceEnvelope>,
     closure_bytes: usize,
     complete: bool,
 }

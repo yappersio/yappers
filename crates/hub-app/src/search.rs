@@ -258,7 +258,7 @@ fn validate_local_manifest(
 
 fn validate_manifest(
     manifest: &DeviceManifest,
-    governance: &[hub_core::governance::RootGovernanceEnvelope],
+    governance: &[hub_core::governance::GovernanceEnvelope],
 ) -> Result<ValidatedManifest, ProfileSearchError> {
     let mut catalog = ManifestCatalog::new();
     catalog.validate_and_insert(manifest, governance)?;
@@ -849,7 +849,7 @@ mod tests {
     struct AccountFixture {
         root: RootSigningKey,
         device: DeviceKeyBundle,
-        authorization: hub_core::governance::RootGovernanceEnvelope,
+        authorization: hub_core::governance::GovernanceEnvelope,
         endpoint_secret: IrohEndpointSecret,
     }
 

@@ -2,7 +2,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
-        DeviceRevokedPayload, GovernanceOpIdBody, RootGovernanceEnvelope, RootGovernanceUnsigned,
+        DeviceRevokedPayload, GovernanceOpIdBody, GovernanceEnvelope, GovernanceUnsigned,
         derive_governance_op_id,
     },
     ids::{
@@ -25,7 +25,7 @@ use hub_core::{
     wire::{Ed25519Signature, GovernanceActionKind, PeerGovernanceRequestNonce, WireVersion},
 };
 
-fn envelope(peer_account: AccountId, marker: u8) -> RootGovernanceEnvelope {
+fn envelope(peer_account: AccountId, marker: u8) -> GovernanceEnvelope {
     let revoked = DeviceRevokedPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([marker; 32]),
@@ -42,18 +42,18 @@ fn envelope(peer_account: AccountId, marker: u8) -> RootGovernanceEnvelope {
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&revoked).unwrap()).unwrap(),
     };
-    RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-        version: WireVersion::new(),
-        unsigned: RootGovernanceUnsigned {
+    GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Root,
+        unsigned: GovernanceUnsigned {
             version: WireVersion::new(),
             governance_op_id: derive_governance_op_id(&id_body).unwrap(),
             id_body,
         },
-        root_signature: Ed25519Signature::from_bytes([marker + 10; 64]),
-    })
+        signature: Ed25519Signature::from_bytes([marker + 10; 64]),
+    }
 }
 
-fn closure() -> (PeerGovernanceClosureIdBody, Vec<RootGovernanceEnvelope>) {
+fn closure() -> (PeerGovernanceClosureIdBody, Vec<GovernanceEnvelope>) {
     let local_account = AccountId::from_bytes([1; 32]);
     let peer_account = AccountId::from_bytes([2; 32]);
     let mut envelopes = vec![envelope(peer_account, 3), envelope(peer_account, 4)];
@@ -102,7 +102,7 @@ fn request(closure: &PeerGovernanceClosureIdBody) -> PeerGovernanceRequest {
 fn page(
     request: &PeerGovernanceRequest,
     closure: &PeerGovernanceClosureIdBody,
-    envelopes: Vec<RootGovernanceEnvelope>,
+    envelopes: Vec<GovernanceEnvelope>,
     complete: bool,
 ) -> PeerGovernancePage {
     let unsigned = PeerGovernancePageUnsigned {

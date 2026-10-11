@@ -2,7 +2,7 @@ use hub_core::{
     codec::encode_canonical_body,
     governance::{
         DeviceAuthorizedPayload, GovernanceActionPayload, GovernanceOpIdBody, GovernanceRefs,
-        RootGovernanceUnsigned, derive_governance_op_id,
+        GovernanceUnsigned, derive_governance_op_id,
     },
     ids::{IrohEndpointId, MailboxInboxId, OperationId},
     manifest::{
@@ -45,7 +45,7 @@ fn manifest_proof_rejects_root_checkpoint_and_nested_authorization_key_tamper() 
 
     let mut root_tamper = fixture.proof.clone();
     let mut operations = root_tamper.governance_operations.into_inner();
-    operations[0].root_signature = tampered_signature(operations[0].root_signature);
+    operations[0].signature = tampered_signature(operations[0].signature);
     root_tamper.governance_operations = GovernanceProofOperations::new(operations).unwrap();
     assert_eq!(
         verify_manifest_governance_proof(&root_tamper).unwrap_err(),
@@ -307,7 +307,7 @@ fn checkpoint_unsigned(manifest: &DeviceManifest) -> DeviceManifestCheckpointUns
 fn sign_authorize_payload(
     root: &RootSigningKey,
     payload: DeviceAuthorizedPayload,
-) -> hub_core::governance::RootGovernanceEnvelope {
+) -> hub_core::governance::GovernanceEnvelope {
     let id_body = GovernanceOpIdBody {
         version: WireVersion::new(),
         account_id: root.account_id(),
@@ -318,7 +318,7 @@ fn sign_authorize_payload(
         action_payload: GovernanceActionPayload::new(encode_canonical_body(&payload).unwrap())
             .unwrap(),
     };
-    root.sign_governance(RootGovernanceUnsigned {
+    root.sign_governance(GovernanceUnsigned {
         version: WireVersion::new(),
         governance_op_id: derive_governance_op_id(&id_body).unwrap(),
         id_body,

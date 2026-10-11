@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use hub_core::{
     codec::decode_canonical_body,
-    governance::{DeviceRevokedWithLanesPayload, RootGovernanceEnvelope},
+    governance::{DeviceRevokedWithLanesPayload, GovernanceEnvelope},
     ids::{AccountId, GovernanceOpId},
     relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
     relationship_smt::{RelationshipLaneFreezeOpening, RelationshipLaneMap},
@@ -42,7 +42,7 @@ pub struct RelationshipFreezePublication {
 }
 
 pub struct AppendRevokeWithManifestAndFreezesInput<'a> {
-    pub operation: &'a RootGovernanceEnvelope,
+    pub operation: &'a GovernanceEnvelope,
     pub expected_frontier: &'a [GovernanceOpId],
     pub manifest: &'a ValidatedManifest,
     pub account_evidence: &'a PreparedRevokeAccountEvidence,
@@ -52,7 +52,7 @@ pub struct AppendRevokeWithManifestAndFreezesInput<'a> {
 impl Store {
     pub fn append_governance_with_manifest(
         &self,
-        operation: &RootGovernanceEnvelope,
+        operation: &GovernanceEnvelope,
         expected_frontier: &[GovernanceOpId],
         manifest: &ValidatedManifest,
     ) -> Result<GovernanceManifestCommit, GovernanceManifestCommitError> {
@@ -73,7 +73,7 @@ impl Store {
 
     pub fn merge_governance_with_manifest(
         &self,
-        operations: &[RootGovernanceEnvelope],
+        operations: &[GovernanceEnvelope],
         manifest: &ValidatedManifest,
     ) -> Result<GovernanceManifestCommit, GovernanceManifestCommitError> {
         let value = manifest.manifest();
@@ -194,7 +194,7 @@ fn validate_revoke_account_evidence(
 }
 
 fn validate_freeze_publications(
-    operation: &RootGovernanceEnvelope,
+    operation: &GovernanceEnvelope,
     relationship_publications: &[RelationshipFreezePublication],
 ) -> Result<DeviceRevokedWithLanesPayload, GovernanceManifestCommitError> {
     if operation.unsigned.id_body.action_kind != GovernanceActionKind::REVOKE_WITH_LANES {
@@ -331,7 +331,7 @@ fn configure_write(write: &mut redb::WriteTransaction) -> Result<(), StoreError>
 }
 
 fn validate_manifest_frontier(
-    operation: &RootGovernanceEnvelope,
+    operation: &GovernanceEnvelope,
     frontier: &[GovernanceOpId],
     manifest: &ValidatedManifest,
 ) -> Result<(), GovernanceManifestCommitError> {

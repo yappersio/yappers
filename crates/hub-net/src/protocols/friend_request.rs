@@ -4,7 +4,7 @@ use hub_core::{
     codec::encode_canonical_body,
     frame::FRAME_HEADER_LEN,
     friend::{FriendDecisionBody, FriendRequestBody, ReceiptBody},
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES,
     limits::{
         ARTIFACT_AUTHORITY_SESSION_BYTES, FRIEND_REQUEST_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES,
@@ -722,7 +722,7 @@ impl<'a> ManifestAuthorityPageReader<'a> {
 
 fn reserve_authority_closure_bytes(
     current: usize,
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
     claimed: usize,
 ) -> Result<usize, FrameIoError> {
     envelopes.iter().try_fold(current, |total, envelope| {
@@ -774,8 +774,8 @@ mod authority_page_tests {
         bounded::{BoundedBytes, BoundedVec},
         codec::encode_canonical_body,
         governance::{
-            DeviceRevokedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
-            RootGovernanceUnsigned, derive_governance_op_id,
+            DeviceRevokedPayload, GovernanceOpIdBody, GovernanceRefs, GovernanceEnvelope,
+            GovernanceUnsigned, derive_governance_op_id,
         },
         ids::{AccountId, DeviceId, ManifestId, PacketId},
         manifest_authority::{
@@ -799,7 +799,7 @@ mod authority_page_tests {
     const DEVICE: DeviceId = DeviceId::from_bytes([2; 32]);
     const MANIFEST: ManifestId = ManifestId::from_bytes([3; 32]);
 
-    fn envelope() -> RootGovernanceEnvelope {
+    fn envelope() -> GovernanceEnvelope {
         let payload = DeviceRevokedPayload {
             version: WireVersion::new(),
             device_id: DEVICE,
@@ -816,15 +816,15 @@ mod authority_page_tests {
             action_schema_version: 1,
             action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };
-        RootGovernanceEnvelope::Root(hub_core::governance::GovernanceEnvelopeFields {
-            version: WireVersion::new(),
-            unsigned: RootGovernanceUnsigned {
+        GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Root,
+            unsigned: GovernanceUnsigned {
                 version: WireVersion::new(),
                 governance_op_id: derive_governance_op_id(&id_body).unwrap(),
                 id_body,
             },
-            root_signature: Ed25519Signature::from_bytes([4; 64]),
-        })
+            signature: Ed25519Signature::from_bytes([4; 64]),
+        }
     }
 
     fn carrier_and_page() -> (ManifestAuthorityCarrier, ManifestAuthorityPage) {

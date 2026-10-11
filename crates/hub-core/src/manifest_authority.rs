@@ -11,7 +11,7 @@ use crate::{
         encode_canonical_body, private,
     },
     frame::FRAME_HEADER_LEN,
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     hub_card_governance_bootstrap::{
         MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES,
         MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS,
@@ -30,7 +30,7 @@ use crate::{
 };
 
 pub type ManifestAuthorityPageEnvelopes =
-    BoundedVec<RootGovernanceEnvelope, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES>;
+    BoundedVec<GovernanceEnvelope, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES>;
 pub type ManifestAuthorityEvidenceEntries =
     BoundedVec<ManifestAuthorityEvidenceEntry, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS>;
 
@@ -125,7 +125,7 @@ pub struct ManifestAuthorityEvidenceSetBody {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssembledManifestAuthority {
     pub binding: ManifestAuthorityBinding,
-    pub envelopes: Vec<RootGovernanceEnvelope>,
+    pub envelopes: Vec<GovernanceEnvelope>,
 }
 
 impl ManifestAuthorityCommitment {
@@ -147,7 +147,7 @@ impl ManifestAuthorityCommitment {
 
     pub fn from_manifest_and_envelopes(
         manifest: &crate::manifest::DeviceManifest,
-        envelopes: &[RootGovernanceEnvelope],
+        envelopes: &[GovernanceEnvelope],
     ) -> Result<Self, ManifestAuthorityShapeError> {
         let envelope_refs = envelopes.iter().collect::<Vec<_>>();
         Self::from_manifest_and_envelope_refs(manifest, &envelope_refs)
@@ -155,7 +155,7 @@ impl ManifestAuthorityCommitment {
 
     pub fn from_manifest_and_envelope_refs(
         manifest: &crate::manifest::DeviceManifest,
-        envelopes: &[&RootGovernanceEnvelope],
+        envelopes: &[&GovernanceEnvelope],
     ) -> Result<Self, ManifestAuthorityShapeError> {
         manifest
             .validate_integrity()
@@ -185,7 +185,7 @@ impl ManifestAuthorityCommitment {
 
     pub fn validate_envelopes(
         &self,
-        envelopes: &[RootGovernanceEnvelope],
+        envelopes: &[GovernanceEnvelope],
     ) -> Result<(), ManifestAuthorityShapeError> {
         self.validate_shape()?;
         if envelopes.len() != self.operation_count as usize
@@ -511,7 +511,7 @@ impl ManifestAuthorityPage {
 impl ManifestAuthorityEvidenceSetBody {
     pub fn from_envelopes(
         account_id: AccountId,
-        envelopes: &[RootGovernanceEnvelope],
+        envelopes: &[GovernanceEnvelope],
     ) -> Result<Self, ManifestAuthorityShapeError> {
         let envelope_refs = envelopes.iter().collect::<Vec<_>>();
         Self::from_envelope_refs(account_id, &envelope_refs)
@@ -519,7 +519,7 @@ impl ManifestAuthorityEvidenceSetBody {
 
     pub fn from_envelope_refs(
         account_id: AccountId,
-        envelopes: &[&RootGovernanceEnvelope],
+        envelopes: &[&GovernanceEnvelope],
     ) -> Result<Self, ManifestAuthorityShapeError> {
         if !valid_envelope_refs(account_id, envelopes) {
             return Err(ManifestAuthorityShapeError::InvalidEvidenceSet);
@@ -603,7 +603,7 @@ pub fn assemble_manifest_authority_pages(
         if let (Some(previous), Some(next)) = (
             envelopes
                 .last()
-                .map(|value: &RootGovernanceEnvelope| value.unsigned.governance_op_id),
+                .map(|value: &GovernanceEnvelope| value.unsigned.governance_op_id),
             page.envelopes
                 .as_slice()
                 .first()
@@ -658,7 +658,7 @@ pub fn assemble_manifest_authority_pages(
 
 pub fn paginate_manifest_authority_pages(
     carrier: &ManifestAuthorityCarrier,
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Result<Vec<ManifestAuthorityPage>, ManifestAuthorityShapeError> {
     carrier.validate_shape()?;
     if !carrier.requires_pages() {
@@ -710,7 +710,7 @@ pub fn paginate_manifest_authority_pages(
 fn validate_generated_manifest_authority_pages(
     carrier: &ManifestAuthorityCarrier,
     pages: &[ManifestAuthorityPage],
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Result<(), ManifestAuthorityShapeError> {
     carrier.validate_shape()?;
     if !carrier.requires_pages() || pages.is_empty() {
@@ -812,7 +812,7 @@ fn validate_generated_manifest_authority_pages(
 
 fn page_accepts_next_envelope(
     page: &ManifestAuthorityPage,
-    next_envelope: &RootGovernanceEnvelope,
+    next_envelope: &GovernanceEnvelope,
 ) -> bool {
     if page.envelopes.len() == MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES {
         return false;
@@ -851,7 +851,7 @@ pub fn derive_receipt_authority_subject_id(
 
 pub fn derive_manifest_authority_evidence_set_hash(
     account_id: AccountId,
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Result<ManifestAuthorityEvidenceSetHash, ManifestAuthorityShapeError> {
     let envelope_refs = envelopes.iter().collect::<Vec<_>>();
     derive_manifest_authority_evidence_set_hash_refs(account_id, &envelope_refs)
@@ -859,7 +859,7 @@ pub fn derive_manifest_authority_evidence_set_hash(
 
 pub fn derive_manifest_authority_evidence_set_hash_refs(
     account_id: AccountId,
-    envelopes: &[&RootGovernanceEnvelope],
+    envelopes: &[&GovernanceEnvelope],
 ) -> Result<ManifestAuthorityEvidenceSetHash, ManifestAuthorityShapeError> {
     let body = ManifestAuthorityEvidenceSetBody::from_envelope_refs(account_id, envelopes)?;
     body.validate_shape()?;
@@ -871,7 +871,7 @@ pub fn derive_manifest_authority_evidence_set_hash_refs(
 }
 
 pub fn derive_manifest_authority_envelope_digest(
-    envelope: &RootGovernanceEnvelope,
+    envelope: &GovernanceEnvelope,
 ) -> Result<ManifestAuthorityEnvelopeDigest, ManifestAuthorityShapeError> {
     envelope
         .validate_integrity()
@@ -884,14 +884,14 @@ pub fn derive_manifest_authority_envelope_digest(
 }
 
 pub fn derive_manifest_authority_aggregate_closure_byte_count(
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Result<u32, ManifestAuthorityShapeError> {
     let envelope_refs = envelopes.iter().collect::<Vec<_>>();
     derive_manifest_authority_aggregate_closure_byte_count_refs(&envelope_refs)
 }
 
 pub fn derive_manifest_authority_aggregate_closure_byte_count_refs(
-    envelopes: &[&RootGovernanceEnvelope],
+    envelopes: &[&GovernanceEnvelope],
 ) -> Result<u32, ManifestAuthorityShapeError> {
     let bytes = envelopes.iter().try_fold(0usize, |total, envelope| {
         total
@@ -910,7 +910,7 @@ pub fn derive_manifest_authority_aggregate_closure_byte_count_refs(
 
 fn validate_exact_ancestor_closure(
     target_heads: &[GovernanceOpId],
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
 ) -> Result<(), ManifestAuthorityShapeError> {
     let envelope_refs = envelopes.iter().collect::<Vec<_>>();
     validate_exact_ancestor_closure_refs(target_heads, &envelope_refs)
@@ -918,7 +918,7 @@ fn validate_exact_ancestor_closure(
 
 fn validate_exact_ancestor_closure_refs(
     target_heads: &[GovernanceOpId],
-    envelopes: &[&RootGovernanceEnvelope],
+    envelopes: &[&GovernanceEnvelope],
 ) -> Result<(), ManifestAuthorityShapeError> {
     if !valid_heads(target_heads) {
         return Err(ManifestAuthorityShapeError::InvalidClosure);
@@ -950,12 +950,12 @@ fn valid_heads(heads: &[GovernanceOpId]) -> bool {
         && heads.windows(2).all(|pair| pair[0] < pair[1])
 }
 
-fn valid_envelopes(account_id: AccountId, envelopes: &[RootGovernanceEnvelope]) -> bool {
+fn valid_envelopes(account_id: AccountId, envelopes: &[GovernanceEnvelope]) -> bool {
     let envelope_refs = envelopes.iter().collect::<Vec<_>>();
     valid_envelope_refs(account_id, &envelope_refs)
 }
 
-fn valid_envelope_refs(account_id: AccountId, envelopes: &[&RootGovernanceEnvelope]) -> bool {
+fn valid_envelope_refs(account_id: AccountId, envelopes: &[&GovernanceEnvelope]) -> bool {
     !envelopes.is_empty()
         && envelopes.len() <= MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS
         && envelopes
@@ -1064,8 +1064,8 @@ mod tests {
         bounded::{BoundedBytes, BoundedVec},
         codec::encode_canonical_body,
         governance::{
-            DeviceAuthorizedPayload, GovernanceOpIdBody, RootGovernanceEnvelope,
-            RootGovernanceUnsigned, derive_governance_op_id,
+            DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceEnvelope,
+            GovernanceUnsigned, derive_governance_op_id,
         },
         ids::{
             AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
@@ -1091,7 +1091,7 @@ mod tests {
 
     fn fixture() -> (
         DeviceManifest,
-        RootGovernanceEnvelope,
+        GovernanceEnvelope,
         ManifestAuthorityBindingUnsigned,
     ) {
         let version = WireVersion::new();
@@ -1118,15 +1118,16 @@ mod tests {
             action_schema_version: 1,
             action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };
-        let operation = RootGovernanceEnvelope::Root(crate::governance::GovernanceEnvelopeFields {
+        let operation = GovernanceEnvelope {
+        signer: crate::governance::GovernanceSigner::Root,
             version,
-            unsigned: RootGovernanceUnsigned {
+            unsigned: GovernanceUnsigned {
                 version,
                 governance_op_id: derive_governance_op_id(&id_body).unwrap(),
                 id_body,
             },
-            root_signature: Ed25519Signature::from_bytes([8; 64]),
-        });
+            signature: Ed25519Signature::from_bytes([8; 64]),
+        };
         let manifest_body = ManifestIdBody {
             version,
             account_id,
@@ -1442,7 +1443,7 @@ mod tests {
         device_id: DeviceId,
         parent: GovernanceOpId,
         logical_height: u64,
-    ) -> RootGovernanceEnvelope {
+    ) -> GovernanceEnvelope {
         let version = WireVersion::new();
         let payload = DeviceAuthorizedPayload {
             version,
@@ -1462,14 +1463,15 @@ mod tests {
             action_schema_version: 1,
             action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };
-        RootGovernanceEnvelope::Root(crate::governance::GovernanceEnvelopeFields {
+        GovernanceEnvelope {
+        signer: crate::governance::GovernanceSigner::Root,
             version,
-            unsigned: RootGovernanceUnsigned {
+            unsigned: GovernanceUnsigned {
                 version,
                 governance_op_id: derive_governance_op_id(&id_body).unwrap(),
                 id_body,
             },
-            root_signature: Ed25519Signature::from_bytes([8; 64]),
-        })
+            signature: Ed25519Signature::from_bytes([8; 64]),
+        }
     }
 }

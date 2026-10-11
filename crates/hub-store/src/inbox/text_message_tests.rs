@@ -9,7 +9,7 @@ use hub_core::{
     bounded::BoundedVec,
     device_sync::SyncHeads,
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{
         AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId,
         OperationId, RelationshipEventId,
@@ -58,7 +58,7 @@ struct Fixture {
     receiver_account: AccountId,
     sender: DeviceKeyBundle,
     sender_root: RootSigningKey,
-    sender_governance: Vec<RootGovernanceEnvelope>,
+    sender_governance: Vec<GovernanceEnvelope>,
     receiver: DeviceKeyBundle,
     sender_manifest: DeviceManifest,
     receiver_manifest: DeviceManifest,
@@ -102,7 +102,7 @@ impl Fixture {
         }
     }
 
-    fn governance_after_sender_revoke(&self) -> Vec<RootGovernanceEnvelope> {
+    fn governance_after_sender_revoke(&self) -> Vec<GovernanceEnvelope> {
         let replacement = DeviceKeyBundle::generate(1, &mut PatternEntropy(130)).unwrap();
         let authorization = self
             .sender_root

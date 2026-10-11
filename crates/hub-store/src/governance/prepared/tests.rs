@@ -1,5 +1,5 @@
 ﻿use hub_core::{
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{GovernanceRefs, GovernanceEnvelope},
     ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
@@ -29,10 +29,10 @@ impl EntropySource for ScriptEntropy {
 
 struct Fixture {
     root: RootSigningKey,
-    authorize_a: RootGovernanceEnvelope,
-    authorize_b: RootGovernanceEnvelope,
-    wrong_height: RootGovernanceEnvelope,
-    nested_after_wrong_height: RootGovernanceEnvelope,
+    authorize_a: GovernanceEnvelope,
+    authorize_b: GovernanceEnvelope,
+    wrong_height: GovernanceEnvelope,
+    nested_after_wrong_height: GovernanceEnvelope,
 }
 
 impl Fixture {
@@ -80,11 +80,11 @@ impl Fixture {
         }
     }
 
-    fn base(&self) -> Vec<RootGovernanceEnvelope> {
+    fn base(&self) -> Vec<GovernanceEnvelope> {
         vec![self.authorize_a.clone()]
     }
 
-    fn descendant(&self) -> Vec<RootGovernanceEnvelope> {
+    fn descendant(&self) -> Vec<GovernanceEnvelope> {
         vec![self.authorize_a.clone(), self.authorize_b.clone()]
     }
 }
@@ -111,7 +111,7 @@ fn authorize(
     mailbox: MailboxInboxId,
     parents: Vec<GovernanceOpId>,
     logical_height: u64,
-) -> RootGovernanceEnvelope {
+) -> GovernanceEnvelope {
     root.authorize_device(
         device,
         IrohEndpointId::from_bytes([endpoint; 32]),
@@ -122,7 +122,7 @@ fn authorize(
     .unwrap()
 }
 
-fn ids(operations: &[RootGovernanceEnvelope]) -> Vec<GovernanceOpId> {
+fn ids(operations: &[GovernanceEnvelope]) -> Vec<GovernanceOpId> {
     let governance = hub_viewbase::validate_complete_governance(
         operations[0].unsigned.id_body.account_id,
         operations,
@@ -138,7 +138,7 @@ fn ids(operations: &[RootGovernanceEnvelope]) -> Vec<GovernanceOpId> {
         .to_vec()
 }
 
-fn authority(operations: &[RootGovernanceEnvelope]) -> GovernanceAuthoritySnapshot {
+fn authority(operations: &[GovernanceEnvelope]) -> GovernanceAuthoritySnapshot {
     hub_viewbase::validate_complete_governance(
         operations[0].unsigned.id_body.account_id,
         operations,
@@ -150,7 +150,7 @@ fn authority(operations: &[RootGovernanceEnvelope]) -> GovernanceAuthoritySnapsh
 
 fn prepare_full_closure_capability(
     store: &Store,
-    operations: &[RootGovernanceEnvelope],
+    operations: &[GovernanceEnvelope],
 ) -> PreparedFullClosure {
     let read = store.database().begin_read().unwrap();
     prepare_full_closure_in_read(&read, operations, &ids(operations)).unwrap()
@@ -165,7 +165,7 @@ fn apply_full_closure_with_injected_abort(
     Err(GovernanceDeltaApplyError::InjectedWriteFault)
 }
 
-fn install(store: &Store, operations: &[RootGovernanceEnvelope]) {
+fn install(store: &Store, operations: &[GovernanceEnvelope]) {
     let prepared = store
         .governance()
         .prepare_install_closure(operations, &ids(operations))
@@ -183,7 +183,7 @@ struct GovernanceBytes {
     references: Vec<Option<Vec<u8>>>,
 }
 
-fn governance_bytes(store: &Store, operations: &[RootGovernanceEnvelope]) -> GovernanceBytes {
+fn governance_bytes(store: &Store, operations: &[GovernanceEnvelope]) -> GovernanceBytes {
     let account_id = operations[0].unsigned.id_body.account_id;
     let read = store.database().begin_read().unwrap();
     let frontiers = read.open_table(schema::GOVERNANCE_FRONTIER).unwrap();
@@ -234,7 +234,7 @@ fn governance_bytes(store: &Store, operations: &[RootGovernanceEnvelope]) -> Gov
 }
 
 fn rejected_closure_does_not_mutate_or_damage_reopen(
-    closure: &[RootGovernanceEnvelope],
+    closure: &[GovernanceEnvelope],
     expected_frontier: &[GovernanceOpId],
 ) {
     let temp = tempfile::tempdir().unwrap();

@@ -1,7 +1,7 @@
 use hub_core::{
     codec::encode_canonical_body,
     frame::FRAME_HEADER_LEN,
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     hub_card::HubCard,
     hub_card_governance_bootstrap::{
         HubCardGovernanceBootstrapAnchor, HubCardGovernanceBootstrapPage,
@@ -285,7 +285,7 @@ fn encoded_frame_bytes(
 
 fn reserve_closure_bytes(
     current: usize,
-    envelopes: &[RootGovernanceEnvelope],
+    envelopes: &[GovernanceEnvelope],
     claimed: usize,
 ) -> Result<usize, HubCardGovernanceBootstrapResponseBuildError> {
     envelopes.iter().try_fold(current, |total, envelope| {

@@ -183,7 +183,7 @@ use std::{
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    governance::{DeviceAuthorizedPayload, RootGovernanceEnvelope},
+    governance::{DeviceAuthorizedPayload, GovernanceEnvelope},
     ids::{AccountId, DeviceId, RoomId, RoomOperationId, RoomScopeId},
     limits::{ALLOWED_CLOCK_SKEW_MS, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS},
     message::MessageType,
@@ -1675,9 +1675,9 @@ pub(super) fn sign_link_request(
 /// The root-signed `AUTHORIZE` of `device` among `governance`: the one that
 /// names its id, generation and signing key.
 fn own_device_authorization(
-    governance: &[RootGovernanceEnvelope],
+    governance: &[GovernanceEnvelope],
     device: &DeviceKeyBundle,
-) -> Option<RootGovernanceEnvelope> {
+) -> Option<GovernanceEnvelope> {
     governance
         .iter()
         .find(|operation| {

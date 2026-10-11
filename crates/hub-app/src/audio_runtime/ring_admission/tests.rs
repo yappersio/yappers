@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hub_core::governance::{GovernanceRefs, RootGovernanceEnvelope};
+use hub_core::governance::{GovernanceRefs, GovernanceEnvelope};
 use hub_net::IrohSecretKey;
 
 use super::*;
@@ -90,7 +90,7 @@ fn import_card(holder: &Identity, account: &Identity) {
 }
 
 /// `account`'s root authorizes `device`, its next governance record.
-fn authorize(account: &Identity, device: &DeviceKeyBundle, marker: u8) -> RootGovernanceEnvelope {
+fn authorize(account: &Identity, device: &DeviceKeyBundle, marker: u8) -> GovernanceEnvelope {
     let current = account.authority();
     let manifest = &current.manifest().id_body;
     account

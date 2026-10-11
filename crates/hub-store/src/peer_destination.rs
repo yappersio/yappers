@@ -566,7 +566,7 @@ pub enum PeerDestinationStoreError {
 #[cfg(test)]
 mod tests {
     use hub_core::{
-        governance::{GovernanceRefs, RootGovernanceEnvelope},
+        governance::{GovernanceRefs, GovernanceEnvelope},
         hub_card::HubCardUnsigned,
         ids::MailboxInboxId,
         manifest::{
@@ -598,7 +598,7 @@ mod tests {
         device: DeviceKeyBundle,
         endpoint: IrohEndpointId,
         mailbox: MailboxInboxId,
-        governance: Vec<RootGovernanceEnvelope>,
+        governance: Vec<GovernanceEnvelope>,
         manifest: ValidatedManifest,
     }
 
@@ -703,7 +703,7 @@ mod tests {
                 .unwrap();
         }
 
-        fn advanced_governance(&self) -> Vec<RootGovernanceEnvelope> {
+        fn advanced_governance(&self) -> Vec<GovernanceEnvelope> {
             let second = DeviceKeyBundle::generate(1, &mut PatternEntropy(50)).unwrap();
             let authorize = self
                 .root

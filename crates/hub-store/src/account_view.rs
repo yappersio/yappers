@@ -4,7 +4,7 @@ use hub_core::{
     account_view::AccountViewCheckpoint,
     codec::{decode_canonical_body, encode_canonical_body},
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
-    governance::{RootGovernanceEnvelope, SignedOp},
+    governance::{GovernanceEnvelope, SignedOp},
     ids::{AccountId, DeviceId, DocumentId, GovernanceOpId, OperationId, PacketId},
     manifest::DeviceManifest,
     peer_governance::{
@@ -184,7 +184,7 @@ pub struct AccountViewDocumentEvidence {
 pub struct AccountViewPeerGovernanceEvidence {
     pub peer_account: AccountId,
     pub frontier: Option<PeerGovernanceFrontier>,
-    pub operations: Vec<RootGovernanceEnvelope>,
+    pub operations: Vec<GovernanceEnvelope>,
     pub manifests: Vec<DeviceManifest>,
 }
 
@@ -208,7 +208,7 @@ pub struct UntrustedAccountViewEvidence {
     account_id: AccountId,
     publication: Option<RelationshipPublication>,
     governance_frontier: Vec<GovernanceOpId>,
-    governance: Vec<RootGovernanceEnvelope>,
+    governance: Vec<GovernanceEnvelope>,
     sources: Vec<AccountViewSourceChainEvidence>,
     manifests: Vec<DeviceManifest>,
     documents: Vec<AccountViewDocumentEvidence>,
@@ -233,7 +233,7 @@ impl UntrustedAccountViewEvidence {
     pub fn governance_frontier(&self) -> &[GovernanceOpId] {
         &self.governance_frontier
     }
-    pub fn governance(&self) -> &[RootGovernanceEnvelope] {
+    pub fn governance(&self) -> &[GovernanceEnvelope] {
         &self.governance
     }
     pub fn sources(&self) -> &[AccountViewSourceChainEvidence] {
@@ -583,7 +583,7 @@ pub struct AccountViewRepository<'store> {
 pub struct CurrentAccountProjectionSource {
     pub checkpoint: Option<AccountViewCheckpoint>,
     pub governance_frontier: Vec<GovernanceOpId>,
-    pub governance_operations: Vec<RootGovernanceEnvelope>,
+    pub governance_operations: Vec<GovernanceEnvelope>,
 }
 
 pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
@@ -2327,7 +2327,7 @@ mod audit_tests {
             TrustedRelationshipLaneHeads, derive_account_view_id,
         },
         bounded::BoundedVec,
-        governance::{GovernanceRefs, RootGovernanceEnvelope},
+        governance::{GovernanceRefs, GovernanceEnvelope},
         ids::{AccountId, IrohEndpointId, MailboxInboxId},
         relationship_store::RelationshipQuarantineFrontier,
         view::SpaceDirectoryViews,
@@ -2415,7 +2415,7 @@ mod audit_tests {
         }
     }
 
-    fn validated_manifest(operations: &[RootGovernanceEnvelope]) -> ValidatedManifest {
+    fn validated_manifest(operations: &[GovernanceEnvelope]) -> ValidatedManifest {
         let authority =
             validate_complete_governance(operations[0].unsigned.id_body.account_id, operations)
                 .unwrap()

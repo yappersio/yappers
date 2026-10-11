@@ -9,7 +9,7 @@ use hub_app::{
     SameAccountManifestRefreshError,
 };
 use hub_core::{
-    governance::RootGovernanceEnvelope,
+    governance::GovernanceEnvelope,
     manifest::{
         DeviceRouteDirectAddresses, DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned,
         DirectAddresses, DirectRouteAddress, RelayUrls,
@@ -81,7 +81,7 @@ impl Fixture {
 
     fn signed_refresh(
         &self,
-        governance: Vec<RootGovernanceEnvelope>,
+        governance: Vec<GovernanceEnvelope>,
     ) -> (
         hub_core::manifest::DeviceManifest,
         ManifestRefreshRequest,
@@ -92,7 +92,7 @@ impl Fixture {
 
     fn signed_refresh_at(
         &self,
-        governance: Vec<RootGovernanceEnvelope>,
+        governance: Vec<GovernanceEnvelope>,
         initiator_endpoint_id: IrohEndpointId,
         responder_endpoint_id: IrohEndpointId,
         route_binding: Option<DeviceRouteEnvelope>,
@@ -113,7 +113,7 @@ impl Fixture {
 
     fn signed_refresh_for_requester_manifest(
         &self,
-        governance: Vec<RootGovernanceEnvelope>,
+        governance: Vec<GovernanceEnvelope>,
         requester_manifest_id: ManifestId,
         route_binding: Option<DeviceRouteEnvelope>,
     ) -> (
@@ -134,7 +134,7 @@ impl Fixture {
     #[allow(clippy::too_many_arguments)]
     fn signed_refresh_at_for_requester_manifest(
         &self,
-        governance: Vec<RootGovernanceEnvelope>,
+        governance: Vec<GovernanceEnvelope>,
         requester_manifest_id: ManifestId,
         initiator_endpoint_id: IrohEndpointId,
         responder_endpoint_id: IrohEndpointId,

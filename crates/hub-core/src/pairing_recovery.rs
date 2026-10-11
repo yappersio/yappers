@@ -80,7 +80,7 @@ pub struct PairingRecoveryRequestUnsigned {
     pub source_endpoint_id: IrohEndpointId,
     pub requester_nonce: PairingRecoveryNonce,
     pub exporter_digest: PairingRecoveryExporterDigest,
-    pub activation: Option<crate::governance::RootGovernanceEnvelope>,
+    pub activation: Option<crate::governance::GovernanceEnvelope>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,7 +139,7 @@ pub struct PairingRecoveryInstalledUnsigned {
     pub exporter_digest: PairingRecoveryExporterDigest,
     pub authorization_operation_id: GovernanceOpId,
     pub bootstrap_hash: PairingBootstrapHash,
-    pub activation: Option<crate::governance::RootGovernanceEnvelope>,
+    pub activation: Option<crate::governance::GovernanceEnvelope>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,10 +194,10 @@ impl PairingRecoveryRequestUnsigned {
         }
         if let Some(activation) = &self.activation {
             validate_activation(activation, self.requester, None)?;
-            let crate::governance::RootGovernanceEnvelope::Device { device } = activation else {
+            let crate::governance::GovernanceSigner::Device { signing_public_key } = activation.signer else {
                 return Err(PairingRecoveryShapeError::RequestMismatch);
             };
-            if device.signing_public_key != proposal.signing_public_key {
+            if signing_public_key != proposal.signing_public_key {
                 return Err(PairingRecoveryShapeError::RequestMismatch);
             }
         }
@@ -343,7 +343,7 @@ impl PairingRecoveryInstalledUnsigned {
 }
 
 fn validate_activation(
-    activation: &crate::governance::RootGovernanceEnvelope,
+    activation: &crate::governance::GovernanceEnvelope,
     requester: PairingRecoveryDeviceSelector,
     authorization_id: Option<GovernanceOpId>,
 ) -> Result<(), PairingRecoveryShapeError> {
