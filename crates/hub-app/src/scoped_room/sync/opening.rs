@@ -57,6 +57,60 @@ mod tests {
         bounded::BoundedVec,
         room_scoped_session::{RoomScopedAuthorityRequestNonce, RoomScopedOpeningEntry},
     };
+
+    /// SW-23: a catalog page the peer's writer sent twice -- each page of the
+    /// current round, before and after its last -- is taken once and changes
+    /// nothing; a page of that round with other entries, or one past the
+    /// next, still ends the opening.
+    #[test]
+    fn a_catalog_page_sent_twice_is_taken_once() {
+        let opening = Opening::default();
+        let digest = RoomScopedHeadsDigest::from_bytes([4; 32]);
+        let topic = |marker: u64| {
+            let mut bytes = [0; 32];
+            bytes[24..].copy_from_slice(&marker.to_be_bytes());
+            RoomScopeId::from_bytes(bytes)
+        };
+        let page_of = |index: u16, markers: std::ops::RangeInclusive<u64>, last: bool| {
+            RoomScopedOpeningCatalogPage {
+                round: RoomScopedAuthorityRequestNonce::from_bytes([1; 32]),
+                page: index,
+                last,
+                entries: BoundedVec::new(
+                    markers
+                        .map(|marker| RoomScopedOpeningEntry {
+                            topic: topic(marker),
+                            digest,
+                        })
+                        .collect(),
+                )
+                .unwrap(),
+            }
+        };
+        let first = page_of(0, 1..=8, false);
+        let second = page_of(1, 9..=10, true);
+        assert!(opening.page(&first));
+        assert!(opening.page(&first), "the first page again changes nothing");
+        assert!(opening.page(&second));
+        assert!(opening.page(&second), "the last page again changes nothing");
+        assert!(
+            opening.page(&first),
+            "an earlier page again changes nothing"
+        );
+        assert_eq!(opening.status(), OpeningStatus::Advertised);
+
+        let mut altered = second.clone();
+        altered.entries = BoundedVec::new(vec![RoomScopedOpeningEntry {
+            topic: topic(9),
+            digest: RoomScopedHeadsDigest::from_bytes([5; 32]),
+        }])
+        .unwrap();
+        assert!(
+            !opening.page(&altered),
+            "a page with other entries is no repeat"
+        );
+        assert_eq!(opening.status(), OpeningStatus::Invalid);
+    }
     #[test]
     fn whole_catalog_end_and_each_match_or_pull_are_required() {
         let opening = Opening::default();
@@ -454,6 +508,19 @@ impl Opening {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.invalid {
             return false;
+        }
+        // SW-23: a page of the current round taken already, the same again
+        // -- a frame sent twice -- tells nothing new and changes nothing; it
+        // never ends the session. Anything else out of order still does.
+        let repeated = state.round == Some(page.round)
+            && page.page < state.next_page
+            && page
+                .entries
+                .as_slice()
+                .iter()
+                .all(|entry| state.catalog.get(&entry.topic) == Some(&entry.digest));
+        if repeated {
+            return true;
         }
         if page.page == 0 && state.round.is_some_and(|round| round != page.round) {
             if !state.ended || state.peer_rounds.contains(&page.round) {
