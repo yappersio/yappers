@@ -27,8 +27,12 @@ use hub_core::{
     room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
-use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedListener};
+use hub_net::{
+    EndpointMode, IrohEndpointAddr, MemoryNetwork, ScopedDialer, ScopedLink, ScopedLinkError,
+    ScopedLinkFuture, ScopedListener,
+};
 use hub_store::LocalIdentity;
+use tokio::sync::Notify;
 
 use crate::{HubApp, InitialVaultProtector};
 
@@ -45,6 +49,35 @@ const INTRODUCTION_BOUND: Duration = Duration::from_secs(10);
 /// Bound on the session graph settling, in virtual time.
 const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
 
+/// Prevents paused time from auto-advancing while a store flush runs on the blocking pool.
+/// Time progresses only in fixed steps, with at least that much real scheduling time between
+/// steps. Protocol deadlines retain their bounds; machine load cannot consume them instantly.
+struct TestClock(tokio::task::JoinHandle<()>);
+
+impl TestClock {
+    fn start() -> Self {
+        Self(tokio::spawn(async {
+            let step = Duration::from_millis(10);
+            let mut last_step = std::time::Instant::now();
+            loop {
+                // Stay runnable to suppress auto-advance, but let both async tasks and the
+                // blocking pool run without a busy loop monopolizing the test's CPU.
+                std::thread::sleep(Duration::from_millis(1));
+                tokio::task::yield_now().await;
+                if last_step.elapsed() >= step {
+                    tokio::time::advance(step).await;
+                    last_step = std::time::Instant::now();
+                }
+            }
+        }))
+    }
+}
+
+impl Drop for TestClock {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`; see `session_runtime_tests.rs`'s own `TestAccount`.
 struct TestAccount {
@@ -474,6 +507,7 @@ async fn outsider_reads_once_the_channel_opens(label: &str, opening: Opening) {
 /// messages within seconds; see [`outsider_reads_once_the_channel_opens`].
 #[tokio::test(start_paused = true)]
 async fn granted_member_without_a_reader_session_reads_the_private_channel() {
+    let _clock = TestClock::start();
     outsider_reads_once_the_channel_opens("s34f-grant", Opening::Grant).await;
 }
 
@@ -481,6 +515,7 @@ async fn granted_member_without_a_reader_session_reads_the_private_channel() {
 /// private channel grants.
 #[tokio::test(start_paused = true)]
 async fn assigned_member_without_a_reader_session_reads_the_private_channel() {
+    let _clock = TestClock::start();
     outsider_reads_once_the_channel_opens("s34f-role", Opening::RoleAssignment).await;
 }
 
@@ -493,6 +528,7 @@ async fn assigned_member_without_a_reader_session_reads_the_private_channel() {
 /// while the store works for them to run inside any window.
 #[tokio::test(start_paused = true)]
 async fn no_introduction_for_a_grant_to_everyone_or_a_member_in_session() {
+    let _clock = TestClock::start();
     let owner = TestAccount::create("s34f-quiet-owner").await;
     let first = TestAccount::create("s34f-quiet-first").await;
     let second = TestAccount::create("s34f-quiet-second").await;
@@ -613,6 +649,198 @@ async fn no_introduction_for_a_grant_to_everyone_or_a_member_in_session() {
 
     let _ = owner_runtime.shutdown().await;
     for runtime in member_runtimes {
+        let _ = runtime.shutdown().await;
+    }
+}
+
+/// A dialer that holds its first dial to `held` until `release`, then fails it, as a dial
+/// started while that peer was cut off does; every other dial goes through `inner`.
+struct HoldFirstDial {
+    inner: Arc<dyn ScopedDialer>,
+    held: IrohEndpointId,
+    attempts: Arc<std::sync::atomic::AtomicUsize>,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+impl ScopedDialer for HoldFirstDial {
+    fn dial<'a>(
+        &'a self,
+        remote: IrohEndpointAddr,
+        alpn: &'a [u8],
+    ) -> ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
+        let to_held = remote.id.as_bytes() == self.held.as_bytes();
+        let hold = to_held
+            && self
+                .attempts
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                == 0;
+        if !hold {
+            return self.inner.dial(remote, alpn);
+        }
+        Box::pin(async move {
+            self.entered.notify_one();
+            self.release.notified().await;
+            Err(ScopedLinkError::Partitioned)
+        })
+    }
+}
+
+/// A dialer whose every dial fails: its device is reached only by others' dials.
+struct DialsNobody;
+
+impl ScopedDialer for DialsNobody {
+    fn dial<'a>(
+        &'a self,
+        _remote: IrohEndpointAddr,
+        _alpn: &'a [u8],
+    ) -> ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
+        Box::pin(async { Err(ScopedLinkError::Partitioned) })
+    }
+}
+
+/// ADR 0055 plan slice S34f: an introduction that finds a dial to the same member in flight
+/// is not lost when that dial fails: the runtime dials the member again for it. Two private
+/// channels have two readers each in session with the owner, so its cover asks for no dial to
+/// a new reader, and the owner dials nobody else on its own (no outbound target). The granted
+/// member dials nobody and the other readers cannot reach it, so only an introduction brings
+/// it the channel: the first grant's dial is held, the second grant's introduction finds it in
+/// flight, then the held dial fails.
+#[tokio::test(start_paused = true)]
+async fn an_introduction_meeting_a_dial_that_then_fails_still_reaches_the_member() {
+    let _clock = TestClock::start();
+    let (owner, members, room_id) = space_of("s34f-in-flight", 3).await;
+    let readers = [&members[0], &members[1]];
+    let granted = &members[2];
+    let rooms = owner.app.scoped_rooms();
+    let at = after_history(&owner, room_id, None);
+    let access: Vec<(RoomChannelAccessGrantee, RoomChannelAccessMode)> = readers
+        .iter()
+        .map(|reader| {
+            let grantee = member_grantee(&owner, room_id, reader.account_id());
+            (grantee, RoomChannelAccessMode::READ_WRITE)
+        })
+        .collect();
+    let first = rooms
+        .create_channel_with_access(&owner.device, room_id, "first", &access, at)
+        .expect("create the first private channel");
+    let second = rooms
+        .create_channel_with_access(&owner.device, room_id, "second", &access, at + 1)
+        .expect("create the second private channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, second, at + 2)
+        .expect("open the owner's lane in the second channel");
+    let text = "only the second channel's readers read this";
+    rooms
+        .send_text(&owner.device, room_id, second, text, at + 3)
+        .expect("the owner sends to the second channel");
+
+    let network = MemoryNetwork::new();
+    for reader in readers {
+        network.partition(granted.endpoint_id(), reader.endpoint_id());
+    }
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let dialer = HoldFirstDial {
+        inner: network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        held: granted.endpoint_id(),
+        attempts: Arc::clone(&attempts),
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    };
+    let mut runtimes = vec![ScopedRoomSessionRuntime::spawn_with_fanout(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        Arc::new(dialer) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        ScopedSessionFanout {
+            outbound_target_per_room: 0,
+            inbound_limit_per_room: 15,
+        },
+    )];
+    runtimes.extend(readers.iter().map(|reader| spawn_runtime(&network, reader)));
+    runtimes.push(ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&granted.app),
+        granted.identity,
+        Arc::clone(&granted.device),
+        Arc::new(DialsNobody) as Arc<dyn ScopedDialer>,
+        network.listen(granted.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    ));
+    let reader_ids: Vec<AccountId> = readers.iter().map(|reader| reader.account_id()).collect();
+    wait_for_peers(&runtimes[0], room_id, &reader_ids).await;
+    let introductions = owner.app.scoped_room_runtime.introductions();
+    let granted_id = granted.account_id();
+    let grant = |channel_id: RoomChannelId| {
+        let grantee = member_grantee(&owner, room_id, granted_id);
+        let now_ms = after_history(&owner, room_id, Some(channel_id));
+        rooms
+            .grant_channel_access(
+                &owner.device,
+                room_id,
+                channel_id,
+                grantee,
+                RoomChannelAccessMode::READ_WRITE,
+                now_ms,
+            )
+            .expect("the owner grants the member a private channel");
+    };
+
+    grant(first);
+    tokio::time::timeout(INTRODUCTION_BOUND, entered.notified())
+        .await
+        .expect("the first introduction starts the held dial");
+    assert_eq!(introductions.introductions_to(room_id, granted_id), 1);
+    grant(second);
+    let deadline = tokio::time::Instant::now() + INTRODUCTION_BOUND;
+    while introductions.introductions_to(room_id, granted_id) < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the owner never took the second introduction"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        !runtimes[0]
+            .connected_peers(room_id)
+            .await
+            .contains(&granted_id)
+    );
+    // The dial the second introduction found in flight fails.
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::Acquire), 1);
+    release.notify_one();
+
+    let deadline = tokio::time::Instant::now() + INTRODUCTION_BOUND;
+    while !reads_text(granted, room_id, second, text) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the member never read the channel whose introduction met the failed dial"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(attempts.load(std::sync::atomic::Ordering::Acquire) >= 2);
+    assert!(
+        runtimes[0]
+            .connected_peers(room_id)
+            .await
+            .contains(&granted_id)
+    );
+    // Its introduction grants a bounded initial exchange, not a permanent exception to the
+    // zero outbound target. Existing readers already satisfy both private-channel covers.
+    let deadline = tokio::time::Instant::now() + INTRODUCTION_BOUND;
+    while runtimes[0]
+        .connected_peers(room_id)
+        .await
+        .contains(&granted_id)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the introduction kept its session past the service grace"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for runtime in runtimes {
         let _ = runtime.shutdown().await;
     }
 }
