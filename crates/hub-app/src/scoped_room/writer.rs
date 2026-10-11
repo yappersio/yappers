@@ -835,6 +835,8 @@ fn announcement_of(push: &RoomScopedFrame) -> Option<RoomScopedFrame> {
 /// queue ([`WriterQueue::new_for_test`]) -- where its frames go instead of a
 /// stream.
 struct QueueShared {
+    #[cfg(feature = "swarm-hooks")]
+    trace_context: OnceLock<super::sync_trace::Context>,
     state: Mutex<QueueState>,
     ready: Notify,
     capacity: Notify,
@@ -854,6 +856,10 @@ impl QueueShared {
     /// Delivery evidence is stamped with the relayed commits it waits for
     /// (module doc "Delivery evidence waits for the disk").
     fn admit(&self, mut queued: QueuedFrame, requested: bool) -> bool {
+        #[cfg(feature = "swarm-hooks")]
+        let trace = self.trace_context.get().and_then(|context| {
+            super::sync_trace::metadata(&queued.frame).map(|metadata| (*context, metadata))
+        });
         if let Some(gate) = self.gate.get()
             && is_delivery_evidence(&queued.frame, gate.peer_account_id)
         {
@@ -867,6 +873,10 @@ impl QueueShared {
             admitted
         };
         self.ready.notify_one();
+        #[cfg(feature = "swarm-hooks")]
+        if let Some((context, metadata)) = trace {
+            super::sync_trace::frame(context, "queue_admit", &metadata, &admitted);
+        }
         #[cfg(test)]
         self.observe();
         admitted
@@ -992,6 +1002,8 @@ impl WriterQueue {
     /// session's stream is there. What is queued before waits for it.
     pub(super) fn new() -> Self {
         let shared = Arc::new(QueueShared {
+            #[cfg(feature = "swarm-hooks")]
+            trace_context: OnceLock::new(),
             state: Mutex::default(),
             ready: Notify::new(),
             capacity: Notify::new(),
@@ -1016,6 +1028,18 @@ impl WriterQueue {
         tokio::spawn(write_queued(send, shared, failure_tx))
     }
 
+    #[cfg(feature = "swarm-hooks")]
+    pub(super) fn set_trace_context(&self, mut context: super::sync_trace::Context) {
+        static NEXT_QUEUE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        context.queue = NEXT_QUEUE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let _ = self.shared().trace_context.set(context);
+    }
+
+    #[cfg(feature = "swarm-hooks")]
+    pub(super) fn trace_context(&self) -> Option<super::sync_trace::Context> {
+        self.shared().trace_context.get().copied()
+    }
+
     /// SP-4: from now on, delivery evidence for `peer_account_id`, the
     /// session's peer, waits until the relayed commits made before it was
     /// queued are on disk, as `durability` reports (module doc "Delivery
@@ -1037,6 +1061,8 @@ impl WriterQueue {
     pub(super) fn new_for_test() -> (Self, mpsc::UnboundedReceiver<QueuedFrame>) {
         let (sink, receiver) = mpsc::unbounded_channel();
         let shared = Arc::new(QueueShared {
+            #[cfg(feature = "swarm-hooks")]
+            trace_context: OnceLock::new(),
             state: Mutex::default(),
             ready: Notify::new(),
             capacity: Notify::new(),
@@ -1229,7 +1255,19 @@ async fn write_queued(
     failure_tx: mpsc::UnboundedSender<ScopedSyncError>,
 ) {
     while let Some(queued) = shared.next().await {
+        #[cfg(feature = "swarm-hooks")]
+        let trace = shared.trace_context.get().and_then(|context| {
+            super::sync_trace::metadata(&queued.frame).map(|metadata| (*context, metadata))
+        });
+        #[cfg(feature = "swarm-hooks")]
+        if let Some((context, metadata)) = &trace {
+            super::sync_trace::frame(*context, "write_begin", metadata, &());
+        }
         let result = write_queued_frame(&mut send, &queued.frame).await;
+        #[cfg(feature = "swarm-hooks")]
+        if let Some((context, metadata)) = &trace {
+            super::sync_trace::frame(*context, "write_done", metadata, &result);
+        }
         #[cfg(test)]
         count_written(&queued.frame.kind, result.is_ok());
         shared.written(queued.class, queued.encoded_len);

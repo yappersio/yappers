@@ -1771,6 +1771,7 @@ impl Drop for AbortOnDrop {
 /// error (after forwarding it) or once nobody drains its channel anymore.
 fn spawn_frame_reader(
     recv: ScopedRecvStream,
+    #[cfg(feature = "swarm-hooks")] trace_context: Option<super::sync_trace::Context>,
 ) -> (
     mpsc::Receiver<Result<RoomScopedFrame, ScopedSyncError>>,
     AbortOnDrop,
@@ -1780,6 +1781,22 @@ fn spawn_frame_reader(
         let mut recv = recv;
         loop {
             let outcome = read_next_frame(&mut recv, SCOPED_SYNC_FRAME_READ_TIMEOUT).await;
+            #[cfg(feature = "swarm-hooks")]
+            if let Some(context) = trace_context {
+                match &outcome {
+                    Ok(frame) => {
+                        if let Some(metadata) = super::sync_trace::metadata(frame) {
+                            super::sync_trace::frame(context, "read_decoded", &metadata, &());
+                        }
+                    }
+                    Err(error) => super::sync_trace::state(
+                        Some(context.room),
+                        None,
+                        "read_error",
+                        &(context.queue, error),
+                    ),
+                }
+            }
             let stop = outcome.is_err();
             if frame_tx.send(outcome).await.is_err() || stop {
                 return;
@@ -1857,6 +1874,14 @@ async fn run_scoped_sync_loop(
             peer_account_id,
         );
     }
+    #[cfg(feature = "swarm-hooks")]
+    queue.set_trace_context(super::sync_trace::Context {
+        room: room_id,
+        local_device: device.device_id(),
+        peer: peer_account_id,
+        endpoint: link.remote().endpoint_id(),
+        queue: 0,
+    });
     let mut writer_task = AbortOnDrop(queue.start(send, failure_tx));
     // Test round 1, T33: a session shows the peer reachable, so whatever this
     // account still owes it -- a friend request, an acceptance -- goes now,
@@ -2050,7 +2075,11 @@ async fn run_scoped_sync_loop_body(
     );
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-    let (mut frame_rx, _reader) = spawn_frame_reader(recv);
+    let (mut frame_rx, _reader) = spawn_frame_reader(
+        recv,
+        #[cfg(feature = "swarm-hooks")]
+        queue.trace_context(),
+    );
     let mut chase_budget = ChaseBudget::default();
     // ADR 0055 plan slice S23c2a: every attachment-permit request this
     // session's own `request_attachment_permit`/`AttachmentPermitRequester`
@@ -2237,6 +2266,12 @@ async fn run_scoped_sync_loop_body(
                 let frame = next.ok_or(ScopedSyncError::Protocol(
                     "scoped sync frame reader ended without a final error",
                 ))??;
+                #[cfg(feature = "swarm-hooks")]
+                if let Some(context) = queue.trace_context()
+                    && let Some(metadata) = super::sync_trace::metadata(&frame)
+                {
+                    super::sync_trace::frame(context, "frame_dispatch", &metadata, &());
+                }
                 let may_change_snapshot = matches!(&frame.kind,
                     RoomScopedFrameKind::OpsPush { ops, .. } if !ops.as_slice().is_empty())
                     || matches!(&frame.kind, RoomScopedFrameKind::GossipPush { entries, .. } if !entries.as_slice().is_empty());
@@ -5779,7 +5814,22 @@ async fn serve_want_ops(
             continue;
         }
         if let Some(place) = index::content_place(store, *operation_id)? {
-            if lanes_visible(&state, place.channel_id, peer_account_id) {
+            let visible = lanes_visible(&state, place.channel_id, peer_account_id);
+            #[cfg(feature = "swarm-hooks")]
+            if crate::swarm_hooks::sync_trace_enabled() {
+                super::sync_trace::state(
+                    Some(room_id),
+                    Some(place.channel_id),
+                    "want_source_lookup",
+                    &(
+                        crate::swarm_hooks::sync_trace_hex(operation_id.as_bytes()),
+                        peer_account_id,
+                        visible,
+                        place.seq,
+                    ),
+                );
+            }
+            if visible {
                 lanes.insert(
                     place.lane_scope,
                     authoring::writer_scope(
@@ -5804,6 +5854,15 @@ async fn serve_want_ops(
                     .push((place, *operation_id));
             }
             continue;
+        }
+        #[cfg(feature = "swarm-hooks")]
+        if crate::swarm_hooks::sync_trace_enabled() {
+            super::sync_trace::state(
+                Some(room_id),
+                None,
+                "want_source_no_content_place",
+                &crate::swarm_hooks::sync_trace_hex(operation_id.as_bytes()),
+            );
         }
         for (scope_id, _) in &governance {
             if let Some(operation) = store
@@ -7089,13 +7148,35 @@ fn want_missing(
     let book = app.scoped_room_runtime.history_backfill();
     let mut repaired = Vec::with_capacity(gaps.len());
     for gap in &gaps {
-        if !book.holds_cold(
+        let held_cold = book.holds_cold(
             app,
             gap.scope.room_id,
             &gap.scope,
             gap.device_id,
             gap.device_generation,
-        )? {
+        )?;
+        #[cfg(feature = "swarm-hooks")]
+        if crate::swarm_hooks::sync_trace_enabled() {
+            super::sync_trace::state(
+                Some(gap.scope.room_id),
+                gap.scope.channel_id,
+                "lane_repair_gate",
+                &(
+                    crate::swarm_hooks::sync_trace_hex(gap.operation_id.as_bytes()),
+                    gap.seq,
+                    held_cold,
+                ),
+            );
+            if held_cold {
+                book.trace_state(
+                    app,
+                    gap.scope.room_id,
+                    gap.scope.channel_id,
+                    "history_cold_snapshot",
+                );
+            }
+        }
+        if !held_cold {
             repaired.push(*gap);
         }
     }
@@ -7996,14 +8077,95 @@ async fn process_inbound_push_off_workers(
 ) -> Result<InboundOpsPushOutcome, ScopedSyncError> {
     let (carried_targets, store_objects) = prepare_inbound(&ops, objects, chase_budget);
     let admission = admit_inbound(app, room_id, ops, store_objects, arrival).await?;
-    inbound_outcome(
+    #[cfg(feature = "swarm-hooks")]
+    if crate::swarm_hooks::sync_trace_enabled() {
+        let hex = crate::swarm_hooks::sync_trace_hex;
+        let pending: Vec<_> = admission
+            .still_pending
+            .iter()
+            .take(256)
+            .map(|id| hex(id.as_bytes()))
+            .collect();
+        let foreign: Vec<_> = admission
+            .foreign
+            .iter()
+            .take(256)
+            .map(|id| hex(id.as_bytes()))
+            .collect();
+        let awaited: Vec<_> = admission
+            .awaited_authors
+            .iter()
+            .take(256)
+            .map(|id| hex(id.as_bytes()))
+            .collect();
+        super::sync_trace::state(
+            Some(room_id),
+            None,
+            "admission_shared_pending",
+            &(pending, foreign, awaited, admission.still_pending.len()),
+        );
+    }
+    let outcome = inbound_outcome(
         app,
         admission,
         &carried_targets,
         chase_budget,
         &peer_reads,
         &arriving,
-    )
+    )?;
+    #[cfg(feature = "swarm-hooks")]
+    if crate::swarm_hooks::sync_trace_enabled() {
+        let hex = crate::swarm_hooks::sync_trace_hex;
+        let admitted: Vec<_> = outcome
+            .report
+            .admitted
+            .iter()
+            .take(256)
+            .map(|id| hex(id.as_bytes()))
+            .collect();
+        let pending: Vec<_> = outcome
+            .report
+            .pending
+            .iter()
+            .take(256)
+            .map(|pending| {
+                let missing: Vec<_> = match &pending.reason {
+                    admission::ScopedAdmissionPendingReason::MissingReference { missing } => {
+                        missing
+                            .iter()
+                            .take(256)
+                            .map(|(_, id)| hex(id.as_bytes()))
+                            .collect()
+                    }
+                    _ => Vec::new(),
+                };
+                (
+                    hex(pending.operation_id.as_bytes()),
+                    &pending.reason,
+                    missing,
+                )
+            })
+            .collect();
+        let missing: Vec<_> = outcome
+            .missing
+            .iter()
+            .take(256)
+            .map(|id| hex(id.as_bytes()))
+            .collect();
+        super::sync_trace::state(
+            Some(room_id),
+            None,
+            "admission_outcome",
+            &(
+                admitted,
+                pending,
+                missing,
+                &outcome.report.lane_gaps,
+                outcome.report.pending.len(),
+            ),
+        );
+    }
+    Ok(outcome)
 }
 
 /// Notes `ops`, one batch this session's peer sent, as pushed by it for the
@@ -8636,7 +8798,12 @@ fn answer_history_pull(
 ) -> Result<(), ScopedSyncError> {
     let served = HISTORY_PULL_SERVING
         && match serve_history_pull(app, room_id, peer_account, queue, peer, pull) {
-            Ok(()) | Err(ScopedSyncError::App(ScopedRoomError::Pending { .. })) => true,
+            Ok(()) => true,
+            Err(_error @ ScopedSyncError::App(ScopedRoomError::Pending { .. })) => {
+                #[cfg(feature = "swarm-hooks")]
+                super::sync_trace::state(Some(room_id), None, "history_serve_pending", &_error);
+                true
+            }
             Err(error) => {
                 tracing::debug!(
                     ?error,
@@ -9370,10 +9537,19 @@ fn drive_ranged_history(
     }
     let now = tokio::time::Instant::now();
     book.source_event(app, room)?;
+    #[cfg(feature = "swarm-hooks")]
+    book.trace_state(app, room, None, "history_drive");
     if let Some((request, page)) = book.take_ready(room, id, now) {
         let admissible = match super::history_backfill::validate_page(app, room, &request, &page) {
             Ok(admissible) => admissible,
-            Err(ScopedSyncError::App(ScopedRoomError::Pending { .. })) => {
+            Err(_error @ ScopedSyncError::App(ScopedRoomError::Pending { .. })) => {
+                #[cfg(feature = "swarm-hooks")]
+                super::sync_trace::state(
+                    Some(room),
+                    Some(request.channel),
+                    "history_validate_pending",
+                    &(request.session, request.nonce, &_error),
+                );
                 let current_window = app
                     .store()
                     .room_scoped_history_window(room)
@@ -9410,11 +9586,22 @@ fn drive_ranged_history(
             objects,
             admissible.context,
         ) {
-            Ok(_) => book.settled(room, id, request.nonce, page.next.is_none()),
+            Ok(_) => {
+                book.settled(room, id, request.nonce, page.next.is_none());
+                #[cfg(feature = "swarm-hooks")]
+                book.trace_state(app, room, Some(request.channel), "history_admit_ok");
+            }
             // Its sources (governance, authority, an anchor's heads) are
             // not all here yet: the page waits for them, then for another
             // session ([`super::history_backfill::Book::park`]).
-            Err(ScopedRoomError::Pending { .. }) => {
+            Err(_error @ ScopedRoomError::Pending { .. }) => {
+                #[cfg(feature = "swarm-hooks")]
+                super::sync_trace::state(
+                    Some(room),
+                    Some(request.channel),
+                    "history_admit_pending",
+                    &(request.session, request.nonce, &_error),
+                );
                 book.park(app, room, &request, page, now)?;
                 return Ok(());
             }

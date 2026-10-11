@@ -62,6 +62,58 @@ pub(crate) fn skips(flag: u8) -> bool {
 static CORRUPT_BACKUP_OFFERS: AtomicBool = AtomicBool::new(false);
 static CORRUPTED_OFFERS: AtomicU64 = AtomicU64::new(0);
 
+const SYNC_TRACE_LIMIT: u64 = 8192;
+static SYNC_TRACE_EVENTS: AtomicU64 = AtomicU64::new(0);
+
+/// Opt-in metadata trace for one fault investigation. Filters are full hexadecimal IDs;
+/// unset filters include every actual key. Unknown-channel control frames remain observable.
+pub(crate) fn sync_trace_enabled() -> bool {
+    tracing::enabled!(target: "hub_sync_trace", tracing::Level::DEBUG)
+        && SYNC_TRACE_EVENTS.load(Ordering::Relaxed) <= SYNC_TRACE_LIMIT
+}
+
+pub(crate) fn sync_trace_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+pub(crate) fn sync_trace_allowed(
+    room: Option<hub_core::ids::RoomId>,
+    channel: Option<hub_core::ids::RoomChannelId>,
+) -> bool {
+    use std::sync::OnceLock;
+    static ROOM: OnceLock<Option<String>> = OnceLock::new();
+    static CHANNEL: OnceLock<Option<String>> = OnceLock::new();
+    if !sync_trace_enabled() {
+        return false;
+    }
+    let room_filter = ROOM.get_or_init(|| std::env::var("HUB_SWARM_SYNC_TRACE_ROOM").ok());
+    let channel_filter = CHANNEL.get_or_init(|| std::env::var("HUB_SWARM_SYNC_TRACE_CHANNEL").ok());
+    if room
+        .zip(room_filter.as_ref())
+        .is_some_and(|(id, filter)| !sync_trace_hex(id.as_bytes()).eq_ignore_ascii_case(filter))
+        || channel
+            .zip(channel_filter.as_ref())
+            .is_some_and(|(id, filter)| !sync_trace_hex(id.as_bytes()).eq_ignore_ascii_case(filter))
+    {
+        return false;
+    }
+    match SYNC_TRACE_EVENTS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+        (count <= SYNC_TRACE_LIMIT).then_some(count + 1)
+    }) {
+        Ok(count) if count < SYNC_TRACE_LIMIT => true,
+        Ok(_) => {
+            tracing::warn!(target: "hub_sync_trace", limit = SYNC_TRACE_LIMIT, "sync trace event cap reached");
+            false
+        }
+        Err(_) => false,
+    }
+}
+
 /// While on, every backup this process offers a backup buddy goes out with
 /// one byte flipped: the buddy must refuse it and keep the copy it holds.
 pub fn set_corrupt_backup_offers(on: bool) {

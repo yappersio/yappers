@@ -190,6 +190,74 @@ pub(super) struct Book {
     serial: std::sync::atomic::AtomicU64,
 }
 impl Book {
+    /// Diagnostic reads only: never selects a topic, advances a cursor or wakes work.
+    #[cfg(feature = "swarm-hooks")]
+    pub(super) fn trace_state(
+        &self,
+        app: &HubApp,
+        room_id: RoomId,
+        channel: Option<RoomChannelId>,
+        stage: &'static str,
+    ) {
+        if !crate::swarm_hooks::sync_trace_enabled() {
+            return;
+        }
+        let now = Instant::now();
+        // Copy only bounded metadata. Release the Book guard before Store reads,
+        // formatting or logging, so diagnostics introduce no new lock ordering.
+        let (channel, snapshot) = {
+            let rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+            let room = rooms.get(&room_id);
+            let channel =
+                channel.or_else(|| room?.selected.as_ref().map(|selected| selected.channel));
+            let snapshot = room.map(|room| {
+                (
+                    room.selected.clone(),
+                    room.held.is_some(),
+                    room.sessions.clone(),
+                    room.topics
+                        .iter()
+                        .map(|(topic, state)| (*topic, state.channel, state.priority))
+                        .collect::<Vec<_>>(),
+                    room.blocked.clone(),
+                    room.index_wait.clone(),
+                    room.waiting_source,
+                    room.debt,
+                    room.live_until,
+                    room.fallback.clone(),
+                    room.fell_back.clone(),
+                )
+            });
+            (channel, snapshot)
+        };
+        let window = app.store().room_scoped_history_window(room_id);
+        let cursor =
+            channel.map(|channel| app.store().room_scoped_backfill_cursor(room_id, channel));
+        let state = snapshot.map(|(selected, held, sessions, topics, blocked, index_wait, waiting_source, debt, live_until, fallback, fell_back)| {
+            let sessions: Vec<_> = sessions.into_iter().map(|(id, (peer, capability))| {
+                let capability = match capability { Capability::Unknown => "unknown", Capability::Bound => "bound", Capability::Unavailable => "unavailable" };
+                (id, crate::swarm_hooks::sync_trace_hex(peer.as_bytes()), capability)
+            }).collect();
+            let topics: Vec<_> = topics.into_iter().map(|(topic, channel, priority)| (crate::swarm_hooks::sync_trace_hex(topic.as_bytes()), crate::swarm_hooks::sync_trace_hex(channel.as_bytes()), priority)).collect();
+            let selected_channel = selected.as_ref().map(|selected| selected.channel);
+            let selected = selected.map(|selected| format!(
+                "session={} peer={} channel={} nonce={:?} since={} window={:?} cursor={:?} attempts={} retry_ms={} parked_ms={:?}",
+                selected.session,
+                crate::swarm_hooks::sync_trace_hex(selected.peer.as_bytes()),
+                crate::swarm_hooks::sync_trace_hex(selected.channel.as_bytes()),
+                selected.nonce, selected.since, selected.window, selected.cursor, selected.attempts,
+                selected.retry_due.saturating_duration_since(now).as_millis(),
+                selected.parked_since.map(|at| now.saturating_duration_since(at).as_millis()),
+            ));
+            (
+                (selected, selected_channel, held, topics, sessions),
+                (blocked, index_wait, waiting_source),
+                (debt, live_until.map(|at| at.saturating_duration_since(now).as_millis()), fallback, fell_back),
+            )
+        });
+        super::sync_trace::state(Some(room_id), channel, stage, &(window, cursor, state));
+    }
+
     pub(super) fn wake(&self, room: RoomId) -> Arc<tokio::sync::Notify> {
         self.wakes
             .lock()
@@ -340,11 +408,32 @@ impl Book {
         }
         let lane = derive_room_scope_id(scope)?;
         let store = app.store();
-        Ok(store
+        let floor = store
             .room_scoped_lane_floor(lane, device, generation)
-            .map_err(ScopedRoomError::from)?
-            .is_none()
-            && index::lane_chain_tip(store, lane, device, generation)?.is_none())
+            .map_err(ScopedRoomError::from)?;
+        let tip = if floor.is_none() {
+            index::lane_chain_tip(store, lane, device, generation)?
+        } else {
+            None
+        };
+        let held = floor.is_none() && tip.is_none();
+        #[cfg(feature = "swarm-hooks")]
+        if crate::swarm_hooks::sync_trace_enabled() {
+            super::sync_trace::state(
+                Some(room_id),
+                Some(channel),
+                "history_cold_decision",
+                &(
+                    crate::swarm_hooks::sync_trace_hex(lane.as_bytes()),
+                    crate::swarm_hooks::sync_trace_hex(device.as_bytes()),
+                    generation,
+                    &floor,
+                    &tip,
+                    held,
+                ),
+            );
+        }
+        Ok(held)
     }
     pub(super) fn cancel(&self, room: RoomId) {
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
@@ -430,6 +519,18 @@ impl Book {
             {
                 if matches!(error, ScopedRoomError::Pending { .. }) {
                     room.index_wait.insert(id, selected.channel);
+                    #[cfg(feature = "swarm-hooks")]
+                    {
+                        let channel = selected.channel;
+                        let nonce = selected.nonce;
+                        drop(rooms);
+                        super::sync_trace::state(
+                            Some(room_id),
+                            Some(channel),
+                            "history_request_index_wait",
+                            &(id, nonce, &error),
+                        );
+                    }
                     return Ok(false);
                 }
                 return Err(error.into());
@@ -682,6 +783,17 @@ impl Book {
         if give_up {
             self.unsupported(room_id, request.session);
         }
+        #[cfg(feature = "swarm-hooks")]
+        self.trace_state(
+            app,
+            room_id,
+            Some(request.channel),
+            if give_up {
+                "history_park_give_up"
+            } else {
+                "history_park"
+            },
+        );
         Ok(())
     }
     pub(super) fn source_event(
@@ -712,6 +824,8 @@ impl Book {
         drop(rooms);
         if changed {
             self.wake(room_id).notify_waiters();
+            #[cfg(feature = "swarm-hooks")]
+            self.trace_state(app, room_id, None, "history_source_changed");
         }
         Ok(())
     }
@@ -764,6 +878,8 @@ impl Book {
         drop(rooms);
         if changed {
             self.wake(room_id).notify_waiters();
+            #[cfg(feature = "swarm-hooks")]
+            super::sync_trace::state(Some(room_id), None, "history_index_ready", &channels);
         }
     }
     /// Whether `room_id` has no ranged history to drive: nothing selected,

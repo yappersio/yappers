@@ -343,6 +343,9 @@ mod voice_presence_tests;
 // and blocking by a signed Space rule every member enforces -- and its review
 // queue.
 mod word_filter;
+// Bounded, opt-in fault-run metadata; absent from shipped builds.
+#[cfg(feature = "swarm-hooks")]
+mod sync_trace;
 // SYNC-ROBUST (SR-A2): a session's writer queue -- bounded classes with
 // declared overflow actions, none of which closes the session -- and the
 // task that owns its send stream.

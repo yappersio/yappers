@@ -831,7 +831,28 @@ impl RepairState {
                 .get(advertiser)
                 .is_some_and(|session| !abandoned.failed.contains(&session.peer))
         });
-        !heard_anew && (age < REPAIR_ABANDON_HOLD || !advertisers.is_empty())
+        let held = !heard_anew && (age < REPAIR_ABANDON_HOLD || !advertisers.is_empty());
+        #[cfg(feature = "swarm-hooks")]
+        if crate::swarm_hooks::sync_trace_enabled() {
+            let context = self
+                .sessions
+                .values()
+                .find_map(|session| session.queue.upgrade()?.trace_context());
+            super::sync_trace::state(
+                context.map(|context| context.room),
+                None,
+                "repair_hold_decision",
+                &(
+                    key,
+                    age.as_millis(),
+                    &abandoned.failed,
+                    advertisers,
+                    heard_anew,
+                    held,
+                ),
+            );
+        }
+        held
     }
 
     /// Whether a want of `key` that `advertisers` showed stays shut
@@ -967,6 +988,22 @@ impl RepairState {
             .map(|session| session.peer)
             .collect();
         self.abandoned.insert(key, Abandoned { since: now, failed });
+        #[cfg(feature = "swarm-hooks")]
+        if crate::swarm_hooks::sync_trace_enabled() {
+            let context = self
+                .sessions
+                .values()
+                .find_map(|session| session.queue.upgrade()?.trace_context());
+            super::sync_trace::state(
+                context.map(|context| context.room),
+                None,
+                "repair_abandoned",
+                &(
+                    key,
+                    self.abandoned.get(&key).map(|abandoned| &abandoned.failed),
+                ),
+            );
+        }
         self.abandoned_order.push_back((now, key));
         while self.abandoned_order.len() > REPAIR_MAX_REPAIRS
             && let Some((since, oldest)) = self.abandoned_order.pop_front()
@@ -1912,6 +1949,30 @@ impl RepairState {
                         Ok(true)
                     )
                 });
+            #[cfg(feature = "swarm-hooks")]
+            if crate::swarm_hooks::sync_trace_enabled() {
+                let context = self
+                    .sessions
+                    .get(&frame.session)
+                    .and_then(|session| session.queue.upgrade()?.trace_context());
+                let ids: Vec<_> = frame
+                    .ids
+                    .iter()
+                    .map(|id| crate::swarm_hooks::sync_trace_hex(id.as_bytes()))
+                    .collect();
+                super::sync_trace::state(
+                    context.map(|context| context.room),
+                    None,
+                    "repair_assignment",
+                    &(
+                        context.map(|context| context.queue),
+                        frame.session,
+                        &frame.keys,
+                        ids,
+                        sent,
+                    ),
+                );
+            }
             if sent {
                 #[cfg(feature = "scale-lab")]
                 let lab_peer = self.sessions.get(&frame.session).and_then(|session| {
