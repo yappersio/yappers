@@ -11,6 +11,10 @@ rust-version.workspace = true
 # (`crates/hub-scale-lab`) drives over an in-memory network. No shipped
 # crate enables it.
 scale-lab = []
+# P-SPAM-DEFENSE-2: `swarm_hooks`, the modified-client switches the bot
+# swarm's spammer bots turn on (`apps/yappers-swarm`). Off until a bot sets
+# them; no shipped crate enables the feature.
+swarm-hooks = []
 
 [dependencies]
 aho-corasick.workspace = true

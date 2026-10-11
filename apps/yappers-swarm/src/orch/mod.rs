@@ -8,8 +8,10 @@ mod plan;
 mod procs;
 mod report;
 mod resources;
+mod spam;
 mod verify;
 mod voice;
+mod voice_policy;
 
 use std::{
     collections::BTreeMap,
@@ -40,6 +42,10 @@ pub struct SwarmArgs {
     /// The small preset: about 5 people on 8 processes, a few minutes.
     #[arg(long)]
     pub smoke: bool,
+    /// The small preset with the spammer bots on (P-SPAM-DEFENSE-2): the
+    /// smoke scenario, then the spam vectors in their own phase.
+    #[arg(long)]
+    pub spam_smoke: bool,
     /// A JSON file merged over the preset (see docs/operations/bot-swarm.md).
     #[arg(long)]
     pub config: Option<PathBuf>,
@@ -149,6 +155,8 @@ struct Run {
     fleet: Arc<Fleet>,
     log: EventLog,
     outcome: Mutex<Outcome>,
+    /// The spammer bots, when `spam.enabled`.
+    spam: Option<Arc<spam::Spam>>,
 }
 
 #[derive(Default)]
@@ -174,7 +182,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
         },
         None => None,
     };
-    let mut config = match Config::load(args.smoke, overrides) {
+    let loaded = if args.spam_smoke {
+        Config::merged(Config::spam_smoke(), overrides)
+    } else {
+        Config::load(args.smoke, overrides)
+    };
+    let mut config = match loaded {
         Ok(config) => config,
         Err(error) => {
             eprintln!("yappers-swarm: {error}");
@@ -191,11 +204,21 @@ async fn run(args: SwarmArgs) -> ExitCode {
         config.network.mode.clone_from(network);
     }
     let plan = plan::generate(&config);
+    let spam_plan = config
+        .spam
+        .enabled
+        .then(|| spam::SpamPlan::generate(&config));
     let started = now_ms();
     let run_id = format!(
         "{}-{}-s{}",
         stamp(started),
-        if args.smoke { "smoke" } else { "full" },
+        if args.spam_smoke {
+            "spam-smoke"
+        } else if args.smoke {
+            "smoke"
+        } else {
+            "full"
+        },
         config.seed
     );
     let out = args.out.clone().unwrap_or_else(|| {
@@ -210,6 +233,15 @@ async fn run(args: SwarmArgs) -> ExitCode {
     }
     write_json(&run_dir.join("config.json"), &config);
     write_json(&run_dir.join("plan.json"), &plan);
+    if let Some(spam_plan) = &spam_plan {
+        write_json(&run_dir.join("spam-plan.json"), spam_plan);
+        println!(
+            "spam: {} honest and {} spammer accounts, {} planned friend requests",
+            spam_plan.honest().count(),
+            spam_plan.spammers.len(),
+            spam_plan.requests.len()
+        );
+    }
     println!("run {run_id}: {}", run_dir.display());
     println!(
         "plan: {} people, {} accounts, {} devices, {} friendships, {} Spaces, {} DMs, {} channel messages, {} churn events",
@@ -296,7 +328,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
     let devices = plan
         .devices
         .iter()
-        .map(|device| (device.id.clone(), run_dir.join("bots").join(&device.id)))
+        .map(|device| device.id.clone())
+        .chain(spam_plan.iter().flat_map(spam::SpamPlan::devices))
+        .map(|device| {
+            let root = run_dir.join("bots").join(&device);
+            (device, root)
+        })
         .collect();
     let fleet = match Fleet::new(
         LaunchConfig {
@@ -332,6 +369,17 @@ async fn run(args: SwarmArgs) -> ExitCode {
         Duration::from_secs(config.resources.sample_interval_s.max(1)),
         &run_dir.join("resources.csv"),
     );
+    let spam = spam_plan.map(|spam_plan| {
+        spam::Spam::new(
+            config.clone(),
+            spam_plan,
+            Arc::clone(&fleet),
+            log.clone(),
+            local_mailbox
+                .as_ref()
+                .map(hub_mailbox::MailboxService::health),
+        )
+    });
     let run = Arc::new(Run {
         config: config.clone(),
         plan: plan.clone(),
@@ -342,6 +390,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
         fleet: Arc::clone(&fleet),
         log: log.clone(),
         outcome: Mutex::new(Outcome::default()),
+        spam,
     });
     let exec = Exec::new(config, plan, Arc::clone(&fleet), Arc::clone(&ledger), log);
     let interrupted = tokio::select! {
@@ -397,6 +446,11 @@ async fn start_local_mailbox(
 async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     let phase = |name: &str| ledger::lock(&run.ledger).begin_phase(name);
     phase("startup");
+    // The spam population sets itself up beside the main setup phases.
+    let spam_setup = run
+        .spam
+        .as_ref()
+        .map(|spam| tokio::spawn(Arc::clone(spam).setup()));
     exec.start_all().await;
     if run.fleet.slots().all(|slot| !slot.is_online()) {
         println!("[{}] no bot came online; stopping", clock());
@@ -423,6 +477,11 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     exec.spaces_setup().await;
     phase("activity");
     exec.activity().await;
+    if let (Some(spam), Some(setup)) = (&run.spam, spam_setup) {
+        let _ = setup.await;
+        phase("spam");
+        spam.run().await;
+    }
     phase("quiesce");
     let online = exec.ensure_all_online().await;
     println!(
@@ -856,6 +915,22 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut extra = std::mem::take(&mut outcome.extra);
     extra.extend(log_panics(run));
+    // A spammer bot's own incidents go to the Spam section; they fail
+    // nothing there or here.
+    let spammer_incidents = run.spam.as_ref().map(|spam| {
+        extra.retain(|finding| {
+            !finding
+                .device
+                .as_deref()
+                .is_some_and(|device| spam.plan.is_spammer_device(device))
+        });
+        let mut ledger = ledger::lock(&run.ledger);
+        let (spammers, honest): (Vec<_>, Vec<_>) = std::mem::take(&mut ledger.incidents)
+            .into_iter()
+            .partition(|incident| spam.plan.is_spammer_device(&incident.device));
+        ledger.incidents = honest;
+        spammers
+    });
     let devices: Vec<String> = run
         .plan
         .devices
@@ -870,7 +945,7 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
     extra.extend(voice_findings);
     write_json(&run.run_dir.join("voice.json"), &voice_report);
     let ledger = ledger::lock(&run.ledger);
-    let (pass, json_report, markdown) = report::build(&report::ReportInput {
+    let (mut pass, mut json_report, mut markdown) = report::build(&report::ReportInput {
         config: &run.config,
         plan: &run.plan,
         ledger: &ledger,
@@ -884,6 +959,23 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
         warnings: &log_warnings(run),
         voice: &voice_report,
     });
+    if let Some(spam) = &run.spam {
+        let record = spam.ledger_snapshot();
+        let spam_report = spam::analysis::analyze(&spam::analysis::Inputs {
+            spam,
+            record: &record,
+            ledger: &ledger,
+            spammer_incidents: spammer_incidents.unwrap_or_default(),
+        });
+        spam::analysis::attach(
+            &spam_report,
+            spam,
+            &mut pass,
+            &mut json_report,
+            &mut markdown,
+        );
+        write_json(&run.run_dir.join("spam-ledger.json"), &record);
+    }
     write_json(&run.run_dir.join("ledger.json"), &*ledger);
     let seen: BTreeMap<String, BTreeMap<String, u64>> =
         ledger

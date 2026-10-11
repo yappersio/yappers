@@ -169,7 +169,10 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             });
             Ok(json!({}))
         }
-        _ => Err(CmdError::new("unknown_command", cmd)),
+        other => match super::spam::dispatch(bot, other, &args).await {
+            Some(result) => result,
+            None => Err(CmdError::new("unknown_command", cmd)),
+        },
     }
 }
 

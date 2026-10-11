@@ -9,6 +9,7 @@
 //! time. Everything else goes to the bot's own log file.
 
 mod commands;
+mod spam;
 mod view;
 mod watcher;
 
