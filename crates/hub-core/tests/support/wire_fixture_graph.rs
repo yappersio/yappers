@@ -144,7 +144,6 @@ impl FixtureGraph {
         };
         let root_governance = GovernanceEnvelope {
             signer: hub_core::governance::GovernanceSigner::Root,
-            version,
             unsigned: root_governance_unsigned.clone(),
             signature: signature_bytes(9),
         };

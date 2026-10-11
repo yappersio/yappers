@@ -1372,7 +1372,7 @@ pub fn verify_receipt_for_manifest(
         })
         .ok_or(CryptoError::SelectorMismatch)?;
     verify_canonical(
-        signing_public_key,
+        device.signing_public_key,
         SignatureDomain::Receipt,
         &receipt.unsigned,
         receipt.device_signature,
