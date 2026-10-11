@@ -377,8 +377,15 @@ pub struct ProtocolLimits {
     /// relayed connections together (see `SourceAddressBudget`); `None` for
     /// no cap. Bounds what many fresh endpoint ids from one place can take.
     pub max_inbound_connections_per_source: Option<usize>,
+    /// TH-32: the streams of this protocol open at once across all its
+    /// connections. Each connection also holds at most
+    /// [`Self::streams_per_connection`] of them, so one peer's streams never
+    /// take another's: the total is always more than one endpoint's
+    /// connections may hold.
     pub max_streams: usize,
+    /// The bidirectional streams one connection may open at once.
     pub max_bi_streams: usize,
+    /// The unidirectional streams one connection may open at once.
     pub max_uni_streams: usize,
     /// The connection-wide receive window a connection of this protocol
     /// keeps; `None` keeps the endpoint's.
@@ -523,10 +530,21 @@ impl ProtocolLimits {
         limits
     }
 
+    /// The streams one connection of this protocol may hold at once: all
+    /// QUIC grants it (TH-32).
+    #[must_use]
+    pub const fn streams_per_connection(&self) -> usize {
+        self.max_bi_streams + self.max_uni_streams
+    }
+
+    /// A request protocol: each connection holds `streams_per_connection`
+    /// bidirectional streams at once, and the protocol's total is what all
+    /// its connections may hold, so a stream is refused only past its
+    /// connection's own share (TH-32).
     const fn new(
         max_connections: usize,
         max_inbound_connections_per_endpoint: usize,
-        max_streams: usize,
+        streams_per_connection: usize,
         handshake_seconds: u64,
         connection_seconds: u64,
         read_seconds: u64,
@@ -537,8 +555,8 @@ impl ProtocolLimits {
             max_inbound_connections_per_endpoint,
             max_inbound_connections_per_ip: None,
             max_inbound_connections_per_source: None,
-            max_streams,
-            max_bi_streams: max_streams,
+            max_streams: max_connections * streams_per_connection,
+            max_bi_streams: streams_per_connection,
             max_uni_streams: 0,
             receive_window_bytes: None,
             stranger_connections: None,
@@ -551,6 +569,8 @@ impl ProtocolLimits {
         }
     }
 
+    /// A long-lived protocol, which names its streams' total itself
+    /// (`max_streams`) and sets its per-connection streams after.
     const fn new_long_lived(
         max_connections: usize,
         max_inbound_connections_per_endpoint: usize,
@@ -563,12 +583,14 @@ impl ProtocolLimits {
         let mut limits = Self::new(
             max_connections,
             max_inbound_connections_per_endpoint,
-            max_streams,
+            1,
             handshake_seconds,
             connection_seconds,
             read_seconds,
             write_seconds,
         );
+        limits.max_streams = max_streams;
+        limits.max_bi_streams = max_streams;
         limits.handler_timeout = None;
         limits
     }
@@ -576,7 +598,7 @@ impl ProtocolLimits {
     const fn authority_transfer(
         max_connections: usize,
         max_inbound_connections_per_endpoint: usize,
-        max_streams: usize,
+        streams_per_connection: usize,
         handshake_seconds: u64,
         connection_seconds: u64,
         read_seconds: u64,
@@ -585,7 +607,7 @@ impl ProtocolLimits {
         Self::authority_transfer_with_hard_max(
             max_connections,
             max_inbound_connections_per_endpoint,
-            max_streams,
+            streams_per_connection,
             handshake_seconds,
             connection_seconds,
             read_seconds,
@@ -598,7 +620,7 @@ impl ProtocolLimits {
     const fn authority_transfer_with_hard_max(
         max_connections: usize,
         max_inbound_connections_per_endpoint: usize,
-        max_streams: usize,
+        streams_per_connection: usize,
         handshake_seconds: u64,
         connection_seconds: u64,
         read_seconds: u64,
@@ -608,7 +630,7 @@ impl ProtocolLimits {
         let mut limits = Self::new(
             max_connections,
             max_inbound_connections_per_endpoint,
-            max_streams,
+            streams_per_connection,
             handshake_seconds,
             connection_seconds,
             read_seconds,
@@ -706,7 +728,24 @@ pub struct ProtocolRuntime {
     /// The strangers' share and its per-source budget, when the protocol
     /// sets one.
     strangers: Option<(Arc<Semaphore>, Arc<SourceAddressBudget>)>,
+    /// The protocol's streams across all its connections; each connection
+    /// also holds its own share ([`ConnectionStreams`], TH-32).
     streams: Arc<Semaphore>,
+}
+
+/// One connection's own stream permits (TH-32): as many as QUIC grants the
+/// connection ([`ProtocolLimits::streams_per_connection`]). A stream takes
+/// one of these and one of its protocol's total, so a peer holding every
+/// stream of its connections leaves the other connections theirs.
+#[derive(Clone, Debug)]
+pub struct ConnectionStreams(Arc<Semaphore>);
+
+/// One open stream's place in its connection's share and in its protocol's
+/// total, both returned when the stream drops.
+#[derive(Debug)]
+pub struct StreamPermit {
+    _connection: OwnedSemaphorePermit,
+    _protocol: OwnedSemaphorePermit,
 }
 
 impl ProtocolRuntime {
@@ -809,11 +848,30 @@ impl ProtocolRuntime {
         })
     }
 
-    pub fn try_acquire_stream(&self) -> Result<OwnedSemaphorePermit, ProtocolResourceError> {
-        self.streams
-            .clone()
+    /// The stream permits of one new connection (TH-32).
+    #[must_use]
+    pub fn connection_streams(&self) -> ConnectionStreams {
+        ConnectionStreams(Arc::new(Semaphore::new(
+            self.limits.streams_per_connection(),
+        )))
+    }
+
+    /// A place for one stream of `connection`: in the connection's own share
+    /// first, then in the protocol's total.
+    pub fn try_acquire_stream(
+        &self,
+        connection: &ConnectionStreams,
+    ) -> Result<StreamPermit, ProtocolResourceError> {
+        let own = Arc::clone(&connection.0)
             .try_acquire_owned()
-            .map_err(|_| ProtocolResourceError::StreamLimit)
+            .map_err(|_| ProtocolResourceError::StreamLimit)?;
+        let total = Arc::clone(&self.streams)
+            .try_acquire_owned()
+            .map_err(|_| ProtocolResourceError::StreamLimit)?;
+        Ok(StreamPermit {
+            _connection: own,
+            _protocol: total,
+        })
     }
 }
 
@@ -1774,6 +1832,26 @@ mod authority_transfer_tests {
         );
     }
 
+    /// TH-32: no protocol's stream total fits in what one endpoint's
+    /// connections may hold, so one peer holding all its streams never
+    /// leaves another connection without one.
+    #[test]
+    fn one_endpoint_never_holds_a_protocols_whole_stream_total() {
+        let limits = crate::HubProtocol::ALL
+            .into_iter()
+            .map(ProtocolLimits::for_protocol)
+            .chain([ProtocolLimits::mailbox_service()]);
+        for limits in limits {
+            let one_endpoint =
+                limits.max_inbound_connections_per_endpoint * limits.streams_per_connection();
+            assert!(limits.max_streams > one_endpoint, "{limits:?}");
+            assert!(
+                limits.max_streams - one_endpoint >= limits.max_bi_streams,
+                "{limits:?}"
+            );
+        }
+    }
+
     #[test]
     fn dm_history_keeps_one_stream_and_room_for_bounded_pages_and_idle_close() {
         let limits = ProtocolLimits::for_protocol(HubProtocol::DmHistory);
@@ -2004,6 +2082,8 @@ pub struct HubConnection {
     inner: Connection,
     local_id: EndpointId,
     runtime: ProtocolRuntime,
+    /// This connection's own stream permits (TH-32).
+    streams: ConnectionStreams,
     authority_transfer_resources: AuthorityTransferResources,
     _permit: ConnectionPermit,
 }
@@ -2045,6 +2125,7 @@ impl HubConnection {
         Self {
             inner,
             local_id,
+            streams: runtime.connection_streams(),
             runtime,
             authority_transfer_resources,
             _permit: permit.into(),
@@ -2146,7 +2227,7 @@ impl HubConnection {
             .accept_bi()
             .await
             .map_err(HubStreamError::Connection)?;
-        let permit = match self.runtime.try_acquire_stream() {
+        let permit = match self.runtime.try_acquire_stream(&self.streams) {
             Ok(permit) => permit,
             Err(error) => {
                 let _ = send.reset(stream_limit_code());
@@ -2167,7 +2248,7 @@ impl HubConnection {
             .open_bi()
             .await
             .map_err(HubStreamError::Connection)?;
-        let permit = match self.runtime.try_acquire_stream() {
+        let permit = match self.runtime.try_acquire_stream(&self.streams) {
             Ok(permit) => permit,
             Err(error) => {
                 let _ = send.reset(stream_limit_code());
@@ -2188,7 +2269,7 @@ impl HubConnection {
             .accept_uni()
             .await
             .map_err(HubStreamError::Connection)?;
-        let permit = match self.runtime.try_acquire_stream() {
+        let permit = match self.runtime.try_acquire_stream(&self.streams) {
             Ok(permit) => permit,
             Err(error) => {
                 let _ = recv.stop(stream_limit_code());
@@ -2207,7 +2288,7 @@ impl HubConnection {
             .open_uni()
             .await
             .map_err(HubStreamError::Connection)?;
-        let permit = match self.runtime.try_acquire_stream() {
+        let permit = match self.runtime.try_acquire_stream(&self.streams) {
             Ok(permit) => permit,
             Err(error) => {
                 let _ = send.reset(stream_limit_code());
@@ -2228,7 +2309,7 @@ impl HubConnection {
 #[derive(Debug)]
 pub struct HubSendStream {
     send: SendStream,
-    _permit: Arc<OwnedSemaphorePermit>,
+    _permit: Arc<StreamPermit>,
 }
 
 impl HubSendStream {
@@ -2260,7 +2341,7 @@ impl AsyncWrite for HubSendStream {
 #[derive(Debug)]
 pub struct HubRecvStream {
     recv: RecvStream,
-    _permit: Arc<OwnedSemaphorePermit>,
+    _permit: Arc<StreamPermit>,
 }
 
 impl HubRecvStream {
@@ -2285,7 +2366,7 @@ impl AsyncRead for HubRecvStream {
 pub struct HubBiStream {
     send: SendStream,
     recv: RecvStream,
-    _permit: OwnedSemaphorePermit,
+    _permit: StreamPermit,
 }
 
 impl HubBiStream {
