@@ -5,9 +5,13 @@
 //!
 //! An account setting of two switches, both on by default, like Discord's "Everyone" and
 //! "Server members" ([`FriendRequestSources`]):
-//! - people who have my code: anyone who reached this account, since every route to it -- a
-//!   friend code, a link, a QR code, a member card's code -- goes through its friend invite;
+//! - people who have my code: an account that shares no Space with this one and reached it
+//!   through its friend invite -- a friend code, a link or a QR code;
 //! - members of Spaces we share: a current member of a Space this account is a member of.
+//!   Its request is judged by this switch alone, whatever route it came by: member cards carry
+//!   no friend code (owner decision R-FRIEND-1, 2026-10-06), and a co-member fetches the friend
+//!   invite from this account's device over the Space session, which hands it out only while
+//!   this switch is on (`account_short_codes::member_friend_invite`).
 //!
 //! A request the setting does not allow is dropped on receipt the way a block or a full
 //! pending window drops one (`friend_ingress`): acknowledged, nothing of it kept, so the
@@ -104,7 +108,7 @@ impl FriendRequestSources {
     /// share a Space with this one, while `required_bits` of work are asked of strangers.
     pub(crate) const fn verdict(self, shares_space: bool, required_bits: u8) -> SourceVerdict {
         if shares_space {
-            return if self.from_spaces || self.with_code {
+            return if self.from_spaces {
                 SourceVerdict::Admit
             } else {
                 SourceVerdict::Refuse
@@ -119,9 +123,10 @@ impl FriendRequestSources {
         }
     }
 
-    /// Whether the verdict can depend on a shared Space.
+    /// Whether the verdict can depend on a shared Space: not with both switches off (refused
+    /// either way), nor with both on while no work is asked (admitted either way).
     pub(crate) const fn needs_space(self, required_bits: u8) -> bool {
-        !self.with_code || required_bits > 0
+        self.with_code != self.from_spaces || (self.with_code && required_bits > 0)
     }
 
     const fn encode(self) -> u8 {
@@ -438,15 +443,76 @@ mod tests {
         assert_eq!(both.verdict(false, 0), SourceVerdict::Admit);
         assert_eq!(both.verdict(false, 9), SourceVerdict::NeedsWork(9));
         assert_eq!(both.verdict(true, 9), SourceVerdict::Admit);
-        assert_eq!(code_only.verdict(true, 0), SourceVerdict::Admit);
         assert_eq!(code_only.verdict(false, 0), SourceVerdict::Admit);
+        assert_eq!(code_only.verdict(false, 9), SourceVerdict::NeedsWork(9));
         assert_eq!(spaces_only.verdict(true, 14), SourceVerdict::Admit);
         assert_eq!(spaces_only.verdict(false, 0), SourceVerdict::Refuse);
         assert_eq!(none.verdict(true, 0), SourceVerdict::Refuse);
         assert_eq!(none.verdict(false, 0), SourceVerdict::Refuse);
-        assert!(!both.needs_space(0));
-        assert!(both.needs_space(9));
-        assert!(spaces_only.needs_space(0));
+    }
+
+    /// R-FRIEND-1: a co-member's request is the Spaces source whatever it carried, so "code
+    /// only" refuses it while still letting a stranger in.
+    #[test]
+    fn code_only_refuses_a_co_member_and_admits_a_stranger() {
+        let code_only = FriendRequestSources {
+            with_code: true,
+            from_spaces: false,
+        };
+        assert_eq!(code_only.verdict(true, 0), SourceVerdict::Refuse);
+        assert_eq!(code_only.verdict(true, 9), SourceVerdict::Refuse);
+        assert_eq!(code_only.verdict(false, 0), SourceVerdict::Admit);
+    }
+
+    #[test]
+    fn spaces_only_admits_a_co_member_and_refuses_a_stranger() {
+        let spaces_only = FriendRequestSources {
+            with_code: false,
+            from_spaces: true,
+        };
+        assert_eq!(spaces_only.verdict(true, 0), SourceVerdict::Admit);
+        assert_eq!(
+            spaces_only.verdict(true, MAX_WORK_BITS),
+            SourceVerdict::Admit
+        );
+        assert_eq!(spaces_only.verdict(false, 0), SourceVerdict::Refuse);
+        assert_eq!(spaces_only.verdict(false, 9), SourceVerdict::Refuse);
+    }
+
+    #[test]
+    fn both_on_admits_a_co_member_without_the_work_asked_of_strangers() {
+        let both = FriendRequestSources::default();
+        assert_eq!(both.verdict(true, 0), SourceVerdict::Admit);
+        assert_eq!(both.verdict(true, MAX_WORK_BITS), SourceVerdict::Admit);
+        assert_eq!(
+            both.verdict(false, MAX_WORK_BITS),
+            SourceVerdict::NeedsWork(MAX_WORK_BITS)
+        );
+    }
+
+    /// `needs_space` is true exactly when the verdict differs between a co-member and a
+    /// stranger.
+    #[test]
+    fn a_shared_space_is_looked_up_only_when_the_verdict_depends_on_it() {
+        for with_code in [false, true] {
+            for from_spaces in [false, true] {
+                for required in [0, BASE_WORK_BITS] {
+                    let sources = FriendRequestSources {
+                        with_code,
+                        from_spaces,
+                    };
+                    let depends =
+                        sources.verdict(true, required) != sources.verdict(false, required);
+                    assert_eq!(
+                        sources.needs_space(required),
+                        depends,
+                        "{sources:?} with {required} bits asked"
+                    );
+                }
+            }
+        }
+        assert!(!FriendRequestSources::default().needs_space(0));
+        assert!(FriendRequestSources::default().needs_space(BASE_WORK_BITS));
     }
 
     #[test]

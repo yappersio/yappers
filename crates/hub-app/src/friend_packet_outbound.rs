@@ -65,7 +65,7 @@ pub fn enqueue_friend_packet_for_retry(
         now_ms,
         &mut entropy,
     )?;
-    app.signal_delivery_retry(local_account, peer_account);
+    app.signal_delivery_retry_for_new_work(local_account, peer_account);
     Ok(FriendPacketDelivery {
         peer_account,
         delivery_id: delivery.envelope.delivery_id,

@@ -424,7 +424,7 @@
 //! outstanding on one session at once -- see
 //! [`hub_core::wire::RoomScopedAttachmentPermitNonce`]'s own doc). The
 //! caller and the loop never touch each other directly: an
-//! `mpsc::Sender<AttachmentPermitCommand>` carries a `Request` (a fresh
+//! `mpsc::Sender<SessionRequestCommand>` carries a `Request` (a fresh
 //! nonce and a `oneshot::Sender` to reply on) or a `Cancel` (a
 //! since-abandoned nonce, best-effort removed) into this session's own loop,
 //! which owns the one `pending_permit_requests` table this whole mechanism
@@ -445,6 +445,22 @@
 //! [`handle_inbound_frame`]'s own arm for it, never an error: a peer can
 //! send anything, and only a response to *this* session's own still-pending
 //! request should ever be able to affect it.
+//!
+//! ## Member invite requests (R-FRIEND-1)
+//!
+//! Member cards carry no friend code (owner decision R-FRIEND-1,
+//! 2026-10-06), so a member asks another for its account's friend invite
+//! over their session: [`MemberInviteRequester::request`] sends a
+//! `MemberInviteRequest` through the same command channel as a permit
+//! request and awaits the `MemberInviteResponse` of its nonce, bounded by
+//! [`SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT`], with at most one pending
+//! per session ([`ScopedMemberInviteError::TooManyOutstanding`]). A peer of
+//! an older build answers `Unsupported`, which ends the request as a
+//! refusal. [`serve_member_invite_request`] answers an inbound request with
+//! what `member_profiles`'s `member_invite_for` decides: the invite only
+//! for a current member of the Space past its newcomer probation while
+//! this account lets members of Spaces it shares send it requests, `None`
+//! for every refusal alike, so the answer never tells the setting.
 //!
 //! ## Account authority relay (ADR 0055 plan slice S27a, owner decisions
 //! 17, 19, 24)
@@ -582,11 +598,11 @@ use hub_core::{
         RoomScopedAuthorityRequestNonce, RoomScopedAuthorityResponsePage,
         RoomScopedCheckpointAttestations, RoomScopedCloseCode, RoomScopedFrame,
         RoomScopedFrameKind, RoomScopedGossipPushEntry, RoomScopedHeadsDigest, RoomScopedHeadsList,
-        RoomScopedKeyBundlePartBytes, RoomScopedNotHeld, RoomScopedNotHeldChains,
-        RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList, RoomScopedSessionRole,
-        RoomScopedTopicPull, RoomScopedTopicPullPart, RoomScopedTopicPullTip,
-        RoomScopedTopicPullTips, RoomScopedWantOpsList, derive_room_scoped_gossip_topic,
-        derive_room_scoped_heads_digest,
+        RoomScopedKeyBundlePartBytes, RoomScopedMemberInviteCard, RoomScopedNotHeld,
+        RoomScopedNotHeldChains, RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList,
+        RoomScopedSessionRole, RoomScopedTopicPull, RoomScopedTopicPullPart,
+        RoomScopedTopicPullTip, RoomScopedTopicPullTips, RoomScopedWantOpsList,
+        derive_room_scoped_gossip_topic, derive_room_scoped_heads_digest,
     },
     space_blob_get::SpaceBlobChunkRanges,
     wire::{RoomScopedAttachmentPermitNonce, WireVersion},
@@ -691,6 +707,10 @@ const SCOPED_SYNC_LOOP_STEP_TIMEOUT: Duration = Duration::from_secs(90);
 /// still has room to answer before this side's own read loop would time out
 /// for an unrelated reason.
 pub(super) const SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// R-FRIEND-1: bound on one [`MemberInviteRequester::request`] awaiting its
+/// `MemberInviteResponse`. The peer answers from its own state alone, so
+/// this is shorter than a permit's bound.
+pub(super) const SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// ADR 0055 plan slice S23c2a: hard ceiling on how many attachment-permit
 /// requests one session will hold answers pending for at once. Twice
 /// [`hub_core::channel_message_payload::CHANNEL_MESSAGE_ATTACHMENT_REFS`]
@@ -944,13 +964,41 @@ pub enum ScopedAttachmentPermitRequestError {
 type AttachmentPermitReply =
     oneshot::Sender<Result<RoomScopedAttachmentPermitResult, ScopedAttachmentPermitRequestError>>;
 
+/// R-FRIEND-1: every way a [`MemberInviteRequester::request`] can end
+/// without the member's friend invite (see the module doc's "Member invite
+/// requests").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ScopedMemberInviteError {
+    /// No live session with the member, even after a dial.
+    #[error("no live scoped sync session with that member")]
+    NoLiveSession,
+    /// The member's device handed out no invite, or knows no such request.
+    #[error("the member's device handed out no friend invite")]
+    Refused,
+    /// [`SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT`] elapsed with no answer.
+    #[error("the member invite request timed out")]
+    TimedOut,
+    /// A member invite request was already pending on this session.
+    #[error("a member invite request is already outstanding on this session")]
+    TooManyOutstanding,
+    /// The session ended before answering.
+    #[error("the scoped sync session ended before answering the member invite request")]
+    SessionEnded,
+}
+
+/// The channel a member invite request is answered on: the invite's bytes,
+/// `None` for the member's refusal, or a reason the loop decided locally.
+type MemberInviteReply =
+    oneshot::Sender<Result<Option<RoomScopedMemberInviteCard>, ScopedMemberInviteError>>;
+
 /// One command sent from [`ScopedSyncHandle::request_attachment_permit`] (or
-/// [`AttachmentPermitRequester::request`]) into this exact session's own
+/// [`AttachmentPermitRequester::request`], or R-FRIEND-1's
+/// [`MemberInviteRequester::request`]) into this exact session's own
 /// loop -- ADR 0055 plan slice S23c2a. Never constructed or matched outside
 /// this module: `session_runtime.rs` reaches a session's own request
 /// channel only through the cloneable [`AttachmentPermitRequester`], never
 /// by naming this type.
-enum AttachmentPermitCommand {
+enum SessionRequestCommand {
     /// Send a fresh `AttachmentPermitRequest` for `origin_operation_id` and
     /// the `chunk_ranges` of the Blob GET the caller is about to send,
     /// correlated by `nonce` (requester-generated, per
@@ -973,6 +1021,15 @@ enum AttachmentPermitCommand {
     Cancel {
         nonce: RoomScopedAttachmentPermitNonce,
     },
+    /// R-FRIEND-1: send a `MemberInviteRequest` correlated by `nonce` and
+    /// register `reply` to receive its answer.
+    MemberInvite {
+        nonce: [u8; 16],
+        reply: MemberInviteReply,
+        deadline: tokio::time::Instant,
+    },
+    /// The caller waiting on the member invite of `nonce` gave up.
+    CancelMemberInvite { nonce: [u8; 16] },
 }
 
 /// A cheap, cloneable capability to send an attachment-permit request into
@@ -987,7 +1044,7 @@ enum AttachmentPermitCommand {
 /// borrow the handle itself out of the map that still owns it.
 #[derive(Clone)]
 pub(super) struct AttachmentPermitRequester {
-    commands: mpsc::Sender<AttachmentPermitCommand>,
+    commands: mpsc::Sender<SessionRequestCommand>,
     provider_endpoint_id: IrohEndpointId,
 }
 
@@ -1010,6 +1067,57 @@ impl AttachmentPermitRequester {
     }
 }
 
+/// R-FRIEND-1: a cheap, cloneable capability to ask one specific live
+/// session's peer for its account's friend invite, the way
+/// [`AttachmentPermitRequester`] asks it for a permit.
+#[derive(Clone)]
+pub(super) struct MemberInviteRequester {
+    commands: mpsc::Sender<SessionRequestCommand>,
+}
+
+impl MemberInviteRequester {
+    /// Sends one `MemberInviteRequest` and awaits its answer, bounded by
+    /// [`SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT`]: the canonical bytes of
+    /// the peer account's HubCard as its friend invite carries it, unchecked.
+    pub(super) async fn request(
+        &self,
+    ) -> Result<RoomScopedMemberInviteCard, ScopedMemberInviteError> {
+        let deadline = tokio::time::Instant::now() + SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT;
+        let mut nonce = [0_u8; 16];
+        OsEntropy
+            .fill(&mut nonce)
+            .map_err(|_entropy_error| ScopedMemberInviteError::SessionEnded)?;
+        let (reply, reply_rx) = oneshot::channel();
+        let mut cancellation = RequestCancellation {
+            commands: self.commands.clone(),
+            cancel: Some(SessionRequestCommand::CancelMemberInvite { nonce }),
+        };
+        let result = tokio::time::timeout_at(deadline, async {
+            self.commands
+                .send(SessionRequestCommand::MemberInvite {
+                    nonce,
+                    reply,
+                    deadline,
+                })
+                .await
+                .map_err(|_send_error| ScopedMemberInviteError::SessionEnded)?;
+            reply_rx
+                .await
+                .map_err(|_| ScopedMemberInviteError::SessionEnded)?
+        })
+        .await;
+        if result.is_ok() {
+            cancellation.cancel = None;
+        }
+        match result {
+            Ok(Ok(Some(invite))) => Ok(invite),
+            Ok(Ok(None)) => Err(ScopedMemberInviteError::Refused),
+            Ok(Err(local_error)) => Err(local_error),
+            Err(_elapsed) => Err(ScopedMemberInviteError::TimedOut),
+        }
+    }
+}
+
 /// Sends one `AttachmentPermitRequest` for `origin_operation_id` and the
 /// `chunk_ranges` of the Blob GET the caller is about to send on the session
 /// `commands` belongs to, and awaits its matching `AttachmentPermitResponse`,
@@ -1019,14 +1127,14 @@ impl AttachmentPermitRequester {
 /// nonce itself: the requester is exactly who owner decision 21 makes
 /// responsible for it (see [`RoomScopedAttachmentPermitNonce`]'s own doc),
 /// and nothing above this function has any other use for one. On a
-/// timeout, best-effort sends [`AttachmentPermitCommand::Cancel`] so the
+/// timeout, best-effort sends [`SessionRequestCommand::Cancel`] so the
 /// loop's own pending table frees this slot promptly rather than only once
 /// the session itself eventually ends; a failure to deliver that cancel
 /// (the loop is already gone) is not itself reported, since
 /// [`ScopedAttachmentPermitRequestError::TimedOut`] already tells the
 /// caller everything it needs to know.
 async fn send_attachment_permit_request(
-    commands: &mpsc::Sender<AttachmentPermitCommand>,
+    commands: &mpsc::Sender<SessionRequestCommand>,
     provider_endpoint_id: IrohEndpointId,
     origin_operation_id: RoomOperationId,
     chunk_ranges: SpaceBlobChunkRanges,
@@ -1045,14 +1153,13 @@ async fn send_attachment_permit_request(
     let nonce = RoomScopedAttachmentPermitNonce::from_bytes(nonce_bytes);
 
     let (reply, reply_rx) = oneshot::channel();
-    let mut cancellation = PermitRequestCancellation {
+    let mut cancellation = RequestCancellation {
         commands: commands.clone(),
-        nonce,
-        armed: true,
+        cancel: Some(SessionRequestCommand::Cancel { nonce }),
     };
     let result = tokio::time::timeout_at(deadline, async {
         commands
-            .send(AttachmentPermitCommand::Request {
+            .send(SessionRequestCommand::Request {
                 origin_operation_id,
                 chunk_ranges,
                 nonce,
@@ -1068,7 +1175,7 @@ async fn send_attachment_permit_request(
     })
     .await;
     if result.is_ok() {
-        cancellation.armed = false;
+        cancellation.cancel = None;
     }
     match result {
         Ok(Ok(RoomScopedAttachmentPermitResult::Granted(grant))) => {
@@ -1086,18 +1193,16 @@ async fn send_attachment_permit_request(
 }
 
 /// Cancellation never waits behind a saturated command channel. A closed reply
-/// also invalidates a queued Request and is pruned from the bounded pending map.
-struct PermitRequestCancellation {
-    commands: mpsc::Sender<AttachmentPermitCommand>,
-    nonce: RoomScopedAttachmentPermitNonce,
-    armed: bool,
+/// also invalidates a queued request and is pruned from the bounded pending
+/// state. `cancel` is the command a dropped wait sends, `None` once answered.
+struct RequestCancellation {
+    commands: mpsc::Sender<SessionRequestCommand>,
+    cancel: Option<SessionRequestCommand>,
 }
-impl Drop for PermitRequestCancellation {
+impl Drop for RequestCancellation {
     fn drop(&mut self) {
-        if self.armed {
-            let _ = self
-                .commands
-                .try_send(AttachmentPermitCommand::Cancel { nonce: self.nonce });
+        if let Some(cancel) = self.cancel.take() {
+            let _ = self.commands.try_send(cancel);
         }
     }
 }
@@ -1145,7 +1250,7 @@ pub struct ScopedSyncHandle {
     /// ADR 0055 plan slice S23c2a: this session's own attachment-permit
     /// request channel -- see [`Self::request_attachment_permit`] and
     /// [`Self::attachment_permit_requester`].
-    permit_requests: mpsc::Sender<AttachmentPermitCommand>,
+    permit_requests: mpsc::Sender<SessionRequestCommand>,
     /// ADR 0055 plan slice S37d: the device, and its generation, the S11a
     /// handshake authenticated as this session's peer -- see
     /// [`Self::peer_device_id`].
@@ -1310,6 +1415,15 @@ impl ScopedSyncHandle {
             provider_endpoint_id: self.peer_endpoint_id,
         }
     }
+
+    /// R-FRIEND-1: a cheap, cloneable [`MemberInviteRequester`] onto this
+    /// exact session, for the same reason as
+    /// [`Self::attachment_permit_requester`].
+    pub(super) fn member_invite_requester(&self) -> MemberInviteRequester {
+        MemberInviteRequester {
+            commands: self.permit_requests.clone(),
+        }
+    }
 }
 
 /// Spawns the sync loop for one already-established session (see the module
@@ -1378,7 +1492,7 @@ async fn establish_and_drive(
     queue: WriterQueue,
     cancel: CancellationToken,
     device: Arc<DeviceKeyBundle>,
-    permit_commands: mpsc::Receiver<AttachmentPermitCommand>,
+    permit_commands: mpsc::Receiver<SessionRequestCommand>,
     opening: Opening,
 ) -> Result<(), ScopedSyncError> {
     let (send, recv) = establish_sync_stream(&link, &session).await?;
@@ -1637,7 +1751,7 @@ enum LoopStep {
     /// `permit_commands` channel; `None` once every sender (every
     /// [`ScopedSyncHandle`]/[`AttachmentPermitRequester`] this session's
     /// handle was ever cloned into) has been dropped.
-    PermitCommand(Option<AttachmentPermitCommand>),
+    PermitCommand(Option<SessionRequestCommand>),
     /// Plan slice S44e: topics the peer may read now and could not before
     /// (`gossip::PeerTopicsWatch`).
     TopicsGained(BTreeSet<RoomScopeId>),
@@ -1670,7 +1784,7 @@ async fn run_scoped_sync_loop(
     link: &Arc<dyn ScopedLink>,
     cancel: &CancellationToken,
     device: &Arc<DeviceKeyBundle>,
-    permit_commands: mpsc::Receiver<AttachmentPermitCommand>,
+    permit_commands: mpsc::Receiver<SessionRequestCommand>,
     opening: Opening,
 ) -> Result<(), ScopedSyncError> {
     let (failure_tx, failure_rx) = mpsc::unbounded_channel();
@@ -1781,7 +1895,7 @@ async fn run_scoped_sync_loop_body(
     cancel: &CancellationToken,
     mut failure_rx: mpsc::UnboundedReceiver<ScopedSyncError>,
     device: &Arc<DeviceKeyBundle>,
-    mut permit_commands: mpsc::Receiver<AttachmentPermitCommand>,
+    mut permit_commands: mpsc::Receiver<SessionRequestCommand>,
     gossip: &gossip::SessionGossip,
     voice: &voice_presence::SessionVoice,
     presence: &space_presence::SessionPresence,
@@ -1880,6 +1994,9 @@ async fn run_scoped_sync_loop_body(
         RoomScopedAttachmentPermitNonce,
         AttachmentPermitReply,
     > = HashMap::new();
+    // R-FRIEND-1: the one member invite request this session awaits an
+    // answer for, if any, dropped with it the same way.
+    let mut pending_member_invite: Option<([u8; 16], MemberInviteReply)> = None;
     // ADR 0055 plan slice S27a: this session's own account-authority relay
     // state -- see the module doc's "Account authority relay". A local
     // variable for the same reason `chase_budget`/`pending_permit_requests`
@@ -1905,6 +2022,12 @@ async fn run_scoped_sync_loop_body(
     let mut permit_commands_closed = false;
     loop {
         pending_permit_requests.retain(|_, reply| !reply.is_closed());
+        if pending_member_invite
+            .as_ref()
+            .is_some_and(|(_, reply)| reply.is_closed())
+        {
+            pending_member_invite = None;
+        }
         // Every branch below is already bounded on its own (a timer, or
         // real non-timer work raced against one); this outer timeout is a
         // defensive backstop so a step that unexpectedly never resolves --
@@ -2055,6 +2178,7 @@ async fn run_scoped_sync_loop_body(
                     &mut chase_budget,
                     device,
                     &mut pending_permit_requests,
+                    &mut pending_member_invite,
                     &mut authority_relay,
                     &mut answered_digests,
                     &mut peer,
@@ -2080,7 +2204,7 @@ async fn run_scoped_sync_loop_body(
                 release_parked_heads(app, gossip, &repair, &mut peer)?;
             }
             LoopStep::PermitCommand(command) => match command {
-                Some(AttachmentPermitCommand::Request {
+                Some(SessionRequestCommand::Request {
                     origin_operation_id,
                     chunk_ranges,
                     nonce,
@@ -2119,8 +2243,38 @@ async fn run_scoped_sync_loop_body(
                         }
                     }
                 }
-                Some(AttachmentPermitCommand::Cancel { nonce }) => {
+                Some(SessionRequestCommand::Cancel { nonce }) => {
                     pending_permit_requests.remove(&nonce);
+                }
+                Some(SessionRequestCommand::MemberInvite {
+                    nonce,
+                    reply,
+                    deadline,
+                }) => {
+                    if reply.is_closed() || tokio::time::Instant::now() >= deadline {
+                        continue;
+                    }
+                    if pending_member_invite.is_some() {
+                        let _ = reply.send(Err(ScopedMemberInviteError::TooManyOutstanding));
+                    } else {
+                        let frame = RoomScopedFrame {
+                            version: WireVersion::new(),
+                            kind: RoomScopedFrameKind::MemberInviteRequest { nonce },
+                        };
+                        // Must-deliver like a permit request: a request the
+                        // writer refused was never sent, and `reply` drops.
+                        if queue.enqueue_required(frame)? {
+                            pending_member_invite = Some((nonce, reply));
+                        }
+                    }
+                }
+                Some(SessionRequestCommand::CancelMemberInvite { nonce }) => {
+                    if pending_member_invite
+                        .as_ref()
+                        .is_some_and(|(pending, _)| *pending == nonce)
+                    {
+                        pending_member_invite = None;
+                    }
                 }
                 // Every sender this session's handle was ever cloned into
                 // (`ScopedSyncHandle`/`AttachmentPermitRequester`) has been
@@ -2171,6 +2325,7 @@ async fn handle_inbound_frame(
     chase_budget: &mut ChaseBudget,
     device: &Arc<DeviceKeyBundle>,
     pending_permit_requests: &mut HashMap<RoomScopedAttachmentPermitNonce, AttachmentPermitReply>,
+    pending_member_invite: &mut Option<([u8; 16], MemberInviteReply)>,
     authority_relay: &mut AuthorityRelayState,
     answered_digests: &mut BTreeSet<RoomScopeId>,
     peer: &mut PeerKnowledge,
@@ -2316,6 +2471,23 @@ async fn handle_inbound_frame(
                 // receiver) -- discarded, exactly like every other
                 // best-effort reply in this module.
                 let _ = reply.send(Ok(result));
+            }
+            Ok(LoopControl::Continue)
+        }
+        // R-FRIEND-1: see the module doc's "Member invite requests".
+        RoomScopedFrameKind::MemberInviteRequest { nonce } => {
+            serve_member_invite_request(app, room_id, peer_account_id, queue, nonce, device)?;
+            Ok(LoopControl::Continue)
+        }
+        // An answer naming any nonce but the pending one is dropped, as an
+        // unmatched permit response is.
+        RoomScopedFrameKind::MemberInviteResponse { nonce, invite } => {
+            if pending_member_invite
+                .as_ref()
+                .is_some_and(|(pending, _)| *pending == nonce)
+                && let Some((_, reply)) = pending_member_invite.take()
+            {
+                let _ = reply.send(Ok(invite));
             }
             Ok(LoopControl::Continue)
         }
@@ -2695,6 +2867,12 @@ async fn handle_inbound_frame(
                     .history_backfill()
                     .unsupported(room_id, session.id);
             }
+            // R-FRIEND-1: a peer of an older build hands out no invite.
+            if kind == 57
+                && let Some((_, reply)) = pending_member_invite.take()
+            {
+                let _ = reply.send(Ok(None));
+            }
             tracing::debug!(
                 room = ?room_id,
                 kind,
@@ -2814,6 +2992,30 @@ async fn serve_attachment_permit_request(
     };
     // Send a typed refusal as promptly as a grant; the requester can try
     // another holder without waiting for its permit-request timeout.
+    let _queued = queue.enqueue_required(frame)?;
+    Ok(())
+}
+
+/// R-FRIEND-1: answers one inbound `MemberInviteRequest` with what
+/// `member_profiles`'s `member_invite_for` decides for this session's peer
+/// (see the module doc's "Member invite requests"), echoing `nonce`.
+/// Must-deliver, as a permit response is.
+fn serve_member_invite_request(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    queue: &WriterQueue,
+    nonce: [u8; 16],
+    device: &DeviceKeyBundle,
+) -> Result<(), ScopedSyncError> {
+    let now_ms = system_now_ms()?;
+    let invite = app
+        .scoped_rooms()
+        .member_invite_for(room_id, peer_account_id, device, now_ms);
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::MemberInviteResponse { nonce, invite },
+    };
     let _queued = queue.enqueue_required(frame)?;
     Ok(())
 }

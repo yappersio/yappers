@@ -158,7 +158,8 @@ impl<'app> ProfilePublication<'app> {
                     self.app
                         .store()
                         .record_profile_card_publication(peer, published_card)?;
-                    self.app.signal_delivery_retry(local_account, peer);
+                    self.app
+                        .signal_delivery_retry_for_new_work(local_account, peer);
                     report.queued.push(delivery);
                 }
                 Err(error) => {

@@ -4181,3 +4181,28 @@ fn the_request_setting_drops_strangers_when_only_spaces_may_send() {
         .unwrap();
     assert!(pending_from(&app, &receiver, sender.root.account_id()));
 }
+
+/// R-FRIEND-1: with only "people who have my code" on, a stranger's request
+/// through the code still gets in; a co-member's would not, since a request
+/// from a Space we share is judged by the Spaces switch alone.
+#[test]
+fn code_only_admits_a_stranger_through_the_code() {
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 43);
+    app.set_friend_request_sources(FriendRequestSources {
+        with_code: true,
+        from_spaces: false,
+    })
+    .unwrap();
+    let device = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(43)).unwrap());
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 42);
+    FriendRequestIngress::with_clock(Arc::clone(&app), device, receiver.proof_bytes(), fixed_time)
+        .unwrap()
+        .receive_from_mailbox_test(FriendControlBody::Request(request_body_with_work(
+            &sender, &receiver, 68, None,
+        )))
+        .unwrap();
+    assert!(pending_from(&app, &receiver, sender.root.account_id()));
+}

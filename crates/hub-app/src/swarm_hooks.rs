@@ -17,9 +17,10 @@
 //!   Readers mark such a message `newcomer` and show it accordingly.
 //! - [`SKIP_NEWCOMER_FRIEND_REQUEST`]: newcomer probation's refusal of a
 //!   friend request to a Space member who is not a friend
-//!   (`AccountShortCodes::member_friend_invite`). The recipient does not
-//!   count a member on probation as sharing a Space
-//!   (`friend_request_policy`).
+//!   (`AccountShortCodeClient::member_friend_invite`). The member's device
+//!   hands a member on probation no friend invite
+//!   (`scoped_room::member_profiles`'s `member_invite_for`, R-FRIEND-1), and
+//!   does not count one as sharing a Space (`friend_request_policy`).
 
 use std::sync::atomic::{AtomicU8, Ordering};
 

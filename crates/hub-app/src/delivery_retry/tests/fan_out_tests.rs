@@ -11,7 +11,7 @@ use std::{
 use super::super::{
     DIRECT_FAILOVER_CANDIDATE_TIMEOUT, DIRECT_RECEIPT_GRACE, DeliveryMailboxTarget,
     DeliveryManifestRefreshContext, DeliveryRetryBatch, DeliveryRetryReport, DeliveryRetryTarget,
-    DirectSendHook,
+    DirectSendFailure, DirectSendHook,
 };
 use super::PatternEntropy;
 use super::relationship_fence_tests::{
@@ -259,6 +259,23 @@ impl FanOutFixture {
         hook: DirectSendHook,
         submits: Arc<AtomicUsize>,
     ) -> DeliveryRetryReport {
+        self.flush_batch(
+            endpoint,
+            hook,
+            submits,
+            DeliveryRetryBatch::route(NOW_MS, 100, true),
+        )
+        .await
+    }
+
+    /// Runs `batch` with every current peer device as a candidate.
+    async fn flush_batch(
+        &self,
+        endpoint: &IrohEndpoint,
+        hook: DirectSendHook,
+        submits: Arc<AtomicUsize>,
+        batch: DeliveryRetryBatch,
+    ) -> DeliveryRetryReport {
         let destination = IrohEndpointAddr::new(self.peer.endpoint_secret.public());
         let mailbox = DeliveryMailboxTarget::new(
             &self.app,
@@ -290,14 +307,33 @@ impl FanOutFixture {
                 submits.fetch_add(1, Ordering::AcqRel);
                 Box::pin(async { true })
             }))
-            .flush_route_configured(
-                endpoint,
-                target,
-                Some(&refresh),
-                DeliveryRetryBatch::route(NOW_MS, 100, true),
-            )
+            .flush_route_configured(endpoint, target, Some(&refresh), batch)
             .await
             .unwrap()
+    }
+
+    /// Queues `count` more direct messages to the peer.
+    fn enqueue_more(&self, count: u8) -> Vec<hub_core::ids::DeliveryId> {
+        (0..count)
+            .map(|index| {
+                self.app
+                    .friend_packet_authoring()
+                    .enqueue(
+                        Arc::clone(&self.local.device),
+                        self.app
+                            .current_manifest_authority(self.local.root.account_id())
+                            .unwrap(),
+                        self.peer.root.account_id(),
+                        ContentType::new("application/octet-stream".to_owned()).unwrap(),
+                        &[index; 8],
+                        3_000 + u64::from(index),
+                        &mut PatternEntropy(index.wrapping_mul(7).wrapping_add(17)),
+                    )
+                    .unwrap()
+                    .envelope
+                    .delivery_id
+            })
+            .collect()
     }
 
     fn state(&self) -> OutboxState {
@@ -423,5 +459,126 @@ async fn offline_device_gets_mailbox_copy_after_direct_delivery() {
     assert_eq!(report, DeliveryRetryReport::default());
     assert_eq!(dials.load(Ordering::Acquire), 0);
     assert_eq!(submits.load(Ordering::Acquire), 1);
+    endpoint.close().await;
+}
+
+/// Swarm spam run 3: a burst to a friend that went offline. The first
+/// delivery's dials reach no device, so the peer is unreachable: neither a
+/// manifest refresh dial nor a dial per delivery follows, and every delivery
+/// of the batch goes to the peer's mailbox. A later batch for the unreachable
+/// peer dials nothing and leaves the copies the mailbox holds alone.
+#[tokio::test(start_paused = true)]
+async fn an_unreachable_peer_gets_the_whole_batch_in_its_mailbox_with_one_dial_round() {
+    let fixture = FanOutFixture::new();
+    let more = fixture.enqueue_more(4);
+    let dials = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&dials);
+    let unreachable: DirectSendHook = Arc::new(move |_: IrohEndpointAddr| {
+        counted.fetch_add(1, Ordering::AcqRel);
+        Box::pin(async { Err(DirectSendFailure::Deadline) })
+    });
+    let submits = Arc::new(AtomicUsize::new(0));
+    let endpoint = fixture.endpoint().await;
+
+    let report = fixture
+        .flush(&endpoint, Arc::clone(&unreachable), Arc::clone(&submits))
+        .await;
+
+    assert_eq!(report.direct_unreachable, 1);
+    assert!(!report.more_due, "the batch took every due delivery");
+    assert_eq!(report.attempted, 1, "only the first delivery dialed");
+    assert_eq!(
+        dials.load(Ordering::Acquire),
+        fixture.peer_endpoints.len(),
+        "one dial per device of the first delivery, no refresh or later dial"
+    );
+    assert_eq!(report.delivered, 0);
+    assert_eq!(report.deferred, 5);
+    assert_eq!(
+        submits.load(Ordering::Acquire),
+        5,
+        "every delivery mailboxed"
+    );
+    assert_eq!(report.mailbox_acknowledged, 5);
+    assert_eq!(report.mailbox_failed, 0);
+    for delivery_id in std::iter::once(fixture.queued.envelope.delivery_id).chain(more) {
+        let delivery = fixture
+            .app
+            .store()
+            .outbox()
+            .get(delivery_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivery.state, OutboxState::Pending);
+        assert!(delivery.mailbox_copy.is_some());
+    }
+
+    // While the peer stays unreachable its pending deliveries are not dialed
+    // again one by one, and the copies its mailbox holds are not sent again.
+    let report = fixture
+        .flush_batch(
+            &endpoint,
+            unreachable,
+            Arc::clone(&submits),
+            DeliveryRetryBatch::route(NOW_MS, 100, true).with_skip_direct(true),
+        )
+        .await;
+    assert_eq!(dials.load(Ordering::Acquire), fixture.peer_endpoints.len());
+    assert_eq!(submits.load(Ordering::Acquire), 5);
+    assert_eq!(report.attempted, 0);
+    assert_eq!(report.direct_unreachable, 0);
+    assert_eq!(report.deferred, 5);
+    assert_eq!(report.mailbox_acknowledged, 0);
+    endpoint.close().await;
+}
+
+/// Swarm spam run 3: a mailbox that refuses a copy (its rate limit, a full
+/// inbox) ends a batch for an unreachable peer; the rest wait for their own
+/// retries instead of being pushed at it.
+#[tokio::test(start_paused = true)]
+async fn a_refused_mailbox_copy_ends_the_batch_for_an_unreachable_peer() {
+    let fixture = FanOutFixture::new();
+    fixture.enqueue_more(4);
+    let refusals = Arc::new(AtomicUsize::new(0));
+    let refused = Arc::clone(&refusals);
+    let endpoint = fixture.endpoint().await;
+    let destination = IrohEndpointAddr::new(fixture.peer.endpoint_secret.public());
+    let mailbox = DeliveryMailboxTarget::new(
+        &fixture.app,
+        fixture.local.root.account_id(),
+        fixture.peer.root.account_id(),
+        IrohEndpointAddr::new(IrohSecretKey::from_bytes(&[90; 32]).public()),
+        Arc::clone(&fixture.local.device),
+    )
+    .unwrap();
+    let target = DeliveryRetryTarget {
+        destination: &destination,
+        mailbox: Some(&mailbox),
+        local_device: fixture.local.device.as_ref(),
+        local_account: fixture.local.root.account_id(),
+        peer_account: fixture.peer.root.account_id(),
+    };
+    let report = fixture
+        .app
+        .delivery_retry()
+        .with_direct_send_hook(Arc::new(|_: IrohEndpointAddr| {
+            Box::pin(async { panic!("an unreachable peer is not dialed") })
+        }))
+        .with_mailbox_submit_hook(Arc::new(move || {
+            refused.fetch_add(1, Ordering::AcqRel);
+            Box::pin(async { false })
+        }))
+        .flush_route_configured(
+            &endpoint,
+            target,
+            None,
+            DeliveryRetryBatch::route(NOW_MS, 100, true).with_skip_direct(true),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refusals.load(Ordering::Acquire), 1);
+    assert_eq!(report.mailbox_failed, 1);
+    assert_eq!(report.deferred, 1);
+    assert_eq!(report.attempted, 0);
     endpoint.close().await;
 }

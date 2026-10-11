@@ -5,7 +5,8 @@
 //! a join -- through the same flows the long forms take
 //! (`request_friend_with_invite`, `scoped_redeem_invite_link`,
 //! `scoped_redeem_join_link`); a one-click friend request to a Space member
-//! goes through the short friend code its member card carries.
+//! goes through the friend invite the member's device hands out over the
+//! Space session (R-FRIEND-1).
 //! `scratchpad/friendcodes-contract.md` holds the commands' contract.
 //!
 //! R-FRIEND-1: a code is resolved and previewed first (`resolve_short_code`:
@@ -134,8 +135,7 @@ fn map_short_code_error(error: DesktopShortCodeNetworkError) -> DesktopStateErro
             AccountShortCodeError::Network(_) => DesktopStateError::FriendNetworkUnavailable,
             AccountShortCodeError::Friend(_) => DesktopStateError::FriendInvitePreparation,
             AccountShortCodeError::Scoped(error) => map_scoped_room_error(error),
-            AccountShortCodeError::MemberHasNoFriendCode
-            | AccountShortCodeError::MemberCodeMismatch => {
+            AccountShortCodeError::MemberHasNoFriendCode => {
                 DesktopStateError::MemberFriendCodeUnavailable
             }
             AccountShortCodeError::NewcomerProbation => DesktopStateError::FriendRequestOnProbation,
@@ -404,9 +404,10 @@ impl DesktopState {
     }
 
     /// Sends a friend request to `account_id`, a member of `space_id`,
-    /// through the short friend code its member card carries; the receiver
-    /// sees an ordinary request. Refused `member_friend_code_unavailable`
-    /// when the member shares no live code.
+    /// through the friend invite the member's device hands out over the
+    /// Space session (R-FRIEND-1); the receiver counts it as a request from a
+    /// Space it shares. Refused `member_friend_code_unavailable` when the
+    /// member's device hands out none or cannot be reached.
     pub async fn request_friend_from_space(
         &self,
         space_id: String,

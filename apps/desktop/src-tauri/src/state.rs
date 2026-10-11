@@ -10,12 +10,12 @@ use std::{
 
 use hub_app::{
     AccountBackupError, AccountContentRuntimeConfig, AccountInitializationError,
-    AccountInitializationOutcome, AccountNetworkFailureClass, AccountPairingApprovalError,
-    AccountProjectionError, BACKUP_VERIFICATION_POSITIONS, BACKUP_VERIFICATION_WORDS,
-    ContentPinReconciliationError, ContentPinReconciliationReport, ContentResourceSignals,
-    FriendPrivateDecisionError, HubApp, LocalAccountActivationError, LocalDeviceUnlockError,
-    ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot, StateInvalidation,
-    collect_content_gc_pass, reconcile_content_pins, recover_content_gc_claims,
+    AccountInitializationOutcome, AccountNetworkFailureClass, AccountNetworkSupervisor,
+    AccountPairingApprovalError, AccountProjectionError, BACKUP_VERIFICATION_POSITIONS,
+    BACKUP_VERIFICATION_WORDS, ContentPinReconciliationError, ContentPinReconciliationReport,
+    ContentResourceSignals, FriendPrivateDecisionError, HubApp, LocalAccountActivationError,
+    LocalDeviceUnlockError, ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot,
+    StateInvalidation, collect_content_gc_pass, reconcile_content_pins, recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -483,6 +483,16 @@ impl NetworkCondition {
     const fn failed(failure: DesktopNetworkFailure) -> Self {
         Self {
             status: NetworkStatus::Error,
+            failure: Some(failure),
+        }
+    }
+
+    /// Swarm spam run 3: a start that failed transiently and is tried again
+    /// after a backoff still shows as starting, its failure kept for the
+    /// diagnostics; only a permanent failure is an error.
+    const fn retrying(failure: DesktopNetworkFailure) -> Self {
+        Self {
+            status: NetworkStatus::Starting,
             failure: Some(failure),
         }
     }
@@ -2234,6 +2244,7 @@ impl DesktopState {
         }
         let mut generation_changes = self.network_generation.subscribe();
         let mut revision = None;
+        let mut start_failures = 0_u32;
         loop {
             if !self.network_generation_is_current(generation) {
                 return revision;
@@ -2262,7 +2273,7 @@ impl DesktopState {
                             NetworkCondition::healthy(NetworkStatus::Starting),
                         )
                         .or(revision);
-                    {
+                    let retry_after = {
                         let _transition = self.network_owner_transition.lock().await;
                         let mut network = self.network.lock().await;
                         if !self.network_generation_is_current(generation)
@@ -2270,15 +2281,49 @@ impl DesktopState {
                         {
                             return revision;
                         }
-                        let condition = match network
+                        let (condition, retry_after) = match network
                             .ensure_running_for_session(Arc::clone(&self.app), generation)
                             .await
                         {
-                            Ok(true) => NetworkCondition::healthy(NetworkStatus::Ready),
-                            Ok(false) => NetworkCondition::healthy(NetworkStatus::Unconfigured),
-                            Err(error) => NetworkCondition::failed(
-                                DesktopNetworkFailure::Supervisor(error.failure_class()),
-                            ),
+                            Ok(true) => (NetworkCondition::healthy(NetworkStatus::Ready), None),
+                            Ok(false) => {
+                                (NetworkCondition::healthy(NetworkStatus::Unconfigured), None)
+                            }
+                            // Swarm spam run 3: a transient failure is tried
+                            // again after a backoff, so a device never stays
+                            // offline until the app restarts.
+                            Err(error) if error.is_transient() => {
+                                start_failures = start_failures.saturating_add(1);
+                                let delay =
+                                    AccountNetworkSupervisor::start_retry_delay(start_failures);
+                                tracing::warn!(
+                                    reason = error.failure_class().as_code(),
+                                    failures = start_failures,
+                                    retry_in_ms =
+                                        u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                                    ?error,
+                                    "desktop network: the network did not start; it is tried again"
+                                );
+                                (
+                                    NetworkCondition::retrying(DesktopNetworkFailure::Supervisor(
+                                        error.failure_class(),
+                                    )),
+                                    Some(delay),
+                                )
+                            }
+                            Err(error) => {
+                                tracing::error!(
+                                    reason = error.failure_class().as_code(),
+                                    ?error,
+                                    "desktop network: the network did not start; the failure is                                      permanent"
+                                );
+                                (
+                                    NetworkCondition::failed(DesktopNetworkFailure::Supervisor(
+                                        error.failure_class(),
+                                    )),
+                                    None,
+                                )
+                            }
                         };
                         revision = self
                             .set_network_condition_for_generation(generation, condition)
@@ -2288,6 +2333,16 @@ impl DesktopState {
                         if condition.status == NetworkStatus::Ready {
                             self.note_mailbox_applied(&network);
                         }
+                        retry_after
+                    };
+                    if let Some(delay) = retry_after {
+                        if !self
+                            .wait_network_start_retry(generation, delay, &mut generation_changes)
+                            .await
+                        {
+                            return revision;
+                        }
+                        continue;
                     }
                     if self.begin_legacy_restore(generation, identity).await {
                         continue;
@@ -2336,6 +2391,38 @@ impl DesktopState {
                         )
                         .or(revision);
                     return revision;
+                }
+            }
+        }
+    }
+
+    /// Waits `delay` before [`Self::start_network`] tries a transiently
+    /// failed start again: `false`, at once, when the network generation
+    /// moves on or shutdown begins (which publishes a new generation). The
+    /// wait holds no lock.
+    async fn wait_network_start_retry(
+        &self,
+        generation: u64,
+        delay: std::time::Duration,
+        generation_changes: &mut tokio::sync::broadcast::Receiver<u64>,
+    ) -> bool {
+        let retry = tokio::time::sleep(delay);
+        tokio::pin!(retry);
+        loop {
+            if !self.network_generation_is_current(generation)
+                || self.shutting_down.load(Ordering::Acquire)
+            {
+                return false;
+            }
+            tokio::select! {
+                biased;
+                changed = generation_changes.recv() => match changed {
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return false,
+                },
+                () = &mut retry => {
+                    return self.network_generation_is_current(generation)
+                        && !self.shutting_down.load(Ordering::Acquire);
                 }
             }
         }

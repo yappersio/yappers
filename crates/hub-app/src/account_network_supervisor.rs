@@ -14,12 +14,21 @@ use crate::{
     AccountContentRuntimeConfig, AccountNetworkDegradation, AccountNetworkReconcileReport,
     AccountNetworkRouteReport, AccountNetworkRuntime, AccountNetworkRuntimeConfig,
     AccountNetworkRuntimeError, AccountProtocolServerError, AccountShortCodeError,
-    AccountSyncRuntimeSnapshot, DefaultMailboxRoute, HubApp, IncomingAudioSessions,
-    LocalHubCardError, ShortCodeUseError, account_network_runtime::optional_retry_delay,
+    AccountSyncRuntimeSnapshot, DefaultMailboxRoute, HubApp, ImportHubCardError,
+    IncomingAudioSessions, LocalDeviceRouteEnvelopeError, LocalHubCardError,
+    RoutePublicationRuntimeError, ShortCodeUseError,
+    account_network_runtime::{jittered_retry_delay, optional_retry_delay},
     spawn_short_code_republisher,
 };
 
 const MAX_AUTHORITY_RESTART_ATTEMPTS: usize = 4;
+/// The pause before a runtime start tries again after a store race, times
+/// the attempt (see `start_stable_runtime`).
+const CONCURRENT_CHANGE_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+/// [`AccountNetworkSupervisor::start_retry_delay`]: the first wait before a
+/// failed network start is tried again, and the most it grows to.
+const START_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+const START_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountNetworkFailureClass {
@@ -701,7 +710,13 @@ impl AccountNetworkSupervisor {
             reason = self.last_refresh_failure.unwrap_or("stopped"),
             "account network: starting the stopped runtime again"
         );
-        let runtime = self.start_stable_runtime().await?;
+        let runtime = match self.start_stable_runtime().await {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                self.schedule_recover_retry(&error);
+                return Err(error);
+            }
+        };
         let routes = runtime.route_report();
         self.runtime = Some(runtime);
         self.start_pending_cleanup();
@@ -709,6 +724,60 @@ impl AccountNetworkSupervisor {
         self.refresh_failures = 0;
         self.schedule_refresh_retry();
         Ok(routes)
+    }
+
+    /// Swarm spam run 3: a runtime that stopped and could not start again
+    /// (a failed restart or recovery) is asked for again after a backoff
+    /// growing with each failure in a row -- by telling that the account's
+    /// routes changed, which the host answers with a refresh, and so
+    /// [`Self::recover`] -- so a device never stays offline until the app
+    /// restarts. Nothing is asked after a permanent failure
+    /// ([`AccountNetworkSupervisorError::is_transient`]).
+    fn schedule_recover_retry(&mut self, error: &AccountNetworkSupervisorError) {
+        self.refresh_retry = None;
+        self.last_refresh_failure = Some(error.failure_class().as_code());
+        self.refresh_failures = self.refresh_failures.saturating_add(1);
+        if self.runtime.is_some() || !error.is_transient() {
+            return;
+        }
+        let Ok(Some(identity)) = self.app.store().local_identity() else {
+            return;
+        };
+        let due = Instant::now() + Self::start_retry_delay(self.refresh_failures);
+        tracing::warn!(
+            reason = error.failure_class().as_code(),
+            failures = self.refresh_failures,
+            ?error,
+            "account network: the stopped runtime did not start; it is tried again"
+        );
+        let account_id = identity.account_id();
+        let app = Arc::clone(&self.app);
+        let cancel = CancellationToken::new();
+        let stopped = cancel.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = stopped.cancelled() => {}
+                () = tokio::time::sleep_until(due) => {
+                    let _ = app.publish_state_invalidation(
+                        account_id,
+                        [crate::StateInvalidationScope::NetworkRoutes],
+                    );
+                }
+            }
+        });
+        self.refresh_retry = Some(RefreshRetry {
+            due,
+            _stop: cancel.drop_guard(),
+        });
+    }
+
+    /// The wait before a host starts the network again after the
+    /// `failures`th transient start failure in a row: from a second,
+    /// doubling, up to a minute, then jittered down to half of it so devices
+    /// that failed together do not retry in step.
+    #[must_use]
+    pub fn start_retry_delay(failures: u32) -> std::time::Duration {
+        jittered_retry_delay(failures, START_RETRY_FIRST, START_RETRY_CAP)
     }
 
     /// Restarts the runtime for a manifest change only a restart carries:
@@ -740,7 +809,13 @@ impl AccountNetworkSupervisor {
             .shutdown()
             .await
             .map_err(|error| AccountNetworkSupervisorError::Shutdown(Box::new(error)))?;
-        let runtime = self.start_stable_runtime().await?;
+        let runtime = match self.start_stable_runtime().await {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                self.schedule_recover_retry(&error);
+                return Err(error);
+            }
+        };
         let routes = runtime.route_report();
         let captured_manifest_id = runtime.authority_manifest_id();
         self.runtime = Some(runtime);
@@ -759,15 +834,23 @@ impl AccountNetworkSupervisor {
     async fn start_stable_runtime(
         &mut self,
     ) -> Result<AccountNetworkRuntime, AccountNetworkSupervisorError> {
-        for _ in 0..MAX_AUTHORITY_RESTART_ATTEMPTS {
+        let mut concurrent_change = None;
+        for attempt in 0..MAX_AUTHORITY_RESTART_ATTEMPTS {
+            if concurrent_change.is_some() {
+                // Another writer is busy with the route rows: a short pause
+                // before reading them again, growing with each try.
+                tokio::time::sleep(CONCURRENT_CHANGE_PAUSE * u32::try_from(attempt).unwrap_or(1))
+                    .await;
+            }
             let (mailbox, mut adoption) = self.runtime_mailbox()?;
             let started = match self.start_runtime(&mailbox).await {
                 // Plan slice M07i: a chosen mailbox the card could not be
                 // prepared with never stops the network; the card keeps the
-                // mailbox it names.
+                // mailbox it names. A store race is no such failure.
                 Err(error)
                     if adoption == Some(AccountMailboxAdoption::Adopted)
-                        && mailbox_preparation_failed(&error) =>
+                        && mailbox_preparation_failed(&error)
+                        && !start_met_concurrent_change(&error) =>
                 {
                     let current = self.mailbox_route()?;
                     if mailbox_endpoint_id(&current) == mailbox_endpoint_id(&mailbox) {
@@ -795,6 +878,20 @@ impl AccountNetworkSupervisor {
                         "account network: starting the runtime again; the manifest changed as \
                          it started"
                     );
+                    concurrent_change = None;
+                    continue;
+                }
+                // Swarm spam run 3: another writer's commit -- the mailbox
+                // bringing peers' routes in as the runtime starts -- changed
+                // what preparing this device's HubCard read. Starting again
+                // reads the current rows.
+                Err(error) if start_met_concurrent_change(&error) => {
+                    tracing::info!(
+                        ?error,
+                        "account network: starting the runtime again; the store changed as it \
+                         started"
+                    );
+                    concurrent_change = Some(error);
                     continue;
                 }
                 Err(error) => {
@@ -838,8 +935,13 @@ impl AccountNetworkSupervisor {
                 .shutdown()
                 .await
                 .map_err(|error| AccountNetworkSupervisorError::Shutdown(Box::new(error)))?;
+            concurrent_change = None;
         }
-        Err(AccountNetworkSupervisorError::AuthorityUnstable)
+        Err(match concurrent_change {
+            // Still transient: the host starts it again after a backoff.
+            Some(error) => AccountNetworkSupervisorError::Restart(Box::new(error)),
+            None => AccountNetworkSupervisorError::AuthorityUnstable,
+        })
     }
 
     async fn start_runtime(
@@ -1010,6 +1112,41 @@ fn mailbox_preparation_failed(error: &AccountNetworkRuntimeError) -> bool {
         AccountNetworkRuntimeError::Protocol(server)
             if matches!(server.as_ref(), AccountProtocolServerError::LocalHubCard(_))
     )
+}
+
+/// Swarm spam run 3: whether a runtime start failed only because another
+/// writer's commit changed what preparing this device's HubCard read -- the
+/// store's optimistic checks, or a governance change as the card was made.
+/// Starting again reads the current rows.
+fn start_met_concurrent_change(error: &AccountNetworkRuntimeError) -> bool {
+    let card = match error {
+        AccountNetworkRuntimeError::RoutePublication(
+            RoutePublicationRuntimeError::LocalHubCard(error),
+        ) => error,
+        AccountNetworkRuntimeError::RoutePublication(
+            RoutePublicationRuntimeError::DeviceRoute(error),
+        ) => return error.is_concurrent_change(),
+        AccountNetworkRuntimeError::Protocol(server) => match server.as_ref() {
+            AccountProtocolServerError::LocalHubCard(error) => error,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    local_hub_card_met_concurrent_change(card)
+}
+
+fn local_hub_card_met_concurrent_change(error: &LocalHubCardError) -> bool {
+    match error {
+        LocalHubCardError::GovernanceFrontierMismatch | LocalHubCardError::PreparedCardStale => {
+            true
+        }
+        LocalHubCardError::Import(ImportHubCardError::Store(error))
+        | LocalHubCardError::HubCardStore(error) => error.is_concurrent_change(),
+        LocalHubCardError::LocalBinding(LocalDeviceRouteEnvelopeError::TransportStore(error)) => {
+            error.is_concurrent_change()
+        }
+        _ => false,
+    }
 }
 
 /// The wall clock, for the mailbox grace an adoption is checked against.
@@ -1208,6 +1345,37 @@ pub enum AccountNetworkSupervisorError {
 }
 
 impl AccountNetworkSupervisorError {
+    /// Swarm spam run 3: whether starting the network again later may
+    /// succeed. A host retries a transient start failure after
+    /// [`AccountNetworkSupervisor::start_retry_delay`], so a device never
+    /// stays offline until the app restarts, and shows only a permanent one
+    /// as an error: a stopped or revoked network, a previous owner that did
+    /// not prove its shutdown clean (nothing starts again in this process),
+    /// an exhausted restart counter, no account, or a clock past its range.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        if matches!(self.cleanup_disposition(), CleanupDisposition::Ambiguous) {
+            return false;
+        }
+        match self {
+            Self::Stopped
+            | Self::CleanupAmbiguous
+            | Self::RestartCounterExhausted
+            | Self::Shutdown(_)
+            | Self::RestartValidationStopFailed { .. } => false,
+            Self::Restart(error) | Self::RestartValidation(error) => !matches!(
+                classify_primary_runtime_failure(error),
+                AccountNetworkFailureClass::AccountNotInitialized
+                    | AccountNetworkFailureClass::ClockOverflow
+                    | AccountNetworkFailureClass::RelationshipPublicationStartupFatal
+            ),
+            Self::AuthorityUnstable
+            | Self::MailboxRoute(_)
+            | Self::IncomingAudio(_)
+            | Self::RefreshDeferred { .. } => true,
+        }
+    }
+
     #[must_use]
     pub fn failure_class(&self) -> AccountNetworkFailureClass {
         match self {
@@ -1313,7 +1481,7 @@ impl AccountNetworkSupervisorError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AccountNetworkChildRuntime, RoutePublicationRuntimeError};
+    use crate::AccountNetworkChildRuntime;
 
     #[test]
     fn a_deferred_refresh_is_proven_clean() {
@@ -1323,6 +1491,108 @@ mod tests {
         assert_eq!(
             deferred.cleanup_disposition(),
             CleanupDisposition::ProvenClean
+        );
+    }
+
+    /// Swarm spam run 3: a device restarting into a full mailbox takes in
+    /// peers' routes while its runtime prepares its own HubCard; each such
+    /// commit to the route table between the card install's prepare and
+    /// apply failed the install with `RouteChanged`, the start with it, and
+    /// nothing started the network again. Here another writer commits before
+    /// more applies than the store's own retry takes, so both the store's
+    /// retry and the supervisor's start again are needed: the network comes
+    /// up.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_route_commit_during_start_does_not_keep_the_network_down() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        app.create_account(crate::InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let account_id = app.store().local_identity().unwrap().unwrap().account_id();
+        let mailbox = hub_net::EndpointConfig::new(
+            iroh::SecretKey::from_bytes(&[0xb9; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+        let foreign_commits = hub_store::LOCAL_ROUTE_INSTALL_ATTEMPTS + 1;
+        hub_store::local_route_install_hooks::set_before_apply(
+            account_id,
+            foreign_commits,
+            Box::new(|store: &hub_store::Store| {
+                store
+                    .device_routes()
+                    .commit_foreign_change_for_test()
+                    .expect("another writer's route commit");
+            }),
+        );
+
+        let supervisor = AccountNetworkSupervisor::start(
+            Arc::clone(&app),
+            EndpointMode::LocalOnly,
+            mailbox_route,
+        )
+        .await
+        .expect("the network starts despite the concurrent route commits");
+        assert_eq!(
+            hub_store::local_route_install_hooks::remaining(account_id),
+            0
+        );
+        assert_eq!(
+            supervisor.identity().map(|identity| identity.account_id()),
+            Some(account_id)
+        );
+        assert!(
+            app.store()
+                .hub_cards()
+                .local_route_card(account_id)
+                .unwrap()
+                .is_some()
+        );
+        supervisor.shutdown().await.unwrap();
+        mailbox.close().await;
+    }
+
+    /// Swarm spam run 3: a host retries what may succeed later and shows only
+    /// what cannot as a failure.
+    #[test]
+    fn only_permanent_start_failures_are_not_retried() {
+        let route_changed = AccountNetworkSupervisorError::Restart(Box::new(
+            AccountNetworkRuntimeError::RoutePublication(
+                RoutePublicationRuntimeError::LocalHubCard(LocalHubCardError::Import(
+                    ImportHubCardError::Store(HubCardStoreError::DeviceRoute(
+                        hub_store::DeviceRouteStoreError::RouteChanged,
+                    )),
+                )),
+            ),
+        ));
+        assert!(route_changed.is_transient());
+        assert!(AccountNetworkSupervisorError::AuthorityUnstable.is_transient());
+        assert!(
+            AccountNetworkSupervisorError::Restart(Box::new(
+                AccountNetworkRuntimeError::ClockUnavailable
+            ))
+            .is_transient()
+        );
+        assert!(!AccountNetworkSupervisorError::Stopped.is_transient());
+        assert!(!AccountNetworkSupervisorError::CleanupAmbiguous.is_transient());
+        assert!(!AccountNetworkSupervisorError::RestartCounterExhausted.is_transient());
+        assert!(
+            !AccountNetworkSupervisorError::Restart(Box::new(
+                AccountNetworkRuntimeError::AccountNotInitialized
+            ))
+            .is_transient()
+        );
+        assert!(
+            !AccountNetworkSupervisorError::Restart(Box::new(
+                AccountNetworkRuntimeError::Shutdown {
+                    child: AccountNetworkChildRuntime::RoutePublication,
+                }
+            ))
+            .is_transient()
         );
     }
 

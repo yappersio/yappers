@@ -771,6 +771,75 @@ async fn content_storage_start_after_shutdown_begins_does_not_mark_degraded() {
     assert!(state.content_blobs.lock().await.is_none());
 }
 
+/// Swarm spam run 3: a restarted device took in mailbox items -- peers'
+/// routes -- while its network started; the route table changing under its
+/// HubCard install failed the start, `start_network` marked the network
+/// failed and nothing started it again, so the device stayed offline. Here
+/// the route table changes before every install apply of the whole first
+/// start (every store retry of every supervisor attempt): the start is
+/// tried again after a backoff and the network comes up.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_transient_network_start_failure_is_tried_again_until_the_network_runs() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+    use hub_net::EndpointMode;
+
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    let account_directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(
+        Some(account_directory.path()),
+        Some(DesktopNetworkConfig::local(route)),
+    )
+    .unwrap();
+    state.create_account().await.unwrap();
+    let account_id = state.event_account_id().unwrap();
+
+    // One supervisor start makes at most four runtime attempts, each failing
+    // at its first card install after the store's own attempts.
+    let first_start = hub_store::LOCAL_ROUTE_INSTALL_ATTEMPTS * 4;
+    let commits = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&commits);
+    hub_store::local_route_install_hooks::set_before_apply(
+        account_id,
+        first_start,
+        Box::new(move |store: &hub_store::Store| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            store
+                .device_routes()
+                .commit_foreign_change_for_test()
+                .expect("another writer's route commit");
+        }),
+    );
+
+    tokio::time::timeout(std::time::Duration::from_secs(120), state.start_network())
+        .await
+        .expect("the network start ends");
+    assert_eq!(commits.load(Ordering::SeqCst), first_start);
+    assert_eq!(
+        hub_store::local_route_install_hooks::remaining(account_id),
+        0
+    );
+    assert!(matches!(
+        state.snapshot().unwrap().backend.network,
+        NetworkSnapshot::Ready
+    ));
+    assert_eq!(state.network_failure_code(), None);
+    assert_eq!(state.network.lock().await.owner_kind(), Some("full"));
+    assert!(state.shutdown_network().await.is_clean());
+}
+
 // The desktop account helper uses the real platform vault. Linux coverage belongs
 // in the native smoke harness, which snapshots and restores Secret Service.
 #[cfg(windows)]

@@ -54,7 +54,7 @@ fn unsigned() -> RoomMemberProfileCardUnsigned {
         profile_revision: 7,
         display_name: name("Ada"),
         issued_at_ms: ISSUED_AT_MS,
-        friend_code: None,
+        retired_friend_code: None,
         ext: MemberCardExt::default(),
     }
 }
@@ -188,7 +188,7 @@ fn room_member_profile_card_meets_its_exact_bounds() {
         profile_revision: u64::MAX,
         display_name: name(&"a".repeat(DISPLAY_NAME_BYTES)),
         issued_at_ms: u64::MAX,
-        friend_code: MemberFriendCode::new(*b"7K2P9QXMAB"),
+        retired_friend_code: MemberFriendCode::new(*b"7K2P9QXMAB"),
         ..unsigned()
     };
     assert_eq!(encode_canonical_body(&widest).unwrap().len(), 332);
@@ -329,32 +329,51 @@ fn room_member_profile_card_rejects_zero_fields_and_invalid_names() {
     assert!(decode_canonical_body::<RoomMemberProfileCard>(&encoded).is_err());
 }
 
-/// Plan slice FF1: a card carries a friend code of ten code characters or
-/// none; a code of any other character does not decode.
+/// R-FRIEND-1: a card signed by an older build (plan slice FF1) with a
+/// friend code in the now retired slot still decodes and encodes back byte
+/// for byte, so its signature still verifies; a code of any other
+/// character still does not decode.
 #[test]
-fn room_member_profile_card_friend_code_is_ten_code_characters() {
+fn room_member_profile_card_with_an_older_builds_friend_code_round_trips() {
     assert_eq!(MemberFriendCode::new(*b"7K2P9QXMAU"), None);
     assert_eq!(MemberFriendCode::new(*b"7k2p9qxmab"), None);
-    let code = MemberFriendCode::new(*b"7K2P9QXMAB").unwrap();
+    // The vector card's last byte is the empty slot's tag: an empty region
+    // is left off. An older build wrote the code there.
+    let mut older = vector("card.unsigned");
+    assert_eq!(older.pop(), Some(0));
+    older.push(1);
+    older.extend_from_slice(b"7K2P9QXMAB");
+    let decoded = decode_canonical_body::<RoomMemberProfileCardUnsigned>(&older).unwrap();
+    let code = decoded.retired_friend_code.unwrap();
     assert_eq!(code.as_str(), "7K2P9QXMAB");
-    let with_code = RoomMemberProfileCardUnsigned {
-        friend_code: Some(code),
-        ..unsigned()
-    };
-    let encoded = encode_canonical_body(&with_code).unwrap();
     assert_eq!(
-        encoded.len(),
+        decoded,
+        RoomMemberProfileCardUnsigned {
+            retired_friend_code: Some(code),
+            ..unsigned()
+        }
+    );
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), older);
+    assert_eq!(
+        older.len(),
         vector("card.unsigned").len() + MEMBER_FRIEND_CODE_CHARS
     );
-    assert_eq!(
-        decode_canonical_body::<RoomMemberProfileCardUnsigned>(&encoded).unwrap(),
-        with_code
-    );
-    // The code's last character ends the body: an empty region is left off.
-    let mut invalid = encoded;
+
+    let mut invalid = older;
     let last = invalid.len() - 1;
     invalid[last] = b'U';
     assert!(decode_canonical_body::<RoomMemberProfileCardUnsigned>(&invalid).is_err());
+}
+
+/// R-FRIEND-1: the cards this build's vectors fix leave the retired slot
+/// empty.
+#[test]
+fn room_member_profile_card_of_this_build_leaves_the_friend_code_slot_empty() {
+    for label in ["card", "renamed", "photo"] {
+        let encoded = vector(&format!("{label}.signed"));
+        let card = decode_canonical_body::<RoomMemberProfileCard>(&encoded).unwrap();
+        assert_eq!(card.unsigned.retired_friend_code, None, "{label}");
+    }
 }
 
 /// P-PRESENCE-SCALE section 3: a card names its photo by the BLAKE3 hash and

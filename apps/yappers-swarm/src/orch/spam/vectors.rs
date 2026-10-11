@@ -147,8 +147,9 @@ impl Spam {
     }
 
     /// Sends `requests` from a Space the spammer and target share
-    /// (`space_key`), through the target's member card, retrying while the
-    /// card has not arrived; all at once.
+    /// (`space_key`), through the friend invite the target's device hands out
+    /// over the Space session (R-FRIEND-1), retrying while it hands out none;
+    /// all at once.
     async fn send_space_requests(
         self: &Arc<Self>,
         requests: Vec<PlannedRequest>,
@@ -377,8 +378,10 @@ impl Spam {
             "raid: {} joined, {queued} held for approval",
             members.len()
         ));
-        // From the raid Space, while on probation: the receivers must not
-        // count it as a shared Space.
+        // From the raid Space, while on probation: the receivers' devices
+        // must hand out no friend invite (R-FRIEND-1), which the analysis
+        // counts as the `newcomer_probation` gate, and must not count it as
+        // a shared Space.
         let requests = self.planned("space_probation");
         if !requests.is_empty() {
             self.progress(&format!(
@@ -814,7 +817,8 @@ impl Spam {
             self.sample_guard(key, &space.space_id).await;
         }
         // From a shared Space without probation: a target that admits Space
-        // members must take these.
+        // members must hand out its invite and take these; one that does not
+        // hands out none (R-FRIEND-1).
         let requests = self.planned("space_member");
         if !requests.is_empty() {
             let first = spaces[0].0.clone();

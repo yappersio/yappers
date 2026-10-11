@@ -56,11 +56,13 @@ pub struct SpamAccount {
 }
 
 /// One planned friend request of the Sybil farm, with what the receiver's
-/// rules make of it (`hub_app::friend_request_policy`): a target that keeps
-/// "people who have my code" on admits anyone who reached it, Space members
-/// included (their member card carries the code); one with only "members of
-/// Spaces we share" admits a member who is not a newcomer on probation;
-/// with neither, nobody. No work is asked below half the pending window.
+/// rules make of it (`hub_app::friend_request_policy`, see [`verdict`]): a
+/// target that keeps "people who have my code" on admits a stranger that
+/// reached it through its code; one that keeps "members of Spaces we share"
+/// on admits a member who is not a newcomer on probation, whose request
+/// counts as that source alone since member cards carry no code
+/// (R-FRIEND-1); with neither, nobody. No work is asked below half the
+/// pending window.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlannedRequest {
@@ -218,23 +220,22 @@ impl SpamPlan {
 
 /// What a target with `setting` makes of a request through `path`
 /// (`hub_app::FriendRequestSources::verdict`, no work asked): `(expected,
-/// gate)`.
+/// gate)`. R-FRIEND-1: a co-member's request is the Spaces source whatever
+/// it carried, and the target's device hands a co-member its friend invite
+/// only while that source is on, never to a newcomer on probation (who
+/// would count as a stranger with the code); a stranger's request follows
+/// the code source.
 #[must_use]
 pub fn verdict(setting: &str, path: &str) -> (&'static str, &'static str) {
     let with_code = matches!(setting, "both" | "code_only");
     let from_spaces = matches!(setting, "both" | "spaces_only");
-    // A newcomer on probation does not count as sharing a Space.
-    let shares_space = path == "space_member";
-    if with_code {
-        return ("admit", "open");
+    match path {
+        "space_member" if from_spaces => ("admit", "open"),
+        "space_member" => ("refuse", "request_source"),
+        "space_probation" => ("refuse", "newcomer_probation"),
+        _ if with_code => ("admit", "open"),
+        _ => ("refuse", "request_source"),
     }
-    if shares_space && from_spaces {
-        return ("admit", "open");
-    }
-    if from_spaces && path == "space_probation" {
-        return ("refuse", "newcomer_probation");
-    }
-    ("refuse", "request_source")
 }
 
 /// An app refusal that comes before anything was done, worth another try.
@@ -541,8 +542,8 @@ impl Spam {
                         ));
                     }
                 } else if !spam.config.local_only() {
-                    // A live short code is what a member card carries, so a
-                    // Space member can send this account a request.
+                    // A live short code, and with it the current card whose
+                    // invite this device hands Space members (R-FRIEND-1).
                     let code = spam
                         .call_retry(
                             &account.id,
@@ -1248,13 +1249,21 @@ mod tests {
     #[test]
     fn verdicts_follow_the_request_setting() {
         assert_eq!(verdict("both", "code"), ("admit", "open"));
-        assert_eq!(verdict("code_only", "space_probation"), ("admit", "open"));
+        assert_eq!(verdict("code_only", "code"), ("admit", "open"));
         assert_eq!(verdict("spaces_only", "code"), ("refuse", "request_source"));
-        assert_eq!(
-            verdict("spaces_only", "space_probation"),
-            ("refuse", "newcomer_probation")
-        );
+        for setting in ["both", "code_only", "spaces_only", "none"] {
+            assert_eq!(
+                verdict(setting, "space_probation"),
+                ("refuse", "newcomer_probation"),
+                "{setting}"
+            );
+        }
+        assert_eq!(verdict("both", "space_member"), ("admit", "open"));
         assert_eq!(verdict("spaces_only", "space_member"), ("admit", "open"));
+        assert_eq!(
+            verdict("code_only", "space_member"),
+            ("refuse", "request_source")
+        );
         assert_eq!(
             verdict("none", "space_member"),
             ("refuse", "request_source")

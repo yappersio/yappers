@@ -317,7 +317,7 @@ use std::{
 use hub_core::{
     ALPN_ROOM_SCOPED_SESSION,
     ids::{AccountId, DeviceId, IrohEndpointId, RoomId, RoomOperationId},
-    room_scoped_session::RoomScopedCloseCode,
+    room_scoped_session::{RoomScopedCloseCode, RoomScopedMemberInviteCard},
     space_blob_get::SpaceBlobChunkRanges,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
@@ -1147,6 +1147,14 @@ enum RuntimeCommand {
         room_id: RoomId,
         reply: oneshot::Sender<Vec<ScopedAttachmentProvider>>,
     },
+    /// R-FRIEND-1: forward a member invite request onto `peer_account_id`'s
+    /// live session in `room_id`, if one exists -- see
+    /// [`ScopedRoomSessionClient::request_member_invite`]'s own doc.
+    RequestMemberInvite {
+        room_id: RoomId,
+        peer_account_id: AccountId,
+        reply: oneshot::Sender<Result<RoomScopedMemberInviteCard, sync::ScopedMemberInviteError>>,
+    },
     /// ADR 0055 plan slice S27, owner decision 24: ensure a session with one
     /// specific `(room_id, peer_account_id)`, outside the ordinary fan-out
     /// target and ignoring any retry cooldown -- see
@@ -1530,6 +1538,39 @@ impl ScopedRoomSessionClient {
             Ok(result) => result,
             Err(_recv_error) => Err(ScopedAttachmentPermitRequestError::SessionEnded),
         }
+    }
+
+    /// R-FRIEND-1: asks `peer_account_id`, a member of `room_id`, for its
+    /// account's friend invite over their session -- dialing one first when
+    /// none is live ([`Self::ensure_session_with`]) -- and answers the
+    /// canonical bytes of the HubCard it hands out, unchecked. The member's
+    /// own device decides (`super::sync`'s module doc, "Member invite
+    /// requests"). The session is held as a service demand across the dial
+    /// and the ask, as an attachment fetch holds it
+    /// ([`Self::acquire_service_demand`]); the wait for the answer is bounded
+    /// by [`sync::SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT`] and runs on the
+    /// loop's `permit_request_tasks`, as a permit request's does.
+    pub(crate) async fn request_member_invite(
+        &self,
+        room_id: RoomId,
+        peer_account_id: AccountId,
+    ) -> Result<RoomScopedMemberInviteCard, sync::ScopedMemberInviteError> {
+        let _service = self.acquire_service_demand(room_id, peer_account_id).await;
+        if !self.ensure_session_with(room_id, peer_account_id).await {
+            return Err(sync::ScopedMemberInviteError::NoLiveSession);
+        }
+        let (reply, reply_rx) = oneshot::channel();
+        self.commands
+            .send(RuntimeCommand::RequestMemberInvite {
+                room_id,
+                peer_account_id,
+                reply,
+            })
+            .await
+            .map_err(|_send_error| sync::ScopedMemberInviteError::SessionEnded)?;
+        reply_rx
+            .await
+            .unwrap_or(Err(sync::ScopedMemberInviteError::SessionEnded))
     }
 
     /// ADR 0055 plan slice S23c2a: the account ids of every member this
@@ -3271,6 +3312,33 @@ async fn run(
                             None => {
                                 let _ = reply.send(Err(
                                     ScopedAttachmentPermitRequestError::NoLiveSession,
+                                ));
+                            }
+                        }
+                    }
+                    Some(RuntimeCommand::RequestMemberInvite {
+                        room_id,
+                        peer_account_id,
+                        reply,
+                    }) => {
+                        let key = (room_id, SessionPeer::Member(peer_account_id));
+                        match live_session(&sessions, key) {
+                            Some(entry) => {
+                                let Some(lease) = serving.pin(key, Instant::now()) else {
+                                    let _ = reply.send(Err(
+                                        sync::ScopedMemberInviteError::TooManyOutstanding,
+                                    ));
+                                    continue;
+                                };
+                                let requester = entry.handle.member_invite_requester();
+                                permit_request_tasks.spawn(async move {
+                                    let _lease = lease;
+                                    let _ = reply.send(requester.request().await);
+                                });
+                            }
+                            None => {
+                                let _ = reply.send(Err(
+                                    sync::ScopedMemberInviteError::NoLiveSession,
                                 ));
                             }
                         }
