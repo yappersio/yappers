@@ -1,5 +1,5 @@
 //! B1 bounded scheduling metadata. No packet decisions or wire state lives here.
-use super::{Instant, RetryState, RoomId, SessionKey};
+use super::{DeviceId, Instant, RetryState, RoomId, SessionKey, SessionSlot};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
@@ -234,8 +234,14 @@ impl RetryBook {
 }
 
 // Explicit fetch/permit service demand has its own bounded update-key lease queue.
+// SW-18: a demand names a member's whole account, or one device of it when
+// the fetch knows which device holds the content (SW-4b).
 const SERVING_KEYS_CAP: usize = 256;
+type DemandKey = (SessionKey, Option<DeviceId>);
 const SERVICE_IDLE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+const PERMIT_PIN_LIFETIME: std::time::Duration =
+    super::super::sync::SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT
+        .saturating_add(SERVICE_IDLE_GRACE);
 #[derive(Clone, Default)]
 pub(super) struct ServingSessions {
     state: std::sync::Arc<std::sync::Mutex<ServingState>>,
@@ -243,8 +249,8 @@ pub(super) struct ServingSessions {
 }
 #[derive(Default)]
 struct ServingState {
-    pairs: BTreeMap<SessionKey, ServiceDemand>,
-    deadlines: BTreeSet<(Instant, SessionKey)>,
+    pairs: BTreeMap<DemandKey, ServiceDemand>,
+    deadlines: BTreeSet<(Instant, DemandKey)>,
 }
 struct ServiceDemand {
     grace_until: Instant,
@@ -262,11 +268,19 @@ impl ServiceDemand {
 }
 pub(super) struct ServingPin {
     book: ServingSessions,
-    key: SessionKey,
+    key: DemandKey,
     pins: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 impl ServingSessions {
+    /// Holds every session with `key`'s peer for an idle grace.
     pub(super) fn hold(&self, key: SessionKey, now: Instant) -> bool {
+        self.hold_demand((key, None), now)
+    }
+    /// SW-18: holds the session with `slot`'s one device alone.
+    pub(super) fn hold_device(&self, slot: SessionSlot, now: Instant) -> bool {
+        self.hold_demand(((slot.0, slot.1), Some(slot.2)), now)
+    }
+    fn hold_demand(&self, key: DemandKey, now: Instant) -> bool {
         let mut state = self
             .state
             .lock()
@@ -290,11 +304,11 @@ impl ServingSessions {
         true
     }
     pub(super) fn pin(&self, key: SessionKey, now: Instant) -> Option<ServingPin> {
-        self.pin_for(
-            key,
-            now,
-            super::super::sync::SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT + SERVICE_IDLE_GRACE,
-        )
+        self.pin_demand((key, None), now, PERMIT_PIN_LIFETIME)
+    }
+    /// SW-18: [`Self::pin`] for the session with `slot`'s one device alone.
+    pub(super) fn pin_device(&self, slot: SessionSlot, now: Instant) -> Option<ServingPin> {
+        self.pin_demand(((slot.0, slot.1), Some(slot.2)), now, PERMIT_PIN_LIFETIME)
     }
     pub(super) fn pin_for(
         &self,
@@ -302,7 +316,15 @@ impl ServingSessions {
         now: Instant,
         lifetime: std::time::Duration,
     ) -> Option<ServingPin> {
-        if !self.hold(key, now) {
+        self.pin_demand((key, None), now, lifetime)
+    }
+    fn pin_demand(
+        &self,
+        key: DemandKey,
+        now: Instant,
+        lifetime: std::time::Duration,
+    ) -> Option<ServingPin> {
+        if !self.hold_demand(key, now) {
             return None;
         }
         let mut state = self
@@ -327,13 +349,31 @@ impl ServingSessions {
             pins,
         })
     }
+    /// Whether any session with `key`'s peer is in demand: the whole
+    /// account's, or one of its devices'.
     pub(super) fn needed(&self, key: SessionKey, now: Instant) -> bool {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .pairs
-            .get(&key)
-            .is_some_and(|demand| demand.due() > now)
+            .range((key, None)..)
+            .take_while(|((held, _), _)| *held == key)
+            .any(|(_, demand)| demand.due() > now)
+    }
+    /// SW-18: whether the session with `slot`'s device is in demand: its
+    /// account's, or that device's own.
+    pub(super) fn needed_device(&self, slot: SessionSlot, now: Instant) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (slot.0, slot.1);
+        [(key, None), (key, Some(slot.2))].iter().any(|demand| {
+            state
+                .pairs
+                .get(demand)
+                .is_some_and(|demand| demand.due() > now)
+        })
     }
     pub(super) fn next_due(&self) -> Option<Instant> {
         self.state
@@ -361,7 +401,7 @@ impl ServingSessions {
             }
             state.deadlines.pop_first();
             state.pairs.remove(&key);
-            rooms.insert(key.0);
+            rooms.insert(key.0.0);
         }
         rooms
     }
@@ -536,6 +576,30 @@ mod tests {
         tokio::time::advance(std::time::Duration::from_secs(5)).await;
         assert_eq!(book.take_due(Instant::now()), BTreeSet::from([room(1)]));
         assert!(!book.needed(key, Instant::now()));
+    }
+    /// SW-18: a demand for one device of a member holds that device's
+    /// session alone; a demand for the account holds every device's.
+    #[tokio::test(start_paused = true)]
+    async fn a_device_demand_holds_that_devices_session_alone() {
+        let book = ServingSessions::default();
+        let key = (room(1), SessionPeer::Member(AccountId::from_bytes([2; 32])));
+        let device = |marker: u8| DeviceId::from_bytes([marker; 32]);
+        let pin = book
+            .pin_device((key.0, key.1, device(1)), Instant::now())
+            .unwrap();
+        assert!(book.needed_device((key.0, key.1, device(1)), Instant::now()));
+        assert!(!book.needed_device((key.0, key.1, device(2)), Instant::now()));
+        assert!(
+            book.needed(key, Instant::now()),
+            "the account has a session in demand"
+        );
+        drop(pin);
+        assert!(book.hold(key, Instant::now()));
+        assert!(book.needed_device((key.0, key.1, device(2)), Instant::now()));
+        tokio::time::advance(std::time::Duration::from_secs(6)).await;
+        assert_eq!(book.take_due(Instant::now()), BTreeSet::from([room(1)]));
+        assert!(!book.needed(key, Instant::now()));
+        assert!(!book.needed_device((key.0, key.1, device(1)), Instant::now()));
     }
     #[tokio::test(start_paused = true)]
     async fn expired_service_guard_cannot_release_a_new_pair_epoch_and_book_is_bounded() {

@@ -2961,6 +2961,104 @@ async fn a_granted_attachment_permit_marks_its_session_serving_until_its_hold_en
     let _ = owner_handle.stop().await;
 }
 
+/// SW-18: the session runtime never ends a session busy serving its peer a
+/// transfer. At an outbound target of zero, the owner's runtime dials the
+/// member for a moment's service demand alone, which would end that session
+/// once the demand's grace passed (the off-screen excess path); the member
+/// asks a permit over it, and the owner's grant keeps it until the grant's
+/// own hold passes.
+#[tokio::test(start_paused = true)]
+async fn a_session_serving_its_peer_a_transfer_outlives_the_zero_target_reconcile() {
+    use super::session_runtime::{ScopedRoomSessionRuntime, ScopedSessionFanout};
+
+    let owner = TestAccount::create("sw18-busy-owner").await;
+    let member = TestAccount::create("sw18-busy-member").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
+    let staging_dir = tempfile::tempdir().unwrap();
+    let sent = send_attachment_message(
+        &owner,
+        &blobs,
+        staging_dir.path(),
+        room_id,
+        channel_id,
+        "a file",
+        b"hello attachment",
+        1_100,
+    )
+    .await;
+    let reference = attachment_reference(&owner, room_id, channel_id, sent.operation_id);
+
+    let network = MemoryNetwork::new();
+    let listener =
+        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>;
+    let member_app = Arc::clone(&member.app);
+    let member_device = member.device_arc();
+    let (handle_tx, handle_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let link = listener.accept().await.expect("the owner dials");
+        let now_ms = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        let accepted =
+            scoped_session_accept(&member_app, Arc::clone(&link), &member_device, now_ms)
+                .await
+                .expect("the member accepts");
+        let _ = handle_tx.send(sync::spawn_scoped_sync(
+            Arc::clone(&member_app),
+            link,
+            accepted,
+            member_device,
+        ));
+    });
+    let runtime = ScopedRoomSessionRuntime::spawn_with_fanout(
+        Arc::clone(&owner.app),
+        owner.identity,
+        owner.device_arc(),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        ScopedSessionFanout {
+            outbound_target_per_room: 0,
+            inbound_limit_per_room: 15,
+        },
+    );
+    settle().await;
+    assert!(
+        runtime
+            .ensure_session_with(room_id, member.account_id())
+            .await
+    );
+    let member_handle = handle_rx.await.expect("the member's session runs");
+    member_handle
+        .request_attachment_permit(reference.origin_operation_id, whole_blob_ranges())
+        .await
+        .expect("the owner grants the member's request");
+
+    tokio::time::advance(Duration::from_secs(6)).await;
+    settle().await;
+    assert_eq!(
+        runtime.outbound_session_count(room_id).await,
+        1,
+        "a session serving its peer a transfer outlives the demand that dialed it"
+    );
+    tokio::time::advance(sync::SCOPED_SYNC_SERVING_HOLD).await;
+    settle().await;
+    assert_eq!(
+        runtime.outbound_session_count(room_id).await,
+        0,
+        "a transfer past its own deadline keeps its session no longer"
+    );
+
+    let _ = member_handle.stop().await;
+    runtime.shutdown().await.unwrap();
+    server.abort();
+}
+
 #[tokio::test(start_paused = true)]
 async fn attachment_permit_request_returns_typed_refusal() {
     let owner = TestAccount::create("s23c2a-owner-2").await;

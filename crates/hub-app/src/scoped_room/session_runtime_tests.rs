@@ -2651,8 +2651,8 @@ async fn a_full_room_never_takes_the_place_of_a_session_busy_with_content() {
     drop(admitted);
 
     assert_eq!(
-        InboundSlot::admit(&slots, newcomer, slot_device(0x73), limit, |key| {
-            key == (room_id, crowded)
+        InboundSlot::admit(&slots, newcomer, slot_device(0x73), limit, |slot| {
+            (slot.0, slot.1) == (room_id, crowded)
         })
         .err(),
         Some(Refusal::InUse),

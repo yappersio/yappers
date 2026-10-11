@@ -203,7 +203,12 @@ impl PriorityRuntime {
                 .copied()
                 .filter(|slot| {
                     slot.0 != room
-                        && !serving.needed(slot_key(slot), Instant::now())
+                        && !session_busy(
+                            serving,
+                            *slot,
+                            sessions.get(slot).or_else(|| selected.get(slot)),
+                            Instant::now(),
+                        )
                         && self.book.compare_priority(room, slot.0).is_lt()
                 })
                 .filter(|slot| {
@@ -331,9 +336,8 @@ impl PriorityRuntime {
             .filter(|slot| sessions.contains_key(slot))
             .collect();
         keys.sort_by(|a, b| {
-            serving
-                .needed(slot_key(b), now)
-                .cmp(&serving.needed(slot_key(a), now))
+            session_busy(serving, *b, sessions.get(b), now)
+                .cmp(&session_busy(serving, *a, sessions.get(a), now))
                 .then_with(|| self.book.compare_priority(a.0, b.0))
                 .then_with(|| sessions[a].established.cmp(&sessions[b].established))
         });
@@ -368,7 +372,9 @@ impl PriorityRuntime {
             if self.legacy_rooms.contains(&slot.0) || Some(slot.0) == on_screen {
                 continue;
             }
-            let pinned = serving.needed(slot_key(&slot), now);
+            // SW-18: a session busy with content -- fetched over, or
+            // serving its peer a transfer -- is kept past its 30 s.
+            let pinned = session_busy(serving, slot, Some(entry), now);
             let protected = pinned
                 || slot.1.member().is_some_and(|peer| {
                     let needed = governance::state(app, slot.0)
@@ -424,7 +430,7 @@ impl PriorityRuntime {
         if rotate_cover {
             if let Some(slot) = protected_keys
                 .iter()
-                .filter(|slot| !serving.needed(slot_key(slot), now))
+                .filter(|slot| !session_busy(serving, **slot, sessions.get(*slot), now))
                 .max_by(|a, b| self.book.compare_priority(a.0, b.0))
                 .copied()
             {
@@ -445,7 +451,7 @@ impl PriorityRuntime {
             if let Some(entry) = sessions.get(slot)
                 && entry.visit
             {
-                if serving.needed(slot_key(slot), now) {
+                if session_busy(serving, *slot, Some(entry), now) {
                     continue;
                 }
                 let status = entry.handle.opening_status_at(app, slot.0);

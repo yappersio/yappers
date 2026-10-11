@@ -2081,6 +2081,21 @@ pub(super) type SessionKey = (RoomId, SessionPeer);
 /// S37d); a sibling's device is its peer's own.
 type SessionSlot = (RoomId, SessionPeer, DeviceId);
 
+/// SW-18: whether `slot`'s session is busy with content -- this device
+/// fetches over it (service demand, for its device or its whole account) or
+/// it serves its peer a transfer ([`sync::ServingWindow`]). No path ends
+/// such a session for another one's sake until that transfer ends or passes
+/// its own deadline.
+fn session_busy(
+    serving: &ServingSessions,
+    slot: SessionSlot,
+    entry: Option<&SessionEntry>,
+    now: Instant,
+) -> bool {
+    serving.needed_device(slot, now)
+        || entry.is_some_and(|entry| entry.handle.serving_window().in_use(now))
+}
+
 /// The dial `slot` counts toward.
 const fn slot_key(slot: &SessionSlot) -> SessionKey {
     (slot.0, slot.1)
@@ -2450,20 +2465,21 @@ impl InboundSlot {
     /// its room on this device ([`RoomSessionSlots::fits`]), counting it at
     /// once; with the session of the extra device it takes the place of,
     /// when the room is full, claimed at once; or why it does not fit.
-    /// `fetching` tells a peer this device fetches content from (the run
-    /// loop's service demand); with a session serving content
-    /// ([`RoomSessionSlots::serves`]), its sessions keep their places.
+    /// `fetching` tells a live session this device fetches content over
+    /// (the run loop's service demand, by device or for the whole account);
+    /// it, and a session serving content ([`RoomSessionSlots::serves`]),
+    /// keeps its place.
     pub(super) fn admit(
         slots: &Arc<Mutex<RoomSessionSlots>>,
         key: SessionKey,
         device: DeviceId,
         limit: usize,
-        fetching: impl Fn(SessionKey) -> bool,
+        fetching: impl Fn(SessionSlot) -> bool,
     ) -> Result<(Self, Option<SessionSlot>), Refusal> {
         let now = Instant::now();
         let mut guard = slots.lock().unwrap_or_else(PoisonError::into_inner);
         let fit = guard.fits(key, Some(device), limit, |slot| {
-            guard.serves(slot, now) || fetching(slot_key(&slot))
+            guard.serves(slot, now) || fetching(slot)
         });
         let evict = match fit {
             Fit::Yes => None,
@@ -3313,10 +3329,7 @@ async fn run(
                     // session until it ends.
                     let now = Instant::now();
                     let victim_in_use = evict.is_some_and(|victim| {
-                        serving.needed(slot_key(&victim), now)
-                            || sessions
-                                .get(&victim)
-                                .is_some_and(|entry| entry.handle.serving_window().in_use(now))
+                        session_busy(&serving, victim, sessions.get(&victim), now)
                     });
                     if victim_in_use {
                         tracing::info!(
@@ -3335,7 +3348,8 @@ async fn run(
                             room = ?victim.0,
                             peer = ?victim.1,
                             reason = "extra_device",
-                            "scoped session runtime: a full room gives an extra device's place                              to a member's device; ending its session"
+                            "scoped session runtime: a full room gives an extra device's place \
+                             to a member's device; ending its session"
                         );
                         let _ = entry.handle.stop().await;
                     }
@@ -3574,7 +3588,7 @@ async fn run(
                             let live = sessions
                                 .get(&(key.0, key.1, device_id))
                                 .is_some_and(|entry| !entry.handle.is_finished())
-                                && serving.hold(key, Instant::now());
+                                && serving.hold_device((key.0, key.1, device_id), Instant::now());
                             for waiter in waiters {
                                 let _ = waiter.send(live);
                             }
@@ -3693,7 +3707,13 @@ async fn run(
                         };
                         match live {
                             Some(entry) => {
-                                let Some(lease)=serving.pin(key,Instant::now()) else{let _=reply.send(Err(ScopedAttachmentPermitRequestError::TooManyOutstanding));continue;};
+                                // SW-18: a permit asked of one device holds
+                                // that device's session alone.
+                                let lease = match device_id {
+                                    Some(device_id) => serving.pin_device((room_id, peer, device_id), Instant::now()),
+                                    None => serving.pin(key, Instant::now()),
+                                };
+                                let Some(lease)=lease else{let _=reply.send(Err(ScopedAttachmentPermitRequestError::TooManyOutstanding));continue;};
                                 let requester = entry.handle.attachment_permit_requester();
                                 permit_request_tasks.spawn(async move {
                                     let _lease=lease;
@@ -3848,7 +3868,8 @@ async fn run(
                         if refused {
                             let _ = reply.send(false);
                         } else if live {
-                            let _ = reply.send(serving.hold(key, Instant::now()));
+                            let _ = reply
+                                .send(serving.hold_device((room_id, key.1, device_id), Instant::now()));
                         } else if let Some((_, waiters)) =
                             joined.and_then(|task_id| device_session_replies.get_mut(&task_id))
                         {
@@ -4412,7 +4433,7 @@ async fn stop_off_screen_excess_sessions(
             if excess == 0 {
                 break;
             }
-            if serving.needed(slot_key(&slot), Instant::now()) {
+            if session_busy(serving, slot, sessions.get(&slot), Instant::now()) {
                 continue;
             }
             let Some(peer) = slot.1.member() else {
@@ -5524,7 +5545,12 @@ async fn rotate_sessions(
             continue;
         };
         let key = (room_id, SessionPeer::Member(victim));
-        if serving.needed(key, now) {
+        let (first, last) = room_session_bounds(room_id);
+        let busy = serving.needed(key, now)
+            || sessions.range(first..=last).any(|(slot, entry)| {
+                slot_key(slot) == key && session_busy(serving, *slot, Some(entry), now)
+            });
+        if busy {
             continue;
         }
         let closed: Vec<SessionSlot> = sessions
@@ -6493,7 +6519,7 @@ async fn run_inbound_accept_inner(
             (room_id, peer),
             session.peer_device_id,
             inbound_limit_per_room,
-            |key| serving.needed(key, Instant::now()),
+            |slot| serving.needed_device(slot, Instant::now()),
         ) {
             Ok(admitted) => Some(admitted),
             Err(refusal) => {
