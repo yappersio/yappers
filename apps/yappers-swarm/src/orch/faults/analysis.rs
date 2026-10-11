@@ -238,6 +238,29 @@ fn judge(record: &FaultRecord, ledger: &Ledger, verification: &Verification) -> 
         if record.kind == "partition" {
             partition_notes(record, ledger, &mut checks, &mut notes);
         }
+        if record.kind == "kill_burst" {
+            // What became of the sends the kill cut off: committed (some
+            // device shows it) or never left the device.
+            let unanswered: Vec<&str> = nonces
+                .iter()
+                .copied()
+                .filter(|nonce| {
+                    ledger
+                        .items
+                        .get(*nonce)
+                        .is_some_and(|item| item.outcome == "ambiguous")
+                })
+                .collect();
+            let committed = unanswered
+                .iter()
+                .filter(|nonce| ledger.seen.keys().any(|(_, seen)| seen == *nonce))
+                .count();
+            notes.push(format!(
+                "of {} sends the kill cut off, {committed} were committed (shown somewhere after the restart), {} never left the device",
+                unanswered.len(),
+                unanswered.len() - committed
+            ));
+        }
         if record.kind == "long_offline" {
             let mut paths: BTreeMap<String, usize> = BTreeMap::new();
             for nonce in &nonces {
