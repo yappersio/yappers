@@ -1,5 +1,7 @@
 use std::sync::Arc;
 mod paging;
+#[cfg(test)]
+mod responder_negative_tests;
 
 use hub_core::{
     codec::decode_canonical_body,
