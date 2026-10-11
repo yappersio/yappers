@@ -199,6 +199,10 @@ impl ScopedRoomUseCases {
         {
             return Ok(());
         }
+        #[cfg(feature = "swarm-hooks")]
+        if crate::swarm_hooks::skips(crate::swarm_hooks::SKIP_PACING) {
+            return Ok(());
+        }
         match self.send_wait(state, channel_id, account_id, membership, now_ms)? {
             Some(wait) => Err(ScopedRoomError::SendPaced {
                 room_id: state.room_id(),

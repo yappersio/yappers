@@ -6,6 +6,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod spam;
+pub use spam::SpamConfig;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -24,6 +27,9 @@ pub struct Config {
     pub verify: VerifyConfig,
     pub resources: ResourceConfig,
     pub voice: VoiceConfig,
+    /// The spammer bots (`config::spam`), off unless `--spam-smoke` or a
+    /// configuration turns them on.
+    pub spam: SpamConfig,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -310,6 +316,7 @@ impl Default for Config {
             verify: VerifyConfig::default(),
             resources: ResourceConfig::default(),
             voice: VoiceConfig::default(),
+            spam: SpamConfig::default(),
         }
     }
 }
@@ -508,6 +515,15 @@ impl Config {
         config
     }
 
+    /// The smoke preset with the spammer bots on (`--spam-smoke`).
+    #[must_use]
+    pub fn spam_smoke() -> Self {
+        Self {
+            spam: SpamConfig::smoke(),
+            ..Self::smoke()
+        }
+    }
+
     /// The preset (`smoke` or the default), with `overrides` merged over it.
     pub fn load(smoke: bool, overrides: Option<Value>) -> Result<Self, String> {
         let base = if smoke {
@@ -515,6 +531,11 @@ impl Config {
         } else {
             Self::default()
         };
+        Self::merged(base, overrides)
+    }
+
+    /// `base` with `overrides` merged over it.
+    pub fn merged(base: Self, overrides: Option<Value>) -> Result<Self, String> {
         let Some(overrides) = overrides else {
             return Ok(base);
         };
@@ -563,5 +584,23 @@ mod tests {
             Config::smoke().churn.min_offline_s
         );
         assert!(Config::load(false, Some(serde_json::json!({ "nope": 1 }))).is_err());
+    }
+
+    #[test]
+    fn spam_is_off_in_the_full_preset_and_on_in_spam_smoke() {
+        assert!(!Config::default().spam.enabled);
+        assert!(!Config::smoke().spam.enabled);
+        let spam = Config::spam_smoke();
+        assert!(spam.spam.enabled);
+        assert_eq!(spam.people.single, Config::smoke().people.single);
+        // The raid passes the surge trigger: more than ten link joins.
+        assert!(spam.spam.spammers > 11);
+        let merged = Config::merged(
+            Config::spam_smoke(),
+            Some(serde_json::json!({ "spam": { "raid": { "ban_after": 5 } } })),
+        )
+        .unwrap();
+        assert_eq!(merged.spam.raid.ban_after, 5);
+        assert!(merged.spam.enabled);
     }
 }

@@ -26,6 +26,9 @@
 //! - [`SyntheticVoice`] stands in for the audio devices: voice media opens
 //!   on a backend that submits synthetic frames into the real capture path
 //!   and drains the real playback mix (`synthetic_voice.rs`).
+//! - [`modified_client`] is hub-app's `swarm_hooks`: the client-side
+//!   refusals a spammer bot skips to stand for a modified client
+//!   (P-SPAM-DEFENSE-2), all off until a bot turns them on.
 
 use std::{
     path::{Path, PathBuf},
@@ -35,6 +38,7 @@ use std::{
 use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
 
 mod synthetic_voice;
+pub use hub_app::swarm_hooks as modified_client;
 pub use synthetic_voice::{LOUD_RMS, PERIOD_FRAMES, SyntheticVoice, VOICED_FRAMES};
 
 pub use crate::commands::CommandError;
