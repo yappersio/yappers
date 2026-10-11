@@ -91,7 +91,7 @@ use hub_viewbase::SpaceDirectoryReduction;
 
 use crate::{
     AccountCoreRecoveryError, HubApp, RebuildAccountViewError,
-    account_view_publication::prepare_rebuilt_account_view_with_authority,
+    account_view_publication::prepare_account_view_for_reading,
     sync::{
         AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
     },
@@ -252,14 +252,14 @@ pub(crate) fn local_space_directory(
         }
     }
     // The account's cached authority, when its governance is the stored
-    // one, spares the fold validating it again.
+    // one, spares the fold validating it again. SW-23: a read, so a
+    // relationship publication in flight never refuses it.
     let authority = app.cached_current_authority(account_id).ok().flatten();
-    let prepared =
-        prepare_rebuilt_account_view_with_authority(store, account_id, authority.as_deref())
-            .map_err(|error| {
-                tracing::warn!(?error, "scoped rooms: folding the Space directory failed");
-                ScopedRoomError::SpaceDirectoryUnavailable
-            })?;
+    let prepared = prepare_account_view_for_reading(store, account_id, authority.as_deref())
+        .map_err(|error| {
+            tracing::warn!(?error, "scoped rooms: folding the Space directory failed");
+            ScopedRoomError::SpaceDirectoryUnavailable
+        })?;
     let directory = Arc::new(prepared.base.space_directory().clone());
     if directory.dropped() > 0 {
         tracing::warn!(

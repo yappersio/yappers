@@ -482,6 +482,32 @@ pub(crate) fn prepare_rebuilt_account_view_with_authority(
     prepare_account_view_from_evidence(store, evidence, false, authority)
 }
 
+/// SW-23: the account's current view for a read-only fold -- the Space
+/// directory -- which publishes nothing. A relationship publication in
+/// flight holds a publication gate until its own view is published, and the
+/// gate refuses every ordinary checkpoint candidate meanwhile
+/// ([`prepare_rebuilt_account_view_with_authority`]); a read must not wait
+/// on it, so this folds the same complete evidence the growth candidate
+/// carries ([`prepare_growth_account_view`]), which can never be published.
+pub(crate) fn prepare_account_view_for_reading(
+    store: &Store,
+    account_id: AccountId,
+    authority: Option<&crate::CurrentManifestAuthority>,
+) -> Result<PreparedAccountViewPublication, AccountViewPublicationError> {
+    let evidence = store
+        .account_views()
+        .load_growth_candidate(account_id, None)?;
+    let authority = match authority {
+        Some(authority) => {
+            let durable_frontier = store.governance().persisted_frontier_token(account_id)?;
+            (authority.governance().reduction().governance_heads == durable_frontier)
+                .then_some(authority)
+        }
+        None => None,
+    };
+    prepare_account_view_from_evidence(store, evidence, false, authority)
+}
+
 pub(crate) fn prepare_checkpoint_candidate_with_peer_governance(
     store: &Store,
     account_id: AccountId,

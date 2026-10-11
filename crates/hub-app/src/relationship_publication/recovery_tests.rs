@@ -606,6 +606,56 @@ fn missing_governance_activation_fails_closed_with_marker() {
     assert_eq!(persisted.frontier.peer_gate_count, 1);
 }
 
+/// SW-23: a relationship publication in flight -- published, its account
+/// view not yet -- holds a publication gate that refuses ordinary checkpoint
+/// candidates (`InvalidCrossEvidence`) until its own view is published. The
+/// Space directory folds the account core only and publishes nothing, so
+/// the gate never makes it unavailable: a friend request accepted or a
+/// block in flight once failed every directory read meanwhile, and a
+/// session runtime then hid and fetched nothing by the directory.
+#[test]
+fn a_relationship_publication_in_flight_never_makes_the_space_directory_unavailable() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 200);
+    let password = VaultPassword::new("sw23-directory-gate");
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    pair.install_local_identity(&app, &password, 201);
+    pair.import_sender_governance(app.store());
+    let staged = pair.stage(app.store(), 202);
+    let candidate = app
+        .store()
+        .relationships()
+        .load_staged_publication(pair.local.account_id(), staged.packet_id)
+        .unwrap()
+        .unwrap();
+    let publication = prepare_relationship_document_publication(
+        candidate.staging.relationship_descriptor.clone(),
+        None,
+        candidate.staging.records.as_slice(),
+    )
+    .unwrap();
+    app.store()
+        .relationships()
+        .publish_staged_relationship(&candidate, &staged.lane, &publication)
+        .unwrap();
+    assert!(
+        matches!(
+            app.store()
+                .account_views()
+                .load_checkpoint_candidate(pair.local.account_id()),
+            Err(AccountViewEvidenceStoreError::InvalidCrossEvidence)
+        ),
+        "the gate refuses an ordinary checkpoint while its own view is unpublished"
+    );
+
+    let folded = app.scoped_rooms().space_directory();
+    assert!(
+        folded.is_ok(),
+        "the Space directory folds through a publication gate: {:?}",
+        folded.err()
+    );
+}
+
 #[test]
 fn corrupt_evidence_activation_fails_closed_with_marker() {
     let directory = tempfile::tempdir().unwrap();

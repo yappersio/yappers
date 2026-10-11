@@ -4282,22 +4282,21 @@ fn reconcile_directory(
 }
 
 /// ADR 0055 plan slice S37c: reads the local account's Space directory into
-/// `directory`, the run loop's copy its inbound accepts share. One that
-/// cannot be read hides and fetches nothing until the next read.
+/// `directory`, the run loop's copy its inbound accepts share. SW-23: one
+/// that cannot be read keeps the last directory read until the next read
+/// succeeds -- a failed read once dropped it, and with it every Space this
+/// device knew from the directory alone, which then nothing fetched; none
+/// read yet hides and fetches nothing by it.
 fn refresh_directory(app: &Arc<HubApp>, local_account_id: AccountId, directory: &SharedDirectory) {
-    let read = match app.scoped_rooms().space_directory() {
-        Ok(read) => Some(read),
-        Err(error) => {
-            tracing::debug!(
-                account = ?local_account_id,
-                ?error,
-                "scoped session runtime: reading the Space directory failed; hiding and \
-                 fetching nothing by it"
-            );
-            None
-        }
-    };
-    *directory.lock().unwrap_or_else(PoisonError::into_inner) = read;
+    match app.scoped_rooms().space_directory() {
+        Ok(read) => *directory.lock().unwrap_or_else(PoisonError::into_inner) = Some(read),
+        Err(error) => tracing::debug!(
+            account = ?local_account_id,
+            ?error,
+            "scoped session runtime: reading the Space directory failed; the last one read \
+             stands"
+        ),
+    }
 }
 
 /// ADR 0055 plan slice S37e: announces a change of the local account's
