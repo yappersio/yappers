@@ -31,6 +31,7 @@ use hub_core::{
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     channel_message_payload::{
         CHANNEL_MESSAGE_ATTACHMENT_REFS, ChannelMessageAttachmentReference, ChannelMessagePayload,
+        ChannelMessageText,
     },
     channel_object::{ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody},
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
@@ -61,7 +62,7 @@ use crate::{
 use super::{
     ScopedOutgoingAttachment, ScopedRoomError, authoring, derived, governance, index,
     projection::{
-        ScopedAttachmentState, ScopedMessageAttachmentReference, ScopedMessageContent,
+        self, ScopedAttachmentState, ScopedMessageAttachmentReference, ScopedMessageContent,
         ScopedMessagePageRequest,
     },
 };
@@ -1411,6 +1412,42 @@ fn build_message_revision_with_attachment_reference(
     original_create_operation_id: Option<RoomOperationId>,
     now_ms: u64,
 ) -> (SignedRoomScopedOperation, RoomScopedAdmissionObject) {
+    let reference = ChannelMessageAttachmentReference {
+        version: WireVersion::new(),
+        origin_operation_id: foreign_reference.origin_operation_id,
+        content_id: foreign_reference.content_id,
+        ciphertext_blob_hash: foreign_reference.ciphertext_blob_hash,
+        ciphertext_bytes: foreign_reference.ciphertext_bytes,
+        plaintext_bytes: foreign_reference.plaintext_bytes,
+        file_name: ContentFileName::new(foreign_reference.file_name.clone()).unwrap(),
+        media_type: ContentType::new(foreign_reference.media_type.clone()).unwrap(),
+    };
+    let payload = ChannelMessagePayload {
+        version: WireVersion::new(),
+        text: None,
+        attachments: BoundedVec::new(vec![reference]).unwrap(),
+    };
+    build_message_revision(
+        owner,
+        room_id,
+        channel_id,
+        &payload,
+        original_create_operation_id,
+        now_ms,
+    )
+}
+
+/// Hand-builds (but does not admit) one message revision in `owner`'s own
+/// writer lane carrying `payload`: a `MESSAGE_CREATED`, or with
+/// `original_create_operation_id` a `MESSAGE_EDITED` of that create.
+fn build_message_revision(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    payload: &ChannelMessagePayload,
+    original_create_operation_id: Option<RoomOperationId>,
+    now_ms: u64,
+) -> (SignedRoomScopedOperation, RoomScopedAdmissionObject) {
     let local_authority = owner
         .app
         .scoped_rooms()
@@ -1478,22 +1515,7 @@ fn build_message_revision_with_attachment_reference(
         object_nonce,
         message: Some(message_id_body),
     };
-    let reference = ChannelMessageAttachmentReference {
-        version: WireVersion::new(),
-        origin_operation_id: foreign_reference.origin_operation_id,
-        content_id: foreign_reference.content_id,
-        ciphertext_blob_hash: foreign_reference.ciphertext_blob_hash,
-        ciphertext_bytes: foreign_reference.ciphertext_bytes,
-        plaintext_bytes: foreign_reference.plaintext_bytes,
-        file_name: ContentFileName::new(foreign_reference.file_name.clone()).unwrap(),
-        media_type: ContentType::new(foreign_reference.media_type.clone()).unwrap(),
-    };
-    let payload = ChannelMessagePayload {
-        version: WireVersion::new(),
-        text: None,
-        attachments: BoundedVec::new(vec![reference]).unwrap(),
-    };
-    let payload_bytes = encode_canonical_body(&payload).unwrap();
+    let payload_bytes = encode_canonical_body(payload).unwrap();
     let mut entropy = OsEntropy;
     let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
         &epoch_key,
@@ -1567,8 +1589,11 @@ fn owner_writer_scope(
     authoring::writer_scope(room_id, channel_id, account_id, membership)
 }
 
+/// An edit changes a message's text only: a signed edit whose own
+/// reference renames the file still shows the create's name and media type,
+/// and the export reads the immutable origin.
 #[tokio::test]
-async fn a_signed_message_edit_can_change_attachment_save_metadata_without_changing_origin() {
+async fn a_signed_message_edit_cannot_change_attachment_save_metadata() {
     let owner = TestAccount::create("received-export-metadata-edit").await;
     let (room_id, channel_id) = setup_owned_channel(&owner, 1000);
     let sources = tempfile::tempdir().unwrap();
@@ -1640,14 +1665,14 @@ async fn a_signed_message_edit_can_change_attachment_save_metadata_without_chang
         original.ciphertext_blob_hash
     );
     assert_eq!(attachments[0].plaintext_bytes, original.plaintext_bytes);
-    assert_eq!(attachments[0].file_name, "notes.js");
-    assert_eq!(attachments[0].media_type, "application/javascript");
+    assert_eq!(attachments[0].file_name, "notes.txt");
+    assert_eq!(attachments[0].media_type, original.media_type);
     assert!(
-        crate::attachment_safety(bytes, &attachments[0].file_name, &attachments[0].media_type)
+        !crate::attachment_safety(bytes, &attachments[0].file_name, &attachments[0].media_type)
             .dangerous
     );
     let destination = tempfile::tempdir().unwrap();
-    let output = destination.path().join("notes.js");
+    let output = destination.path().join("notes.txt");
     owner
         .app
         .scoped_rooms()
@@ -1664,8 +1689,11 @@ async fn a_signed_message_edit_can_change_attachment_save_metadata_without_chang
     assert_eq!(std::fs::read(output).unwrap(), bytes);
 }
 
+/// A signed edit whose own reference underreports the file's sizes shows the
+/// create's sizes, and every read of the file still obeys the immutable
+/// origin.
 #[tokio::test]
-async fn a_signed_message_edit_can_underreport_reference_sizes_but_not_the_immutable_origin() {
+async fn a_signed_message_edit_cannot_underreport_reference_sizes_or_the_immutable_origin() {
     let owner = TestAccount::create("received-reference-size-edit").await;
     let (room_id, channel_id) = setup_owned_channel(&owner, 1000);
     let sources = tempfile::tempdir().unwrap();
@@ -1742,8 +1770,8 @@ async fn a_signed_message_edit_can_underreport_reference_sizes_but_not_the_immut
     let ScopedMessageContent::Available { attachments, .. } = view.content else {
         panic!("edited unavailable");
     };
-    assert_eq!(attachments[0].plaintext_bytes, 1);
-    assert_eq!(attachments[0].ciphertext_bytes, changed.ciphertext_bytes);
+    assert_eq!(attachments[0].plaintext_bytes, original.plaintext_bytes);
+    assert_eq!(attachments[0].ciphertext_bytes, original.ciphertext_bytes);
     assert_eq!(
         attachments[0].origin_operation_id,
         original.origin_operation_id
@@ -1770,7 +1798,7 @@ async fn a_signed_message_edit_can_underreport_reference_sizes_but_not_the_immut
         inspected.prefix.len(),
         crate::ATTACHMENT_SAFETY_PREFIX_BYTES
     );
-    assert!(inspected.file_bytes > attachments[0].plaintext_bytes);
+    assert!(inspected.file_bytes > changed.plaintext_bytes);
     let operation = authoring::find_scope_operation(
         owner.app.store(),
         owner_writer_scope(&owner, room_id, channel_id),
@@ -1831,6 +1859,207 @@ async fn a_signed_message_edit_can_underreport_reference_sizes_but_not_the_immut
         ),
         "actual plaintext read still obeys its cap"
     );
+}
+
+/// The text and attachments the message `create_operation_id` shows to
+/// `owner`, and whether it reads as edited.
+fn shown_content(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    create_operation_id: RoomOperationId,
+) -> (Option<String>, Vec<ScopedMessageAttachmentReference>, bool) {
+    let view = owner
+        .app
+        .scoped_rooms()
+        .scoped_message_view(owner.device(), room_id, channel_id, create_operation_id)
+        .unwrap()
+        .unwrap();
+    let ScopedMessageContent::Available { text, attachments } = view.content else {
+        panic!("message content unavailable: {:?}", view.content);
+    };
+    (text, attachments, view.edited)
+}
+
+/// Swarm finding (2026-10-11): an edit of a Space message kept only its
+/// text, and every device then listed the message with no files. An edit
+/// changes the text only, as a DM edit does: the files stay, shown, carried
+/// on in the edit's own body, and still referenced -- so still served.
+#[tokio::test]
+async fn editing_a_message_keeps_its_attachments() {
+    let owner = TestAccount::create("edit-keeps-attachments").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let sources = tempfile::tempdir().unwrap();
+    let attachment = outgoing_attachment(sources.path(), "photo.png", "image/png", b"png bytes");
+    let scoped = owner.app.scoped_rooms();
+    let sent = scoped
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            "before",
+            vec![attachment],
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .unwrap();
+    let (_, original, _) = shown_content(&owner, room_id, channel_id, sent.operation_id);
+    assert_eq!(original.len(), 1);
+    let origin = original[0].origin_operation_id;
+
+    scoped
+        .edit_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            sent.operation_id,
+            "after",
+            1_200,
+        )
+        .unwrap();
+    let (text, attachments, edited) = shown_content(&owner, room_id, channel_id, sent.operation_id);
+    assert!(edited);
+    assert_eq!(text.as_deref(), Some("after"));
+    assert_eq!(attachments, original);
+
+    // The edit's own body carries the files on.
+    let message = scoped
+        .resolve_message(room_id, channel_id, sent.operation_id)
+        .unwrap()
+        .unwrap();
+    let current = message.current.expect("the edit shows");
+    assert_ne!(current.unsigned.operation_id, sent.operation_id);
+    let publication =
+        hub_core::channel_publication::decode_scoped_channel_publication(&current).unwrap();
+    let projection::MessageBodyRead::Opened(body) = scoped
+        .open_message_body(owner.device(), room_id, channel_id, &publication)
+        .unwrap()
+    else {
+        panic!("the edit's body does not open");
+    };
+    assert_eq!(body.payload.text.unwrap().as_str(), "after");
+    assert_eq!(body.payload.attachments.as_slice().len(), 1);
+    assert_eq!(
+        body.payload.attachments.as_slice()[0].origin_operation_id,
+        origin
+    );
+
+    // Still referenced by the message, so a peer's permit request is granted.
+    assert!(
+        scoped
+            .channel_has_live_attachment_reference(
+                room_id,
+                channel_id,
+                origin,
+                Some(owner.device())
+            )
+            .unwrap()
+    );
+    let topic = index::channel_topic(room_id, channel_id).unwrap();
+    assert_eq!(
+        derived::referencing_creates(owner.app.store(), topic, origin).unwrap(),
+        vec![sent.operation_id]
+    );
+}
+
+/// An edit authored before edits carried a message's files on -- its own
+/// body text only -- still shows the create's files, and the message still
+/// references them: the reader and the decrypt worker both take a message's
+/// attachments from its create, whatever an edit carries.
+#[tokio::test]
+async fn a_stored_text_only_edit_still_shows_the_creates_attachments() {
+    let owner = TestAccount::create("text-only-edit-keeps-attachments").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let sources = tempfile::tempdir().unwrap();
+    let attachment =
+        outgoing_attachment(sources.path(), "report.pdf", "application/pdf", b"%PDF-1.7");
+    let scoped = owner.app.scoped_rooms();
+    let sent = scoped
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            "",
+            vec![attachment],
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .unwrap();
+    let (text, original, _) = shown_content(&owner, room_id, channel_id, sent.operation_id);
+    assert_eq!(text, None);
+    let origin = original[0].origin_operation_id;
+    let topic = index::channel_topic(room_id, channel_id).unwrap();
+    assert!(
+        scoped
+            .channel_has_live_attachment_reference(
+                room_id,
+                channel_id,
+                origin,
+                Some(owner.device())
+            )
+            .unwrap()
+    );
+
+    let payload = ChannelMessagePayload {
+        version: WireVersion::new(),
+        text: Some(ChannelMessageText::new("caption".to_owned()).unwrap()),
+        attachments: BoundedVec::new(Vec::new()).unwrap(),
+    };
+    let (edit, object) = build_message_revision(
+        &owner,
+        room_id,
+        channel_id,
+        &payload,
+        Some(sent.operation_id),
+        1_200,
+    );
+    assert!(
+        !derived::may_reference_attachments(&edit),
+        "a text-only edit is too short to name a file itself"
+    );
+    let edit_id = edit.unsigned.operation_id;
+    let report = scoped
+        .import_operations(room_id, vec![edit], vec![object])
+        .unwrap();
+    assert!(report.admitted.contains(&edit_id), "{report:?}");
+
+    let (text, attachments, edited) = shown_content(&owner, room_id, channel_id, sent.operation_id);
+    assert!(edited);
+    assert_eq!(text.as_deref(), Some("caption"));
+    assert_eq!(attachments, original);
+    assert!(
+        scoped
+            .channel_has_live_attachment_reference(
+                room_id,
+                channel_id,
+                origin,
+                Some(owner.device())
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        derived::referencing_creates(owner.app.store(), topic, origin).unwrap(),
+        vec![sent.operation_id]
+    );
+
+    // An edit of it now carries the create's files on again.
+    scoped
+        .edit_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            sent.operation_id,
+            "caption 2",
+            1_300,
+        )
+        .unwrap();
+    let (text, attachments, _) = shown_content(&owner, room_id, channel_id, sent.operation_id);
+    assert_eq!(text.as_deref(), Some("caption 2"));
+    assert_eq!(attachments, original);
 }
 
 /// Announces a new epoch for `channel_id` as `owner` -- a
@@ -1970,8 +2199,12 @@ fn remove_fetch_test_custody(owner: &TestAccount, reference: &ScopedMessageAttac
         .unwrap();
 }
 
+/// A fetch revalidates what it fetches after it waits on the content guard. A signed edit
+/// landing meanwhile, its own reference renaming and resizing the file, changes nothing the
+/// fetch checks -- an edit changes a message's text only -- so the fetch goes on; a delete
+/// landing meanwhile refuses it.
 #[tokio::test]
-async fn fetch_intent_revalidates_every_signed_metadata_field_after_the_real_content_guard() {
+async fn fetch_revalidates_the_message_after_the_real_content_guard() {
     let owner = TestAccount::create("fetch-intent-signed-wait").await;
     let (room, channel) = setup_owned_channel(&owner, 1000);
     let source = tempfile::tempdir().unwrap();
@@ -1996,72 +2229,83 @@ async fn fetch_intent_revalidates_every_signed_metadata_field_after_the_real_con
         .await
         .unwrap();
     let original = message_reference(&owner, room, channel, sent.operation_id);
-    remove_fetch_test_custody(&owner, &original);
     let (node, sessions) = fetch_test_runtime(&owner).await;
     let guards = crate::scoped_attachment_fetch::ScopedAttachmentFetchGuards::default();
     let mut now = 1200;
-    for purpose in [
+    for (step, purpose) in [
         AttachmentFetchPurpose::Automatic,
         AttachmentFetchPurpose::Manual,
-    ] {
-        for field in 0..3 {
-            let current = message_reference(&owner, room, channel, sent.operation_id);
-            assert_eq!(current.state, ScopedAttachmentState::NotDownloaded);
-            let intent = AttachmentFetchIntent {
-                purpose,
-                expected_metadata: AttachmentFetchMetadata::from(&current),
-            };
-            let held = guards.acquire(original.content_id).await;
-            let mut fetch = Box::pin(
-                crate::scoped_attachment_fetch::fetch_scoped_attachment_ciphertext(
-                    Arc::clone(&owner.app),
-                    node.endpoint(),
-                    &owner.blobs,
-                    &sessions,
-                    &guards,
-                    owner.device(),
-                    room,
-                    channel,
-                    sent.operation_id,
-                    original.origin_operation_id,
-                    &intent,
-                ),
-            );
-            tokio::select! {
-                result = &mut fetch => panic!("fetch did not reach its content guard: {result:?}"),
-                observed = tokio::time::timeout(std::time::Duration::from_secs(1), async {
-                    while !guards.has_waiter_for_tests(original.content_id) {
-                        tokio::task::yield_now().await;
-                    }
-                }) => observed.expect("fetch waits on the actual content guard"),
-            }
-            let mut changed = original.clone();
-            match field {
-                0 => changed.file_name = "notes.exe".to_owned(),
-                1 => changed.media_type = "application/octet-stream".to_owned(),
-                _ => {
-                    changed.plaintext_bytes += 1;
-                    changed.ciphertext_bytes = hub_core::content::ContentContainerHeader::new(
-                        changed.content_id,
-                        [0; 16],
-                        changed.plaintext_bytes,
-                    )
-                    .unwrap()
-                    .ciphertext_bytes()
-                    .unwrap();
+        AttachmentFetchPurpose::Manual,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        remove_fetch_test_custody(&owner, &original);
+        let current = message_reference(&owner, room, channel, sent.operation_id);
+        assert_eq!(current.state, ScopedAttachmentState::NotDownloaded);
+        let intent = AttachmentFetchIntent {
+            purpose,
+            expected_metadata: AttachmentFetchMetadata::from(&current),
+        };
+        let held = guards.acquire(original.content_id).await;
+        let mut fetch = Box::pin(
+            crate::scoped_attachment_fetch::fetch_scoped_attachment_ciphertext(
+                Arc::clone(&owner.app),
+                node.endpoint(),
+                &owner.blobs,
+                &sessions,
+                &guards,
+                owner.device(),
+                room,
+                channel,
+                sent.operation_id,
+                original.origin_operation_id,
+                &intent,
+            ),
+        );
+        tokio::select! {
+            result = &mut fetch => panic!("fetch did not reach its content guard: {result:?}"),
+            observed = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                while !guards.has_waiter_for_tests(original.content_id) {
+                    tokio::task::yield_now().await;
                 }
-            }
+            }) => observed.expect("fetch waits on the actual content guard"),
+        }
+        if step < 2 {
+            let mut changed = original.clone();
+            changed.file_name = "notes.exe".to_owned();
+            changed.media_type = "application/octet-stream".to_owned();
+            changed.plaintext_bytes += 1;
+            changed.ciphertext_bytes = hub_core::content::ContentContainerHeader::new(
+                changed.content_id,
+                [0; 16],
+                changed.plaintext_bytes,
+            )
+            .unwrap()
+            .ciphertext_bytes()
+            .unwrap();
             import_fetch_test_revision(&owner, room, channel, sent.operation_id, &changed, now);
             now += 1;
             drop(held);
+            fetch
+                .await
+                .expect("an edit changes nothing the fetch revalidates");
+            let shown = message_reference(&owner, room, channel, sent.operation_id);
+            assert_eq!(
+                AttachmentFetchMetadata::from(&shown),
+                AttachmentFetchMetadata::from(&original)
+            );
+        } else {
+            owner
+                .app
+                .scoped_rooms()
+                .delete_message(owner.device(), room, channel, sent.operation_id, now)
+                .unwrap();
+            drop(held);
             assert!(matches!(
                 fetch.await,
-                Err(ScopedAttachmentFetchError::Intent(
-                    AttachmentFetchIntentError::MetadataChanged
-                ))
+                Err(ScopedAttachmentFetchError::MessageDeleted)
             ));
-            import_fetch_test_revision(&owner, room, channel, sent.operation_id, &original, now);
-            now += 1;
         }
     }
     sessions.shutdown().await.unwrap();
@@ -2111,6 +2355,10 @@ fn message_reference(
     attachments.into_iter().next().unwrap()
 }
 
+/// A message's attachment sizes are its create's, checked against the immutable origin: an edit
+/// whose own reference underreports a large file leaves the message showing its real size, so
+/// an automatic fetch still refuses it; and a create that underreports it is refused against
+/// the origin's binding before anything is fetched.
 #[tokio::test]
 async fn automatic_fetch_refuses_an_underreported_large_origin_before_local_availability() {
     let owner = TestAccount::create("fetch-intent-large-origin").await;
@@ -2139,27 +2387,27 @@ async fn automatic_fetch_refuses_an_underreported_large_origin_before_local_avai
         .unwrap();
     let original = message_reference(&owner, room, channel, sent.operation_id);
     assert!(original.plaintext_bytes > AUTO_ATTACHMENT_FETCH_BYTES);
-    assert!(
-        preflight_scoped_attachment_fetch(
-            &owner.app,
-            owner.device(),
-            room,
-            channel,
-            sent.operation_id,
-            original.origin_operation_id,
-            &AttachmentFetchIntent::manual(AttachmentFetchMetadata::from(&original)),
-        )
-        .unwrap()
-    );
+    let preflight =
+        |create: RoomOperationId, purpose, reference: &ScopedMessageAttachmentReference| {
+            preflight_scoped_attachment_fetch(
+                &owner.app,
+                owner.device(),
+                room,
+                channel,
+                create,
+                original.origin_operation_id,
+                &AttachmentFetchIntent {
+                    purpose,
+                    expected_metadata: AttachmentFetchMetadata::from(reference),
+                },
+            )
+        };
+    assert!(preflight(sent.operation_id, AttachmentFetchPurpose::Manual, &original).unwrap());
     assert!(matches!(
-        preflight_scoped_attachment_fetch(
-            &owner.app,
-            owner.device(),
-            room,
-            channel,
+        preflight(
             sent.operation_id,
-            original.origin_operation_id,
-            &AttachmentFetchIntent::automatic(AttachmentFetchMetadata::from(&original)),
+            AttachmentFetchPurpose::Automatic,
+            &original
         ),
         Err(ScopedAttachmentFetchError::Intent(
             AttachmentFetchIntentError::AutomaticSizeLimit
@@ -2172,6 +2420,8 @@ async fn automatic_fetch_refuses_an_underreported_large_origin_before_local_avai
             .unwrap()
             .ciphertext_bytes()
             .unwrap();
+
+    // An edit underreporting it changes nothing shown.
     let (edit, object) = build_message_revision_with_attachment_reference(
         &owner,
         room,
@@ -2186,23 +2436,43 @@ async fn automatic_fetch_refuses_an_underreported_large_origin_before_local_avai
         .import_operations(room, vec![edit], vec![object])
         .unwrap();
     assert!(report.rejected.is_empty(), "{report:?}");
+    let shown = message_reference(&owner, room, channel, sent.operation_id);
+    assert_eq!(shown.plaintext_bytes, original.plaintext_bytes);
+    assert_eq!(shown.ciphertext_bytes, original.ciphertext_bytes);
+    assert!(matches!(
+        preflight(sent.operation_id, AttachmentFetchPurpose::Automatic, &shown),
+        Err(ScopedAttachmentFetchError::Intent(
+            AttachmentFetchIntentError::AutomaticSizeLimit
+        ))
+    ));
     for purpose in [
         AttachmentFetchPurpose::Automatic,
         AttachmentFetchPurpose::Manual,
     ] {
         assert!(matches!(
-            preflight_scoped_attachment_fetch(
-                &owner.app,
-                owner.device(),
-                room,
-                channel,
-                sent.operation_id,
-                original.origin_operation_id,
-                &AttachmentFetchIntent {
-                    purpose,
-                    expected_metadata: AttachmentFetchMetadata::from(&forged)
-                },
-            ),
+            preflight(sent.operation_id, purpose, &forged),
+            Err(ScopedAttachmentFetchError::Intent(
+                AttachmentFetchIntentError::MetadataChanged
+            ))
+        ));
+    }
+
+    // A create underreporting it is refused against the origin's binding.
+    let (create, object) =
+        build_message_with_attachment_reference(&owner, room, channel, &forged, 1300);
+    let forged_create = create.unsigned.operation_id;
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room, vec![create], vec![object])
+        .unwrap();
+    assert!(report.rejected.is_empty(), "{report:?}");
+    for purpose in [
+        AttachmentFetchPurpose::Automatic,
+        AttachmentFetchPurpose::Manual,
+    ] {
+        assert!(matches!(
+            preflight(forged_create, purpose, &forged),
             Err(ScopedAttachmentFetchError::Intent(
                 AttachmentFetchIntentError::ReferenceMismatch
             ))

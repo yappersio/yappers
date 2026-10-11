@@ -4899,10 +4899,21 @@ impl<'a> IndexBatch<'a> {
     /// object this batch's admission brings only now (ADR 0055 plan slice
     /// S46g's objects-only pull), which the worker dropped while it was
     /// missing. The worker judges it afresh before it derives anything.
+    ///
+    /// A create whose message an edit revises now is derived through that
+    /// edit, which takes its attachments and reply from the create's object
+    /// (`derived`'s revision items): the create itself no longer counts.
     pub(super) fn derive_again(
         &mut self,
         operation_id: RoomOperationId,
     ) -> Result<(), ScopedRoomError> {
+        if let Some(create) = self
+            .content(operation_id)?
+            .filter(|row| row.kind == ContentKind::Create)
+            && let Some((_, edit)) = self.message(operation_id, &create)?.edit
+        {
+            return self.derive(edit);
+        }
         self.derive(operation_id)
     }
 
@@ -4927,12 +4938,11 @@ impl<'a> IndexBatch<'a> {
         // PERF1: a revision of the local account's too short to name an
         // attachment derives no references (`derived::may_reference_attachments`)
         // and mentions nobody it reads; another account's is opened for the
-        // mentions of the local account it may hold (P2.1).
+        // mentions of the local account it may hold (P2.1). An edit's
+        // references are its create's, so the create's length decides.
         if matches!(row.kind, ContentKind::Create | ContentKind::Edit)
             && row.chain.lane.account_id == local_account_id
-            && self
-                .operation(row.chain.lane_scope, operation_id)?
-                .is_some_and(|operation| !derived::may_reference_attachments(&operation))
+            && !self.may_reference_attachments(&row, operation_id)?
         {
             return Ok(());
         }
@@ -4945,6 +4955,29 @@ impl<'a> IndexBatch<'a> {
             return Ok(());
         }
         derived::queue(&mut self.rows, self.room_id, epoch, operation_id)
+    }
+
+    /// Whether the revision `operation_id`, stored as `row`, may reference
+    /// an attachment (`derived::may_reference_attachments`): a create by its
+    /// own length, an edit by its create's, whose attachments it shows. One
+    /// this store does not hold may.
+    fn may_reference_attachments(
+        &self,
+        row: &ContentRow,
+        operation_id: RoomOperationId,
+    ) -> Result<bool, ScopedRoomError> {
+        let (lane_scope, revision) = match (row.kind, row.target) {
+            (ContentKind::Edit, Some(target)) => match self.content(target)? {
+                Some(create) if create.kind == ContentKind::Create => {
+                    (create.chain.lane_scope, target)
+                }
+                _ => return Ok(true),
+            },
+            _ => (row.chain.lane_scope, operation_id),
+        };
+        Ok(self
+            .operation(lane_scope, revision)?
+            .is_none_or(|operation| derived::may_reference_attachments(&operation)))
     }
 
     /// The create `target`, whose derived rows stood as `before` says, now
@@ -5303,6 +5336,8 @@ impl<'a> IndexBatch<'a> {
             lane_scope: row.chain.lane_scope,
             epoch,
             target,
+            target_lane_scope: create.chain.lane_scope,
+            target_epoch: create.epoch,
             account_id: row.chain.lane.account_id,
             created_at_ms: row.created_at_ms,
         }))

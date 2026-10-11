@@ -144,7 +144,9 @@ use hub_core::{
         ChannelMessageAttachmentReference, ChannelMessageBody, ChannelMessagePayload,
     },
     channel_object::{derive_channel_object_commitment_digest, derive_room_scoped_message_id},
-    channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
+    channel_publication::{
+        ChannelObjectPublication, ChannelPublicationKind, decode_scoped_channel_publication,
+    },
     fractional_index::OrderKey,
     ids::{
         AccountId, CiphertextBlobHash, ContentId, DeviceId, RoomCategoryId, RoomChannelId, RoomId,
@@ -156,6 +158,7 @@ use hub_core::{
     room_scoped_control::{
         RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType, RoomIconId, RoomRoleColor,
     },
+    room_scoped_operation::SignedRoomScopedOperation,
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::HubTransportPath;
@@ -1951,8 +1954,7 @@ impl ScopedRoomUseCases {
     ) -> Result<ScopedMessageView, ScopedProjectionError> {
         let body = &message.create.unsigned.id_body;
         let create_operation_id = message.create.unsigned.operation_id;
-        let publication =
-            hub_core::channel_publication::decode_scoped_channel_publication(&message.create)?;
+        let publication = decode_scoped_channel_publication(&message.create)?;
         let message_id_body = publication
             .commitment
             .identity
@@ -1999,20 +2001,14 @@ impl ScopedRoomUseCases {
             });
         };
         let edited = current.unsigned.operation_id != create_operation_id;
-        let current_publication =
-            hub_core::channel_publication::decode_scoped_channel_publication(current)?;
-        let (content, reply_target) = match state {
-            Some(state) => self.open_scoped_message_content_in_state(
-                device,
-                room_id,
-                channel_id,
-                &current_publication,
-                Some(state),
-            )?,
-            None => {
-                self.open_scoped_message_content(device, room_id, channel_id, &current_publication)?
-            }
-        };
+        let (content, reply_target) = self.open_scoped_message_content_in_state(
+            device,
+            room_id,
+            channel_id,
+            &message.create,
+            current,
+            state,
+        )?;
         // Test round 1, T34: the Space's word filter masks the text, and may
         // hold this revision for review.
         let (content, review) = match state {
@@ -2058,41 +2054,28 @@ impl ScopedRoomUseCases {
     /// content, the create operation id the body answers when it is a reply
     /// (test round 1, T20), which only an opened body can name.
     ///
-    /// ADR 0055 plan slice S21: `publication` names whichever operation's
-    /// own object this call should resolve -- the message's original
-    /// create, or (for a message with a current edit) the edit itself --
-    /// decided by [`Self::open_scoped_message_view`], the only caller. Each
-    /// attachment reference resolves against `channel_id` (ADR 0055 plan
-    /// slice S23b2, [`Self::resolve_scoped_message_attachment`]); the only
-    /// `Err` that resolution can add is a genuine store fault resolving an
-    /// attachment's local custody (never "evidence not yet available", which
-    /// resolves to [`ScopedAttachmentState::Pending`]/
+    /// ADR 0055 plan slice S21: `current` is the message's current revision
+    /// -- its create, or its winning edit -- and `create` its create; the
+    /// body shown is [`Self::open_shown_message_body_in_state`]'s, the
+    /// current revision's text over the create's attachments and reply.
+    /// Each attachment reference resolves against `channel_id` (ADR 0055
+    /// plan slice S23b2, [`Self::resolve_scoped_message_attachment`]); the
+    /// only `Err` that resolution can add is a genuine store fault resolving
+    /// an attachment's local custody (never "evidence not yet available",
+    /// which resolves to [`ScopedAttachmentState::Pending`]/
     /// [`ScopedAttachmentState::NotDownloaded`] instead).
-    fn open_scoped_message_content(
-        &self,
-        device: &DeviceKeyBundle,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-        publication: &ChannelObjectPublication,
-    ) -> Result<(ScopedMessageContent, Option<RoomOperationId>), ScopedProjectionError> {
-        self.open_scoped_message_content_in_state(device, room_id, channel_id, publication, None)
-    }
-
     fn open_scoped_message_content_in_state(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
-        publication: &ChannelObjectPublication,
+        create: &SignedRoomScopedOperation,
+        current: &SignedRoomScopedOperation,
         state: Option<&Arc<GovernanceState>>,
     ) -> Result<(ScopedMessageContent, Option<RoomOperationId>), ScopedProjectionError> {
-        let body = match self.open_message_body_in_state(
-            device,
-            room_id,
-            channel_id,
-            publication,
-            state,
-        )? {
+        let body = match self
+            .open_shown_message_body_in_state(device, room_id, channel_id, create, current, state)?
+        {
             MessageBodyRead::Opened(body) => body,
             MessageBodyRead::ContentPending => {
                 return Ok((ScopedMessageContent::ContentPending, None));
@@ -2111,6 +2094,62 @@ impl ScopedRoomUseCases {
             attachments,
         };
         Ok((content, reply_target))
+    }
+
+    /// The body a message shows: its current revision `current`'s text over
+    /// its create `create`'s attachments and reply. An edit changes the text
+    /// only, as a DM edit does: whatever an edit's own body carries besides
+    /// its text -- nothing, in an edit authored before edits carried the
+    /// create's parts on -- the message keeps the files and the reply its
+    /// create gave it. While the create does not open on this device (its
+    /// object not here yet, its epoch's key not held) the edit's own parts
+    /// stand in, which an edit authored now carries over from the create.
+    /// The state is the current revision's: what does not open there is
+    /// what the message reads as.
+    pub(super) fn open_shown_message_body(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create: &SignedRoomScopedOperation,
+        current: &SignedRoomScopedOperation,
+    ) -> Result<MessageBodyRead, ScopedRoomError> {
+        self.open_shown_message_body_in_state(device, room_id, channel_id, create, current, None)
+    }
+
+    fn open_shown_message_body_in_state(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create: &SignedRoomScopedOperation,
+        current: &SignedRoomScopedOperation,
+        state: Option<&Arc<GovernanceState>>,
+    ) -> Result<MessageBodyRead, ScopedRoomError> {
+        let publication = decode_scoped_channel_publication(current)?;
+        let read =
+            self.open_message_body_in_state(device, room_id, channel_id, &publication, state)?;
+        let MessageBodyRead::Opened(body) = read else {
+            return Ok(read);
+        };
+        if current.unsigned.operation_id == create.unsigned.operation_id {
+            return Ok(MessageBodyRead::Opened(body));
+        }
+        let publication = decode_scoped_channel_publication(create)?;
+        Ok(MessageBodyRead::Opened(
+            match self.open_message_body_in_state(
+                device,
+                room_id,
+                channel_id,
+                &publication,
+                state,
+            )? {
+                MessageBodyRead::Opened(original) => shown_revision(original, body),
+                MessageBodyRead::ContentPending
+                | MessageBodyRead::KeyPending
+                | MessageBodyRead::Malformed => body,
+            },
+        ))
     }
 
     /// Opens one message revision's object and decodes its framed body (ADR
@@ -2405,6 +2444,23 @@ impl ScopedRoomUseCases {
             }
         }
         Ok(false)
+    }
+}
+
+/// What the edit `edit` of the message whose create is `create` shows: the
+/// edit's text, and the create's attachments and reply -- an edit changes
+/// the text only (see [`ScopedRoomUseCases::open_shown_message_body`]).
+pub(super) fn shown_revision(
+    create: ChannelMessageBody,
+    edit: ChannelMessageBody,
+) -> ChannelMessageBody {
+    ChannelMessageBody {
+        payload: ChannelMessagePayload {
+            version: edit.payload.version,
+            text: edit.payload.text,
+            attachments: create.payload.attachments,
+        },
+        reply_to: create.reply_to,
     }
 }
 

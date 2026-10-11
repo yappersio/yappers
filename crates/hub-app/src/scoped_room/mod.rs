@@ -3141,7 +3141,9 @@ impl ScopedRoomUseCases {
     }
 
     /// Replaces a message's text (ADR 0055 plan slice S21): frames `text` as
-    /// a fresh [`ChannelMessagePayload`] and encrypts it as a fresh channel
+    /// a fresh [`ChannelMessagePayload`] -- carrying on the attachments and
+    /// reply the message shows, its create's, since an edit changes the text
+    /// only ([`Self::shown_message_body`]) -- and encrypts it as a fresh channel
     /// object under the channel's *current* epoch key, exactly
     /// [`Self::send_text`] does for a brand-new message -- including that
     /// same method's own [`channel_message_payload`] text-bound check,
@@ -3291,16 +3293,19 @@ impl ScopedRoomUseCases {
             object_nonce,
             message: Some(message_id_body),
         };
-        // Test round 1, T20: an edit keeps the reply its message had.
-        let body = ChannelMessageBody {
+        // An edit changes the text only: it carries on the attachments and
+        // the reply (test round 1, T20) the message shows, which are its
+        // create's, as a DM edit keeps its files.
+        let mut body = ChannelMessageBody {
             payload: channel_message_payload(text)?,
-            reply_to: self.current_reply_target(
-                device,
-                room_id,
-                channel_id,
-                create_operation_id,
-            )?,
+            reply_to: None,
         };
+        if let Some(shown) =
+            self.shown_message_body(device, room_id, channel_id, create_operation_id)?
+        {
+            body.payload.attachments = shown.payload.attachments;
+            body.reply_to = shown.reply_to;
+        }
         let payload_bytes = body.encode()?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
@@ -4450,7 +4455,8 @@ impl ScopedRoomUseCases {
 /// authoring behind [`ScopedRoomUseCases::send_text`],
 /// [`ScopedRoomUseCases::send_reply`] and [`ScopedRoomUseCases::edit_text`],
 /// so `attachments` is always empty here: a message with attachments is
-/// authored by `attachment_authoring`.
+/// authored by `attachment_authoring`, and an edit fills in the ones its
+/// message shows.
 ///
 /// `text.is_empty()` becomes the payload's own `None`: the payload's own
 /// doc comment requires `None` as the single canonical encoding of "no

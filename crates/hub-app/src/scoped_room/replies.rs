@@ -19,8 +19,10 @@
 //! another channel, or stores as anything but a message's create, is refused
 //! with [`ScopedRoomError::ReplyTargetOutsideChannel`]. One it does not store
 //! at all is let through -- the reply is kept, and reads as missing until the
-//! target arrives. An edit keeps the reply its message had
-//! ([`ScopedRoomUseCases::current_reply_target`]), so the reference never
+//! target arrives. An edit keeps the reply its message had, as it keeps its
+//! attachments ([`ScopedRoomUseCases::shown_message_body`]), and a reader
+//! takes both from the create whatever an edit carries
+//! ([`ScopedRoomUseCases::open_shown_message_body`]), so the reference never
 //! changes under a message.
 //!
 //! # Reading
@@ -40,8 +42,7 @@
 use std::collections::BTreeMap;
 
 use hub_core::{
-    channel_message_payload::ChannelMessageReplyReference,
-    channel_publication::decode_scoped_channel_publication,
+    channel_message_payload::{ChannelMessageBody, ChannelMessageReplyReference},
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
     wire::WireVersion,
 };
@@ -98,32 +99,37 @@ impl ScopedRoomUseCases {
         })
     }
 
-    /// The reply reference of the message `create_operation_id` creates in
-    /// `channel_id`, read from its current revision's body (see the module
-    /// doc's "Authoring"): what an edit of it carries on. `None` for a
-    /// message that answers nothing, and for one whose current revision this
-    /// device cannot open -- the edit then carries no reference.
-    pub(super) fn current_reply_target(
+    /// The body the message `create_operation_id` creates in `channel_id`
+    /// shows ([`Self::open_shown_message_body`]): its current revision's
+    /// text, its create's attachments and reply. What an edit of it carries
+    /// on besides its new text. `None` for a message this device does not
+    /// hold or cannot open -- the edit then carries nothing on, and readers
+    /// still show the create's.
+    pub(super) fn shown_message_body(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
         create_operation_id: RoomOperationId,
-    ) -> Result<Option<ChannelMessageReplyReference>, ScopedRoomError> {
+    ) -> Result<Option<ChannelMessageBody>, ScopedRoomError> {
         let Some(message) = self.resolve_message(room_id, channel_id, create_operation_id)? else {
             return Ok(None);
         };
-        let Some(current) = &message.current else {
-            return Ok(None);
-        };
-        let publication = decode_scoped_channel_publication(current)?;
-        let body = match self.open_message_body(device, room_id, channel_id, &publication)? {
-            MessageBodyRead::Opened(body) => body,
-            MessageBodyRead::ContentPending
-            | MessageBodyRead::KeyPending
-            | MessageBodyRead::Malformed => return Ok(None),
-        };
-        Ok(body.reply_to)
+        let current = message.current.as_ref().unwrap_or(&message.create);
+        Ok(
+            match self.open_shown_message_body(
+                device,
+                room_id,
+                channel_id,
+                &message.create,
+                current,
+            )? {
+                MessageBodyRead::Opened(body) => Some(body),
+                MessageBodyRead::ContentPending
+                | MessageBodyRead::KeyPending
+                | MessageBodyRead::Malformed => None,
+            },
+        )
     }
 
     /// Resolves the target of every reply among `views`, all of
@@ -227,8 +233,13 @@ impl ScopedRoomUseCases {
         let Some(current) = &message.current else {
             return Ok(ReplyTarget::Missing);
         };
-        let publication = decode_scoped_channel_publication(current)?;
-        let body = match self.open_message_body(device, room_id, channel_id, &publication)? {
+        let body = match self.open_shown_message_body(
+            device,
+            room_id,
+            channel_id,
+            &message.create,
+            current,
+        )? {
             MessageBodyRead::Opened(body) => body,
             MessageBodyRead::ContentPending
             | MessageBodyRead::KeyPending

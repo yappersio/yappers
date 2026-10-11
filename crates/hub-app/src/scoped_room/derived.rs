@@ -22,6 +22,17 @@
 //! its message holds already, so a plain text message costs its admission
 //! no queue row and the worker no transaction.
 //!
+//! # Edits
+//!
+//! An edit changes a message's text only: the attachments and the reply a
+//! message shows are its create's, whatever an edit's own body carries --
+//! nothing, in an edit authored before edits carried them on. So the worker
+//! deriving an edit opens the create's object too and files the create's
+//! references ([`projection::shown_revision`]); while the create does not
+//! open, the edit's own stand in. For the PERF1 test an edit counts the
+//! create's length, and a create whose object comes only after its message
+//! was edited is derived again through the edit.
+//!
 //! # Mentions
 //!
 //! P2.1 (ADR 0057 D10): a message revision of another account is queued
@@ -126,7 +137,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     ScopedReactionSummary, ScopedRoomError, ScopedRoomUseCases,
     index::{self, IndexBatch, Rows},
-    member_profiles,
+    member_profiles, projection,
 };
 use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation, StateInvalidationScope};
 
@@ -222,6 +233,10 @@ pub(super) struct DeriveItem {
     pub(super) epoch: ChannelKeyEpochId,
     /// The create reacted to, or whose revision the operation is.
     pub(super) target: RoomOperationId,
+    /// The writer lane holding `target`, and the epoch its object binds: a
+    /// revision that is an edit takes its attachments and reply from it.
+    pub(super) target_lane_scope: RoomScopeId,
+    pub(super) target_epoch: Option<ChannelKeyEpochId>,
     pub(super) account_id: AccountId,
     pub(super) created_at_ms: u64,
 }
@@ -1028,7 +1043,6 @@ impl Worker<'_> {
         let Some(plaintext) = self.open(&item, operation_id, &epoch_key)? else {
             return Ok(Outcome::Done);
         };
-        let rows = self.batch.rows();
         match item.kind {
             DerivedKind::Reaction => {
                 let Ok(payload) = decode_canonical_body::<ChannelReactionPayload>(&plaintext)
@@ -1041,7 +1055,7 @@ impl Worker<'_> {
                     return Ok(Outcome::Done);
                 }
                 record_reaction(
-                    rows,
+                    self.batch.rows(),
                     item.topic,
                     item.target,
                     item.account_id,
@@ -1054,8 +1068,17 @@ impl Worker<'_> {
             }
             DerivedKind::Revision => {
                 // A revision that does not decode references and mentions
-                // nothing.
-                let body = ChannelMessageBody::decode(&plaintext).ok();
+                // nothing. An edit's attachments and reply are its
+                // create's (`super::projection::shown_revision`).
+                let mut body = ChannelMessageBody::decode(&plaintext).ok();
+                if operation_id != item.target
+                    && let Some(edit) = body.take()
+                {
+                    body = Some(match self.open_create(&item)? {
+                        Some(create) => projection::shown_revision(create, edit),
+                        None => edit,
+                    });
+                }
                 let origins: BTreeSet<RoomOperationId> = body
                     .as_ref()
                     .map(|body| {
@@ -1067,7 +1090,7 @@ impl Worker<'_> {
                             .collect()
                     })
                     .unwrap_or_default();
-                set_references(rows, item.topic, item.target, &origins)?;
+                set_references(self.batch.rows(), item.topic, item.target, &origins)?;
                 if let Some((created_at_ms, _)) = self.batch.create_of(item.target)? {
                     let mentions = match &body {
                         Some(body) => self.mentions_local(&item, body)?,
@@ -1118,6 +1141,25 @@ impl Worker<'_> {
         )
     }
 
+    /// The body of the create `item` is an edit of: `None` while its object
+    /// is not here, its epoch's key does not open on this device, or it does
+    /// not decode -- the edit's own attachments and reply then stand in,
+    /// which an edit authored now carries on from the create.
+    fn open_create(
+        &mut self,
+        item: &DeriveItem,
+    ) -> Result<Option<ChannelMessageBody>, ScopedRoomError> {
+        let Some(epoch) = item.target_epoch else {
+            return Ok(None);
+        };
+        let Some(epoch_key) = self.epoch_key(item.channel_id, epoch)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .open_operation(item.target_lane_scope, item.target, &epoch_key)?
+            .and_then(|plaintext| ChannelMessageBody::decode(&plaintext).ok()))
+    }
+
     /// `operation_id`'s plaintext under `epoch_key`: `None` when this store
     /// holds no such operation or object, or it does not open.
     fn open(
@@ -1126,9 +1168,20 @@ impl Worker<'_> {
         operation_id: RoomOperationId,
         epoch_key: &ChannelEpochKey,
     ) -> Result<Option<Vec<u8>>, ScopedRoomError> {
+        self.open_operation(item.lane_scope, operation_id, epoch_key)
+    }
+
+    /// The plaintext of `operation_id`, in the writer lane `lane_scope`,
+    /// under `epoch_key`: `None` when this store holds no such operation or
+    /// object, or it does not open.
+    fn open_operation(
+        &self,
+        lane_scope: RoomScopeId,
+        operation_id: RoomOperationId,
+        epoch_key: &ChannelEpochKey,
+    ) -> Result<Option<Vec<u8>>, ScopedRoomError> {
         let store = self.uses.app.store();
-        let Some(operation) = store.room_scoped_durable_operation(item.lane_scope, operation_id)?
-        else {
+        let Some(operation) = store.room_scoped_durable_operation(lane_scope, operation_id)? else {
             return Ok(None);
         };
         let Ok(publication) = decode_scoped_channel_publication(&operation) else {
