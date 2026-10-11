@@ -81,8 +81,10 @@ pub struct SpamPlan {
     pub targets: Vec<SpamAccount>,
     pub mailbox_target: SpamAccount,
     pub spammers: Vec<SpamAccount>,
-    /// The spammer that befriends the DM and mailbox targets and floods.
+    /// The spammer that befriends the DM-flood target and floods it.
     pub flooder: String,
+    /// The spammer that befriends the mailbox target and floods its mailbox.
+    pub mailbox_flooder: String,
     pub wave_spammers: Vec<String>,
     pub requests: Vec<PlannedRequest>,
 }
@@ -119,13 +121,16 @@ impl SpamPlan {
             "Inbox",
             Some("both".to_owned()),
         );
-        let spammers: Vec<SpamAccount> = (0..spam.spammers.max(2))
+        let spammers: Vec<SpamAccount> = (0..spam.spammers.max(3))
             .map(|index| account(format!("z{index:02}"), "spammer", "Spam", None))
             .collect();
+        // Two flooders, so the DM flood's backlog in the first one's outbox
+        // never delays the mailbox flood.
         let flooder = spammers[0].id.clone();
-        // The farm's spammers: all but the flooder, which befriends its
+        let mailbox_flooder = spammers[1].id.clone();
+        // The farm's spammers: all but the flooders, which befriend their
         // targets during setup.
-        let farm: Vec<&SpamAccount> = spammers.iter().skip(1).collect();
+        let farm: Vec<&SpamAccount> = spammers.iter().skip(2).collect();
         let wave_spammers: Vec<String> = farm
             .iter()
             .take(spam.wave.spammers as usize)
@@ -172,6 +177,7 @@ impl SpamPlan {
             mailbox_target,
             spammers,
             flooder,
+            mailbox_flooder,
             wave_spammers,
             requests,
         }
@@ -229,6 +235,21 @@ pub fn verdict(setting: &str, path: &str) -> (&'static str, &'static str) {
         return ("refuse", "newcomer_probation");
     }
     ("refuse", "request_source")
+}
+
+/// An app refusal that comes before anything was done, worth another try.
+fn transient(code: &str) -> bool {
+    code == "scoped_action_changed"
+        || code == "state_unavailable"
+        || code == "scoped_storage_unavailable"
+        || code == "friend_control_failed"
+        || code.contains("network_unavailable")
+        || code.contains("unreachable")
+        || code.contains("device_unlock")
+        // The friend invite a code stands for is published once the network
+        // runs, which a fresh account's may not yet.
+        || code.starts_with("friend_invite_")
+        || code == "short_code_failed"
 }
 
 /// The spam vectors' runner (see the module doc).
@@ -289,6 +310,25 @@ impl Spam {
         self.rec().accounts.get(account).cloned()
     }
 
+    /// The warning lines of `account`'s bot log from its last start on that
+    /// match `needle` (at most 5), for the report's notes.
+    #[must_use]
+    pub fn log_lines_since_start(&self, account: &str, needle: &str) -> Vec<String> {
+        let Some(slot) = self.fleet.slot(&self.device(account)) else {
+            return Vec::new();
+        };
+        let Ok(log) = std::fs::read_to_string(&slot.log) else {
+            return Vec::new();
+        };
+        let start = log.rfind("bot starting").unwrap_or(0);
+        log[start..]
+            .lines()
+            .filter(|line| line.contains(needle))
+            .take(5)
+            .map(|line| line.chars().take(300).collect())
+            .collect()
+    }
+
     fn device(&self, account: &str) -> String {
         format!("{account}-d1")
     }
@@ -330,6 +370,33 @@ impl Spam {
         let result = self.fleet.call(&slot, cmd, args, timeout).await;
         self.count(cmd, result.is_ok());
         result
+    }
+
+    /// [`Self::call`], again (for up to 90 s, a growing pause between) while
+    /// the app refuses before acting: a concurrent change, the network not
+    /// up yet. Never after a timeout, whose outcome is unknown.
+    async fn call_retry(
+        &self,
+        account: &str,
+        cmd: &str,
+        args: Value,
+        timeout: Duration,
+    ) -> Result<Answer, CallError> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+        let mut attempt: u64 = 0;
+        loop {
+            attempt += 1;
+            let result = self.call(account, cmd, args.clone(), timeout).await;
+            let retry = match &result {
+                Err(error @ CallError::App { .. }) => transient(&error.code()),
+                Err(CallError::Offline) => true,
+                _ => false,
+            };
+            if !retry || tokio::time::Instant::now() >= deadline {
+                return result;
+            }
+            tokio::time::sleep(Duration::from_millis((1_500 * attempt).min(5_000))).await;
+        }
     }
 
     /// [`Self::call`] with the CPU time `account`'s process spent meanwhile.
@@ -419,8 +486,11 @@ impl Spam {
         self.setup_friends().await;
         self.setup_spaces().await;
         self.setup_settings().await;
-        let errors = self.rec().setup_errors.len();
-        self.progress(&format!("setup done ({errors} setup errors)"));
+        let errors = self.rec().setup_errors.clone();
+        self.progress(&format!("setup done ({} setup errors)", errors.len()));
+        for error in errors {
+            self.progress(&format!("setup error: {error}"));
+        }
     }
 
     async fn setup_accounts(self: &Arc<Self>) {
@@ -456,7 +526,7 @@ impl Spam {
                     .insert(account.id.clone(), account_id.clone());
                 if account.role == "spammer" {
                     let flags = spam
-                        .call(
+                        .call_retry(
                             &account.id,
                             "spam_modified_client",
                             json!({ "flags": MODIFIED_CLIENT_ALL }),
@@ -474,7 +544,7 @@ impl Spam {
                     // A live short code is what a member card carries, so a
                     // Space member can send this account a request.
                     let code = spam
-                        .call(
+                        .call_retry(
                             &account.id,
                             "friend_code",
                             json!({ "kind": "short" }),
@@ -509,7 +579,7 @@ impl Spam {
         };
         let kind = self.code_kind();
         let code = self
-            .call(
+            .call_retry(
                 target,
                 "friend_code",
                 json!({ "kind": kind }),
@@ -577,7 +647,7 @@ impl Spam {
         let mut accepted = None;
         for _ in 0..4 {
             match self
-                .call(
+                .call_retry(
                     target,
                     "accept_friend",
                     json!({ "peer": requester_id }),
@@ -620,6 +690,7 @@ impl Spam {
         let second_target = self.plan.targets.get(1).map(|target| target.id.clone());
         let mailbox = self.plan.mailbox_target.id.clone();
         let flooder = self.plan.flooder.clone();
+        let mailbox_flooder = self.plan.mailbox_flooder.clone();
         let mut pairs: Vec<(String, String)> = Vec::new();
         if let Some(first) = &first_target {
             // The DM flood's probes come from a friend of its target, and the
@@ -633,7 +704,7 @@ impl Spam {
             }
         }
         if self.config.spam.mailbox_flood.enabled {
-            pairs.push((flooder, mailbox));
+            pairs.push((mailbox_flooder, mailbox));
         }
         let mut tasks = tokio::task::JoinSet::new();
         for (requester, target) in pairs {
@@ -655,7 +726,7 @@ impl Spam {
     async fn create_space(&self, key: &str, name: &str, extra: &[&str], members: &[String]) {
         let owner = self.plan.moderator.id.clone();
         let created = self
-            .call(
+            .call_retry(
                 &owner,
                 "create_space",
                 json!({
@@ -706,7 +777,7 @@ impl Spam {
             let mut last = String::new();
             for _ in 0..4 {
                 let link = self
-                    .call(
+                    .call_retry(
                         &owner,
                         "invite_link",
                         json!({ "spaceId": space_id, "targetAccountId": member_id }),
@@ -725,7 +796,7 @@ impl Spam {
                     }
                 };
                 match self
-                    .call(
+                    .call_retry(
                         member,
                         "redeem_invite",
                         json!({ "linkText": link, "spaceId": space_id, "joinHistory": "all" }),
@@ -748,7 +819,7 @@ impl Spam {
             }
         }
         let link = self
-            .call(
+            .call_retry(
                 &owner,
                 "join_link",
                 json!({ "spaceId": space_id, "requiresApproval": false }),
@@ -776,31 +847,23 @@ impl Spam {
             .map(|target| target.id.clone())
             .chain(std::iter::once(self.plan.mailbox_target.id.clone()))
             .collect();
-        let mut tasks = tokio::task::JoinSet::new();
+        // One after another: the owner's device signs each Space's first
+        // operations, and concurrent creates race (`scoped_action_changed`).
         if self.config.spam.raid.enabled || self.config.spam.sybil.enabled {
-            let spam = Arc::clone(self);
-            let members = members.clone();
-            tasks.spawn(async move {
-                spam.create_space("raid", "Spam raid", &["chat-2"], &members)
-                    .await;
-            });
+            self.create_space("raid", "Spam raid", &["chat-2"], &members)
+                .await;
         }
         if self.config.spam.wave.enabled {
             for index in 1..=self.config.spam.wave.spaces {
-                let spam = Arc::clone(self);
-                let members = members.clone();
-                tasks.spawn(async move {
-                    spam.create_space(
-                        &format!("wave{index}"),
-                        &format!("Spam wave {index}"),
-                        &[],
-                        &members,
-                    )
-                    .await;
-                });
+                self.create_space(
+                    &format!("wave{index}"),
+                    &format!("Spam wave {index}"),
+                    &[],
+                    &members,
+                )
+                .await;
             }
         }
-        while tasks.join_next().await.is_some() {}
     }
 
     /// The targets' request settings, and the raid Space's new-member wait
@@ -816,7 +879,7 @@ impl Spam {
                 _ => (true, true),
             };
             if let Err(error) = self
-                .call(
+                .call_retry(
                     &target.id,
                     "spam_request_sources",
                     json!({ "withCode": with_code, "fromSpaces": from_spaces }),
@@ -839,7 +902,7 @@ impl Spam {
         let raid_config = &self.config.spam.raid;
         if raid_config.new_member_wait_minutes > 0
             && let Err(error) = self
-                .call(
+                .call_retry(
                     &owner,
                     "spam_new_member_wait",
                     json!({ "spaceId": raid.space_id, "minutes": raid_config.new_member_wait_minutes }),
@@ -854,7 +917,7 @@ impl Spam {
         if raid_config.slow_mode_seconds > 0
             && let Some(general) = raid.channels.first()
             && let Err(error) = self
-                .call(
+                .call_retry(
                     &owner,
                     "spam_slow_mode",
                     json!({
@@ -1203,11 +1266,9 @@ mod tests {
         let config = Config::spam_smoke();
         let plan = SpamPlan::generate(&config);
         assert_eq!(plan.spammers.len(), config.spam.spammers as usize);
-        assert!(
-            plan.requests
-                .iter()
-                .all(|request| request.spammer != plan.flooder)
-        );
+        assert!(plan.requests.iter().all(|request| {
+            request.spammer != plan.flooder && request.spammer != plan.mailbox_flooder
+        }));
         for target in &plan.targets {
             for path in ["code", "space_probation", "space_member"] {
                 assert!(

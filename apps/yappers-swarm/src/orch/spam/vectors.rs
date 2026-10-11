@@ -60,7 +60,7 @@ impl Spam {
 
     /// The code `target` shows, fetched once per call.
     async fn target_code(&self, target: &str) -> Option<String> {
-        self.call(
+        self.call_retry(
             target,
             "friend_code",
             json!({ "kind": self.code_kind() }),
@@ -448,14 +448,40 @@ impl Spam {
             .map(|account| account.display_name.clone())
             .unwrap_or_default();
         let started_at = now_ms();
-        let (result, cpu) = self
-            .call_measured(
-                spammer,
-                "redeem_join_link",
-                json!({ "linkText": link, "spaceId": space_id, "displayName": display_name }),
-                self.command_timeout(),
-            )
-            .await;
+        let mut retried = Vec::new();
+        let mut cpu_total: Option<u64> = None;
+        let mut attempt: u64 = 0;
+        let result = loop {
+            attempt += 1;
+            let (result, cpu) = self
+                .call_measured(
+                    spammer,
+                    "redeem_join_link",
+                    json!({ "linkText": link, "spaceId": space_id, "displayName": display_name }),
+                    self.command_timeout(),
+                )
+                .await;
+            if let Some(cpu) = cpu {
+                cpu_total = Some(cpu_total.unwrap_or(0) + cpu);
+            }
+            let again = match &result {
+                Err(error) => {
+                    let code = error.code();
+                    code.contains("network_unavailable")
+                        || code == "scoped_rejected"
+                        || code == "scoped_action_changed"
+                }
+                Ok(_) => false,
+            };
+            if !again || attempt >= 8 {
+                break result;
+            }
+            if let Err(error) = &result {
+                retried.push(error.code());
+            }
+            tokio::time::sleep(Duration::from_millis(1_000 * attempt.min(5))).await;
+        };
+        let cpu = cpu_total;
         let (outcome, detail) = match &result {
             Ok(answer) => (
                 answer.result["outcome"]
@@ -475,6 +501,7 @@ impl Spam {
             outcome,
             detail,
             cpu_ms: cpu,
+            retried,
         });
         joined.then(|| spammer.to_owned())
     }
@@ -713,7 +740,7 @@ impl Spam {
                 };
                 let started_at = now_ms();
                 let result = self
-                    .call(
+                    .call_retry(
                         &self.plan.moderator.id,
                         "spam_ban",
                         json!({ "spaceId": raid.space_id, "accountId": account_id, "purge": "hour" }),
@@ -1058,7 +1085,7 @@ impl Spam {
 
     pub(super) async fn mailbox_flood(self: &Arc<Self>) {
         let target = self.plan.mailbox_target.id.clone();
-        let flooder = self.plan.flooder.clone();
+        let flooder = self.plan.mailbox_flooder.clone();
         let honest = self.plan.targets.first().map(|target| target.id.clone());
         let config = self.config.spam.mailbox_flood.clone();
         let Some(slot) = self.fleet.slot(&self.device(&target)) else {

@@ -70,7 +70,12 @@ pub struct JoinRecord {
     /// `joined`, `requestPending` or the error code.
     pub outcome: String,
     pub detail: Option<String>,
+    /// CPU time over every attempt.
     pub cpu_ms: Option<u64>,
+    /// The codes of the attempts that failed before the last (a link host
+    /// busy with other joins answers `scoped_network_unavailable` or
+    /// `scoped_rejected`, and a joiner tries again).
+    pub retried: Vec<String>,
 }
 
 /// The link device's join guard, as the Space's settings show it.

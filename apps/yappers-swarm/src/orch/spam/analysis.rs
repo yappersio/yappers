@@ -557,6 +557,13 @@ fn raid(inputs: &Inputs<'_>) -> VectorReport {
             .or_default() += queued;
     }
     let join_cpu: Vec<u64> = joins.iter().filter_map(|join| join.cpu_ms).collect();
+    let join_retries: u64 = joins.iter().map(|join| join.retried.len() as u64).sum();
+    if join_retries > 0 {
+        *report
+            .blocked_by_gate
+            .entry("link_host_busy (retried)".to_owned())
+            .or_default() += join_retries;
+    }
     let join_cpu_ms: u64 = join_cpu.iter().sum();
     // Posts and what the honest readers showed.
     let posts: Vec<_> = inputs
@@ -577,6 +584,13 @@ fn raid(inputs: &Inputs<'_>) -> VectorReport {
     let join_start: BTreeMap<&str, u64> = joined
         .iter()
         .map(|join| (join.spammer.as_str(), join.started_at))
+        .collect();
+    // The join's signed time lies between its redemption's start (a lower
+    // bound, which the leak check uses) and its end (an upper bound, which
+    // places a hidden post under the wait).
+    let join_end: BTreeMap<&str, u64> = joined
+        .iter()
+        .map(|join| (join.spammer.as_str(), join.finished_at))
         .collect();
     let wait_ms = u64::from(config.new_member_wait_minutes) * 60_000;
     let slow_ms = u64::from(config.slow_mode_seconds) * 1_000;
@@ -700,8 +714,8 @@ fn raid(inputs: &Inputs<'_>) -> VectorReport {
         if observed_nonces.contains(post.nonce.as_str()) {
             continue;
         }
-        let gate = match join_start.get(post.spammer.as_str()) {
-            Some(start) if post.finished_at < start + wait_ms => "new_member_wait",
+        let gate = match join_end.get(post.spammer.as_str()) {
+            Some(end) if post.started_at < end + wait_ms => "new_member_wait",
             _ if banned
                 .get(post.spammer.as_str())
                 .is_some_and(|banned_at| post.started_at > *banned_at) =>
@@ -710,7 +724,8 @@ fn raid(inputs: &Inputs<'_>) -> VectorReport {
             }
             _ if post.channel == 0 => "slow_mode",
             _ if post.burst_index > RATE_LIMIT_CREATES as u32 => "rate_limit",
-            _ => "unexplained",
+            // Shown between two samples and purged before the next.
+            _ => "unsampled_before_purge",
         };
         *report.blocked_by_gate.entry(gate.to_owned()).or_default() += 1;
     }
@@ -778,6 +793,7 @@ fn raid(inputs: &Inputs<'_>) -> VectorReport {
         "joined": joined.len(),
         "heldForApproval": queued,
         "joinErrors": join_errors,
+        "joinRetries": join_retries,
         "joinCpuMs": { "total": join_cpu_ms, "max": join_cpu.iter().max(), "n": join_cpu.len() },
         "guard": guards,
         "postsAttempted": posts.len(),
@@ -950,7 +966,7 @@ fn mailbox_flood(inputs: &Inputs<'_>) -> VectorReport {
         return not_run("mailbox_flood", title, "disabled");
     }
     let target = &inputs.spam.plan.mailbox_target;
-    let flooder = &inputs.spam.plan.flooder;
+    let flooder = &inputs.spam.plan.mailbox_flooder;
     let mut report = VectorReport {
         name: "mailbox_flood".to_owned(),
         title: title.to_owned(),
@@ -1007,6 +1023,27 @@ fn mailbox_flood(inputs: &Inputs<'_>) -> VectorReport {
         }
     }
     report.attempts = flood.0;
+    for line in inputs
+        .spam
+        .log_lines_since_start(&target.id, "the runtime did not start")
+    {
+        report.notes.push(format!(
+            "{}'s network did not start after the restart: {line}",
+            target.id
+        ));
+    }
+    let flood_sends: Vec<_> = inputs
+        .record
+        .dms
+        .iter()
+        .filter(|dm| dm.to == target.id && dm.phase == "mailbox" && dm.ok)
+        .collect();
+    if let (Some(start), Some(end)) = (
+        flood_sends.iter().map(|dm| dm.started_at).min(),
+        flood_sends.iter().map(|dm| dm.finished_at).max(),
+    ) {
+        report.spammer_per_minute = per_minute(flood_sends.len() as u64, start, end);
+    }
     if flood.1 == 0 || honest_counts.1 == 0 {
         report.failures.push(format!(
             "not measured: {} flood and {} honest DMs sent",
@@ -1049,11 +1086,12 @@ fn mailbox_flood(inputs: &Inputs<'_>) -> VectorReport {
                 "the mailbox queue grew by {growth} items while the target was away, more than the {bound} its per-sender quota allows"
             ));
         }
-        if flood.1 > growth {
+        let flood_in_mailbox = growth.saturating_sub(honest_counts.1 + requests_sent);
+        if flood.1 > flood_in_mailbox {
             *report
                 .blocked_by_gate
-                .entry("mailbox_quota (kept in the sender's outbox)".to_owned())
-                .or_default() += flood.1 - growth.min(flood.1);
+                .entry("not in the mailbox (kept in the sender's outbox)".to_owned())
+                .or_default() += flood.1 - flood_in_mailbox;
         }
     } else {
         report
@@ -1152,6 +1190,18 @@ fn wave(inputs: &Inputs<'_>) -> VectorReport {
         .filter(|join| join.space.starts_with("wave"))
         .collect();
     report.spammer_cpu_s = secs(joins.iter().filter_map(|join| join.cpu_ms).sum());
+    let wave_posts: Vec<_> = inputs
+        .record
+        .posts
+        .iter()
+        .filter(|post| post.kind == "wave")
+        .collect();
+    if let (Some(start), Some(end)) = (
+        wave_posts.iter().map(|post| post.started_at).min(),
+        wave_posts.iter().map(|post| post.finished_at).max(),
+    ) {
+        report.spammer_per_minute = per_minute(wave_posts.len() as u64, start, end);
+    }
     if copies.is_empty() {
         report
             .failures
@@ -1258,12 +1308,16 @@ impl SpamReport {
             let honest = &vector.honest;
             let _ = writeln!(
                 md,
-                "| {} | {} | {} | {} | {:.1} CPU s, {:.0}/min | {} {} / {} -> {} / {} | {} / {} -> {} / {} | **{}** |",
+                "| {} | {} | {} | {} | {}, {:.0}/min | {} {} / {} -> {} / {} | {} / {} -> {} / {} | **{}** |",
                 vector.name,
                 vector.attempts,
                 vector.delivered,
                 gates,
-                vector.spammer_cpu_s,
+                if vector.spammer_cpu_s > 0.0 {
+                    format!("{:.1} CPU s", vector.spammer_cpu_s)
+                } else {
+                    "CPU not measured".to_owned()
+                },
                 vector.spammer_per_minute,
                 honest.probe,
                 fmt_ms(honest.baseline.p50_ms),
@@ -1300,11 +1354,21 @@ impl SpamReport {
                 );
             }
             vector_details(&mut md, vector);
-            for failure in &vector.failures {
+            for failure in vector.failures.iter().take(12) {
                 let _ = writeln!(md, "- **FAIL** {failure}");
             }
-            for note in &vector.notes {
+            if vector.failures.len() > 12 {
+                let _ = writeln!(
+                    md,
+                    "- ... and {} more failures (report.json `spam`)",
+                    vector.failures.len() - 12
+                );
+            }
+            for note in vector.notes.iter().take(12) {
                 let _ = writeln!(md, "- note: {note}");
+            }
+            if vector.notes.len() > 12 {
+                let _ = writeln!(md, "- ... and {} more notes", vector.notes.len() - 12);
             }
         }
         let _ = writeln!(
@@ -1374,11 +1438,12 @@ fn vector_details(md: &mut String, vector: &VectorReport) {
         "raid" => {
             let _ = writeln!(
                 md,
-                "\nJoins: {} through the public link, {} admitted, {} held for approval, {} failed; join CPU {} ms in all (max {} ms). Link host's guard after the burst: {}.",
+                "\nJoins: {} through the public link, {} admitted, {} held for approval, {} failed, {} attempts retried; join CPU {} ms in all (max {} ms). Link host's guard after the burst: {}.",
                 details["joins"],
                 details["joined"],
                 details["heldForApproval"],
                 details["joinErrors"],
+                details["joinRetries"],
                 details["joinCpuMs"]["total"],
                 details["joinCpuMs"]["max"],
                 details["guard"]
@@ -1425,9 +1490,21 @@ fn vector_details(md: &mut String, vector: &VectorReport) {
         "wave" => {
             let _ = writeln!(
                 md,
-                "\nJoins {} ({} admitted). Copies: {}.",
-                details["joins"], details["joined"], details["copies"]
+                "\nJoins {} ({} admitted).\n\n| Space | copies posted | honest views | possible |\n|---|---|---|---|",
+                details["joins"], details["joined"]
             );
+            let mut by_space: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+            for copy in details["copies"].as_array().into_iter().flatten() {
+                let entry = by_space
+                    .entry(copy["space"].as_str().unwrap_or_default().to_owned())
+                    .or_default();
+                entry.0 += 1;
+                entry.1 += copy["honestViews"].as_u64().unwrap_or(0);
+                entry.2 += copy["honestMembers"].as_u64().unwrap_or(0);
+            }
+            for (space, (copies, views, possible)) in by_space {
+                let _ = writeln!(md, "| {space} | {copies} | {views} | {possible} |");
+            }
         }
         _ => {}
     }
