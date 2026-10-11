@@ -3089,7 +3089,18 @@ async fn run(
                                 };
                                 schedule_retry(&mut retries, key, Instant::now(), floor);
                                 if bootstrapping.contains(&key.0) {
-                                    *bootstrap_failures.entry(key.0).or_insert(0) += 1;
+                                    let failures = bootstrap_failures.entry(key.0).or_insert(0);
+                                    *failures += 1;
+                                    // SW-14: why a Space known only from the
+                                    // directory stays unreachable.
+                                    tracing::info!(
+                                        account = ?local_account_id,
+                                        room = ?key.0,
+                                        peer = ?key.1,
+                                        failures = *failures,
+                                        ?floor,
+                                        "scoped session runtime: a dial for a Space this device                                          still needs failed"
+                                    );
                                 }
                             }
                             Some(OutboundAttemptOutcome::Redemption(Ok(handle))) => {
@@ -5449,13 +5460,35 @@ async fn dial_and_handshake(
                 OutboundAttemptFailure::PeerLacksProtocol,
             ));
         }
-        Err(_) => return Err(OutboundAttemptFailure::Other),
+        Err(error) => {
+            // SW-14: a sibling dial is what brings a device a Space it knows
+            // only from its directory; its failures are kept in the log.
+            if key.1.is_sibling() {
+                tracing::info!(
+                    account = ?local_account_id,
+                    room = ?key.0,
+                    peer = ?key.1,
+                    ?error,
+                    "scoped session runtime: dialing a sibling failed"
+                );
+            }
+            return Err(OutboundAttemptFailure::Other);
+        }
     };
     let now_ms = current_time_ms().ok_or(OutboundAttemptFailure::Other)?;
     let session =
         scoped_session_initiate_within(app, Arc::clone(&link), key.0, device, now_ms, allowance)
             .await
             .map_err(|error| {
+                if key.1.is_sibling() {
+                    tracing::info!(
+                        account = ?local_account_id,
+                        room = ?key.0,
+                        peer = ?key.1,
+                        ?error,
+                        "scoped session runtime: a sibling session handshake failed"
+                    );
+                }
                 error
                     .busy_retry_after()
                     .map_or(OutboundAttemptFailure::Other, OutboundAttemptFailure::Busy)
