@@ -603,12 +603,16 @@ fn app() -> TestApp {
     }
 }
 
+/// Waits until `count` reads `expected`, for up to ten seconds of real time: the passes it
+/// counts run on the blocking pool, which a loaded machine may leave waiting far longer than any
+/// fixed number of scheduler turns.
 async fn wait_for_count(count: impl Fn() -> usize, expected: usize) {
-    for _ in 0..1_000 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
         if count() == expected {
             return;
         }
-        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
     }
     panic!("expected count {expected}, got {}", count());
 }
@@ -1004,6 +1008,71 @@ async fn account_deadline_blocks_all_triggers_and_grows_backoff() {
     clock.advance(second.at - clock.now());
     wait_for_count(|| worker.page_call_count(), 4).await;
     runtime.shutdown().await.unwrap();
+}
+
+/// A wake queued while the account waits out its retry asks for the pass the retry deadline runs
+/// anyway: that pass answers it, and no second pass follows it.
+#[tokio::test]
+async fn a_wake_queued_before_a_retry_pass_is_answered_by_it() {
+    let app = app();
+    let clock = Arc::new(ManualClock::new());
+    let started_at = clock.now();
+    let worker = Arc::new(PagedRecoveryWorker::new(Arc::clone(&clock)));
+    worker.insert(ACCOUNT_A, PACKET_A);
+    worker.fail_pages([PageFailure::Retryable]);
+    let test_config = config_with_limits(1, 2, 2);
+    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
+        app.app,
+        ACCOUNT_A,
+        test_config,
+        worker.clone(),
+        clock.clone(),
+    )
+    .unwrap();
+    runtime.wait_startup().await.unwrap();
+    assert_eq!(worker.page_call_count(), 1);
+
+    // The wake is queued and the deadline passes before the runtime runs again.
+    let retry = RetryState::next(None, started_at, &test_config, jitter_seed(ACCOUNT_A, None));
+    runtime.wake().unwrap();
+    clock.advance(retry.at - clock.now());
+    // A manual pass queues behind whatever the wake left: its answer comes after both.
+    let manual = runtime.reconcile_now().await.unwrap();
+    assert_eq!(
+        manual.trigger,
+        RelationshipPublicationRuntimeTrigger::Manual
+    );
+    // The startup, the retry pass and the manual pass page once each.
+    assert_eq!(worker.page_call_count(), 3);
+    runtime.shutdown().await.unwrap();
+}
+
+#[test]
+fn wake_coalescing_keeps_the_manual_request_and_stops_at_its_boundary() {
+    let (commands, mut received) = mpsc::channel(4);
+    let (reply, mut response) = oneshot::channel();
+    commands.try_send(RuntimeCommand::Wake).unwrap();
+    commands.try_send(RuntimeCommand::Manual { reply }).unwrap();
+    commands.try_send(RuntimeCommand::Wake).unwrap();
+    let mut manual = None;
+
+    coalesce_queued_wakes(&mut received, &mut manual);
+
+    assert!(manual.is_some());
+    assert_eq!(received.len(), 1);
+    assert!(matches!(
+        response.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    coalesce_queued_wakes(&mut received, &mut manual);
+    assert_eq!(
+        received.len(),
+        1,
+        "the pending manual command keeps its position"
+    );
+    drop(manual.take());
+    coalesce_queued_wakes(&mut received, &mut manual);
+    assert!(received.is_empty());
 }
 
 #[test]

@@ -317,12 +317,31 @@ async fn run(
     let _ = startup.send(startup_snapshot);
 
     let mut next_interval = clock.now() + config.interval;
+    // A manual request taken off the queue while coalescing wakes: it gets its own pass next.
+    let mut manual: Option<oneshot::Sender<RelationshipPublicationRuntimeSnapshot>> = None;
     loop {
         if cancel.is_cancelled() {
             break;
         }
+        if let Some(reply) = manual.take() {
+            coalesce_queued_wakes(&mut commands, &mut manual);
+            let mut snapshot = sweep(
+                local_account,
+                &config,
+                &worker,
+                &clock,
+                &mut state,
+                RelationshipPublicationRuntimeTrigger::Manual,
+            )
+            .await;
+            apply_external_failure(&mut snapshot, wake.take_error());
+            finalizer.publish(snapshot.clone());
+            let _ = reply.send(snapshot);
+            continue;
+        }
         let now = clock.now();
         if state.continuation && state.account_retry_due(now) {
+            coalesce_queued_wakes(&mut commands, &mut manual);
             let mut snapshot = sweep(
                 local_account,
                 &config,
@@ -353,17 +372,20 @@ async fn run(
                 } else {
                     RelationshipPublicationRuntimeTrigger::Interval
                 };
+                coalesce_queued_wakes(&mut commands, &mut manual);
                 let mut snapshot = sweep(local_account, &config, &worker, &clock, &mut state, trigger).await;
                 apply_external_failure(&mut snapshot, wake.take_error());
                 finalizer.publish(snapshot);
             }
             command = commands.recv() => match command {
                 Some(RuntimeCommand::Wake) => {
+                    coalesce_queued_wakes(&mut commands, &mut manual);
                     let mut snapshot = sweep(local_account, &config, &worker, &clock, &mut state, RelationshipPublicationRuntimeTrigger::Wake).await;
                     apply_external_failure(&mut snapshot, wake.take_error());
                     finalizer.publish(snapshot);
                 }
                 Some(RuntimeCommand::Manual { reply }) => {
+                    coalesce_queued_wakes(&mut commands, &mut manual);
                     let mut snapshot = sweep(local_account, &config, &worker, &clock, &mut state, RelationshipPublicationRuntimeTrigger::Manual).await;
                     apply_external_failure(&mut snapshot, wake.take_error());
                     finalizer.publish(snapshot.clone());
@@ -374,6 +396,33 @@ async fn run(
         }
     }
     finalizer.finish();
+}
+
+/// Takes the wakes queued before a pass off the queue: the pass about to run answers them, so
+/// none runs a pass of its own after it. A manual request met on the way is kept, unanswered,
+/// in `manual` -- it gets its own pass and reply next -- and nothing after it is taken, so the
+/// requests keep their order.
+fn coalesce_queued_wakes(
+    commands: &mut mpsc::Receiver<RuntimeCommand>,
+    manual: &mut Option<oneshot::Sender<RelationshipPublicationRuntimeSnapshot>>,
+) {
+    if manual.is_some() {
+        return;
+    }
+    // Drain only the batch already queued. Concurrent producers must not keep this loop
+    // running indefinitely and prevent the pass that answers their wakes.
+    for _ in 0..commands.len() {
+        let Ok(command) = commands.try_recv() else {
+            break;
+        };
+        match command {
+            RuntimeCommand::Wake => {}
+            RuntimeCommand::Manual { reply } => {
+                *manual = Some(reply);
+                return;
+            }
+        }
+    }
 }
 
 fn apply_external_failure(
