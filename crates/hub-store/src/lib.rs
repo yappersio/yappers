@@ -133,7 +133,8 @@ pub use room_scoped_member_profile::{
 };
 mod room_scoped_read_marker;
 pub use room_scoped_read_marker::{
-    MAX_ROOM_SCOPED_READ_MARKERS, RoomScopedReadMarkerError, RoomScopedReadMarkerPosition,
+    MAX_ROOM_SCOPED_READ_MARKERS, RoomScopedReadHintEvidence, RoomScopedReadMarkerError,
+    RoomScopedReadMarkerPosition,
 };
 mod parked_history;
 mod parked_unknown;

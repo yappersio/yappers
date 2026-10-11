@@ -36,6 +36,363 @@ fn marker(
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_inflight_manual_marker_cannot_recreate_hints_after_sibling_left_cleanup() {
+    let seed = fresh_seed();
+    let a = Device::import("marker-cas-a", &seed).await;
+    let b = Device::import("marker-cas-b", &seed).await;
+    pair(&a, &b);
+    let owner = Device::create("marker-cas-owner").await;
+    let base = test_now_ms();
+    let (room, channel, _) = room_with_members(&owner, &[&a], base);
+    send(&a, room, channel, "kept source", base + 100);
+    record_directory(&a);
+    sync_account_core(&a, &b);
+    register(&b, &owner, room);
+    import_room(&a, &b, room, channel);
+    let position = b
+        .app
+        .scoped_rooms()
+        .channel_read_marker(room, channel)
+        .unwrap()
+        .unwrap();
+    assert!(
+        !b.app
+            .scoped_rooms()
+            .space_directory()
+            .unwrap()
+            .is_departed(room)
+    );
+    let cleaned = std::cell::RefCell::new(None);
+    let outcome = b.app.scoped_rooms().mark_channel_read_with_before_write(
+        room,
+        channel,
+        position.operation_id(),
+        || {
+            a.app
+                .scoped_rooms()
+                .leave_space(&a.device, room, base + 200)
+                .unwrap();
+            sync_account_core(&a, &b);
+            let directory = b.app.scoped_rooms().space_directory().unwrap();
+            assert!(directory.is_departed(room));
+            assert_eq!(
+                marker(&b, room, channel),
+                None,
+                "signed sibling LEFT actually reclaimed the marker"
+            );
+            *cleaned.borrow_mut() = Some(directory);
+        },
+    );
+    let directory = b.app.scoped_rooms().space_directory().unwrap();
+    assert!(
+        Arc::ptr_eq(cleaned.borrow().as_ref().unwrap(), &directory),
+        "unchanged account evidence returns the completed cleanup cache"
+    );
+    assert_eq!(
+        marker(&b, room, channel),
+        None,
+        "the paused marker writer must not recreate a departed hint behind the cache"
+    );
+    assert!(
+        outcome.is_err(),
+        "the departed room no longer permits this manual marker action"
+    );
+}
+
+async fn marker_race_fixture() -> (Device, Device, RoomId, RoomChannelId, RoomOperationId, u64) {
+    let seed = fresh_seed();
+    let a = Device::import("marker-family-a", &seed).await;
+    let b = Device::import("marker-family-b", &seed).await;
+    pair(&a, &b);
+    let owner = Device::create("marker-family-owner").await;
+    let base = test_now_ms();
+    let (room, channel, _) = room_with_members(&owner, &[&a], base);
+    send(&a, room, channel, "held own source", base + 100);
+    record_directory(&a);
+    sync_account_core(&a, &b);
+    register(&b, &owner, room);
+    import_room(&a, &b, room, channel);
+    let position = b
+        .app
+        .scoped_rooms()
+        .channel_read_marker(room, channel)
+        .unwrap()
+        .unwrap();
+    (a, b, room, channel, position.operation_id(), base)
+}
+
+fn lose_marker_for_fixture(device: &Device, room: RoomId) {
+    // Raw Store APIs remain caller-owned; model loss of an ancillary hint
+    // without changing signed state or its account evidence revision.
+    let revision = device
+        .app
+        .store()
+        .account_views()
+        .evidence_revision(device.account_id())
+        .unwrap();
+    assert!(
+        device
+            .app
+            .store()
+            .reclaim_departed_room_hints(device.account_id(), revision, &BTreeSet::from([room]))
+            .unwrap()
+    );
+}
+
+fn rewrite_core_without_publishing(device: &Device) {
+    let descriptor = AccountDocumentDescriptor::account_core(device.account_id()).unwrap();
+    let documents = device.app.store().documents();
+    let snapshot = documents
+        .get(device.account_id(), descriptor.document_id)
+        .unwrap()
+        .unwrap();
+    documents
+        .compare_and_replace(
+            &snapshot.descriptor,
+            Some(snapshot.revision),
+            &snapshot.heads,
+            &snapshot.bytes,
+        )
+        .unwrap();
+    assert!(
+        device
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(device.account_id())
+            .unwrap()
+            .is_none()
+    );
+}
+
+fn sibling_left_and_cleanup(a: &Device, b: &Device, room: RoomId, channel: RoomChannelId, at: u64) {
+    a.app
+        .scoped_rooms()
+        .leave_space(&a.device, room, at)
+        .unwrap();
+    sync_account_core(a, b);
+    assert!(
+        b.app
+            .scoped_rooms()
+            .space_directory()
+            .unwrap()
+            .is_departed(room)
+    );
+    assert_eq!(marker(b, room, channel), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn caught_up_marker_defers_after_sibling_left_cleanup() {
+    let (a, b, room, channel, _, base) = marker_race_fixture().await;
+    lose_marker_for_fixture(&b, room);
+    let ran = std::cell::Cell::new(false);
+    let settled = b
+        .app
+        .scoped_rooms()
+        .try_mark_channel_caught_up_with_before_write(room, channel, || {
+            ran.set(true);
+            sibling_left_and_cleanup(&a, &b, room, channel, base + 200);
+        })
+        .unwrap();
+    assert!(ran.get(), "the marker attempt reached its guarded write");
+    assert!(!settled);
+    assert_eq!(marker(&b, room, channel), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn own_read_batch_defers_without_retiring_fresh_observations_after_left() {
+    let (a, b, room, channel, source, base) = marker_race_fixture().await;
+    lose_marker_for_fixture(&b, room);
+    let saved = history(&b, room, channel);
+    let key = hub_store::late_unread_key(b.account_id(), room, channel, 7);
+    let mut late = hub_store::RoomScopedIndexDelta::for_room(room);
+    late.put(
+        hub_store::RoomScopedIndexTable::LateUnread,
+        &key,
+        source.as_bytes(),
+    );
+    b.app.store().commit_room_scoped_index(&late).unwrap();
+    let changed = index::reconcile_own_read_for_commit_with_before_write(
+        &b.app,
+        room,
+        &[source],
+        &BTreeSet::from([source]),
+        || {
+            sibling_left_and_cleanup(&a, &b, room, channel, base + 200);
+        },
+    )
+    .unwrap();
+    assert!(
+        !changed,
+        "a committed source succeeds with deferred metadata"
+    );
+    assert_eq!(marker(&b, room, channel), None);
+    assert!(
+        !b.app
+            .scoped_room_runtime
+            .own_read_ready(b.account_id(), room)
+    );
+    assert_eq!(
+        b.app
+            .store()
+            .room_scoped_index_get(hub_store::RoomScopedIndexTable::LateUnread, &key)
+            .unwrap(),
+        Some(source.as_bytes().to_vec()),
+        "deferred fresh observations are not consumed"
+    );
+    assert_eq!(history(&b, room, channel), saved);
+}
+
+#[tokio::test(start_paused = true)]
+async fn own_read_bootstrap_defers_without_recording_ready_after_left() {
+    let (a, b, room, channel, _, base) = marker_race_fixture().await;
+    lose_marker_for_fixture(&b, room);
+    b.app
+        .scoped_room_runtime
+        .invalidate_own_read_ready(b.account_id(), room);
+    index::bootstrap_own_read_with_interleaving(
+        &b.app,
+        room,
+        || {
+            sibling_left_and_cleanup(&a, &b, room, channel, base + 200);
+        },
+        || {},
+    )
+    .unwrap();
+    assert_eq!(marker(&b, room, channel), None);
+    assert!(
+        !b.app
+            .scoped_room_runtime
+            .own_read_ready(b.account_id(), room)
+    );
+    assert!(index::own_read_needs_bootstrap(&b.app, room));
+}
+
+#[tokio::test(start_paused = true)]
+async fn bootstrap_ready_note_rechecks_zero_candidate_scans_and_evidence_changes() {
+    let a = Device::create("marker-ready-empty").await;
+    let base = test_now_ms();
+    let (room, _, _) = room_with_members(&a, &[], base);
+    record_directory(&a);
+    a.app
+        .scoped_room_runtime
+        .invalidate_own_read_ready(a.account_id(), room);
+    index::bootstrap_own_read_with_interleaving(
+        &a.app,
+        room,
+        || panic!("empty room has no candidate write"),
+        || {
+            rewrite_core_without_publishing(&a);
+        },
+    )
+    .unwrap();
+    assert!(
+        !a.app
+            .scoped_room_runtime
+            .own_read_ready(a.account_id(), room)
+    );
+    assert!(index::own_read_needs_bootstrap(&a.app, room));
+    index::bootstrap_own_read_with_interleaving(&a.app, room, || {}, || {}).unwrap();
+    assert!(
+        !index::own_read_needs_bootstrap(&a.app, room),
+        "stable verified None is safe to complete"
+    );
+    a.app.rebuild_account_view(a.account_id()).unwrap();
+    assert!(
+        index::own_read_needs_bootstrap(&a.app, room),
+        "same-revision checkpoint publication invalidates the old stamp"
+    );
+    index::bootstrap_own_read_with_interleaving(&a.app, room, || {}, || {}).unwrap();
+    assert!(!index::own_read_needs_bootstrap(&a.app, room));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_same_revision_checkpoint_transition_cannot_recreate_departed_markers() {
+    let (a, b, room, channel, source, base) = marker_race_fixture().await;
+    sibling_left_and_cleanup(&a, &b, room, channel, base + 200);
+    rewrite_core_without_publishing(&b);
+    let before = b
+        .app
+        .store()
+        .room_scoped_read_hint_evidence(b.account_id())
+        .unwrap();
+    assert!(!before.checkpoint_present);
+    let position = hub_store::RoomScopedReadMarkerPosition::new(base + 100, source);
+    b.app.rebuild_account_view(b.account_id()).unwrap();
+    assert!(
+        b.app
+            .scoped_rooms()
+            .space_directory()
+            .unwrap()
+            .is_departed(room)
+    );
+    let after = b
+        .app
+        .store()
+        .room_scoped_read_hint_evidence(b.account_id())
+        .unwrap();
+    assert_eq!(before.revision, after.revision);
+    assert!(after.checkpoint_present);
+    assert_eq!(
+        b.app
+            .store()
+            .advance_room_scoped_read_marker_if_evidence_current(
+                b.account_id(),
+                room,
+                channel,
+                position,
+                before
+            )
+            .unwrap(),
+        None
+    );
+    assert_eq!(marker(&b, room, channel), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stable_verified_none_checkpoint_still_allows_active_manual_markers() {
+    let (_, b, room, channel, source, _) = marker_race_fixture().await;
+    rewrite_core_without_publishing(&b);
+    let before = b
+        .app
+        .store()
+        .room_scoped_read_hint_evidence(b.account_id())
+        .unwrap();
+    assert!(!before.checkpoint_present);
+    let selected = b
+        .app
+        .scoped_rooms()
+        .mark_channel_read(room, channel, source)
+        .unwrap();
+    assert_eq!(selected.operation_id(), source);
+    assert_eq!(marker(&b, room, channel).unwrap().operation_id, source);
+    assert_eq!(
+        b.app
+            .store()
+            .room_scoped_read_hint_evidence(b.account_id())
+            .unwrap(),
+        before
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn manual_marker_rechecks_once_after_unrelated_evidence_changes() {
+    let (_, b, room, channel, source, _) = marker_race_fixture().await;
+    let calls = std::cell::Cell::new(0);
+    let selected = b
+        .app
+        .scoped_rooms()
+        .mark_channel_read_with_before_write(room, channel, source, || {
+            calls.set(calls.get() + 1);
+            rewrite_core_without_publishing(&b);
+        })
+        .unwrap();
+    assert_eq!(calls.get(), 1);
+    assert_eq!(selected.operation_id(), source);
+    assert_eq!(marker(&b, room, channel).unwrap().operation_id, source);
+}
+
+#[tokio::test(start_paused = true)]
 async fn committed_departure_without_prior_joined_record_still_reclaims_local_hints() {
     let owner = Device::create("lm18-unlisted-owner").await;
     let member = Device::create("lm18-unlisted-member").await;

@@ -44,6 +44,45 @@ const VALUE_BYTES: usize = size_of::<u16>() + size_of::<u64>() + RoomOperationId
 /// cannot grow this table without bound.
 pub const MAX_ROOM_SCOPED_READ_MARKERS: usize = 8_192;
 
+/// Cheap account metadata sampled before a verified read-hint decision.
+/// Checkpoint publication can change presence without changing revision.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoomScopedReadHintEvidence {
+    pub revision: u64,
+    pub checkpoint_present: bool,
+}
+
+impl Store {
+    pub fn room_scoped_read_hint_evidence(
+        &self,
+        account: AccountId,
+    ) -> Result<RoomScopedReadHintEvidence, StoreError> {
+        let read = self.database().begin_read()?;
+        Ok(RoomScopedReadHintEvidence {
+            revision: crate::account_evidence::revision_in_read(&read, account)?,
+            checkpoint_present: read
+                .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
+                .get(account.as_bytes().as_slice())?
+                .is_some(),
+        })
+    }
+}
+
+pub(crate) fn read_hint_evidence_matches_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    evidence: RoomScopedReadHintEvidence,
+) -> Result<bool, StoreError> {
+    Ok(
+        crate::account_evidence::revision_in_write(write, account)? == evidence.revision
+            && write
+                .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
+                .get(account.as_bytes().as_slice())?
+                .is_some()
+                == evidence.checkpoint_present,
+    )
+}
+
 /// One device's exact read-marker position (G9): the `(created_at_ms,
 /// operation_id)` of the newest message admitted at or before the point a
 /// local account marked a channel read. Mirrors `hub-app`'s own scoped
@@ -111,12 +150,56 @@ impl Store {
         channel_id: RoomChannelId,
         candidate: RoomScopedReadMarkerPosition,
     ) -> Result<RoomScopedReadMarkerPosition, RoomScopedReadMarkerError> {
+        self.advance_room_scoped_read_marker_inner(
+            local_account_id,
+            room_id,
+            channel_id,
+            candidate,
+            None,
+        )?
+        .ok_or(RoomScopedReadMarkerError::Corrupt)
+    }
+
+    /// App read hints carry the account revision observed before their
+    /// departure check. A changed revision aborts before any marker write;
+    /// `None` is deferral, never a committed candidate.
+    pub fn advance_room_scoped_read_marker_if_evidence_current(
+        &self,
+        local_account_id: AccountId,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        candidate: RoomScopedReadMarkerPosition,
+        evidence_revision: RoomScopedReadHintEvidence,
+    ) -> Result<Option<RoomScopedReadMarkerPosition>, RoomScopedReadMarkerError> {
+        self.advance_room_scoped_read_marker_inner(
+            local_account_id,
+            room_id,
+            channel_id,
+            candidate,
+            Some(evidence_revision),
+        )
+    }
+
+    fn advance_room_scoped_read_marker_inner(
+        &self,
+        local_account_id: AccountId,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        candidate: RoomScopedReadMarkerPosition,
+        evidence_revision: Option<RoomScopedReadHintEvidence>,
+    ) -> Result<Option<RoomScopedReadMarkerPosition>, RoomScopedReadMarkerError> {
         validate_position(candidate)?;
         let key = encode_key(local_account_id, room_id, channel_id);
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         write
             .set_durability(redb::Durability::Immediate)
             .map_err(StoreError::from)?;
+        if let Some(expected) = evidence_revision
+            && !read_hint_evidence_matches_in_write(&write, local_account_id, expected)?
+        {
+            write.abort().map_err(StoreError::from)?;
+            return Ok(None);
+        }
         let selected = {
             let mut table = write
                 .open_table(schema::ROOM_SCOPED_READ_MARKERS)
@@ -139,7 +222,7 @@ impl Store {
             selected
         };
         write.commit().map_err(StoreError::from)?;
-        Ok(selected)
+        Ok(Some(selected))
     }
 }
 

@@ -335,25 +335,43 @@ pub(super) fn directory_lists(directory: &SpaceDirectoryReduction, room_id: Room
 /// Once per room/batch: only a current verified LEFT-only fold suppresses new
 /// local hints. Missing authority/checkpoint or a concurrent write proves nothing.
 pub(super) fn departure_is_proven(app: &HubApp, room_id: RoomId) -> bool {
+    matches!(
+        read_hint_admission(app, room_id),
+        ReadHintAdmission::Departed
+    )
+}
+
+/// A write admission also records the evidence revision behind its proof.
+/// Checkpoint presence is part of the token: a same-revision rebuild may
+/// make LEFT cleanup actionable before a paused hint writer resumes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReadHintAdmission {
+    Current(hub_store::RoomScopedReadHintEvidence),
+    Departed,
+    Deferred,
+}
+
+pub(super) fn read_hint_admission(app: &HubApp, room_id: RoomId) -> ReadHintAdmission {
     let Ok(account) = app.scoped_room_runtime.local_account_id(app.store()) else {
-        return false;
+        return ReadHintAdmission::Deferred;
     };
     let store = app.store();
-    let Ok(before) = store.account_views().evidence_revision(account) else {
-        return false;
+    let Ok(before) = store.room_scoped_read_hint_evidence(account) else {
+        return ReadHintAdmission::Deferred;
     };
     let Ok(directory) = local_space_directory(app) else {
-        return false;
+        return ReadHintAdmission::Deferred;
     };
-    directory.is_departed(room_id)
-        && store
-            .account_views()
-            .evidence_revision(account)
-            .is_ok_and(|after| before == after)
-        && store
-            .account_views()
-            .load_current_checkpoint(account)
-            .is_ok_and(|checkpoint| checkpoint.is_some())
+    let current = store
+        .room_scoped_read_hint_evidence(account)
+        .is_ok_and(|after| before == after);
+    if !current {
+        ReadHintAdmission::Deferred
+    } else if directory.is_departed(room_id) {
+        ReadHintAdmission::Departed
+    } else {
+        ReadHintAdmission::Current(before)
+    }
 }
 
 impl ScopedRoomUseCases {

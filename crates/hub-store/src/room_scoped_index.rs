@@ -1411,6 +1411,49 @@ impl Store {
         }
     }
 
+    /// Ancillary read-hint deletion derived under an account revision. Only
+    /// that account's LateUnread deletes in this delta's room are allowed.
+    /// A CAS miss writes nothing and asks the app to defer its observation.
+    pub fn commit_room_scoped_read_hint_delta_if_evidence_current(
+        &self,
+        account: AccountId,
+        evidence_revision: crate::RoomScopedReadHintEvidence,
+        delta: &RoomScopedIndexDelta,
+    ) -> Result<bool, RoomScopedAdmissionError> {
+        for (table, rows) in &delta.tables {
+            if *table != RoomScopedIndexTable::LateUnread
+                || rows.iter().any(|(key, value)| {
+                    key.len() != LATE_UNREAD_KEY_BYTES
+                        || value.is_some()
+                        || key[..32] != *account.as_bytes()
+                        || delta
+                            .room_context
+                            .is_none_or(|room| key[32..64] != *room.as_bytes())
+                })
+            {
+                return Err(StoreError::Corrupt("read hint delta has invalid placement").into());
+            }
+        }
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        configure_durable_write(&mut write)?;
+        if !crate::room_scoped_read_marker::read_hint_evidence_matches_in_write(
+            &write,
+            account,
+            evidence_revision,
+        )? {
+            write.abort().map_err(StoreError::from)?;
+            return Ok(false);
+        }
+        if delta.is_empty() {
+            write.abort().map_err(StoreError::from)?;
+            return Ok(true);
+        }
+        apply_index_delta_in_write(&write, delta)?;
+        commit_durable_write(self, write)?;
+        self.note_mirror_source_change(delta.room_context());
+        Ok(true)
+    }
+
     /// [`Self::commit_room_scoped_index`] without waiting for the disk, as
     /// a relayed admission commits (ADR 0055 plan slice P1): every later
     /// read sees `delta` at once, and it reaches the disk with the next
@@ -1458,6 +1501,80 @@ mod tests {
     const MESSAGE: RoomMessageId = RoomMessageId::from_bytes([10; 32]);
     const EPOCH: ChannelKeyEpochId = ChannelKeyEpochId::from_bytes([8; 32]);
     const CHANNEL: RoomChannelId = RoomChannelId::from_bytes([11; 32]);
+
+    #[test]
+    fn read_hint_deletes_are_revision_bound_and_restricted_to_owned_late_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let key = late_unread_key(ACCOUNT, ROOM, CHANNEL, 1);
+        let mut initial = RoomScopedIndexDelta::for_room(ROOM);
+        initial.put(RoomScopedIndexTable::LateUnread, &key, OP.as_bytes());
+        store.commit_room_scoped_index(&initial).unwrap();
+        let before = store.room_scoped_read_hint_evidence(ACCOUNT).unwrap();
+        let mut clear = RoomScopedIndexDelta::for_room(ROOM);
+        clear.delete(RoomScopedIndexTable::LateUnread, &key);
+        let write = store.database().begin_write().unwrap();
+        crate::account_evidence::touch_in_write(&write, ACCOUNT).unwrap();
+        write.commit().unwrap();
+        assert!(
+            !store
+                .commit_room_scoped_read_hint_delta_if_evidence_current(ACCOUNT, before, &clear)
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .room_scoped_index_get(RoomScopedIndexTable::LateUnread, &key)
+                .unwrap(),
+            Some(OP.as_bytes().to_vec())
+        );
+        let current = store.room_scoped_read_hint_evidence(ACCOUNT).unwrap();
+        for (table, key, value) in [
+            (
+                RoomScopedIndexTable::Messages,
+                messages_key(OP).to_vec(),
+                None,
+            ),
+            (
+                RoomScopedIndexTable::LateUnread,
+                late_unread_key(AccountId::from_bytes([90; 32]), ROOM, CHANNEL, 1).to_vec(),
+                None,
+            ),
+            (
+                RoomScopedIndexTable::LateUnread,
+                late_unread_key(ACCOUNT, RoomId::from_bytes([91; 32]), CHANNEL, 1).to_vec(),
+                None,
+            ),
+            (
+                RoomScopedIndexTable::LateUnread,
+                key.to_vec(),
+                Some(OP.as_bytes().to_vec()),
+            ),
+        ] {
+            let mut invalid = RoomScopedIndexDelta::for_room(ROOM);
+            match value {
+                Some(value) => invalid.put(table, &key, &value),
+                None => invalid.delete(table, &key),
+            }
+            assert!(
+                store
+                    .commit_room_scoped_read_hint_delta_if_evidence_current(
+                        ACCOUNT, current, &invalid
+                    )
+                    .is_err()
+            );
+        }
+        assert!(
+            store
+                .commit_room_scoped_read_hint_delta_if_evidence_current(ACCOUNT, current, &clear)
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .room_scoped_index_get(RoomScopedIndexTable::LateUnread, &key)
+                .unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn schema_99_upgrade_adds_empty_count_cache_and_preserves_real_pin_rows() {

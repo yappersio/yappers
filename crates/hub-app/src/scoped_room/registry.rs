@@ -494,7 +494,7 @@ pub(crate) struct ScopedRoomRuntime {
     /// identity names one; see [`Self::local_account_id`].
     local_account_id: OnceLock<AccountId>,
     /// Cold Ready-index own read reconciliation; app-owned, account-bound, max 128 rooms.
-    own_read_ready: Mutex<VecDeque<(AccountId, RoomId)>>,
+    own_read_ready: Mutex<VecDeque<(AccountId, RoomId, hub_store::RoomScopedReadHintEvidence)>>,
     /// PB-A: each room's pending buffer with its wake-up index
     /// ([`RoomPending`]).
     pending: Mutex<BTreeMap<RoomId, RoomPending>>,
@@ -687,30 +687,58 @@ impl ScopedRoomRuntime {
             .store(cap, std::sync::atomic::Ordering::Relaxed);
     }
 
+    #[cfg(test)]
     pub(super) fn own_read_ready(&self, account: AccountId, room: RoomId) -> bool {
         self.own_read_ready
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .contains(&(account, room))
+            .iter()
+            .any(|(held_account, held_room, _)| (*held_account, *held_room) == (account, room))
     }
 
+    pub(super) fn own_read_ready_at_revision(
+        &self,
+        account: AccountId,
+        room: RoomId,
+        revision: hub_store::RoomScopedReadHintEvidence,
+    ) -> bool {
+        self.own_read_ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&(account, room, revision))
+    }
+
+    #[cfg(test)]
     pub(super) fn note_own_read_ready(&self, account: AccountId, room: RoomId) {
+        self.note_own_read_ready_at_revision(
+            account,
+            room,
+            hub_store::RoomScopedReadHintEvidence::default(),
+        );
+    }
+
+    pub(super) fn note_own_read_ready_at_revision(
+        &self,
+        account: AccountId,
+        room: RoomId,
+        revision: hub_store::RoomScopedReadHintEvidence,
+    ) {
         let mut ready = self
             .own_read_ready
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        ready.retain(|entry| *entry != (account, room));
+        ready.retain(|(held_account, held_room, _)| (*held_account, *held_room) != (account, room));
         if ready.len() >= 128 {
             ready.pop_front();
         }
-        ready.push_back((account, room));
+        ready.push_back((account, room, revision));
     }
 
     pub(super) fn invalidate_own_read_ready(&self, account: AccountId, room: RoomId) {
         self.own_read_ready
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|entry| *entry != (account, room));
+            .retain(|(held_account, held_room, _)| (*held_account, *held_room) != (account, room));
     }
 
     /// R-SYNC-6: holds the authority a `Requester` or `Invitee` handshake brought, in memory

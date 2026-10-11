@@ -81,83 +81,132 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         operation_id: RoomOperationId,
     ) -> Result<ScopedMessageCursor, ScopedReadMarkerError> {
-        let local_account_id = self.local_account_id()?;
-        if super::space_directory::departure_is_proven(&self.app, room_id) {
-            return Err(ScopedRoomError::NoChannelAccess {
-                room_id,
-                channel_id,
-                account_id: local_account_id,
-            }
-            .into());
-        }
-        let store = self.app.store();
-        let state = governance::state(&self.app, room_id)?;
-        if state
-            .channel_lane_basis(channel_id, local_account_id)
-            .is_none()
-        {
-            return Err(ScopedRoomError::NoChannelAccess {
-                room_id,
-                channel_id,
-                account_id: local_account_id,
-            }
-            .into());
-        }
+        self.mark_channel_read_with_before_write(room_id, channel_id, operation_id, || {})
+    }
 
-        let Some(cursor) = self.channel_message_cursor(room_id, channel_id, operation_id)? else {
-            return Err(ScopedReadMarkerError::MessageNotFound {
+    /// Per-call interleaving seam; normal reads pass an empty closure.
+    pub(super) fn mark_channel_read_with_before_write(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        operation_id: RoomOperationId,
+        before_write: impl FnOnce(),
+    ) -> Result<ScopedMessageCursor, ScopedReadMarkerError> {
+        let local_account_id = self.local_account_id()?;
+        let mut before_write = Some(before_write);
+        for _ in 0..2 {
+            let evidence_revision =
+                match super::space_directory::read_hint_admission(&self.app, room_id) {
+                    super::space_directory::ReadHintAdmission::Current(revision) => revision,
+                    super::space_directory::ReadHintAdmission::Departed => {
+                        return Err(ScopedRoomError::NoChannelAccess {
+                            room_id,
+                            channel_id,
+                            account_id: local_account_id,
+                        }
+                        .into());
+                    }
+                    super::space_directory::ReadHintAdmission::Deferred => {
+                        if let Some(before_write) = before_write.take() {
+                            before_write();
+                        }
+                        continue;
+                    }
+                };
+            let store = self.app.store();
+            let state = governance::state(&self.app, room_id)?;
+            if state
+                .channel_lane_basis(channel_id, local_account_id)
+                .is_none()
+            {
+                return Err(ScopedRoomError::NoChannelAccess {
+                    room_id,
+                    channel_id,
+                    account_id: local_account_id,
+                }
+                .into());
+            }
+
+            let Some(cursor) = self.channel_message_cursor(room_id, channel_id, operation_id)?
+            else {
+                return Err(ScopedReadMarkerError::MessageNotFound {
+                    room_id,
+                    channel_id,
+                    operation_id,
+                });
+            };
+            let candidate =
+                RoomScopedReadMarkerPosition::new(cursor.created_at_ms(), cursor.operation_id());
+            // ADR 0055 plan slice S18: capture the position this device held
+            // *before* advancing it. This table's own
+            // `advance_room_scoped_read_marker` returns only the winning
+            // position, never an outcome enum (see that method's own doc), so
+            // whether this call actually moved the marker is reconstructed here
+            // from a read taken just before the write.
+            let previous = store.room_scoped_read_marker(local_account_id, room_id, channel_id)?;
+            if let Some(before_write) = before_write.take() {
+                before_write();
+            }
+            let Some(selected) = store.advance_room_scoped_read_marker_if_evidence_current(
+                local_account_id,
                 room_id,
                 channel_id,
-                operation_id,
-            });
-        };
-        let candidate =
-            RoomScopedReadMarkerPosition::new(cursor.created_at_ms(), cursor.operation_id());
-        // ADR 0055 plan slice S18: capture the position this device held
-        // *before* advancing it. This table's own
-        // `advance_room_scoped_read_marker` returns only the winning
-        // position, never an outcome enum (see that method's own doc), so
-        // whether this call actually moved the marker is reconstructed here
-        // from a read taken just before the write.
-        let previous = store.room_scoped_read_marker(local_account_id, room_id, channel_id)?;
-        let selected = store.advance_room_scoped_read_marker(
-            local_account_id,
-            room_id,
-            channel_id,
-            candidate,
-        )?;
-        if previous != Some(selected) {
-            // MC3 F1-c: the Space list only, for whatever sums a Space's
-            // unread state. The marker is this device's own, and the count
-            // it changes -- this channel's unread count in the channel list,
-            // and the Space totals built from it -- is updated by the caller
-            // that marked it, from this call's result, as the desktop
-            // frontend does. Naming the channel or the Space too would make
-            // every reader refetch the channel's messages and the Space's
-            // members, roles and moderation, none of which the marker moves,
-            // after every message it reads. Never published for a call that
-            // leaves the marker exactly where it was (an older or
-            // already-seen `candidate`, per this table's own idempotence) --
-            // re-marking an already-read message must stay silent, not
-            // re-invalidate on every replay.
-            let _ = self
-                .app
-                .publish_state_invalidation(local_account_id, [StateInvalidationScope::SpaceList]);
-            tracing::info!(
-                target: "hub_latency",
-                channel = %crate::latency_trace::Short(channel_id.as_bytes()),
-                op = %crate::latency_trace::Short(operation_id.as_bytes()),
-                "mark.read"
-            );
+                candidate,
+                evidence_revision,
+            )?
+            else {
+                continue;
+            };
+            if previous != Some(selected) {
+                // MC3 F1-c: the Space list only, for whatever sums a Space's
+                // unread state. The marker is this device's own, and the count
+                // it changes -- this channel's unread count in the channel list,
+                // and the Space totals built from it -- is updated by the caller
+                // that marked it, from this call's result, as the desktop
+                // frontend does. Naming the channel or the Space too would make
+                // every reader refetch the channel's messages and the Space's
+                // members, roles and moderation, none of which the marker moves,
+                // after every message it reads. Never published for a call that
+                // leaves the marker exactly where it was (an older or
+                // already-seen `candidate`, per this table's own idempotence) --
+                // re-marking an already-read message must stay silent, not
+                // re-invalidate on every replay.
+                let _ = self.app.publish_state_invalidation(
+                    local_account_id,
+                    [StateInvalidationScope::SpaceList],
+                );
+                tracing::info!(
+                    target: "hub_latency",
+                    channel = %crate::latency_trace::Short(channel_id.as_bytes()),
+                    op = %crate::latency_trace::Short(operation_id.as_bytes()),
+                    "mark.read"
+                );
+            }
+            // ADR 0055 plan slice S46e (design section 3.7, M8): every late
+            // arrival recorded before now necessarily sorts at or before
+            // `selected`, the marker's new position, so all of them clear here.
+            // Marker progress already committed. A changed account merely defers
+            // this derived clear; it must not report the committed read as failed.
+            if let Err(error) = index::clear_late_unread(
+                store,
+                local_account_id,
+                room_id,
+                channel_id,
+                evidence_revision,
+            ) {
+                tracing::warn!(
+                    ?room_id,
+                    ?channel_id,
+                    ?error,
+                    "committed marker retained; late-read cleanup deferred"
+                );
+            }
+            return Ok(ScopedMessageCursor::new(
+                selected.created_at_ms,
+                selected.operation_id,
+            ));
         }
-        // ADR 0055 plan slice S46e (design section 3.7, M8): every late
-        // arrival recorded before now necessarily sorts at or before
-        // `selected`, the marker's new position, so all of them clear here.
-        index::clear_late_unread(store, local_account_id, room_id, channel_id)?;
-        Ok(ScopedMessageCursor::new(
-            selected.created_at_ms,
-            selected.operation_id,
-        ))
+        Err(ScopedRoomError::ActionAdmissionUnavailable.into())
     }
 
     /// The local account's current read marker for `channel_id`, or `None`
@@ -238,10 +287,21 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         channel_id: RoomChannelId,
     ) -> Result<bool, ScopedRoomError> {
+        self.try_mark_channel_caught_up_with_before_write(room_id, channel_id, || {})
+    }
+
+    pub(super) fn try_mark_channel_caught_up_with_before_write(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        before_write: impl FnOnce(),
+    ) -> Result<bool, ScopedRoomError> {
         let local_account_id = self.local_account_id()?;
-        if super::space_directory::departure_is_proven(&self.app, room_id) {
+        let super::space_directory::ReadHintAdmission::Current(evidence_revision) =
+            super::space_directory::read_hint_admission(&self.app, room_id)
+        else {
             return Ok(false);
-        }
+        };
         let store = self.app.store();
         if store
             .room_scoped_read_marker(local_account_id, room_id, channel_id)?
@@ -261,7 +321,19 @@ impl ScopedRoomUseCases {
             return Ok(false);
         };
         let candidate = RoomScopedReadMarkerPosition::new(created_at_ms, operation_id);
-        store.advance_room_scoped_read_marker(local_account_id, room_id, channel_id, candidate)?;
+        before_write();
+        if store
+            .advance_room_scoped_read_marker_if_evidence_current(
+                local_account_id,
+                room_id,
+                channel_id,
+                candidate,
+                evidence_revision,
+            )?
+            .is_none()
+        {
+            return Ok(false);
+        }
         // No reader marked this one, so no reader updates the channel list's
         // unread count itself: the channel's own scope asks it to read the
         // list again (MC3 F1-c). The Space scope stays out, as for every

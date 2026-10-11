@@ -154,7 +154,12 @@ pub(super) use moderation::{
     CoveredRows, author_creates_before, content_created_at, count_covered, covered_objects_page,
     pacing_exempt,
 };
-use own_read::{bootstrap_own_read, own_read_needs_bootstrap};
+use own_read::bootstrap_own_read;
+pub(super) use own_read::own_read_needs_bootstrap;
+#[cfg(test)]
+pub(super) use own_read::{
+    bootstrap_own_read_with_interleaving, reconcile_own_read_for_commit_with_before_write,
+};
 pub(super) use own_read::{reconcile_own_read_for_commit, reconcile_own_read_through};
 
 type KeyValueRows = Vec<(Vec<u8>, Vec<u8>)>;
@@ -8643,18 +8648,24 @@ pub(super) fn clear_late_unread(
     account_id: AccountId,
     room_id: RoomId,
     channel_id: RoomChannelId,
-) -> Result<(), ScopedRoomError> {
+    evidence_revision: hub_store::RoomScopedReadHintEvidence,
+) -> Result<bool, ScopedRoomError> {
     let (start, end) = late_unread_range(account_id, room_id, channel_id);
     let rows = store.room_scoped_index_range(Table::LateUnread, &start, &end, usize::MAX)?;
     if rows.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     let mut delta = RoomScopedIndexDelta::for_room(room_id);
     for (key, _) in rows {
         delta.delete(Table::LateUnread, &key);
     }
-    store.commit_room_scoped_index(&delta)?;
-    Ok(())
+    Ok(
+        store.commit_room_scoped_read_hint_delta_if_evidence_current(
+            account_id,
+            evidence_revision,
+            &delta,
+        )?,
+    )
 }
 
 /// Test-only: the rows one admission's commit wrote (PERF1's cost guard):

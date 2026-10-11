@@ -37,29 +37,15 @@ pub(in crate::scoped_room) fn reconcile_own_read_for_commit(
     candidates: &[RoomOperationId],
     fresh_sources: &BTreeSet<RoomOperationId>,
 ) -> Result<bool, ScopedRoomError> {
-    if candidates.is_empty() {
-        return Ok(false);
-    }
-    if crate::scoped_room::space_directory::departure_is_proven(app, room_id) {
-        return Ok(false);
-    }
-    let result = reconcile_own_read_through_inner(app, room_id, candidates, fresh_sources);
-    if result.is_err()
-        && let Ok(account) = app.scoped_room_runtime.local_account_id(app.store())
-    {
-        // The index commit may already be durable. A previously warm room must
-        // retry its inferred marker on the next Ready read, without a restart.
-        app.scoped_room_runtime
-            .invalidate_own_read_ready(account, room_id);
-    }
-    result
+    reconcile_own_read_for_commit_with_before_write(app, room_id, candidates, fresh_sources, || {})
 }
 
-fn reconcile_own_read_through_inner(
+pub(in crate::scoped_room) fn reconcile_own_read_for_commit_with_before_write(
     app: &HubApp,
     room_id: RoomId,
     candidates: &[RoomOperationId],
     fresh_sources: &BTreeSet<RoomOperationId>,
+    before_write: impl FnOnce(),
 ) -> Result<bool, ScopedRoomError> {
     if candidates.is_empty() {
         return Ok(false);
@@ -67,6 +53,62 @@ fn reconcile_own_read_through_inner(
     let Ok(account) = app.scoped_room_runtime.local_account_id(app.store()) else {
         return Ok(false);
     };
+    let crate::scoped_room::space_directory::ReadHintAdmission::Current(evidence_revision) =
+        crate::scoped_room::space_directory::read_hint_admission(app, room_id)
+    else {
+        app.scoped_room_runtime
+            .invalidate_own_read_ready(account, room_id);
+        return Ok(false);
+    };
+    let mut before_write = Some(before_write);
+    let result = reconcile_own_read_through_inner(
+        app,
+        room_id,
+        candidates,
+        fresh_sources,
+        account,
+        evidence_revision,
+        &mut before_write,
+    );
+    if result.as_ref().map_or(true, |outcome| outcome.deferred) {
+        // The index commit may already be durable. A previously warm room must
+        // retry its inferred marker on the next Ready read, without a restart.
+        app.scoped_room_runtime
+            .invalidate_own_read_ready(account, room_id);
+    }
+    match result {
+        Ok(outcome) => Ok(outcome.changed && !outcome.deferred),
+        Err(error) => {
+            // The source/index is already committed. Ancillary own-read
+            // reconciliation never makes its author retry that durable source.
+            tracing::warn!(
+                ?room_id,
+                ?error,
+                "own-read metadata deferred after durable commit"
+            );
+            Ok(false)
+        }
+    }
+}
+
+#[derive(Default)]
+struct OwnReadReconciliation {
+    changed: bool,
+    deferred: bool,
+}
+
+fn reconcile_own_read_through_inner(
+    app: &HubApp,
+    room_id: RoomId,
+    candidates: &[RoomOperationId],
+    fresh_sources: &BTreeSet<RoomOperationId>,
+    account: AccountId,
+    evidence_revision: hub_store::RoomScopedReadHintEvidence,
+    before_write: &mut Option<impl FnOnce()>,
+) -> Result<OwnReadReconciliation, ScopedRoomError> {
+    if candidates.is_empty() {
+        return Ok(OwnReadReconciliation::default());
+    }
     let mut batch = IndexBatch::new(app, room_id);
     let state = batch.state()?;
     let mut positions = BTreeMap::<RoomChannelId, TimelinePosition>::new();
@@ -134,18 +176,43 @@ fn reconcile_own_read_through_inner(
     let mut changed = false;
     let mut late_delta = RoomScopedIndexDelta::for_room(room_id);
     for (channel, (at, operation)) in positions {
-        let previous = app
+        let previous = match app
             .store()
-            .room_scoped_read_marker(account, room_id, channel)?;
+            .room_scoped_read_marker(account, room_id, channel)
+        {
+            Ok(previous) => previous,
+            Err(error) => {
+                tracing::warn!(?room_id, ?error, "own-read marker lookup deferred");
+                return Ok(OwnReadReconciliation {
+                    changed,
+                    deferred: true,
+                });
+            }
+        };
         if previous.is_none_or(|position| {
             (position.created_at_ms, position.operation_id) < (at, operation)
         }) {
-            app.store().advance_room_scoped_read_marker(
-                account,
-                room_id,
-                channel,
-                RoomScopedReadMarkerPosition::new(at, operation),
-            )?;
+            if let Some(before_write) = before_write.take() {
+                before_write();
+            }
+            let advanced = app
+                .store()
+                .advance_room_scoped_read_marker_if_evidence_current(
+                    account,
+                    room_id,
+                    channel,
+                    RoomScopedReadMarkerPosition::new(at, operation),
+                    evidence_revision,
+                );
+            if !matches!(advanced, Ok(Some(_))) {
+                if let Err(error) = advanced {
+                    tracing::warn!(?room_id, ?error, "own-read marker metadata deferred");
+                }
+                return Ok(OwnReadReconciliation {
+                    changed,
+                    deferred: true,
+                });
+            }
             changed = true;
         }
         let Some(prefix) = fresh_positions.get(&channel) else {
@@ -172,10 +239,31 @@ fn reconcile_own_read_through_inner(
         }
     }
     if !late_delta.is_empty() {
-        app.store().commit_room_scoped_index(&late_delta)?;
+        let cleared = app
+            .store()
+            .commit_room_scoped_read_hint_delta_if_evidence_current(
+                account,
+                evidence_revision,
+                &late_delta,
+            );
+        if !matches!(cleared, Ok(true)) {
+            if let Err(error) = cleared {
+                tracing::warn!(?room_id, ?error, "own-read late metadata deferred");
+            }
+            return Ok(OwnReadReconciliation {
+                changed,
+                deferred: true,
+            });
+        }
         changed = true;
     }
-    Ok(changed)
+    Ok(OwnReadReconciliation {
+        changed,
+        deferred: app
+            .store()
+            .room_scoped_read_hint_evidence(account)
+            .map_or(true, |revision| revision != evidence_revision),
+    })
 }
 
 /// How many of each own lane chain's newest positions a bootstrap offers as
@@ -193,17 +281,34 @@ pub(in crate::scoped_room) fn bootstrap_own_read(
     app: &HubApp,
     room_id: RoomId,
 ) -> Result<(), ScopedRoomError> {
-    if crate::scoped_room::space_directory::departure_is_proven(app, room_id) {
-        return Ok(());
-    }
+    bootstrap_own_read_with_interleaving(app, room_id, || {}, || {})
+}
+
+pub(in crate::scoped_room) fn bootstrap_own_read_with_interleaving(
+    app: &HubApp,
+    room_id: RoomId,
+    before_write: impl FnOnce(),
+    before_ready: impl FnOnce(),
+) -> Result<(), ScopedRoomError> {
     let Ok(account) = app.scoped_room_runtime.local_account_id(app.store()) else {
         return Ok(());
     };
-    if app.scoped_room_runtime.own_read_ready(account, room_id) {
+    let crate::scoped_room::space_directory::ReadHintAdmission::Current(evidence_revision) =
+        crate::scoped_room::space_directory::read_hint_admission(app, room_id)
+    else {
+        app.scoped_room_runtime
+            .invalidate_own_read_ready(account, room_id);
+        return Ok(());
+    };
+    if app
+        .scoped_room_runtime
+        .own_read_ready_at_revision(account, room_id, evidence_revision)
+    {
         return Ok(());
     }
     let state = governance::state(app, room_id)?;
     let mut changed = false;
+    let mut before_write = Some(before_write);
     for (channel_id, _) in state.channels() {
         for (lane_account, membership) in channel_lanes(app.store(), room_id, channel_id)? {
             if lane_account != account {
@@ -212,9 +317,32 @@ pub(in crate::scoped_room) fn bootstrap_own_read(
             let lane = authoring::writer_scope(room_id, channel_id, account, membership);
             let candidates = newest_positions(app.store(), derive_room_scope_id(&lane)?)?;
             // The room-level departure proof was checked once above, not once per lane.
-            changed |=
-                reconcile_own_read_through_inner(app, room_id, &candidates, &BTreeSet::new())?;
+            let outcome = reconcile_own_read_through_inner(
+                app,
+                room_id,
+                &candidates,
+                &BTreeSet::new(),
+                account,
+                evidence_revision,
+                &mut before_write,
+            )?;
+            if outcome.deferred {
+                app.scoped_room_runtime
+                    .invalidate_own_read_ready(account, room_id);
+                return Ok(());
+            }
+            changed |= outcome.changed;
         }
+    }
+    before_ready();
+    if app
+        .store()
+        .room_scoped_read_hint_evidence(account)
+        .map_or(true, |revision| revision != evidence_revision)
+    {
+        app.scoped_room_runtime
+            .invalidate_own_read_ready(account, room_id);
+        return Ok(());
     }
     if changed {
         let _ = app.publish_state_invalidation(account, [crate::StateInvalidationScope::SpaceList]);
@@ -222,7 +350,7 @@ pub(in crate::scoped_room) fn bootstrap_own_read(
     // Mark only after complete successful scan/revalidation. Eviction costs a later
     // safe cold scan; it never grants authority or rewrites stored format.
     app.scoped_room_runtime
-        .note_own_read_ready(account, room_id);
+        .note_own_read_ready_at_revision(account, room_id, evidence_revision);
     Ok(())
 }
 
@@ -260,5 +388,12 @@ fn newest_positions(
 pub(in crate::scoped_room) fn own_read_needs_bootstrap(app: &HubApp, room_id: RoomId) -> bool {
     app.scoped_room_runtime
         .local_account_id(app.store())
-        .is_ok_and(|account| !app.scoped_room_runtime.own_read_ready(account, room_id))
+        .is_ok_and(|account| {
+            app.store()
+                .room_scoped_read_hint_evidence(account)
+                .map_or(true, |revision| {
+                    !app.scoped_room_runtime
+                        .own_read_ready_at_revision(account, room_id, revision)
+                })
+        })
 }
