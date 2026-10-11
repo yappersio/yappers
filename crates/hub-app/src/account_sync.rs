@@ -429,20 +429,12 @@ impl AccountSyncUseCases {
         // P-ACCOUNT-LOG AL6, newest first: the newest two account-core generations, the one this
         // device writes to, and any other the peer offers (its own target) that this store still
         // holds. A generation this store detached is never fetched back.
-        let synced = synced_core_entries(entries.values(), growth_view.core_target_generation())
-            .into_iter()
-            .map(|entry| entry.document_id)
-            .collect::<BTreeSet<_>>();
-        let cores = core_entries_newest_first(entries.values())
-            .into_iter()
-            .map(|(_, entry)| entry)
-            .filter(|entry| {
-                synced.contains(&entry.document_id)
-                    || (local_entries.contains_key(&entry.document_id)
-                        && remote_entries.contains_key(&entry.document_id))
-            })
-            .cloned()
-            .collect::<Vec<_>>();
+        let cores = core_sync_candidates(
+            &entries,
+            &local_entries,
+            &remote_entries,
+            growth_view.core_target_generation(),
+        );
         let core_document_id = cores
             .first()
             .ok_or(AccountSyncError::AccountCoreMissing)?
@@ -1404,6 +1396,28 @@ const fn route_authority_changed(
     contacts_changed || manifest_refreshed || refreshed_peer_governance != 0
 }
 
+fn core_sync_candidates(
+    entries: &BTreeMap<DocumentId, CatalogEntry>,
+    local_entries: &BTreeMap<DocumentId, CatalogEntry>,
+    remote_entries: &BTreeMap<DocumentId, &CatalogEntry>,
+    write_target: u32,
+) -> Vec<CatalogEntry> {
+    let synced = synced_core_entries(entries.values(), write_target)
+        .into_iter()
+        .map(|entry| entry.document_id)
+        .collect::<BTreeSet<_>>();
+    core_entries_newest_first(entries.values())
+        .into_iter()
+        .map(|(_, entry)| entry)
+        .filter(|entry| {
+            synced.contains(&entry.document_id)
+                || (local_entries.contains_key(&entry.document_id)
+                    && remote_entries.contains_key(&entry.document_id))
+        })
+        .cloned()
+        .collect::<Vec<_>>()
+}
+
 #[cfg(test)]
 mod background_tests {
     use hub_core::{
@@ -1417,6 +1431,67 @@ mod background_tests {
     };
 
     use super::{catalog_document_delta, route_authority_changed};
+
+    #[test]
+    fn core_sync_offers_newest_two_and_write_target_without_refetching_detached_history() {
+        use std::collections::BTreeMap;
+        let account = AccountId::from_bytes([7; 32]);
+        let cores: Vec<_> = (1..=5)
+            .map(|generation| {
+                let descriptor = SyncDocumentDescriptor::account(DocumentIdBody {
+                    version: WireVersion::new(),
+                    scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
+                    document_kind: DocumentKind::ACCOUNT_CORE,
+                    partition: 0,
+                    generation,
+                });
+                CatalogEntry {
+                    version: WireVersion::new(),
+                    document_id: descriptor.derive_document_id().unwrap(),
+                    descriptor,
+                    heads: SyncHeads::new(vec![]).unwrap(),
+                }
+            })
+            .collect();
+        let generations = |entries: Vec<&CatalogEntry>| {
+            entries
+                .into_iter()
+                .map(|entry| entry.descriptor.account.as_ref().unwrap().generation)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            generations(crate::device_catalog::synced_core_entries(&cores, 1)),
+            vec![5, 4, 1]
+        );
+        assert_eq!(
+            generations(crate::device_catalog::synced_core_entries(&cores, 5)),
+            vec![5, 4]
+        );
+        // The remote still advertises detached generation 2. Generation 3 is an older
+        // remote write target still held locally, and therefore remains eligible.
+        let local: BTreeMap<_, _> = cores
+            .iter()
+            .filter(|entry| entry.descriptor.account.as_ref().unwrap().generation != 2)
+            .cloned()
+            .map(|entry| (entry.document_id, entry))
+            .collect();
+        let remote: BTreeMap<_, _> = cores
+            .iter()
+            .map(|entry| (entry.document_id, entry))
+            .collect();
+        let union: BTreeMap<_, _> = cores
+            .iter()
+            .cloned()
+            .map(|entry| (entry.document_id, entry))
+            .collect();
+        let selected = super::core_sync_candidates(&union, &local, &remote, 1);
+        assert_eq!(generations(selected.iter().collect()), vec![5, 4, 3, 1]);
+        assert!(
+            !selected
+                .iter()
+                .any(|entry| entry.document_id == cores[1].document_id)
+        );
+    }
 
     #[test]
     fn authority_only_refresh_invalidates_network_routes() {
