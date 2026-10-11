@@ -5,6 +5,10 @@ name: Release
 # manual run keeps them as workflow artifacts only. Ordinary pushes run nothing.
 # The builds are unsigned until M16, so Windows SmartScreen and macOS Gatekeeper
 # ask the user to confirm the first launch.
+#
+# Packaging is gated on the tests (audit QA-01, owner decision 2026-10-11): the
+# `tests` job calls ci.yml with the full matrix on this exact commit, and every
+# packaging job needs it, so nothing is built from a commit whose tests did not pass.
 on:
   push:
     tags:
@@ -23,8 +27,23 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  tests:
+    name: Tests
+    uses: ./.github/workflows/ci.yml
+    with:
+      full: true
+    # A called workflow cannot request more than its caller grants, so these are
+    # the permissions the provenance job in ci.yml asks for. Every other job in
+    # ci.yml keeps its own `contents: read`.
+    permissions:
+      artifact-metadata: write
+      attestations: write
+      contents: read
+      id-token: write
+
   build:
     name: Build (${{ matrix.name }})
+    needs: tests
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -113,7 +132,7 @@ jobs:
 
   release:
     name: Draft prerelease
-    needs: build
+    needs: [tests, build]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -124,7 +143,9 @@ jobs:
       - name: Collect the installers
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir installers
+        # Only the installers: the run also holds the test workflow's own artifacts
+        # (visual evidence, supply-chain reports), which must not be released.
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'hub-*' --dir installers
 
       - name: Create the draft prerelease
         env:
