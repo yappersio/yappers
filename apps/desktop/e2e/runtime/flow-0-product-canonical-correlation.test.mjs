@@ -344,7 +344,10 @@ async function provesDeviceRevokeUsesExactLedgerIdentity() {
   assert.match(source, /device-ledger/u, "revoke must use one product surface");
   assert.match(source, /data-focus-target/u, "revoke must bind exact device identity");
   assert.match(source, /assert\.equal\(await row\.count\(\), 1/u);
-  assert.match(source, /Device \$\{shortDeviceId\}, generation \$\{generation\}/u);
+  // The ledger row is addressed by the exact device id and generation tuple, and the revoke is
+  // confirmed through the shared alert dialog named for that device.
+  assert.match(source, /device:\$\{deviceId\}:\$\{generation\}/u);
+  assert.match(source, /getByRole\("alertdialog"/u);
   assert.doesNotMatch(
     source,
     /Open Device|hasNotText/u,
