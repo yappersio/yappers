@@ -41,7 +41,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, PoisonError},
 };
 
 use hub_app::{
@@ -541,7 +541,8 @@ impl DesktopState {
     /// `attachment_selection` retains on any failure below (via
     /// [`super::attachment_selections::AttachmentSelectionRegistry::finish`]),
     /// so a failed send can be retried; it is only ever consumed on a
-    /// genuine send. `reply_to`, a create operation id, makes the message a
+    /// genuine send. The message commit is that send (BE-03): a pin not
+    /// named after it is repaired later and never fails the send. `reply_to`, a create operation id, makes the message a
     /// reply (test round 1, T20), refused as `scoped_send_message` refuses
     /// one.
     pub async fn scoped_send_attachments(
@@ -582,10 +583,13 @@ impl DesktopState {
         let result = self
             .author_scoped_attachment_message(room_id, channel_id, &text, reply_to, &lease, now)
             .await;
+        // BE-03: a committed message consumes the selection, so a retry can
+        // never author it again, and nothing after the commit reports it as
+        // failed -- not even a poisoned registry lock.
         let retain = result.is_err();
         self.attachment_selections
             .lock()
-            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::Internal))?
+            .unwrap_or_else(PoisonError::into_inner)
             .finish(&lease.token, retain, now_ms().unwrap_or(now));
         let sent = result?;
         Ok(ScopedSendAttachmentsResponse {
@@ -708,17 +712,29 @@ impl DesktopState {
         })();
         device.lock();
         drop(_operation);
-        let completed = scoped
-            .finish_staged_attachments(&blobs, staged)
+        #[cfg(test)]
+        let finish_gate = self
+            .content_test_gates
+            .lock()
             .await
-            .map_err(map_scoped_room_error);
-        match result {
-            Ok(sent) => {
-                completed?;
-                Ok(sent)
-            }
-            Err(error) => Err(error),
+            .before_scoped_attachment_finish
+            .clone();
+        #[cfg(test)]
+        if let Some(gate) = finish_gate {
+            gate.enter().await;
         }
+        let completed = scoped.finish_staged_attachments(&blobs, staged).await;
+        let sent = result?;
+        // BE-03: the message is committed, so the send succeeded. A pin not
+        // named here is named by the next content maintenance pass (asked
+        // for by the failure) or by the next GET that serves it.
+        if let Err(error) = completed {
+            tracing::warn!(
+                ?error,
+                "scoped attachment message sent; a pin waits for repair"
+            );
+        }
+        Ok(sent)
     }
 
     /// Fetches a scoped attachment's ciphertext from a connected peer (ADR
@@ -1869,6 +1885,193 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0]["createOperationId"], sent["operationId"]);
         assert_eq!(messages[0]["content"]["text"], exact.as_str());
+    }
+
+    /// The binding the origin `origin` of `channel_id` publishes.
+    fn origin_binding(
+        state: &DesktopState,
+        space_id: &str,
+        channel_id: &str,
+        origin: &serde_json::Value,
+    ) -> hub_core::content::ContentDescriptorBinding {
+        state
+            .app
+            .scoped_rooms()
+            .scoped_attachment_origin_binding(
+                parse_scoped_room_id(space_id).unwrap(),
+                parse_scoped_channel_id(channel_id).unwrap(),
+                parse_scoped_operation_id(origin.as_str().unwrap()).unwrap(),
+            )
+            .unwrap()
+    }
+
+    /// BE-03: naming an origin's pin fails after its message committed (here
+    /// another blob already holds the pin's name, as a failing tag write
+    /// would leave it). The send still answers with the committed message,
+    /// the commit consumed the selection so a retry cannot author a second
+    /// message, and the next content maintenance pass names the pin once it
+    /// can, with no new operation.
+    #[tokio::test]
+    async fn a_pin_failure_after_the_commit_keeps_one_message_and_maintenance_repairs_the_pin() {
+        timeout(Duration::from_secs(60), async {
+            let (_directory, state) = ready_state().await;
+            let state = Arc::new(state);
+            let (space_id, channel_id) = create_space_channel(&state).await;
+            let blobs = state.content_blobs.lock().await.clone().unwrap();
+            let source_directory = tempfile::tempdir().unwrap();
+
+            let first_path = source_directory.path().join("first.txt");
+            std::fs::write(&first_path, b"the first file").unwrap();
+            let first = register_selection(&state, &space_id, &channel_id, first_path);
+            state
+                .scoped_send_attachments(
+                    space_id.clone(),
+                    channel_id.clone(),
+                    Some("first".to_owned()),
+                    None,
+                    first,
+                )
+                .await
+                .unwrap();
+            let messages = channel_messages(&state, &space_id, &channel_id).await;
+            let first_binding = origin_binding(
+                &state,
+                &space_id,
+                &channel_id,
+                &messages[0]["content"]["attachments"][0]["originOperationId"],
+            );
+            let first_ciphertext = source_directory.path().join("first.ciphertext");
+            blobs
+                .export_ciphertext(first_binding.ciphertext_blob_hash, &first_ciphertext)
+                .await
+                .unwrap();
+
+            let second_path = source_directory.path().join("second.txt");
+            std::fs::write(&second_path, b"the second file, committed before its pin").unwrap();
+            let second = register_selection(&state, &space_id, &channel_id, second_path);
+            let retry = ScopedAttachmentSelectionRef {
+                selection_token: second.selection_token.clone(),
+                generation: second.generation,
+            };
+            let gate = DesktopAsyncContentTestGate::default();
+            state
+                .content_test_gates
+                .lock()
+                .await
+                .before_scoped_attachment_finish = Some(gate.clone());
+            let send_state = Arc::clone(&state);
+            let (send_space, send_channel) = (space_id.clone(), channel_id.clone());
+            let send = tokio::spawn(async move {
+                send_state
+                    .scoped_send_attachments(
+                        send_space,
+                        send_channel,
+                        Some("second".to_owned()),
+                        None,
+                        second,
+                    )
+                    .await
+            });
+            timeout(SHORT_WAIT, gate.wait_until_entered())
+                .await
+                .expect("the send parks after its commit");
+            let messages = channel_messages(&state, &space_id, &channel_id).await;
+            assert_eq!(messages.len(), 2, "the message is committed: {messages:?}");
+            let committed = messages
+                .iter()
+                .find(|message| message["content"]["text"] == "second")
+                .unwrap()
+                .clone();
+            let second_binding = origin_binding(
+                &state,
+                &space_id,
+                &channel_id,
+                &committed["content"]["attachments"][0]["originOperationId"],
+            );
+            let conflicting = hub_net::ScopedAttachmentPin {
+                content_id: second_binding.content_id,
+                hash: first_binding.ciphertext_blob_hash,
+            };
+            blobs
+                .import_pinned_scoped_attachment_ciphertext(
+                    &first_ciphertext,
+                    second_binding.content_id,
+                    first_binding.ciphertext_blob_hash,
+                    first_binding.ciphertext_bytes,
+                )
+                .await
+                .unwrap();
+            gate.release();
+            let sent = timeout(COMMAND_WAIT, send)
+                .await
+                .expect("the send ends after the gate")
+                .unwrap()
+                .expect("a committed message is sent even when its pin is not named");
+            state
+                .content_test_gates
+                .lock()
+                .await
+                .before_scoped_attachment_finish = None;
+            let sent = serde_json::to_value(sent).unwrap();
+            assert_eq!(sent["operationId"], committed["createOperationId"]);
+
+            let again = state
+                .scoped_send_attachments(
+                    space_id.clone(),
+                    channel_id.clone(),
+                    Some("second".to_owned()),
+                    None,
+                    retry,
+                )
+                .await;
+            assert!(
+                matches!(
+                    again,
+                    Err(DesktopStateError::SpaceAttachmentSelectionInvalid)
+                ),
+                "the commit consumed the selection: {again:?}"
+            );
+            assert_eq!(
+                channel_messages(&state, &space_id, &channel_id).await.len(),
+                2
+            );
+
+            let second_pin = hub_net::ScopedAttachmentPin {
+                content_id: second_binding.content_id,
+                hash: second_binding.ciphertext_blob_hash,
+            };
+            assert!(
+                blobs
+                    .acquire_verified_scoped_attachment_lease(
+                        second_pin,
+                        second_binding.ciphertext_bytes
+                    )
+                    .await
+                    .is_err(),
+                "the pin was not named"
+            );
+            assert!(
+                blobs
+                    .remove_scoped_attachment_pin_if_hash(conflicting)
+                    .await
+                    .unwrap()
+            );
+            state.run_content_gc_maintenance().await.unwrap();
+            blobs
+                .acquire_verified_scoped_attachment_lease(
+                    second_pin,
+                    second_binding.ciphertext_bytes,
+                )
+                .await
+                .expect("maintenance named the committed origin's pin");
+            assert_eq!(
+                channel_messages(&state, &space_id, &channel_id).await.len(),
+                2,
+                "the repair authored nothing"
+            );
+        })
+        .await
+        .expect("the post-commit pin test must not hang");
     }
 
     /// Creates a Space and a channel, sends one attachment named `note.txt`

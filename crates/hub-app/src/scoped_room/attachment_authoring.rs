@@ -33,6 +33,14 @@
 //! owners intact; a currently authorized GET repairs the exact missing local
 //! pin before acquiring its ordinary serving lease.
 //!
+//! The message commit is the send's commit point (audit BE-03): a pin that
+//! cannot be named after it never turns the send into a failure, since a
+//! retry would author a second message with fresh origins. The commit's
+//! identity is returned; the missing pin is named by
+//! [`ScopedRoomUseCases::repair_scoped_attachment_pins`] on the next content
+//! maintenance pass (always once after a restart) or by the next authorized
+//! GET, from the durable owner and the exact ciphertext already held.
+//!
 //! Staged values contain no async destructor or detached cleanup task.
 //!
 ////! # Blocking work off the executor
@@ -59,9 +67,9 @@
 //! final message fails; uncommitted ciphertexts never become own uploads.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, PoisonError},
+    sync::{Arc, PoisonError, atomic::Ordering},
 };
 
 use hub_core::{
@@ -77,7 +85,9 @@ use hub_core::{
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     codec::encode_canonical_body,
     content::{CONTENT_MAX_PLAINTEXT_BYTES, ContentFileName},
-    ids::{ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{
+        ChannelKeyEpochId, CiphertextBlobHash, ContentId, RoomChannelId, RoomId, RoomOperationId,
+    },
     limits::CHANNEL_OBJECT_IDENTITY_BYTES,
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
@@ -90,7 +100,8 @@ use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::FilesystemBlobStore;
 use hub_room::LaneChainId;
 use hub_store::{
-    ContentSourceFile, PhysicalBlobKey, PhysicalBlobOwnerKind, RoomScopedAdmissionObject,
+    ContentSourceFile, PhysicalBlobKey, PhysicalBlobOwnerKind, PhysicalBlobRecord,
+    RoomScopedAdmissionObject,
 };
 
 use super::{
@@ -173,6 +184,27 @@ pub struct ScopedStagedAttachments {
     attachments: Vec<StagedAttachment>,
 }
 
+/// What one [`ScopedRoomUseCases::repair_scoped_attachment_pins`] pass did
+/// (audit BE-03).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScopedAttachmentPinRepair {
+    /// Own uploads whose missing pin it named.
+    pub repaired: usize,
+    /// Own uploads whose ciphertext is not complete on this device.
+    pub missing: usize,
+    /// Own uploads it could not repair this time; the next pass tries again.
+    pub failed: usize,
+}
+
+/// What repairing one own upload's pin found.
+enum PinRepair {
+    Named,
+    /// Its ciphertext is not complete on this device.
+    NotHeld,
+    /// The owner went away since the pass read it.
+    NoOwner,
+}
+
 /// One attachment's staged custody (ADR 0055 plan slice S23b2): its
 /// ciphertext already imported and temporarily held by
 /// [`ScopedRoomUseCases::stage_attachments`], with exactly what
@@ -237,13 +269,12 @@ impl ScopedRoomUseCases {
             .await?;
         let result = self.commit_staged_attachments(device, &mut staged, text, None, now_ms);
         let completed = self.finish_staged_attachments(blobs, staged).await;
-        match result {
-            Ok(sent) => {
-                completed?;
-                Ok(sent)
-            }
-            Err(error) => Err(error),
+        let sent = result?;
+        if let Err(error) = completed {
+            // BE-03: committed; the pin is named on a later repair pass.
+            tracing::warn!(?error, "attachment message sent; a pin waits for repair");
         }
+        Ok(sent)
     }
 
     /// Stages `attachments` for [`Self::commit_staged_attachments`] (ADR
@@ -456,6 +487,11 @@ impl ScopedRoomUseCases {
     /// Completes custody outside every room/desktop owner lock. Even a failed
     /// commit may have admitted earlier origins, so consult durable exact
     /// ownership rather than the final message result. Unowned guards drop.
+    ///
+    /// An error here never undoes the commit before it (audit BE-03): it names
+    /// the first pin that could not be named, and every attachment is still
+    /// tried. A failure asks [`Self::repair_scoped_attachment_pins`] to run
+    /// on the next content maintenance pass.
     pub async fn finish_staged_attachments(
         &self,
         blobs: &FilesystemBlobStore,
@@ -478,25 +514,133 @@ impl ScopedRoomUseCases {
                 )
             })
             .await
-            .map_err(ScopedRoomError::from)??;
-            if owned {
-                if let Err(error) = blobs
-                    .install_verified_scoped_attachment_pin(
-                        &attachment.verified,
-                        hub_net::ScopedAttachmentPin { content_id, hash },
-                    )
+            .map_err(ScopedRoomError::from)
+            .and_then(|owned| owned.map_err(ScopedRoomError::from));
+            let installed = match owned {
+                Ok(true) => install_staged_pin(
+                    blobs,
+                    &attachment.verified,
+                    hub_net::ScopedAttachmentPin { content_id, hash },
+                )
+                .await
+                .map(drop)
+                .map_err(ScopedRoomError::from),
+                Ok(false) => Ok(()),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = installed {
+                failure.get_or_insert(error);
+            }
+        }
+        match failure {
+            Some(error) => {
+                self.app
+                    .scoped_pin_repair_requested
+                    .store(true, Ordering::Release);
+                Err(error)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Names the pin of every own upload (a durable
+    /// `PhysicalBlobOwnerKind::ScopedAttachment` owner) that has none, from
+    /// the exact ciphertext this device already holds (audit BE-03): what a
+    /// pin failure after an attachment message committed left to do. Runs
+    /// only when asked -- once after every start, and again after a pin
+    /// failure, until a pass names every pin it can -- so a maintenance pass
+    /// with nothing to repair reads nothing. Authors nothing: the origins and
+    /// their owners are already committed. An owner whose ciphertext is not
+    /// complete here is only counted; no local work can repair it.
+    pub async fn repair_scoped_attachment_pins(
+        &self,
+        blobs: &FilesystemBlobStore,
+    ) -> Result<ScopedAttachmentPinRepair, ScopedRoomError> {
+        let requested = &self.app.scoped_pin_repair_requested;
+        if !requested.swap(false, Ordering::AcqRel) {
+            return Ok(ScopedAttachmentPinRepair::default());
+        }
+        let result = self.repair_scoped_attachment_pins_now(blobs).await;
+        if result.as_ref().map_or(true, |repair| repair.failed > 0) {
+            requested.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    async fn repair_scoped_attachment_pins_now(
+        &self,
+        blobs: &FilesystemBlobStore,
+    ) -> Result<ScopedAttachmentPinRepair, ScopedRoomError> {
+        let _operation = self.app.acquire_physical_blob_operation().await;
+        let pinned = blobs
+            .list_scoped_attachment_pins()
+            .await?
+            .into_iter()
+            .map(|pin| pin.content_id)
+            .collect::<BTreeSet<_>>();
+        let custody = crate::run_store_work(|| self.app.store().physical_blobs().custody())?;
+        let mut repair = ScopedAttachmentPinRepair::default();
+        for held in custody {
+            for owner in held.owners {
+                let PhysicalBlobOwnerKind::ScopedAttachment(content_id) = owner else {
+                    continue;
+                };
+                if pinned.contains(&content_id) {
+                    continue;
+                }
+                match self
+                    .repair_scoped_attachment_pin(blobs, content_id, &held.record)
                     .await
                 {
-                    if failure.is_none() {
-                        failure = Some(ScopedRoomError::from(error));
+                    Ok(PinRepair::Named) => repair.repaired += 1,
+                    Ok(PinRepair::NotHeld) => repair.missing += 1,
+                    Ok(PinRepair::NoOwner) => {}
+                    Err(error) => {
+                        tracing::warn!(?error, "an own attachment pin could not be repaired");
+                        repair.failed += 1;
                     }
                 }
             }
         }
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(()),
+        Ok(repair)
+    }
+
+    /// Names one own upload's missing pin. Rechecks the owner first, under
+    /// the caller's physical-blob barrier, as
+    /// [`Self::finish_staged_attachments`] does.
+    async fn repair_scoped_attachment_pin(
+        &self,
+        blobs: &FilesystemBlobStore,
+        content_id: ContentId,
+        record: &PhysicalBlobRecord,
+    ) -> Result<PinRepair, ScopedRoomError> {
+        let owned = crate::run_store_work(|| {
+            self.app.store().physical_blobs().has_exact_owner(
+                record.key,
+                record.exact_bytes,
+                &hub_store::PhysicalBlobOwner {
+                    kind: PhysicalBlobOwnerKind::ScopedAttachment(content_id),
+                },
+            )
+        })?;
+        if !owned {
+            return Ok(PinRepair::NoOwner);
         }
+        let hash = CiphertextBlobHash::from_bytes(*record.key.as_bytes());
+        let verified = match blobs
+            .prepare_space_blob_fetch(hash, record.exact_bytes)
+            .await?
+        {
+            hub_net::SpaceBlobFetchPreparation::Local(verified) => verified,
+            hub_net::SpaceBlobFetchPreparation::Remote(_) => return Ok(PinRepair::NotHeld),
+        };
+        install_staged_pin(
+            blobs,
+            &verified,
+            hub_net::ScopedAttachmentPin { content_id, hash },
+        )
+        .await?;
+        Ok(PinRepair::Named)
     }
 
     /// Signs and commits what [`Self::stage_attachments`] staged (ADR 0055
@@ -886,6 +1030,40 @@ fn encrypt_attachment_to_staging(
         commitment,
         file_bytes,
     })
+}
+
+/// Names the persistent pin of one committed origin's staged ciphertext.
+async fn install_staged_pin(
+    blobs: &FilesystemBlobStore,
+    verified: &hub_net::VerifiedSpaceBlobDownload,
+    pin: hub_net::ScopedAttachmentPin,
+) -> Result<hub_net::SpaceAttachmentPinInstall, hub_net::BlobStoreError> {
+    #[cfg(test)]
+    if PIN_INSTALL_FAULT.with(std::cell::Cell::get) {
+        return Err(hub_net::BlobStoreError::IncompleteScopedAttachment);
+    }
+    blobs
+        .install_verified_scoped_attachment_pin(verified, pin)
+        .await
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Fails every pin [`install_staged_pin`] names, as a failing tag write would.
+    static PIN_INSTALL_FAULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+#[cfg(test)]
+pub(super) struct PinInstallFaultGuard;
+#[cfg(test)]
+impl Drop for PinInstallFaultGuard {
+    fn drop(&mut self) {
+        PIN_INSTALL_FAULT.with(|fault| fault.set(false));
+    }
+}
+#[cfg(test)]
+pub(super) fn fail_pin_installs() -> PinInstallFaultGuard {
+    PIN_INSTALL_FAULT.with(|fault| fault.set(true));
+    PinInstallFaultGuard
 }
 
 #[cfg(test)]

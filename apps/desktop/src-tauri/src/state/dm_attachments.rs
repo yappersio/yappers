@@ -622,9 +622,11 @@ impl DesktopState {
         let result = self
             .author_dm_attachments(peer_account_id, peer_account, &text, reply_to, &lease, now)
             .await;
+        // A queued DM consumes the selection and is never reported as failed
+        // afterwards, not even for a poisoned registry lock (BE-03).
         self.attachment_selections
             .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .finish(&lease.token, result.is_err(), now_ms().unwrap_or(now));
         result
     }

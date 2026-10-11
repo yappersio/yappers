@@ -9,10 +9,17 @@ use hub_core::{
     ids::{RoomChannelId, RoomId},
 };
 
+use std::sync::Arc;
+
+use hub_core::ids::CiphertextBlobHash;
+use hub_net::{FilesystemBlobStore, ScopedAttachmentPin};
+use hub_store::PhysicalBlobOwnerKind;
+
 use super::{
-    ScopedMessagePageRequest, ScopedRoomError, TestAccount, authoring, outgoing_attachment,
+    HubApp, ScopedMessagePageRequest, ScopedRoomError, TestAccount, authoring, outgoing_attachment,
     owner_writer_scope, setup_owned_channel,
 };
+use crate::ScopedAttachmentPinRepair;
 
 /// The `ATTACHMENT` origins `owner` published in its writer lane of `channel`.
 fn attachment_origins(owner: &TestAccount, room: RoomId, channel: RoomChannelId) -> usize {
@@ -223,5 +230,143 @@ async fn an_oversized_caption_commits_nothing_and_bounded_or_empty_captions_stil
     assert_eq!(
         pinned_blobs(&owner).await,
         CHANNEL_MESSAGE_ATTACHMENT_REFS + 1
+    );
+}
+
+/// BE-03: a pin that cannot be named after the message committed does not
+/// turn the send into a failure. The caller gets the committed message's
+/// identity, the channel holds it once, and its origin stays owned. A repair
+/// pass that fails the same way stays asked for; after a restart the first
+/// pass names the pin from the durable owner, authoring nothing, and the
+/// pass after it has nothing left to do.
+#[tokio::test]
+async fn a_pin_failure_after_the_commit_returns_the_message_and_a_restart_repairs_its_pin() {
+    let owner = TestAccount::create("be03-post-commit-pin").await;
+    let (room, channel) = setup_owned_channel(&owner, 1_000);
+    let files = tempfile::tempdir().unwrap();
+    let file = outgoing_attachment(
+        files.path(),
+        "kept.bin",
+        "application/octet-stream",
+        &[0x33; 2048],
+    );
+    let scoped = owner.app.scoped_rooms();
+
+    let fault = super::super::attachment_authoring::fail_pin_installs();
+    let sent = scoped
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            "committed before its pin",
+            vec![file],
+            owner.staging_dir(),
+            2_000,
+        )
+        .await
+        .expect("a committed message is sent even when its pin is not named yet");
+    drop(fault);
+
+    let page = scoped
+        .messages(
+            owner.device(),
+            room,
+            channel,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    assert_eq!(page.messages.len(), 1, "{page:?}");
+    assert_eq!(page.messages[0].create_operation_id, sent.operation_id);
+    assert_eq!(attachment_origins(&owner, room, channel), 1);
+    assert_eq!(
+        owner.app.store().physical_blobs().custody().unwrap().len(),
+        1,
+        "the committed origin stays owned"
+    );
+    assert_eq!(pinned_blobs(&owner).await, 0, "its pin is not named yet");
+
+    let fault = super::super::attachment_authoring::fail_pin_installs();
+    assert_eq!(
+        scoped
+            .repair_scoped_attachment_pins(&owner.blobs)
+            .await
+            .unwrap(),
+        ScopedAttachmentPinRepair {
+            repaired: 0,
+            missing: 0,
+            failed: 1,
+        }
+    );
+    drop(fault);
+
+    let held = owner.app.store().physical_blobs().custody().unwrap();
+    let [held] = held.as_slice() else {
+        panic!("one own upload: {held:?}");
+    };
+    let [PhysicalBlobOwnerKind::ScopedAttachment(content_id)] = held.owners.as_slice() else {
+        panic!("an own upload owner: {held:?}");
+    };
+    let pin = ScopedAttachmentPin {
+        content_id: *content_id,
+        hash: CiphertextBlobHash::from_bytes(*held.record.key.as_bytes()),
+    };
+    let exact_bytes = held.record.exact_bytes;
+    let writer = owner_writer_scope(&owner, room, channel);
+    let operations = authoring::fetch_scope_operations(owner.app.store(), writer)
+        .unwrap()
+        .len();
+
+    // Restart: the app and the blob store open again from what is on disk.
+    drop(scoped);
+    let TestAccount {
+        _dir: directory,
+        app,
+        unlocked,
+        blobs,
+        ..
+    } = owner;
+    unlocked.lock();
+    drop(app);
+    blobs.shutdown().await.unwrap();
+    drop(blobs);
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    let blobs = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    assert!(
+        blobs
+            .acquire_verified_scoped_attachment_lease(pin, exact_bytes)
+            .await
+            .is_err(),
+        "the pin is still missing after the restart"
+    );
+    let scoped = app.scoped_rooms();
+    assert_eq!(
+        scoped.repair_scoped_attachment_pins(&blobs).await.unwrap(),
+        ScopedAttachmentPinRepair {
+            repaired: 1,
+            missing: 0,
+            failed: 0,
+        }
+    );
+    blobs
+        .acquire_verified_scoped_attachment_lease(pin, exact_bytes)
+        .await
+        .expect("the repaired pin names the committed origin's ciphertext");
+    assert_eq!(
+        authoring::fetch_scope_operations(app.store(), writer)
+            .unwrap()
+            .len(),
+        operations,
+        "the repair authors nothing"
+    );
+    assert_eq!(
+        scoped.repair_scoped_attachment_pins(&blobs).await.unwrap(),
+        ScopedAttachmentPinRepair::default(),
+        "a pass nobody asked for reads nothing"
     );
 }
