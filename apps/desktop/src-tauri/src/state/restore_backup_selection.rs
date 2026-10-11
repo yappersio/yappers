@@ -105,12 +105,14 @@ impl DesktopState {
         binding: RestoreBackupBinding,
         path: &Path,
     ) -> Result<RestoreBackupStageResponse, Error> {
-        let blob = hub_app::run_store_work(|| hub_app::read_account_backup_file(path))
-            .map_err(map_import_error)?;
         let _operation = self.operations.lock().await;
         if self.current_restore_backup_binding()? != binding {
             return Err(error("account_export_stale"));
         }
+        // The OS dialog has finished. Reject a stale picker before touching its path; the
+        // bounded file read and journal selection share this ownership check/operations gate.
+        let blob = hub_app::run_store_work(|| hub_app::read_account_backup_file(path))
+            .map_err(map_import_error)?;
         let pending = hub_app::run_store_work(|| self.app.stage_account_backup_for_restore(&blob))
             .map_err(map_import_error)?;
         let verified = hub_crypto::account_backup::verify_account_backup(&blob, binding.account_id)
@@ -200,5 +202,76 @@ impl DesktopState {
                 map_import_error(failure)
             }
         })
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stale_restore_selection_rejects_before_opening_a_nonexistent_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let password = hub_crypto::VaultPassword::new("restore-selection-binding");
+        let owner = state.app.import_account(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            hub_app::InitialVaultProtector::Password(&password),
+        ).unwrap().pending().unwrap().account_id;
+        *state.account.lock().unwrap() = StartupAccount::Restoring(owner);
+        let binding = state
+            .prepare_restore_backup(encode_id(owner.as_bytes()))
+            .await
+            .unwrap();
+        let missing = directory.path().join("never-opened.yabk");
+        assert!(!missing.exists());
+        let before = state
+            .app
+            .store()
+            .own_account_backup_versions()
+            .state(owner)
+            .unwrap();
+
+        let mut old_session = binding;
+        old_session.session_id = old_session.session_id.wrapping_add(1);
+        assert!(matches!(
+            state.stage_restore_backup(old_session, &missing).await,
+            Err(Error {
+                code: "account_export_stale"
+            })
+        ));
+        *state.account.lock().unwrap() = StartupAccount::Uninitialized;
+        assert!(matches!(
+            state.stage_restore_backup(binding, &missing).await,
+            Err(Error {
+                code: "account_export_stale"
+            })
+        ));
+        assert_eq!(
+            state
+                .app
+                .store()
+                .own_account_backup_versions()
+                .state(owner)
+                .unwrap(),
+            before
+        );
+        assert!(
+            state
+                .app
+                .store()
+                .account_backup_adoptions()
+                .pending(owner)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            state
+                .restore_backup_selections
+                .lock()
+                .unwrap()
+                .pending
+                .is_none()
+        );
     }
 }
