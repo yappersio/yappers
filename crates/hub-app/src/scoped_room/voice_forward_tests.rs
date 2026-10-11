@@ -72,6 +72,35 @@ const SPOKEN_FRAMES: usize = 25;
 
 type Key = (AccountId, DeviceId);
 
+/// Prevents paused time from auto-advancing while a store flush runs on the blocking pool.
+/// Time progresses only in fixed steps, with at least that much real scheduling time between
+/// steps. Protocol deadlines retain their bounds; machine load cannot consume them instantly.
+struct TestClock(tokio::task::JoinHandle<()>);
+
+impl TestClock {
+    fn start() -> Self {
+        Self(tokio::spawn(async {
+            let step = Duration::from_millis(10);
+            let mut last_step = std::time::Instant::now();
+            loop {
+                // Stay runnable to suppress auto-advance, but let both async tasks and the
+                // blocking pool run without a busy loop monopolizing the test's CPU.
+                std::thread::sleep(Duration::from_millis(1));
+                tokio::task::yield_now().await;
+                if last_step.elapsed() >= step {
+                    tokio::time::advance(step).await;
+                    last_step = std::time::Instant::now();
+                }
+            }
+        }))
+    }
+}
+
+impl Drop for TestClock {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 /// One locally created account plus its data directory.
 struct TestAccount {
     _dir: tempfile::TempDir,
@@ -575,6 +604,43 @@ impl Call {
         relaying == joined.len() - forwarders.len()
     }
 
+    /// How the call of `joined` stands, device by device, for a failure message: the
+    /// forwarders and links it sees, by account index, and its call status.
+    fn describe(&self, joined: &[usize]) -> String {
+        let index_of = |key: &Key| {
+            self.accounts
+                .iter()
+                .position(|account| account.key() == *key)
+                .map_or_else(|| "?".to_owned(), |index| index.to_string())
+        };
+        let names = |keys: &BTreeSet<Key>| keys.iter().map(index_of).collect::<Vec<_>>().join(",");
+        joined
+            .iter()
+            .map(|index| {
+                let account = &self.accounts[*index];
+                let status = account.app.scoped_rooms().voice_call_status();
+                let members = account
+                    .app
+                    .scoped_room_runtime
+                    .voice_presence()
+                    .call_members(self.room_id, self.voice)
+                    .into_iter()
+                    .map(|member| (member.speaker.account_id, member.speaker.device_id))
+                    .collect::<BTreeSet<Key>>();
+                format!(
+                    "
+  {index}: forwarded={} relaying_for={} notice={:?} forwarders=[{}] linked=[{}] members=[{}]",
+                    status.forwarded,
+                    status.relaying_for,
+                    status.notice,
+                    names(&self.forwarders_seen_by(account)),
+                    names(&connected(account)),
+                    names(&members),
+                )
+            })
+            .collect()
+    }
+
     /// Every account of `joined` but `speaker` plays what `speaker` says,
     /// within [`HEAR_ATTEMPTS`] times of speaking.
     async fn everyone_hears(&self, handles: &[(usize, LiveAudioMediaHandle)], speaker: usize) {
@@ -619,6 +685,7 @@ impl Call {
 /// a forwarder says, also after a listener asks for another route.
 #[tokio::test(start_paused = true)]
 async fn fourteen_participants_switch_to_forwarders_and_everyone_hears_a_speaker() {
+    let _clock = TestClock::start();
     let call = Call::new("vf-fourteen", 14).await;
     let joined: Vec<usize> = (0..14).collect();
     let handles = call.join(joined.clone());
@@ -664,6 +731,7 @@ async fn fourteen_participants_switch_to_forwarders_and_everyone_hears_a_speaker
 /// left still hears a speaker.
 #[tokio::test(start_paused = true)]
 async fn a_forwarder_leaving_moves_its_listeners_and_the_call_goes_on() {
+    let _clock = TestClock::start();
     let call = Call::new("vf-leave", 14).await;
     let mut joined: Vec<usize> = (0..14).collect();
     let mut handles = call.join(joined.clone());
@@ -703,7 +771,8 @@ async fn a_forwarder_leaving_moves_its_listeners_and_the_call_goes_on() {
         eventually(SETTLE_BOUND, &call.sessions, || gone()
             && call.settled(&joined))
         .await,
-        "the call never settled again"
+        "the call never settled again (device {leaving} left):{}",
+        call.describe(&joined)
     );
     let now = call.forwarders_seen_by(&call.accounts[joined[0]]);
     assert!(!now.contains(&left));
@@ -721,6 +790,7 @@ async fn a_forwarder_leaving_moves_its_listeners_and_the_call_goes_on() {
 /// again, and everyone hears a speaker.
 #[tokio::test(start_paused = true)]
 async fn dropping_to_eight_returns_to_mesh() {
+    let _clock = TestClock::start();
     let call = Call::new("vf-mesh", 12).await;
     let mut joined: Vec<usize> = (0..12).collect();
     let mut handles = call.join(joined.clone());
@@ -766,6 +836,7 @@ async fn dropping_to_eight_returns_to_mesh() {
 /// stands as before.
 #[tokio::test(start_paused = true)]
 async fn a_listener_watches_another_listeners_share_over_a_share_only_link() {
+    let _clock = TestClock::start();
     let call = Call::new("vf-share", 12).await;
     let joined: Vec<usize> = (0..12).collect();
     let handles = call.join(joined.clone());
@@ -835,6 +906,7 @@ async fn a_listener_watches_another_listeners_share_over_a_share_only_link() {
 /// is signed; one that brings capacity of its own is let in.
 #[tokio::test(start_paused = true)]
 async fn a_joiner_over_capacity_is_refused_with_the_full_reason() {
+    let _clock = TestClock::start();
     let call = Call::new("vf-full", 11).await;
     let off = RelaySettings {
         help_relay: false,
@@ -895,6 +967,7 @@ async fn a_joiner_over_capacity_is_refused_with_the_full_reason() {
 #[tokio::test(start_paused = true)]
 #[ignore = "75 apps in one process: run alone, in release mode"]
 async fn seventy_five_participants_hold_one_forwarded_call() {
+    let _clock = TestClock::start();
     let started = std::time::Instant::now();
     let call = Call::new("vf-75", 75).await;
     let joined: Vec<usize> = (0..75).collect();
