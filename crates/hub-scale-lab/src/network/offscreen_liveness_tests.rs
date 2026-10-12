@@ -5,24 +5,43 @@ use super::*;
 
 #[tokio::test(start_paused = true)]
 async fn offscreen_two_link_components_deliver_after_links_heal() {
+    components_deliver_after_links_heal(&[4, 4]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn twelve_offscreen_devices_deliver_across_eight_and_four_components() {
+    components_deliver_after_links_heal(&[8, 4]).await;
+}
+
+async fn components_deliver_after_links_heal(rings: &[usize]) {
     let clock = LabClock::following_wall();
     let spec = NetworkSpec {
-        online: 8,
-        members: 8,
+        online: rings.iter().sum(),
+        members: rings.iter().sum(),
         spaces: 2,
         channels: 1,
         messages_per_channel: 1,
         link_delay: Duration::from_millis(50),
     };
-    let nodes = build_nodes("offscreen-two-rings", spec.online).unwrap();
+    let nodes = build_nodes(&format!("offscreen-two-rings-{}", spec.online), spec.online).unwrap();
     let space = build_space(&clock, &nodes, spec, 0).unwrap();
     let endpoints: Vec<_> = nodes
         .iter()
         .map(|node| node.identity.iroh_endpoint_id())
         .collect();
     let neighbors = |index: usize| {
-        let first = index / 4 * 4;
-        [first + (index + 3) % 4, first + (index + 1) % 4]
+        let mut first = 0;
+        for &count in rings {
+            if index < first + count {
+                let offset = index - first;
+                return [
+                    first + (offset + count - 1) % count,
+                    first + (offset + 1) % count,
+                ];
+            }
+            first += count;
+        }
+        unreachable!("node outside the configured rings")
     };
     let network = MemoryNetwork::new().with_link_delay(spec.link_delay);
     let mut cut_links = Vec::new();
@@ -131,6 +150,19 @@ async fn offscreen_two_link_components_deliver_after_links_heal() {
             runtime.connected_peers(spaces[0].room_id).await,
             runtime.session_budget_snapshot().await,
         );
+    }
+    if missing.is_empty() {
+        tokio::time::timeout(DELIVERY_BOUND, async {
+            loop {
+                let budget = runtimes[0].session_budget_snapshot().await;
+                if budget.completed_visits > 0 {
+                    break;
+                }
+                tokio::time::sleep(DELIVERY_POLL).await;
+            }
+        })
+        .await
+        .expect("a current authenticated opening round must actually complete");
     }
     // Shutdown is outside the immutable measurement, including the red case.
     for runtime in runtimes {
