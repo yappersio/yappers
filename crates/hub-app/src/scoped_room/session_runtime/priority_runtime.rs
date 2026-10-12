@@ -365,7 +365,8 @@ impl PriorityRuntime {
         let mut connected: BTreeMap<RoomId, BTreeSet<AccountId>> = BTreeMap::new();
         for slot in &keys {
             if let Some(peer) = slot.1.member()
-                && !(sessions[slot].visit && self.maintenance.is_current(slot_key(slot)))
+                && !sessions[slot].handle.is_finished()
+                && !(sessions[slot].visit && self.maintenance.is_active(slot_key(slot)))
             {
                 connected.entry(slot.0).or_default().insert(peer);
             }
@@ -379,6 +380,7 @@ impl PriorityRuntime {
         self.protected_rotating = false;
         self.pinned_overflow = false;
         let mut protected_representatives = BTreeSet::new();
+        let mut promoted_keys = BTreeSet::new();
         for slot in keys {
             let entry = &sessions[&slot];
             if entry.handle.is_finished() {
@@ -395,31 +397,46 @@ impl PriorityRuntime {
             if self.legacy_rooms.contains(&slot.0) || Some(slot.0) == on_screen {
                 continue;
             }
-            if entry.visit && self.maintenance.is_current(slot_key(&slot)) {
-                continue;
-            }
+            let maintenance = entry.visit && self.maintenance.is_active(slot_key(&slot));
             // SW-18: a session busy with content -- fetched over, or
             // serving its peer a transfer -- is kept past its 30 s.
             let pinned = session_busy(serving, slot, Some(entry), now);
+            let private_needed = slot.1.member().is_some_and(|peer| {
+                governance::state(app, slot.0)
+                    .ok()
+                    .and_then(|state| {
+                        covers
+                            .get(
+                                app,
+                                slot.0,
+                                app.scoped_rooms().local_account_id().ok()?,
+                                &state,
+                            )
+                            .ok()
+                    })
+                    .is_some_and(|cover| {
+                        private_cover_needs_session(
+                            &cover,
+                            connected.get(&slot.0).unwrap_or(&BTreeSet::new()),
+                            peer,
+                            entry.visit
+                                && !connected
+                                    .get(&slot.0)
+                                    .is_some_and(|peers| peers.contains(&peer)),
+                        )
+                    })
+            });
+            if maintenance && !private_needed {
+                // A redundant visitor stays temporary; content service
+                // pins still protect its retirement in the visit loop.
+                continue;
+            }
             let protected = pinned
-                || slot.1.member().is_some_and(|peer| {
-                    let needed = governance::state(app, slot.0)
-                        .ok()
-                        .and_then(|state| {
-                            covers
-                                .get(
-                                    app,
-                                    slot.0,
-                                    app.scoped_rooms().local_account_id().ok()?,
-                                    &state,
-                                )
-                                .ok()
-                        })
-                        .is_some_and(|cover| {
-                            cover.needs(connected.get(&slot.0).unwrap_or(&BTreeSet::new()), peer)
-                        });
-                    needed && protected_representatives.insert((slot.0, peer))
-                });
+                || (private_needed
+                    && slot
+                        .1
+                        .member()
+                        .is_some_and(|peer| protected_representatives.insert((slot.0, peer))));
             if protected {
                 protected_keys.insert(slot);
             }
@@ -437,6 +454,16 @@ impl PriorityRuntime {
                 kept += 1;
                 *count += 1;
                 sessions.get_mut(&slot).unwrap().visit = false;
+                if maintenance {
+                    // A policy/device loss can change the physical cover without
+                    // changing GovernanceState. Promote only after admission;
+                    // a deferred reader retains its old visit accounting.
+                    self.maintenance.promote(slot_key(&slot));
+                    promoted_keys.insert(slot);
+                    if let Some(peer) = slot.1.member() {
+                        connected.entry(slot.0).or_default().insert(peer);
+                    }
+                }
                 if pinned && kept > 48 {
                     self.pinned_overflow = true;
                 }
@@ -456,6 +483,7 @@ impl PriorityRuntime {
         if rotate_cover {
             if let Some(slot) = protected_keys
                 .iter()
+                .filter(|slot| !promoted_keys.contains(slot))
                 .filter(|slot| !session_busy(serving, **slot, sessions.get(*slot), now))
                 .max_by(|a, b| self.book.compare_priority(a.0, b.0))
                 .copied()
@@ -1138,6 +1166,23 @@ impl PriorityRuntime {
     }
 }
 
+// Test removal against the physical cover including this prospective reader.
+// Merely passing the permanent set would call every third reader "needed".
+fn private_cover_needs_session(
+    cover: &PrivateChannelCover,
+    permanent: &BTreeSet<AccountId>,
+    peer: AccountId,
+    maintenance: bool,
+) -> bool {
+    if maintenance {
+        let mut prospective = permanent.clone();
+        prospective.insert(peer);
+        cover.needs(&prospective, peer)
+    } else {
+        cover.needs(permanent, peer)
+    }
+}
+
 // An opening round retains the persistent graph. Its at most two temporary
 // handles use real headroom under the ordinary cap, never the protected ceiling.
 fn maintenance_admission(base: usize, total: usize, visits: usize) -> bool {
@@ -1423,6 +1468,36 @@ mod maintenance_accounting_tests {
         }
     }
 
+    #[test]
+    fn a_newly_necessary_private_reader_is_kept_after_a_policy_removal() {
+        let account = |value| AccountId::from_bytes([value; 32]);
+        let cover = PrivateChannelCover::new(
+            vec![BTreeSet::from([account(1), account(2)])],
+            BTreeSet::new(),
+        );
+        let physical_permanent = BTreeSet::from([account(3)]); // no remaining private reader
+        assert!(private_cover_needs_session(
+            &cover,
+            &physical_permanent,
+            account(2),
+            true
+        ));
+    }
+    #[test]
+    fn a_redundant_third_private_reader_remains_temporary() {
+        let account = |value| AccountId::from_bytes([value; 32]);
+        let cover = PrivateChannelCover::new(
+            vec![BTreeSet::from([account(1), account(2), account(3)])],
+            BTreeSet::new(),
+        );
+        let physical_permanent = BTreeSet::from([account(1), account(2)]);
+        assert!(!private_cover_needs_session(
+            &cover,
+            &physical_permanent,
+            account(3),
+            true
+        ));
+    }
     #[test]
     fn full_ordinary_and_protected_caps_defer_maintenance() {
         assert!(!maintenance_admission(24, 24, 0));

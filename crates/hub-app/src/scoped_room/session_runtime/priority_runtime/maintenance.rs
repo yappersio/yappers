@@ -46,13 +46,6 @@ impl MaintenanceRounds {
         self.cursors.remove(&room);
         self.proposed.retain(|key| key.0 != room);
     }
-    pub(super) fn is_current(&self, key: SessionKey) -> bool {
-        key.1.member().is_some_and(|peer| {
-            self.rooms
-                .get(&key.0)
-                .is_some_and(|round| round.active.contains(&peer))
-        })
-    }
     pub(super) fn invalidate_changed(&mut self, room: RoomId, state: &Arc<GovernanceState>) {
         if self
             .rooms
@@ -61,6 +54,13 @@ impl MaintenanceRounds {
         {
             self.invalidate(room);
         }
+    }
+    pub(super) fn promote(&mut self, key: SessionKey) {
+        // A required private reader is now a protected persistent handle.
+        // Abandon the old round; its other real attempts stay globally counted
+        // but cannot earn completion/cooldown for this changed context.
+        self.invalidate(key.0);
+        self.active.remove(&key);
     }
     pub(super) fn needs_reserve(&self) -> bool {
         !self.rooms.is_empty() || !self.active.is_empty()
@@ -227,7 +227,7 @@ mod tests {
     }
     #[test]
     fn candidate_completion_is_not_whole_round_completion() {
-        let (mut rounds, room, _, now) = fixture();
+        let (mut rounds, room, _, _) = fixture();
         let key = (room, SessionPeer::Member(account(1)));
         assert!(rounds.propose(key) && rounds.start(key));
         assert_eq!(rounds.finish(key, true), Some(None));
@@ -287,8 +287,41 @@ mod tests {
     }
 
     #[test]
-    fn eight_distinct_attempts_bound_round_memory() {
+    fn private_reader_promotion_abandons_round_without_visit_credit() {
         let (mut rounds, room, _, now) = fixture();
+        let key = (room, SessionPeer::Member(account(1)));
+        let other = (room, SessionPeer::Member(account(2)));
+        assert!(rounds.propose(key) && rounds.start(key));
+        assert!(rounds.propose(other) && rounds.start(other));
+        rounds.promote(key);
+        assert!(!rounds.is_active(key));
+        assert!(rounds.is_active(other));
+        let mut priority = PriorityRuntime::new(5);
+        priority.maintenance = rounds;
+        priority.inputs.insert(
+            room,
+            RoomPriorityInput {
+                room_id: room,
+                pending_mention: false,
+                unread_mention: false,
+                mirrored: false,
+                notification: NotificationPriority::All,
+                last_activity: Some(now),
+            },
+        );
+        priority.maintenance_dirty.insert(room);
+        priority.note_visit_end(other, true, now);
+        assert_eq!(priority.completed_visits, 0);
+        assert_eq!(priority.failed_visits, 0);
+        assert!(!priority.last_visit.contains_key(&room));
+        assert!(!priority.visit_retry_until.contains_key(&room));
+        assert!(priority.maintenance_dirty.contains(&room));
+        assert!(!priority.maintenance.needs_reserve());
+    }
+
+    #[test]
+    fn eight_distinct_attempts_bound_round_memory() {
+        let (mut rounds, room, _, _) = fixture();
         for value in 1..=8 {
             let key = (room, SessionPeer::Member(account(value)));
             assert!(rounds.propose(key) && rounds.start(key));
