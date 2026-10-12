@@ -28,6 +28,7 @@ pub enum PairingBlockingStage {
     RootAuthorizationPreparation,
     AuthorizationActivation,
     BootstrapPreparation,
+    ReadyPublication,
 }
 
 impl AccountNetworkSupervisor {
@@ -104,7 +105,7 @@ impl AccountNetworkSupervisor {
         };
         let prepared = match prepared {
             PreparedApproval::Approved(bootstrap) => {
-                let network_refresh = self.refresh_after_mutation().await?;
+                let network_refresh = self.refresh_pairing_publication().await?;
                 return Ok(AccountPairingApprovalReport {
                     bootstrap,
                     network_refresh,
@@ -215,7 +216,7 @@ impl AccountNetworkSupervisor {
         };
 
         drop(endpoint);
-        let network_refresh = self.refresh_pairing_routes().await?;
+        self.refresh_pairing_routes().await?;
         let (endpoint, device) = {
             let runtime = self.active_runtime()?;
             (runtime.endpoint().clone(), runtime.signing_device())
@@ -261,10 +262,43 @@ impl AccountNetworkSupervisor {
             local_device,
             (bootstrap.device_id, bootstrap.device_generation),
         );
+        // ACT advances authority after the pending-era delivery runtime was refreshed.
+        // Prepare its exact successor card before a caller projects the account; waking
+        // background publication alone does not make that local publication complete.
+        drop(endpoint);
+        let network_refresh = self.refresh_pairing_publication().await?;
         Ok(AccountPairingApprovalReport {
             bootstrap,
             network_refresh,
         })
+    }
+
+    async fn refresh_pairing_publication(
+        &mut self,
+    ) -> Result<AccountNetworkRefresh, AccountPairingApprovalError> {
+        let app = self.shared_app();
+        let (identity, endpoint, device) = {
+            let runtime = self.active_runtime()?;
+            (runtime.identity(), runtime.endpoint().clone(), runtime.signing_device())
+        };
+        // A successor keeps the verified installed card's chosen mailbox even
+        // while strict current-card readers reject its previous manifest.
+        let mailbox = match app.store().hub_cards().local_route_for_authority_refresh(identity.account_id()) {
+            Ok(Some(card)) => crate::DefaultMailboxRoute::from_hub_card(&card)?,
+            Ok(None) => self.mailbox_route()?,
+            Err(error) => return Err(LocalHubCardError::from(error).into()),
+        };
+        match tokio::task::spawn_blocking(move || {
+            app.prepare_local_hub_card_for_active_device(
+                identity, &endpoint, &device, &mailbox, wall_time_ms()?, &mut OsEntropy,
+            ).map_err(AccountPairingApprovalError::from)
+        }).await {
+            Ok(prepared) => { prepared?; }
+            Err(task) => return Err(self.reconcile_pairing_blocking_task(
+                PairingBlockingStage::ReadyPublication, task,
+            ).await),
+        }
+        self.refresh_pairing_routes().await.map_err(Into::into)
     }
 
     async fn reconcile_pairing_blocking_task(
@@ -462,6 +496,10 @@ mod tests {
             .await
             .unwrap();
 
+            let initial_card = approver.prepared_local_hub_card(wall_time_ms().unwrap())
+                .unwrap().unwrap().card().clone();
+            let initial_endpoint_id = supervisor.active_runtime().unwrap().endpoint().id();
+            let initial_restart_count = supervisor.restart_count();
             let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
             let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
                 .await
@@ -486,6 +524,26 @@ mod tests {
                 approved.network_refresh,
                 AccountNetworkRefresh::AuthorityApplied { .. }
             ));
+
+            let authority = approver.current_manifest_authority(account_id).unwrap();
+            let generation = authority.governance().reduction().devices.iter()
+                .find(|device| device.device_id == qr.offer.initiator_device_id).unwrap()
+                .generations.last().unwrap();
+            assert!(generation.active);
+            assert!(!generation.pending);
+            assert!(generation.activation_id.is_some());
+            assert_eq!(generation.selected_authorization_id, Some(approved.bootstrap.authorization_operation_id));
+            let published = approver.prepared_local_hub_card(wall_time_ms().unwrap()).unwrap().unwrap();
+            assert_eq!(published.card().unsigned.manifest_id, authority.manifest().manifest_id);
+            assert_eq!(supervisor.authority_manifest_id(), Some(authority.manifest().manifest_id));
+            assert_eq!(supervisor.active_runtime().unwrap().endpoint().id(), initial_endpoint_id);
+            assert_eq!(supervisor.restart_count(), initial_restart_count);
+            assert_eq!(published.card().unsigned.friend_submission_secret, initial_card.unsigned.friend_submission_secret);
+            assert_eq!(published.card().unsigned.rotation_epoch, initial_card.unsigned.rotation_epoch);
+            assert_eq!(published.card().unsigned.mailbox_service_endpoint_id, initial_card.unsigned.mailbox_service_endpoint_id);
+            let projection = approver.project_ready_account(account_id, wall_time_ms().unwrap()).unwrap();
+            assert_eq!(projection.account.manifest_id, Some(authority.manifest().manifest_id));
+            assert_eq!(projection.account.friend_code, Some(published.friend_code().encode()));
 
             let joined = joiner_task.await.unwrap().unwrap();
             assert_eq!(joined.identity.account_id(), account_id);

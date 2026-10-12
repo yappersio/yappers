@@ -316,6 +316,24 @@ async fn pairing_approval_before_the_network_start_starts_the_network() {
             "an approval before the network start: {:?}",
             approved.err()
         );
+        let approved = approved.unwrap();
+        let identity = fixture.owner.app.store().local_identity().unwrap().unwrap();
+        let authority = fixture.owner.app.current_manifest_authority(identity.account_id()).unwrap();
+        let qr = hub_core::pairing_code::decode_pairing_qr(&fixture.pairing_code).unwrap();
+        let generation = authority.governance().reduction().devices.iter()
+            .find(|device| device.device_id == qr.offer.initiator_device_id).unwrap()
+            .generations.last().unwrap();
+        assert!(generation.active);
+        assert!(!generation.pending);
+        assert!(generation.activation_id.is_some());
+        let card = fixture.owner.app.prepared_local_hub_card(super::now_ms().unwrap()).unwrap().unwrap();
+        assert_eq!(card.card().unsigned.manifest_id, authority.manifest().manifest_id);
+        assert_eq!(fixture.owner.network.lock().await.authority_checkpoint(),
+            Some((authority.manifest().manifest_id, 0)));
+        let projection = fixture.owner.app.project_ready_account(identity.account_id(), super::now_ms().unwrap()).unwrap();
+        assert_eq!(projection.account.manifest_id, Some(authority.manifest().manifest_id));
+        assert_eq!(projection.account.friend_code, Some(card.friend_code().encode()));
+        assert!(matches!(approved.snapshot.account, AccountSnapshot::Ready(_)));
         fixture.wait_for_joiner_ready().await;
 
         fixture.shutdown().await;
