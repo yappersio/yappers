@@ -452,7 +452,7 @@ async fn friend_held_root_history_recovers_authority_without_a_mailbox_but_never
         .copied()
         .find(|operation| {
             operation.unsigned.id_body.action_kind
-                == hub_core::wire::GovernanceActionKind::DEVICE_AUTHORIZED
+                == hub_core::wire::GovernanceActionKind::AUTHORIZE
         })
         .unwrap();
     let activation = added
