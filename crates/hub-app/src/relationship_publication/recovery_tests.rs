@@ -50,10 +50,10 @@ use crate::{
 };
 
 use super::{
-    RelationshipPublicationError, RelationshipPublicationRecovery,
+    RecoveryHookPoint, RelationshipPublicationError, RelationshipPublicationRecovery,
     RelationshipPublicationRecoveryDisposition, RelationshipPublicationRecoveryOutcome,
     publish_staged_relationship, reconstruct_current_lane,
-    set_force_unrelated_account_view_failure, set_recovery_before_publish_hook,
+    set_force_unrelated_account_view_failure, set_recovery_before_publish_hook, set_recovery_hook,
     transient_store_error,
 };
 
@@ -1668,4 +1668,62 @@ fn concurrent_same_event_count_document_update_is_retryable_then_recovers() {
             .unwrap()
             .is_none()
     );
+}
+
+/// SW-26 (seed 3): an unrelated write that moves the account's evidence
+/// revision between the growth admission and the publication write that
+/// consumes it -- a local decline, a peer's governance -- is a race. Recovery
+/// prepares again from the current evidence; it never parks the marker as
+/// fatal, which would hold the publication gate and refuse every later
+/// account-view rebuild until a restart.
+#[test]
+fn evidence_write_after_growth_admission_is_a_race_recovery_completes() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 110);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local(&app);
+    pair.import_sender_governance(app.store());
+    let staged = pair.stage(app.store(), 141);
+
+    let admitted = Arc::new(Barrier::new(2));
+    let resume = Arc::new(Barrier::new(2));
+    let hook_admitted = Arc::clone(&admitted);
+    let hook_resume = Arc::clone(&resume);
+    set_recovery_hook(
+        staged.packet_id,
+        RecoveryHookPoint::AfterGrowthAdmission,
+        Box::new(move || {
+            hook_admitted.wait();
+            hook_resume.wait();
+        }),
+    );
+    let disposition = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            RelationshipPublicationRecovery::new(&app)
+                .reconcile_one_disposition(pair.local.account_id(), staged.packet_id)
+        });
+        admitted.wait();
+        pair.advance_sender_benignly(app.store());
+        resume.wait();
+        worker.join().unwrap()
+    });
+
+    assert!(
+        matches!(
+            disposition,
+            RelationshipPublicationRecoveryDisposition::Completed(
+                RelationshipPublicationRecoveryOutcome::StagedCompleted
+            )
+        ),
+        "{disposition:?}"
+    );
+    assert!(
+        app.store()
+            .relationships()
+            .load_staged_publication(pair.local.account_id(), staged.packet_id)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(reservation_state(app.store(), pair.local.account_id()).0, 0);
+    app.rebuild_account_view(pair.local.account_id()).unwrap();
 }

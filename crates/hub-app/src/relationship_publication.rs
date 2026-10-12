@@ -322,7 +322,7 @@ impl<'app> RelationshipPublicationRecovery<'app> {
             candidate.staging.records.as_slice(),
         )?;
         #[cfg(test)]
-        run_recovery_before_publish_hook(candidate.marker.packet_id);
+        run_recovery_hook(candidate.marker.packet_id, RecoveryHookPoint::BeforePublish);
         let growth_view = crate::account_view_publication::prepare_growth_account_view(
             store,
             candidate.marker.local_account,
@@ -333,6 +333,11 @@ impl<'app> RelationshipPublicationRecovery<'app> {
             &growth_view.checkpoint,
             candidate.staging.relationship_descriptor.peer_account,
         )?;
+        #[cfg(test)]
+        run_recovery_hook(
+            candidate.marker.packet_id,
+            RecoveryHookPoint::AfterGrowthAdmission,
+        );
         match self
             .app
             .store()
@@ -760,6 +765,9 @@ impl RelationshipPublicationError {
             self,
             Self::PublicationChanged
                 | Self::Store(hub_store::RelationshipStoreError::PublicationCasConflict)
+                // SW-26: the growth admission's evidence CAS reports an account
+                // evidence revision that moved after it was prepared this way.
+                | Self::Store(hub_store::RelationshipStoreError::RetirementCasConflict)
                 | Self::Checkpoint(AccountViewCheckpointStoreError::CandidateChanged)
         )
     }
@@ -989,21 +997,40 @@ fn transient_io_error(error: &std::io::Error) -> bool {
 #[cfg(test)]
 type RecoveryBeforePublishHook = Box<dyn FnOnce() + Send + 'static>;
 
+/// Where in staged recovery a test hook runs once.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecoveryHookPoint {
+    /// Before the growth view is prepared.
+    BeforePublish,
+    /// After the growth admission is prepared, before the publication write consumes it.
+    AfterGrowthAdmission,
+}
+
 #[cfg(test)]
 static RECOVERY_BEFORE_PUBLISH_HOOK: std::sync::OnceLock<
-    std::sync::Mutex<Option<(PacketId, RecoveryBeforePublishHook)>>,
+    std::sync::Mutex<Option<(PacketId, RecoveryHookPoint, RecoveryBeforePublishHook)>>,
 > = std::sync::OnceLock::new();
 
 #[cfg(test)]
 fn set_recovery_before_publish_hook(packet_id: PacketId, hook: RecoveryBeforePublishHook) {
-    *RECOVERY_BEFORE_PUBLISH_HOOK
-        .get_or_init(|| std::sync::Mutex::new(None))
-        .lock()
-        .expect("recovery test hook lock") = Some((packet_id, hook));
+    set_recovery_hook(packet_id, RecoveryHookPoint::BeforePublish, hook);
 }
 
 #[cfg(test)]
-fn run_recovery_before_publish_hook(packet_id: PacketId) {
+fn set_recovery_hook(
+    packet_id: PacketId,
+    point: RecoveryHookPoint,
+    hook: RecoveryBeforePublishHook,
+) {
+    *RECOVERY_BEFORE_PUBLISH_HOOK
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .expect("recovery test hook lock") = Some((packet_id, point, hook));
+}
+
+#[cfg(test)]
+fn run_recovery_hook(packet_id: PacketId, point: RecoveryHookPoint) {
     let hook = {
         let mut slot = RECOVERY_BEFORE_PUBLISH_HOOK
             .get_or_init(|| std::sync::Mutex::new(None))
@@ -1011,9 +1038,11 @@ fn run_recovery_before_publish_hook(packet_id: PacketId) {
             .expect("recovery test hook lock");
         if slot
             .as_ref()
-            .is_some_and(|(target_packet_id, _)| *target_packet_id == packet_id)
+            .is_some_and(|(target_packet_id, target_point, _)| {
+                *target_packet_id == packet_id && *target_point == point
+            })
         {
-            slot.take().map(|(_, hook)| hook)
+            slot.take().map(|(_, _, hook)| hook)
         } else {
             None
         }
