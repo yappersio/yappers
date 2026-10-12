@@ -770,16 +770,35 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 DocumentLimits::production(),
             ) {
                 Ok(_) => {
-                    let checkpoint = self.app.rebuild_account_view(account_id)?;
+                    #[cfg(test)]
+                    run_after_decision_publish_hook();
+                    // The decision is durable now. A relationship publication
+                    // in flight refuses ordinary rebuilds until it publishes
+                    // its own view (SW-26: seed 3's decline met an acceptance
+                    // being published), so the decision is then read from a
+                    // fold of the same evidence; that publication publishes
+                    // the view.
+                    let view = match self.app.rebuild_account_view_preparation(account_id) {
+                        Ok(rebuilt) => rebuilt.checkpoint,
+                        Err(error) => {
+                            crate::account_view_publication::prepare_account_view_for_reading(
+                                self.app.store(),
+                                account_id,
+                                None,
+                            )
+                            .map_err(|_| error)?
+                            .checkpoint
+                        }
+                    };
                     let applied = match kind {
                         FriendPrivateDecisionKind::Ignored => decision_is_ignored(
-                            &checkpoint,
+                            view.checkpoint(),
                             peer_account,
                             operation.unsigned.operation_id,
                         ),
                         FriendPrivateDecisionKind::Blocked => {
-                            self.app.account_block(account_id, peer_account)?
-                                == Some(operation.unsigned.operation_id)
+                            view.blocks().get(&peer_account)
+                                == Some(&operation.unsigned.operation_id)
                         }
                     };
                     if !applied {
@@ -1146,6 +1165,26 @@ pub enum FriendPrivateDecisionError {
 
 fn end_friendship_error(error: AcceptFriendRequestError) -> FriendPrivateDecisionError {
     FriendPrivateDecisionError::EndFriendship(Box::new(error))
+}
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_DECISION_PUBLISH_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test-only: runs `hook` once, on this thread, right after the next private
+/// decision is durably published and before its view is rebuilt.
+#[cfg(test)]
+fn set_after_decision_publish_hook(hook: Box<dyn FnOnce()>) {
+    AFTER_DECISION_PUBLISH_HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(test)]
+fn run_after_decision_publish_hook() {
+    if let Some(hook) = AFTER_DECISION_PUBLISH_HOOK.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
 }
 
 #[cfg(test)]

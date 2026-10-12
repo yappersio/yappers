@@ -953,3 +953,150 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
 
 #[path = "block_send_request_tests.rs"]
 mod send_request_tests;
+
+/// SW-26 (seed 3): Alice declines Carol's request while Bob's acceptance
+/// reaches her. The ignore is durable before Bob's acceptance is staged, and
+/// that staged publication's gate then refuses the ordinary rebuild meant to
+/// show the decision. The decline reports the decision it made; Bob's
+/// publication publishes the view once it completes.
+#[tokio::test]
+async fn a_decline_reports_its_durable_ignore_while_another_publication_is_staged() {
+    let alice = local_account(ALICE_WORDS, "sw26-alice", 13).await;
+    let bob = local_account(BOB_WORDS, "sw26-bob", 43).await;
+    let carol = local_account(CAROL_WORDS, "sw26-carol", 73).await;
+
+    let carols = carol
+        .app
+        .friend_authoring()
+        .request(
+            carol.device.as_ref(),
+            carol.authority.clone(),
+            &carol.card,
+            &alice.card,
+            FriendDisplayName::new("Carol".to_owned()).unwrap(),
+            None,
+            1_100,
+            &mut PatternEntropy(61),
+        )
+        .unwrap();
+    let carol_authority = finalized_authority(&carols.request.authority, &carols.authority_plan);
+    FriendRequestIngress::new_with_authority(
+        Arc::clone(&alice.app),
+        Arc::clone(&alice.device),
+        alice.authority.clone(),
+    )
+    .unwrap()
+    .receive_from_mailbox_with_finalized_authority(
+        FriendControlBody::Request(carols.request),
+        &carol_authority,
+    )
+    .unwrap();
+    alice.app.rebuild_account_view(alice.account_id).unwrap();
+    assert_eq!(
+        contact_state(&alice, carol.account_id),
+        Some(AccountContactState::Pending)
+    );
+
+    let requested = alice
+        .app
+        .friend_authoring()
+        .request(
+            alice.device.as_ref(),
+            alice.authority.clone(),
+            &alice.card,
+            &bob.card,
+            FriendDisplayName::new("Alice".to_owned()).unwrap(),
+            None,
+            1_200,
+            &mut PatternEntropy(93),
+        )
+        .unwrap();
+    let request_authority =
+        finalized_authority(&requested.request.authority, &requested.authority_plan);
+    FriendRequestIngress::new_with_authority(
+        Arc::clone(&bob.app),
+        Arc::clone(&bob.device),
+        bob.authority.clone(),
+    )
+    .unwrap()
+    .receive_from_mailbox_with_finalized_authority(
+        FriendControlBody::Request(requested.request),
+        &request_authority,
+    )
+    .unwrap();
+    trust_peer_authority(&bob.app, bob.account_id, &alice.authority);
+    let accepted = bob
+        .app
+        .friend_authoring()
+        .accept(
+            bob.device.as_ref(),
+            bob.authority.clone(),
+            &bob.card,
+            alice.account_id,
+            requested.request_id,
+            1_500,
+            &mut PatternEntropy(113),
+        )
+        .unwrap();
+    bob.app.rebuild_account_view(bob.account_id).unwrap();
+    trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
+    alice.app.rebuild_account_view(alice.account_id).unwrap();
+
+    let decision = FriendControlBody::Decision(accepted.decision);
+    let packet = match &decision {
+        FriendControlBody::Decision(body) => body.packet.packet_id,
+        _ => unreachable!(),
+    };
+    let decision_authority = finalized_authority(decision.authority(), &accepted.authority_plan);
+    let ingress = FriendRequestIngress::new_with_authority(
+        Arc::clone(&alice.app),
+        Arc::clone(&alice.device),
+        alice.authority.clone(),
+    )
+    .unwrap();
+    // Bob's acceptance arrives between the ignore's write and its rebuild,
+    // and its live publication fails, so its gate stays held.
+    super::set_after_decision_publish_hook(Box::new(move || {
+        crate::friend_ingress::fail_next_live_publication(packet);
+        ingress
+            .receive_from_mailbox_with_finalized_authority(decision, &decision_authority)
+            .unwrap();
+    }));
+    let outcome = alice
+        .app
+        .friend_private_decisions()
+        .ignore(
+            alice.device.as_ref(),
+            carol.account_id,
+            carols.request_id,
+            1_600,
+        )
+        .unwrap();
+    assert_eq!(outcome.write, FriendPrivateDecisionWrite::Inserted);
+    assert!(
+        alice
+            .app
+            .store()
+            .relationships()
+            .load_staged_publication(alice.account_id, packet)
+            .unwrap()
+            .is_some(),
+        "Bob's acceptance is still staged"
+    );
+
+    assert_eq!(
+        crate::relationship_publication::RelationshipPublicationRecovery::new(&alice.app)
+            .reconcile_one(alice.account_id, packet)
+            .unwrap(),
+        crate::relationship_publication::RelationshipPublicationRecoveryOutcome::StagedCompleted
+    );
+    alice.app.rebuild_account_view(alice.account_id).unwrap();
+    assert_eq!(
+        contact_state(&alice, carol.account_id),
+        Some(AccountContactState::Ignored)
+    );
+    assert_eq!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Accepted)
+    );
+}
