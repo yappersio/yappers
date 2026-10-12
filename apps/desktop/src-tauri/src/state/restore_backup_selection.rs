@@ -237,7 +237,7 @@ mod tests {
             crate::state::app_lock::AppUnlock::Unlocked { .. }
         ));
         assert!(!state.app_password_keys_sealed());
-        assert!(!state.app_lock_status().unwrap().locked);
+        assert_eq!(state.app_locked(), Some(false));
         let binding = state
             .prepare_restore_backup(encode_id(owner.as_bytes()))
             .await
