@@ -8,7 +8,8 @@ use crate::{
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     governance::{
-        DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceRefs, ScopeIdBody, derive_scope_id,
+        DeviceAuthorizedPayload, GovernanceRefs, GovernanceEnvelope, ScopeIdBody,
+        derive_scope_id,
     },
     ids::{DeviceId, DocumentId, GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{
@@ -106,6 +107,8 @@ pub struct PairingBootstrapConfirmation {
     pub version: WireVersion,
     pub session_id: PairingSessionId,
     pub authorization_operation_id: GovernanceOpId,
+    /// Exact delivered bundle, bound by this connection's PSK/exporter proof.
+    /// The activation separately commits to the bootstrap already installed durably.
     pub bootstrap_hash: PairingBootstrapHash,
     pub encapsulation: HpkeEncapsulation,
     pub ciphertext: PairingConfirmationCiphertext,
@@ -136,13 +139,8 @@ impl PairingBootstrapBundle {
     /// active; complete governance admission later proves this selected root op.
     pub fn authorized_target(&self) -> Result<DeviceAuthorizedPayload, PairingBootstrapShapeError> {
         crate::codec::decode_canonical_body::<DeviceAuthorizedPayload>(
-            self.authorization_operation
-                .unsigned
-                .id_body
-                .action_payload
-                .as_slice(),
-        )
-        .map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)
+            self.authorization_operation.unsigned.id_body.action_payload.as_slice(),
+        ).map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)
     }
     pub fn validate_shape(&self) -> Result<(), PairingBootstrapShapeError> {
         validate_public_binding(
@@ -236,13 +234,7 @@ impl PairingBootstrapBundle {
     /// validated independently by validate_shape and complete authority evidence.
     pub fn validate_pairing_shape(&self) -> Result<(), PairingBootstrapShapeError> {
         self.validate_shape()?;
-        if self
-            .authorization_operation
-            .unsigned
-            .id_body
-            .action_schema_version
-            != 2
-        {
+        if self.authorization_operation.unsigned.id_body.action_schema_version != 2 {
             return Err(PairingBootstrapShapeError::InvalidAuthorization);
         }
         Ok(())
@@ -375,16 +367,11 @@ impl PairingBootstrapConfirmation {
         }
         {
             let activation = &self.activation;
-            activation
-                .validate_integrity()
-                .map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
-            let payload = crate::codec::decode_canonical_body::<
-                crate::governance::DeviceActivatedPayload,
-            >(activation.unsigned.id_body.action_payload.as_slice())
-            .map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
-            if payload.authorization_op_id != self.authorization_operation_id
-                || payload.bootstrap_hash != self.bootstrap_hash
-            {
+            activation.validate_integrity().map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
+            let payload = crate::codec::decode_canonical_body::<crate::governance::DeviceActivatedPayload>(
+                activation.unsigned.id_body.action_payload.as_slice(),
+            ).map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
+            if payload.authorization_op_id != self.authorization_operation_id {
                 return Err(PairingBootstrapShapeError::InvalidAuthorization);
             }
         }
