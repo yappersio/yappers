@@ -2,70 +2,183 @@
 
 use std::{sync::Arc, time::Duration};
 
-use hub_core::{codec::decode_canonical_body, governance::DeviceActivatedPayload, pairing_code::decode_pairing_qr};
+use hub_core::{
+    codec::decode_canonical_body, governance::DeviceActivatedPayload,
+    pairing_code::decode_pairing_qr,
+};
 use hub_crypto::OsEntropy;
 use hub_net::{EndpointConfig, EndpointMode, PairingClient};
 use iroh::SecretKey;
 
 use super::PendingPairingRecovery;
-use crate::{AccountProtocolServer, DefaultMailboxRoute, HubApp, InitialVaultProtector, PendingDevicePairing};
+use crate::{
+    AccountProtocolServer, DefaultMailboxRoute, HubApp, InitialVaultProtector, PendingDevicePairing,
+};
 
-const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 #[tokio::test]
-async fn installed_activation_restart_recovers_with_current_source_publication_and_original_install() {
+async fn installed_activation_restart_recovers_with_current_source_publication_and_original_install()
+ {
     tokio::time::timeout(Duration::from_secs(120), async {
         let source_directory = tempfile::tempdir().unwrap();
         let target_directory = tempfile::tempdir().unwrap();
         let source = Arc::new(HubApp::open(Some(source_directory.path())).unwrap());
-        source.create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser).unwrap();
-        let account_id = source.store().local_identity().unwrap().unwrap().account_id();
+        source
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let account_id = source
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id();
         let target = Arc::new(HubApp::open(Some(target_directory.path())).unwrap());
-        let pending = PendingDevicePairing::start(Arc::clone(&target), EndpointMode::LocalOnly).await.unwrap();
+        let pending = PendingDevicePairing::start(Arc::clone(&target), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
         let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
         let joiner_task = tokio::spawn(pending.complete());
-        let mailbox = EndpointConfig::new(SecretKey::from_bytes(&[0x5e; 32]), EndpointMode::LocalOnly).bind().await.unwrap();
+        let mailbox =
+            EndpointConfig::new(SecretKey::from_bytes(&[0x5e; 32]), EndpointMode::LocalOnly)
+                .bind()
+                .await
+                .unwrap();
         let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-        let node = source.unlock_local_device_windows().unwrap().bind(EndpointMode::LocalOnly).await.unwrap();
-        node.prepare_local_hub_card(&source, &mailbox_route, hub_core::time::unix_now_ms().unwrap()).unwrap();
-        let prepared = source.prepare_pairing_transcript(&node, &qr, hub_core::time::unix_now_ms().unwrap(), &mut OsEntropy).unwrap();
-        PairingClient::new().confirm_with_authority_pages(
-            node.endpoint(), prepared.destination(), prepared.transcript(), prepared.authority_pages(),
-            &qr.session_secret, node.shared_signing_device().encryption_key(), &mut OsEntropy,
-        ).await.unwrap();
+        let node = source
+            .unlock_local_device_windows()
+            .unwrap()
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        node.prepare_local_hub_card(
+            &source,
+            &mailbox_route,
+            hub_core::time::unix_now_ms().unwrap(),
+        )
+        .unwrap();
+        let prepared = source
+            .prepare_pairing_transcript(
+                &node,
+                &qr,
+                hub_core::time::unix_now_ms().unwrap(),
+                &mut OsEntropy,
+            )
+            .unwrap();
+        PairingClient::new()
+            .confirm_with_authority_pages(
+                node.endpoint(),
+                prepared.destination(),
+                prepared.transcript(),
+                prepared.authority_pages(),
+                &qr.session_secret,
+                node.shared_signing_device().encryption_key(),
+                &mut OsEntropy,
+            )
+            .await
+            .unwrap();
         let approval = source.pairing_approval();
-        let received = approval.request_authorization(node.endpoint(), prepared.destination(), prepared.transcript().clone()).await.unwrap();
+        let received = approval
+            .request_authorization(
+                node.endpoint(),
+                prepared.destination(),
+                prepared.transcript().clone(),
+            )
+            .await
+            .unwrap();
         let ceremony = approval.prepare_root_authorization(received).unwrap();
-        let authorized = approval.authorize_with_root(source.unlock_local_root_windows().unwrap(), ceremony).unwrap();
+        let authorized = approval
+            .authorize_with_root(source.unlock_local_root_windows().unwrap(), ceremony)
+            .unwrap();
         assert_eq!(authorized.device_id(), qr.offer.initiator_device_id);
         source.activate_local_account().unwrap().unwrap();
         joiner_task.abort();
         assert!(joiner_task.await.unwrap_err().is_cancelled());
         node.shutdown().await;
-        let server = AccountProtocolServer::start_with_mailbox_route(Arc::clone(&source), EndpointMode::LocalOnly, &mailbox_route).await.unwrap();
-        let previous_card = source.prepared_local_hub_card(hub_core::time::unix_now_ms().unwrap()).unwrap().unwrap().card().clone();
-        let recovery = PendingPairingRecovery::start(Arc::clone(&target), EndpointMode::LocalOnly, qr.offer.session_id).await.unwrap();
+        let server = AccountProtocolServer::start_with_mailbox_route(
+            Arc::clone(&source),
+            EndpointMode::LocalOnly,
+            &mailbox_route,
+        )
+        .await
+        .unwrap();
+        let previous_card = source
+            .prepared_local_hub_card(hub_core::time::unix_now_ms().unwrap())
+            .unwrap()
+            .unwrap()
+            .card()
+            .clone();
+        let recovery = PendingPairingRecovery::start(
+            Arc::clone(&target),
+            EndpointMode::LocalOnly,
+            qr.offer.session_id,
+        )
+        .await
+        .unwrap();
         assert!(!recovery.activation_acknowledged);
         recovery.recover_bootstrap().await.unwrap();
         // Interrupt after real installation, self activation and its successful ACK,
         // before catch-up and identity publication. The volatile ACK is not persisted.
-        let original = target.store().pairing_bootstraps().get(account_id).unwrap().unwrap().bundle;
-        let original_hash = hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(&original).unwrap();
+        let original = target
+            .store()
+            .pairing_bootstraps()
+            .get(account_id)
+            .unwrap()
+            .unwrap()
+            .bundle;
+        let original_hash =
+            hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(&original).unwrap();
         let authority = source.current_manifest_authority(account_id).unwrap();
-        assert_ne!(authority.manifest().manifest_id, original.manifest.manifest_id);
-        let generation = authority.governance().reduction().devices.iter()
-            .find(|device| device.device_id == qr.offer.initiator_device_id).unwrap().generations.last().unwrap();
+        assert_ne!(
+            authority.manifest().manifest_id,
+            original.manifest.manifest_id
+        );
+        let generation = authority
+            .governance()
+            .reduction()
+            .devices
+            .iter()
+            .find(|device| device.device_id == qr.offer.initiator_device_id)
+            .unwrap()
+            .generations
+            .last()
+            .unwrap();
         assert!(generation.active);
-        assert_eq!(generation.selected_authorization_id, Some(original.authorization_operation_id));
+        assert_eq!(
+            generation.selected_authorization_id,
+            Some(original.authorization_operation_id)
+        );
         let activation_id = generation.activation_id.unwrap();
-        let activation = source.store().governance().get(account_id, activation_id).unwrap().unwrap();
-        let payload: DeviceActivatedPayload = decode_canonical_body(activation.unsigned.id_body.action_payload.as_slice()).unwrap();
+        let activation = source
+            .store()
+            .governance()
+            .get(account_id, activation_id)
+            .unwrap()
+            .unwrap();
+        let payload: DeviceActivatedPayload =
+            decode_canonical_body(activation.unsigned.id_body.action_payload.as_slice()).unwrap();
         assert_eq!(payload.bootstrap_hash, original_hash);
-        let current_card = source.prepared_local_hub_card(hub_core::time::unix_now_ms().unwrap()).unwrap().unwrap();
-        assert_eq!(current_card.card().unsigned.manifest_id, authority.manifest().manifest_id);
-        assert_eq!(current_card.card().unsigned.friend_submission_secret, previous_card.unsigned.friend_submission_secret);
-        assert_eq!(current_card.card().unsigned.rotation_epoch, previous_card.unsigned.rotation_epoch);
-        assert_eq!(current_card.card().unsigned.mailbox_service_endpoint_id, previous_card.unsigned.mailbox_service_endpoint_id);
+        let current_card = source
+            .prepared_local_hub_card(hub_core::time::unix_now_ms().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            current_card.card().unsigned.manifest_id,
+            authority.manifest().manifest_id
+        );
+        assert_eq!(
+            current_card.card().unsigned.friend_submission_secret,
+            previous_card.unsigned.friend_submission_secret
+        );
+        assert_eq!(
+            current_card.card().unsigned.rotation_epoch,
+            previous_card.unsigned.rotation_epoch
+        );
+        assert_eq!(
+            current_card.card().unsigned.mailbox_service_endpoint_id,
+            previous_card.unsigned.mailbox_service_endpoint_id
+        );
         let frontier = source.store().governance().frontier(account_id).unwrap();
         recovery.endpoint.close().await;
         drop(recovery);
@@ -74,27 +187,79 @@ async fn installed_activation_restart_recovers_with_current_source_publication_a
             loop {
                 match HubApp::open(Some(target_directory.path())) {
                     Ok(app) => break Arc::new(app),
-                    Err(hub_store::StoreError::DataDirLocked(_)) => tokio::time::sleep(Duration::from_millis(10)).await,
+                    Err(hub_store::StoreError::DataDirLocked(_)) => {
+                        tokio::time::sleep(Duration::from_millis(10)).await
+                    }
                     Err(error) => panic!("installed target must reopen: {error}"),
                 }
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert!(reopened.store().local_identity().unwrap().is_none());
-        assert_eq!(reopened.store().pairing_bootstraps().get(account_id).unwrap().unwrap().bundle, original);
-        let resumed = PendingPairingRecovery::start(Arc::clone(&reopened), EndpointMode::LocalOnly, qr.offer.session_id).await.unwrap();
+        assert_eq!(
+            reopened
+                .store()
+                .pairing_bootstraps()
+                .get(account_id)
+                .unwrap()
+                .unwrap()
+                .bundle,
+            original
+        );
+        let resumed = PendingPairingRecovery::start(
+            Arc::clone(&reopened),
+            EndpointMode::LocalOnly,
+            qr.offer.session_id,
+        )
+        .await
+        .unwrap();
         assert!(!resumed.activation_acknowledged);
         // The resumed recovery delivers the current ACT manifest while its ready
         // signature continues to bind the original durable pending-era bundle.
-        let report = resumed.complete_until(std::future::pending(), |_| {}).await.unwrap();
+        let report = resumed
+            .complete_until(std::future::pending(), |_| {})
+            .await
+            .unwrap();
         assert_eq!(report.identity.account_id(), account_id);
         assert_eq!(report.identity.device_id(), qr.offer.initiator_device_id);
-        assert_eq!(report.identity.device_generation(), qr.offer.proposed_device_generation);
-        assert_eq!(reopened.store().pairing_bootstraps().get(account_id).unwrap().unwrap().bundle, original);
-        assert_eq!(reopened.store().governance().get(account_id, activation_id).unwrap(), Some(activation));
-        assert_eq!(source.store().governance().frontier(account_id).unwrap(), frontier);
+        assert_eq!(
+            report.identity.device_generation(),
+            qr.offer.proposed_device_generation
+        );
+        assert_eq!(
+            reopened
+                .store()
+                .pairing_bootstraps()
+                .get(account_id)
+                .unwrap()
+                .unwrap()
+                .bundle,
+            original
+        );
+        assert_eq!(
+            reopened
+                .store()
+                .governance()
+                .get(account_id, activation_id)
+                .unwrap(),
+            Some(activation)
+        );
+        assert_eq!(
+            source.store().governance().frontier(account_id).unwrap(),
+            frontier
+        );
         assert_eq!(source.devices().list().unwrap().devices.len(), 2);
-        assert!(reopened.store().pending_paired_identity().unwrap().is_none());
+        assert!(
+            reopened
+                .store()
+                .pending_paired_identity()
+                .unwrap()
+                .is_none()
+        );
         server.shutdown().await.unwrap();
         mailbox.close().await;
-    }).await.expect("installed ACT recovery restart must finish");
+    })
+    .await
+    .expect("installed ACT recovery restart must finish");
 }

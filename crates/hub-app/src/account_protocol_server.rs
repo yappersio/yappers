@@ -213,8 +213,11 @@ impl AccountProtocolServer {
             node.shutdown().await;
             return Err(AccountProtocolServerError::EndpointIdentityMismatch);
         }
-        let pairing_recovery =
-            PairingRecoveryIngress::new(Arc::clone(&app), Arc::clone(&device), node.endpoint().clone());
+        let pairing_recovery = PairingRecoveryIngress::new(
+            Arc::clone(&app),
+            Arc::clone(&device),
+            node.endpoint().clone(),
+        );
         let (audio_responder, incoming_audio) =
             incoming_audio_responder(AudioSessionResponderAuthService::new(
                 Arc::clone(&app),
