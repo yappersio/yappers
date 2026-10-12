@@ -4369,6 +4369,187 @@ async fn a_seven_day_window_holds_each_chain_from_its_anchor_at_the_window_start
     assert_eq!(texts, message_texts(&owner, room_id, channel_id));
 }
 
+/// SW-24: the Space of [`space_written_over_days`] with one member, whose
+/// owner then sends a message with an attachment on day 9.75, after the
+/// member's grant; the member chooses a 7-day window on day 10. Returns the
+/// Space, its channel, the owner's lane chain and its attachment origin with
+/// the commitment it names.
+async fn space_with_an_attachment_after_the_grant(
+    owner: &TestAccount,
+    member: &TestAccount,
+) -> (
+    RoomId,
+    RoomChannelId,
+    Vec<SignedRoomScopedOperation>,
+    RoomOperationId,
+    hub_core::channel_object::ChannelObjectCommitment,
+) {
+    use hub_core::{
+        channel_publication::ChannelPublicationKind, content::ContentFileName, wire::ContentType,
+    };
+    let (room_id, channel_id) = space_written_over_days(owner, &[member]);
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = hub_net::FilesystemBlobStore::load(blobs_dir.path().join("blobs"))
+        .await
+        .unwrap();
+    let source_path = blobs_dir.path().join("note.txt");
+    std::fs::write(&source_path, b"an attached note").unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            &owner.device,
+            &blobs,
+            room_id,
+            channel_id,
+            "with a file",
+            vec![super::ScopedOutgoingAttachment {
+                source_path,
+                file_name: ContentFileName::new("note.txt".to_owned()).unwrap(),
+                media_type: ContentType::new("text/plain".to_owned()).unwrap(),
+            }],
+            blobs_dir.path(),
+            9 * DAY_MS + 3 * DAY_MS / 4,
+        )
+        .await
+        .unwrap();
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            10 * DAY_MS,
+        )
+        .unwrap();
+    let (chain, _) = owner_chain_and_seed(owner, room_id, channel_id, 3 * DAY_MS);
+    let (origin, commitment) = chain
+        .iter()
+        .filter(|operation| operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE)
+        .find_map(|operation| {
+            let publication = decode_scoped_channel_publication(operation).unwrap();
+            (publication.kind == ChannelPublicationKind::ATTACHMENT)
+                .then_some((operation.unsigned.operation_id, publication.commitment))
+        })
+        .expect("the owner's chain holds the attachment origin");
+    (room_id, channel_id, chain, origin, commitment)
+}
+
+/// SW-24: a history page whose run holds an attachment origin lands. The
+/// origin's commitment names its blob, which no device stores as a channel
+/// object, so the page carries none for it; validating the page wanted one
+/// all the same, answered `Pending` and parked the page for good, holding
+/// back the whole chain. Here the page lands, completing the channel's
+/// cursor, the member holds the origin and everything after its grant, and
+/// the message shows. Nor does the origin join the objectless list, which
+/// would have objects-only pulls ask for it forever.
+#[tokio::test]
+async fn a_history_page_holding_an_attachment_origin_lands_without_its_object() {
+    let owner = TestAccount::create("sw24-lands-owner").await;
+    let member = TestAccount::create("sw24-lands-member").await;
+    let (room_id, channel_id, chain, origin, _) =
+        space_with_an_attachment_after_the_grant(&owner, &member).await;
+    let lane = lane_scope(&owner, room_id, channel_id, owner.account_id());
+    let lane_id = derive_room_scope_id(&lane).unwrap();
+    let (queue, _requests) = sync::WriterQueue::new_for_test();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (_, page) = requested_page(&owner, &member, room_id, channel_id, &mut reader);
+    assert!(page.next.is_none());
+    assert!(
+        page.operations
+            .as_slice()
+            .iter()
+            .any(|operation| operation.unsigned.operation_id == origin),
+        "the page's run holds the origin"
+    );
+    assert!(reader.receive(&member.app, room_id, &queue, page).unwrap());
+    assert_eq!(
+        member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room_id, channel_id)
+            .unwrap(),
+        Some(hub_store::RoomScopedBackfillCursor {
+            before: None,
+            done: true
+        }),
+        "the page lands, completing the channel's history"
+    );
+    assert!(holds(&member, lane_id, origin));
+    for operation in &chain {
+        if operation.unsigned.id_body.created_at_ms > 9 * DAY_MS + DAY_MS / 2 {
+            assert!(holds(&member, lane_id, operation.unsigned.operation_id));
+        }
+    }
+    assert!(has_message_text(
+        &member,
+        room_id,
+        channel_id,
+        "with a file"
+    ));
+    let objectless: Vec<RoomOperationId> = objects::objectless_from(
+        member.app.store(),
+        room_id,
+        channel_topic(room_id, channel_id),
+        0,
+        1_024,
+    )
+    .unwrap()
+    .into_iter()
+    .map(|listed| listed.tip.operation_id)
+    .collect();
+    assert!(
+        !objectless.contains(&origin),
+        "the origin joins no objectless list"
+    );
+}
+
+/// SW-24: a history page may not carry an object for an attachment origin,
+/// whose commitment names a blob, never a channel object: such a page is
+/// refused whole, and the exact page lands after it.
+#[tokio::test]
+async fn a_history_page_carrying_an_object_for_an_attachment_origin_is_refused() {
+    use hub_core::room_scoped_session::{RoomScopedObjectBatch, RoomScopedObjectPush};
+    let owner = TestAccount::create("sw24-forged-owner").await;
+    let member = TestAccount::create("sw24-forged-member").await;
+    let (room_id, channel_id, _, origin, commitment) =
+        space_with_an_attachment_after_the_grant(&owner, &member).await;
+    let lane = lane_scope(&owner, room_id, channel_id, owner.account_id());
+    let lane_id = derive_room_scope_id(&lane).unwrap();
+    let (queue, _requests) = sync::WriterQueue::new_for_test();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (_, page) = requested_page(&owner, &member, room_id, channel_id, &mut reader);
+    let mut forged = page.clone();
+    let mut carried = page.objects.as_slice().to_vec();
+    let ciphertext_bytes = usize::try_from(commitment.binding.ciphertext_bytes).unwrap();
+    carried.push(RoomScopedObjectPush {
+        commitment,
+        ciphertext: hub_core::bounded::BoundedBytes::new(vec![7; ciphertext_bytes]).unwrap(),
+    });
+    forged.objects = RoomScopedObjectBatch::new(carried).unwrap();
+    assert!(
+        reader
+            .receive(&member.app, room_id, &queue, forged)
+            .is_err(),
+        "a page carrying an object for the origin is refused"
+    );
+    assert!(
+        !holds(&member, lane_id, origin),
+        "the forged page lands nothing"
+    );
+    assert_eq!(
+        member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room_id, channel_id)
+            .unwrap(),
+        None,
+        "the forged page moves no cursor"
+    );
+    assert!(reader.receive(&member.app, room_id, &queue, page).unwrap());
+    assert!(holds(&member, lane_id, origin));
+}
+
 /// Forged seeds and pages: a claim off its run's first operation, a run no
 /// claim seeds, a seed carrying no anchor, a broken link and a cursor naming
 /// anything but the page's last position are each refused whole -- no

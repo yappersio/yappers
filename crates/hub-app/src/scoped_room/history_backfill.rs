@@ -38,6 +38,7 @@ use super::{
 };
 use crate::HubApp;
 use hub_core::{
+    channel_publication::ChannelPublicationKind,
     codec::encode_canonical_body,
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomScopeId},
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
@@ -1173,6 +1174,12 @@ pub(super) fn validate_page(
             let publication =
                 hub_core::channel_publication::decode_scoped_channel_publication(operation)
                     .map_err(|_| ScopedSyncError::Protocol("history publication body invalid"))?;
+            // SW-24: an attachment origin's commitment names its blob, which
+            // travels as content, never as a channel object: a page neither
+            // owes one for it nor may carry one.
+            if publication.kind == ChannelPublicationKind::ATTACHMENT {
+                continue;
+            }
             if entitlement.sends(app, room, operation)? {
                 let digest = hub_core::channel_object::derive_channel_object_commitment_digest(
                     &publication.commitment,

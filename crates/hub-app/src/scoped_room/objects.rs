@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
-    channel_publication::decode_scoped_channel_publication,
+    channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
     ids::{
         AccountId, ChannelObjectCommitmentDigest, DeviceId, RoomChannelId, RoomId, RoomOperationId,
         RoomScopeId,
@@ -53,7 +53,9 @@ fn corrupt() -> ScopedRoomError {
 }
 
 /// The object `operation` names and the topic it travels on, when it is a
-/// writer-lane publication whose commitment decodes.
+/// writer-lane publication whose commitment decodes. An attachment origin
+/// names none (SW-24): its commitment names a blob, which no device stores
+/// as a channel object, so it never joins the objectless list.
 fn publication_object(
     operation: &SignedRoomScopedOperation,
 ) -> Option<(ChannelObjectCommitmentDigest, RoomScopeId)> {
@@ -64,6 +66,9 @@ fn publication_object(
         return None;
     }
     let publication = decode_scoped_channel_publication(operation).ok()?;
+    if publication.kind == ChannelPublicationKind::ATTACHMENT {
+        return None;
+    }
     let digest = derive_channel_object_commitment_digest(&publication.commitment).ok()?;
     let topic = derive_room_scoped_gossip_topic(&body.scope)
         .ok()
