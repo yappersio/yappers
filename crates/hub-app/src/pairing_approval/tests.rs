@@ -189,11 +189,17 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
         PairingBootstrapStage::CatchingUp
     );
 
-    assert_eq!(installed_before_retry.bundle, *prepared_bootstrap.source.bundle());
-    let original_bootstrap_hash = hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(
-        &installed_before_retry.bundle,
-    ).unwrap();
-    assert_eq!(original_bootstrap_hash, prepared_bootstrap.source.bootstrap_hash());
+    assert_eq!(
+        installed_before_retry.bundle,
+        *prepared_bootstrap.source.bundle()
+    );
+    let original_bootstrap_hash =
+        hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(&installed_before_retry.bundle)
+            .unwrap();
+    assert_eq!(
+        original_bootstrap_hash,
+        prepared_bootstrap.source.bootstrap_hash()
+    );
 
     let account_document = add_account_document(&approver_app, &fixture, authorized.account_id());
     approver_app
@@ -225,39 +231,80 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
         report.authorization_operation_id
     );
 
-    let installed_after_retry = new_device_store.pairing_bootstraps()
-        .get(authorized.account_id()).unwrap().unwrap();
+    let installed_after_retry = new_device_store
+        .pairing_bootstraps()
+        .get(authorized.account_id())
+        .unwrap()
+        .unwrap();
     assert_eq!(installed_after_retry.bundle, installed_before_retry.bundle);
-    assert_eq!(hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(
-        &installed_after_retry.bundle,
-    ).unwrap(), original_bootstrap_hash);
-    let approver_authority = approver_app.current_manifest_authority(authorized.account_id()).unwrap();
-    let joiner_authority = new_device_app.current_manifest_authority(authorized.account_id()).unwrap();
+    assert_eq!(
+        hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(&installed_after_retry.bundle,)
+            .unwrap(),
+        original_bootstrap_hash
+    );
+    let approver_authority = approver_app
+        .current_manifest_authority(authorized.account_id())
+        .unwrap();
+    let joiner_authority = new_device_app
+        .current_manifest_authority(authorized.account_id())
+        .unwrap();
     assert_eq!(approver_authority.manifest(), joiner_authority.manifest());
-    assert_ne!(approver_authority.manifest(), &installed_before_retry.bundle.manifest);
-    let generation = approver_authority.governance().reduction().devices.iter()
-        .find(|device| device.device_id == fixture.initiator.device_id()).unwrap()
-        .generations.last().unwrap();
+    assert_ne!(
+        approver_authority.manifest(),
+        &installed_before_retry.bundle.manifest
+    );
+    let generation = approver_authority
+        .governance()
+        .reduction()
+        .devices
+        .iter()
+        .find(|device| device.device_id == fixture.initiator.device_id())
+        .unwrap()
+        .generations
+        .last()
+        .unwrap();
     assert!(generation.active);
     assert!(!generation.pending);
-    assert_eq!(generation.selected_authorization_id,
-        Some(installed_before_retry.bundle.authorization_operation_id));
+    assert_eq!(
+        generation.selected_authorization_id,
+        Some(installed_before_retry.bundle.authorization_operation_id)
+    );
     let activation_id = generation.activation_id.unwrap();
-    let activation = approver_app.store().governance()
-        .get(authorized.account_id(), activation_id).unwrap().unwrap();
-    assert_eq!(new_device_store.governance().get(authorized.account_id(), activation_id).unwrap(),
-        Some(activation.clone()));
+    let activation = approver_app
+        .store()
+        .governance()
+        .get(authorized.account_id(), activation_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        new_device_store
+            .governance()
+            .get(authorized.account_id(), activation_id)
+            .unwrap(),
+        Some(activation.clone())
+    );
     let activation_payload = decode_canonical_body::<hub_core::governance::DeviceActivatedPayload>(
         activation.unsigned.id_body.action_payload.as_slice(),
-    ).unwrap();
-    assert_eq!(activation_payload.authorization_op_id, installed_before_retry.bundle.authorization_operation_id);
+    )
+    .unwrap();
+    assert_eq!(
+        activation_payload.authorization_op_id,
+        installed_before_retry.bundle.authorization_operation_id
+    );
     assert_eq!(activation_payload.bootstrap_hash, original_bootstrap_hash);
-    assert!(approver_authority.manifest().id_body.active_devices.as_slice().iter()
-        .any(|entry| entry.device_id == fixture.initiator.device_id()
-            && entry.device_generation == fixture.initiator.generation()
-            && entry.signing_public_key == fixture.initiator.signing_key().public_key()
-            && entry.encryption_public_key == fixture.initiator.encryption_key().public_key()
-            && entry.iroh_endpoint_id == fixture.transcript.offer.initiator_endpoint_id));
+    assert!(
+        approver_authority
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| entry.device_id == fixture.initiator.device_id()
+                && entry.device_generation == fixture.initiator.generation()
+                && entry.signing_public_key == fixture.initiator.signing_key().public_key()
+                && entry.encryption_public_key == fixture.initiator.encryption_key().public_key()
+                && entry.iroh_endpoint_id == fixture.transcript.offer.initiator_endpoint_id)
+    );
 
     let approver_proof = manifest_proof(&approver_app, authorized.account_id());
     let new_device_proof = manifest_proof(&new_device_app, authorized.account_id());
@@ -293,7 +340,10 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
     // Its historical manifest remains evidence after ACT creates the current one.
     assert_eq!(
         fetched.manifests(),
-        &[pre_pairing_manifest.clone(), installed_before_retry.bundle.manifest.clone()]
+        &[
+            pre_pairing_manifest.clone(),
+            installed_before_retry.bundle.manifest.clone()
+        ]
     );
     assert_eq!(fetched.entries().len(), 1);
     assert!(!fetched.entries()[0].heads.as_slice().is_empty());
@@ -587,7 +637,8 @@ async fn stable_authorization_admits_valid_initial_route_after_commit() {
         2
     );
     assert_pending_authorization(&approver_app, &fixture, &authorized);
-    activate_installed_target_and_admit_route(&approver_app, &fixture, &approval, &authorized).await;
+    activate_installed_target_and_admit_route(&approver_app, &fixture, &approval, &authorized)
+        .await;
     let selector = DeviceRouteSelector {
         account_id: fixture.root.account_id(),
         device_id: fixture.initiator.device_id(),
@@ -632,7 +683,8 @@ async fn expired_initial_route_does_not_block_stable_authorization() {
         2
     );
     assert_pending_authorization(&approver_app, &fixture, &authorized);
-    activate_installed_target_and_admit_route(&approver_app, &fixture, &approval, &authorized).await;
+    activate_installed_target_and_admit_route(&approver_app, &fixture, &approval, &authorized)
+        .await;
     let selector = DeviceRouteSelector {
         account_id: fixture.root.account_id(),
         device_id: fixture.initiator.device_id(),
@@ -680,7 +732,8 @@ async fn forged_initial_route_does_not_block_stable_authorization() {
         2
     );
     assert_pending_authorization(&approver_app, &fixture, &authorized);
-    activate_installed_target_and_admit_route(&approver_app, &fixture, &approval, &authorized).await;
+    activate_installed_target_and_admit_route(&approver_app, &fixture, &approval, &authorized)
+        .await;
     let selector = DeviceRouteSelector {
         account_id: fixture.root.account_id(),
         device_id: fixture.initiator.device_id(),
@@ -875,27 +928,74 @@ fn assert_pending_authorization(
     fixture: &Fixture,
     authorized: &super::AuthorizedPairingDevice,
 ) {
-    let authority = app.current_manifest_authority(authorized.account_id()).unwrap();
-    let generation = authority.governance().reduction().devices.iter()
-        .find(|device| device.device_id == fixture.initiator.device_id()).unwrap()
-        .generations.last().unwrap();
+    let authority = app
+        .current_manifest_authority(authorized.account_id())
+        .unwrap();
+    let generation = authority
+        .governance()
+        .reduction()
+        .devices
+        .iter()
+        .find(|device| device.device_id == fixture.initiator.device_id())
+        .unwrap()
+        .generations
+        .last()
+        .unwrap();
     assert!(generation.pending);
     assert!(!generation.active);
     assert_eq!(generation.activation_id, None);
-    assert_eq!(generation.selected_authorization_id,
-        Some(authorized.authorization.operation().unsigned.governance_op_id));
-    assert_eq!(authorized.authorization.operation().unsigned.id_body.action_schema_version, 2);
+    assert_eq!(
+        generation.selected_authorization_id,
+        Some(
+            authorized
+                .authorization
+                .operation()
+                .unsigned
+                .governance_op_id
+        )
+    );
+    assert_eq!(
+        authorized
+            .authorization
+            .operation()
+            .unsigned
+            .id_body
+            .action_schema_version,
+        2
+    );
     let payload = generation.authorization.as_ref().unwrap();
-    assert_eq!(payload.signing_public_key, fixture.initiator.signing_key().public_key());
-    assert_eq!(payload.encryption_public_key, fixture.initiator.encryption_key().public_key());
-    assert_eq!(payload.iroh_endpoint_id, fixture.transcript.offer.initiator_endpoint_id);
-    assert!(authorized.manifest().id_body.active_devices.as_slice().iter()
-        .all(|device| device.device_id != fixture.initiator.device_id()));
-    assert!(app.store().device_routes().state(DeviceRouteSelector {
-        account_id: authorized.account_id(),
-        device_id: fixture.initiator.device_id(),
-        device_generation: fixture.initiator.generation(),
-    }).unwrap().is_none());
+    assert_eq!(
+        payload.signing_public_key,
+        fixture.initiator.signing_key().public_key()
+    );
+    assert_eq!(
+        payload.encryption_public_key,
+        fixture.initiator.encryption_key().public_key()
+    );
+    assert_eq!(
+        payload.iroh_endpoint_id,
+        fixture.transcript.offer.initiator_endpoint_id
+    );
+    assert!(
+        authorized
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .all(|device| device.device_id != fixture.initiator.device_id())
+    );
+    assert!(
+        app.store()
+            .device_routes()
+            .state(DeviceRouteSelector {
+                account_id: authorized.account_id(),
+                device_id: fixture.initiator.device_id(),
+                device_generation: fixture.initiator.generation(),
+            })
+            .unwrap()
+            .is_none()
+    );
 }
 
 async fn activate_installed_target_and_admit_route(
@@ -904,72 +1004,138 @@ async fn activate_installed_target_and_admit_route(
     approval: &PairingApprovalUseCases<'_>,
     authorized: &super::AuthorizedPairingDevice,
 ) {
-    let prepared = approval.prepare_bootstrap(Arc::clone(&fixture.approver), authorized).unwrap();
+    let prepared = approval
+        .prepare_bootstrap(Arc::clone(&fixture.approver), authorized)
+        .unwrap();
     let bundle = prepared.source.bundle();
     let directory = tempfile::tempdir().unwrap();
     let target_store = hub_store::Store::open(Some(directory.path())).unwrap();
     let vault = VaultRecord::seal_device_windows(
-        authorized.account_id(), &fixture.initiator,
+        authorized.account_id(),
+        &fixture.initiator,
         &IrohEndpointSecret::from_bytes(fixture.initiator_transport.to_bytes()),
         &mut PatternEntropy(140),
-    ).unwrap();
+    )
+    .unwrap();
     let proposal = create_pairing_authorization_proposal(
-        &fixture.initiator, &fixture.transcript, authorized.authorization.initial_route().cloned(),
-    ).unwrap();
-    let identity = hub_store::PairedIdentity::new(vault, fixture.transcript.clone(), proposal).unwrap();
-    target_store.begin_pairing_attempt(bundle.session_id).unwrap();
+        &fixture.initiator,
+        &fixture.transcript,
+        authorized.authorization.initial_route().cloned(),
+    )
+    .unwrap();
+    let identity =
+        hub_store::PairedIdentity::new(vault, fixture.transcript.clone(), proposal).unwrap();
+    target_store
+        .begin_pairing_attempt(bundle.session_id)
+        .unwrap();
     target_store.bind_pairing_attempt(&identity).unwrap();
     target_store.stage_paired_identity(&identity).unwrap();
     let exporter = hub_crypto::PairingExporterSecret::try_from_bytes([141; 32]).unwrap();
     let sealed = hub_crypto::seal_pairing_bootstrap(
-        &fixture.session_secret(), &exporter, &fixture.transcript, bundle,
+        &fixture.session_secret(),
+        &exporter,
+        &fixture.transcript,
+        bundle,
         &mut PatternEntropy(142),
-    ).unwrap();
+    )
+    .unwrap();
     let opened = hub_crypto::open_pairing_bootstrap(
-        fixture.initiator.encryption_key(), &fixture.session_secret(), &exporter,
-        &fixture.transcript, &sealed,
-    ).unwrap();
-    target_store.pairing_bootstraps().install_opened_for_pending_identity(
-        &opened, &governance_operations(app, authorized.account_id()),
-    ).unwrap();
+        fixture.initiator.encryption_key(),
+        &fixture.session_secret(),
+        &exporter,
+        &fixture.transcript,
+        &sealed,
+    )
+    .unwrap();
+    target_store
+        .pairing_bootstraps()
+        .install_opened_for_pending_identity(
+            &opened,
+            &governance_operations(app, authorized.account_id()),
+        )
+        .unwrap();
     let (activation, _) = crate::pairing_activation::activate_installed_pairing(
-        &target_store, authorized.account_id(), &fixture.initiator,
-    ).unwrap();
+        &target_store,
+        authorized.account_id(),
+        &fixture.initiator,
+    )
+    .unwrap();
     let payload = decode_canonical_body::<hub_core::governance::DeviceActivatedPayload>(
         activation.unsigned.id_body.action_payload.as_slice(),
-    ).unwrap();
-    assert_eq!(payload.authorization_op_id, bundle.authorization_operation_id);
-    assert_eq!(payload.bootstrap_hash, hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(
-        &target_store.pairing_bootstraps().get(authorized.account_id()).unwrap().unwrap().bundle,
-    ).unwrap());
+    )
+    .unwrap();
+    assert_eq!(
+        payload.authorization_op_id,
+        bundle.authorization_operation_id
+    );
+    assert_eq!(
+        payload.bootstrap_hash,
+        hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(
+            &target_store
+                .pairing_bootstraps()
+                .get(authorized.account_id())
+                .unwrap()
+                .unwrap()
+                .bundle,
+        )
+        .unwrap()
+    );
     let provider = super::CurrentPairingGovernanceProvider {
-        source: &prepared.source, store: app.store(), app,
+        source: &prepared.source,
+        store: app.store(),
+        app,
         observed_now_ms: prepared.clock.now().wall_ms(),
     };
     assert!(hub_net::PairingGovernanceProvider::accept_activation(&provider, &activation).await);
-    let authority = app.current_manifest_authority(authorized.account_id()).unwrap();
-    let generation = authority.governance().reduction().devices.iter()
-        .find(|device| device.device_id == fixture.initiator.device_id()).unwrap()
-        .generations.last().unwrap();
+    let authority = app
+        .current_manifest_authority(authorized.account_id())
+        .unwrap();
+    let generation = authority
+        .governance()
+        .reduction()
+        .devices
+        .iter()
+        .find(|device| device.device_id == fixture.initiator.device_id())
+        .unwrap()
+        .generations
+        .last()
+        .unwrap();
     assert!(generation.active);
     assert!(!generation.pending);
-    assert_eq!(generation.activation_id, Some(activation.unsigned.governance_op_id));
-    assert_eq!(generation.selected_authorization_id, Some(bundle.authorization_operation_id));
-    assert!(authority.manifest().id_body.active_devices.as_slice().iter()
-        .any(|device| device.device_id == fixture.initiator.device_id()
-            && device.device_generation == fixture.initiator.generation()));
+    assert_eq!(
+        generation.activation_id,
+        Some(activation.unsigned.governance_op_id)
+    );
+    assert_eq!(
+        generation.selected_authorization_id,
+        Some(bundle.authorization_operation_id)
+    );
+    assert!(
+        authority
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|device| device.device_id == fixture.initiator.device_id()
+                && device.device_generation == fixture.initiator.generation())
+    );
 }
 
-fn append_target_revoke(
-    app: &HubApp,
-    fixture: &Fixture,
-) {
+fn append_target_revoke(app: &HubApp, fixture: &Fixture) {
     let operations = governance_operations(app, fixture.root.account_id());
     let complete = validate_complete_governance(fixture.root.account_id(), &operations).unwrap();
     let snapshot = complete.authority_snapshot().unwrap();
     let manifest = snapshot.manifest();
-    let height = complete.reduction().accepted.iter().map(|node| node.logical_height)
-        .max().unwrap().checked_add(1).unwrap();
+    let height = complete
+        .reduction()
+        .accepted
+        .iter()
+        .map(|node| node.logical_height)
+        .max()
+        .unwrap()
+        .checked_add(1)
+        .unwrap();
     let parents =
         GovernanceRefs::new(manifest.id_body.governance_heads.clone().into_inner()).unwrap();
     let revoke = fixture

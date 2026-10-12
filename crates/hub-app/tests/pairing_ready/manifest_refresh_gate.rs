@@ -448,11 +448,18 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
     );
 
     assert_ne!(target.manifest_id, fixture.bundle.manifest.manifest_id);
-    assert!(target.id_body.active_devices.as_slice().iter().any(|entry|
-        entry.device_id == third.device_id() && entry.device_generation == third.generation()
-            && entry.signing_public_key == third.signing_key().public_key()
-            && entry.encryption_public_key == third.encryption_key().public_key()
-            && entry.iroh_endpoint_id == THIRD_ENDPOINT));
+    assert!(
+        target
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| entry.device_id == third.device_id()
+                && entry.device_generation == third.generation()
+                && entry.signing_public_key == third.signing_key().public_key()
+                && entry.encryption_public_key == third.encryption_key().public_key()
+                && entry.iroh_endpoint_id == THIRD_ENDPOINT)
+    );
     let (_, absent_route_request, absent_route_pages) = fixture.signed_refresh(governance.clone());
     assert!(matches!(
         app.adopt_same_account_manifest_refresh(
@@ -622,9 +629,18 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
     revoked_governance.push(revoke);
     let (revoked_target, revoked_request, revoked_pages) =
         fixture.signed_refresh(revoked_governance);
-    assert_ne!(revoked_target.manifest_id, fixture.bundle.manifest.manifest_id);
-    assert!(revoked_target.id_body.active_devices.as_slice().iter()
-        .all(|entry| entry.device_id != fixture.second.device_id()));
+    assert_ne!(
+        revoked_target.manifest_id,
+        fixture.bundle.manifest.manifest_id
+    );
+    assert!(
+        revoked_target
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .all(|entry| entry.device_id != fixture.second.device_id())
+    );
     assert!(matches!(
         revoked_app.adopt_same_account_manifest_refresh(
             transport,

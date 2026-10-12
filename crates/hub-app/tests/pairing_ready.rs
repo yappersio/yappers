@@ -136,11 +136,18 @@ fn same_account_manifest_refresh_advances_paired_writer_atomically() {
     governance.push(authorization);
     let (target, mut refresh) = fixture.refresh(governance);
     assert_ne!(target.manifest_id, fixture.bundle.manifest.manifest_id);
-    assert!(target.id_body.active_devices.as_slice().iter().any(|entry|
-        entry.device_id == third.device_id() && entry.device_generation == third.generation()
-            && entry.signing_public_key == third.signing_key().public_key()
-            && entry.encryption_public_key == third.encryption_key().public_key()
-            && entry.iroh_endpoint_id == THIRD_ENDPOINT));
+    assert!(
+        target
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| entry.device_id == third.device_id()
+                && entry.device_generation == third.generation()
+                && entry.signing_public_key == third.signing_key().public_key()
+                && entry.encryption_public_key == third.encryption_key().public_key()
+                && entry.iroh_endpoint_id == THIRD_ENDPOINT)
+    );
     let mut route_card = refresh.route_card.unsigned.clone();
     route_card.route = Some(responder_route);
     refresh.route_card = fixture.first.sign_hub_card(route_card).unwrap();
@@ -489,18 +496,43 @@ fn invalid_manifest_refresh_commitment_leaves_ready_state_unchanged() {
     governance.push(authorization);
     let (target, mut refresh) = fixture.refresh(governance);
     assert_ne!(target.manifest_id, fixture.bundle.manifest.manifest_id);
-    assert!(target.id_body.active_devices.as_slice().iter().any(|entry|
-        entry.device_id == third.device_id() && entry.device_generation == third.generation()
-            && entry.signing_public_key == third.signing_key().public_key()
-            && entry.encryption_public_key == third.encryption_key().public_key()
-            && entry.iroh_endpoint_id == THIRD_ENDPOINT));
+    assert!(
+        target
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| entry.device_id == third.device_id()
+                && entry.device_generation == third.generation()
+                && entry.signing_public_key == third.signing_key().public_key()
+                && entry.encryption_public_key == third.encryption_key().public_key()
+                && entry.iroh_endpoint_id == THIRD_ENDPOINT)
+    );
     refresh.closure.evidence_set_hash =
         hub_core::ids::ManifestRefreshEvidenceSetHash::from_bytes([99; 32]);
 
-    let before = app.store().pairing_bootstraps().get(fixture.account_id()).unwrap();
-    let before_frontier = app.store().governance().frontier(fixture.account_id()).unwrap();
-    let before_checkpoint = app.store().account_views().load_current_checkpoint(fixture.account_id()).unwrap();
-    assert!(app.store().manifests().get(fixture.account_id(), target.manifest_id).unwrap().is_none());
+    let before = app
+        .store()
+        .pairing_bootstraps()
+        .get(fixture.account_id())
+        .unwrap();
+    let before_frontier = app
+        .store()
+        .governance()
+        .frontier(fixture.account_id())
+        .unwrap();
+    let before_checkpoint = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(fixture.account_id())
+        .unwrap();
+    assert!(
+        app.store()
+            .manifests()
+            .get(fixture.account_id(), target.manifest_id)
+            .unwrap()
+            .is_none()
+    );
     assert!(matches!(
         app.store().adopt_same_account_manifest(
             &fixture.same_account_manifest_refresh_request(),
@@ -516,9 +548,27 @@ fn invalid_manifest_refresh_commitment_leaves_ready_state_unchanged() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(app.store().pairing_bootstraps().get(fixture.account_id()).unwrap(), before);
-    assert_eq!(app.store().governance().frontier(fixture.account_id()).unwrap(), before_frontier);
-    assert_eq!(app.store().account_views().load_current_checkpoint(fixture.account_id()).unwrap(), before_checkpoint);
+    assert_eq!(
+        app.store()
+            .pairing_bootstraps()
+            .get(fixture.account_id())
+            .unwrap(),
+        before
+    );
+    assert_eq!(
+        app.store()
+            .governance()
+            .frontier(fixture.account_id())
+            .unwrap(),
+        before_frontier
+    );
+    assert_eq!(
+        app.store()
+            .account_views()
+            .load_current_checkpoint(fixture.account_id())
+            .unwrap(),
+        before_checkpoint
+    );
     let ready = app
         .store()
         .pairing_bootstraps()
@@ -903,8 +953,15 @@ impl Fixture {
     fn next_governance_height(&self) -> u64 {
         let complete = validate_complete_governance(self.account_id(), &self.governance).unwrap();
         assert!(complete.reduction().rejected.is_empty());
-        complete.reduction().accepted.iter().map(|node| node.logical_height)
-            .max().unwrap().checked_add(1).unwrap()
+        complete
+            .reduction()
+            .accepted
+            .iter()
+            .map(|node| node.logical_height)
+            .max()
+            .unwrap()
+            .checked_add(1)
+            .unwrap()
     }
 
     fn refresh(
@@ -915,11 +972,11 @@ impl Fixture {
         AssembledManifestRefreshClosure,
     ) {
         let complete = validate_complete_governance(self.account_id(), &governance).unwrap();
-        assert!(complete.reduction().rejected.is_empty(), "refresh fixture must be a valid closed DAG");
-        let target = complete.authority_snapshot()
-            .unwrap()
-            .manifest()
-            .clone();
+        assert!(
+            complete.reduction().rejected.is_empty(),
+            "refresh fixture must be a valid closed DAG"
+        );
+        let target = complete.authority_snapshot().unwrap().manifest().clone();
         let signer = target
             .id_body
             .active_devices
