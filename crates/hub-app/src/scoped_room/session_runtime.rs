@@ -3050,6 +3050,8 @@ async fn run(
                 &visit_attempts,
                 Instant::now(),
             );
+            let mut maintenance_busy = in_flight_keys.clone();
+            maintenance_busy.extend(plan.targets.iter().copied());
             plan.targets.extend(priorities.maintenance_candidates(
                 &app,
                 local_account_id,
@@ -3057,7 +3059,7 @@ async fn run(
                 &selected,
                 &sessions,
                 &active_sessions,
-                &in_flight_keys,
+                &maintenance_busy,
                 &retries,
                 Instant::now(),
             ));
@@ -3518,8 +3520,6 @@ async fn run(
                                     );
                                     let _ = handle.stop().await;
                                 } else {
-                                    let installed_slot = (key.0, key.1, handle.peer_device_id());
-                                    let installed_task = handle.task_id();
                                     install_session(
                                         &mut sessions,
                                         &mut recent,
@@ -3530,9 +3530,8 @@ async fn run(
                                         true,
                                     )
                                     .await;
-                                    if visit_attempt && let Some(entry) = sessions.get_mut(&installed_slot)
-                                        && entry.handle.task_id() == installed_task {
-                                        entry.visit = true;
+                                    if visit_attempt && !adopt_canonical_visit(&mut sessions, key) {
+                                        priorities.note_visit_end(key, false, Instant::now());
                                     }
                                     retries.note_connected(key);
                                     bootstrap_failures.remove(&room_id);
@@ -3543,7 +3542,7 @@ async fn run(
                                 | OutboundAttemptOutcome::OrdinaryPeerLacksProtocol(_)
                                 | OutboundAttemptOutcome::OrdinaryBusy(_)),
                             ) => {
-                                if visit_attempt { priorities.note_visit_end(key, false, Instant::now()); }
+                                if visit_attempt && !adopt_canonical_visit(&mut sessions, key) { priorities.note_visit_end(key, false, Instant::now()); }
                                 #[cfg(any(test, feature = "scale-lab"))]
                                 super::metrics::record_session_event(
                                     super::metrics::SessionEvent::DialFailed,
@@ -3621,7 +3620,7 @@ async fn run(
                             // and its `redemption_reply`, taken above, has
                             // already simply dropped by now.
                             None => {
-                                if visit_attempt { priorities.note_visit_end(key, false, Instant::now()); }
+                                if visit_attempt && !adopt_canonical_visit(&mut sessions, key) { priorities.note_visit_end(key, false, Instant::now()); }
                                 if redemption_reply.is_none() && device_waiters.is_none() {
                                     schedule_retry(&mut retries, key, Instant::now(), None);
                                 }
@@ -5458,6 +5457,24 @@ fn bootstrap_hint_dials(
             plan.targets.push(key);
         }
     }
+}
+
+/// A simultaneous authenticated inbound opening can win the double-dial.
+/// The temporary visit follows that real canonical handle, retaining the
+/// current opening-completion guard rather than crediting the failed dial.
+fn adopt_canonical_visit(
+    sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
+    key: SessionKey,
+) -> bool {
+    let (first, last) = room_session_bounds(key.0);
+    let Some((_, entry)) = sessions
+        .range_mut(first..=last)
+        .find(|(slot, entry)| slot_key(slot) == key && !entry.handle.is_finished())
+    else {
+        return false;
+    };
+    entry.visit = true;
+    true
 }
 
 /// ADR 0055 plan slice S34f: the members `introductions` would dial but for a dial to them
