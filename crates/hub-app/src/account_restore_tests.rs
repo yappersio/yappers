@@ -297,14 +297,26 @@ async fn friend_held_root_history_recovers_authority_without_a_mailbox_but_never
         .unwrap();
     let holder_identity = holder.store().local_identity().unwrap().unwrap();
     holder.import_hub_card(&card).unwrap();
-    assert!(
-        holder
-            .store()
-            .peer_governance()
-            .snapshot(holder_identity.account_id(), old_identity.account_id())
-            .unwrap()
-            .is_some()
-    );
+    let held_governance = holder
+        .store()
+        .peer_governance()
+        .snapshot(holder_identity.account_id(), old_identity.account_id())
+        .unwrap()
+        .unwrap();
+    let held_card = holder
+        .store()
+        .hub_cards()
+        .current(old_identity.account_id())
+        .unwrap()
+        .unwrap();
+    // Retain the exact evidence commitment the offline holder serves, before
+    // the restore appends its pending authorization and device activation.
+    let held_commitment =
+        hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            held_card.manifest(),
+            &held_governance.operations,
+        )
+        .unwrap();
     let holder_node = holder
         .unlock_local_device_windows()
         .unwrap()
@@ -344,6 +356,14 @@ async fn friend_held_root_history_recovers_authority_without_a_mailbox_but_never
     )
     .await
     .unwrap();
+    let (signing_public_key, encryption_public_key) = {
+        let credentials = restored.account_restore.credentials(nonce).unwrap();
+        let device = credentials.device.device();
+        (
+            device.signing_key().public_key(),
+            device.encryption_key().public_key(),
+        )
+    };
     let holder_addr = holder_node.endpoint().addr();
     let (direct_addresses, relay_urls) = crate::account_restore::friends::route_hints(
         holder_node.endpoint(),
@@ -420,15 +440,124 @@ async fn friend_held_root_history_recovers_authority_without_a_mailbox_but_never
                 .any(|present| present == operation)
         );
     }
-    assert_eq!(recovered.operations().len(), old_governance.len() + 1);
-    let child = recovered
+    assert_eq!(recovered.operations().len(), old_governance.len() + 2);
+    let added = recovered
         .operations()
         .iter()
-        .find(|operation| !old_governance.iter().any(|old| old == *operation))
+        .filter(|operation| !old_governance.iter().any(|old| old == *operation))
+        .collect::<Vec<_>>();
+    assert_eq!(added.len(), 2);
+    let authorization = added
+        .iter()
+        .copied()
+        .find(|operation| {
+            operation.unsigned.id_body.action_kind
+                == hub_core::wire::GovernanceActionKind::DEVICE_AUTHORIZED
+        })
+        .unwrap();
+    let activation = added
+        .iter()
+        .copied()
+        .find(|operation| {
+            operation.unsigned.id_body.action_kind
+                == hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED
+        })
         .unwrap();
     assert_eq!(
-        child.unsigned.id_body.parents.as_slice(),
-        &[old_governance[0].unsigned.governance_op_id]
+        authorization.signer,
+        hub_core::governance::GovernanceSigner::Root
+    );
+    assert_eq!(authorization.unsigned.id_body.action_schema_version, 2);
+    assert_eq!(authorization.unsigned.id_body.account_id, staged.account_id);
+    assert_eq!(
+        authorization.unsigned.id_body.parents.as_slice(),
+        held_commitment.target_governance_heads.as_slice()
+    );
+    let authorized: hub_core::governance::DeviceAuthorizedPayload =
+        hub_core::codec::decode_canonical_body(
+            authorization.unsigned.id_body.action_payload.as_slice(),
+        )
+        .unwrap();
+    assert_eq!(authorized.device_id, staged.device_id);
+    assert_eq!(authorized.device_generation, staged.device_generation);
+    assert_eq!(authorized.device_generation, installed.device_generation());
+    assert_eq!(authorized.signing_public_key, signing_public_key);
+    assert_eq!(authorized.encryption_public_key, encryption_public_key);
+    assert_eq!(authorized.iroh_endpoint_id, staged.endpoint_id);
+    assert_eq!(
+        authorized.mailbox_inbox_id,
+        held_card.manifest().id_body.mailbox_inbox_id
+    );
+    assert_eq!(
+        installed.governance_op_id(),
+        authorization.unsigned.governance_op_id
+    );
+    assert_eq!(
+        activation.signer,
+        hub_core::governance::GovernanceSigner::Device {
+            signing_public_key: authorized.signing_public_key,
+        }
+    );
+    assert_eq!(activation.unsigned.id_body.account_id, staged.account_id);
+    assert_eq!(
+        activation.unsigned.id_body.parents.as_slice(),
+        &[authorization.unsigned.governance_op_id]
+    );
+    assert_eq!(
+        activation.unsigned.id_body.logical_height,
+        authorization
+            .unsigned
+            .id_body
+            .logical_height
+            .checked_add(1)
+            .unwrap()
+    );
+    let activated: hub_core::governance::DeviceActivatedPayload =
+        hub_core::codec::decode_canonical_body(
+            activation.unsigned.id_body.action_payload.as_slice(),
+        )
+        .unwrap();
+    assert_eq!(activated.account_id, staged.account_id);
+    assert_eq!(activated.device_id, authorized.device_id);
+    assert_eq!(activated.device_generation, authorized.device_generation);
+    assert_eq!(
+        activated.authorization_op_id,
+        authorization.unsigned.governance_op_id
+    );
+    assert_eq!(
+        activated.bootstrap_hash,
+        hub_core::governance::derive_device_restore_install_hash(authorization, &held_commitment)
+            .unwrap()
+    );
+    let reduction = recovered.complete().reduction();
+    for operation in added {
+        hub_crypto::verify_governance_operation_crypto(staged.account_id, operation).unwrap();
+        assert!(
+            reduction
+                .accepted
+                .iter()
+                .any(|node| { node.governance_op_id == operation.unsigned.governance_op_id })
+        );
+    }
+    let generation = reduction
+        .devices
+        .iter()
+        .find(|device| device.device_id == staged.device_id)
+        .unwrap()
+        .generations
+        .iter()
+        .find(|generation| generation.device_generation == authorized.device_generation)
+        .unwrap();
+    assert!(generation.active);
+    assert!(!generation.pending);
+    assert_eq!(generation.authorization.as_ref(), Some(&authorized));
+    assert_eq!(
+        generation.selected_authorization_id,
+        Some(authorization.unsigned.governance_op_id)
+    );
+    assert_eq!(
+        generation.activation_id,
+        Some(activation.unsigned.governance_op_id)
     );
     assert_ne!(runtime.status().phase, AccountRestorePhase::Ready);
     assert_ne!(
