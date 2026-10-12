@@ -280,15 +280,28 @@ fn authorized_manifest_accepts_authentic_approver_route_after_manifest_change() 
             .active_devices
             .as_slice()
             .iter()
-            .any(|entry| entry.device_id == fixture.new_device().device_id())
+            .all(|entry| entry.device_id != fixture.new_device().device_id())
     );
-    PairingBootstrapSource::prepare(
+    let source = PairingBootstrapSource::prepare(
         &authorization,
         transcript,
         Arc::clone(fixture.approver()),
         &store,
     )
     .unwrap();
+    let generation = source.governance.complete().reduction().devices.iter()
+        .find(|device| device.device_id == fixture.new_device().device_id()).unwrap()
+        .generations.last().unwrap();
+    assert!(generation.pending);
+    assert!(!generation.active);
+    assert_eq!(generation.activation_id, None);
+    assert_eq!(generation.selected_authorization_id,
+        Some(authorization.operation().unsigned.governance_op_id));
+    assert_eq!(authorization.operation().unsigned.id_body.action_schema_version, 2);
+    let target = source.bundle().authorized_target().unwrap();
+    assert_eq!(target.signing_public_key, fixture.new_device().signing_key().public_key());
+    assert_eq!(target.encryption_public_key, fixture.new_device().encryption_key().public_key());
+    assert_eq!(target.iroh_endpoint_id, fixture.transcript().offer.initiator_endpoint_id);
 }
 
 #[test]
