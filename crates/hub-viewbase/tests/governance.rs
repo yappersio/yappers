@@ -1029,10 +1029,7 @@ fn activation_rejects_wrong_key_wrong_authorization_and_frozen_causal_past() {
 
 #[test]
 fn activation_requires_ancestry_and_cannot_be_a_root_action_or_sign_other_actions() {
-    use hub_core::{
-        codec::decode_canonical_body,
-        governance::DeviceActivatedPayload,
-    };
+    use hub_core::{codec::decode_canonical_body, governance::DeviceActivatedPayload};
     let fixture = Fixture::new();
     let (joiner, nodes) = pending_and_activation(&fixture);
     let payload: DeviceActivatedPayload =
