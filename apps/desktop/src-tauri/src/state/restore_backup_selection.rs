@@ -219,6 +219,25 @@ mod tests {
             hub_app::InitialVaultProtector::Password(&password),
         ).unwrap().pending().unwrap().account_id;
         *state.account.lock().unwrap() = StartupAccount::Restoring(owner);
+        assert!(state.app_password_keys_sealed());
+        assert!(matches!(
+            state
+                .prepare_restore_backup(encode_id(owner.as_bytes()))
+                .await,
+            Err(Error {
+                code: "account_export_waiting_unlock"
+            })
+        ));
+        let unlocked = state
+            .app_unlock("restore-selection-binding".to_owned())
+            .await
+            .unwrap();
+        assert!(matches!(
+            unlocked,
+            crate::state::app_lock::AppUnlock::Unlocked { .. }
+        ));
+        assert!(!state.app_password_keys_sealed());
+        assert!(!state.app_lock_status().unwrap().locked);
         let binding = state
             .prepare_restore_backup(encode_id(owner.as_bytes()))
             .await
