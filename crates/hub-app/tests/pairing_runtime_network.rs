@@ -731,38 +731,104 @@ async fn account_network_approves_pairing_without_changing_endpoint_identity() {
         };
         // The delivery report identifies the immutable pending-era install;
         // the reconciled runtime identifies the subsequently accepted ACT.
-        let installed = joiner.store().pairing_bootstraps()
-            .get(approved.bootstrap.account_id).unwrap().unwrap();
-        assert_eq!(installed.bundle.manifest.manifest_id, approved.bootstrap.manifest_id);
-        assert_eq!(installed.bundle.authorization_operation_id, approved.bootstrap.authorization_operation_id);
-        assert_eq!(installed.bundle.authorization_operation.unsigned.id_body.action_schema_version, 2);
-        assert!(installed.bundle.manifest.id_body.active_devices.as_slice().iter()
-            .all(|entry| entry.device_id != qr.offer.initiator_device_id));
+        let installed = joiner
+            .store()
+            .pairing_bootstraps()
+            .get(approved.bootstrap.account_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            installed.bundle.manifest.manifest_id,
+            approved.bootstrap.manifest_id
+        );
+        assert_eq!(
+            installed.bundle.authorization_operation_id,
+            approved.bootstrap.authorization_operation_id
+        );
+        assert_eq!(
+            installed
+                .bundle
+                .authorization_operation
+                .unsigned
+                .id_body
+                .action_schema_version,
+            2
+        );
+        assert!(
+            installed
+                .bundle
+                .manifest
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .all(|entry| entry.device_id != qr.offer.initiator_device_id)
+        );
         let target = installed.bundle.authorized_target().unwrap();
         assert_eq!(target.signing_public_key, qr.offer.signing_public_key);
         assert_eq!(target.encryption_public_key, qr.offer.encryption_public_key);
         assert_eq!(target.iroh_endpoint_id, qr.offer.initiator_endpoint_id);
-        let original_hash = hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(&installed.bundle).unwrap();
-        let authority = approver.current_manifest_authority(approved.bootstrap.account_id).unwrap();
+        let original_hash =
+            hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(&installed.bundle).unwrap();
+        let authority = approver
+            .current_manifest_authority(approved.bootstrap.account_id)
+            .unwrap();
         assert_eq!(authority.manifest().manifest_id, current_manifest_id);
-        assert_eq!(supervisor.authority_manifest_id(), Some(current_manifest_id));
+        assert_eq!(
+            supervisor.authority_manifest_id(),
+            Some(current_manifest_id)
+        );
         assert_ne!(approved.bootstrap.manifest_id, current_manifest_id);
-        let generation = authority.governance().reduction().devices.iter()
-            .find(|device| device.device_id == approved.bootstrap.device_id).unwrap()
-            .generations.last().unwrap();
+        let generation = authority
+            .governance()
+            .reduction()
+            .devices
+            .iter()
+            .find(|device| device.device_id == approved.bootstrap.device_id)
+            .unwrap()
+            .generations
+            .last()
+            .unwrap();
         assert!(generation.active);
         assert!(!generation.pending);
-        assert_eq!(generation.selected_authorization_id, Some(approved.bootstrap.authorization_operation_id));
+        assert_eq!(
+            generation.selected_authorization_id,
+            Some(approved.bootstrap.authorization_operation_id)
+        );
         let activation_id = generation.activation_id.unwrap();
-        let activation = approver.store().governance().get(approved.bootstrap.account_id, activation_id).unwrap().unwrap();
-        assert_eq!(joiner.store().governance().get(approved.bootstrap.account_id, activation_id).unwrap(), Some(activation.clone()));
-        let payload = hub_core::codec::decode_canonical_body::<hub_core::governance::DeviceActivatedPayload>(
-            activation.unsigned.id_body.action_payload.as_slice(),
-        ).unwrap();
-        assert_eq!(payload.authorization_op_id, approved.bootstrap.authorization_operation_id);
+        let activation = approver
+            .store()
+            .governance()
+            .get(approved.bootstrap.account_id, activation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            joiner
+                .store()
+                .governance()
+                .get(approved.bootstrap.account_id, activation_id)
+                .unwrap(),
+            Some(activation.clone())
+        );
+        let payload = hub_core::codec::decode_canonical_body::<
+            hub_core::governance::DeviceActivatedPayload,
+        >(activation.unsigned.id_body.action_payload.as_slice())
+        .unwrap();
+        assert_eq!(
+            payload.authorization_op_id,
+            approved.bootstrap.authorization_operation_id
+        );
         assert_eq!(payload.bootstrap_hash, original_hash);
-        assert_eq!(approver.prepared_local_hub_card(hub_core::time::unix_now_ms().unwrap()).unwrap().unwrap()
-            .card().unsigned.manifest_id, current_manifest_id);
+        assert_eq!(
+            approver
+                .prepared_local_hub_card(hub_core::time::unix_now_ms().unwrap())
+                .unwrap()
+                .unwrap()
+                .card()
+                .unsigned
+                .manifest_id,
+            current_manifest_id
+        );
         assert_eq!(supervisor.restart_count(), 0);
         assert_eq!(supervisor.endpoint_addr().unwrap().id, endpoint_before);
 
@@ -770,13 +836,33 @@ async fn account_network_approves_pairing_without_changing_endpoint_identity() {
         assert_eq!(joined.identity.kind(), LocalIdentityKind::Paired);
         assert_eq!(joined.identity.account_id(), approved.bootstrap.account_id);
         assert_eq!(joined.identity.device_id(), approved.bootstrap.device_id);
-        assert_eq!(joined.identity.device_generation(), approved.bootstrap.device_generation);
+        assert_eq!(
+            joined.identity.device_generation(),
+            approved.bootstrap.device_generation
+        );
         assert_eq!(joined.catch_up.ready.ready_manifest_id, current_manifest_id);
-        assert_eq!(joined.catch_up.ready.writer_authority.manifest_id(), Some(current_manifest_id));
-        assert_eq!(joiner.current_manifest_authority(approved.bootstrap.account_id).unwrap().manifest(), authority.manifest());
-        let finished = joiner.store().pairing_bootstraps().get(approved.bootstrap.account_id).unwrap().unwrap();
+        assert_eq!(
+            joined.catch_up.ready.writer_authority.manifest_id(),
+            Some(current_manifest_id)
+        );
+        assert_eq!(
+            joiner
+                .current_manifest_authority(approved.bootstrap.account_id)
+                .unwrap()
+                .manifest(),
+            authority.manifest()
+        );
+        let finished = joiner
+            .store()
+            .pairing_bootstraps()
+            .get(approved.bootstrap.account_id)
+            .unwrap()
+            .unwrap();
         assert_eq!(finished.bundle, installed.bundle);
-        assert_eq!(hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(&finished.bundle).unwrap(), original_hash);
+        assert_eq!(
+            hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(&finished.bundle).unwrap(),
+            original_hash
+        );
 
         supervisor.shutdown().await.unwrap();
         mailbox.close().await;
