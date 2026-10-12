@@ -104,7 +104,7 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
             )
             .await
             .unwrap();
-        let joined_device = {
+        let (joined_device, authorization_operation_id) = {
             let approval = approver.pairing_approval();
             let received = approval
                 .request_authorization(
@@ -119,7 +119,11 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
                 .authorize_with_root(approver.unlock_local_root_windows().unwrap(), ceremony)
                 .unwrap();
             approver.activate_local_account().unwrap().unwrap();
-            authorized.device_id()
+            let authority = approver.current_manifest_authority(account_id).unwrap();
+            let operation_id = authority.governance().reduction().devices.iter()
+                .find(|device| device.device_id == authorized.device_id()).unwrap()
+                .generations.last().unwrap().selected_authorization_id.unwrap();
+            (authorized.device_id(), operation_id)
         };
         assert_eq!(joined_device, qr.offer.initiator_device_id);
 
@@ -128,15 +132,29 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
         crash(approver);
 
         let approver = reopen(approver_directory.path()).await;
-        // The account lists the device, and nothing shows it was ever seen: no account document
-        // synced with it and nothing it wrote.
-        assert_eq!(
-            approver
-                .project_ready_account(account_id, wall_ms())
-                .unwrap()
-                .unseen_devices,
-            vec![(joined_device, qr.offer.proposed_device_generation)],
-        );
+        // The root approval survived, but no machine installed and activated it.
+        // Pending devices are not members of the active-but-unseen projection.
+        let projection = approver.project_ready_account(account_id, wall_ms()).unwrap();
+        assert!(projection.unseen_devices.is_empty());
+        let authority = approver.current_manifest_authority(account_id).unwrap();
+        let device = authority.governance().reduction().devices.iter()
+            .find(|device| device.device_id == joined_device).expect("durable pending device");
+        assert_eq!(device.generations.len(), 1);
+        let generation = &device.generations[0];
+        assert_eq!(generation.device_generation, qr.offer.proposed_device_generation);
+        assert_eq!(generation.selected_authorization_id, Some(authorization_operation_id));
+        assert!(generation.pending);
+        assert!(!generation.active);
+        assert_eq!(generation.activation_id, None);
+        let authorization = generation.authorization.as_ref().expect("selected root authorization");
+        assert_eq!(authorization.signing_public_key, qr.offer.signing_public_key);
+        assert_eq!(authorization.encryption_public_key, qr.offer.encryption_public_key);
+        assert_eq!(authorization.iroh_endpoint_id, qr.offer.initiator_endpoint_id);
+        let operation = approver.store().governance().get(account_id, authorization_operation_id).unwrap()
+            .expect("durable exact authorization operation");
+        assert_eq!(operation.unsigned.id_body.action_schema_version, 2);
+        assert!(authority.manifest().id_body.active_devices.as_slice().iter()
+            .all(|entry| entry.device_id != joined_device));
         let mut supervisor = AccountNetworkSupervisor::start(
             Arc::clone(&approver),
             EndpointMode::LocalOnly,
