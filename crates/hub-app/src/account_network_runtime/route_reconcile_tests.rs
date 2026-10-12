@@ -1221,3 +1221,40 @@ async fn ended_peers_that_cannot_retire_are_never_handed_to_retirement() {
     runtime.shutdown().await.unwrap();
     mailbox.close().await;
 }
+
+/// SW-26 (seed 3): a failed route pass leaves its pending peers in place for
+/// the supervisor's failure backoff. It must not wake the next pass at once:
+/// with an account view that could not be rebuilt, that wake retried the
+/// rebuild every ~30 ms for the rest of the run.
+#[tokio::test]
+async fn a_failed_route_pass_leaves_its_retry_to_the_failure_backoff() {
+    let mut fixture = Fixture::new();
+    fixture.unrouted = true;
+    fixture.grow(1);
+    let local = fixture.identity.account_id();
+    let peer = fixture.peers[0].root.account_id();
+    let (mut runtime, mailbox) = start_fixture(&fixture).await;
+    fixture.app.notify_network_route_peer_changed(local, peer);
+    let mut notices = fixture.app.subscribe_state_invalidations();
+    {
+        let _forced =
+            crate::account_network_runtime::force_candidate_changed_through_route_rebuild_limit(
+                local,
+            );
+        runtime.reconcile_routes().await.unwrap_err();
+    }
+    assert!(fixture.app.network_route_changes.has_pending(local));
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    while let Ok(notice) = notices.try_recv() {
+        assert!(
+            !notice
+                .scopes
+                .as_slice()
+                .contains(&crate::StateInvalidationScope::NetworkRoutes),
+            "a failed pass woke the next route pass at once"
+        );
+    }
+    runtime.reconcile_routes().await.unwrap();
+    runtime.shutdown().await.unwrap();
+    mailbox.close().await;
+}

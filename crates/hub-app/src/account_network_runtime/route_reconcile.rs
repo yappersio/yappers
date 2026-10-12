@@ -315,7 +315,11 @@ pub(super) async fn reconcile(
 ) -> Result<AccountNetworkReconcileReport, AccountNetworkRuntimeError> {
     let result = reconcile_inner(runtime).await;
     let local = runtime.identity().account_id();
-    runtime.route_reconcile.wake_next(&runtime.app, local);
+    // SW-26: a failed pass leaves its pending peers in place; the supervisor's
+    // failure backoff asks for the next pass. Waking now would retry at once.
+    if result.is_ok() {
+        runtime.route_reconcile.wake_next(&runtime.app, local);
+    }
     result
 }
 
