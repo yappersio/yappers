@@ -664,23 +664,22 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
     );
 
     let mut wrong_source_bundle = fixture.bundle.clone();
-    let wrong_source = wrong_source_bundle
-        .manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| entry.device_id == fixture.initiator.device_id())
-        .unwrap();
+    let wrong_source = wrong_source_bundle.authorized_target().unwrap();
     wrong_source_bundle.source_device_id = wrong_source.device_id;
     wrong_source_bundle.source_device_generation = wrong_source.device_generation;
     wrong_source_bundle.source_endpoint_id = wrong_source.iroh_endpoint_id;
     wrong_source_bundle.source_route = None;
-    let wrong_source_hash = derive_pairing_bootstrap_hash(&wrong_source_bundle).unwrap();
+    // The pending requester is authorized to receive this bootstrap, but cannot
+    // serve it. Its selector comes from the selected authorization, not membership.
+    assert_eq!(
+        wrong_source_bundle.validate_shape(),
+        Err(hub_core::pairing_bootstrap::PairingBootstrapShapeError::InvalidSourceBinding)
+    );
+    assert!(derive_pairing_bootstrap_hash(&wrong_source_bundle).is_err());
     assert!(
         verify_account_governance_pages_for_bootstrap(
             &wrong_source_bundle,
-            wrong_source_hash,
+            envelope.bootstrap_hash,
             &request,
             std::slice::from_ref(&page),
         )
