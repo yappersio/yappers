@@ -482,6 +482,11 @@ async fn sweep(
                         ));
                         report.retryable += 1;
                     } else {
+                        tracing::warn!(
+                            error = state.last_error.as_deref().unwrap_or_default(),
+                            "relationship publication: the marker page failed fatally; recovery \
+                             waits for a restart"
+                        );
                         state.account_retry = None;
                         state.account_fatal = true;
                         state.degraded = true;
@@ -542,6 +547,14 @@ async fn sweep(
                     report.retryable += 1;
                 }
                 WorkResult::Fatal(error) => {
+                    // SW-26: a fatal marker holds its publication gate, which refuses every
+                    // ordinary account-view rebuild until a restart; say so once.
+                    tracing::warn!(
+                        ?packet_id,
+                        %error,
+                        "relationship publication: recovery failed fatally; the marker waits \
+                         for a restart"
+                    );
                     state.retries.remove(&packet_id);
                     state.fatal_markers.insert(packet_id);
                     state.last_error = Some(error);
