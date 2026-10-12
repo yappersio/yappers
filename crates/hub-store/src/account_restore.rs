@@ -1995,10 +1995,12 @@ mod tests {
         )
         .unwrap();
         let manifest = complete.authority_snapshot().unwrap().manifest().clone();
+        let mut commitment_evidence = fixture.governance.clone();
+        commitment_evidence.sort_by_key(|operation| operation.unsigned.governance_op_id);
         let commitment =
             hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
                 &manifest,
-                &fixture.governance,
+                &commitment_evidence,
             )
             .unwrap();
         let child = pending_word_authorization(
@@ -2009,12 +2011,12 @@ mod tests {
             manifest.id_body.governance_heads.clone(),
             fixture
                 .governance
-                .last()
+                .iter()
+                .map(|operation| operation.unsigned.id_body.logical_height)
+                .max()
                 .unwrap()
-                .unsigned
-                .id_body
-                .logical_height
-                + 1,
+                .checked_add(1)
+                .unwrap(),
         );
         let activation = word_activation(&sibling, &child, &commitment);
         fixture.governance.push(child.clone());
