@@ -183,15 +183,24 @@ async fn running_network_rearms_contact_after_interrupted_peer_refresh() {
 #[derive(Debug)]
 struct FirstPrepareRendezvous {
     barrier: Arc<tokio::sync::Barrier>,
+    entered: std::sync::atomic::AtomicBool,
 }
 
 impl FirstPrepareRendezvous {
     fn new(barrier: Arc<tokio::sync::Barrier>) -> Self {
-        Self { barrier }
+        Self {
+            barrier,
+            entered: std::sync::atomic::AtomicBool::new(false),
+        }
     }
 
     async fn wait(&self) {
-        self.barrier.wait().await;
+        // Only the initial preparations must precede either outgoing adoption.
+        // Claim before awaiting: cancellation leaves the counted barrier arrival
+        // in place, and a retry must not join a new unmatched generation.
+        if !self.entered.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            self.barrier.wait().await;
+        }
     }
 }
 
