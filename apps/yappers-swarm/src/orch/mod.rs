@@ -2,6 +2,7 @@
 //! drives the plan ([`exec`]), waits for convergence, verifies every view
 //! ([`verify`]) and writes `target/swarm/<run-id>/` with the report.
 
+mod chaos;
 mod exec;
 mod faults;
 mod ledger;
@@ -53,6 +54,12 @@ pub struct SwarmArgs {
     /// pairing and backup faults, each with its own verdict.
     #[arg(long)]
     pub faults: bool,
+    /// The chaos preset: 12 people on 24 devices make seeded random
+    /// decisions for 35 minutes while scheduled offline/online episodes
+    /// take devices and accounts away; every returning device must catch
+    /// up within a deadline.
+    #[arg(long)]
+    pub chaos: bool,
     /// A JSON file merged over the preset (see docs/operations/bot-swarm.md).
     #[arg(long)]
     pub config: Option<PathBuf>,
@@ -166,6 +173,8 @@ struct Run {
     spam: Option<Arc<spam::Spam>>,
     /// The fault schedule, when `faults.enabled`.
     faults: Option<Arc<faults::Faults>>,
+    /// The chaos episodes, when `chaos.enabled`.
+    chaos: Option<Arc<chaos::Chaos>>,
 }
 
 #[derive(Default)]
@@ -195,6 +204,8 @@ async fn run(args: SwarmArgs) -> ExitCode {
         Config::merged(Config::spam_smoke(), overrides)
     } else if args.faults {
         Config::merged(Config::faults(), overrides)
+    } else if args.chaos {
+        Config::merged(Config::chaos(), overrides)
     } else {
         Config::load(args.smoke, overrides)
     };
@@ -220,6 +231,11 @@ async fn run(args: SwarmArgs) -> ExitCode {
         let adjusted = faults::plan::adjust_main_plan(&mut plan, &fault_plan);
         (fault_plan, adjusted)
     });
+    // The chaos schedule writes its actions into the main plan.
+    let chaos_plan = config
+        .chaos
+        .enabled
+        .then(|| chaos::plan::generate(&config, &mut plan));
     let spam_plan = config
         .spam
         .enabled
@@ -232,6 +248,8 @@ async fn run(args: SwarmArgs) -> ExitCode {
             "spam-smoke"
         } else if args.faults {
             "faults"
+        } else if args.chaos {
+            "chaos"
         } else if args.smoke {
             "smoke"
         } else {
@@ -267,6 +285,24 @@ async fn run(args: SwarmArgs) -> ExitCode {
                 .join(", "),
             fault_plan.devices().len(),
             adjusted.len()
+        );
+    }
+    if let Some(chaos_plan) = &chaos_plan {
+        write_json(&run_dir.join("chaos-plan.json"), chaos_plan);
+        let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+        for episode in &chaos_plan.episodes {
+            *kinds.entry(episode.kind.as_str()).or_default() += 1;
+        }
+        println!(
+            "chaos: {} episodes ({}), {} planned actions, {} main-plan changes",
+            chaos_plan.episodes.len(),
+            kinds
+                .iter()
+                .map(|(kind, count)| format!("{count} {kind}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            chaos_plan.actions.len(),
+            chaos_plan.main_plan_changes.len()
         );
     }
     if let Some(spam_plan) = &spam_plan {
@@ -430,6 +466,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
             log.clone(),
         )
     });
+    let chaos = chaos_plan.map(|chaos_plan| chaos::Chaos::new(config.clone(), chaos_plan));
     let run = Arc::new(Run {
         config: config.clone(),
         plan: plan.clone(),
@@ -442,6 +479,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
         outcome: Mutex::new(Outcome::default()),
         spam,
         faults,
+        chaos,
     });
     let exec = Exec::new(config, plan, Arc::clone(&fleet), Arc::clone(&ledger), log);
     let interrupted = tokio::select! {
@@ -541,10 +579,19 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
         }
         _ => None,
     };
+    // So do the chaos episodes, on the activity window's clock.
+    let chaos_run = run
+        .chaos
+        .as_ref()
+        .map(|chaos| tokio::spawn(Arc::clone(chaos).run(Arc::clone(exec))));
     exec.activity().await;
     if let Some(faults_run) = faults_run {
         phase("faults");
         let _ = faults_run.await;
+    }
+    if let Some(chaos_run) = chaos_run {
+        phase("chaos");
+        let _ = chaos_run.await;
     }
     if let (Some(spam), Some(setup)) = (&run.spam, spam_setup) {
         let _ = setup.await;
@@ -715,6 +762,12 @@ async fn converge(run: &Arc<Run>, _exec: &Arc<Exec>) {
     outcome.rounds = rounds;
     outcome.verification = verification;
     drop(outcome);
+    // Whether the devices that missed their catch-up deadline matched in
+    // the end.
+    if let Some(chaos) = &run.chaos {
+        let ledger = ledger::lock(&run.ledger);
+        chaos.end_check(&ledger, &dumps);
+    }
     // The dumps stay for the file round's final verification.
     *DUMPS
         .lock()
@@ -1014,6 +1067,14 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
     extra.extend(voice_findings);
     write_json(&run.run_dir.join("voice.json"), &voice_report);
     let ledger = ledger::lock(&run.ledger);
+    // The chaos episodes' findings are the run's.
+    let chaos_report = run
+        .chaos
+        .as_ref()
+        .map(|chaos| chaos::analysis::analyze(chaos, &ledger));
+    if let Some(chaos_report) = &chaos_report {
+        extra.extend(chaos_report.findings.iter().cloned());
+    }
     let (mut pass, mut json_report, mut markdown) = report::build(&report::ReportInput {
         config: &run.config,
         plan: &run.plan,
@@ -1051,6 +1112,19 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
         write_json(&run.run_dir.join("faults-ledger.json"), &faults.records());
         for fault in &faults_report.faults {
             println!("[{}] fault {}: {}", clock(), fault.kind, fault.verdict);
+        }
+    }
+    if let (Some(chaos), Some(chaos_report)) = (&run.chaos, &chaos_report) {
+        chaos::analysis::attach(chaos_report, &mut pass, &mut json_report, &mut markdown);
+        write_json(&run.run_dir.join("chaos-ledger.json"), &chaos.records());
+        for episode in &chaos_report.episodes {
+            println!(
+                "[{}] chaos {} {}: {}",
+                clock(),
+                episode.id,
+                episode.kind,
+                episode.verdict
+            );
         }
     }
     write_json(&run.run_dir.join("ledger.json"), &*ledger);
