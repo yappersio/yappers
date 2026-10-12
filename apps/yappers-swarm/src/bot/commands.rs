@@ -92,6 +92,17 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "space_channels" => Ok(to_json(
             &bot.state.scoped_space_channels(a.str("spaceId")?).await?,
         )?),
+        // An open text channel, as the channel dialog creates one.
+        "create_channel" => Ok(to_json(
+            &bot.state
+                .scoped_create_channel(
+                    a.str("spaceId")?,
+                    a.str("name")?,
+                    ScopedChannelAccessChoice::Open,
+                    None,
+                )
+                .await?,
+        )?),
         "invite_link" => Ok(to_json(
             &bot.state
                 .scoped_create_invite_link(a.str("spaceId")?, a.str("targetAccountId")?)

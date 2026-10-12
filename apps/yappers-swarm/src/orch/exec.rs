@@ -17,9 +17,10 @@ use tokio::{sync::Semaphore, time::Instant};
 
 use super::{
     ledger::{
-        self, AccountRecord, ActionRecord, BlockRecord, ChangeRecord, ChurnRecord, EventLog,
-        FileRecord, FriendRecord, ItemRecord, MemberRecord, PairingRecord, PrefetchRecord,
-        ProcessIncident, PropagationRecord, SharedLedger, SpaceRecord, VoiceCensus, VoiceSegment,
+        self, AccountRecord, ActionRecord, BlockRecord, ChangeRecord, ChurnRecord, CreatedChannel,
+        EventLog, FileRecord, FriendRecord, ItemRecord, MemberRecord, PairingRecord,
+        PrefetchRecord, ProcessIncident, PropagationRecord, SharedLedger, SpaceRecord, VoiceCensus,
+        VoiceSegment,
     },
     plan::{
         Plan, PlanAccount, PlanBlock, PlanChurn, PlanDm, PlanEdit, PlanFile, PlanFriendship,
@@ -1398,7 +1399,18 @@ impl Exec {
         *self.t0.get().expect("activity started")
     }
 
-    async fn at(&self, offset_ms: u64) {
+    /// The activity window's start, once it began.
+    pub async fn activity_started(&self) -> Instant {
+        loop {
+            if let Some(t0) = self.t0.get() {
+                return *t0;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Waits until `offset_ms` into the activity window.
+    pub async fn at(&self, offset_ms: u64) {
         tokio::time::sleep_until(self.t0() + Duration::from_millis(offset_ms)).await;
     }
 
@@ -1717,7 +1729,7 @@ impl Exec {
             Followup::Delete => (
                 "delete",
                 dm.from.clone(),
-                dm.device_pref,
+                dm.delete_device_pref.unwrap_or(dm.device_pref),
                 "delete_dm",
                 json!({ "peer": recipient_id, "nonce": dm.nonce }),
                 None,
@@ -1741,7 +1753,7 @@ impl Exec {
                     None,
                 )
             }
-            Followup::Pin => return,
+            Followup::Pin(_) => return,
         };
         let started = now_ms();
         let result = self
@@ -1898,7 +1910,7 @@ impl Exec {
             followups.push((reaction.at_ms, Followup::React(reaction.clone())));
         }
         for pin in space.pins.iter().filter(|pin| pin.message == message.key) {
-            followups.push((pin.at_ms, Followup::Pin));
+            followups.push((pin.at_ms, Followup::Pin(pin.device_pref.unwrap_or(0))));
         }
         followups.sort_by_key(|(at, _)| *at);
         for (at, followup) in followups {
@@ -1940,7 +1952,7 @@ impl Exec {
             Followup::Delete => (
                 "delete",
                 message.author.clone(),
-                message.device_pref,
+                message.delete_device_pref.unwrap_or(message.device_pref),
                 "delete_space",
                 base.clone(),
                 None,
@@ -1957,10 +1969,10 @@ impl Exec {
                 None,
                 None,
             ),
-            Followup::Pin => (
+            Followup::Pin(pref) => (
                 "pin",
                 space.owner.clone(),
-                0,
+                *pref,
                 "pin_space",
                 base.clone(),
                 None,
@@ -2001,27 +2013,36 @@ impl Exec {
         );
     }
 
-    /// The role change, the kick and the leave of one Space, at their times.
+    /// The role changes, the kick, the leave and the new channels of one
+    /// Space, at their times (at equal times in that order).
     async fn run_space_governance(&self, space: &PlanSpace) {
-        let mut events: Vec<(u64, u8)> = Vec::new();
+        const ROLE: u8 = 0;
+        const KICK: u8 = 1;
+        const LEAVE: u8 = 2;
+        const CHANNEL: u8 = 3;
+        let mut events: Vec<(u64, u8, usize)> = Vec::new();
         for (index, role) in space.roles.iter().enumerate() {
-            events.push((role.at_ms, u8::try_from(index).unwrap_or(0)));
+            events.push((role.at_ms, ROLE, index));
         }
         if let Some(kick) = &space.kick {
-            events.push((kick.at_ms, 200));
+            events.push((kick.at_ms, KICK, 0));
         }
         if let Some(leave) = &space.leave {
-            events.push((leave.at_ms, 201));
+            events.push((leave.at_ms, LEAVE, 0));
+        }
+        for (index, channel) in space.new_channels.iter().enumerate() {
+            events.push((channel.at_ms, CHANNEL, index));
         }
         events.sort_unstable();
-        for (at, which) in events {
+        for (at, which, index) in events {
             self.at(at).await;
             let Some(space_id) = self.space_id(&space.id) else {
                 return;
             };
             match which {
-                200 | 201 => {
-                    let removal = if which == 200 {
+                CHANNEL => self.create_channel(space, &space_id, index).await,
+                KICK | LEAVE => {
+                    let removal = if which == KICK {
                         space.kick.as_ref()
                     } else {
                         space.leave.as_ref()
@@ -2037,10 +2058,10 @@ impl Exec {
                         space,
                         &space_id,
                         &removal.account,
-                        if which == 200 { "kick" } else { "leave" },
+                        if which == KICK { "kick" } else { "leave" },
                     )
                     .await;
-                    let (kind, actor, cmd, args) = if which == 200 {
+                    let (kind, actor, cmd, args) = if which == KICK {
                         (
                             "kick",
                             space.owner.clone(),
@@ -2080,8 +2101,8 @@ impl Exec {
                             );
                     }
                 }
-                index => {
-                    let Some(role) = space.roles.get(index as usize) else {
+                _ => {
+                    let Some(role) = space.roles.get(index) else {
                         continue;
                     };
                     if !self.is_member_now(space, &role.target) {
@@ -2131,6 +2152,37 @@ impl Exec {
                     }
                 }
             }
+        }
+    }
+
+    /// Creates `space`'s new text channel `index` from an owner device and
+    /// records its id, so every member device is expected to list it.
+    async fn create_channel(&self, space: &PlanSpace, space_id: &str, index: usize) {
+        let Some(channel) = space.new_channels.get(index) else {
+            return;
+        };
+        let created = self
+            .act(Act {
+                kind: "create_channel",
+                key: &space.id,
+                account: &space.owner,
+                pref: 0,
+                device: None,
+                cmd: "create_channel",
+                args: json!({ "spaceId": space_id, "name": channel.name }),
+                timeout: self.command_timeout(),
+                retry: Retry::Never,
+            })
+            .await;
+        if let Ok(done) = created
+            && let Some(channel_id) = done.answer.result["channelId"].as_str()
+            && let Some(record) = ledger::lock(&self.ledger).spaces.get_mut(&space.id)
+        {
+            record.created_channels.push(CreatedChannel {
+                name: channel.name.clone(),
+                channel_id: channel_id.to_owned(),
+                at: done.answer.finished_ms,
+            });
         }
     }
 
@@ -2440,22 +2492,45 @@ impl Exec {
             planned_at_ms: churn.at_ms,
             ..ChurnRecord::default()
         };
-        let Some(slot) = self.fleet.slot(&churn.device) else {
+        if self.fleet.slot(&churn.device).is_none() {
             return;
-        };
-        if !slot.is_online() {
-            record.skipped = Some("not_online".to_owned());
+        }
+        if !self.take_down(&mut record).await {
             ledger::lock(&self.ledger).churn.push(record);
             return;
         }
+        tokio::time::sleep(Duration::from_millis(churn.down_ms)).await;
+        self.bring_up(&mut record).await;
+        ledger::lock(&self.ledger).churn.push(record);
+    }
+
+    /// Takes `record.device` down by `record.mode` (`kill`: TerminateProcess
+    /// or kill -9; else a graceful quit) and notes when; false, noted as
+    /// skipped, when it was not online.
+    pub async fn take_down(&self, record: &mut ChurnRecord) -> bool {
+        let Some(slot) = self.fleet.slot(&record.device) else {
+            return false;
+        };
+        if !slot.is_online() {
+            record.skipped = Some("not_online".to_owned());
+            return false;
+        }
         record.down_at = Some(now_ms());
-        self.log.write(&json!({ "at": now_ms(), "event": "churn_down", "device": churn.device, "mode": churn.mode }));
-        if churn.mode == "kill" {
+        self.log.write(&json!({ "at": now_ms(), "event": "churn_down", "device": record.device, "mode": record.mode }));
+        if record.mode == "kill" {
             self.fleet.kill(&slot).await;
         } else {
             self.fleet.quit(&slot, Duration::from_secs(30)).await;
         }
-        tokio::time::sleep(Duration::from_millis(churn.down_ms)).await;
+        true
+    }
+
+    /// Starts `record.device` again on its data directory and waits for its
+    /// ready event (up to `timeouts.startup_s`), noting both times.
+    pub async fn bring_up(&self, record: &mut ChurnRecord) {
+        let Some(slot) = self.fleet.slot(&record.device) else {
+            return;
+        };
         record.restart_at = Some(now_ms());
         if let Err(error) = self.fleet.start(&slot).await {
             record.skipped = Some(format!("restart failed: {error}"));
@@ -2466,8 +2541,7 @@ impl Exec {
         {
             record.ready_at = Some(now_ms());
         }
-        self.log.write(&json!({ "at": now_ms(), "event": "churn_up", "device": churn.device, "ready": record.ready_at.is_some() }));
-        ledger::lock(&self.ledger).churn.push(record);
+        self.log.write(&json!({ "at": now_ms(), "event": "churn_up", "device": record.device, "ready": record.ready_at.is_some() }));
     }
 
     // -- Voice ----------------------------------------------------------------
@@ -2912,7 +2986,8 @@ enum Followup {
     Edit(PlanEdit),
     Delete,
     React(PlanReaction),
-    Pin,
+    /// By the owner, from this device of it first.
+    Pin(u32),
 }
 
 #[allow(clippy::too_many_arguments)]

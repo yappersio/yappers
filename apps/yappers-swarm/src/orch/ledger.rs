@@ -88,7 +88,20 @@ pub struct SpaceRecord {
     pub prefetched: Vec<PrefetchRecord>,
     /// Voice channel ids by name.
     pub voice_channels: BTreeMap<String, String>,
+    /// Text channels the owner created during the activity window.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub created_channels: Vec<CreatedChannel>,
     pub error: Option<String>,
+}
+
+/// A text channel created during the activity window (`--chaos`).
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedChannel {
+    pub name: String,
+    pub channel_id: String,
+    /// When the owner's device answered.
+    pub at: u64,
 }
 
 /// One member device's fetch of a removed author's file, made just before

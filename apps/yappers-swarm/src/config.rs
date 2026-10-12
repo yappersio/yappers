@@ -6,8 +6,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod chaos;
 pub mod faults;
 pub mod spam;
+pub use chaos::ChaosConfig;
 pub use faults::FaultsConfig;
 pub use spam::SpamConfig;
 
@@ -35,6 +37,10 @@ pub struct Config {
     /// The fault schedule (`config::faults`), off unless `--faults` or a
     /// configuration turns it on.
     pub faults: FaultsConfig,
+    /// Random activity and offline/online episodes with catch-up checks
+    /// (`config::chaos`), off unless `--chaos` or a configuration turns them
+    /// on.
+    pub chaos: ChaosConfig,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -323,6 +329,7 @@ impl Default for Config {
             voice: VoiceConfig::default(),
             spam: SpamConfig::default(),
             faults: FaultsConfig::default(),
+            chaos: ChaosConfig::default(),
         }
     }
 }
@@ -546,6 +553,48 @@ impl Config {
         config
     }
 
+    /// The chaos preset (`--chaos`): 12 people on 24 devices (5 with three
+    /// paired devices, 2 with two accounts, 5 on one device), 4 Spaces, a
+    /// 35-minute activity window of seeded random actions from every online
+    /// device instead of the fixed DM and channel counts, and the episodes
+    /// with their catch-up checks in place of churn. Voice and the block
+    /// flow are off.
+    #[must_use]
+    pub fn chaos() -> Self {
+        let mut config = Self {
+            people: PeopleConfig {
+                multi_device: 5,
+                devices_per_multi: 3,
+                two_accounts: 2,
+                single: 5,
+            },
+            ..Self::default()
+        };
+        config.chaos.enabled = true;
+        config.friends.per_account = 4.0;
+        config.friends.declines = 1;
+        config.friends.late_share = 0.15;
+        config.friends.block_unblock = false;
+        // The random activity replaces the fixed traffic and governance.
+        config.dms.messages = 0;
+        config.dms.attachment_max_bytes = 4 * 1024 * 1024;
+        config.spaces.count = 4;
+        config.spaces.extra_channels_max = 1;
+        config.spaces.member_share = 0.6;
+        config.spaces.late_join_share = 0.2;
+        config.spaces.messages = 0;
+        config.spaces.pins_per_space = 0;
+        config.spaces.role_changes = 0;
+        config.spaces.kicks = 0;
+        config.spaces.leaves = 0;
+        config.activity.duration_s = 2_100;
+        config.activity.max_concurrent_actions = 12;
+        config.churn.enabled = false;
+        config.voice.enabled = false;
+        config.convergence.timeout_s = 300;
+        config
+    }
+
     /// The preset (`smoke` or the default), with `overrides` merged over it.
     pub fn load(smoke: bool, overrides: Option<Value>) -> Result<Self, String> {
         let base = if smoke {
@@ -624,5 +673,27 @@ mod tests {
         .unwrap();
         assert_eq!(merged.spam.raid.ban_after, 5);
         assert!(merged.spam.enabled);
+    }
+
+    #[test]
+    fn chaos_is_off_except_in_its_preset() {
+        assert!(!Config::default().chaos.enabled);
+        assert!(!Config::smoke().chaos.enabled);
+        assert!(!Config::faults().chaos.enabled);
+        let chaos = Config::chaos();
+        assert!(chaos.chaos.enabled);
+        assert!(!chaos.churn.enabled);
+        let people = &chaos.people;
+        let devices = people.multi_device * people.devices_per_multi
+            + people.two_accounts * 2
+            + people.single;
+        assert_eq!(devices, 24);
+        let merged = Config::merged(
+            Config::chaos(),
+            Some(serde_json::json!({ "chaos": { "catch_up_deadline_s": 60 } })),
+        )
+        .unwrap();
+        assert_eq!(merged.chaos.catch_up_deadline_s, 60);
+        assert!(merged.chaos.enabled);
     }
 }

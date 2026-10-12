@@ -149,6 +149,18 @@ pub struct PlanSpace {
     pub kick: Option<PlanRemoval>,
     pub leave: Option<PlanRemoval>,
     pub pins: Vec<PlanPin>,
+    /// Text channels the owner creates during the activity window
+    /// (`--chaos`); nothing is posted to them, their listing is checked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_channels: Vec<PlanChannel>,
+}
+
+/// A text channel created during the activity window.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanChannel {
+    pub name: String,
+    pub at_ms: u64,
 }
 
 impl PlanSpace {
@@ -194,6 +206,10 @@ pub struct PlanRemoval {
 pub struct PlanPin {
     pub message: String,
     pub at_ms: u64,
+    /// The owner's device that pins (first online from it); the first device
+    /// when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_pref: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -235,6 +251,9 @@ pub struct PlanDm {
     pub files: Vec<PlanFile>,
     pub edit: Option<PlanEdit>,
     pub delete_at_ms: Option<u64>,
+    /// The sender's device that deletes; the sending one when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_device_pref: Option<u32>,
     pub reactions: Vec<PlanReaction>,
 }
 
@@ -253,6 +272,9 @@ pub struct PlanSpaceMsg {
     pub files: Vec<PlanFile>,
     pub edit: Option<PlanEdit>,
     pub delete_at_ms: Option<u64>,
+    /// The author's device that deletes; the sending one when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_device_pref: Option<u32>,
     pub reactions: Vec<PlanReaction>,
 }
 
@@ -310,9 +332,9 @@ const WORDS: [&str; 32] = [
 
 pub const EMOJIS: [&str; 6] = ["👍", "😂", "🎉", "🔥", "👀", "🙏"];
 
-const ROLE_PERMISSIONS: [&str; 3] = ["delete_others_messages", "invite", "kick"];
+pub const ROLE_PERMISSIONS: [&str; 3] = ["delete_others_messages", "invite", "kick"];
 
-fn words(rng: &mut Rng, count: u64) -> String {
+pub fn words(rng: &mut Rng, count: u64) -> String {
     (0..count)
         .map(|_| *rng.pick(&WORDS).unwrap_or(&"x"))
         .collect::<Vec<_>>()
@@ -324,7 +346,7 @@ fn words(rng: &mut Rng, count: u64) -> String {
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )]
-fn frac(total: u64, share: f64) -> u64 {
+pub fn frac(total: u64, share: f64) -> u64 {
     (total as f64 * share) as u64
 }
 
@@ -345,7 +367,7 @@ fn pick_method(rng: &mut Rng, config: &Config) -> String {
     }
 }
 
-fn files(rng: &mut Rng, config: &Config, nonce: &str, probability: f64) -> Vec<PlanFile> {
+pub fn files(rng: &mut Rng, config: &Config, nonce: &str, probability: f64) -> Vec<PlanFile> {
     if !rng.chance(probability) {
         return Vec::new();
     }
@@ -682,6 +704,7 @@ pub fn generate(config: &Config) -> Plan {
             kick: None,
             leave: None,
             pins: Vec::new(),
+            new_channels: Vec::new(),
         });
     }
     let setup_members = |space: &PlanSpace| -> Vec<String> {
@@ -828,6 +851,7 @@ pub fn generate(config: &Config) -> Plan {
                 files,
                 edit,
                 delete_at_ms,
+                delete_device_pref: None,
                 reactions,
             });
         }
@@ -933,6 +957,7 @@ pub fn generate(config: &Config) -> Plan {
                 files,
                 edit,
                 delete_at_ms,
+                delete_device_pref: None,
                 reactions,
             });
         }
@@ -951,6 +976,7 @@ pub fn generate(config: &Config) -> Plan {
             space.pins.push(PlanPin {
                 message: message.key.clone(),
                 at_ms: (message.at_ms + 20_000).min(window(0.97)),
+                device_pref: None,
             });
         }
     }
