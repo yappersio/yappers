@@ -283,6 +283,10 @@ fn map_commit_error(error: GovernanceManifestCommitError) -> StoreError {
         GovernanceManifestCommitError::Store(error) => error,
         GovernanceManifestCommitError::Governance(error) => map_governance_error(error),
         GovernanceManifestCommitError::Manifest(error) => map_manifest_error(error),
+        GovernanceManifestCommitError::PairingWriter(error) => match *error {
+            crate::PairingBootstrapStoreError::Store(error) => error,
+            _ => StoreError::IdentityInitConflict,
+        },
         GovernanceManifestCommitError::AuthorityMismatch => {
             StoreError::IdentityInitCorrupt("authorization and manifest frontier differ")
         }

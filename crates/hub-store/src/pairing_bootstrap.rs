@@ -39,6 +39,7 @@ pub(crate) use ready::{
     apply_checked_writer_manifest_transition_in_write,
     check_prepared_writer_manifest_transition_in_write, enforce_writer_in_write,
     enforce_writer_selector_in_read, enforce_writer_selector_in_write,
+    prepare_governance_writer_manifest_transition_in_read,
     prepare_writer_manifest_transition_in_read, target_device,
 };
 pub(crate) use value::encode_value as encode_bootstrap_value;

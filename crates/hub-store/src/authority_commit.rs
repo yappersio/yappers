@@ -13,14 +13,19 @@ use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{
     AccountViewCheckpointStoreError, GovernanceStoreError, ManifestPutOutcome, ManifestStoreError,
-    PreparedRevokeAccountEvidence, RelationshipDocumentDescriptor, RelationshipStoreError, Store,
-    StoreError,
+    PairingBootstrapStoreError, PreparedRevokeAccountEvidence, RelationshipDocumentDescriptor,
+    RelationshipStoreError, Store, StoreError,
     account_view::check_prepared_revoke_account_evidence_in_write,
     documents::{
         load_relationship_document_in_write, replace_relationship_document_in_transaction,
     },
     governance::{append_in_write, assert_frontier_in_write, merge_closure_in_write},
     manifest::{apply_prepared_trusted_in_write, prepare_trusted_in_read},
+    pairing_bootstrap::{
+        apply_checked_writer_manifest_transition_in_write,
+        check_prepared_writer_manifest_transition_in_write,
+        prepare_governance_writer_manifest_transition_in_read,
+    },
     relationship::{
         apply_document_usage, keys, persist_usage, quarantine, read_account_usage,
         read_directory_usage, reservation,
@@ -58,12 +63,17 @@ impl Store {
     ) -> Result<GovernanceManifestCommit, GovernanceManifestCommitError> {
         let read = self.database().begin_read().map_err(StoreError::from)?;
         let prepared_manifest = prepare_trusted_in_read(&read, manifest)?;
+        let prepared_writer =
+            prepare_governance_writer_manifest_transition_in_read(&read, manifest.manifest())?;
         drop(read);
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         configure_write(&mut write)?;
+        let checked_writer =
+            check_prepared_writer_manifest_transition_in_write(&write, &prepared_writer)?;
         let frontier = append_in_write(&write, operation, expected_frontier)?;
         validate_manifest_frontier(operation, &frontier, manifest)?;
         let manifest_outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
+        apply_checked_writer_manifest_transition_in_write(checked_writer)?;
         write.commit().map_err(StoreError::from)?;
         Ok(GovernanceManifestCommit {
             frontier,
@@ -86,11 +96,15 @@ impl Store {
         let frontier = value.id_body.governance_heads.as_slice();
         let read = self.database().begin_read().map_err(StoreError::from)?;
         let prepared_manifest = prepare_trusted_in_read(&read, manifest)?;
+        let prepared_writer = prepare_governance_writer_manifest_transition_in_read(&read, value)?;
         drop(read);
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         configure_write(&mut write)?;
+        let checked_writer =
+            check_prepared_writer_manifest_transition_in_write(&write, &prepared_writer)?;
         merge_closure_in_write(&write, operations, frontier)?;
         let manifest_outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
+        apply_checked_writer_manifest_transition_in_write(checked_writer)?;
         write.commit().map_err(StoreError::from)?;
         Ok(GovernanceManifestCommit {
             frontier: frontier.to_vec(),
@@ -108,9 +122,15 @@ impl Store {
         validate_revoke_account_evidence(account_id, &payload, input.account_evidence)?;
         let read = self.database().begin_read().map_err(StoreError::from)?;
         let prepared_manifest = prepare_trusted_in_read(&read, input.manifest)?;
+        let prepared_writer = prepare_governance_writer_manifest_transition_in_read(
+            &read,
+            input.manifest.manifest(),
+        )?;
         drop(read);
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         configure_write(&mut write)?;
+        let checked_writer =
+            check_prepared_writer_manifest_transition_in_write(&write, &prepared_writer)?;
         check_prepared_revoke_account_evidence_in_write(&write, input.account_evidence).map_err(
             |error| match error {
                 AccountViewCheckpointStoreError::CandidateChanged => {
@@ -125,6 +145,7 @@ impl Store {
         let frontier = append_in_write(&write, input.operation, input.expected_frontier)?;
         validate_manifest_frontier(input.operation, &frontier, input.manifest)?;
         let manifest_outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
+        apply_checked_writer_manifest_transition_in_write(checked_writer)?;
 
         if !input.relationship_publications.is_empty() {
             quarantine::ensure_empty_frontier(&write, account_id)?;
@@ -363,11 +384,19 @@ pub enum GovernanceManifestCommitError {
     #[error(transparent)]
     Relationship(Box<RelationshipStoreError>),
     #[error(transparent)]
+    PairingWriter(Box<PairingBootstrapStoreError>),
+    #[error(transparent)]
     Store(#[from] StoreError),
 }
 
 impl From<RelationshipStoreError> for GovernanceManifestCommitError {
     fn from(error: RelationshipStoreError) -> Self {
         Self::Relationship(Box::new(error))
+    }
+}
+
+impl From<PairingBootstrapStoreError> for GovernanceManifestCommitError {
+    fn from(error: PairingBootstrapStoreError) -> Self {
+        Self::PairingWriter(Box::new(error))
     }
 }

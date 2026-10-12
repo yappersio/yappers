@@ -196,18 +196,75 @@ pub(crate) fn prepare_writer_manifest_transition_in_read(
         target_manifest,
         expected_row.as_deref(),
     )?;
+    seal_writer_manifest_transition(
+        read,
+        account_id,
+        expected_manifest_id,
+        target_manifest.manifest_id,
+        expected_row,
+        decision,
+    )
+}
+
+/// Prepare the local ready writer's move to the manifest a local governance commit makes
+/// current (SW-27). Only a ready row derives its expected manifest from durable governance;
+/// a row still catching up is pinned unchanged and gains writer authority when it turns ready.
+pub(crate) fn prepare_governance_writer_manifest_transition_in_read(
+    read: &redb::ReadTransaction,
+    target_manifest: &DeviceManifest,
+) -> Result<PreparedWriterManifestTransition, PairingBootstrapStoreError> {
+    let account_id = target_manifest.id_body.account_id;
+    let expected_row = raw_row_in_read(read, account_id)?;
+    let ready = match expected_row.as_deref() {
+        Some(row) => decode_value(row, account_id)?.stage == PairingBootstrapStage::Ready,
+        None => false,
+    };
+    let (expected_manifest_id, decision) = if ready {
+        let governance = crate::governance::snapshot_in_read(read, account_id)?;
+        let expected_manifest_id = current_manifest_id(account_id, &governance.operations)?;
+        let decision = prepare_writer_manifest_decision(
+            account_id,
+            expected_manifest_id,
+            target_manifest,
+            expected_row.as_deref(),
+        )?;
+        (expected_manifest_id, decision)
+    } else {
+        (
+            target_manifest.manifest_id,
+            WriterManifestDecision {
+                proposed_row: None,
+                outcome: PairingWriterManifestOutcome::NotManaged,
+            },
+        )
+    };
+    seal_writer_manifest_transition(
+        read,
+        account_id,
+        expected_manifest_id,
+        target_manifest.manifest_id,
+        expected_row,
+        decision,
+    )
+}
+
+fn seal_writer_manifest_transition(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+    expected_manifest_id: ManifestId,
+    target_manifest_id: ManifestId,
+    expected_row: Option<Vec<u8>>,
+    decision: WriterManifestDecision,
+) -> Result<PreparedWriterManifestTransition, PairingBootstrapStoreError> {
     let mutation = state::prepare_mutation_in_read(
         read,
         account_id,
-        decision
-            .proposed_row
-            .clone()
-            .or_else(|| expected_row.clone()),
+        decision.proposed_row.clone().or(expected_row),
     )?;
     let mut prepared = PreparedWriterManifestTransition {
         account_id,
         expected_manifest_id,
-        target_manifest_id: target_manifest.manifest_id,
+        target_manifest_id,
         mutation,
         proposed_row: decision.proposed_row,
         outcome: decision.outcome,
