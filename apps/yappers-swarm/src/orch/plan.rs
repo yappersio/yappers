@@ -102,6 +102,10 @@ pub struct PlanDevice {
     pub id: String,
     pub account: String,
     pub index: u32,
+    /// The transport its app runs (`public`, `relay_only` or `local_only`)
+    /// when the scenario chooses per device (`--chaos`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_mode: Option<String>,
 }
 
 /// A friend request: `method` is `short`, `permanent` or `invite`; `at_ms`
@@ -412,6 +416,7 @@ pub fn generate(config: &Config) -> Plan {
                 id: device.clone(),
                 account: id.clone(),
                 index: u32::try_from(index).unwrap_or(0),
+                endpoint_mode: None,
             });
         }
         accounts.push(PlanAccount {

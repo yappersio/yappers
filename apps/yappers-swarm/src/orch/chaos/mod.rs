@@ -56,7 +56,10 @@ pub struct EpisodeRecord {
 pub struct DeviceCatchUp {
     pub device: String,
     pub role: String,
+    /// How it left: `kill` or `quit`.
     pub mode: String,
+    /// The transport its app runs: `public`, `relay_only` or `local_only`.
+    pub endpoint_mode: String,
     pub planned_down_ms: u64,
     pub planned_up_ms: u64,
     pub down_at: Option<u64>,
@@ -240,6 +243,7 @@ impl Chaos {
             device: step.device.clone(),
             role: step.role.clone(),
             mode: step.mode.clone(),
+            endpoint_mode: self.plan.endpoint_mode(&step.device).to_owned(),
             planned_down_ms: step.down_ms,
             planned_up_ms: step.up_ms,
             ..DeviceCatchUp::default()

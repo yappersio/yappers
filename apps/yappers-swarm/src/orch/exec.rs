@@ -147,8 +147,9 @@ impl Exec {
         {
             let mut ledger = ledger::lock(&ledger);
             for device in &plan.devices {
-                ledger.devices.entry(device.id.clone()).or_default().account =
-                    device.account.clone();
+                let record = ledger.devices.entry(device.id.clone()).or_default();
+                record.account.clone_from(&device.account);
+                record.endpoint_mode.clone_from(&device.endpoint_mode);
             }
             for account in &plan.accounts {
                 ledger.accounts.insert(

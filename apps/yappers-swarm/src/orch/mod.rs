@@ -304,6 +304,11 @@ async fn run(args: SwarmArgs) -> ExitCode {
             chaos_plan.actions.len(),
             chaos_plan.main_plan_changes.len()
         );
+        println!(
+            "chaos: {} relay-only devices: {}",
+            chaos_plan.relay_only.len(),
+            chaos_plan.relay_only.join(", ")
+        );
     }
     if let Some(spam_plan) = &spam_plan {
         write_json(&run_dir.join("spam-plan.json"), spam_plan);
@@ -419,6 +424,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
             worker_threads: config.network.bot_worker_threads,
             log_filter: config.network.bot_log_filter.clone(),
             poll_ms: 15_000,
+            relay_only: plan
+                .devices
+                .iter()
+                .filter(|device| device.endpoint_mode.as_deref() == Some("relay_only"))
+                .map(|device| device.id.clone())
+                .collect(),
         },
         devices,
         events_sender,

@@ -26,6 +26,9 @@ pub struct DeviceRecord {
     pub online: Vec<(u64, Option<u64>)>,
     pub starts: u32,
     pub first_ready_ms: Option<u64>,
+    /// The transport its app runs, when the scenario chooses per device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint_mode: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -414,10 +417,14 @@ pub fn spawn_recorder(
                     info,
                     generation,
                 } => {
-                    log.write(&serde_json::json!({
+                    let mut line = serde_json::json!({
                         "at": at, "event": "ready", "device": device, "generation": generation,
                         "network": info["network"], "accountState": info["accountState"],
-                    }));
+                    });
+                    if let Some(mode) = info["endpointMode"].as_str() {
+                        line["endpointMode"] = serde_json::json!(mode);
+                    }
+                    log.write(&line);
                     if let Some(record) = ledger.devices.get_mut(&device) {
                         record.online.push((at, None));
                         record.starts += 1;

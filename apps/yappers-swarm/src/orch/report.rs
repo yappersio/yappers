@@ -21,6 +21,11 @@ use crate::config::Config;
 pub struct LatencyRow {
     pub item: String,
     pub path: String,
+    /// The transport of the device the row measures (the one that shows
+    /// the item, lists the change, or restarts), when the scenario chooses
+    /// one per device (`--chaos`: `public` or `relay_only`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receiver: Option<String>,
     pub count: usize,
     /// Expected on a device that never reported it before the final dump
     /// (or never showed it).
@@ -39,14 +44,18 @@ fn percentile(sorted: &[u64], percent: usize) -> Option<u64> {
     sorted.get(rank - 1).copied()
 }
 
-fn rows(groups: BTreeMap<(String, String), (Vec<u64>, usize)>) -> Vec<LatencyRow> {
+/// Latencies by `(item, path, receiving device's transport)`.
+type Groups = BTreeMap<(String, String, Option<String>), (Vec<u64>, usize)>;
+
+fn rows(groups: Groups) -> Vec<LatencyRow> {
     groups
         .into_iter()
-        .map(|((item, path), (mut values, never_seen))| {
+        .map(|((item, path, receiver), (mut values, never_seen))| {
             values.sort_unstable();
             LatencyRow {
                 item,
                 path,
+                receiver,
                 count: values.len(),
                 never_seen,
                 p50_ms: percentile(&values, 50),
@@ -62,7 +71,13 @@ fn rows(groups: BTreeMap<(String, String), (Vec<u64>, usize)>) -> Vec<LatencyRow
 /// friend request, pairing, join and restart durations.
 #[must_use]
 pub fn latencies(ledger: &Ledger, verification: &Verification) -> Vec<LatencyRow> {
-    let mut groups: BTreeMap<(String, String), (Vec<u64>, usize)> = BTreeMap::new();
+    let mut groups: Groups = BTreeMap::new();
+    let mode = |device: &str| {
+        ledger
+            .devices
+            .get(device)
+            .and_then(|record| record.endpoint_mode.clone())
+    };
     for (item_nonce, device) in &verification.visible {
         let Some(item) = ledger.items.get(item_nonce) else {
             continue;
@@ -101,7 +116,9 @@ pub fn latencies(ledger: &Ledger, verification: &Verification) -> Vec<LatencyRow
                 "files"
             }
         );
-        let entry = groups.entry((kind, path.clone())).or_default();
+        let entry = groups
+            .entry((kind, path.clone(), mode(device)))
+            .or_default();
         match ledger.seen.get(&(device.clone(), item.nonce.clone())) {
             Some(seen) => entry.0.push(seen.saturating_sub(sent)),
             None => entry.1 += 1,
@@ -115,7 +132,7 @@ pub fn latencies(ledger: &Ledger, verification: &Verification) -> Vec<LatencyRow
                 continue;
             };
             let entry = groups
-                .entry((format!("{}_edit", item.kind), path.clone()))
+                .entry((format!("{}_edit", item.kind), path.clone(), mode(device)))
                 .or_default();
             match ledger.seen.get(&(device.clone(), edit_nonce.clone())) {
                 Some(seen) => entry.0.push(seen.saturating_sub(at)),
@@ -125,7 +142,11 @@ pub fn latencies(ledger: &Ledger, verification: &Verification) -> Vec<LatencyRow
     }
     for friend in &ledger.friends {
         let entry = groups
-            .entry(("friend_request_arrival".to_owned(), friend.method.clone()))
+            .entry((
+                "friend_request_arrival".to_owned(),
+                friend.method.clone(),
+                friend.arrived_on.as_deref().and_then(mode),
+            ))
             .or_default();
         match (friend.requested_at, friend.arrived_at) {
             (Some(requested), Some(arrived)) => entry.0.push(arrived.saturating_sub(requested)),
@@ -135,7 +156,7 @@ pub fn latencies(ledger: &Ledger, verification: &Verification) -> Vec<LatencyRow
     }
     for pairing in &ledger.pairings {
         let entry = groups
-            .entry(("pairing".to_owned(), "-".to_owned()))
+            .entry(("pairing".to_owned(), "-".to_owned(), mode(&pairing.device)))
             .or_default();
         match pairing.ready_at {
             Some(ready) => entry.0.push(ready.saturating_sub(pairing.started_at)),
@@ -145,7 +166,7 @@ pub fn latencies(ledger: &Ledger, verification: &Verification) -> Vec<LatencyRow
     for space in ledger.spaces.values() {
         for member in space.members.values() {
             let entry = groups
-                .entry(("space_join".to_owned(), member.via.clone()))
+                .entry(("space_join".to_owned(), member.via.clone(), None))
                 .or_default();
             match (member.started_at, member.joined_at) {
                 (Some(started), Some(joined)) => entry.0.push(joined.saturating_sub(started)),
@@ -156,7 +177,11 @@ pub fn latencies(ledger: &Ledger, verification: &Verification) -> Vec<LatencyRow
     }
     for record in &ledger.propagation {
         let entry = groups
-            .entry((format!("{}_sync", record.kind), record.path.clone()))
+            .entry((
+                format!("{}_sync", record.kind),
+                record.path.clone(),
+                mode(&record.device),
+            ))
             .or_default();
         match record.shown_at {
             Some(shown) => entry.0.push(shown.saturating_sub(record.from_at)),
@@ -165,7 +190,11 @@ pub fn latencies(ledger: &Ledger, verification: &Verification) -> Vec<LatencyRow
     }
     for churn in &ledger.churn {
         let entry = groups
-            .entry(("restart_to_ready".to_owned(), churn.mode.clone()))
+            .entry((
+                "restart_to_ready".to_owned(),
+                churn.mode.clone(),
+                mode(&churn.device),
+            ))
             .or_default();
         match (churn.restart_at, churn.ready_at) {
             (Some(restart), Some(ready)) => entry.0.push(ready.saturating_sub(restart)),
@@ -481,10 +510,10 @@ pub fn build(input: &ReportInput<'_>) -> (bool, Value, String) {
     let hard = findings.iter().filter(|finding| finding.hard).count();
     let pass = hard == 0 && !input.interrupted;
     let mut latency = latencies(ledger, input.verification);
-    let mut voice_groups: BTreeMap<(String, String), (Vec<u64>, usize)> = BTreeMap::new();
+    let mut voice_groups: Groups = BTreeMap::new();
     for (kind, path, ms) in &input.voice.latencies {
         voice_groups
-            .entry((kind.clone(), path.clone()))
+            .entry((kind.clone(), path.clone(), None))
             .or_default()
             .0
             .push(*ms);
@@ -625,10 +654,27 @@ pub fn build(input: &ReportInput<'_>) -> (bool, Value, String) {
         md,
         "\n## Latency (send to first seen)\n\nPaths: `direct`/`mailbox` are the DM sender's delivery path, `offline_*` a device that was offline at send time, `own_device` the sender's other devices. Edits are measured from the edit.\n\n| item | path | n | never seen | p50 | p95 | p99 | max |\n|---|---|---|---|---|---|---|---|"
     );
+    // A run that chose transports per device splits every row by the
+    // receiving device's transport.
+    let by_receiver = latency.iter().any(|row| row.receiver.is_some());
+    if by_receiver {
+        md = md.replacen(
+            "| item | path | n | never seen | p50 | p95 | p99 | max |
+|---|---|---|---|---|---|---|---|",
+            "| item | path | receiver | n | never seen | p50 | p95 | p99 | max |
+|---|---|---|---|---|---|---|---|---|",
+            1,
+        );
+    }
     for row in &latency {
+        let receiver = if by_receiver {
+            format!(" {} |", row.receiver.as_deref().unwrap_or("-"))
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             md,
-            "| {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} |{receiver} {} | {} | {} | {} | {} | {} |",
             row.item,
             row.path,
             row.count,
@@ -759,9 +805,14 @@ pub fn build(input: &ReportInput<'_>) -> (bool, Value, String) {
     let mut total_dir = 0;
     for (device, resources) in input.resources {
         total_dir += resources.data_dir_bytes;
+        let relay_only = ledger
+            .devices
+            .get(device)
+            .is_some_and(|record| record.endpoint_mode.as_deref() == Some("relay_only"));
         let _ = writeln!(
             md,
-            "| {device} | {} | {} | {:.1} | {:.0}s | {} |",
+            "| {device}{} | {} | {} | {:.1} | {:.0}s | {} |",
+            if relay_only { " (relay-only)" } else { "" },
             fmt_bytes(resources.peak_rss_bytes),
             fmt_bytes(resources.peak_private_bytes),
             resources.cpu_percent(),

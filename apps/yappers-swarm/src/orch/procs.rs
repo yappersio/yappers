@@ -169,6 +169,8 @@ pub struct LaunchConfig {
     pub worker_threads: u32,
     pub log_filter: String,
     pub poll_ms: u64,
+    /// Devices whose app runs the relay-only transport (`--relay-only`).
+    pub relay_only: std::collections::BTreeSet<String>,
 }
 
 pub struct Fleet {
@@ -289,6 +291,12 @@ impl Fleet {
             .arg(&self.launch.log_filter)
             .arg("--poll-ms")
             .arg(self.launch.poll_ms.to_string())
+            .args(
+                self.launch
+                    .relay_only
+                    .contains(&slot.id)
+                    .then_some("--relay-only"),
+            )
             .envs(self.launch.env.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

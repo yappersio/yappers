@@ -1,17 +1,29 @@
 //! Each chaos episode's verdict and the report's "Chaos episodes" section:
 //! per episode, who went away when, what changed meanwhile, how long each
-//! returning device took to catch up; per kind, the catch-up latency. An
-//! episode passes when every device it took away came back ready and showed
-//! everything that changed while it was away within the deadline, with no
-//! crash, panic, startup failure or hang on its devices during it.
+//! returning device took to catch up; per kind and receiving transport, the
+//! catch-up latency. An episode passes when every device it took away came
+//! back ready and showed everything that changed while it was away within
+//! the deadline, with no crash, panic, startup failure or hang on its
+//! devices during it. One that did not exercise what it is for -- a device
+//! that never went away or never came back, or whose catch-up scope held no
+//! changed item -- does not pass: `chaos_episode_not_exercised`.
 
-use std::{collections::BTreeMap, fmt::Write};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+};
 
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{Chaos, DeviceCatchUp, plan::KINDS};
-use crate::orch::{ledger::Ledger, verify::Finding};
+use super::{
+    Chaos, DeviceCatchUp, EpisodeRecord,
+    plan::{Episode, KINDS},
+};
+use crate::orch::{
+    ledger::{Ledger, ProcessIncident},
+    verify::Finding,
+};
 
 /// One episode's verdict.
 #[derive(Clone, Debug, Serialize)]
@@ -26,13 +38,19 @@ pub struct EpisodeVerdict {
     pub devices: Vec<DeviceCatchUp>,
     /// Process incidents on its devices while it ran.
     pub incidents: Vec<String>,
+    /// Why it did not exercise what it is for, when it did not.
+    pub not_exercised: Vec<String>,
 }
 
-/// Catch-up latency of one episode kind.
+/// Catch-up latency of one episode kind on one receiving transport.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KindLatency {
     pub kind: String,
+    /// The returning devices' transport: `public`, `relay_only` or
+    /// `local_only`.
+    pub endpoint_mode: String,
+    /// Episodes with a returning device on that transport.
     pub episodes: usize,
     /// Returning devices checked.
     pub devices: usize,
@@ -54,10 +72,12 @@ pub struct ChaosReport {
     pub poll_s: u64,
     /// The activity window's start, for times relative to it.
     pub activity_start: u64,
+    /// The devices on the relay-only transport.
+    pub relay_only: Vec<String>,
     pub episodes: Vec<EpisodeVerdict>,
     pub latency: Vec<KindLatency>,
     /// Hard findings for the run: what each device missed at its deadline,
-    /// devices that did not come back, episodes that did not run.
+    /// and episodes that did not exercise what they are for.
     pub findings: Vec<Finding>,
 }
 
@@ -69,26 +89,33 @@ fn percentile(sorted: &[u64], percent: usize) -> Option<u64> {
     sorted.get(rank - 1).copied()
 }
 
-/// Every episode's verdict, from the records and the ledger.
+fn not_exercised(planned: &Episode, device: Option<&str>, reason: &str) -> Finding {
+    Finding {
+        category: "chaos_episode_not_exercised".to_owned(),
+        hard: true,
+        device: device.map(str::to_owned),
+        account: Some(planned.account.clone()),
+        item: None,
+        detail: format!("{} {}: {reason}", planned.id, planned.kind),
+    }
+}
+
+/// One episode's verdict and the hard findings it adds to the run, from
+/// what it did (`record`, none when it never ran) and the process incidents
+/// of the run.
 #[must_use]
-pub fn analyze(chaos: &Chaos, ledger: &Ledger) -> ChaosReport {
-    let records = chaos.records();
-    let mut episodes = Vec::new();
+pub fn judge_episode(
+    planned: &Episode,
+    record: Option<&EpisodeRecord>,
+    incidents: &[ProcessIncident],
+) -> (EpisodeVerdict, Vec<Finding>) {
     let mut findings = Vec::new();
-    for planned in &chaos.plan.episodes {
-        let Some(record) = records.iter().find(|record| record.id == planned.id) else {
-            findings.push(Finding {
-                category: "chaos_episode_not_run".to_owned(),
-                hard: true,
-                device: None,
-                account: Some(planned.account.clone()),
-                item: None,
-                detail: format!(
-                    "{} {} was planned but did not run (the run ended first)",
-                    planned.id, planned.kind
-                ),
-            });
-            episodes.push(EpisodeVerdict {
+    let mut reasons: Vec<(String, String)> = Vec::new();
+    let Some(record) = record else {
+        let reason = "planned but did not run (the run ended first)";
+        findings.push(not_exercised(planned, None, reason));
+        return (
+            EpisodeVerdict {
                 id: planned.id.clone(),
                 kind: planned.kind.clone(),
                 account: planned.account.clone(),
@@ -96,102 +123,142 @@ pub fn analyze(chaos: &Chaos, ledger: &Ledger) -> ChaosReport {
                 verdict: "NOT RUN".to_owned(),
                 devices: Vec::new(),
                 incidents: Vec::new(),
-            });
-            continue;
-        };
-        let mut pass = record.devices.len() == planned.steps.len();
-        for device in &record.devices {
-            let label = format!("{} {}", record.id, record.kind);
-            match (device.down_at, device.ready_at) {
-                (None, _) => {
-                    pass = false;
-                    findings.push(Finding {
-                        category: "chaos_episode_not_run".to_owned(),
-                        hard: true,
-                        device: Some(device.device.clone()),
-                        account: Some(record.account.clone()),
-                        item: None,
-                        detail: format!(
-                            "{label}: {}",
-                            device.error.as_deref().unwrap_or("not taken down")
-                        ),
-                    });
-                }
-                (Some(_), None) => {
-                    pass = false;
-                    findings.push(Finding {
-                        category: "chaos_restart_failed".to_owned(),
-                        hard: true,
-                        device: Some(device.device.clone()),
-                        account: Some(record.account.clone()),
-                        item: None,
-                        detail: format!(
-                            "{label}: did not come back ready: {}",
-                            device.error.as_deref().unwrap_or("unknown")
-                        ),
-                    });
-                }
-                (Some(_), Some(_)) => {
-                    if !device.in_time {
-                        pass = false;
-                        let late = device.latency_ms.map_or_else(
-                            || match device.end_match {
-                                Some(true) => "; it matched at the end of the run".to_owned(),
-                                Some(false) => {
-                                    "; it still did not match at the end of the run".to_owned()
-                                }
-                                None => String::new(),
-                            },
-                            |ms| format!("; it matched after {:.1} s", ms as f64 / 1_000.0),
-                        );
-                        findings.extend(device.findings.iter().cloned().map(|mut finding| {
-                            finding.detail.push_str(&late);
-                            finding
-                        }));
-                    }
-                }
-            }
-        }
-        let started = record.started_at.unwrap_or(0);
-        let ended = record.ended_at.unwrap_or(u64::MAX);
-        let incidents: Vec<String> = ledger
-            .incidents
+                not_exercised: vec![reason.to_owned()],
+            },
+            findings,
+        );
+    };
+    for step in &planned.steps {
+        if !record
+            .devices
             .iter()
-            .filter(|incident| {
-                (started..=ended).contains(&incident.at)
-                    && planned
-                        .steps
-                        .iter()
-                        .any(|step| step.device == incident.device)
-            })
-            .map(|incident| {
+            .any(|device| device.device == step.device)
+        {
+            reasons.push((
+                step.device.clone(),
+                "has no record of its absence (the episode ended first)".to_owned(),
+            ));
+        }
+    }
+    for device in &record.devices {
+        let error = device.error.as_deref().unwrap_or("unknown");
+        if device.down_at.is_none() {
+            reasons.push((device.device.clone(), format!("never went away: {error}")));
+            continue;
+        }
+        if device.ready_at.is_none() {
+            reasons.push((
+                device.device.clone(),
+                format!("never came back ready: {error}"),
+            ));
+            continue;
+        }
+        if device.items == 0 {
+            reasons.push((
+                device.device.clone(),
                 format!(
-                    "{} on {}: {}",
-                    incident.kind, incident.device, incident.detail
-                )
-            })
-            .collect();
-        pass &= incidents.is_empty();
-        episodes.push(EpisodeVerdict {
+                    "nothing changed while it was away: its catch-up scope held 0 items ({} state changes)",
+                    device.state
+                ),
+            ));
+        }
+        if !device.in_time {
+            let late = device.latency_ms.map_or_else(
+                || match device.end_match {
+                    Some(true) => "; it matched at the end of the run".to_owned(),
+                    Some(false) => "; it still did not match at the end of the run".to_owned(),
+                    None => String::new(),
+                },
+                |ms| format!("; it matched after {:.1} s", ms as f64 / 1_000.0),
+            );
+            findings.extend(device.findings.iter().cloned().map(|mut finding| {
+                finding.detail.push_str(&late);
+                finding
+            }));
+        }
+    }
+    for (device, reason) in &reasons {
+        findings.push(not_exercised(planned, Some(device), reason));
+    }
+    let started = record.started_at.unwrap_or(0);
+    let ended = record.ended_at.unwrap_or(u64::MAX);
+    let incidents: Vec<String> = incidents
+        .iter()
+        .filter(|incident| {
+            (started..=ended).contains(&incident.at)
+                && planned
+                    .steps
+                    .iter()
+                    .any(|step| step.device == incident.device)
+        })
+        .map(|incident| {
+            format!(
+                "{} on {}: {}",
+                incident.kind, incident.device, incident.detail
+            )
+        })
+        .collect();
+    let pass = findings.is_empty() && incidents.is_empty();
+    let mut devices = record.devices.clone();
+    devices.sort_by(|left, right| {
+        (left.planned_down_ms, &left.device).cmp(&(right.planned_down_ms, &right.device))
+    });
+    (
+        EpisodeVerdict {
             id: record.id.clone(),
             kind: record.kind.clone(),
             account: record.account.clone(),
             space: record.space.clone(),
             verdict: if pass { "PASS" } else { "FAIL" }.to_owned(),
-            devices: record.devices.clone(),
+            devices,
             incidents,
-        });
+            not_exercised: reasons
+                .into_iter()
+                .map(|(device, reason)| format!("{device}: {reason}"))
+                .collect(),
+        },
+        findings,
+    )
+}
+
+/// Every episode's verdict, from the records and the ledger.
+#[must_use]
+pub fn analyze(chaos: &Chaos, ledger: &Ledger) -> ChaosReport {
+    let records = chaos.records();
+    let mut episodes = Vec::new();
+    let mut findings = Vec::new();
+    for planned in &chaos.plan.episodes {
+        let record = records.iter().find(|record| record.id == planned.id);
+        let (verdict, found) = judge_episode(planned, record, &ledger.incidents);
+        episodes.push(verdict);
+        findings.extend(found);
     }
-    let latency = KINDS
+    let mut modes: BTreeSet<String> = episodes
         .iter()
-        .map(|kind| {
+        .flat_map(|episode| episode.devices.iter())
+        .map(|device| device.endpoint_mode.clone())
+        .collect();
+    modes.insert(chaos.plan.default_mode.clone());
+    if !chaos.plan.relay_only.is_empty() {
+        modes.insert("relay_only".to_owned());
+    }
+    let mut latency = Vec::new();
+    for kind in KINDS {
+        for mode in &modes {
             let of_kind: Vec<&EpisodeVerdict> = episodes
                 .iter()
-                .filter(|episode| episode.kind == *kind)
+                .filter(|episode| episode.kind == kind)
+                .filter(|episode| {
+                    episode
+                        .devices
+                        .iter()
+                        .any(|device| device.endpoint_mode == *mode)
+                })
                 .collect();
             let devices: Vec<&DeviceCatchUp> = of_kind
                 .iter()
                 .flat_map(|episode| episode.devices.iter())
+                .filter(|device| device.endpoint_mode == *mode)
                 .collect();
             let mut values: Vec<u64> = devices
                 .iter()
@@ -203,8 +270,9 @@ pub fn analyze(chaos: &Chaos, ledger: &Ledger) -> ChaosReport {
                 .iter()
                 .filter(|device| !device.in_time && device.latency_ms.is_some())
                 .count();
-            KindLatency {
-                kind: (*kind).to_owned(),
+            latency.push(KindLatency {
+                kind: kind.to_owned(),
+                endpoint_mode: mode.clone(),
                 episodes: of_kind.len(),
                 devices: devices.len(),
                 in_time: values.len(),
@@ -213,14 +281,15 @@ pub fn analyze(chaos: &Chaos, ledger: &Ledger) -> ChaosReport {
                 p50_ms: percentile(&values, 50),
                 p95_ms: percentile(&values, 95),
                 max_ms: values.last().copied(),
-            }
-        })
-        .collect();
+            });
+        }
+    }
     ChaosReport {
         pass: findings.is_empty() && episodes.iter().all(|episode| episode.verdict == "PASS"),
         deadline_s: chaos.config.chaos.catch_up_deadline_s,
         poll_s: chaos.config.chaos.catch_up_poll_s,
         activity_start: ledger.activity_start.unwrap_or(ledger.started_at),
+        relay_only: chaos.plan.relay_only.clone(),
         episodes,
         latency,
         findings,
@@ -253,7 +322,11 @@ impl ChaosReport {
     }
 
     fn catch_up_cell(&self, device: &DeviceCatchUp) -> String {
-        let name = short(&device.device);
+        let name = if device.endpoint_mode == "relay_only" {
+            format!("{} (relay)", short(&device.device))
+        } else {
+            short(&device.device).to_owned()
+        };
         if device.down_at.is_none() {
             return format!("{name} not taken down");
         }
@@ -293,13 +366,23 @@ impl ChaosReport {
         );
         let _ = writeln!(
             md,
-            "\n### Catch-up latency by kind\n\n| kind | episodes | returning devices | in time | late | missed | p50 | p95 | max |\n|---|---|---|---|---|---|---|---|---|"
+            "\nRelay-only devices (the app's relay-only transport: every connection through a relay; the others reach each other directly on this one machine): {}.",
+            if self.relay_only.is_empty() {
+                "none".to_owned()
+            } else {
+                self.relay_only.join(", ")
+            }
+        );
+        let _ = writeln!(
+            md,
+            "\n### Catch-up latency by kind and receiving transport\n\n| kind | receiver | episodes | returning devices | in time | late | missed | p50 | p95 | max |\n|---|---|---|---|---|---|---|---|---|---|"
         );
         for row in &self.latency {
             let _ = writeln!(
                 md,
-                "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 row.kind,
+                row.endpoint_mode,
                 row.episodes,
                 row.devices,
                 row.in_time,
@@ -324,7 +407,12 @@ impl ChaosReport {
                     } else {
                         format!(" {}", device.role)
                     };
-                    format!("{}{role} ({})", device.device, device.mode)
+                    let relay = if device.endpoint_mode == "relay_only" {
+                        ", relay-only"
+                    } else {
+                        ""
+                    };
+                    format!("{}{role} ({}{relay})", device.device, device.mode)
                 })
                 .collect();
             let away: Vec<String> = episode
@@ -385,6 +473,9 @@ impl ChaosReport {
             for incident in &episode.incidents {
                 let _ = writeln!(md, "- incident: {incident}");
             }
+            for reason in &episode.not_exercised {
+                let _ = writeln!(md, "- not exercised: {reason}");
+            }
             for device in &episode.devices {
                 if let Some(error) = &device.error {
                     let _ = writeln!(md, "- {}: {error}", device.device);
@@ -441,7 +532,143 @@ pub fn attach(report: &ChaosReport, pass: &mut bool, json: &mut Value, markdown:
 
 #[cfg(test)]
 mod tests {
-    use super::{percentile, short};
+    use super::*;
+    use crate::orch::chaos::plan::EpisodeStep;
+
+    fn episode() -> Episode {
+        let step = |device: &str| EpisodeStep {
+            device: device.to_owned(),
+            role: String::new(),
+            down_ms: 100_000,
+            up_ms: 200_000,
+            mode: "kill".to_owned(),
+            after_checks: false,
+        };
+        Episode {
+            id: "e01".to_owned(),
+            kind: "sibling_offline".to_owned(),
+            account: "a00".to_owned(),
+            space: None,
+            steps: vec![step("a00-d2"), step("a00-d3")],
+            busy_from_ms: 90_000,
+            busy_to_ms: 320_000,
+        }
+    }
+
+    fn caught_up(device: &str, items: usize) -> DeviceCatchUp {
+        DeviceCatchUp {
+            device: device.to_owned(),
+            endpoint_mode: "public".to_owned(),
+            down_at: Some(1_000),
+            restart_at: Some(2_000),
+            ready_at: Some(3_000),
+            matched_at: Some(5_000),
+            latency_ms: Some(2_000),
+            in_time: true,
+            polls: 1,
+            items,
+            ..DeviceCatchUp::default()
+        }
+    }
+
+    fn record(devices: Vec<DeviceCatchUp>) -> EpisodeRecord {
+        EpisodeRecord {
+            id: "e01".to_owned(),
+            kind: "sibling_offline".to_owned(),
+            account: "a00".to_owned(),
+            space: None,
+            started_at: Some(500),
+            ended_at: Some(10_000),
+            devices,
+        }
+    }
+
+    fn not_exercised_of(findings: &[Finding]) -> Vec<&Finding> {
+        findings
+            .iter()
+            .filter(|finding| finding.category == "chaos_episode_not_exercised")
+            .collect()
+    }
+
+    #[test]
+    fn an_episode_passes_only_when_it_exercised_something() {
+        let planned = episode();
+        let good = record(vec![caught_up("a00-d2", 4), caught_up("a00-d3", 2)]);
+        let (verdict, findings) = judge_episode(&planned, Some(&good), &[]);
+        assert_eq!(verdict.verdict, "PASS");
+        assert!(findings.is_empty());
+
+        // Caught up in time, but nothing changed while it was away.
+        let empty = record(vec![caught_up("a00-d2", 0), caught_up("a00-d3", 2)]);
+        let (verdict, findings) = judge_episode(&planned, Some(&empty), &[]);
+        assert_eq!(verdict.verdict, "FAIL");
+        let found = not_exercised_of(&findings);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].hard);
+        assert_eq!(found[0].device.as_deref(), Some("a00-d2"));
+        assert!(found[0].detail.contains("0 items"));
+
+        // Never went away, never came back.
+        let mut stayed = caught_up("a00-d2", 3);
+        stayed.down_at = None;
+        stayed.error = Some("not taken down: not_online".to_owned());
+        let mut lost = caught_up("a00-d3", 3);
+        lost.ready_at = None;
+        let (verdict, findings) = judge_episode(&planned, Some(&record(vec![stayed, lost])), &[]);
+        assert_eq!(verdict.verdict, "FAIL");
+        let found = not_exercised_of(&findings);
+        assert_eq!(found.len(), 2);
+        assert!(found[0].detail.contains("never went away"));
+        assert!(found[1].detail.contains("never came back"));
+
+        // A planned device with no record of its absence.
+        let (verdict, findings) =
+            judge_episode(&planned, Some(&record(vec![caught_up("a00-d2", 3)])), &[]);
+        assert_eq!(verdict.verdict, "FAIL");
+        assert_eq!(not_exercised_of(&findings).len(), 1);
+
+        // Never ran at all.
+        let (verdict, findings) = judge_episode(&planned, None, &[]);
+        assert_eq!(verdict.verdict, "NOT RUN");
+        assert_eq!(not_exercised_of(&findings).len(), 1);
+    }
+
+    #[test]
+    fn a_missed_deadline_or_an_incident_fails_the_episode() {
+        let planned = episode();
+        let mut late = caught_up("a00-d2", 3);
+        late.in_time = false;
+        late.latency_ms = Some(95_000);
+        late.findings.push(Finding {
+            category: "catch_up_missing".to_owned(),
+            hard: true,
+            device: Some("a00-d2".to_owned()),
+            account: Some("a00".to_owned()),
+            item: None,
+            detail: "e01 sibling_offline: dm_missing: x".to_owned(),
+        });
+        let (verdict, findings) = judge_episode(
+            &planned,
+            Some(&record(vec![late, caught_up("a00-d3", 1)])),
+            &[],
+        );
+        assert_eq!(verdict.verdict, "FAIL");
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].detail.ends_with("it matched after 95.0 s"));
+        let crash = ProcessIncident {
+            device: "a00-d3".to_owned(),
+            kind: "crash".to_owned(),
+            at: 4_000,
+            detail: String::new(),
+        };
+        let good = record(vec![caught_up("a00-d2", 4), caught_up("a00-d3", 2)]);
+        let (verdict, findings) = judge_episode(&planned, Some(&good), &[crash]);
+        assert_eq!(verdict.verdict, "FAIL");
+        assert!(
+            findings.is_empty(),
+            "the incident is already the run's finding"
+        );
+    }
 
     #[test]
     fn cells_and_percentiles() {

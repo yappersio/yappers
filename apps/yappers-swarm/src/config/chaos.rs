@@ -43,6 +43,12 @@ pub struct ChaosConfig {
     pub catch_up_deadline_s: u64,
     /// Pause between two reads of a returning device's view.
     pub catch_up_poll_s: u64,
+    /// Share of the devices that run the app's relay-only transport
+    /// (`EndpointMode::RelayOnly`: no IP transports, every connection through
+    /// a relay), chosen from the seed: at least one device of every
+    /// multi-device account and of one single-device person. On one machine
+    /// the others reach each other directly. Ignored on `local_only`.
+    pub relay_only_share: f64,
 }
 
 /// Relative weights of the random actions an online device picks from.
@@ -94,6 +100,7 @@ impl Default for ChaosConfig {
             episode_space_messages: 3,
             catch_up_deadline_s: 90,
             catch_up_poll_s: 3,
+            relay_only_share: 0.3,
         }
     }
 }

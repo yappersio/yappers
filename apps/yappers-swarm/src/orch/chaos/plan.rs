@@ -52,6 +52,85 @@ pub struct ChaosPlan {
     /// What the schedule changed in the main plan besides adding actions:
     /// late friendships and joins moved, governance added.
     pub main_plan_changes: Vec<String>,
+    /// The transport every other device runs: `public`, or `local_only` on
+    /// a loopback network.
+    pub default_mode: String,
+    /// The devices on the relay-only transport ([`relay_only_devices`]); the
+    /// plan's devices carry each one's mode too.
+    pub relay_only: Vec<String>,
+}
+
+impl ChaosPlan {
+    /// The transport `device` runs: `relay_only` or the default.
+    #[must_use]
+    pub fn endpoint_mode(&self, device: &str) -> &str {
+        if self.relay_only.iter().any(|candidate| candidate == device) {
+            "relay_only"
+        } else {
+            &self.default_mode
+        }
+    }
+}
+
+/// The devices that run the relay-only transport, from the seed:
+/// `relay_only_share` of them (rounded), and at least one device of every
+/// multi-device account and one of a single-device person (a `single`
+/// person, else any one-device account). None on a loopback network or
+/// with a zero share.
+#[must_use]
+pub fn relay_only_devices(config: &Config, plan: &Plan) -> Vec<String> {
+    let share = config.chaos.relay_only_share.clamp(0.0, 1.0);
+    if share <= 0.0 || config.local_only() || plan.devices.is_empty() {
+        return Vec::new();
+    }
+    let mut rng = Rng::stream(config.seed, "chaos-relay-only");
+    let mut chosen: BTreeSet<String> = BTreeSet::new();
+    for account in plan
+        .accounts
+        .iter()
+        .filter(|account| account.devices.len() > 1)
+    {
+        if let Some(device) = rng.pick(&account.devices) {
+            chosen.insert(device.clone());
+        }
+    }
+    let single_kind = |kind: &str| -> Vec<String> {
+        plan.persons
+            .iter()
+            .filter(|person| kind.is_empty() || person.kind == kind)
+            .flat_map(|person| person.accounts.iter())
+            .filter_map(|id| plan.accounts.iter().find(|account| account.id == *id))
+            .filter(|account| account.devices.len() == 1)
+            .map(|account| account.devices[0].clone())
+            .collect()
+    };
+    let mut singles = single_kind("single");
+    if singles.is_empty() {
+        singles = single_kind("");
+    }
+    if let Some(device) = rng.pick(&singles) {
+        chosen.insert(device.clone());
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let wanted = (plan.devices.len() as f64 * share).round() as usize;
+    let mut rest: Vec<String> = plan
+        .devices
+        .iter()
+        .map(|device| device.id.clone())
+        .filter(|device| !chosen.contains(device))
+        .collect();
+    rng.shuffle(&mut rest);
+    for device in rest {
+        if chosen.len() >= wanted {
+            break;
+        }
+        chosen.insert(device);
+    }
+    chosen.into_iter().collect()
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -267,11 +346,22 @@ pub fn generate(config: &Config, plan: &mut Plan) -> ChaosPlan {
     let mut changes = Vec::new();
     let mut world = World::new(plan);
     let episodes = Episodes::plan(config, plan, &world, &mut changes);
+    let relay_only = relay_only_devices(config, plan);
     let mut chaos = ChaosPlan {
         episodes,
         actions: Vec::new(),
         main_plan_changes: Vec::new(),
+        default_mode: if config.local_only() {
+            "local_only"
+        } else {
+            "public"
+        }
+        .to_owned(),
+        relay_only,
     };
+    for device in &mut plan.devices {
+        device.endpoint_mode = Some(chaos.endpoint_mode(&device.id).to_owned());
+    }
     world.away = chaos.away_spans();
     let mut actions = fix_late_links(config, plan, &world, &mut changes);
     for space in &plan.spaces {
@@ -1943,7 +2033,68 @@ mod tests {
         let plan = main_plan(&Config::smoke());
         let json = serde_json::to_string(&plan).unwrap();
         assert!(!json.contains("newChannels"));
+        assert!(!json.contains("endpointMode"));
         assert!(!json.contains("deleteDevicePref"));
         assert!(!json.contains("devicePref\":null"));
+    }
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    fn relay_only_devices_cover_every_multi_device_account_and_a_single_person() {
+        for seed in 1..=20 {
+            let (config, plan, chaos) = chaos(seed);
+            let relay: BTreeSet<&String> = chaos.relay_only.iter().collect();
+            let multi: Vec<&crate::orch::plan::PlanAccount> = plan
+                .accounts
+                .iter()
+                .filter(|account| account.devices.len() > 1)
+                .collect();
+            let wanted =
+                (plan.devices.len() as f64 * config.chaos.relay_only_share).round() as usize;
+            assert_eq!(relay.len(), wanted.max(multi.len() + 1), "seed {seed}");
+            for account in &multi {
+                assert!(
+                    account.devices.iter().any(|device| relay.contains(device)),
+                    "seed {seed}: {} has no relay-only device",
+                    account.id
+                );
+            }
+            let single_person = plan
+                .persons
+                .iter()
+                .filter(|person| person.kind == "single")
+                .flat_map(|person| person.accounts.iter())
+                .filter_map(|id| plan.accounts.iter().find(|account| account.id == *id))
+                .any(|account| relay.contains(&account.devices[0]));
+            assert!(
+                single_person,
+                "seed {seed}: no single-device person is relay-only"
+            );
+            for device in &plan.devices {
+                let expected = if relay.contains(&device.id) {
+                    "relay_only"
+                } else {
+                    "public"
+                };
+                assert_eq!(device.endpoint_mode.as_deref(), Some(expected));
+                assert_eq!(chaos.endpoint_mode(&device.id), expected);
+            }
+        }
+        let (_, _, first) = chaos(3);
+        let (_, _, again) = chaos(3);
+        assert_eq!(first.relay_only, again.relay_only);
+        let mut config = Config::chaos();
+        let plan = main_plan(&config);
+        config.chaos.relay_only_share = 0.0;
+        assert!(relay_only_devices(&config, &plan).is_empty());
+        config.chaos.relay_only_share = 0.3;
+        config.network.mode = "local_only".to_owned();
+        assert!(relay_only_devices(&config, &plan).is_empty());
+        config.network.mode = "public".to_owned();
+        config.chaos.relay_only_share = 1.0;
+        assert_eq!(relay_only_devices(&config, &plan).len(), plan.devices.len());
     }
 }

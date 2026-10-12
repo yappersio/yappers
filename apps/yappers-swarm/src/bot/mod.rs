@@ -60,6 +60,9 @@ pub struct BotArgs {
     /// without an invalidation.
     #[arg(long, default_value_t = 15_000)]
     pub poll_ms: u64,
+    /// Opens the app on its relay-only transport (`EndpointMode::RelayOnly`).
+    #[arg(long)]
+    pub relay_only: bool,
 }
 
 /// The bot binary's entry point.
@@ -206,7 +209,12 @@ async fn run(args: BotArgs) -> ExitCode {
         return ExitCode::from(3);
     }
     let opened_at = now_ms();
-    let state = match swarm_hooks::open(args.data_dir.clone(), args.resource_dir.clone()).await {
+    let opened = if args.relay_only {
+        swarm_hooks::open_relay_only(args.data_dir.clone(), args.resource_dir.clone()).await
+    } else {
+        swarm_hooks::open(args.data_dir.clone(), args.resource_dir.clone()).await
+    };
+    let state = match opened {
         Ok(state) => state,
         Err(error) => {
             tracing::error!(target: "swarm", %error, "store did not open");
@@ -226,9 +234,12 @@ async fn run(args: BotArgs) -> ExitCode {
         voice,
     });
     watcher::spawn(Arc::clone(&bot), invalidations);
-    let info = commands::info(&bot)
+    let mut info = commands::info(&bot)
         .await
         .unwrap_or_else(|error| json!({ "error": error.code }));
+    if args.relay_only {
+        info["endpointMode"] = json!("relay_only");
+    }
     tracing::info!(target: "swarm", open_ms = now_ms().saturating_sub(opened_at), "bot ready");
     out.event(&json!({
         "event": protocol::EVENT_READY,
