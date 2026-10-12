@@ -6,7 +6,8 @@
 //! without a window:
 //!
 //! - [`open`] opens the state the way `startup_recovery` does, on the
-//!   blocking pool through `DesktopState::open_embedded`.
+//!   blocking pool through `DesktopState::open_embedded`;
+//!   [`open_relay_only`] the same on the relay-only transport.
 //! - [`start_services`] starts what `start_services` in `lib.rs` starts for a
 //!   running app: the invalidation loop with its network refresh actor (the
 //!   same batching, through `invalidation.rs`'s own batch type), the network
@@ -77,6 +78,41 @@ pub async fn open(
             .block_on(DesktopState::open_embedded(
                 Some(data_dir.as_path()),
                 resource_dir.as_deref(),
+            ))
+            .map_err(|error| {
+                format!(
+                    "{}: {error:?}",
+                    DesktopStartupFailure::from_open_error(&error).code()
+                )
+            })
+    })
+    .await
+    .map_err(|error| format!("store_open_failed: the open did not finish: {error}"))??;
+    Ok(Arc::new(opened))
+}
+
+/// [`open`] on the app's relay-only transport (`EndpointMode::RelayOnly`,
+/// what screen share reports as privacy mode): the endpoint has no IP
+/// transports, so every connection goes through a relay, and the operator
+/// mailbox is named for that transport. Only the swarm's relay-only devices
+/// open this way.
+#[cfg(feature = "swarm-hooks")]
+pub async fn open_relay_only(
+    data_dir: PathBuf,
+    resource_dir: Option<PathBuf>,
+) -> Result<Arc<DesktopState>, String> {
+    let opened = tokio::task::spawn_blocking(move || {
+        let runtime = tokio::runtime::Handle::current();
+        let mode = hub_net::EndpointMode::RelayOnly;
+        let disabled = std::env::var_os(crate::network::HUB_NETWORK_DISABLED_ENV)
+            .is_some_and(|value| value == "1");
+        let operator = DesktopState::swarm_operator_mailbox(resource_dir.as_deref(), mode);
+        runtime
+            .block_on(DesktopState::open_embedded_with_options(
+                Some(data_dir.as_path()),
+                disabled,
+                mode,
+                operator,
             ))
             .map_err(|error| {
                 format!(

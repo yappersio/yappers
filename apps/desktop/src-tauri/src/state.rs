@@ -1380,7 +1380,22 @@ impl DesktopState {
         Self::open_embedded_with_options(data_dir, disabled, mode, operator).await
     }
 
-    async fn open_embedded_with_options(
+    /// The operator's mailbox [`Self::open_embedded`] names on a desktop,
+    /// for `mode`'s transport: the bot swarm's relay-only devices
+    /// (`swarm_hooks::open_relay_only`).
+    #[cfg(feature = "swarm-hooks")]
+    pub(crate) fn swarm_operator_mailbox(
+        resource_dir: Option<&Path>,
+        mode: EndpointMode,
+    ) -> Option<hub_app::DefaultMailboxRoute> {
+        let route = mailbox_settings::operator_mailbox_path(
+            std::env::var_os(mailbox_settings::HUB_OPERATOR_MAILBOX_ENV),
+            resource_dir,
+        );
+        mailbox_settings::load_operator_mailbox(route.as_deref(), mode)
+    }
+
+    pub(crate) async fn open_embedded_with_options(
         data_dir: Option<&Path>,
         disabled: bool,
         mode: EndpointMode,
