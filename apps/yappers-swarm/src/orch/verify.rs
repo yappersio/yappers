@@ -14,7 +14,8 @@
 //!   between the block and the unblock, should it arrive late.
 //! - **Spaces**: every member at the end (owner included; kicked and left
 //!   accounts are not) lists the Space as a member, with the expected member
-//!   set, history policy and role assignments. A message shows on every
+//!   set, history policy, role assignments and the channels created during
+//!   the activity window (`--chaos`). A message shows on every
 //!   device of every member, in its channel, readable, with its final text,
 //!   reactions, pin and files; a deleted one shows as deleted or not at all.
 //!   In a `from_grant` Space a member's devices show only what was sent after
@@ -31,6 +32,10 @@
 //!   removal; one nobody else held is reported soft
 //!   (`file_unheld_after_author_left`).
 //! - Any marker in a view that the ledger does not hold is reported.
+//! - **Catch-up** (`--chaos`, [`verify_catch_up`]): a device back from an
+//!   episode is judged by the same rules on what changed while it was away
+//!   (items sent or changed, members joining or removed, roles, channels,
+//!   friends), as of its ready event, plus the order of what it lists.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -402,24 +407,15 @@ pub fn verify(
         }
     };
     // Space messages by id, to recognize a deleted one (no text) as its item.
-    let mut space_items_by_operation: BTreeMap<String, String> = BTreeMap::new();
-    for device in &plan.devices {
-        let Some(Ok(dump)) = dumps.get(&device.id) else {
-            continue;
-        };
-        for detail in dump["spaceDetails"].as_array().into_iter().flatten() {
-            for channel in detail["channels"].as_array().into_iter().flatten() {
-                for message in channel["messages"].as_array().into_iter().flatten() {
-                    if let (Some(item), Some(operation)) = (
-                        text_of(message).and_then(nonce::item_of),
-                        message["createOperationId"].as_str(),
-                    ) {
-                        space_items_by_operation.insert(operation.to_owned(), item);
-                    }
-                }
-            }
-        }
-    }
+    let space_items_by_operation =
+        operations_index(
+            plan.devices
+                .iter()
+                .filter_map(|device| match dumps.get(&device.id) {
+                    Some(Ok(dump)) => Some(dump),
+                    _ => None,
+                }),
+        );
 
     for device in &plan.devices {
         let account = device.account.as_str();
@@ -576,19 +572,7 @@ pub fn verify(
         }
 
         // DMs.
-        let dm_groups = dump["dms"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|conversation| {
-                let peer = conversation["peer"].as_str().unwrap_or_default();
-                conversation["messages"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(move |message| (peer, message))
-            });
-        let dm_index = index(dm_groups);
+        let dm_index = dm_view(dump);
         for conversation in dump["dms"].as_array().into_iter().flatten() {
             if conversation.get("error").is_some() {
                 result.find(
@@ -606,107 +590,15 @@ pub fn verify(
         }
         for item in ledger.items.values().filter(|item| item.kind == "dm") {
             let expect = settle(dm_expect(ledger, item, account), item);
-            let shown = dm_index.get(&item.nonce);
-            match expect {
-                Expect::Visible => {
-                    result.check("dm_item");
-                    if item.device.as_deref() != Some(device.id.as_str()) {
-                        result.visible.push((item.nonce.clone(), device.id.clone()));
-                    }
-                    let Some(shown) = shown else {
-                        result.find(
-                            "dm_missing",
-                            true,
-                            &device.id,
-                            account,
-                            Some(item),
-                            format!(
-                                "from {} ({}) to {} sent at {:?} path {:?}; this device online at send: {}",
-                                item.from,
-                                item.device.clone().unwrap_or_default(),
-                                item.to.clone().unwrap_or_default(),
-                                item.sent_at,
-                                item.delivery_path,
-                                item.sent_at.is_some_and(|at| ledger.online_at(&device.id, at)),
-                            ),
-                        );
-                        continue;
-                    };
-                    if shown.len() > 1 {
-                        result.find(
-                            "dm_duplicate",
-                            true,
-                            &device.id,
-                            account,
-                            Some(item),
-                            format!(
-                                "shows {} times (send attempts {})",
-                                shown.len(),
-                                item.attempts
-                            ),
-                        );
-                    }
-                    if item.device.as_deref() != Some(device.id.as_str()) {
-                        result.shown.push((item.nonce.clone(), device.id.clone()));
-                    }
-                    let (peer, message) = &shown[0];
-                    let other = if item.from == account {
-                        item.to.clone().unwrap_or_default()
-                    } else {
-                        item.from.clone()
-                    };
-                    let other_id = ledger.account_id(&other).unwrap_or_default();
-                    if *peer != other_id {
-                        result.find(
-                            "dm_wrong_conversation",
-                            true,
-                            &device.id,
-                            account,
-                            Some(item),
-                            format!("shows in the conversation with {peer}, expected {other_id}"),
-                        );
-                    }
-                    check_text(&mut result, &device.id, account, item, message);
-                    check_reactions(
-                        &mut result,
-                        &device.id,
-                        account,
-                        item,
-                        message,
-                        ledger,
-                        "dm",
-                    );
-                    check_files(
-                        &mut result,
-                        &device.id,
-                        account,
-                        item,
-                        &message["attachments"],
-                        "dm",
-                    );
-                }
-                Expect::Absent | Expect::Deleted => {
-                    result.check("dm_absent");
-                    if shown.is_some() {
-                        let category = if item.forbidden_for_recipient {
-                            "block_leak"
-                        } else if deletion(item) == Some(true) {
-                            "dm_not_deleted"
-                        } else {
-                            "dm_unexpected"
-                        };
-                        result.find(
-                            category,
-                            true,
-                            &device.id,
-                            account,
-                            Some(item),
-                            format!("shows, but should not (outcome {})", item.outcome),
-                        );
-                    }
-                }
-                Expect::Unknown => {}
-            }
+            judge_dm(
+                &mut result,
+                ledger,
+                &device.id,
+                account,
+                item,
+                expect,
+                dm_index.get(&item.nonce),
+            );
         }
         for nonce_value in dm_index.keys() {
             if !ledger.items.contains_key(nonce_value) {
@@ -882,6 +774,22 @@ pub fn verify(
                     );
                 }
             }
+            for channel in &space.created_channels {
+                result.check("space_channel");
+                if !channel_listed(detail, &channel.channel_id) {
+                    result.find(
+                        "space_channel_missing",
+                        true,
+                        &device.id,
+                        account,
+                        None,
+                        format!(
+                            "{}: channel {} ({}) created at {} is not listed",
+                            space.plan_id, channel.name, channel.channel_id, channel.at
+                        ),
+                    );
+                }
+            }
             for channel in detail["channels"].as_array().into_iter().flatten() {
                 if channel.get("error").is_some() {
                     result.find(
@@ -897,188 +805,21 @@ pub fn verify(
                     );
                 }
             }
-            // Messages, by marker; a deleted one (no text) by its id.
-            let mut by_item: BTreeMap<String, Vec<(String, &Value)>> = BTreeMap::new();
-            for channel in detail["channels"].as_array().into_iter().flatten() {
-                let channel_id = channel["channelId"].as_str().unwrap_or_default();
-                for message in channel["messages"].as_array().into_iter().flatten() {
-                    let item = text_of(message).and_then(nonce::item_of).or_else(|| {
-                        message["createOperationId"]
-                            .as_str()
-                            .and_then(|operation| space_items_by_operation.get(operation).cloned())
-                    });
-                    if let Some(item) = item {
-                        by_item
-                            .entry(item)
-                            .or_default()
-                            .push((channel_id.to_owned(), message));
-                    }
-                }
-            }
+            let by_item = space_view(detail, &space_items_by_operation);
             for item in ledger.items.values().filter(|item| {
                 item.kind == "space" && item.space.as_deref() == Some(space.plan_id.as_str())
             }) {
                 let expect = settle(space_expect(config, space, item, account), item);
-                let shown = by_item.get(&item.nonce);
-                match expect {
-                    Expect::Visible => {
-                        result.check("space_item");
-                        if item.device.as_deref() != Some(device.id.as_str()) {
-                            result.visible.push((item.nonce.clone(), device.id.clone()));
-                        }
-                        let Some(shown) = shown else {
-                            result.find(
-                                "space_missing",
-                                true,
-                                &device.id,
-                                account,
-                                Some(item),
-                                format!(
-                                    "{} by {} ({}) sent at {:?}; joined at {:?}; this device online at send: {}",
-                                    space.plan_id,
-                                    item.from,
-                                    item.device.clone().unwrap_or_default(),
-                                    item.sent_at,
-                                    space.members.get(account).and_then(|member| member.joined_at),
-                                    item.sent_at.is_some_and(|at| ledger.online_at(&device.id, at)),
-                                ),
-                            );
-                            continue;
-                        };
-                        if shown.len() > 1 {
-                            result.find(
-                                "space_duplicate",
-                                true,
-                                &device.id,
-                                account,
-                                Some(item),
-                                format!(
-                                    "shows {} times (send attempts {})",
-                                    shown.len(),
-                                    item.attempts
-                                ),
-                            );
-                        }
-                        let (channel, message) = &shown[0];
-                        if item.channel.as_deref() != Some(channel.as_str()) {
-                            result.find(
-                                "space_wrong_channel",
-                                true,
-                                &device.id,
-                                account,
-                                Some(item),
-                                format!("in channel {channel}, expected {:?}", item.channel),
-                            );
-                        }
-                        let kind = message["content"]["kind"].as_str().unwrap_or_default();
-                        if kind != "available" {
-                            result.find(
-                                "space_unreadable",
-                                true,
-                                &device.id,
-                                account,
-                                Some(item),
-                                format!("content is {kind}"),
-                            );
-                            continue;
-                        }
-                        if item.device.as_deref() != Some(device.id.as_str()) {
-                            result.shown.push((item.nonce.clone(), device.id.clone()));
-                        }
-                        check_text(&mut result, &device.id, account, item, message);
-                        let edited = item
-                            .changes
-                            .iter()
-                            .any(|change| change.kind == "edit" && ok(change));
-                        let unsure = item
-                            .changes
-                            .iter()
-                            .any(|change| change.kind == "edit" && ambiguous(change));
-                        if !unsure && message["edited"] != edited {
-                            result.find(
-                                "space_edited_flag",
-                                false,
-                                &device.id,
-                                account,
-                                Some(item),
-                                format!("edited flag {} (expected {edited})", message["edited"]),
-                            );
-                        }
-                        check_reactions(
-                            &mut result,
-                            &device.id,
-                            account,
-                            item,
-                            message,
-                            ledger,
-                            "space",
-                        );
-                        if let Some(pinned) = pin(item) {
-                            result.check("space_pin");
-                            if message["pinned"] != pinned {
-                                result.find(
-                                    "space_pin_mismatch",
-                                    true,
-                                    &device.id,
-                                    account,
-                                    Some(item),
-                                    format!("pinned {} (expected {pinned})", message["pinned"]),
-                                );
-                            }
-                        }
-                        check_files(
-                            &mut result,
-                            &device.id,
-                            account,
-                            item,
-                            &message["content"]["attachments"],
-                            "space",
-                        );
-                    }
-                    Expect::Deleted => {
-                        result.check("space_deleted");
-                        if let Some(shown) = shown
-                            && shown
-                                .iter()
-                                .any(|(_, message)| message["content"]["kind"] != "deleted")
-                        {
-                            result.find(
-                                "space_not_deleted",
-                                true,
-                                &device.id,
-                                account,
-                                Some(item),
-                                "still shows its content".to_owned(),
-                            );
-                        }
-                    }
-                    Expect::Absent => {
-                        result.check("space_absent");
-                        if let Some(shown) = shown {
-                            let readable = shown
-                                .iter()
-                                .any(|(_, message)| message["content"]["kind"] == "available");
-                            let category = if item.outcome == "skipped" {
-                                "space_unexpected"
-                            } else {
-                                "space_history_leak"
-                            };
-                            result.find(
-                                category,
-                                readable,
-                                &device.id,
-                                account,
-                                Some(item),
-                                format!(
-                                    "sent at {:?} before the join started at {:?}; shows (readable: {readable})",
-                                    item.sent_at,
-                                    space.members.get(account).and_then(|member| member.started_at)
-                                ),
-                            );
-                        }
-                    }
-                    Expect::Unknown => {}
-                }
+                judge_space(
+                    &mut result,
+                    ledger,
+                    space,
+                    &device.id,
+                    account,
+                    item,
+                    expect,
+                    by_item.get(&item.nonce),
+                );
             }
             for item_nonce in by_item.keys() {
                 if !ledger.items.contains_key(item_nonce) {
@@ -1221,6 +962,956 @@ pub fn verify(
         }
     }
     result
+}
+
+/// Item nonce -> where a device's view shows it among its conversations, as
+/// `(peer, message)`.
+fn dm_view(dump: &Value) -> BTreeMap<String, Vec<(String, &Value)>> {
+    let groups = dump["dms"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|conversation| {
+            let peer = conversation["peer"].as_str().unwrap_or_default();
+            conversation["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(move |message| (peer, message))
+        });
+    index(groups)
+}
+
+/// Every Space message's create operation id -> its item, over `dumps`, to
+/// recognize a deleted message (no text) as its item.
+fn operations_index<'a>(dumps: impl Iterator<Item = &'a Value>) -> BTreeMap<String, String> {
+    let mut items = BTreeMap::new();
+    for dump in dumps {
+        for detail in dump["spaceDetails"].as_array().into_iter().flatten() {
+            for channel in detail["channels"].as_array().into_iter().flatten() {
+                for message in channel["messages"].as_array().into_iter().flatten() {
+                    if let (Some(item), Some(operation)) = (
+                        text_of(message).and_then(nonce::item_of),
+                        message["createOperationId"].as_str(),
+                    ) {
+                        items.insert(operation.to_owned(), item);
+                    }
+                }
+            }
+        }
+    }
+    items
+}
+
+/// Item nonce -> where a Space's detail shows it, as `(channel, message)`:
+/// by marker, a deleted one (no text) by its create operation id.
+fn space_view<'a>(
+    detail: &'a Value,
+    by_operation: &BTreeMap<String, String>,
+) -> BTreeMap<String, Vec<(String, &'a Value)>> {
+    let mut by_item: BTreeMap<String, Vec<(String, &Value)>> = BTreeMap::new();
+    for channel in detail["channels"].as_array().into_iter().flatten() {
+        let channel_id = channel["channelId"].as_str().unwrap_or_default();
+        for message in channel["messages"].as_array().into_iter().flatten() {
+            let item = text_of(message).and_then(nonce::item_of).or_else(|| {
+                message["createOperationId"]
+                    .as_str()
+                    .and_then(|operation| by_operation.get(operation).cloned())
+            });
+            if let Some(item) = item {
+                by_item
+                    .entry(item)
+                    .or_default()
+                    .push((channel_id.to_owned(), message));
+            }
+        }
+    }
+    by_item
+}
+
+fn channel_listed(detail: &Value, channel_id: &str) -> bool {
+    detail["channels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|channel| channel["channelId"] == channel_id)
+}
+
+/// Judges DM `item` on `device` (of `account`) by `expect`, against where
+/// the device's view shows it (`shown`, see [`dm_view`]).
+fn judge_dm(
+    result: &mut Verification,
+    ledger: &Ledger,
+    device: &str,
+    account: &str,
+    item: &ItemRecord,
+    expect: Expect,
+    shown: Option<&Vec<(String, &Value)>>,
+) {
+    match expect {
+        Expect::Visible => {
+            result.check("dm_item");
+            if item.device.as_deref() != Some(device) {
+                result.visible.push((item.nonce.clone(), device.to_owned()));
+            }
+            let Some(shown) = shown else {
+                result.find(
+                    "dm_missing",
+                    true,
+                    device,
+                    account,
+                    Some(item),
+                    format!(
+                        "from {} ({}) to {} sent at {:?} path {:?}; this device online at send: {}",
+                        item.from,
+                        item.device.clone().unwrap_or_default(),
+                        item.to.clone().unwrap_or_default(),
+                        item.sent_at,
+                        item.delivery_path,
+                        item.sent_at.is_some_and(|at| ledger.online_at(device, at)),
+                    ),
+                );
+                return;
+            };
+            if shown.len() > 1 {
+                result.find(
+                    "dm_duplicate",
+                    true,
+                    device,
+                    account,
+                    Some(item),
+                    format!(
+                        "shows {} times (send attempts {})",
+                        shown.len(),
+                        item.attempts
+                    ),
+                );
+            }
+            if item.device.as_deref() != Some(device) {
+                result.shown.push((item.nonce.clone(), device.to_owned()));
+            }
+            let (peer, message) = &shown[0];
+            let other = if item.from == account {
+                item.to.clone().unwrap_or_default()
+            } else {
+                item.from.clone()
+            };
+            let other_id = ledger.account_id(&other).unwrap_or_default();
+            if *peer != other_id {
+                result.find(
+                    "dm_wrong_conversation",
+                    true,
+                    device,
+                    account,
+                    Some(item),
+                    format!("shows in the conversation with {peer}, expected {other_id}"),
+                );
+            }
+            check_text(result, device, account, item, message);
+            check_reactions(result, device, account, item, message, ledger, "dm");
+            check_files(result, device, account, item, &message["attachments"], "dm");
+        }
+        Expect::Absent | Expect::Deleted => {
+            result.check("dm_absent");
+            if shown.is_some() {
+                let category = if item.forbidden_for_recipient {
+                    "block_leak"
+                } else if deletion(item) == Some(true) {
+                    "dm_not_deleted"
+                } else {
+                    "dm_unexpected"
+                };
+                result.find(
+                    category,
+                    true,
+                    device,
+                    account,
+                    Some(item),
+                    format!("shows, but should not (outcome {})", item.outcome),
+                );
+            }
+        }
+        Expect::Unknown => {}
+    }
+}
+
+/// Judges channel message `item` of `space` on `device` (of `account`) by
+/// `expect`, against where the device's view shows it (`shown`, see
+/// [`space_view`]).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn judge_space(
+    result: &mut Verification,
+    ledger: &Ledger,
+    space: &SpaceRecord,
+    device: &str,
+    account: &str,
+    item: &ItemRecord,
+    expect: Expect,
+    shown: Option<&Vec<(String, &Value)>>,
+) {
+    match expect {
+        Expect::Visible => {
+            result.check("space_item");
+            if item.device.as_deref() != Some(device) {
+                result.visible.push((item.nonce.clone(), device.to_owned()));
+            }
+            let Some(shown) = shown else {
+                result.find(
+                    "space_missing",
+                    true,
+                    device,
+                    account,
+                    Some(item),
+                    format!(
+                        "{} by {} ({}) sent at {:?}; joined at {:?}; this device online at send: {}",
+                        space.plan_id,
+                        item.from,
+                        item.device.clone().unwrap_or_default(),
+                        item.sent_at,
+                        space
+                            .members
+                            .get(account)
+                            .and_then(|member| member.joined_at),
+                        item.sent_at.is_some_and(|at| ledger.online_at(device, at)),
+                    ),
+                );
+                return;
+            };
+            if shown.len() > 1 {
+                result.find(
+                    "space_duplicate",
+                    true,
+                    device,
+                    account,
+                    Some(item),
+                    format!(
+                        "shows {} times (send attempts {})",
+                        shown.len(),
+                        item.attempts
+                    ),
+                );
+            }
+            let (channel, message) = &shown[0];
+            if item.channel.as_deref() != Some(channel.as_str()) {
+                result.find(
+                    "space_wrong_channel",
+                    true,
+                    device,
+                    account,
+                    Some(item),
+                    format!("in channel {channel}, expected {:?}", item.channel),
+                );
+            }
+            let kind = message["content"]["kind"].as_str().unwrap_or_default();
+            if kind != "available" {
+                result.find(
+                    "space_unreadable",
+                    true,
+                    device,
+                    account,
+                    Some(item),
+                    format!("content is {kind}"),
+                );
+                return;
+            }
+            if item.device.as_deref() != Some(device) {
+                result.shown.push((item.nonce.clone(), device.to_owned()));
+            }
+            check_text(result, device, account, item, message);
+            let edited = item
+                .changes
+                .iter()
+                .any(|change| change.kind == "edit" && ok(change));
+            let unsure = item
+                .changes
+                .iter()
+                .any(|change| change.kind == "edit" && ambiguous(change));
+            if !unsure && message["edited"] != edited {
+                result.find(
+                    "space_edited_flag",
+                    false,
+                    device,
+                    account,
+                    Some(item),
+                    format!("edited flag {} (expected {edited})", message["edited"]),
+                );
+            }
+            check_reactions(result, device, account, item, message, ledger, "space");
+            if let Some(pinned) = pin(item) {
+                result.check("space_pin");
+                if message["pinned"] != pinned {
+                    result.find(
+                        "space_pin_mismatch",
+                        true,
+                        device,
+                        account,
+                        Some(item),
+                        format!("pinned {} (expected {pinned})", message["pinned"]),
+                    );
+                }
+            }
+            check_files(
+                result,
+                device,
+                account,
+                item,
+                &message["content"]["attachments"],
+                "space",
+            );
+        }
+        Expect::Deleted => {
+            result.check("space_deleted");
+            if let Some(shown) = shown
+                && shown
+                    .iter()
+                    .any(|(_, message)| message["content"]["kind"] != "deleted")
+            {
+                result.find(
+                    "space_not_deleted",
+                    true,
+                    device,
+                    account,
+                    Some(item),
+                    "still shows its content".to_owned(),
+                );
+            }
+        }
+        Expect::Absent => {
+            result.check("space_absent");
+            if let Some(shown) = shown {
+                let readable = shown
+                    .iter()
+                    .any(|(_, message)| message["content"]["kind"] == "available");
+                let category = if item.outcome == "skipped" {
+                    "space_unexpected"
+                } else {
+                    "space_history_leak"
+                };
+                result.find(
+                    category,
+                    readable,
+                    device,
+                    account,
+                    Some(item),
+                    format!(
+                        "sent at {:?} before the join started at {:?}; shows (readable: {readable})",
+                        item.sent_at,
+                        space
+                            .members
+                            .get(account)
+                            .and_then(|member| member.started_at)
+                    ),
+                );
+            }
+        }
+        Expect::Unknown => {}
+    }
+}
+
+/// Space membership of `account` as of `at`: the owner from the start, a
+/// member once its join answered, removed once the kick or leave was made.
+fn membership_at(space: &SpaceRecord, account: &str, at: u64) -> Membership {
+    if space
+        .removed
+        .get(account)
+        .is_some_and(|(_, removed_at)| *removed_at <= at)
+    {
+        Membership::Removed
+    } else if space.owner == account
+        || space
+            .members
+            .get(account)
+            .and_then(|member| member.joined_at)
+            .is_some_and(|joined| joined <= at)
+    {
+        Membership::Member
+    } else {
+        Membership::Never
+    }
+}
+
+/// The accounts `account` should list as accepted friends as of `at`:
+/// [`expected_friends`] over the decisions made by then.
+fn friends_at(ledger: &Ledger, account: &str, at: u64) -> BTreeSet<String> {
+    let view = Ledger {
+        accounts: ledger.accounts.clone(),
+        friends: ledger
+            .friends
+            .iter()
+            .filter(|record| record.decided_at.is_some_and(|decided| decided <= at))
+            .cloned()
+            .collect(),
+        block: ledger.block.clone().map(|mut block| {
+            if block.blocked_at.is_some_and(|blocked| blocked > at) {
+                block.blocked_at = None;
+            }
+            block
+        }),
+        ..Ledger::default()
+    };
+    expected_friends(&view).remove(account).unwrap_or_default()
+}
+
+/// One returning device's catch-up check (`--chaos`): the items sent or
+/// changed while it was away and the Space and friend state that changed
+/// meanwhile, judged on its view alone by the rules above.
+pub struct CatchUpScope<'a> {
+    /// Names the episode in every finding.
+    pub label: &'a str,
+    pub device: &'a str,
+    pub account: &'a str,
+    /// When its process went down.
+    pub away_from: u64,
+    /// Its ready event after the return. A change that finished later may
+    /// or may not show yet: either is accepted, and items sent later are not
+    /// judged.
+    pub cutoff: u64,
+}
+
+/// What one catch-up check found.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatchUpCheck {
+    /// Hard findings only: `catch_up_missing`, `catch_up_extra` or
+    /// `catch_up_mismatch`, the rule that failed in the detail.
+    pub findings: Vec<Finding>,
+    /// Items sent or changed while away that were judged.
+    pub items: usize,
+    /// Membership, member, role, channel and friend changes judged.
+    pub state: usize,
+}
+
+/// Whether a rule's category is about something missing, something extra,
+/// or something wrong.
+fn catch_up_category(category: &str) -> &'static str {
+    if category.ends_with("_missing") || category == "dump_failed" {
+        "catch_up_missing"
+    } else if category.ends_with("_duplicate")
+        || category.ends_with("_unexpected")
+        || category.ends_with("_not_deleted")
+        || category.ends_with("_leak")
+        || category.ends_with("_extra")
+    {
+        "catch_up_extra"
+    } else {
+        "catch_up_mismatch"
+    }
+}
+
+/// See [`CatchUpScope`]. `dump` is the device's view, read as the final
+/// verification reads it.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn verify_catch_up(
+    config: &Config,
+    ledger: &Ledger,
+    scope: &CatchUpScope<'_>,
+    dump: &Value,
+) -> CatchUpCheck {
+    let mut raw = Verification::default();
+    let mut check = CatchUpCheck::default();
+    let (device, account) = (scope.device, scope.account);
+    let Some(account_id) = ledger.account_id(account) else {
+        return check;
+    };
+    let away = |at: u64| at >= scope.away_from && at <= scope.cutoff;
+    let snapshot_account = &dump["snapshot"]["account"];
+    if snapshot_account["state"] != "ready" || snapshot_account["accountId"] != account_id.as_str()
+    {
+        raw.find(
+            "account_state",
+            true,
+            device,
+            account,
+            None,
+            format!(
+                "state {} account {} (expected {account_id})",
+                snapshot_account["state"], snapshot_account["accountId"]
+            ),
+        );
+        check.findings = catch_up_findings(scope, raw);
+        return check;
+    }
+    // The items its account sees that were sent or changed while it was
+    // away, as of the cutoff: a change that finished after it counts as
+    // ambiguous (either state is accepted). An item whose send outcome is
+    // unknown is left to the end of the run.
+    let spaces_seen: BTreeSet<&str> = ledger
+        .spaces
+        .values()
+        .filter(|space| space.owner == account || space.members.contains_key(account))
+        .map(|space| space.plan_id.as_str())
+        .collect();
+    let mut items = BTreeMap::new();
+    for item in ledger.items.values() {
+        let Some(sent) = item.sent_at else { continue };
+        if sent > scope.cutoff || item.outcome != "ok" {
+            continue;
+        }
+        if !away(sent)
+            && !item
+                .changes
+                .iter()
+                .any(|change| change.at.is_some_and(away))
+        {
+            continue;
+        }
+        let relevant = if item.kind == "dm" {
+            item.from == account || item.to.as_deref() == Some(account)
+        } else {
+            item.space
+                .as_deref()
+                .is_some_and(|space| spaces_seen.contains(space))
+        };
+        if !relevant {
+            continue;
+        }
+        let mut item = item.clone();
+        for change in &mut item.changes {
+            if ok(change)
+                && change
+                    .done_at
+                    .or(change.at)
+                    .is_none_or(|done| done > scope.cutoff)
+            {
+                "ambiguous".clone_into(&mut change.outcome);
+            }
+        }
+        items.insert(item.nonce.clone(), item);
+    }
+    let as_of = Ledger {
+        accounts: ledger.accounts.clone(),
+        devices: ledger.devices.clone(),
+        friends: ledger.friends.clone(),
+        block: ledger.block.clone(),
+        spaces: ledger.spaces.clone(),
+        items,
+        ..Ledger::default()
+    };
+    // DMs.
+    let dm_index = dm_view(dump);
+    for item in as_of.items.values().filter(|item| item.kind == "dm") {
+        let expect = dm_expect(&as_of, item, account);
+        if expect == Expect::Unknown {
+            continue;
+        }
+        check.items += 1;
+        judge_dm(
+            &mut raw,
+            &as_of,
+            device,
+            account,
+            item,
+            expect,
+            dm_index.get(&item.nonce),
+        );
+    }
+    // Spaces.
+    let listed_spaces: BTreeMap<String, &Value> = dump["spaces"]["spaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|space| space["spaceId"].as_str().map(|id| (id.to_owned(), space)))
+        .collect();
+    let by_operation = operations_index(std::iter::once(dump));
+    let mut channel_groups: Vec<(String, Vec<&Value>)> = Vec::new();
+    for space in ledger.spaces.values() {
+        let Some(space_id) = &space.space_id else {
+            continue;
+        };
+        let listed = listed_spaces
+            .get(space_id)
+            .is_some_and(|summary| summary["isMember"] == true);
+        let before = membership_at(space, account, scope.away_from);
+        let then = membership_at(space, account, scope.cutoff);
+        let now = membership(space, account);
+        if before != then && then == now {
+            check.state += 1;
+            match then {
+                Membership::Member if !listed => raw.find(
+                    "space_membership_missing",
+                    true,
+                    device,
+                    account,
+                    None,
+                    format!(
+                        "{} ({space_id}) joined while away, not listed as joined",
+                        space.plan_id
+                    ),
+                ),
+                Membership::Removed | Membership::Never if listed => raw.find(
+                    "space_membership_unexpected",
+                    true,
+                    device,
+                    account,
+                    None,
+                    format!(
+                        "{} still lists the account as a member after it left while away",
+                        space.plan_id
+                    ),
+                ),
+                _ => {}
+            }
+        }
+        if then != Membership::Member || now != Membership::Member {
+            continue;
+        }
+        // What changed in this Space while away: the items, other members
+        // joining or removed (unless that changed again since), roles
+        // assigned and channels created.
+        let space_items: Vec<&ItemRecord> = as_of
+            .items
+            .values()
+            .filter(|item| {
+                item.kind == "space" && item.space.as_deref() == Some(space.plan_id.as_str())
+            })
+            .collect();
+        let others: BTreeSet<&String> = std::iter::once(&space.owner)
+            .chain(space.members.keys())
+            .chain(space.removed.keys())
+            .filter(|other| other.as_str() != account)
+            .collect();
+        let member_changes: Vec<(&String, Membership)> = others
+            .into_iter()
+            .filter_map(|other| {
+                let then = membership_at(space, other, scope.cutoff);
+                (membership_at(space, other, scope.away_from) != then
+                    && membership(space, other) == then)
+                    .then_some((other, then))
+            })
+            .collect();
+        let roles: Vec<&(String, String, u64)> = space
+            .roles
+            .iter()
+            .filter(|(_, target, at)| away(*at) && membership(space, target) == Membership::Member)
+            .collect();
+        let channels: Vec<&super::ledger::CreatedChannel> = space
+            .created_channels
+            .iter()
+            .filter(|channel| away(channel.at))
+            .collect();
+        if space_items.is_empty()
+            && member_changes.is_empty()
+            && roles.is_empty()
+            && channels.is_empty()
+        {
+            continue;
+        }
+        if !listed {
+            check.state += 1;
+            raw.find(
+                "space_membership_missing",
+                true,
+                device,
+                account,
+                None,
+                format!(
+                    "{} ({space_id}) not listed as joined; {} items and {} changes made while away",
+                    space.plan_id,
+                    space_items.len(),
+                    member_changes.len() + roles.len() + channels.len()
+                ),
+            );
+            continue;
+        }
+        let Some(detail) = dump["spaceDetails"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|detail| detail["spaceId"] == space_id.as_str())
+        else {
+            check.state += 1;
+            raw.find(
+                "space_detail_missing",
+                true,
+                device,
+                account,
+                None,
+                space.plan_id.clone(),
+            );
+            continue;
+        };
+        let by_item = space_view(detail, &by_operation);
+        for item in space_items {
+            let expect = space_expect(config, space, item, account);
+            if expect == Expect::Unknown {
+                continue;
+            }
+            check.items += 1;
+            judge_space(
+                &mut raw,
+                &as_of,
+                space,
+                device,
+                account,
+                item,
+                expect,
+                by_item.get(&item.nonce),
+            );
+        }
+        let members: BTreeSet<&str> = detail["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|member| member["accountId"].as_str())
+            .collect();
+        for (other, status) in member_changes {
+            check.state += 1;
+            let other_id = ledger.account_id(other).unwrap_or_default();
+            let shown = members.contains(other_id.as_str());
+            if status == Membership::Member && !shown {
+                raw.find(
+                    "space_member_missing",
+                    true,
+                    device,
+                    account,
+                    None,
+                    format!("{}: {other} joined while away, not listed", space.plan_id),
+                );
+            } else if status != Membership::Member && shown {
+                raw.find(
+                    "space_member_extra",
+                    true,
+                    device,
+                    account,
+                    None,
+                    format!(
+                        "{}: {other} was removed while away ({}), still listed",
+                        space.plan_id,
+                        space
+                            .removed
+                            .get(other.as_str())
+                            .map_or("never joined", |(kind, _)| kind.as_str())
+                    ),
+                );
+            }
+        }
+        for (role_id, target, at) in roles {
+            check.state += 1;
+            let target_id = ledger.account_id(target).unwrap_or_default();
+            let holds = detail["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|member| member["accountId"] == target_id.as_str())
+                .is_some_and(|member| {
+                    member["roleIds"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|role| role == role_id.as_str())
+                });
+            if !holds {
+                raw.find(
+                    "space_role_missing",
+                    true,
+                    device,
+                    account,
+                    None,
+                    format!(
+                        "{}: {target} does not hold role {role_id}, assigned at {at} while away",
+                        space.plan_id
+                    ),
+                );
+            }
+        }
+        for channel in channels {
+            check.state += 1;
+            if !channel_listed(detail, &channel.channel_id) {
+                raw.find(
+                    "space_channel_missing",
+                    true,
+                    device,
+                    account,
+                    None,
+                    format!(
+                        "{}: channel {} ({}) created at {} while away is not listed",
+                        space.plan_id, channel.name, channel.channel_id, channel.at
+                    ),
+                );
+            }
+        }
+        for channel in detail["channels"].as_array().into_iter().flatten() {
+            channel_groups.push((
+                format!(
+                    "{} channel {}",
+                    space.plan_id,
+                    channel["channelId"].as_str().unwrap_or_default()
+                ),
+                channel["messages"]
+                    .as_array()
+                    .map(|messages| messages.iter().collect())
+                    .unwrap_or_default(),
+            ));
+        }
+    }
+    // Friends accepted or ended while away (unless that changed again since).
+    let before = friends_at(ledger, account, scope.away_from);
+    let then = friends_at(ledger, account, scope.cutoff);
+    let now = expected_friends(ledger).remove(account).unwrap_or_default();
+    let accepted: BTreeSet<&str> = snapshot_account["contacts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|contact| contact["state"] == "accepted")
+        .filter_map(|contact| contact["accountId"].as_str())
+        .collect();
+    for peer in before.symmetric_difference(&then) {
+        let friends = then.contains(peer);
+        if friends != now.contains(peer) {
+            continue;
+        }
+        check.state += 1;
+        if friends && !accepted.contains(peer.as_str()) {
+            raw.find(
+                "friend_missing",
+                true,
+                device,
+                account,
+                None,
+                format!("{peer} became a friend while away, not listed as accepted"),
+            );
+        } else if !friends && accepted.contains(peer.as_str()) {
+            raw.find(
+                "friend_extra",
+                true,
+                device,
+                account,
+                None,
+                format!("{peer} stopped being a friend while away, still listed as accepted"),
+            );
+        }
+    }
+    // Order, in every conversation and in the channels of the Spaces above.
+    let mut groups: Vec<(String, Vec<&Value>)> = dump["dms"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|conversation| {
+            (
+                format!(
+                    "conversation with {}",
+                    conversation["peer"].as_str().unwrap_or_default()
+                ),
+                conversation["messages"]
+                    .as_array()
+                    .map(|messages| messages.iter().collect())
+                    .unwrap_or_default(),
+            )
+        })
+        .collect();
+    groups.extend(channel_groups);
+    for (group, messages) in &groups {
+        check_order(&mut raw, ledger, &as_of, device, account, group, messages);
+    }
+    check.findings = catch_up_findings(scope, raw);
+    check
+}
+
+/// Items written one after the other -- the first's send answered at least
+/// a second before the second's began, on the one clock every bot shares --
+/// list in that order: a view lists newest first, by when each message was
+/// written. Judged for every pair in one conversation or channel with an
+/// item of the catch-up scope (`in_scope`), each item shown once.
+fn check_order(
+    result: &mut Verification,
+    ledger: &Ledger,
+    in_scope: &Ledger,
+    device: &str,
+    account: &str,
+    group: &str,
+    messages: &[&Value],
+) {
+    let mut listed: Vec<(&ItemRecord, usize)> = Vec::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (position, message) in messages.iter().enumerate() {
+        let Some(nonce_value) = text_of(message).and_then(nonce::item_of) else {
+            continue;
+        };
+        *counts.entry(nonce_value.clone()).or_default() += 1;
+        if let Some(item) = ledger.items.get(&nonce_value)
+            && item.outcome == "ok"
+            && item.sent_at.is_some()
+            && item.done_at.is_some()
+        {
+            listed.push((item, position));
+        }
+    }
+    listed.retain(|(item, _)| counts.get(&item.nonce) == Some(&1));
+    for (later, later_at) in &listed {
+        if !in_scope.items.contains_key(&later.nonce) {
+            continue;
+        }
+        let Some(written) = later.sent_at else {
+            continue;
+        };
+        // An item written at least a second before `later` lists after it.
+        let misplaced = listed.iter().find(|(earlier, earlier_at)| {
+            earlier.done_at.is_some_and(|done| done + 1_000 <= written) && earlier_at < later_at
+        });
+        if let Some((earlier, _)) = misplaced {
+            result.check("order");
+            result.find(
+                "order_mismatch",
+                true,
+                device,
+                account,
+                Some(later),
+                format!(
+                    "{group}: lists {} as newer than {}, written {} ms later",
+                    earlier.key,
+                    later.key,
+                    written.saturating_sub(earlier.done_at.unwrap_or(written))
+                ),
+            );
+        }
+    }
+    // Pairs where only the earlier item is in scope.
+    for (earlier, earlier_at) in &listed {
+        if !in_scope.items.contains_key(&earlier.nonce) {
+            continue;
+        }
+        let Some(done) = earlier.done_at else {
+            continue;
+        };
+        let misplaced = listed.iter().find(|(later, later_at)| {
+            !in_scope.items.contains_key(&later.nonce)
+                && later.sent_at.is_some_and(|written| done + 1_000 <= written)
+                && earlier_at < later_at
+        });
+        if let Some((later, _)) = misplaced {
+            result.check("order");
+            result.find(
+                "order_mismatch",
+                true,
+                device,
+                account,
+                Some(earlier),
+                format!(
+                    "{group}: lists {} as newer than {}, written {} ms later",
+                    earlier.key,
+                    later.key,
+                    later.sent_at.unwrap_or(done).saturating_sub(done)
+                ),
+            );
+        }
+    }
+}
+
+/// The hard findings of a catch-up check, in its categories.
+fn catch_up_findings(scope: &CatchUpScope<'_>, raw: Verification) -> Vec<Finding> {
+    raw.findings
+        .into_iter()
+        .filter(|finding| finding.hard)
+        .map(|finding| Finding {
+            category: catch_up_category(&finding.category).to_owned(),
+            hard: true,
+            device: finding.device,
+            account: finding.account,
+            item: finding.item,
+            detail: format!("{}: {}: {}", scope.label, finding.category, finding.detail),
+        })
+        .collect()
 }
 
 fn check_text(
