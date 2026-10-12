@@ -21,12 +21,43 @@ use hub_net::{
     PairingRecoveryServiceError, PreparedPairingRecovery,
 };
 
-use crate::{HubApp, pairing_bootstrap_source::PairingBootstrapSource};
+use crate::{HubApp, pairing_bootstrap_source::{PairingBootstrapSource, PairingBootstrapSourceError}};
 
 const RECOVERY_ADMISSION_WINDOW: Duration = Duration::from_secs(60);
 const RECOVERY_ADMISSION_GLOBAL_LIMIT: usize = 32;
 const RECOVERY_ADMISSION_PER_PEER_LIMIT: usize = 2;
 const RECOVERY_ADMISSION_SUBJECT_LIMIT: usize = 64;
+
+// Emit only checked, static error categories. Nested store errors can contain
+// paths and protocol errors can contain selectors, so never format them here.
+fn recovery_unavailable(stage: &'static str, code: &'static str) -> PairingRecoveryServiceError {
+    crate::pairing_approval::trace_pairing_activation(stage, code);
+    PairingRecoveryServiceError::Unavailable
+}
+
+fn source_unavailable(stage: &'static str, error: PairingBootstrapSourceError) -> PairingRecoveryServiceError {
+    let code = match error {
+        PairingBootstrapSourceError::AuthorizationMismatch => "AuthorizationMismatch",
+        PairingBootstrapSourceError::ManifestMismatch => "ManifestMismatch",
+        PairingBootstrapSourceError::TrustedManifestMismatch => "TrustedManifestMismatch",
+        PairingBootstrapSourceError::GovernanceFrontierMismatch => "GovernanceFrontierMismatch",
+        PairingBootstrapSourceError::GovernanceChanged => "GovernanceChanged",
+        PairingBootstrapSourceError::ApproverMismatch => "ApproverMismatch",
+        PairingBootstrapSourceError::InvalidRecoveryRequest => "InvalidRecoveryRequest",
+        PairingBootstrapSourceError::SourceMismatch => "SourceMismatch",
+        PairingBootstrapSourceError::InvalidBootstrap => "InvalidBootstrap",
+        PairingBootstrapSourceError::Authorization(_) => "Authorization",
+        PairingBootstrapSourceError::Governance(_) => "Governance",
+        PairingBootstrapSourceError::Manifest(_) => "Manifest",
+        PairingBootstrapSourceError::ManifestStore(_) => "ManifestStore",
+        PairingBootstrapSourceError::Document(_) => "Document",
+        PairingBootstrapSourceError::GovernanceStore(_) => "GovernanceStore",
+        PairingBootstrapSourceError::HubCardStore(hub_store::HubCardStoreError::AuthorityMismatch) => "HubCardStore::AuthorityMismatch",
+        PairingBootstrapSourceError::HubCardStore(_) => "HubCardStore",
+        PairingBootstrapSourceError::Crypto(_) => "Crypto",
+    };
+    recovery_unavailable(stage, code)
+}
 
 /// Product boundary for bounded post-authorization pairing recovery.
 pub struct PairingRecoveryIngress {
@@ -63,10 +94,10 @@ impl PairingRecoveryIngress {
         exporter: PairingRecoveryExporterSecret,
     ) -> Result<PreparedRecovery, PairingRecoveryServiceError> {
         if !self.admission.charge(peer_endpoint_id) {
-            return Err(PairingRecoveryServiceError::Unavailable);
+            return Err(recovery_unavailable("recovery admission", "AdmissionLimitOrUnavailable"));
         }
         if peer_endpoint_id != request.unsigned.requester_endpoint_id {
-            return Err(PairingRecoveryServiceError::Unavailable);
+            return Err(recovery_unavailable("recovery peer binding", "EndpointMismatch"));
         }
 
         let source_selector = PairingRecoveryDeviceSelector {
@@ -80,33 +111,27 @@ impl PairingRecoveryIngress {
             self.local_endpoint_id,
             &exporter,
         )
-        .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+        .map_err(|error| {
+            // CryptoError is explicitly redacted at the crypto boundary.
+            crate::pairing_approval::trace_pairing_activation("recovery request verification", error);
+            PairingRecoveryServiceError::Unavailable
+        })?;
+        crate::pairing_approval::trace_pairing_activation("recovery prepare request activation", request.unsigned.activation.is_some());
         // Validate the current active source and the exact pending authorization
         // before any activation changes durable account governance.
         let mut source = PairingBootstrapSource::prepare_recovery(
-            &request,
-            Arc::clone(&self.local_device),
-            self.app.store(),
-        )
-        .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+            &request, Arc::clone(&self.local_device), self.app.store(),
+        ).map_err(|error| source_unavailable("recovery initial source preparation", error))?;
         if let Some(activation) = &request.unsigned.activation {
-            let authority =
-                crate::pairing_activation::accept_pairing_activation(self.app.store(), activation)
-                    .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
-            source.admit_target_route(
-                self.app.store(),
-                &authority,
-                crate::PairingClock::now(&crate::SystemPairingClock::new()).wall_ms(),
-            );
-            self.app
-                .install_current_authority(&authority)
-                .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+            let authority = crate::pairing_activation::accept_pairing_activation(self.app.store(), activation)
+                .map_err(|_| recovery_unavailable("recovery request activation acceptance", "ActivationRejected"))?;
+            source.admit_target_route(self.app.store(), &authority,
+                crate::PairingClock::now(&crate::SystemPairingClock::new()).wall_ms());
+            self.app.install_current_authority(&authority)
+                .map_err(|_| recovery_unavailable("recovery request authority installation", "AuthorityRejected"))?;
             source = PairingBootstrapSource::prepare_recovery(
-                &request,
-                Arc::clone(&self.local_device),
-                self.app.store(),
-            )
-            .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+                &request, Arc::clone(&self.local_device), self.app.store(),
+            ).map_err(|error| source_unavailable("recovery post-activation source preparation", error))?;
         }
         let bootstrap = seal_pairing_recovery_bootstrap(
             &self.local_device,
@@ -115,10 +140,14 @@ impl PairingRecoveryIngress {
             &exporter,
             &mut OsEntropy,
         )
-        .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+        .map_err(|error| {
+            crate::pairing_approval::trace_pairing_activation("recovery bootstrap sealing", error);
+            PairingRecoveryServiceError::Unavailable
+        })?;
         source
             .ensure_current_governance(self.app.store())
-            .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+            .map_err(|error| source_unavailable("recovery sealed source frontier", error))?;
+        crate::pairing_approval::trace_pairing_activation("recovery source prepared", "Ready");
 
         Ok(PreparedRecovery { bootstrap, source })
     }
@@ -152,12 +181,12 @@ impl PairingRecoveryService for PairingRecoveryIngress {
         pending
             .source
             .ensure_current_governance(self.app.store())
-            .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+            .map_err(|error| source_unavailable("recovery governance pages frontier", error))?;
         pending
             .source
             .governance_pages(&request)
             .await
-            .ok_or(PairingRecoveryServiceError::Unavailable)
+            .ok_or_else(|| recovery_unavailable("recovery governance pages", "RequestOrClosureRejected"))
     }
 
     fn finalize(
@@ -168,20 +197,13 @@ impl PairingRecoveryService for PairingRecoveryIngress {
         pending
             .source
             .ensure_current_governance(self.app.store())
-            .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
-        let authority = crate::pairing_activation::accept_pairing_activation(
-            self.app.store(),
-            &installed.unsigned.activation,
-        )
-        .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
-        pending.source.admit_target_route(
-            self.app.store(),
-            &authority,
-            crate::PairingClock::now(&crate::SystemPairingClock::new()).wall_ms(),
-        );
-        self.app
-            .install_current_authority(&authority)
-            .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+            .map_err(|error| source_unavailable("recovery finalize frontier", error))?;
+        let authority = crate::pairing_activation::accept_pairing_activation(self.app.store(), &installed.unsigned.activation)
+            .map_err(|_| recovery_unavailable("recovery finalize activation acceptance", "ActivationRejected"))?;
+        pending.source.admit_target_route(self.app.store(), &authority,
+            crate::PairingClock::now(&crate::SystemPairingClock::new()).wall_ms());
+        self.app.install_current_authority(&authority)
+            .map_err(|_| recovery_unavailable("recovery finalize authority installation", "AuthorityRejected"))?;
         // SW-17: the new device acknowledged its installed recovery: it holds its credentials.
         let offer = &pending.source.transcript().offer;
         self.app.note_sibling_contact(
@@ -192,6 +214,7 @@ impl PairingRecoveryService for PairingRecoveryIngress {
             ),
             (offer.initiator_device_id, offer.proposed_device_generation),
         );
+        crate::pairing_approval::trace_pairing_activation("recovery finalize", "ActivationAccepted");
         Ok(())
     }
 }
