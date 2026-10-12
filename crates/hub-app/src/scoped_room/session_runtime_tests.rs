@@ -1088,6 +1088,94 @@ fn spawn_manual_acceptor(
     })
 }
 
+/// Supplies genuine authenticated, completed sync handles to budget-policy
+/// regressions, while keeping all account stores and the opposite ends alive.
+pub(super) async fn with_private_reader_sessions<F, Fut>(check: F)
+where
+    F: FnOnce(Arc<HubApp>, RoomId, Vec<(AccountId, super::ScopedSyncHandle)>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let owner = TestAccount::create("maintenance-cover-owner").await;
+    let mut readers = Vec::new();
+    for index in 0..3 {
+        readers.push(TestAccount::create(&format!("maintenance-cover-reader-{index}")).await);
+    }
+    let refs: Vec<_> = readers.iter().collect();
+    let (room, _) = join_space_with_members(&owner, &refs, test_now_ms());
+    let state = governance::state(&owner.app, room).unwrap();
+    let access: Vec<_> = readers
+        .iter()
+        .map(|reader| {
+            (
+                RoomChannelAccessGrantee::Member {
+                    account_id: reader.account_id(),
+                    membership_operation_id: state.membership(reader.account_id()).unwrap(),
+                },
+                RoomChannelAccessMode::READ_WRITE,
+            )
+        })
+        .collect();
+    owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(&owner.device, room, "private", &access, test_now_ms() + 200)
+        .unwrap();
+    owner.app.scoped_rooms().set_on_screen(None, None).unwrap();
+    let network = MemoryNetwork::new();
+    let mut local = Vec::new();
+    let mut remote = Vec::new();
+    for reader in &readers {
+        let listener = network.listen(reader.endpoint_id(), ROOM_SCOPED_SESSION_ALPN);
+        let app = Arc::clone(&reader.app);
+        let device = Arc::clone(&reader.device);
+        let accepting = tokio::spawn(async move {
+            let link = listener.accept().await.unwrap();
+            let now = test_now_ms();
+            let session = scoped_session_accept(&app, Arc::clone(&link), &device, now)
+                .await
+                .unwrap();
+            establish_and_join_scoped_session(app, link, session, device, None, now)
+                .await
+                .unwrap()
+        });
+        let link = network
+            .dialer(owner.endpoint_id())
+            .dial(
+                endpoint_addr_from_id(reader.endpoint_id()).unwrap(),
+                ROOM_SCOPED_SESSION_ALPN,
+            )
+            .await
+            .unwrap();
+        let now = test_now_ms();
+        let session =
+            scoped_session_initiate(&owner.app, Arc::clone(&link), room, &owner.device, now)
+                .await
+                .unwrap();
+        let handle = establish_and_join_scoped_session(
+            Arc::clone(&owner.app),
+            link,
+            session,
+            Arc::clone(&owner.device),
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+        local.push((reader.account_id(), handle));
+        remote.push(accepting.await.unwrap());
+    }
+    wait_for(|| {
+        local.iter().all(|(_, handle)| {
+            handle.opening_status_at(&owner.app, room) == sync::OpeningStatus::Complete
+        })
+    })
+    .await;
+    check(Arc::clone(&owner.app), room, local).await;
+    for handle in remote {
+        let _ = handle.stop().await;
+    }
+}
+
 /// Like [`spawn_manual_acceptor`], but refuses every inbound link the way a
 /// device over owner decision 24's inbound cap does (`sync.rs`'s own
 /// `refuse_inbound_member_busy`, ADR 0055 plan slice S27c): it completes a

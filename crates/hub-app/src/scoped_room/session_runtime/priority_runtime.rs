@@ -1322,6 +1322,107 @@ impl PriorityRuntime {
 #[cfg(test)]
 mod maintenance_accounting_tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn completed_maintenance_reader_becomes_persistent_after_physical_cover_loss() {
+        for rotating in [false, true] {
+            crate::scoped_room::session_runtime_tests::with_private_reader_sessions(
+                |app, room, handles| async move {
+                    let now = Instant::now();
+                    let mut priority = PriorityRuntime::new(5);
+                    priority.activity(&app, room);
+                    let state = governance::state(&app, room).unwrap();
+                    let mut covers = CoverCache::default();
+                    let cover = covers
+                        .get(
+                            &app,
+                            room,
+                            app.scoped_rooms().local_account_id().unwrap(),
+                            &state,
+                        )
+                        .unwrap();
+                    let mut sessions = BTreeMap::new();
+                    let mut slots = Vec::new();
+                    for (peer, handle) in handles {
+                        let slot = (room, SessionPeer::Member(peer), handle.peer_device_id());
+                        slots.push(slot);
+                        sessions.insert(
+                            slot,
+                            SessionEntry {
+                                handle,
+                                outbound: true,
+                                established: now - Duration::from_secs(61),
+                                visit: false,
+                            },
+                        );
+                        priority.budget_slots.insert(slot);
+                    }
+                    let visitor = slots[2];
+                    sessions.get_mut(&visitor).unwrap().visit = true;
+                    priority.maintenance.prepare(
+                        room,
+                        Arc::clone(&state),
+                        app.scoped_rooms().local_account_id().unwrap(),
+                        Some(1),
+                        now,
+                    );
+                    assert!(priority.maintenance.propose(slot_key(&visitor)));
+                    assert!(priority.maintenance.start(slot_key(&visitor)));
+                    let permanent = BTreeSet::from([
+                        slots[0].1.member().unwrap(),
+                        slots[1].1.member().unwrap(),
+                    ]);
+                    let mut prospective = permanent.clone();
+                    prospective.insert(visitor.1.member().unwrap());
+                    assert!(!cover.needs(&prospective, visitor.1.member().unwrap()));
+                    // Device/peer policy removal closes physical connections, but
+                    // does not replace this room's governance or cached audience.
+                    for slot in &slots[..2] {
+                        sessions.remove(slot).unwrap().handle.stop().await.unwrap();
+                    }
+                    assert!(Arc::ptr_eq(&state, &governance::state(&app, room).unwrap()));
+                    if rotating {
+                        // Force the existing protected-cover rotation branch even
+                        // with this small real fixture: promotion must survive it.
+                        priority.requested.as_mut().unwrap().off_screen_limit = 0;
+                        priority.protected_rotating = true;
+                    }
+                    assert!(
+                        priority
+                            .maintain_budget(
+                                &app,
+                                &mut sessions,
+                                &mut covers,
+                                &ServingSessions::default()
+                            )
+                            .await
+                            .is_empty()
+                    );
+                    let entry = sessions
+                        .get(&visitor)
+                        .expect("sole private reader remains live");
+                    assert!(!entry.visit, "the required reader is persistent");
+                    assert!(!entry.handle.is_finished());
+                    assert!(!priority.maintenance.is_active(slot_key(&visitor)));
+                    assert!(!priority.maintenance.contains(room));
+                    assert!(priority.maintenance_dirty.contains(&room));
+                    assert_eq!(priority.completed_visits, 0);
+                    assert_eq!(priority.failed_visits, 0);
+                    assert!(!priority.last_visit.contains_key(&room));
+                    assert!(!priority.visit_retry_until.contains_key(&room));
+                    sessions
+                        .remove(&visitor)
+                        .unwrap()
+                        .handle
+                        .stop()
+                        .await
+                        .unwrap();
+                },
+            )
+            .await;
+        }
+    }
+
     #[test]
     fn full_ordinary_and_protected_caps_defer_maintenance() {
         assert!(!maintenance_admission(24, 24, 0));
