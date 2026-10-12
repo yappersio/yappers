@@ -46,14 +46,20 @@ impl MaintenanceRounds {
         self.cursors.remove(&room);
         self.proposed.retain(|key| key.0 != room);
     }
-    pub(super) fn invalidate_changed(&mut self, room: RoomId, state: &Arc<GovernanceState>) {
+    pub(super) fn invalidate_changed(
+        &mut self,
+        room: RoomId,
+        state: &Arc<GovernanceState>,
+    ) -> bool {
         if self
             .rooms
             .get(&room)
             .is_some_and(|round| !Arc::ptr_eq(&round.state, state))
         {
             self.invalidate(room);
+            return true;
         }
+        false
     }
     pub(super) fn promote(&mut self, key: SessionKey) {
         // A required private reader is now a protected persistent handle.

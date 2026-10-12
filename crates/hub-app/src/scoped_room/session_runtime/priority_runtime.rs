@@ -121,6 +121,7 @@ pub(super) struct PriorityRuntime {
     first_plan_at: Option<Instant>,
     maintenance: MaintenanceRounds,
     maintenance_dirty: BTreeSet<RoomId>,
+    covered_activity_revisions: BTreeMap<RoomId, u64>,
 }
 impl PriorityRuntime {
     pub(super) fn new(full_target: usize) -> Self {
@@ -176,6 +177,8 @@ impl PriorityRuntime {
         self.maintenance.retain(&eligible);
         self.maintenance_dirty
             .retain(|room| eligible.contains(room));
+        self.covered_activity_revisions
+            .retain(|room, _| eligible.contains(room));
         self.requested_slots = self
             .requested_order
             .iter()
@@ -301,7 +304,6 @@ impl PriorityRuntime {
                 }
             }
             self.visit_cursor = Some(RoomId::from_bytes(bytes));
-            let period = self.visit_period(room);
             let (first, last) = room_session_bounds(room);
             if self
                 .visit_retry_until
@@ -319,10 +321,12 @@ impl PriorityRuntime {
                             .is_some_and(|allocation| allocation.visit_only)
                             || (entry.visit && !self.maintenance.is_active(slot_key(slot))))
                 })
-                || self
-                    .last_visit
-                    .get(&room)
-                    .is_some_and(|at| now.duration_since(*at) < period)
+                || !self.visit_floor_ready(
+                    room,
+                    now,
+                    self.allocation(app, room)
+                        .is_some_and(|allocation| !allocation.visit_only),
+                )
             {
                 continue;
             }
@@ -394,6 +398,7 @@ impl PriorityRuntime {
                         && now.duration_since(entry.established) >= Duration::from_secs(30)))
             {
                 self.legacy_rooms.insert(slot.0);
+                self.covered_activity_revisions.remove(&slot.0);
                 continue;
             }
             if self.legacy_rooms.contains(&slot.0) || Some(slot.0) == on_screen {
@@ -461,6 +466,7 @@ impl PriorityRuntime {
                     // changing GovernanceState. Promote only after admission;
                     // a deferred reader retains its old visit accounting.
                     self.maintenance.promote(slot_key(&slot));
+                    self.covered_activity_revisions.remove(&slot.0);
                     promoted_keys.insert(slot);
                     if let Some(peer) = slot.1.member() {
                         connected.entry(slot.0).or_default().insert(peer);
@@ -712,6 +718,18 @@ impl PriorityRuntime {
         now: Instant,
     ) {
         if complete
+            && let Some(revision) = revision
+            && self.inputs.contains_key(&room)
+            && self.requested.as_ref().is_some_and(|plan| {
+                !plan.headless
+                    && plan.rooms.get(&room).is_some_and(|allocation| {
+                        !allocation.visit_only && allocation.total_persistent_limit != usize::MAX
+                    })
+            })
+        {
+            self.covered_activity_revisions.insert(room, revision);
+        }
+        if complete
             && self
                 .signals
                 .get(&room)
@@ -768,6 +786,7 @@ impl PriorityRuntime {
             self.last_visit.remove(&room);
             self.visit_started_at.remove(&room);
             self.visit_retry_until.remove(&room);
+            self.covered_activity_revisions.remove(&room);
             self.visitable_rooms.remove(&room);
             self.unread_available.remove(&room);
             self.legacy_rooms.remove(&room);
@@ -1194,13 +1213,29 @@ fn maintenance_admission(base: usize, total: usize, visits: usize) -> bool {
 }
 
 impl PriorityRuntime {
+    fn uncovered_activity(&self, room: RoomId) -> bool {
+        self.maintenance_dirty.contains(&room)
+            && self.signals.get(&room).is_some_and(|signal| {
+                signal.activity.is_some()
+                    && self.covered_activity_revisions.get(&room) != Some(&signal.activity_revision)
+            })
+    }
+
+    fn visit_floor_ready(&self, room: RoomId, now: Instant, maintenance: bool) -> bool {
+        // A completed opening covered one Activity revision. Fresh uncovered
+        // work can request another bounded round, still sharing dial credit
+        // and retry backoff; ordinary visits keep their existing time floor.
+        (maintenance && self.uncovered_activity(room))
+            || self
+                .last_visit
+                .get(&room)
+                .is_none_or(|at| now.duration_since(*at) >= self.visit_period(room))
+    }
+
     fn maintenance_due(&self, room: RoomId, now: Instant) -> bool {
         self.maintenance.contains(room)
             || (self.maintenance_dirty.contains(&room)
-                && self
-                    .last_visit
-                    .get(&room)
-                    .is_none_or(|at| now.duration_since(*at) >= self.visit_period(room))
+                && self.visit_floor_ready(room, now, true)
                 && self
                     .visit_retry_until
                     .get(&room)
@@ -1230,8 +1265,10 @@ impl PriorityRuntime {
     ) {
         let on_screen = app.scoped_room_runtime.viewing().planning_state().1;
         for key in self.maintenance.active_keys() {
-            if let Ok(state) = governance::state(app, key.0) {
-                self.maintenance.invalidate_changed(key.0, &state);
+            if let Ok(state) = governance::state(app, key.0)
+                && self.maintenance.invalidate_changed(key.0, &state)
+            {
+                self.covered_activity_revisions.remove(&key.0);
             }
             let eligible = Some(key.0) != on_screen
                 && !self.legacy_rooms.contains(&key.0)
@@ -1240,6 +1277,7 @@ impl PriorityRuntime {
                     .is_some_and(|allocation| !allocation.visit_only);
             if !eligible {
                 self.maintenance.invalidate(key.0);
+                self.covered_activity_revisions.remove(&key.0);
             }
             let flight = flights
                 .iter()
@@ -1371,6 +1409,112 @@ impl PriorityRuntime {
 #[cfg(test)]
 mod maintenance_accounting_tests {
     use super::*;
+
+    fn priority_with_activity(room: RoomId, now: Instant, revision: u64) -> PriorityRuntime {
+        let mut priority = PriorityRuntime::new(5);
+        let input = RoomPriorityInput {
+            room_id: room,
+            pending_mention: false,
+            unread_mention: false,
+            mirrored: false,
+            notification: NotificationPriority::All,
+            last_activity: Some(now),
+        };
+        priority.inputs.insert(room, input);
+        priority.book.upsert(input).unwrap();
+        priority.requested = Some(
+            priority
+                .book
+                .plan(BudgetContext {
+                    told: true,
+                    on_screen: None,
+                    full_outbound_target: 5,
+                })
+                .unwrap(),
+        );
+        priority.signals.insert(
+            room,
+            RoomSignals {
+                activity: Some(now),
+                activity_revision: revision,
+                ..RoomSignals::default()
+            },
+        );
+        priority.maintenance_dirty.insert(room);
+        priority
+    }
+
+    #[test]
+    fn a_new_activity_revision_bypasses_only_the_completed_maintenance_floor() {
+        let room = RoomId::from_bytes([31; 32]);
+        let now = Instant::now();
+        let mut priority = priority_with_activity(room, now, 1);
+        priority.note_maintenance_end(room, (true, Some(1)), now);
+        assert_eq!(priority.covered_activity_revisions.get(&room), Some(&1));
+        assert!(!priority.maintenance_due(room, now));
+        // Distinct admitted work can arrive at the same paused-clock instant.
+        priority.signals.get_mut(&room).unwrap().activity_revision = 2;
+        priority.maintenance_dirty.insert(room);
+        assert!(priority.maintenance_due(room, now));
+        assert!(priority.visit_floor_ready(room, now, true));
+        assert!(
+            !priority.visit_floor_ready(room, now, false),
+            "ordinary visits keep their floor"
+        );
+        assert_eq!(priority.last_visit.get(&room), Some(&now));
+    }
+
+    #[test]
+    fn covered_activity_keeps_its_floor_and_does_not_poll_while_idle() {
+        let room = RoomId::from_bytes([32; 32]);
+        let now = Instant::now();
+        let mut priority = priority_with_activity(room, now, 1);
+        priority.note_maintenance_end(room, (true, Some(1)), now);
+        assert!(!priority.maintenance_due(room, now + Duration::from_secs(100)));
+        // A same-revision request has no fresh-work exemption.
+        priority.maintenance_dirty.insert(room);
+        assert!(!priority.maintenance_due(room, now + Duration::from_secs(9)));
+        assert!(priority.maintenance_due(room, now + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn an_older_completed_revision_cannot_delay_newer_uncovered_work() {
+        let room = RoomId::from_bytes([33; 32]);
+        let now = Instant::now();
+        let mut priority = priority_with_activity(room, now, 2);
+        priority.note_maintenance_end(room, (true, Some(1)), now);
+        assert_eq!(priority.covered_activity_revisions.get(&room), Some(&1));
+        assert!(priority.maintenance_dirty.contains(&room));
+        assert!(priority.maintenance_due(room, now));
+        priority.note_maintenance_end(room, (true, Some(2)), now);
+        assert_eq!(priority.covered_activity_revisions.get(&room), Some(&2));
+        assert!(!priority.maintenance_due(room, now + Duration::from_secs(100)));
+    }
+
+    #[test]
+    fn fresh_activity_preserves_failed_round_retry_backoff() {
+        let room = RoomId::from_bytes([34; 32]);
+        let now = Instant::now();
+        let mut priority = priority_with_activity(room, now, 1);
+        priority.note_maintenance_end(room, (false, Some(1)), now);
+        priority.signals.get_mut(&room).unwrap().activity_revision = 2;
+        assert!(priority.covered_activity_revisions.is_empty());
+        assert!(!priority.maintenance_due(room, now + Duration::from_secs(9)));
+        assert!(priority.maintenance_due(room, now + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn ordinary_completion_and_missing_activity_cannot_claim_fresh_coverage() {
+        let room = RoomId::from_bytes([35; 32]);
+        let now = Instant::now();
+        let mut priority = priority_with_activity(room, now, 1);
+        priority.record_visit_end(room, true, now);
+        assert!(priority.covered_activity_revisions.is_empty());
+        assert!(priority.visit_floor_ready(room, now, true));
+        priority.signals.get_mut(&room).unwrap().activity = None;
+        assert!(!priority.maintenance_due(room, now));
+        assert!(!priority.visit_floor_ready(room, now, false));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn completed_maintenance_reader_becomes_persistent_after_physical_cover_loss() {
