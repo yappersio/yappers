@@ -137,24 +137,14 @@ async fn components_deliver_after_links_heal(rings: &[usize]) {
         wire: &wire,
     };
     let completed_before = runtimes[0].session_budget_snapshot().await.completed_visits;
-    let first_started = Instant::now();
-    let mut second = None;
-    let (operation, deliveries) = run
-        .deliver(&spaces[0], 0, "after the rings heal", ANY_SPACE_GATE)
-        .await
-        .unwrap();
-    let missing: Vec<_> = (1..nodes.len())
-        .zip(&deliveries)
-        .filter_map(|(index, delivery)| delivery.is_none().then_some(index))
-        .collect();
-    for (index, runtime) in runtimes.iter().enumerate() {
-        eprintln!(
-            "healed offscreen graph: node={index}, peers={:?}, budget={:?}",
-            runtime.connected_peers(spaces[0].room_id).await,
-            runtime.session_budget_snapshot().await,
-        );
-    }
-    if missing.is_empty() {
+    let (scope, operation, first_sent_at) =
+        run.send(&spaces[0], 0, "after the rings heal").unwrap();
+    let receivers: Vec<_> = (1..nodes.len()).collect();
+    // Observe the sender's completion concurrently with first-message delivery.
+    // Waiting for every peer to become idle can outlast the sender's floor;
+    // this phase proves prompt fresh delivery after sender-round completion,
+    // with other peers' temporary sessions allowed, not global idle cooldown.
+    let after_source_completion = async {
         tokio::time::timeout(DELIVERY_BOUND, async {
             loop {
                 let budget = runtimes[0].session_budget_snapshot().await;
@@ -165,57 +155,51 @@ async fn components_deliver_after_links_heal(rings: &[usize]) {
             }
         })
         .await
-        .expect("a current authenticated opening round must actually complete");
-    }
-    if spec.online == 12 && missing.is_empty() {
-        tokio::time::timeout(DELIVERY_BOUND, async {
-            loop {
-                let mut closed = true;
-                for runtime in &runtimes {
-                    let budget = runtime.session_budget_snapshot().await;
-                    closed &= budget.visits_live == 0
-                        && budget.in_flight == 0
-                        && budget.off_screen_live == 2;
-                }
-                if closed {
-                    break;
-                }
-                tokio::time::sleep(DELIVERY_POLL).await;
-            }
-        })
-        .await
-        .expect("all bounded visits must close before the second send");
-        // The first send's baseline was read before first_started, and the
-        // source's completed counter increased after it. Its last completion
-        // therefore occurred at or after first_started. This elapsed value is
-        // a strict upper bound on completion age: the real ten-second floor
-        // is still unexpired, without a new snapshot mutation/test setter.
-        let completion_age_upper_bound = first_started.elapsed();
+        .expect("a current authenticated source opening round must actually complete");
+        if spec.online != 12 {
+            return None;
+        }
+        let completed_at = runtimes[0]
+            .room_visit_completion_at(spaces[0].room_id)
+            .await
+            .expect("the real source room has successful visit accounting");
         assert!(
-            completion_age_upper_bound < Duration::from_secs(10),
-            "second phase must positively meet an unexpired completion floor; age upper bound={completion_age_upper_bound:?}"
+            completed_at >= first_sent_at,
+            "completion evidence must follow the first actual signed operation"
+        );
+        // Author synchronously after reading the actual timestamp. No global
+        // settlement or diagnostic await separates completion and this send.
+        let (scope, operation, sent_at) = run
+            .send(&spaces[0], 0, "fresh after source completed opening")
+            .unwrap();
+        let completion_age = sent_at.duration_since(completed_at);
+        assert!(
+            completion_age < Duration::from_secs(10),
+            "the second actual send must meet the source's unexpired completion floor; actual age={completion_age:?}"
         );
         eprintln!(
-            "second phase: first={operation:?}, source completion age <= {completion_age_upper_bound:?}, all visits closed"
+            "second source-round phase: operation={operation:?}, actual source completion age={completion_age:?}; other peers may still hold temporary sessions"
         );
-        for (index, runtime) in runtimes.iter().enumerate() {
-            eprintln!(
-                "second pre-send graph: node={index}, peers={:?}, budget={:?}",
-                runtime.connected_peers(spaces[0].room_id).await,
-                runtime.session_budget_snapshot().await
-            );
-        }
-        // Existing ordinary/same-head floor is deliberately unchanged for
-        // this failing-first phase. This is a new actual signed operation.
-        second = Some(
-            run.deliver(
-                &spaces[0],
-                0,
-                "fresh after completed opening",
-                ANY_SPACE_GATE,
-            )
+        let deliveries = run
+            .arrivals(&receivers, scope, operation, sent_at, ANY_SPACE_GATE)
             .await
-            .unwrap(),
+            .unwrap();
+        Some((operation, deliveries))
+    };
+    let (deliveries, second) = tokio::join!(
+        run.arrivals(&receivers, scope, operation, first_sent_at, ANY_SPACE_GATE),
+        after_source_completion,
+    );
+    let deliveries = deliveries.unwrap();
+    let missing: Vec<_> = (1..nodes.len())
+        .zip(&deliveries)
+        .filter_map(|(index, delivery)| delivery.is_none().then_some(index))
+        .collect();
+    for (index, runtime) in runtimes.iter().enumerate() {
+        eprintln!(
+            "healed offscreen graph: node={index}, peers={:?}, budget={:?}",
+            runtime.connected_peers(spaces[0].room_id).await,
+            runtime.session_budget_snapshot().await,
         );
     }
     // Shutdown is outside the immutable measurement, including the red case.
@@ -239,7 +223,7 @@ async fn components_deliver_after_links_heal(rings: &[usize]) {
                 .iter()
                 .all(|delivery| delivery.is_some_and(|latency| latency <= ANY_SPACE_GATE)),
             "fresh authenticated operation {operation:?} must reach every member within \
-             the unchanged {ANY_SPACE_GATE:?} bound while the old completion floor is unexpired; missing={missing:?}"
+             the unchanged {ANY_SPACE_GATE:?} bound after being authored within the source's old completion floor; missing={missing:?}"
         );
     }
 }

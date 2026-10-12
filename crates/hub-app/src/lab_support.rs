@@ -118,6 +118,14 @@ impl LabSessionRuntime {
             activity_observed: input.last_activity.is_some(),
         })
     }
+    /// The actual last successful visit timestamp for a room, in the runtime's
+    /// tokio clock. Observes completion accounting without changing its floor.
+    pub async fn room_visit_completion_at(&self, room: RoomId) -> Option<tokio::time::Instant> {
+        self.0
+            .session_budget_snapshot(Some(room))
+            .await
+            .room_last_completed_visit_at
+    }
     /// Distinct event/audit work measured by this runtime.
     pub async fn reconcile_work(&self, reset: bool) -> (u64, u64) {
         self.0.reconcile_work(reset).await

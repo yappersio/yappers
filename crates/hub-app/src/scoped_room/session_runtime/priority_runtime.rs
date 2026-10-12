@@ -71,6 +71,8 @@ pub(crate) struct SessionBudgetSnapshot {
     #[cfg_attr(test, allow(dead_code))] // Read by the scale-lab diagnostic consumer.
     pub failed_visits: u64,
     pub completed_visits: u64,
+    #[cfg_attr(test, allow(dead_code))] // Read only by the scale-lab probe.
+    pub room_last_completed_visit_at: Option<Instant>,
     #[cfg_attr(test, allow(dead_code))] // Read by the scale-lab diagnostic consumer.
     pub protected_rotating: bool,
     #[cfg_attr(test, allow(dead_code))] // Read by the scale-lab diagnostic consumer.
@@ -1155,6 +1157,8 @@ impl PriorityRuntime {
             visits_live: visits,
             failed_visits: self.failed_visits,
             completed_visits: self.completed_visits,
+            room_last_completed_visit_at: probe
+                .and_then(|room| self.last_visit.get(&room).copied()),
             protected_rotating: self.protected_rotating,
             overdue_visits: overdue.len(),
             oldest_visit_overdue_ms: overdue
