@@ -651,18 +651,17 @@ fn non_selected_matching_authorization_fails_closed_without_partial_rows() {
                 original.unsigned.id_body.action_payload.as_slice(),
             )
             .unwrap(),
-            GovernanceRefs::new(vec![fixture.governance[1].unsigned.governance_op_id]).unwrap(),
-            2,
+            GovernanceRefs::new(vec![original.unsigned.governance_op_id]).unwrap(),
+            original.unsigned.id_body.logical_height + 1,
         )
         .unwrap();
     let governance = [fixture.governance.clone(), vec![competing.clone()]].concat();
     let complete = validate_complete_governance(fixture.account_id(), &governance).unwrap();
     assert!(complete.reduction().rejected.is_empty());
 
-    let selected_id = original
-        .unsigned
-        .governance_op_id
-        .min(competing.unsigned.governance_op_id);
+    // A descendant refresh is accepted as DAG evidence but cannot replace
+    // the original root of this generation, regardless of operation-ID order.
+    let selected_id = original.unsigned.governance_op_id;
     let target_generation = complete
         .reduction()
         .devices
@@ -673,7 +672,8 @@ fn non_selected_matching_authorization_fails_closed_without_partial_rows() {
         .iter()
         .find(|generation| generation.device_generation == fixture.target.generation())
         .unwrap();
-    assert!(target_generation.active);
+    assert!(target_generation.pending);
+    assert!(!target_generation.active);
     assert!(!target_generation.conflicting_authorizations);
     assert_eq!(
         target_generation.selected_authorization_id,
@@ -681,11 +681,7 @@ fn non_selected_matching_authorization_fails_closed_without_partial_rows() {
     );
 
     let mut bundle = fixture.bundle.clone();
-    let non_selected = if original.unsigned.governance_op_id == selected_id {
-        competing
-    } else {
-        original
-    };
+    let non_selected = competing;
     bundle.authorization_operation_id = non_selected.unsigned.governance_op_id;
     bundle.authorization_operation = non_selected;
     bundle.manifest = complete.authority_snapshot().unwrap().manifest().clone();
