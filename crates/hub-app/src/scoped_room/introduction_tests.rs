@@ -653,8 +653,9 @@ async fn no_introduction_for_a_grant_to_everyone_or_a_member_in_session() {
     }
 }
 
-/// A dialer that holds its first dial to `held` until `release`, then fails it, as a dial
-/// started while that peer was cut off does; every other dial goes through `inner`.
+/// Reaches only `held`: its first dial waits for `release`, then fails; later dials go
+/// through `inner`. Other members must dial this device, so its existing reader cover is
+/// inbound and cannot be replaced by a pinned introduction during outbound pruning.
 struct HoldFirstDial {
     inner: Arc<dyn ScopedDialer>,
     held: IrohEndpointId,
@@ -670,6 +671,9 @@ impl ScopedDialer for HoldFirstDial {
         alpn: &'a [u8],
     ) -> ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
         let to_held = remote.id.as_bytes() == self.held.as_bytes();
+        if !to_held {
+            return Box::pin(async { Err(ScopedLinkError::Partitioned) });
+        }
         let hold = to_held
             && self
                 .attempts
@@ -770,6 +774,11 @@ async fn an_introduction_meeting_a_dial_that_then_fails_still_reaches_the_member
     ));
     let reader_ids: Vec<AccountId> = readers.iter().map(|reader| reader.account_id()).collect();
     wait_for_peers(&runtimes[0], room_id, &reader_ids).await;
+    assert_eq!(
+        runtimes[0].outbound_session_count(room_id).await,
+        0,
+        "both existing private readers must form inbound cover"
+    );
     let introductions = owner.app.scoped_room_runtime.introductions();
     let granted_id = granted.account_id();
     let grant = |channel_id: RoomChannelId| {
@@ -826,6 +835,11 @@ async fn an_introduction_meeting_a_dial_that_then_fails_still_reaches_the_member
             .await
             .contains(&granted_id)
     );
+    let covered = runtimes[0].connected_peers(room_id).await;
+    assert!(
+        reader_ids.iter().all(|reader| covered.contains(reader)),
+        "the pinned introduction must leave both inbound readers connected"
+    );
     // Its introduction grants a bounded initial exchange, not a permanent exception to the
     // zero outbound target. Existing readers already satisfy both private-channel covers.
     let deadline = tokio::time::Instant::now() + INTRODUCTION_BOUND;
@@ -840,6 +854,12 @@ async fn an_introduction_meeting_a_dial_that_then_fails_still_reaches_the_member
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    let covered = runtimes[0].connected_peers(room_id).await;
+    assert!(
+        reader_ids.iter().all(|reader| covered.contains(reader)),
+        "both inbound readers must still cover the channels after the introduction expires"
+    );
+    assert_eq!(runtimes[0].outbound_session_count(room_id).await, 0);
     for runtime in runtimes {
         let _ = runtime.shutdown().await;
     }
