@@ -3022,7 +3022,7 @@ async fn run(
                 .map(|(slot, _)| slot_key(slot))
                 .collect();
             update_outbound_counts(&active_sessions, &selected, &mut outbound_counts);
-            let plan = reconcile_targets_with_budget(
+            let mut plan = reconcile_targets_with_budget(
                 &app,
                 local_account_id,
                 (device.device_id(), device.generation()),
@@ -3042,6 +3042,25 @@ async fn run(
                 #[cfg(test)]
                 candidate_start,
             );
+            priorities.reconcile_maintenance_handles(
+                &app,
+                &mut sessions,
+                &mut active_sessions,
+                &in_flight,
+                &visit_attempts,
+                Instant::now(),
+            );
+            plan.targets.extend(priorities.maintenance_candidates(
+                &app,
+                local_account_id,
+                &blocked,
+                &selected,
+                &sessions,
+                &active_sessions,
+                &in_flight_keys,
+                &retries,
+                Instant::now(),
+            ));
             targets.extend(plan.targets.iter().copied());
             priorities.observe(
                 &active_sessions,
@@ -3118,9 +3137,12 @@ async fn run(
                 if priorities
                     .allocation(&app, key.0)
                     .is_some_and(|allocation| allocation.visit_only)
+                    || priorities.is_maintenance_target(key)
                 {
                     visit_attempts.insert(abort_handle.id());
-                    priorities.note_visit_started(key.0, now);
+                    if !priorities.note_maintenance_started(key) {
+                        priorities.note_visit_started(key.0, now);
+                    }
                 }
                 dial_started.insert(abort_handle.id(), now);
                 #[cfg(any(test, feature = "scale-lab"))]
@@ -3485,7 +3507,7 @@ async fn run(
                                     space_hidden_here(&app, local_account_id, room_id, directory)
                                 });
                                 if hidden {
-                                    if visit_attempt { priorities.note_visit_end(room_id, false, Instant::now()); }
+                                    if visit_attempt { priorities.note_visit_end(key, false, Instant::now()); }
                                     tracing::info!(
                                         account = ?local_account_id,
                                         room = ?room_id,
@@ -3521,7 +3543,7 @@ async fn run(
                                 | OutboundAttemptOutcome::OrdinaryPeerLacksProtocol(_)
                                 | OutboundAttemptOutcome::OrdinaryBusy(_)),
                             ) => {
-                                if visit_attempt { priorities.note_visit_end(key.0, false, Instant::now()); }
+                                if visit_attempt { priorities.note_visit_end(key, false, Instant::now()); }
                                 #[cfg(any(test, feature = "scale-lab"))]
                                 super::metrics::record_session_event(
                                     super::metrics::SessionEvent::DialFailed,
@@ -3599,7 +3621,7 @@ async fn run(
                             // and its `redemption_reply`, taken above, has
                             // already simply dropped by now.
                             None => {
-                                if visit_attempt { priorities.note_visit_end(key.0, false, Instant::now()); }
+                                if visit_attempt { priorities.note_visit_end(key, false, Instant::now()); }
                                 if redemption_reply.is_none() && device_waiters.is_none() {
                                     schedule_retry(&mut retries, key, Instant::now(), None);
                                 }
@@ -4449,6 +4471,7 @@ async fn stop_off_screen_excess_sessions(
             .filter(|(slot, entry)| {
                 slot.0 == room_id
                     && entry.outbound
+                    && !(entry.visit && priorities.is_maintenance_session(slot_key(slot)))
                     && !slot.1.is_sibling()
                     && !entry.handle.is_finished()
             })
@@ -4469,7 +4492,9 @@ async fn stop_off_screen_excess_sessions(
         let mut counts: BTreeMap<AccountId, usize> = BTreeMap::new();
         let (first, last) = room_session_bounds(room_id);
         for (slot, entry) in sessions.range(first..=last) {
-            if !entry.handle.is_finished() {
+            if !entry.handle.is_finished()
+                && !(entry.visit && priorities.is_maintenance_session(slot_key(slot)))
+            {
                 if let Some(peer) = slot.1.member() {
                     *counts.entry(peer).or_default() += 1;
                 }
@@ -4902,7 +4927,7 @@ async fn reap_finished_sessions(
             let result = entry.handle.stop().await;
             if entry.visit {
                 priorities.note_visit_end(
-                    slot.0,
+                    key,
                     result.is_ok() && completion.complete_at(app, slot.0),
                     Instant::now(),
                 );

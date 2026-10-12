@@ -136,6 +136,7 @@ async fn components_deliver_after_links_heal(rings: &[usize]) {
         runtimes: &runtimes,
         wire: &wire,
     };
+    let completed_before = runtimes[0].session_budget_snapshot().await.completed_visits;
     let (operation, deliveries) = run
         .deliver(&spaces[0], 0, "after the rings heal", ANY_SPACE_GATE)
         .await
@@ -155,7 +156,7 @@ async fn components_deliver_after_links_heal(rings: &[usize]) {
         tokio::time::timeout(DELIVERY_BOUND, async {
             loop {
                 let budget = runtimes[0].session_budget_snapshot().await;
-                if budget.completed_visits > 0 {
+                if budget.completed_visits > completed_before {
                     break;
                 }
                 tokio::time::sleep(DELIVERY_POLL).await;

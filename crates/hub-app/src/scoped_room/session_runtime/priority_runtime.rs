@@ -7,6 +7,9 @@ use super::*;
 use crate::scoped_session_priorities::EffectiveSessionNotificationLevel;
 use hub_core::ids::RoomChannelId;
 
+mod maintenance;
+use maintenance::MaintenanceRounds;
+
 const PRIORITY_ROOM_CAP: usize = 4096;
 const PENDING_NOTICE_LIFETIME: Duration = Duration::from_secs(30);
 
@@ -78,6 +81,7 @@ pub(crate) struct SessionBudgetSnapshot {
 #[derive(Default)]
 struct RoomSignals {
     activity: Option<Instant>,
+    activity_revision: u64,
     pending_until: Option<Instant>,
     pending_channel: Option<RoomChannelId>,
     mirrored: bool,
@@ -113,6 +117,8 @@ pub(super) struct PriorityRuntime {
     unread_available: BTreeSet<RoomId>,
     visitable_rooms: BTreeSet<RoomId>,
     first_plan_at: Option<Instant>,
+    maintenance: MaintenanceRounds,
+    maintenance_dirty: BTreeSet<RoomId>,
 }
 impl PriorityRuntime {
     pub(super) fn new(full_target: usize) -> Self {
@@ -155,6 +161,19 @@ impl PriorityRuntime {
                     .chain(self.requested_order.iter().copied()),
             );
         }
+        let eligible: BTreeSet<_> = self
+            .requested
+            .as_ref()
+            .into_iter()
+            .flat_map(|plan| plan.rooms.iter())
+            .filter(|(room, allocation)| {
+                Some(**room) != context.on_screen && !allocation.visit_only
+            })
+            .map(|(room, _)| *room)
+            .collect();
+        self.maintenance.retain(&eligible);
+        self.maintenance_dirty
+            .retain(|room| eligible.contains(room));
         self.requested_slots = self
             .requested_order
             .iter()
@@ -222,7 +241,7 @@ impl PriorityRuntime {
             if let Some(slot) = victims.first().copied() {
                 if let Some(entry) = sessions.remove(&slot).or_else(|| selected.remove(&slot)) {
                     // This is an interrupted attempt, never completed evidence.
-                    self.note_visit_end(slot.0, false, Instant::now());
+                    self.note_visit_end(slot_key(&slot), false, Instant::now());
                     let _ = entry.handle.stop().await;
                     self.budget_slots.remove(&slot);
                 }
@@ -288,12 +307,16 @@ impl PriorityRuntime {
                 .is_some_and(|until| now < *until)
                 || !self.visitable_rooms.contains(&room)
                 || self.legacy_rooms.contains(&room)
-                || self
-                    .allocation(app, room)
-                    .is_none_or(|allocation| !allocation.visit_only)
-                || sessions
-                    .range(first..=last)
-                    .any(|(_, entry)| !entry.handle.is_finished())
+                || self.allocation(app, room).is_none_or(|allocation| {
+                    !allocation.visit_only && !self.maintenance_due(room, now)
+                })
+                || sessions.range(first..=last).any(|(slot, entry)| {
+                    !entry.handle.is_finished()
+                        && (self
+                            .allocation(app, room)
+                            .is_some_and(|allocation| allocation.visit_only)
+                            || (entry.visit && !self.maintenance.is_active(slot_key(slot))))
+                })
                 || self
                     .last_visit
                     .get(&room)
@@ -322,11 +345,9 @@ impl PriorityRuntime {
         let base = plan
             .off_screen_limit
             .min(super::super::session_budget::PROTECTED_SESSION_CEILING);
-        let reserve = if self.inputs.len() > plan.rooms.len() {
-            2
-        } else {
-            0
-        };
+        let protected_reserve = usize::from(self.inputs.len() > plan.rooms.len()) * 2;
+        let reserve =
+            protected_reserve.max(usize::from(base <= 24 && self.maintenance.needs_reserve()) * 2);
         let on_screen = app.scoped_room_runtime.viewing().planning_state().1;
         let now = Instant::now();
         let mut keys: Vec<_> = self
@@ -343,7 +364,9 @@ impl PriorityRuntime {
         });
         let mut connected: BTreeMap<RoomId, BTreeSet<AccountId>> = BTreeMap::new();
         for slot in &keys {
-            if let Some(peer) = slot.1.member() {
+            if let Some(peer) = slot.1.member()
+                && !(sessions[slot].visit && self.maintenance.is_current(slot_key(slot)))
+            {
                 connected.entry(slot.0).or_default().insert(peer);
             }
         }
@@ -370,6 +393,9 @@ impl PriorityRuntime {
                 continue;
             }
             if self.legacy_rooms.contains(&slot.0) || Some(slot.0) == on_screen {
+                continue;
+            }
+            if entry.visit && self.maintenance.is_current(slot_key(&slot)) {
                 continue;
             }
             // SW-18: a session busy with content -- fetched over, or
@@ -406,7 +432,7 @@ impl PriorityRuntime {
             if pinned
                 || (sibling_allowed
                     && ((eligible && kept < base.saturating_sub(reserve))
-                        || (protected && kept < 48usize.saturating_sub(reserve))))
+                        || (protected && kept < 48usize.saturating_sub(protected_reserve))))
             {
                 kept += 1;
                 *count += 1;
@@ -483,7 +509,7 @@ impl PriorityRuntime {
                 let clean = entry.handle.stop().await.is_ok();
                 if entry.visit {
                     self.note_visit_end(
-                        slot.0,
+                        slot_key(&slot),
                         clean && completion.complete_at(app, slot.0),
                         Instant::now(),
                     );
@@ -512,11 +538,9 @@ impl PriorityRuntime {
         };
         let on_screen = app.scoped_room_runtime.viewing().planning_state().1;
         let base = plan.off_screen_limit.min(48);
-        let reserve = if self.inputs.len() > plan.rooms.len() {
-            2
-        } else {
-            0
-        };
+        let protected_reserve = usize::from(self.inputs.len() > plan.rooms.len()) * 2;
+        let reserve =
+            protected_reserve.max(usize::from(base <= 24 && self.maintenance.needs_reserve()) * 2);
         let mut ranked = targets;
         let visiting: BTreeSet<_> = ranked
             .iter()
@@ -569,12 +593,16 @@ impl PriorityRuntime {
             }
         }
         for key in in_flight {
+            if self.maintenance.is_active(*key) {
+                visits += 1;
+            }
             if !self.legacy_rooms.contains(&key.0) && Some(key.0) != on_screen {
                 total += 1;
                 *counts.entry(key.0).or_default() += 1;
                 if self
                     .allocation(app, key.0)
                     .is_some_and(|allocation| allocation.visit_only)
+                    && !self.maintenance.is_active(*key)
                 {
                     visits += 1;
                 }
@@ -594,9 +622,12 @@ impl PriorityRuntime {
                 .visit_retry_until
                 .get(&key.0)
                 .is_none_or(|until| Instant::now() >= *until);
-            let allow = if protected.contains(&key) {
+            let maintenance = self.maintenance.is_proposed(key);
+            let allow = if maintenance {
+                retry_ready && maintenance_admission(base, total, visits)
+            } else if protected.contains(&key) {
                 retry_ready
-                    && total < 48usize.saturating_sub(reserve)
+                    && total < 48usize.saturating_sub(protected_reserve)
                     && self
                         .last_visit
                         .get(&key.0)
@@ -616,7 +647,7 @@ impl PriorityRuntime {
             if allow {
                 total += 1;
                 *count += 1;
-                if allocation.visit_only {
+                if allocation.visit_only || maintenance {
                     visits += 1;
                     // Selection precedes dial-token admission; a deferred
                     // target is not an attempted or completed visit.
@@ -636,7 +667,33 @@ impl PriorityRuntime {
         }
     }
 
-    pub(super) fn note_visit_end(&mut self, room: RoomId, complete: bool, now: Instant) {
+    pub(super) fn note_visit_end(&mut self, key: SessionKey, complete: bool, now: Instant) {
+        match self.maintenance.finish(key, complete) {
+            Some(Some(outcome)) => self.note_maintenance_end(key.0, outcome, now),
+            Some(None) => {}
+            None => self.record_visit_end(key.0, complete, now),
+        }
+    }
+
+    fn note_maintenance_end(
+        &mut self,
+        room: RoomId,
+        (complete, revision): (bool, Option<u64>),
+        now: Instant,
+    ) {
+        if complete
+            && self
+                .signals
+                .get(&room)
+                .map(|signal| signal.activity_revision)
+                == revision
+        {
+            self.maintenance_dirty.remove(&room);
+        }
+        self.record_visit_end(room, complete, now);
+    }
+
+    fn record_visit_end(&mut self, room: RoomId, complete: bool, now: Instant) {
         if !self.inputs.contains_key(&room) {
             return;
         }
@@ -784,8 +841,15 @@ impl PriorityRuntime {
             self.failed = true;
             return;
         }
-        self.signals.entry(room).or_default().activity = Some(Instant::now());
+        let signal = self.signals.entry(room).or_default();
+        signal.activity = Some(Instant::now());
+        signal.activity_revision = signal.activity_revision.wrapping_add(1);
         self.refresh(app, room);
+        if self.allocation(app, room).is_some_and(|allocation| {
+            !allocation.visit_only && allocation.total_persistent_limit != usize::MAX
+        }) {
+            self.maintenance_dirty.insert(room);
+        }
     }
     pub(super) fn notice(
         &mut self,
@@ -1071,5 +1135,274 @@ impl PriorityRuntime {
                 .max()
                 .unwrap_or(0),
         }
+    }
+}
+
+// An opening round retains the persistent graph. Its at most two temporary
+// handles use real headroom under the ordinary cap, never the protected ceiling.
+fn maintenance_admission(base: usize, total: usize, visits: usize) -> bool {
+    visits < 2 && total < base.min(24)
+}
+
+impl PriorityRuntime {
+    fn maintenance_due(&self, room: RoomId, now: Instant) -> bool {
+        self.maintenance.contains(room)
+            || (self.maintenance_dirty.contains(&room)
+                && self
+                    .last_visit
+                    .get(&room)
+                    .is_none_or(|at| now.duration_since(*at) >= self.visit_period(room))
+                && self
+                    .visit_retry_until
+                    .get(&room)
+                    .is_none_or(|until| now >= *until))
+    }
+
+    pub(super) fn is_maintenance_session(&self, key: SessionKey) -> bool {
+        self.maintenance.is_active(key)
+    }
+
+    pub(super) fn is_maintenance_target(&self, key: SessionKey) -> bool {
+        self.maintenance.is_proposed(key)
+    }
+
+    pub(super) fn note_maintenance_started(&mut self, key: SessionKey) -> bool {
+        self.maintenance.start(key)
+    }
+
+    pub(super) fn reconcile_maintenance_handles(
+        &mut self,
+        app: &Arc<HubApp>,
+        sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
+        selected: &mut BTreeMap<SessionSlot, SessionEntry>,
+        flights: &HashMap<tokio::task::Id, SessionKey>,
+        visiting: &BTreeSet<tokio::task::Id>,
+        now: Instant,
+    ) {
+        let on_screen = app.scoped_room_runtime.viewing().planning_state().1;
+        for key in self.maintenance.active_keys() {
+            if let Ok(state) = governance::state(app, key.0) {
+                self.maintenance.invalidate_changed(key.0, &state);
+            }
+            let eligible = Some(key.0) != on_screen
+                && !self.legacy_rooms.contains(&key.0)
+                && self
+                    .allocation(app, key.0)
+                    .is_some_and(|allocation| !allocation.visit_only);
+            if !eligible {
+                self.maintenance.invalidate(key.0);
+            }
+            let flight = flights
+                .iter()
+                .any(|(id, target)| *target == key && visiting.contains(id));
+            let mut live = false;
+            let (first, last) = room_session_bounds(key.0);
+            for (slot, entry) in sessions
+                .range_mut(first..=last)
+                .chain(selected.range_mut(first..=last))
+            {
+                if slot_key(slot) != key {
+                    continue;
+                }
+                if Some(key.0) == on_screen || self.legacy_rooms.contains(&key.0) {
+                    // This handle now serves an exempt ordinary context. It is
+                    // not an old maintenance completion when it eventually ends.
+                    entry.visit = false;
+                }
+                live |= entry.visit && !entry.handle.is_finished();
+            }
+            if !flight && !live {
+                // Policy removals bypass reap. Consume their interrupted round
+                // accounting; never credit a completed authenticated opening.
+                self.note_visit_end(key, false, now);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn maintenance_candidates(
+        &mut self,
+        app: &Arc<HubApp>,
+        local: AccountId,
+        blocked: &BTreeSet<AccountId>,
+        selected: &BTreeSet<RoomId>,
+        sessions: &BTreeMap<SessionSlot, SessionEntry>,
+        selected_sessions: &BTreeMap<SessionSlot, SessionEntry>,
+        in_flight: &BTreeSet<SessionKey>,
+        retries: &impl RetryStore,
+        now: Instant,
+    ) -> Vec<SessionKey> {
+        self.maintenance.clear_proposals();
+        let mut candidates = Vec::new();
+        for room in selected {
+            let Some(allocation) = self.allocation(app, *room) else {
+                continue;
+            };
+            if allocation.visit_only
+                || allocation.total_persistent_limit == usize::MAX
+                || Some(*room) == app.scoped_room_runtime.viewing().planning_state().1
+                || self.legacy_rooms.contains(room)
+                || !self.maintenance_due(*room, now)
+            {
+                continue;
+            }
+            let connected: BTreeSet<_> = sessions
+                .iter()
+                .chain(selected_sessions)
+                .filter(|(slot, entry)| slot.0 == *room && !entry.handle.is_finished())
+                .filter_map(|(slot, _)| slot.1.member())
+                .collect();
+            if connected.len() < allocation.total_persistent_limit {
+                continue;
+            }
+            let Ok(state) = governance::state(app, *room) else {
+                continue;
+            };
+            if !state.is_member(local) {
+                continue;
+            }
+            if state.member_count() <= connected.len() + 1 {
+                if !self.maintenance.contains(*room) {
+                    self.maintenance_dirty.remove(room);
+                }
+                continue;
+            }
+            self.maintenance.prepare(
+                *room,
+                Arc::clone(&state),
+                local,
+                self.signals
+                    .get(room)
+                    .map(|signal| signal.activity_revision),
+                now,
+            );
+            if self.maintenance.expired(*room, now) {
+                self.visit_retry_until
+                    .insert(*room, now + Duration::from_secs(10));
+                continue;
+            }
+            let start = self.maintenance.cursor(*room);
+            let mut found = false;
+            let mut last_examined = None;
+            for (peer, _) in state.members_from_wrapping(start, CANDIDATE_EXAMINED_BUDGET) {
+                last_examined = Some(peer);
+                if peer == local
+                    || blocked.contains(&peer)
+                    || connected.contains(&peer)
+                    || in_flight.contains(&(*room, SessionPeer::Member(peer)))
+                    || self.maintenance.attempted(*room, peer)
+                    || retries
+                        .get(&(*room, SessionPeer::Member(peer)))
+                        .is_some_and(|retry| retry.next_attempt_at > now)
+                {
+                    continue;
+                }
+                let key = (*room, SessionPeer::Member(peer));
+                if self.maintenance.propose(key) {
+                    candidates.push(key);
+                    found = true;
+                }
+                if candidates.len() >= 2 {
+                    return candidates;
+                }
+            }
+            if !found {
+                if let Some(peer) = last_examined {
+                    self.maintenance.advance(*room, peer);
+                }
+                if let Some(outcome) = self.maintenance.exhaust(*room) {
+                    self.note_maintenance_end(*room, outcome, now);
+                }
+            }
+        }
+        candidates
+    }
+}
+
+#[cfg(test)]
+mod maintenance_accounting_tests {
+    use super::*;
+    #[test]
+    fn full_ordinary_and_protected_caps_defer_maintenance() {
+        assert!(!maintenance_admission(24, 24, 0));
+        assert!(!maintenance_admission(24, 40, 0));
+        assert!(!maintenance_admission(48, 48, 0));
+        assert!(!maintenance_admission(36, 35, 0));
+        assert!(!maintenance_admission(48, 24, 0));
+        assert!(!maintenance_admission(24, 22, 2));
+        assert!(maintenance_admission(24, 22, 0));
+        assert!(maintenance_admission(24, 23, 1));
+    }
+
+    #[test]
+    fn all_selected_rooms_filling_twenty_four_slots_have_no_probe_headroom() {
+        let mut book = SessionPriorityBook::default();
+        for value in 1..=20 {
+            book.upsert(RoomPriorityInput {
+                room_id: RoomId::from_bytes([value; 32]),
+                pending_mention: false,
+                unread_mention: false,
+                mirrored: false,
+                notification: NotificationPriority::All,
+                last_activity: None,
+            })
+            .unwrap();
+        }
+        let plan = book
+            .plan(BudgetContext {
+                told: true,
+                on_screen: None,
+                full_outbound_target: 5,
+            })
+            .unwrap();
+        assert_eq!(plan.rooms.len(), 20);
+        let total: usize = plan
+            .rooms
+            .values()
+            .map(|allocation| allocation.total_persistent_limit)
+            .sum();
+        assert_eq!(total, 24);
+        assert_eq!(plan.off_screen_limit, 24);
+        assert!(!maintenance_admission(plan.off_screen_limit, total, 0));
+        assert!(maintenance_admission(plan.off_screen_limit, total - 2, 0));
+    }
+    #[test]
+    fn later_activity_survives_an_older_authenticated_round() {
+        let room = RoomId::from_bytes([7; 32]);
+        let before = Instant::now();
+        // Multiple admissions can share one paused-clock instant.
+        let later = before;
+        let mut priority = PriorityRuntime::new(5);
+        priority.signals.insert(
+            room,
+            RoomSignals {
+                activity: Some(later),
+                activity_revision: 2,
+                ..RoomSignals::default()
+            },
+        );
+        priority.maintenance_dirty.insert(room);
+        priority.note_maintenance_end(room, (true, Some(1)), later);
+        assert!(priority.maintenance_dirty.contains(&room));
+        priority.note_maintenance_end(room, (true, Some(2)), later);
+        assert!(!priority.maintenance_dirty.contains(&room));
+    }
+    #[test]
+    fn completed_activity_does_not_start_idle_maintenance() {
+        let room = RoomId::from_bytes([8; 32]);
+        let now = Instant::now();
+        let mut priority = PriorityRuntime::new(5);
+        assert!(!priority.maintenance_due(room, now + Duration::from_secs(100)));
+        priority.signals.insert(
+            room,
+            RoomSignals {
+                activity: Some(now),
+                ..RoomSignals::default()
+            },
+        );
+        priority.maintenance_dirty.insert(room);
+        assert!(priority.maintenance_due(room, now));
+        priority.note_maintenance_end(room, (true, Some(0)), now);
+        assert!(!priority.maintenance_due(room, now + Duration::from_secs(100)));
     }
 }
