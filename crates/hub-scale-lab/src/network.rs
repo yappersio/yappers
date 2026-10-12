@@ -3298,3 +3298,6 @@ mod presence_pair_retention_tests {
         assert_eq!(overflow, 0);
     }
 }
+
+#[cfg(test)]
+mod offscreen_liveness_tests;
