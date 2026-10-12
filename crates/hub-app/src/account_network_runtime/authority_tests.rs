@@ -184,6 +184,30 @@ async fn running_network_rearms_contact_after_interrupted_peer_refresh() {
 struct MutualRefreshIngress {
     inner: crate::ManifestRefreshIngress,
     served: Arc<tokio::sync::Barrier>,
+    side: &'static str,
+    started: std::time::Instant,
+    tokio_started: tokio::time::Instant,
+}
+
+struct MutualRefreshHandlerPhase<'a> {
+    ingress: &'a MutualRefreshIngress,
+    request: hub_core::ids::ManifestRefreshRequestId,
+    phase: &'static str,
+}
+
+impl Drop for MutualRefreshHandlerPhase<'_> {
+    fn drop(&mut self) {
+        // A service timeout can cancel the future before the barrier returns.
+        // Recording the last phase distinguishes that from a prepared error.
+        eprintln!(
+            "mutual refresh side={} request={:?} phase=handler_drop last_phase={} wall_elapsed={:?} tokio_elapsed={:?}",
+            self.ingress.side,
+            self.request,
+            self.phase,
+            self.ingress.started.elapsed(),
+            self.ingress.tokio_started.elapsed(),
+        );
+    }
 }
 
 impl hub_net::ManifestRefreshService for MutualRefreshIngress {
@@ -193,10 +217,62 @@ impl hub_net::ManifestRefreshService for MutualRefreshIngress {
         request: hub_core::manifest_refresh::ManifestRefreshRequest,
     ) -> Result<hub_net::PreparedManifestRefreshResponse, hub_net::ManifestRefreshServiceError>
     {
+        let request_id = request.request_id;
+        let preparing = std::time::Instant::now();
+        let mut phase = MutualRefreshHandlerPhase {
+            ingress: self,
+            request: request_id,
+            phase: "preparing",
+        };
+        eprintln!(
+            "mutual refresh protocol=manifest_refresh side={} request={request_id:?} phase=entered peer={:?} responder={:?} elapsed={:?}",
+            self.side,
+            peer.endpoint_id(),
+            request.unsigned.responder_endpoint_id,
+            self.started.elapsed(),
+        );
         let result = hub_net::ManifestRefreshService::handle(&self.inner, peer, request).await;
+        // Only errors are printed: successful responses contain route secrets.
+        eprintln!(
+            "mutual refresh side={} request={request_id:?} phase=prepared elapsed={:?} preparation={:?} error={:?}",
+            self.side,
+            self.started.elapsed(),
+            preparing.elapsed(),
+            result.as_ref().err(),
+        );
+        phase.phase = "barrier";
+        eprintln!(
+            "mutual refresh side={} request={request_id:?} phase=barrier_enter elapsed={:?}",
+            self.side,
+            self.started.elapsed(),
+        );
         self.served.wait().await;
+        phase.phase = "returned";
+        eprintln!(
+            "mutual refresh side={} request={request_id:?} phase=barrier_exit elapsed={:?}",
+            self.side,
+            self.started.elapsed(),
+        );
         result
     }
+}
+
+fn init_mutual_refresh_diagnostics() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        // The ingress logs its original rejection before mapping to Rejected;
+        // the router logs the precise handler error behind its generic close.
+        let initialized = tracing_subscriber::fmt()
+            .with_env_filter("hub_app::manifest_refresh=debug,hub_net::router=debug")
+            .with_test_writer()
+            .try_init();
+        match initialized {
+            Ok(()) => eprintln!("mutual refresh diagnostics installed the targeted subscriber"),
+            Err(error) => {
+                eprintln!("mutual refresh diagnostics retained an existing subscriber: {error}");
+            }
+        }
+    });
 }
 
 fn authorize_secondary(account: &TestAccount, device: &DeviceKeyBundle, endpoint: IrohEndpointId) {
@@ -289,6 +365,9 @@ fn cache_card_without_peer_governance(target: &TestAccount, source: &TestAccount
 #[tokio::test]
 async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
     use hub_net::{FriendPacketHandler, HubProtocol, HubRouterBuilder, ManifestRefreshHandler};
+    init_mutual_refresh_diagnostics();
+    let started = std::time::Instant::now();
+    let tokio_started = tokio::time::Instant::now();
     let a = TestAccount::new();
     let b = TestAccount::new();
     let old_a = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
@@ -462,6 +541,9 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
                     route(a_card.card()),
                 ),
                 served: Arc::clone(&served),
+                side: "a",
+                started,
+                tokio_started,
             }),
         )
         .unwrap()
@@ -489,6 +571,9 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
                     route(b_card.card()),
                 ),
                 served: Arc::clone(&served),
+                side: "b",
+                started,
+                tokio_started,
             }),
         )
         .unwrap()
@@ -512,6 +597,7 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
     let mut a_entropy = OsEntropy;
     let mut b_entropy = OsEntropy;
     for attempt in 0..8 {
+        let attempt_started = std::time::Instant::now();
         let (a_result, b_result) = tokio::join!(
             a_refresh.refresh_accepted_contact(
                 &requester,
@@ -533,6 +619,15 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
                 a_node.identity().device_generation(),
                 &mut b_entropy
             ),
+        );
+        eprintln!(
+            "mutual refresh attempt={attempt} elapsed={:?} duration={:?} a_ok={} a_error={:?} b_ok={} b_error={:?}",
+            started.elapsed(),
+            attempt_started.elapsed(),
+            a_result.is_ok(),
+            a_result.as_ref().err(),
+            b_result.is_ok(),
+            b_result.as_ref().err(),
         );
         if a_result.is_ok() && b_result.is_ok() {
             break;
