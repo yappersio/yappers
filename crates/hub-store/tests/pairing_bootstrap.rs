@@ -29,9 +29,10 @@ use hub_crypto::{
     create_pairing_authorization_proposal, open_pairing_bootstrap, seal_pairing_bootstrap,
 };
 use hub_store::{
-    DeviceRouteInstallOutcome, DeviceRouteSelector, OutboxStoreError, PairedIdentity,
-    PairingBootstrapInstallOutcome, PairingBootstrapStage, PairingBootstrapStoreError,
-    SenderSelector, SourceSelector, SourceStoreError, Store, StoreError,
+    DeviceRouteInstallOutcome, DeviceRouteSelector, DeviceRouteStoreError, OutboxStoreError,
+    PairedIdentity, PairingBootstrapInstallOutcome, PairingBootstrapStage,
+    PairingBootstrapStoreError, SenderSelector, SourceSelector, SourceStoreError, Store,
+    StoreError,
 };
 use hub_viewbase::validate_complete_governance;
 use redb::TableDefinition;
@@ -332,6 +333,62 @@ fn atomic_install_survives_restart_and_exact_replay() {
         IrohEndpointId::from_bytes([41; 32]),
         1,
     );
+    assert!(matches!(
+        store.device_routes().admit(&authority, &initial, 2),
+        Err(DeviceRouteStoreError::DeviceNotActive)
+    ));
+    assert!(
+        store
+            .device_routes()
+            .state(DeviceRouteSelector {
+                account_id: fixture.account_id(),
+                device_id: fixture.second.device_id(),
+                device_generation: fixture.second.generation(),
+            })
+            .unwrap()
+            .is_none()
+    );
+    // Activate the installed pending authorization against the exact original
+    // bootstrap. Its bundle remains immutable for the later replay check.
+    let activation = fixture
+        .second
+        .signing_key()
+        .activate_device(
+            hub_core::governance::DeviceActivatedPayload {
+                version: WireVersion::new(),
+                account_id: fixture.account_id(),
+                device_id: fixture.second.device_id(),
+                device_generation: fixture.second.generation(),
+                authorization_op_id: fixture.bundle.authorization_operation_id,
+                bootstrap_hash: hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(
+                    &fixture.bundle,
+                )
+                .unwrap(),
+            },
+            GovernanceRefs::new(vec![fixture.bundle.authorization_operation_id]).unwrap(),
+            fixture
+                .bundle
+                .authorization_operation
+                .unsigned
+                .id_body
+                .logical_height
+                .checked_add(1)
+                .unwrap(),
+        )
+        .unwrap();
+    store
+        .governance()
+        .append(
+            &activation,
+            fixture.bundle.manifest.id_body.governance_heads.as_slice(),
+        )
+        .unwrap();
+    let mut activated_governance = fixture.governance.clone();
+    activated_governance.push(activation.clone());
+    let authority = validate_complete_governance(fixture.account_id(), &activated_governance)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap();
     assert_eq!(
         store
             .device_routes()
@@ -359,24 +416,20 @@ fn atomic_install_survives_restart_and_exact_replay() {
             &third,
             IrohEndpointId::from_bytes([51; 32]),
             fixture.bundle.manifest.id_body.mailbox_inbox_id,
-            GovernanceRefs::new(
-                fixture
-                    .bundle
-                    .manifest
-                    .id_body
-                    .governance_heads
-                    .as_slice()
-                    .to_vec(),
-            )
-            .unwrap(),
-            2,
+            authority.manifest().id_body.governance_heads.clone(),
+            activation
+                .unsigned
+                .id_body
+                .logical_height
+                .checked_add(1)
+                .unwrap(),
         )
         .unwrap();
     store
         .governance()
         .append(
             &later,
-            fixture.bundle.manifest.id_body.governance_heads.as_slice(),
+            authority.manifest().id_body.governance_heads.as_slice(),
         )
         .unwrap();
     drop(store);

@@ -798,7 +798,14 @@ fn historical_manifest_cannot_record_catalog_after_revoke() {
                     .to_vec(),
             )
             .unwrap(),
-            2,
+            fixture
+                .governance
+                .iter()
+                .map(|operation| operation.unsigned.id_body.logical_height)
+                .max()
+                .unwrap()
+                .checked_add(1)
+                .unwrap(),
         )
         .unwrap();
     store

@@ -210,7 +210,13 @@ impl Fixture {
                         .to_vec(),
                 )
                 .unwrap(),
-                2,
+                self.governance
+                    .iter()
+                    .map(|operation| operation.unsigned.id_body.logical_height)
+                    .max()
+                    .unwrap()
+                    .checked_add(1)
+                    .unwrap(),
             )
             .unwrap()
     }
