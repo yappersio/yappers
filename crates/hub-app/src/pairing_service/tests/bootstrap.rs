@@ -397,9 +397,17 @@ async fn a_late_bootstrap_for_an_authorization_already_installed_is_confirmed() 
     let approver_directory = tempfile::tempdir().unwrap();
     let activation_store = Arc::new(Store::open(Some(approver_directory.path())).unwrap());
     let mut catalog = hub_viewbase::ManifestCatalog::new();
-    catalog.validate_and_insert(&bundle.manifest, &governance).unwrap();
-    activation_store.merge_governance_with_manifest(&governance,
-        &catalog.validated_manifest(bundle.manifest.manifest_id).unwrap()).unwrap();
+    catalog
+        .validate_and_insert(&bundle.manifest, &governance)
+        .unwrap();
+    activation_store
+        .merge_governance_with_manifest(
+            &governance,
+            &catalog
+                .validated_manifest(bundle.manifest.manifest_id)
+                .unwrap(),
+        )
+        .unwrap();
     let provider = GovernanceProvider {
         approver: &fixture.approver,
         manifest: bundle.manifest.clone(),
@@ -425,16 +433,34 @@ async fn a_late_bootstrap_for_an_authorization_already_installed_is_confirmed() 
             .is_err()
     );
     wait_for_installed_retry(&service, fixture.session_id()).await;
-    let installed_activation = crate::pairing_activation::activate_installed_pairing(&store, account_id, &fixture.initiator).unwrap().0;
+    let installed_activation = crate::pairing_activation::activate_installed_pairing(
+        &store,
+        account_id,
+        &fixture.initiator,
+    )
+    .unwrap()
+    .0;
     let installed_payload: hub_core::governance::DeviceActivatedPayload = decode_canonical_body(
-        installed_activation.unsigned.id_body.action_payload.as_slice()).unwrap();
-    assert_eq!(installed_payload.bootstrap_hash, hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(&bundle).unwrap());
+        installed_activation
+            .unsigned
+            .id_body
+            .action_payload
+            .as_slice(),
+    )
+    .unwrap();
+    assert_eq!(
+        installed_payload.bootstrap_hash,
+        hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(&bundle).unwrap()
+    );
 
     // The approver's own bundle for the same authorization comes late, and is another bundle.
     let mut late = bundle.clone();
     late.catch_up.document_catalog_page_records = 128;
     late.validate_for_transcript(&fixture.transcript).unwrap();
-    assert_ne!(hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(&late).unwrap(), installed_payload.bootstrap_hash);
+    assert_ne!(
+        hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(&late).unwrap(),
+        installed_payload.bootstrap_hash
+    );
     pairing
         .bootstrap(
             &client,
@@ -458,27 +484,87 @@ async fn a_late_bootstrap_for_an_authorization_already_installed_is_confirmed() 
         bundle
     );
 
-    assert_eq!(crate::pairing_activation::activate_installed_pairing(&store, account_id, &fixture.initiator).unwrap().0, installed_activation);
-    assert_eq!(activation_store.governance().get(account_id, installed_activation.unsigned.governance_op_id).unwrap(), Some(installed_activation.clone()));
+    assert_eq!(
+        crate::pairing_activation::activate_installed_pairing(
+            &store,
+            account_id,
+            &fixture.initiator
+        )
+        .unwrap()
+        .0,
+        installed_activation
+    );
+    assert_eq!(
+        activation_store
+            .governance()
+            .get(account_id, installed_activation.unsigned.governance_op_id)
+            .unwrap(),
+        Some(installed_activation.clone())
+    );
 
     // A same-key descendant is valid root evidence but not the selected authorization.
-    let current = crate::pairing_authorization::load_current_governance(&activation_store, account_id).unwrap();
-    let descendant = fixture.root.authorize_pending_device_payload(bundle.authorized_target().unwrap(),
-        GovernanceRefs::new(current.frontier().to_vec()).unwrap(), 3).unwrap();
-    activation_store.governance().append(&descendant, current.frontier()).unwrap();
+    let current =
+        crate::pairing_authorization::load_current_governance(&activation_store, account_id)
+            .unwrap();
+    let descendant = fixture
+        .root
+        .authorize_pending_device_payload(
+            bundle.authorized_target().unwrap(),
+            GovernanceRefs::new(current.frontier().to_vec()).unwrap(),
+            3,
+        )
+        .unwrap();
+    activation_store
+        .governance()
+        .append(&descendant, current.frontier())
+        .unwrap();
     let mut wrong_selected = installed_payload;
     wrong_selected.authorization_op_id = descendant.unsigned.governance_op_id;
-    let non_selected = fixture.initiator.signing_key().activate_device(wrong_selected,
-        GovernanceRefs::new(vec![descendant.unsigned.governance_op_id]).unwrap(), 4).unwrap();
-    assert!(crate::pairing_activation::accept_pairing_activation(&activation_store, &non_selected).is_err());
-    assert_eq!(activation_store.governance().frontier(account_id).unwrap(), vec![descendant.unsigned.governance_op_id]);
+    let non_selected = fixture
+        .initiator
+        .signing_key()
+        .activate_device(
+            wrong_selected,
+            GovernanceRefs::new(vec![descendant.unsigned.governance_op_id]).unwrap(),
+            4,
+        )
+        .unwrap();
+    assert!(
+        crate::pairing_activation::accept_pairing_activation(&activation_store, &non_selected)
+            .is_err()
+    );
+    assert_eq!(
+        activation_store.governance().frontier(account_id).unwrap(),
+        vec![descendant.unsigned.governance_op_id]
+    );
 
     // Replay of the genuinely installed activation cannot bypass a later freeze.
-    let freeze = fixture.root.revoke_device(fixture.initiator.device_id(), fixture.initiator.generation(), 0, None,
-        GovernanceRefs::new(vec![descendant.unsigned.governance_op_id]).unwrap(), 4).unwrap();
-    activation_store.governance().append(&freeze, &[descendant.unsigned.governance_op_id]).unwrap();
-    assert!(crate::pairing_activation::accept_pairing_activation(&activation_store, &installed_activation).is_err());
-    assert_eq!(activation_store.governance().frontier(account_id).unwrap(), vec![freeze.unsigned.governance_op_id]);
+    let freeze = fixture
+        .root
+        .revoke_device(
+            fixture.initiator.device_id(),
+            fixture.initiator.generation(),
+            0,
+            None,
+            GovernanceRefs::new(vec![descendant.unsigned.governance_op_id]).unwrap(),
+            4,
+        )
+        .unwrap();
+    activation_store
+        .governance()
+        .append(&freeze, &[descendant.unsigned.governance_op_id])
+        .unwrap();
+    assert!(
+        crate::pairing_activation::accept_pairing_activation(
+            &activation_store,
+            &installed_activation
+        )
+        .is_err()
+    );
+    assert_eq!(
+        activation_store.governance().frontier(account_id).unwrap(),
+        vec![freeze.unsigned.governance_op_id]
+    );
 
     client.close().await;
     router.shutdown().await.unwrap();
