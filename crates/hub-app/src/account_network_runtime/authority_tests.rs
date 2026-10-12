@@ -181,9 +181,70 @@ async fn running_network_rearms_contact_after_interrupted_peer_refresh() {
 }
 
 #[derive(Debug)]
+struct FirstPrepareRendezvous {
+    barrier: Arc<tokio::sync::Barrier>,
+}
+
+impl FirstPrepareRendezvous {
+    fn new(barrier: Arc<tokio::sync::Barrier>) -> Self {
+        Self { barrier }
+    }
+
+    async fn wait(&self) {
+        self.barrier.wait().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_prepare_rendezvous_preserves_initial_pair_coordination() {
+    use std::{future::Future, task::Poll};
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let a = FirstPrepareRendezvous::new(Arc::clone(&barrier));
+    let b = FirstPrepareRendezvous::new(barrier);
+    let mut first_a = Box::pin(a.wait());
+    std::future::poll_fn(|context| {
+        assert!(
+            first_a.as_mut().poll(context).is_pending(),
+            "A cannot return before B prepares"
+        );
+        Poll::Ready(())
+    })
+    .await;
+    tokio::time::timeout(Duration::from_millis(10), b.wait())
+        .await
+        .expect("B's initial preparation releases the initial pair");
+    tokio::time::timeout(Duration::from_millis(10), first_a)
+        .await
+        .expect("A returns only after the initial pair is prepared");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_canceled_first_prepare_does_not_strand_its_retry_in_a_new_barrier_generation() {
+    use std::{future::Future, task::Poll};
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let a = FirstPrepareRendezvous::new(Arc::clone(&barrier));
+    let b = FirstPrepareRendezvous::new(barrier);
+    let mut first_a = Box::pin(a.wait());
+    std::future::poll_fn(|context| {
+        assert!(first_a.as_mut().poll(context).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    // Tokio's barrier does not undo an arrived waiter on cancellation. B's
+    // bounded completion below positively verifies A's counted arrival.
+    drop(first_a);
+    tokio::time::timeout(Duration::from_millis(10), b.wait())
+        .await
+        .expect("B's first prepare must release A's already-counted canceled arrival");
+    tokio::time::timeout(Duration::from_millis(10), a.wait())
+        .await
+        .expect("A's retry must not require a second preparation from B");
+}
+
+#[derive(Debug)]
 struct MutualRefreshIngress {
     inner: crate::ManifestRefreshIngress,
-    served: Arc<tokio::sync::Barrier>,
+    served: FirstPrepareRendezvous,
     side: &'static str,
     started: std::time::Instant,
     tokio_started: tokio::time::Instant,
@@ -540,7 +601,7 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
                     a_node.shared_signing_device(),
                     route(a_card.card()),
                 ),
-                served: Arc::clone(&served),
+                served: FirstPrepareRendezvous::new(Arc::clone(&served)),
                 side: "a",
                 started,
                 tokio_started,
@@ -570,7 +631,7 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
                     b_node.shared_signing_device(),
                     route(b_card.card()),
                 ),
-                served: Arc::clone(&served),
+                served: FirstPrepareRendezvous::new(Arc::clone(&served)),
                 side: "b",
                 started,
                 tokio_started,
