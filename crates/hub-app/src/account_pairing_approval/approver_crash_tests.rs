@@ -233,6 +233,24 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
                 .is_empty()
         );
 
+        let authority = approver.current_manifest_authority(account_id).unwrap();
+        let generation = authority.governance().reduction().devices.iter()
+            .find(|device| device.device_id == joined_device).unwrap().generations.last().unwrap();
+        assert_eq!(generation.selected_authorization_id, Some(authorization_operation_id));
+        assert!(generation.active);
+        assert!(!generation.pending);
+        let activation_id = generation.activation_id.unwrap();
+        let activation = approver.store().governance().get(account_id, activation_id).unwrap().unwrap();
+        let payload = hub_core::codec::decode_canonical_body::<hub_core::governance::DeviceActivatedPayload>(
+            activation.unsigned.id_body.action_payload.as_slice(),
+        ).unwrap();
+        let installed = joiner.store().pairing_bootstraps().get(account_id).unwrap().unwrap();
+        assert_eq!(installed.bundle.authorization_operation_id, authorization_operation_id);
+        assert_eq!(payload.bootstrap_hash, hub_core::pairing_bootstrap::derive_pairing_bootstrap_hash(&installed.bundle).unwrap());
+        assert_eq!(joiner.store().governance().get(account_id, activation_id).unwrap(), Some(activation));
+        assert_eq!(approver.prepared_local_hub_card(wall_ms()).unwrap().unwrap().card().unsigned.manifest_id,
+            authority.manifest().manifest_id);
+
         // One new device, held by the joiner: no second one, no ghost.
         let devices = approver.devices().list().unwrap();
         assert_eq!(devices.devices.len(), 2, "{:?}", devices.devices);

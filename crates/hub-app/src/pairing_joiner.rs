@@ -442,7 +442,7 @@ impl PendingDevicePairing {
 /// approver's own delivery. Without a staged identity to ask with, it never resolves and the
 /// wait is the approver's delivery alone.
 async fn ask_for_bootstrap(recovery: Option<PendingPairingRecovery>) -> PendingPairingRecovery {
-    let Some(recovery) = recovery else {
+    let Some(mut recovery) = recovery else {
         return pending().await;
     };
     let mut delay = RUNNING_RECOVERY_FIRST_ASK;
@@ -453,6 +453,7 @@ async fn ask_for_bootstrap(recovery: Option<PendingPairingRecovery>) -> PendingP
             tokio::time::timeout(RUNNING_RECOVERY_ASK_TIMEOUT, recovery.recover_bootstrap()).await;
         match asked {
             Ok(Ok(())) => {
+                recovery.note_recovery_acknowledged();
                 tracing::info!(
                     session_id = ?recovery.session_id(),
                     "pairing: the bootstrap the approver did not send came through recovery"

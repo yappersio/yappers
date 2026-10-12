@@ -48,6 +48,9 @@ pub struct PendingPairingRecovery {
     transcript: PairingPreAuthorizationTranscript,
     proposal: PairingAuthorizationProposal,
     verified_approver_manifest: Option<hub_core::manifest::DeviceManifest>,
+    // Volatile evidence of this running attempt's successful recovery ACK.
+    // Reopened attempts must still deliver their durable ACT to an active source.
+    activation_acknowledged: bool,
 }
 
 impl PendingPairingRecovery {
@@ -141,6 +144,7 @@ impl PendingPairingRecovery {
             transcript: paired.transcript().clone(),
             proposal: paired.proposal().clone(),
             verified_approver_manifest: paired.verified_approver_manifest().cloned(),
+            activation_acknowledged: false,
         })
     }
 
@@ -175,7 +179,12 @@ impl PendingPairingRecovery {
             transcript: paired.transcript().clone(),
             proposal: paired.proposal().clone(),
             verified_approver_manifest: paired.verified_approver_manifest().cloned(),
+            activation_acknowledged: false,
         })
+    }
+
+    pub(super) fn note_recovery_acknowledged(&mut self) {
+        self.activation_acknowledged = true;
     }
 
     /// Whether a bootstrap for this attempt's account is installed, by either path.
@@ -235,7 +244,7 @@ impl PendingPairingRecovery {
             .pairing_bootstraps()
             .get(self.account_id)?
             .ok_or(PairingRecoveryError::BootstrapMissing)?;
-        if was_installed {
+        if was_installed && !self.activation_acknowledged {
             // Also resumes the crash window after local activation but before its
             // delivery. A sibling accepts the durable operation without root unlock.
             self.recover_bootstrap().await?;
@@ -576,3 +585,6 @@ pub enum PairingRecoverySourceError {
     #[error(transparent)]
     CatchUp(Box<PairingCatchUpError>),
 }
+
+#[cfg(all(test, windows))]
+mod activation_resume_tests;
