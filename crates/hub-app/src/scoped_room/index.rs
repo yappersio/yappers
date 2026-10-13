@@ -7863,8 +7863,8 @@ fn upgrade_opened_key(room: RoomId, chain: &IndexChain) -> Vec<u8> {
     key.extend(chain.key());
     key
 }
-// This reads only the fixed header. In particular, it never reads a legacy
-// six-need segment or mistakes it for the seven-need profile.
+// This reads only the fixed header, behind the current profile prefix: a row
+// without it is corrupt, never read as another layout.
 fn upgrade_chain_header(
     key: &[u8],
     raw: &[u8],
@@ -7884,8 +7884,8 @@ fn upgrade_chain_header(
     let device_generation = k.u32()?;
     k.finish()?;
     let mut input = RowReader(raw);
-    if raw.starts_with(b"lane-profile-v3\0") {
-        input.take(16)?;
+    if input.take(16)? != b"lane-profile-v3\0" {
+        return Err(corrupt());
     }
     let lane = LaneChainId {
         channel_id: RoomChannelId::from_bytes(input.id()?),
