@@ -1049,10 +1049,7 @@ fn seal_sorting_before(
 
 /// The wrapped key of `counted`, a compact grant.
 fn wrapped_key(counted: &index::CountedKeyGrant) -> ContentKeyCiphertext {
-    match &counted.grant {
-        index::SealedKeyGrant::V2 { device, .. } => device.wrapped_key,
-        index::SealedKeyGrant::V1(grant) => grant.unsigned.wrapped_content_key,
-    }
+    counted.grant.device.wrapped_key
 }
 
 /// Design section 3.7 (and the S46 review's M5): a key grant that fails to

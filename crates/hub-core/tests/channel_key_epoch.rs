@@ -1,15 +1,16 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    channel_epoch_key_grant::{
-        ChannelEpochKeyGrant, ChannelEpochKeyGrantAad, ChannelEpochKeyGrantUnsigned,
-    },
+    channel_epoch_key_grant::{CompactKeyGrantAad, CompactKeyGrantDevice, CompactKeyGrantGroup},
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{
         AccountId, ChannelKeyEpochId, DeviceId, EncryptionKeyId, ManifestId, RoomChannelId, RoomId,
         RoomOperationId,
     },
-    limits::{CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, CHANNEL_KEY_EPOCH_ID_BODY_BYTES},
+    limits::{
+        CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, CHANNEL_KEY_EPOCH_ID_BODY_BYTES,
+        COMPACT_KEY_GRANT_AAD_BYTES,
+    },
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::*,
@@ -435,65 +436,46 @@ fn epoch_announcement_rejects_non_increasing_epoch() {
     validate_channel_key_epoch_context(&initial, Some(&previous_body)).unwrap();
 }
 
-fn epoch_grant(generation: u32, sequence: u64) -> ChannelEpochKeyGrant {
-    ChannelEpochKeyGrant {
+fn compact_aad(generation: u32) -> CompactKeyGrantAad {
+    CompactKeyGrantAad {
         version: WireVersion::new(),
-        unsigned: ChannelEpochKeyGrantUnsigned {
-            version: WireVersion::new(),
-            aad: ChannelEpochKeyGrantAad {
-                version: WireVersion::new(),
-                epoch_id: ChannelKeyEpochId::from_bytes([1; 32]),
-                grantor_account_id: AccountId::from_bytes([2; 32]),
-                grantor_device_id: DeviceId::from_bytes([3; 32]),
-                grantor_device_generation: generation,
-                grantor_manifest_id: ManifestId::from_bytes([4; 32]),
-                target_account_id: AccountId::from_bytes([5; 32]),
-                target_device_id: DeviceId::from_bytes([6; 32]),
-                target_device_generation: generation,
-                target_manifest_id: ManifestId::from_bytes([7; 32]),
-                target_encryption_key_id: EncryptionKeyId::from_bytes([8; 32]),
-                recipient_membership_operation_id: RoomOperationId::from_bytes([9; 32]),
-                grant_sequence: sequence,
-            },
-            hpke_enc: HpkeEncapsulation::from_bytes([10; 32]),
-            wrapped_content_key: ContentKeyCiphertext::from_bytes([11; 48]),
-        },
-        device_signature: Ed25519Signature::from_bytes([12; 64]),
+        epoch_id: ChannelKeyEpochId::from_bytes([1; 32]),
+        grantor_account_id: AccountId::from_bytes([2; 32]),
+        grantor_device_id: DeviceId::from_bytes([3; 32]),
+        grantor_device_generation: generation,
+        grantor_manifest_id: ManifestId::from_bytes([4; 32]),
+        target_account_id: AccountId::from_bytes([5; 32]),
+        target_device_id: DeviceId::from_bytes([6; 32]),
+        target_device_generation: generation,
+        target_manifest_id: ManifestId::from_bytes([7; 32]),
+        target_encryption_key_id: EncryptionKeyId::from_bytes([8; 32]),
+        recipient_membership_operation_id: RoomOperationId::from_bytes([9; 32]),
     }
 }
 
 #[test]
-fn channel_epoch_key_grant_round_trips_and_hits_exact_ceilings() {
-    for (generation, sequence) in [(1, 1), (u32::MAX, u64::MAX)] {
-        let value = epoch_grant(generation, sequence);
-        let aad = encode_canonical_body(&value.unsigned.aad).unwrap();
-        let unsigned = encode_canonical_body(&value.unsigned).unwrap();
-        let signed = encode_canonical_body(&value).unwrap();
+fn compact_key_grant_aad_round_trips_and_hits_its_exact_ceiling() {
+    for generation in [1, u32::MAX] {
+        let value = compact_aad(generation);
+        let aad = encode_canonical_body(&value).unwrap();
         assert_eq!(
-            decode_canonical_body::<ChannelEpochKeyGrantAad>(&aad).unwrap(),
-            value.unsigned.aad
-        );
-        assert_eq!(
-            decode_canonical_body::<ChannelEpochKeyGrantUnsigned>(&unsigned).unwrap(),
-            value.unsigned
-        );
-        assert_eq!(
-            decode_canonical_body::<ChannelEpochKeyGrant>(&signed).unwrap(),
+            decode_canonical_body::<CompactKeyGrantAad>(&aad).unwrap(),
             value
         );
         if generation == u32::MAX {
-            assert_eq!((aad.len(), unsigned.len(), signed.len()), (309, 390, 455));
+            assert_eq!(aad.len(), COMPACT_KEY_GRANT_AAD_BYTES);
+            assert_eq!(COMPACT_KEY_GRANT_AAD_BYTES, 299);
         }
     }
 }
 
 #[test]
-fn epoch_grant_rejects_zero_selectors_and_trailing_bytes() {
-    let original = epoch_grant(1, 1);
+fn compact_key_grant_rejects_zero_selectors_ciphertexts_and_trailing_bytes() {
+    let original = compact_aad(1);
     macro_rules! zero {
         ($field:ident, $ty:ident) => {{
-            let mut value = original.clone();
-            value.unsigned.aad.$field = $ty::from_bytes([0; 32]);
+            let mut value = original;
+            value.$field = $ty::from_bytes([0; 32]);
             assert!(encode_canonical_body(&value).is_err());
         }};
     }
@@ -507,33 +489,43 @@ fn epoch_grant_rejects_zero_selectors_and_trailing_bytes() {
     zero!(target_encryption_key_id, EncryptionKeyId);
     zero!(recipient_membership_operation_id, RoomOperationId);
 
-    let mut zero_grantor_generation = original.clone();
-    zero_grantor_generation
-        .unsigned
-        .aad
-        .grantor_device_generation = 0;
+    let mut zero_grantor_generation = original;
+    zero_grantor_generation.grantor_device_generation = 0;
     assert!(encode_canonical_body(&zero_grantor_generation).is_err());
-    let mut zero_target_generation = original.clone();
-    zero_target_generation.unsigned.aad.target_device_generation = 0;
+    let mut zero_target_generation = original;
+    zero_target_generation.target_device_generation = 0;
     assert!(encode_canonical_body(&zero_target_generation).is_err());
-    let mut zero_sequence = original.clone();
-    zero_sequence.unsigned.aad.grant_sequence = 0;
-    assert!(encode_canonical_body(&zero_sequence).is_err());
-    let mut zero_enc = original.clone();
-    zero_enc.unsigned.hpke_enc = HpkeEncapsulation::from_bytes([0; 32]);
-    assert!(encode_canonical_body(&zero_enc).is_err());
-    let mut zero_wrapped = original.clone();
-    zero_wrapped.unsigned.wrapped_content_key = ContentKeyCiphertext::from_bytes([0; 48]);
-    assert!(encode_canonical_body(&zero_wrapped).is_err());
-    let mut zero_signature = original.clone();
-    zero_signature.device_signature = Ed25519Signature::from_bytes([0; 64]);
-    assert!(encode_canonical_body(&zero_signature).is_err());
+
+    let device = CompactKeyGrantDevice {
+        device_id: DeviceId::from_bytes([6; 32]),
+        device_generation: 1,
+        hpke_enc: HpkeEncapsulation::from_bytes([10; 32]),
+        wrapped_key: ContentKeyCiphertext::from_bytes([11; 48]),
+        wrapped_history_key: None,
+    };
+    device.validate_shape().unwrap();
+    let group = CompactKeyGrantGroup {
+        target_account_id: AccountId::from_bytes([5; 32]),
+        recipient_membership_operation_id: RoomOperationId::from_bytes([9; 32]),
+        target_manifest_id: ManifestId::from_bytes([7; 32]),
+        devices: BoundedVec::new(vec![device.clone()]).unwrap(),
+    };
+    group.validate_shape().unwrap();
+    let mut zero_enc = device.clone();
+    zero_enc.hpke_enc = HpkeEncapsulation::from_bytes([0; 32]);
+    assert!(zero_enc.validate_shape().is_err());
+    let mut zero_wrapped = device.clone();
+    zero_wrapped.wrapped_key = ContentKeyCiphertext::from_bytes([0; 48]);
+    assert!(zero_wrapped.validate_shape().is_err());
+    let mut zero_generation = device;
+    zero_generation.device_generation = 0;
+    assert!(zero_generation.validate_shape().is_err());
 
     let canonical = encode_canonical_body(&original).unwrap();
     let mut trailing = canonical.clone();
     trailing.push(0);
-    assert!(decode_canonical_body::<ChannelEpochKeyGrant>(&trailing).is_err());
+    assert!(decode_canonical_body::<CompactKeyGrantAad>(&trailing).is_err());
     for end in 0..canonical.len() {
-        assert!(decode_canonical_body::<ChannelEpochKeyGrant>(&canonical[..end]).is_err());
+        assert!(decode_canonical_body::<CompactKeyGrantAad>(&canonical[..end]).is_err());
     }
 }

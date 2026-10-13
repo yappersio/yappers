@@ -2225,7 +2225,6 @@ impl ScopedRoomUseCases {
         // now (ADR 0055 plan slice S32).
         let key = match state {
             Some(state) => self.resolve_channel_epoch_key_in_state(
-                room_id,
                 channel_id,
                 device,
                 publication.epoch_id,

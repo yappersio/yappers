@@ -7,9 +7,7 @@ use std::collections::BTreeSet;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    channel_epoch_key_grant::{
-        ChannelEpochKeyGrant, ChannelEpochKeyGrantAad, ChannelEpochKeyGrantUnsigned,
-    },
+    channel_epoch_key_grant::{CompactKeyGrantDevice, CompactKeyGrantGroup},
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     channel_object::{
         ChannelObjectCommitment, ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody,
@@ -24,8 +22,8 @@ use hub_core::{
     },
     fractional_index::OrderKey,
     ids::{
-        AccountId, ChannelKeyEpochId, CiphertextBlobHash, EncryptionKeyId, IrohEndpointId,
-        MailboxInboxId, ManifestId, RoomCategoryId, RoomChannelId, RoomId, RoomOperationId,
+        AccountId, ChannelKeyEpochId, CiphertextBlobHash, IrohEndpointId, MailboxInboxId,
+        ManifestId, RoomCategoryId, RoomChannelId, RoomId, RoomOperationId,
     },
     room::RoomName,
     room_category::{RoomCategoryIdBody, derive_room_category_id},
@@ -67,13 +65,13 @@ use hub_core::{
         SignedRoomScopedOperation, derive_room_scoped_operation_id,
     },
     room_scoped_writer::{
-        RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterKeysSealedAction,
+        RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterKeysSealedV2Action,
         RoomScopedWriterOpenedAction,
     },
     room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTargetJoinRequest},
     wire::{
-        ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite,
-        SpaceMailboxIntakeSecret, WireVersion,
+        ContentKeyCiphertext, HpkeEncapsulation, KeyWrapSuite, SpaceMailboxIntakeSecret,
+        WireVersion,
     },
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
@@ -972,53 +970,35 @@ fn space_join_policy_set_operation(
     )
 }
 
-/// A [`ChannelEpochKeyGrant`] sealing one epoch's key to one device (ADR
-/// 0055 plan slice S27b1, owner decision 26), under the target's membership
-/// incarnation (plan slice S34b). Signature and HPKE/wrapped-key bytes are
-/// fixed dummy nonzero values: this reducer never verifies a grant's own
-/// device signature or opens its sealed key, only its shape and AAD
-/// selectors -- see `hub_room::scoped_space`'s `authorize_keys_sealed`.
-#[allow(clippy::too_many_arguments)]
-fn sealed_grant(
-    epoch_id: ChannelKeyEpochId,
-    grantor_key: &DeviceKeyBundle,
-    grantor_account: AccountId,
-    grantor_manifest: ManifestId,
+/// A compact sealed key group (P-KEY-BUNDLE) of one device of
+/// `target_account`, under its membership incarnation (plan slice S34b).
+/// HPKE/wrapped-key bytes are fixed dummy nonzero values: this reducer never
+/// opens a sealed key, it judges the seal as content -- see
+/// `hub_room::scoped_space`'s `authorize_keys_sealed`.
+fn sealed_group(
     target_account: AccountId,
     target_key: &DeviceKeyBundle,
     target_manifest: ManifestId,
     recipient_membership_operation_id: RoomOperationId,
-    grant_sequence: u64,
-) -> ChannelEpochKeyGrant {
-    ChannelEpochKeyGrant {
-        version: WireVersion::new(),
-        unsigned: ChannelEpochKeyGrantUnsigned {
-            version: WireVersion::new(),
-            aad: ChannelEpochKeyGrantAad {
-                version: WireVersion::new(),
-                epoch_id,
-                grantor_account_id: grantor_account,
-                grantor_device_id: grantor_key.device_id(),
-                grantor_device_generation: grantor_key.generation(),
-                grantor_manifest_id: grantor_manifest,
-                target_account_id: target_account,
-                target_device_id: target_key.device_id(),
-                target_device_generation: target_key.generation(),
-                target_manifest_id: target_manifest,
-                target_encryption_key_id: EncryptionKeyId::from_bytes([200; 32]),
-                recipient_membership_operation_id,
-                grant_sequence,
-            },
+) -> CompactKeyGrantGroup {
+    CompactKeyGrantGroup {
+        target_account_id: target_account,
+        recipient_membership_operation_id,
+        target_manifest_id: target_manifest,
+        devices: BoundedVec::new(vec![CompactKeyGrantDevice {
+            device_id: target_key.device_id(),
+            device_generation: target_key.generation(),
             hpke_enc: HpkeEncapsulation::from_bytes([201; 32]),
-            wrapped_content_key: ContentKeyCiphertext::from_bytes([202; 48]),
-        },
-        device_signature: Ed25519Signature::from_bytes([203; 64]),
+            wrapped_key: ContentKeyCiphertext::from_bytes([202; 48]),
+            wrapped_history_key: None,
+        }])
+        .unwrap(),
     }
 }
 
-/// A writer-lane `KEYS_SEALED` (ADR 0055 plan slice S46a) carrying `grants`
-/// of `epoch_id`, in `author_account`'s lane of `channel` under its
-/// incarnation `membership`, at `author_seq` after `previous` in that lane.
+/// A writer-lane `KEYS_SEALED_V2` (P-KEY-BUNDLE D4) carrying `groups` of
+/// `epoch_id`, in `author_account`'s lane of `channel` under its incarnation
+/// `membership`, at `author_seq` after `previous` in that lane.
 #[allow(clippy::too_many_arguments)]
 fn keys_sealed_operation(
     author_key: &DeviceKeyBundle,
@@ -1028,16 +1008,16 @@ fn keys_sealed_operation(
     channel: RoomChannelId,
     membership: RoomOperationId,
     epoch_id: ChannelKeyEpochId,
-    grants: Vec<ChannelEpochKeyGrant>,
+    groups: Vec<CompactKeyGrantGroup>,
     author_seq: u64,
     previous: Option<RoomOperationId>,
     created_at_ms: u64,
 ) -> SignedRoomScopedOperation {
-    let action = RoomScopedWriterKeysSealedAction {
+    let action = RoomScopedWriterKeysSealedV2Action {
         version: WireVersion::new(),
-        kind: RoomScopedWriterActionKind::KEYS_SEALED,
+        kind: RoomScopedWriterActionKind::KEYS_SEALED_V2,
         epoch_id,
-        grants: BoundedVec::new(grants).unwrap(),
+        groups: BoundedVec::new(groups).unwrap(),
         ext: Default::default(),
     };
     build_operation(
@@ -3294,16 +3274,11 @@ fn sealed_keys_admit_for_an_epoch_a_rotation_replaced() {
         world.channel,
         world.owner_incarnation(),
         world.epoch_id,
-        vec![sealed_grant(
-            world.epoch_id,
-            &world.owner_key,
-            OWNER,
-            OWNER_MANIFEST,
+        vec![sealed_group(
             MEMBER,
             &world.member_key,
             MEMBER_MANIFEST,
             member_incarnation,
-            1,
         )],
         3,
         Some(world.owner_message.unsigned.operation_id),
@@ -3313,14 +3288,6 @@ fn sealed_keys_admit_for_an_epoch_a_rotation_replaced() {
     let state = reduce_scoped_space(world.room, &ops).unwrap();
     assert_eq!(state.channel_key_epoch(world.channel).unwrap().epoch, 2);
     assert!(state.is_effective(sealed_first.unsigned.operation_id));
-    let grant = state
-        .channel_epoch_key_grant(world.epoch_id, world.member_key.device_id())
-        .unwrap();
-    assert_eq!(grant.unsigned.aad.target_account_id, MEMBER);
-    let sealed: Vec<_> = state.channel_epoch_key_grants(world.epoch_id).collect();
-    assert_eq!(sealed, vec![grant]);
-    let second_id = derive_channel_key_epoch_id(&second_body).unwrap();
-    assert_eq!(state.channel_epoch_key_grants(second_id).count(), 0);
 
     let (other_channel_op, other_channel) = channel_created_operation(
         &world.owner_key,
@@ -3376,16 +3343,11 @@ fn sealed_keys_admit_for_an_epoch_a_rotation_replaced() {
             world.channel,
             world.owner_incarnation(),
             epoch_id,
-            vec![sealed_grant(
-                epoch_id,
-                &world.owner_key,
-                OWNER,
-                OWNER_MANIFEST,
+            vec![sealed_group(
                 MEMBER,
                 &world.member_key,
                 MEMBER_MANIFEST,
                 member_incarnation,
-                2,
             )],
             4,
             Some(sealed_first.unsigned.operation_id),
@@ -4769,7 +4731,7 @@ fn concurrent_join_policy_sets_fold_deterministically_under_every_permutation() 
 // sealer's own writer lane, judged as content.
 
 #[test]
-fn keys_sealed_admits_after_epoch_and_access_grant_and_resolves_via_accessor() {
+fn keys_sealed_admits_after_epoch_and_access_grant() {
     let owner_key = device(1);
     let member_key = device(2);
     let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
@@ -4822,16 +4784,11 @@ fn keys_sealed_admits_after_epoch_and_access_grant_and_resolves_via_accessor() {
         Some(epoch_op.unsigned.operation_id),
         1_050,
     );
-    let grant = sealed_grant(
-        epoch_id,
-        &owner_key,
-        OWNER,
-        OWNER_MANIFEST,
+    let grant = sealed_group(
         MEMBER,
         &member_key,
         MEMBER_MANIFEST,
         accept_op.unsigned.operation_id,
-        1,
     );
     let sealed_op = keys_sealed_operation(
         &owner_key,
@@ -4841,7 +4798,7 @@ fn keys_sealed_admits_after_epoch_and_access_grant_and_resolves_via_accessor() {
         channel,
         genesis_op.unsigned.operation_id,
         epoch_id,
-        vec![grant.clone()],
+        vec![grant],
         1,
         None,
         1_060,
@@ -4860,16 +4817,6 @@ fn keys_sealed_admits_after_epoch_and_access_grant_and_resolves_via_accessor() {
     )
     .unwrap();
     assert!(state.is_admitted(sealed_op.unsigned.operation_id));
-    assert_eq!(
-        state.channel_epoch_key_grant(epoch_id, member_key.device_id()),
-        Some(&grant)
-    );
-    // No grant was ever sealed to the owner's own device.
-    assert!(
-        state
-            .channel_epoch_key_grant(epoch_id, owner_key.device_id())
-            .is_none()
-    );
 }
 
 #[test]
@@ -4889,16 +4836,11 @@ fn keys_sealed_is_pending_before_epoch_announcement() {
     // same shape `authorize_channel_key_epoch` itself uses for its own
     // "no current epoch, but one was named" case.
     let epoch_id = ChannelKeyEpochId::from_bytes([91; 32]);
-    let grant = sealed_grant(
-        epoch_id,
-        &owner_key,
-        OWNER,
-        OWNER_MANIFEST,
+    let grant = sealed_group(
         MEMBER,
         &member_key,
         MEMBER_MANIFEST,
         RoomOperationId::from_bytes([80; 32]),
-        1,
     );
     let sealed_op = keys_sealed_operation(
         &owner_key,
@@ -4921,11 +4863,12 @@ fn keys_sealed_is_pending_before_epoch_announcement() {
     );
 }
 
-/// ADR 0055 plan slices S34b and S46a: a sealed key names its target's
-/// membership incarnation, and waits for it on its own: the seal is admitted
-/// and its grant counts for nobody until that incarnation is known.
+/// ADR 0055 plan slice S34b: a sealed key names its target's membership
+/// incarnation, and no recipient holds the seal back: one naming an
+/// incarnation this reduction has not admitted is admitted all the same.
+/// Which grant counts for a device is the reading device's to decide.
 #[test]
-fn keys_sealed_grant_waits_for_its_target_incarnation() {
+fn keys_sealed_naming_an_unknown_incarnation_is_admitted() {
     let owner_key = device(1);
     let member_key = device(2);
     let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
@@ -4954,17 +4897,7 @@ fn keys_sealed_grant_waits_for_its_target_incarnation() {
     // incarnation has not been admitted anywhere in this reduction: the seal
     // is admitted, and the grant waits on its own.
     let unadmitted_incarnation = RoomOperationId::from_bytes([80; 32]);
-    let grant = sealed_grant(
-        epoch_id,
-        &owner_key,
-        OWNER,
-        OWNER_MANIFEST,
-        MEMBER,
-        &member_key,
-        MEMBER_MANIFEST,
-        unadmitted_incarnation,
-        1,
-    );
+    let grant = sealed_group(MEMBER, &member_key, MEMBER_MANIFEST, unadmitted_incarnation);
     let sealed_op = keys_sealed_operation(
         &owner_key,
         OWNER,
@@ -4982,14 +4915,11 @@ fn keys_sealed_grant_waits_for_its_target_incarnation() {
         authorize_scoped_operation(&state, &sealed_op),
         ScopedAuthorization::Admit
     );
+    let sealed_id = sealed_op.unsigned.operation_id;
     let mut ops = base;
     ops.push(sealed_op);
     let state = reduce_scoped_space(room, &ops).unwrap();
-    assert!(
-        state
-            .channel_epoch_key_grant(epoch_id, member_key.device_id())
-            .is_none()
-    );
+    assert!(state.is_admitted(sealed_id));
 }
 
 /// A seal is judged as content (ADR 0055 plan slice S46a): in a channel this
@@ -5005,16 +4935,11 @@ fn keys_sealed_in_an_unknown_channel_waits_like_content() {
 
     let unknown_channel = RoomChannelId::from_bytes([250; 32]);
     let epoch_id = ChannelKeyEpochId::from_bytes([91; 32]);
-    let grant = sealed_grant(
-        epoch_id,
-        &owner_key,
-        OWNER,
-        OWNER_MANIFEST,
+    let grant = sealed_group(
         MEMBER,
         &member_key,
         MEMBER_MANIFEST,
         RoomOperationId::from_bytes([80; 32]),
-        1,
     );
     let sealed_op = keys_sealed_operation(
         &owner_key,
@@ -5088,21 +5013,15 @@ fn keys_sealed_rejects_epoch_mismatch() {
     )
     .unwrap();
 
-    // Every grant is internally consistent with `wrong_epoch_id`, an epoch
-    // this reduction admitted -- for the other channel. Only the reducer's
-    // own comparison against the epoch's channel (ADR 0055 plan slice S32)
-    // catches the mismatch.
+    // `wrong_epoch_id` is an epoch this reduction admitted -- for the other
+    // channel. Only the reducer's own comparison against the epoch's channel
+    // (ADR 0055 plan slice S32) catches the mismatch.
     let wrong_epoch_id = derive_channel_key_epoch_id(&other_epoch_body).unwrap();
-    let grant = sealed_grant(
-        wrong_epoch_id,
-        &owner_key,
-        OWNER,
-        OWNER_MANIFEST,
+    let grant = sealed_group(
         MEMBER,
         &member_key,
         MEMBER_MANIFEST,
         RoomOperationId::from_bytes([80; 32]),
-        1,
     );
     let sealed_op = keys_sealed_operation(
         &owner_key,
@@ -5120,140 +5039,6 @@ fn keys_sealed_rejects_epoch_mismatch() {
     assert_eq!(
         authorize_scoped_operation(&state, &sealed_op),
         ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochMismatch)
-    );
-}
-
-/// ADR 0055 plan slices S34b and S46a: a sealed key binds its target's
-/// membership incarnation. A seal is judged as content, so one naming an
-/// operation that founds no incarnation of the target -- another operation,
-/// another account's incarnation, or the target's own access grant -- is
-/// admitted, but its grant counts for nobody; one naming the target's
-/// incarnation counts.
-#[test]
-fn sealed_keys_bind_the_recipient_incarnation() {
-    let owner_key = device(1);
-    let member_key = device(2);
-    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
-    let (channel_op, channel) =
-        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
-    let channel_op_id = channel_op.unsigned.operation_id;
-    let epoch_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 1, [91; 32]);
-    let epoch_op = channel_key_epoch_operation(
-        &owner_key,
-        OWNER,
-        OWNER_MANIFEST,
-        room,
-        channel,
-        epoch_body,
-        ChannelKeyEpochReasonKind::INITIAL,
-        None,
-        2,
-        Some(channel_op_id),
-        1_015,
-    );
-    let epoch_op_id = epoch_op.unsigned.operation_id;
-    let epoch_id = derive_channel_key_epoch_id(&epoch_body).unwrap();
-    let invite_op = invite_created_operation(
-        &owner_key,
-        room,
-        2,
-        Some(genesis_op.unsigned.operation_id),
-        [21; 32],
-        1_030,
-    );
-    let request = join_request(
-        &member_key,
-        room,
-        invite_op.unsigned.operation_id,
-        [31; 32],
-        1_035,
-    );
-    let accept_op = acceptance_operation(
-        &member_key,
-        room,
-        invite_op.unsigned.operation_id,
-        request,
-        1_040,
-    );
-    let member_grant_op = grant_operation(
-        &owner_key,
-        room,
-        channel,
-        MEMBER,
-        accept_op.unsigned.operation_id,
-        3,
-        Some(epoch_op_id),
-        1_050,
-    );
-    let member_grant_op_id = member_grant_op.unsigned.operation_id;
-    let owner_incarnation = genesis_op.unsigned.operation_id;
-    let member_incarnation = accept_op.unsigned.operation_id;
-    let mut ops = vec![
-        genesis_op,
-        channel_op,
-        epoch_op,
-        invite_op,
-        accept_op,
-        member_grant_op,
-    ];
-    let state = reduce_scoped_space(room, &ops).unwrap();
-    assert_eq!(
-        state.channel_lane_basis(channel, MEMBER),
-        Some(member_incarnation)
-    );
-
-    let sealed_to_member = |membership: RoomOperationId, author_seq, previous| {
-        let grant = sealed_grant(
-            epoch_id,
-            &owner_key,
-            OWNER,
-            OWNER_MANIFEST,
-            MEMBER,
-            &member_key,
-            MEMBER_MANIFEST,
-            membership,
-            1,
-        );
-        keys_sealed_operation(
-            &owner_key,
-            OWNER,
-            OWNER_MANIFEST,
-            room,
-            channel,
-            owner_incarnation,
-            epoch_id,
-            vec![grant],
-            author_seq,
-            previous,
-            1_060,
-        )
-    };
-    let foreign = [channel_op_id, owner_incarnation, member_grant_op_id];
-    let mut previous = None;
-    for (author_seq, foreign) in (1..).zip(foreign) {
-        let sealed = sealed_to_member(foreign, author_seq, previous);
-        let state = reduce_scoped_space(room, &ops).unwrap();
-        assert_eq!(
-            authorize_scoped_operation(&state, &sealed),
-            ScopedAuthorization::Admit
-        );
-        previous = Some(sealed.unsigned.operation_id);
-        ops.push(sealed);
-    }
-    let state = reduce_scoped_space(room, &ops).unwrap();
-    assert!(
-        state
-            .channel_epoch_key_grant(epoch_id, member_key.device_id())
-            .is_none()
-    );
-    ops.push(sealed_to_member(member_incarnation, 4, previous));
-    let state = reduce_scoped_space(room, &ops).unwrap();
-    let kept = state
-        .channel_epoch_key_grant(epoch_id, member_key.device_id())
-        .unwrap();
-    assert_eq!(
-        kept.unsigned.aad.recipient_membership_operation_id,
-        member_incarnation
     );
 }
 
@@ -5329,20 +5114,9 @@ fn keys_sealed_needs_access_and_no_permission_bit() {
             .contains(RoomPermissions::MANAGE_CHANNELS)
     );
 
-    // MEMBER seals its own device's key to itself: the grantor/author
-    // binding is satisfied (both MEMBER) and the referenced incarnation is
-    // its own, so only its access to the channel decides.
-    let member_self_grant = sealed_grant(
-        epoch_id,
-        &member_key,
-        MEMBER,
-        MEMBER_MANIFEST,
-        MEMBER,
-        &member_key,
-        MEMBER_MANIFEST,
-        member_incarnation,
-        1,
-    );
+    // MEMBER seals its own device's key to itself: the referenced
+    // incarnation is its own, so only its access to the channel decides.
+    let member_self_grant = sealed_group(MEMBER, &member_key, MEMBER_MANIFEST, member_incarnation);
     let member_attempt = keys_sealed_operation(
         &member_key,
         MEMBER,
@@ -5371,17 +5145,7 @@ fn keys_sealed_needs_access_and_no_permission_bit() {
     );
 
     // OWNER reads every channel: admitted.
-    let owner_grant = sealed_grant(
-        epoch_id,
-        &owner_key,
-        OWNER,
-        OWNER_MANIFEST,
-        MEMBER,
-        &member_key,
-        MEMBER_MANIFEST,
-        member_incarnation,
-        2,
-    );
+    let owner_grant = sealed_group(MEMBER, &member_key, MEMBER_MANIFEST, member_incarnation);
     let owner_attempt = keys_sealed_operation(
         &owner_key,
         OWNER,
@@ -5399,254 +5163,6 @@ fn keys_sealed_needs_access_and_no_permission_bit() {
         authorize_scoped_operation(&state, &owner_attempt),
         ScopedAuthorization::Admit
     );
-}
-
-#[test]
-fn keys_sealed_rejects_grantor_author_binding_mismatch() {
-    let owner_key = device(1);
-    let member_key = device(2);
-    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
-    let (channel_op, channel) =
-        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
-    let epoch_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 1, [91; 32]);
-    let epoch_op = channel_key_epoch_operation(
-        &owner_key,
-        OWNER,
-        OWNER_MANIFEST,
-        room,
-        channel,
-        epoch_body,
-        ChannelKeyEpochReasonKind::INITIAL,
-        None,
-        2,
-        Some(channel_op.unsigned.operation_id),
-        1_015,
-    );
-    let epoch_op_id = epoch_op.unsigned.operation_id;
-    let epoch_id = derive_channel_key_epoch_id(&epoch_body).unwrap();
-    let invite_op = invite_created_operation(
-        &owner_key,
-        room,
-        2,
-        Some(genesis_op.unsigned.operation_id),
-        [21; 32],
-        1_030,
-    );
-    let request = join_request(
-        &member_key,
-        room,
-        invite_op.unsigned.operation_id,
-        [31; 32],
-        1_035,
-    );
-    let accept_op = acceptance_operation(
-        &member_key,
-        room,
-        invite_op.unsigned.operation_id,
-        request,
-        1_040,
-    );
-    let member_grant_op = grant_operation(
-        &owner_key,
-        room,
-        channel,
-        MEMBER,
-        accept_op.unsigned.operation_id,
-        3,
-        Some(epoch_op_id),
-        1_050,
-    );
-    let owner_incarnation = genesis_op.unsigned.operation_id;
-    let member_incarnation = accept_op.unsigned.operation_id;
-    let state = reduce_scoped_space(
-        room,
-        &[
-            genesis_op,
-            channel_op,
-            epoch_op,
-            invite_op,
-            accept_op,
-            member_grant_op,
-        ],
-    )
-    .unwrap();
-
-    // The grant's own grantor is MEMBER, but the enclosing operation is
-    // authored by OWNER: `decode_room_scoped_writer_keys_sealed` binds every
-    // grant's grantor to the operation's own author, so this fails before
-    // the lane is ever judged.
-    let mismatched_grantor_grant = sealed_grant(
-        epoch_id,
-        &member_key,
-        MEMBER,
-        MEMBER_MANIFEST,
-        MEMBER,
-        &member_key,
-        MEMBER_MANIFEST,
-        member_incarnation,
-        1,
-    );
-    let sealed_op = keys_sealed_operation(
-        &owner_key,
-        OWNER,
-        OWNER_MANIFEST,
-        room,
-        channel,
-        owner_incarnation,
-        epoch_id,
-        vec![mismatched_grantor_grant],
-        1,
-        None,
-        1_060,
-    );
-    assert_eq!(
-        authorize_scoped_operation(&state, &sealed_op),
-        ScopedAuthorization::Reject(ScopedRejectReason::InvalidChannelKeyEpochSealedContext)
-    );
-}
-
-/// Two seals of one epoch key to one device (ADR 0055 plan slice S46a): the
-/// grant of the seal with the smaller operation id counts, whatever order
-/// they fold in.
-#[test]
-fn two_seals_to_one_device_keep_the_smaller_operation_id() {
-    let owner_key = device(1);
-    let member_key = device(2);
-    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
-    let (channel_op, channel) =
-        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
-    let epoch_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 1, [91; 32]);
-    let epoch_op = channel_key_epoch_operation(
-        &owner_key,
-        OWNER,
-        OWNER_MANIFEST,
-        room,
-        channel,
-        epoch_body,
-        ChannelKeyEpochReasonKind::INITIAL,
-        None,
-        2,
-        Some(channel_op.unsigned.operation_id),
-        1_015,
-    );
-    let epoch_op_id = epoch_op.unsigned.operation_id;
-    let epoch_id = derive_channel_key_epoch_id(&epoch_body).unwrap();
-    let invite_op = invite_created_operation(
-        &owner_key,
-        room,
-        2,
-        Some(genesis_op.unsigned.operation_id),
-        [21; 32],
-        1_030,
-    );
-    let request = join_request(
-        &member_key,
-        room,
-        invite_op.unsigned.operation_id,
-        [31; 32],
-        1_035,
-    );
-    let accept_op = acceptance_operation(
-        &member_key,
-        room,
-        invite_op.unsigned.operation_id,
-        request,
-        1_040,
-    );
-    let member_grant_op = grant_operation(
-        &owner_key,
-        room,
-        channel,
-        MEMBER,
-        accept_op.unsigned.operation_id,
-        3,
-        Some(epoch_op_id),
-        1_050,
-    );
-    let owner_incarnation = genesis_op.unsigned.operation_id;
-    let member_incarnation = accept_op.unsigned.operation_id;
-
-    // Two seals in OWNER's lane, one after the other. A seal has no "already
-    // sealed" guard, so both are admitted; `grant_sequence` (1 vs 2) is the
-    // only thing that differs between their grants, letting this test tell
-    // which one counts.
-    let candidate_a = keys_sealed_operation(
-        &owner_key,
-        OWNER,
-        OWNER_MANIFEST,
-        room,
-        channel,
-        owner_incarnation,
-        epoch_id,
-        vec![sealed_grant(
-            epoch_id,
-            &owner_key,
-            OWNER,
-            OWNER_MANIFEST,
-            MEMBER,
-            &member_key,
-            MEMBER_MANIFEST,
-            member_incarnation,
-            1,
-        )],
-        1,
-        None,
-        1_060,
-    );
-    let candidate_b = keys_sealed_operation(
-        &owner_key,
-        OWNER,
-        OWNER_MANIFEST,
-        room,
-        channel,
-        owner_incarnation,
-        epoch_id,
-        vec![sealed_grant(
-            epoch_id,
-            &owner_key,
-            OWNER,
-            OWNER_MANIFEST,
-            MEMBER,
-            &member_key,
-            MEMBER_MANIFEST,
-            member_incarnation,
-            2,
-        )],
-        2,
-        Some(candidate_a.unsigned.operation_id),
-        1_061,
-    );
-    let winner_sequence = if candidate_a.unsigned.operation_id < candidate_b.unsigned.operation_id {
-        1
-    } else {
-        2
-    };
-
-    let base = [
-        genesis_op.clone(),
-        channel_op.clone(),
-        epoch_op.clone(),
-        invite_op.clone(),
-        accept_op.clone(),
-        member_grant_op.clone(),
-    ];
-    let mut ops_forward = base.to_vec();
-    ops_forward.push(candidate_a.clone());
-    ops_forward.push(candidate_b.clone());
-    let state_forward = reduce_scoped_space(room, &ops_forward).unwrap();
-
-    let mut ops_reversed = base.to_vec();
-    ops_reversed.push(candidate_b.clone());
-    ops_reversed.push(candidate_a.clone());
-    let state_reversed = reduce_scoped_space(room, &ops_reversed).unwrap();
-
-    assert_eq!(state_forward, state_reversed);
-    assert!(state_forward.is_admitted(candidate_a.unsigned.operation_id));
-    assert!(state_forward.is_admitted(candidate_b.unsigned.operation_id));
-    let winner = state_forward
-        .channel_epoch_key_grant(epoch_id, member_key.device_id())
-        .unwrap();
-    assert_eq!(winner.unsigned.aad.grant_sequence, winner_sequence);
 }
 
 // ADR 0055 plan slice S28b: order-independent message folds, and the

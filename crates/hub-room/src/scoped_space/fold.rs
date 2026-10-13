@@ -509,7 +509,6 @@ use std::{
 };
 
 use hub_core::{
-    channel_epoch_key_grant::ChannelEpochKeyGrant,
     channel_key_epoch::derive_channel_key_epoch_id,
     channel_publication::{
         ChannelObjectPublication, ChannelPublicationKind, decode_scoped_channel_publication,
@@ -547,8 +546,8 @@ use hub_core::{
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
     room_scoped_writer::{
         RoomScopedWriterActionKind, decode_room_scoped_writer_anchored,
-        decode_room_scoped_writer_keys_sealed, decode_room_scoped_writer_keys_sealed_v2,
-        decode_room_scoped_writer_opened, room_scoped_writer_action_kind,
+        decode_room_scoped_writer_keys_sealed_v2, decode_room_scoped_writer_opened,
+        room_scoped_writer_action_kind,
     },
 };
 
@@ -1238,12 +1237,6 @@ pub struct ScopedSpaceState {
     /// order reactions fold in never matters. Which of them counts is the
     /// decrypting read side's to decide.
     reactions: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
-    /// Every writer-lane `KEYS_SEALED` admitted with effect (ADR 0055 plan
-    /// slice S46a, decision 95), by epoch and then by operation id: the
-    /// grants its sealer's lane carried. Which of them counts for a device is
-    /// decided on read ([`ScopedSpaceState::channel_epoch_key_grants`]), so
-    /// the order the fold applies seals and memberships in never matters.
-    sealed_keys: BTreeMap<ChannelKeyEpochId, BTreeMap<RoomOperationId, Vec<ChannelEpochKeyGrant>>>,
     /// Every message create with an admitted tombstone (ADR 0055 plan slice
     /// S21), keyed by the create's own operation id. Deletion is terminal --
     /// nothing in this reducer ever removes an entry once added -- and wins
@@ -1353,7 +1346,6 @@ impl ScopedSpaceState {
             archived: None,
             pins: BTreeMap::new(),
             reactions: BTreeMap::new(),
-            sealed_keys: BTreeMap::new(),
             deleted_messages: BTreeSet::new(),
             message_edits: BTreeMap::new(),
             attachment_origins: BTreeMap::new(),
@@ -2866,39 +2858,6 @@ impl ScopedSpaceState {
             let route = self.mailbox_routes.get(&(account_id, membership))?;
             Some((account_id, route))
         })
-    }
-
-    /// The first sealed grant of `epoch_id` that counts for `device_id`, by
-    /// its seal's operation id (see [`Self::channel_epoch_key_grants`]).
-    #[must_use]
-    pub fn channel_epoch_key_grant(
-        &self,
-        epoch_id: ChannelKeyEpochId,
-        device_id: DeviceId,
-    ) -> Option<&ChannelEpochKeyGrant> {
-        self.channel_epoch_key_grants(epoch_id)
-            .find(|grant| grant.unsigned.aad.target_device_id == device_id)
-    }
-
-    /// Every sealed grant of `epoch_id` that counts, one per target device
-    /// -- of its seals admitted with effect, the one with the smallest
-    /// operation id -- in ascending device order (ADR 0055 plan slices S32
-    /// and S46a): a grant counts while its recipient incarnation is one of
-    /// its target account's (per-grant waiting), whatever arrived first.
-    pub fn channel_epoch_key_grants(
-        &self,
-        epoch_id: ChannelKeyEpochId,
-    ) -> impl Iterator<Item = &ChannelEpochKeyGrant> + '_ {
-        let mut first: BTreeMap<DeviceId, &ChannelEpochKeyGrant> = BTreeMap::new();
-        let sealed = self.sealed_keys.get(&epoch_id).into_iter().flatten();
-        for grant in sealed.flat_map(|(_, grants)| grants) {
-            let aad = &grant.unsigned.aad;
-            let recipient = aad.recipient_membership_operation_id;
-            if is_incarnation_of(self, recipient, aad.target_account_id) {
-                first.entry(aad.target_device_id).or_insert(grant);
-            }
-        }
-        first.into_values()
     }
 
     /// Whether the message this create founded has an admitted tombstone
@@ -7500,16 +7459,15 @@ fn validate_direct_dependencies(
 /// idempotent no-op (ADR 0055 plan slice S28b) -- its apply is a set insert
 /// -- never rejected: rejecting it would make whichever of two concurrent
 /// opens folds first the admitted one, so what is admitted, and everything
-/// chained after the other open, would depend on fold order. A `KEYS_SEALED`
-/// (ADR 0055 plan slice S46a) is judged by [`authorize_keys_sealed`].
+/// chained after the other open, would depend on fold order. A
+/// `KEYS_SEALED_V2` (P-KEY-BUNDLE D4) is judged by [`authorize_keys_sealed`].
+/// The retired `KEYS_SEALED` reads as no writer action at all, so it is
+/// refused like any other that does not decode.
 fn authorize_writer_lane_control(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    let kind = room_scoped_writer_action_kind(operation);
-    if kind == Ok(RoomScopedWriterActionKind::KEYS_SEALED)
-        || kind == Ok(RoomScopedWriterActionKind::KEYS_SEALED_V2)
-    {
+    if room_scoped_writer_action_kind(operation) == Ok(RoomScopedWriterActionKind::KEYS_SEALED_V2) {
         return authorize_keys_sealed(state, operation);
     }
     // P-SPACE-AUTHZ: an `ANCHORED` needs lane standing alone, as an `OPENED`
@@ -7527,31 +7485,26 @@ fn authorize_writer_lane_control(
     }
 }
 
-/// Admits a writer-lane `KEYS_SEALED` (ADR 0055 plan slice S46a, decision
-/// 95): sealed keys of one epoch of the lane's channel, each grant bound to
-/// the operation's own author as its grantor
-/// ([`decode_room_scoped_writer_keys_sealed`]), judged as content -- the
-/// lane's context, direct dependencies and standing, the epoch as a
+/// Admits a writer-lane `KEYS_SEALED_V2` (P-KEY-BUNDLE D4): compact sealed
+/// keys of one epoch of the lane's channel, sealed by the operation's own
+/// author ([`decode_room_scoped_writer_keys_sealed_v2`]), judged as content
+/// -- the lane's context, direct dependencies and standing, the epoch as a
 /// publication's ([`channel_key_epoch_standing`]), and read access at the
 /// sealer's lane position: any reader may hand a key on, and a key that
 /// reached a device without access is what the next rotation fixes. No
-/// recipient holds the whole operation back: each grant counts once its
-/// recipient incarnation is known ([`ScopedSpaceState::channel_epoch_key_grants`]).
+/// recipient holds the whole operation back: which grant counts for a device
+/// is the reading device's to decide.
 fn authorize_keys_sealed(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    // P-KEY-BUNDLE D4: a `KEYS_SEALED_V2` is judged exactly as a `KEYS_SEALED`.
-    let epoch_id = match decode_room_scoped_writer_keys_sealed(operation) {
+    let epoch_id = match decode_room_scoped_writer_keys_sealed_v2(operation) {
         Ok(action) => action.epoch_id,
-        Err(_) => match decode_room_scoped_writer_keys_sealed_v2(operation) {
-            Ok(action) => action.epoch_id,
-            Err(_) => {
-                return ScopedAuthorization::Reject(
-                    ScopedRejectReason::InvalidChannelKeyEpochSealedContext,
-                );
-            }
-        },
+        Err(_) => {
+            return ScopedAuthorization::Reject(
+                ScopedRejectReason::InvalidChannelKeyEpochSealedContext,
+            );
+        }
     };
     let standing = match content_standing(state, operation) {
         Ok(standing) => standing,
@@ -7982,13 +7935,7 @@ fn apply_admitted_operation(
             apply_admitted_governance(state, &operation, operation_id, body);
         }
         RoomOperationKind::WRITER_LANE_CONTROL => {
-            if let Ok(action) = decode_room_scoped_writer_keys_sealed(&operation) {
-                state
-                    .sealed_keys
-                    .entry(action.epoch_id)
-                    .or_default()
-                    .insert(operation_id, action.grants.into_inner());
-            } else if let (Some(channel_id), Some(account_id), Some(membership)) = (
+            if let (Some(channel_id), Some(account_id), Some(membership)) = (
                 body.scope.channel_id,
                 body.scope.subject_account_id,
                 body.scope.authority_grant_id,

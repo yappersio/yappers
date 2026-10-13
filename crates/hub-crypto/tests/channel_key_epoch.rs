@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use hub_core::{
-    channel_epoch_key_grant::ChannelEpochKeyGrantAad,
+    channel_epoch_key_grant::CompactKeyGrantAad,
     channel_object::{ChannelObjectIdentity, ChannelObjectKind, derive_channel_object_id},
     content::CONTENT_CHUNK_PLAINTEXT_BYTES,
     ids::{
@@ -14,8 +14,8 @@ use hub_crypto::{
     ChannelEpochKey, ChannelObjectCryptoError, CryptoError, DeviceKeyBundle, EntropyError,
     EntropySource, derive_channel_epoch_key_commitment, derive_channel_message_key,
     encrypt_channel_attachment_with_epoch, encrypt_channel_object_with_epoch,
-    open_channel_attachment_with_epoch, open_channel_epoch_key_grant, open_channel_object,
-    open_channel_object_with_epoch, seal_channel_epoch_key_grant,
+    open_channel_attachment_with_epoch, open_channel_object, open_channel_object_with_epoch,
+    open_compact_key_grant, seal_compact_key_grant,
 };
 
 struct PatternEntropy(u8);
@@ -73,8 +73,8 @@ fn attachment_identity(object_nonce: u8) -> ChannelObjectIdentity {
     }
 }
 
-fn epoch_aad(grantor: &DeviceKeyBundle, target: &DeviceKeyBundle) -> ChannelEpochKeyGrantAad {
-    ChannelEpochKeyGrantAad {
+fn epoch_aad(grantor: &DeviceKeyBundle, target: &DeviceKeyBundle) -> CompactKeyGrantAad {
+    CompactKeyGrantAad {
         version: WireVersion::new(),
         epoch_id: ChannelKeyEpochId::from_bytes([1; 32]),
         grantor_account_id: AccountId::from_bytes([2; 32]),
@@ -87,7 +87,6 @@ fn epoch_aad(grantor: &DeviceKeyBundle, target: &DeviceKeyBundle) -> ChannelEpoc
         target_manifest_id: ManifestId::from_bytes([5; 32]),
         target_encryption_key_id: target.encryption_key().key_id(),
         recipient_membership_operation_id: RoomOperationId::from_bytes([6; 32]),
-        grant_sequence: 1,
     }
 }
 
@@ -98,17 +97,17 @@ fn epoch_grant_round_trips_for_exact_device() {
     let epoch_key = ChannelEpochKey::generate(&mut PatternEntropy(3)).unwrap();
     let aad = epoch_aad(&grantor, &target);
 
-    let grant = seal_channel_epoch_key_grant(
-        &grantor,
+    let grant = seal_compact_key_grant(
         target.encryption_key().public_key(),
-        aad,
+        &aad,
         &epoch_key,
+        None,
         &mut PatternEntropy(4),
     )
     .unwrap();
 
-    let opened_key =
-        open_channel_epoch_key_grant(&target, grantor.signing_key().public_key(), &grant).unwrap();
+    let (opened_key, history_key) = open_compact_key_grant(&target, &aad, &grant).unwrap();
+    assert!(history_key.is_none());
 
     // `ChannelEpochKey` exposes no raw bytes outside the crate, so prove the
     // grant recovered the exact same key behaviorally: an object sealed with
@@ -139,36 +138,29 @@ fn epoch_grant_rejects_other_device() {
     // Sealing to a public key that does not match the AAD's own target
     // encryption-key selector is rejected before any HPKE work happens.
     assert!(matches!(
-        seal_channel_epoch_key_grant(
-            &grantor,
+        seal_compact_key_grant(
             outsider.encryption_key().public_key(),
-            aad,
+            &aad,
             &epoch_key,
+            None,
             &mut PatternEntropy(50),
         ),
         Err(CryptoError::SelectorMismatch)
     ));
 
-    let grant = seal_channel_epoch_key_grant(
-        &grantor,
+    let grant = seal_compact_key_grant(
         target.encryption_key().public_key(),
-        aad,
+        &aad,
         &epoch_key,
+        None,
         &mut PatternEntropy(60),
     )
     .unwrap();
 
     // The outsider is not the named target device.
     assert!(matches!(
-        open_channel_epoch_key_grant(&outsider, grantor.signing_key().public_key(), &grant),
+        open_compact_key_grant(&outsider, &aad, &grant),
         Err(CryptoError::SelectorMismatch)
-    ));
-
-    // The signature is bound to the exact grantor; another device's key
-    // cannot stand in for it.
-    assert!(matches!(
-        open_channel_epoch_key_grant(&target, outsider.signing_key().public_key(), &grant),
-        Err(CryptoError::InvalidSignature)
     ));
 }
 

@@ -594,7 +594,6 @@ pub fn record_operation_ingress<'a>(
                     1 => "OPENED",
                     2 => "ROLLED",
                     3 => "REPAIRED",
-                    4 => "KEYS_SEALED",
                     5 => "ANCHORED",
                     6 => "KEYS_SEALED_V2",
                     _ => "unknown",

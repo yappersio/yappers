@@ -30,7 +30,7 @@
 //!
 //! # Sealed keys
 //!
-//! A writer-lane `KEYS_SEALED` (ADR 0055 plan slice S46a) is content like
+//! A writer-lane `KEYS_SEALED_V2` (P-KEY-BUNDLE D4) is content like
 //! any other: judged by its lane position, needing read access, bound to its
 //! epoch. Beside its content row, each grant it carries has a key-grant row
 //! under (epoch, target device, seal, index) holding its recipient
@@ -122,8 +122,8 @@ use hub_core::{
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_writer::{
         RoomScopedWriterActionKind, RoomScopedWriterShapeError, decode_room_scoped_writer_anchored,
-        decode_room_scoped_writer_keys_sealed, decode_room_scoped_writer_keys_sealed_v2,
-        decode_room_scoped_writer_opened, keys_sealed_v2_grantor, room_scoped_writer_action_kind,
+        decode_room_scoped_writer_keys_sealed_v2, decode_room_scoped_writer_opened,
+        keys_sealed_v2_grantor, room_scoped_writer_action_kind,
     },
 };
 use hub_room::{
@@ -1332,8 +1332,7 @@ impl ParsedContent {
                     Err(RoomScopedWriterShapeError::Unknown(_)) => return Ok(Self::UNKNOWN),
                     Err(_) => None,
                 };
-                let sealed = action_kind == Some(RoomScopedWriterActionKind::KEYS_SEALED);
-                let sealed_v2 = action_kind == Some(RoomScopedWriterActionKind::KEYS_SEALED_V2);
+                let sealed = action_kind == Some(RoomScopedWriterActionKind::KEYS_SEALED_V2);
                 let anchored = action_kind == Some(RoomScopedWriterActionKind::ANCHORED);
                 let (kind, epoch) = if anchored {
                     match decode_room_scoped_writer_anchored(operation) {
@@ -1343,16 +1342,6 @@ impl ParsedContent {
                     }
                     (ContentKind::Anchored, None)
                 } else if sealed {
-                    let action = match decode_room_scoped_writer_keys_sealed(operation) {
-                        Ok(action) => action,
-                        Err(RoomScopedWriterShapeError::Unknown(_)) => return Ok(Self::UNKNOWN),
-                        Err(_) => {
-                            return Err(ScopedRejectReason::InvalidChannelKeyEpochSealedContext);
-                        }
-                    };
-                    (ContentKind::KeysSealed, Some(action.epoch_id))
-                } else if sealed_v2 {
-                    // P-KEY-BUNDLE D4: judged and indexed exactly as a `KEYS_SEALED`.
                     let action = match decode_room_scoped_writer_keys_sealed_v2(operation) {
                         Ok(action) => action,
                         Err(RoomScopedWriterShapeError::Unknown(_)) => return Ok(Self::UNKNOWN),
@@ -4140,8 +4129,7 @@ impl<'a> IndexBatch<'a> {
     }
 
     /// Writes the key-grant and seal-recipient rows of `operation`, a
-    /// `KEYS_SEALED` or `KEYS_SEALED_V2` stored as `row` (ADR 0055 plan slice
-    /// S46a, see the module doc's "Sealed keys"): two rows per grant, the
+    /// `KEYS_SEALED_V2` stored as `row` (see the module doc's "Sealed keys"): two rows per grant, the
     /// key-grant row recording whether the seal has effect, and a history row
     /// for a grant that carries its epoch's history key (P-SPACE-SCALE
     /// R-SPACE-1 C). A seal with effect releases its epoch for this device's
@@ -6013,14 +6001,52 @@ struct SealedGrantRow {
     history: bool,
 }
 
-/// The epoch `operation`, a `KEYS_SEALED` or `KEYS_SEALED_V2`, seals and its
-/// grants in their place order.
+/// The epoch `operation`, a `KEYS_SEALED_V2`, seals and its grants in their
+/// place order.
 fn sealed_grants(
     operation: &SignedRoomScopedOperation,
 ) -> Result<(ChannelKeyEpochId, Vec<SealedGrantRow>), ScopedRoomError> {
-    if room_scoped_writer_action_kind(operation) == Ok(RoomScopedWriterActionKind::KEYS_SEALED_V2) {
+    let action = decode_room_scoped_writer_keys_sealed_v2(operation).map_err(|_| corrupt())?;
+    let grants = action
+        .groups
+        .as_slice()
+        .iter()
+        .flat_map(|group| {
+            group
+                .devices
+                .as_slice()
+                .iter()
+                .map(|device| SealedGrantRow {
+                    recipient: group.recipient_membership_operation_id,
+                    target_account_id: group.target_account_id,
+                    target_device_id: device.device_id,
+                    target_device_generation: device.device_generation,
+                    history: device.wrapped_history_key.is_some(),
+                })
+        })
+        .collect();
+    Ok((action.epoch_id, grants))
+}
+
+/// One sealed key as its `KEYS_SEALED_V2` seal carries it: a compact grant
+/// with its group and grantor (P-KEY-BUNDLE).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SealedKeyGrant {
+    pub(super) epoch_id: ChannelKeyEpochId,
+    pub(super) grantor: KeyGrantor,
+    pub(super) group: CompactKeyGrantGroup,
+    pub(super) device: CompactKeyGrantDevice,
+}
+
+impl SealedKeyGrant {
+    /// The grant at `index` of `operation`, a `KEYS_SEALED_V2`: a grant's
+    /// place counts the devices across the groups in order.
+    fn of_seal(
+        operation: &SignedRoomScopedOperation,
+        index: usize,
+    ) -> Result<Self, ScopedRoomError> {
         let action = decode_room_scoped_writer_keys_sealed_v2(operation).map_err(|_| corrupt())?;
-        let grants = action
+        let (group, device) = action
             .groups
             .as_slice()
             .iter()
@@ -6029,56 +6055,21 @@ fn sealed_grants(
                     .devices
                     .as_slice()
                     .iter()
-                    .map(|device| SealedGrantRow {
-                        recipient: group.recipient_membership_operation_id,
-                        target_account_id: group.target_account_id,
-                        target_device_id: device.device_id,
-                        target_device_generation: device.device_generation,
-                        history: device.wrapped_history_key.is_some(),
-                    })
+                    .map(move |device| (group, device))
             })
-            .collect();
-        return Ok((action.epoch_id, grants));
-    }
-    let action = decode_room_scoped_writer_keys_sealed(operation).map_err(|_| corrupt())?;
-    let grants = action
-        .grants
-        .as_slice()
-        .iter()
-        .map(|grant| {
-            let aad = &grant.unsigned.aad;
-            SealedGrantRow {
-                recipient: aad.recipient_membership_operation_id,
-                target_account_id: aad.target_account_id,
-                target_device_id: aad.target_device_id,
-                target_device_generation: aad.target_device_generation,
-                history: false,
-            }
+            .nth(index)
+            .ok_or_else(corrupt)?;
+        Ok(Self {
+            epoch_id: action.epoch_id,
+            grantor: keys_sealed_v2_grantor(operation),
+            group: group.clone(),
+            device: device.clone(),
         })
-        .collect();
-    Ok((action.epoch_id, grants))
-}
+    }
 
-/// One sealed key as its seal carries it: a signed `KEYS_SEALED` grant, or a
-/// compact `KEYS_SEALED_V2` grant with its group and grantor (P-KEY-BUNDLE).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum SealedKeyGrant {
-    V1(hub_core::channel_epoch_key_grant::ChannelEpochKeyGrant),
-    V2 {
-        epoch_id: ChannelKeyEpochId,
-        grantor: KeyGrantor,
-        group: CompactKeyGrantGroup,
-        device: CompactKeyGrantDevice,
-    },
-}
-
-impl SealedKeyGrant {
     /// The account that sealed the key.
     pub(super) fn grantor_account_id(&self) -> AccountId {
-        match self {
-            Self::V1(grant) => grant.unsigned.aad.grantor_account_id,
-            Self::V2 { grantor, .. } => grantor.account_id,
-        }
+        self.grantor.account_id
     }
 }
 
@@ -6175,40 +6166,7 @@ pub(super) fn mirror_grant_from_source(
     {
         return Err(corrupt());
     }
-    let grant = if room_scoped_writer_action_kind(operation)
-        == Ok(RoomScopedWriterActionKind::KEYS_SEALED_V2)
-    {
-        let action = decode_room_scoped_writer_keys_sealed_v2(operation).map_err(|_| corrupt())?;
-        let (group, device) = action
-            .groups
-            .as_slice()
-            .iter()
-            .flat_map(|group| {
-                group
-                    .devices
-                    .as_slice()
-                    .iter()
-                    .map(move |device| (group, device))
-            })
-            .nth(index)
-            .ok_or_else(corrupt)?;
-        SealedKeyGrant::V2 {
-            epoch_id: action.epoch_id,
-            grantor: keys_sealed_v2_grantor(operation),
-            group: group.clone(),
-            device: device.clone(),
-        }
-    } else {
-        let action = decode_room_scoped_writer_keys_sealed(operation).map_err(|_| corrupt())?;
-        SealedKeyGrant::V1(
-            action
-                .grants
-                .as_slice()
-                .get(index)
-                .ok_or_else(corrupt)?
-                .clone(),
-        )
-    };
+    let grant = SealedKeyGrant::of_seal(operation, index)?;
     Ok(CountedKeyGrant {
         key: row.key().to_vec(),
         target_account_id: account,
@@ -6327,41 +6285,7 @@ pub(super) fn counted_key_grants(
         let operation = store
             .room_scoped_durable_operation(row.lane_scope, row.seal)?
             .ok_or_else(corrupt)?;
-        let grant = if room_scoped_writer_action_kind(&operation)
-            == Ok(RoomScopedWriterActionKind::KEYS_SEALED_V2)
-        {
-            let action =
-                decode_room_scoped_writer_keys_sealed_v2(&operation).map_err(|_| corrupt())?;
-            // A grant's place counts the devices across the groups in order.
-            let (group, device) = action
-                .groups
-                .as_slice()
-                .iter()
-                .flat_map(|group| {
-                    group
-                        .devices
-                        .as_slice()
-                        .iter()
-                        .map(move |device| (group, device))
-                })
-                .nth(row.index)
-                .ok_or_else(corrupt)?;
-            SealedKeyGrant::V2 {
-                epoch_id: action.epoch_id,
-                grantor: keys_sealed_v2_grantor(&operation),
-                group: group.clone(),
-                device: device.clone(),
-            }
-        } else {
-            let action =
-                decode_room_scoped_writer_keys_sealed(&operation).map_err(|_| corrupt())?;
-            let grant = action
-                .grants
-                .as_slice()
-                .get(row.index)
-                .ok_or_else(corrupt)?;
-            SealedKeyGrant::V1(grant.clone())
-        };
+        let grant = SealedKeyGrant::of_seal(&operation, row.index)?;
         counted.push(CountedKeyGrant {
             key: row.key,
             target_account_id: row.target_account_id,

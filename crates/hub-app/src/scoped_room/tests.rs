@@ -3081,8 +3081,8 @@ fn channel_creation_announces_first_epoch_and_seals_it() {
     assert_eq!(epoch.epoch, 1);
     let epoch_id = derive_channel_key_epoch_id(&epoch.epoch_id_body).unwrap();
 
-    // ADR 0055 plan slice S46a: the self-sealed grant is a `KEYS_SEALED` in
-    // the owner's own lane, indexed as the key-grant rows it carries.
+    // The self-sealed grant is a `KEYS_SEALED_V2` in the owner's own lane,
+    // indexed as the key-grant rows it carries.
     let device = Some(owner.device().device_id());
     let grants = index::counted_key_grants(owner.app.store(), &state, epoch_id, device)
         .expect("read the owner's sealed keys");
@@ -3090,23 +3090,8 @@ fn channel_creation_announces_first_epoch_and_seals_it() {
         .first()
         .expect("the owner's own device must already hold a self-sealed epoch key grant")
         .grant;
-    match grant {
-        index::SealedKeyGrant::V1(grant) => {
-            assert_eq!(grant.unsigned.aad.epoch_id, epoch_id);
-            assert_eq!(
-                grant.unsigned.aad.target_device_id,
-                owner.device().device_id()
-            );
-        }
-        index::SealedKeyGrant::V2 {
-            epoch_id: sealed_epoch,
-            device: sealed_device,
-            ..
-        } => {
-            assert_eq!(*sealed_epoch, epoch_id);
-            assert_eq!(sealed_device.device_id, owner.device().device_id());
-        }
-    }
+    assert_eq!(grant.epoch_id, epoch_id);
+    assert_eq!(grant.device.device_id, owner.device().device_id());
 }
 
 #[test]

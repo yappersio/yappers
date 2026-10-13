@@ -3827,11 +3827,10 @@ impl ScopedRoomUseCases {
     /// Resolves this device's own usable key for `epoch_id` in `channel_id`
     /// (ADR 0055 owner decision 20): the process-local cache
     /// (`registry::ScopedRoomRuntime::cached_channel_epoch_key`) if this
-    /// process has already opened it this run, else a
-    /// [`hub_core::channel_epoch_key_grant::ChannelEpochKeyGrant`] sealed to
-    /// this device by a writer-lane `KEYS_SEALED` (ADR 0055 plan slice S46a),
-    /// opened fresh with [`hub_crypto::open_channel_epoch_key_grant`] and
-    /// cached for the rest of this process's lifetime. Of the grants sealed
+    /// process has already opened it this run, else a compact grant sealed to
+    /// this device by a writer-lane `KEYS_SEALED_V2` (P-KEY-BUNDLE D4) or a
+    /// key bundle, opened fresh with [`hub_crypto::open_compact_key_grant`]
+    /// and cached for the rest of this process's lifetime. Of the grants sealed
     /// to this device that count -- their seal has effect and so does their
     /// recipient incarnation (`index::counted_key_grants`) -- each is opened
     /// in operation-id order and the first whose key matches the epoch
@@ -3839,9 +3838,8 @@ impl ScopedRoomUseCases {
     /// `open_sealed_epoch_key`): a grant that does not open, or opens to any
     /// other key, is skipped and never used.
     ///
-    /// `Ok(None)` -- never an error -- means no such grant, or the grantor
-    /// authority needed to verify its signature, is available locally yet,
-    /// or the epoch is not one of the channel's, so every caller here treats
+    /// `Ok(None)` -- never an error -- means no such grant is available
+    /// locally yet, or the epoch is not one of the channel's, so every caller here treats
     /// that exactly like a missing per-message key grant used to:
     /// [`Self::send_text`] and [`Self::messages`] surface it as
     /// `ChannelEpochKeyUnavailable`/`KeyPending` rather than failing outright.
@@ -3877,8 +3875,7 @@ impl ScopedRoomUseCases {
         {
             return Ok(Some(cached));
         }
-        let Some(epoch_key) = self.open_sealed_epoch_key(room_id, local_device, &state, &epoch)?
-        else {
+        let Some(epoch_key) = self.open_sealed_epoch_key(local_device, &state, &epoch)? else {
             return Ok(None);
         };
         Ok(Some(
@@ -3892,7 +3889,6 @@ impl ScopedRoomUseCases {
     /// prepared-grant helper is a separate prerequisite before Mirror activation.
     fn resolve_channel_epoch_key_in_state(
         &self,
-        room_id: RoomId,
         channel_id: RoomChannelId,
         local_device: &DeviceKeyBundle,
         epoch_id: ChannelKeyEpochId,
@@ -3908,7 +3904,7 @@ impl ScopedRoomUseCases {
         {
             return Ok(Some(cached));
         }
-        let Some(key) = self.open_sealed_epoch_key(room_id, local_device, state, &epoch)? else {
+        let Some(key) = self.open_sealed_epoch_key(local_device, state, &epoch)? else {
             return Ok(None);
         };
         Ok(Some(

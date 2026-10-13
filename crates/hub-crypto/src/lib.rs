@@ -8,11 +8,7 @@ pub mod account_governance;
 pub mod audio_media;
 pub mod audio_session;
 pub mod channel_epoch_key_grant;
-pub use channel_epoch_key_grant::{
-    open_channel_epoch_key_grant, open_compact_key_grant, seal_channel_epoch_key_grant,
-    seal_compact_key_grant,
-};
-pub use signing::verify_channel_epoch_key_grant_signature;
+pub use channel_epoch_key_grant::{open_compact_key_grant, seal_compact_key_grant};
 pub mod channel_key_epoch;
 pub mod channel_object;
 pub mod channel_object_grant;
