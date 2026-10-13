@@ -105,6 +105,12 @@
 //! holding up the frames behind it, until that many are on disk
 //! ([`WriterQueue::gate_evidence`]). A crash before then loses the frame with
 //! the operations, so the peer never shows delivered what this device lost.
+//! So does SW-16's reopen of the store's database in place after an I/O
+//! error, which loses the relayed commits not on disk yet while the session
+//! runs on: once the gate finds its store reopened, the writer cuts the queue
+//! before it takes anything more -- no evidence it holds is ever written --
+//! writes the `DONE` close and ends the session, and the next one states
+//! afresh what the database holds.
 //!
 //! ## Dead peers
 //!
@@ -349,6 +355,10 @@ struct QueueState {
     /// SP-4: delivery evidence taken before the relayed commits it waits
     /// for were on disk, oldest first, still charged to its class.
     held: VecDeque<QueuedFrame>,
+    /// SW-16: the store opened its database again since the session
+    /// started; the queue was cut (module doc "Delivery evidence waits for
+    /// the disk").
+    store_reopened: bool,
 }
 
 impl QueueState {
@@ -613,6 +623,18 @@ impl QueueState {
         self.held.clear();
         self.live_congested = false;
         self.close = Some(close);
+    }
+
+    /// SW-16: the store opened its database again since the session
+    /// started, losing the relayed commits not on disk then: the queue is
+    /// cut, once, so no evidence it holds is ever written, and the session
+    /// ends (module doc "Delivery evidence waits for the disk").
+    fn store_reopened(&mut self) {
+        if self.store_reopened {
+            return;
+        }
+        self.store_reopened = true;
+        self.cut(close_frame(RoomScopedCloseCode::DONE));
     }
 }
 
@@ -889,13 +911,18 @@ impl QueueShared {
             let durable = self
                 .gate
                 .get()
-                .map_or(u64::MAX, |gate| gate.durability.durable());
+                .map_or(Some(u64::MAX), |gate| gate.durability.durable());
             let held_until = {
                 let mut state = self.state();
                 if state.finished {
                     return None;
                 }
-                if let Some(queued) = state.take(Instant::now(), durable) {
+                // SW-16: what the queue holds may name relayed commits the
+                // store's reopen lost; it is cut before anything is taken.
+                if durable.is_none() {
+                    state.store_reopened();
+                }
+                if let Some(queued) = state.take(Instant::now(), durable.unwrap_or(0)) {
                     return Some(queued);
                 }
                 if state.released {
@@ -1276,6 +1303,10 @@ async fn write_queued(
             return;
         }
     }
+    // SW-16: a queue cut for the store's reopen ends its session.
+    if shared.state().store_reopened {
+        let _ = failure_tx.send(ScopedSyncError::StoreReopened);
+    }
 }
 
 /// [`write_with_progress`]; with the bot swarm's fault switches
@@ -1506,5 +1537,34 @@ mod evidence_gate_tests {
             RoomScopedFrameKind::Close { .. }
         ));
         assert_eq!(queue.held_until(), None);
+    }
+
+    /// SW-16: once the store opened its database again, held and queued
+    /// evidence alike are dropped, never written, whatever is on disk by
+    /// then; the close is next, and nothing more is taken in.
+    #[test]
+    fn a_store_reopen_drops_held_evidence_and_closes() {
+        let mut queue = QueueState::default();
+        let mut evidence = QueuedFrame::new(digest(1), FrameClass::Control).unwrap();
+        evidence.durable_mark = Some(5);
+        assert!(queue.admit(evidence, false));
+        assert!(queue.take(Instant::now(), 4).is_none());
+        assert_eq!(queue.held_until(), Some(5));
+        let mut evidence = QueuedFrame::new(digest(2), FrameClass::Control).unwrap();
+        evidence.durable_mark = Some(6);
+        assert!(queue.admit(evidence, false));
+
+        queue.store_reopened();
+        assert_eq!(queue.held_until(), None);
+        assert!(matches!(
+            queue.take(Instant::now(), u64::MAX).unwrap().frame.kind,
+            RoomScopedFrameKind::Close { .. }
+        ));
+        assert!(queue.take(Instant::now(), u64::MAX).is_none());
+        assert!(!queue.admit(
+            QueuedFrame::new(digest(3), FrameClass::Control).unwrap(),
+            false
+        ));
+        assert!(queue.store_reopened);
     }
 }

@@ -4492,6 +4492,133 @@ async fn delivered_waits_for_the_receivers_flush_and_a_crash_before_it_resyncs()
     let _ = owner_handle.stop().await;
 }
 
+/// SW-16 (review HIGH-1): as above, the member admits the owner's message and
+/// its evidence waits for the flush, but this time the member's disk fills
+/// first: the next write fails, and once there is space again the store
+/// opens its database again in place -- the process running on -- from the
+/// disk the message never reached. The flush that follows puts what the new
+/// generation holds on disk, not the message, so the owner must not show it
+/// delivered: the member's session drops its evidence and ends, and the next
+/// session brings the message back, delivered once it is on the member's
+/// disk.
+#[tokio::test(start_paused = true)]
+async fn a_store_reopen_drops_the_evidence_for_what_it_lost_and_resyncs() {
+    let owner = TestAccount::create("sw16-owner-1").await;
+    let member = TestAccount::create("sw16-member-1").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+    let parked: hub_store::RelayedFlushWaker = Arc::new(|| {});
+    member
+        .app
+        .store()
+        .set_relayed_flush_waker(Arc::clone(&parked));
+
+    let (owner_handle, member_handle) = connect(&owner, &member, room_id, 2_000).await;
+    tokio::time::timeout(
+        DELIVERY_BOUND,
+        wait_for(|| {
+            member
+                .app
+                .scoped_rooms()
+                .channels(room_id)
+                .is_ok_and(|channels| {
+                    channels
+                        .iter()
+                        .any(|summary| summary.channel_id == channel_id)
+                })
+        }),
+    )
+    .await
+    .expect("the member syncs the channel");
+    member.app.store().flush_relayed_admissions().unwrap();
+    super::relayed_flush::publish_durable(&member.app);
+    settle().await;
+    let _ = sync::take_written_frames();
+
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "tick", 2_500)
+        .expect("owner sends text");
+    tokio::time::timeout(
+        DELIVERY_BOUND,
+        wait_for(|| message_view(&member, room_id, channel_id, sent.operation_id).is_some()),
+    )
+    .await
+    .expect("the member admits the message");
+    settle().await;
+    let store = member.app.store();
+    assert!(store.relayed_dirty_since().is_some());
+
+    store.set_disk_full_for_test(true);
+    assert!(
+        store.flush_relayed_admissions().is_err(),
+        "the disk is full"
+    );
+    store.set_disk_full_for_test(false);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while let Err(error) = store.flush_relayed_admissions() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the database never opened again: {error:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(store.database_reopens() >= 1);
+    let owner_lane = derive_room_scope_id(&own_lane(&owner, room_id, channel_id)).unwrap();
+    assert_eq!(
+        store
+            .room_scoped_durable_operation(owner_lane, sent.operation_id)
+            .unwrap(),
+        None,
+        "the reopen lost the relayed commit"
+    );
+    super::relayed_flush::publish_durable(&member.app);
+    settle().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        message_view(&owner, room_id, channel_id, sent.operation_id)
+            .expect("the owner reads its message")
+            .delivery,
+        Some(ScopedMessageDelivery::Sent),
+        "the member's evidence for a message it lost reached the owner"
+    );
+    assert_eq!(sync::take_written_frames().ops_admitted, 0);
+    tokio::time::timeout(DELIVERY_BOUND, wait_for(|| member_handle.is_finished()))
+        .await
+        .expect("the member's session ends for the reopen");
+    assert!(matches!(
+        member_handle.stop().await,
+        Err(sync::ScopedSyncError::StoreReopened)
+    ));
+    let _ = owner_handle.stop().await;
+    settle().await;
+
+    let (owner_handle, member_handle) = connect(&owner, &member, room_id, 3_000).await;
+    tokio::time::timeout(
+        DELIVERY_BOUND,
+        wait_for(|| {
+            member
+                .app
+                .store()
+                .room_scoped_durable_operation(owner_lane, sent.operation_id)
+                .is_ok_and(|held| held.is_some())
+        }),
+    )
+    .await
+    .expect("the member gets the message back from the owner");
+    member.app.store().flush_relayed_admissions().unwrap();
+    super::relayed_flush::publish_durable(&member.app);
+    tokio::time::timeout(
+        DELIVERY_BOUND,
+        wait_for(|| reads_delivered(&owner, room_id, channel_id, sent.operation_id)),
+    )
+    .await
+    .expect("the owner shows it delivered once the member holds it on disk");
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
+
 // DUR-3: modeled permitted watermark loss after a None commit; no OS crash claim.
 #[tokio::test(start_paused = true)]
 async fn lost_delivery_hint_falls_back_to_sent_and_next_session_recovers() {

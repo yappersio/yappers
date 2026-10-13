@@ -615,6 +615,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// SP-4: how many of the store's relayed commits are on disk, as the
     /// relayed flusher last found; see [`Self::relayed_durable`].
     relayed_durable: watch::Sender<u64>,
+    /// SW-16: the store's relayed epoch whose reopen this runtime handled;
+    /// see [`Self::forget_what_a_store_reopen_lost`].
+    store_epoch: Mutex<u64>,
     /// ADR 0055 plan slice S37c: the local account's Space directory, folded
     /// from the account view it was read from; see
     /// [`super::ScopedRoomUseCases::space_directory`].
@@ -1234,6 +1237,46 @@ impl ScopedRoomRuntime {
             *published = (*published).max(durable);
             moved
         });
+    }
+
+    /// SW-16: the store opened its database again in place after an I/O
+    /// error, as relayed epoch `epoch`, losing every relayed commit not on
+    /// disk then -- operations, index rows, key bundles. What this runtime
+    /// keeps of what the database held goes with them, once per epoch, so
+    /// the next push, pull and digest round read the store again: each
+    /// room's gossip duplicate table and cached digests, which would drop
+    /// the lost operations as already admitted and state heads the store no
+    /// longer holds; the topics found caught up, which a device loss waits
+    /// for; and the channels whose keys were found complete.
+    pub(super) fn forget_what_a_store_reopen_lost(&self, epoch: u64) {
+        {
+            let mut handled = self
+                .store_epoch
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if *handled >= epoch {
+                return;
+            }
+            *handled = epoch;
+        }
+        let rooms: Vec<gossip::ScopedGossipRoom> = self
+            .gossip_rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        for room in rooms {
+            room.forget_what_the_store_lost();
+        }
+        self.caught_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.complete_channels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     /// SP-4: how many of the store's relayed commits are on disk, as last
