@@ -19,6 +19,13 @@
 //!   handle, which the new backend's handle could not take. The poisoned
 //!   generation's lock is released first ([`BackendControl::release`]); the
 //!   store's own instance lock (`.hub.lock`) still keeps other processes out.
+//! - **What it loses**: the new generation reads the file as the last
+//!   durable commit left it. redb's `Durability::None` commits only move the
+//!   failed generation's in-memory header, so every one since that commit is
+//!   gone, as after a crash -- but the process runs on. [`DatabaseHandle::get`]
+//!   names the generation it hands out, and the store forgets what it keeps
+//!   in memory of such commits before anyone uses a new one
+//!   (`Store::database`, review HIGH-1).
 //! - **What it costs**: as at a restart, redb repairs the file when the
 //!   failed commit left it marked unclean. While the disk is still full the
 //!   reopen fails as well; it is tried again after a backoff
@@ -56,10 +63,10 @@ pub(crate) struct DatabaseHandle {
     current: AtomicUsize,
     retry: Mutex<Retry>,
     reopens: AtomicU64,
-    /// Test-only: the switch that makes every write of every generation fail
-    /// as on a full disk.
-    #[cfg(test)]
-    write_fault: Option<Arc<AtomicBool>>,
+    /// Test support: the switch that makes every write of every generation
+    /// fail as on a full disk.
+    #[cfg(any(test, feature = "test-support"))]
+    write_fault: Arc<AtomicBool>,
 }
 
 struct Generation {
@@ -78,8 +85,8 @@ impl DatabaseHandle {
     pub(crate) fn open(path: PathBuf) -> StoreResult<Self> {
         Self::open_inner(
             path,
-            #[cfg(test)]
-            None,
+            #[cfg(any(test, feature = "test-support"))]
+            Arc::new(AtomicBool::new(false)),
         )
     }
 
@@ -90,17 +97,17 @@ impl DatabaseHandle {
         path: PathBuf,
         write_fault: Arc<AtomicBool>,
     ) -> StoreResult<Self> {
-        Self::open_inner(path, Some(write_fault))
+        Self::open_inner(path, write_fault)
     }
 
     fn open_inner(
         path: PathBuf,
-        #[cfg(test)] write_fault: Option<Arc<AtomicBool>>,
+        #[cfg(any(test, feature = "test-support"))] write_fault: Arc<AtomicBool>,
     ) -> StoreResult<Self> {
         let first = open_generation(
             &path,
-            #[cfg(test)]
-            write_fault.clone(),
+            #[cfg(any(test, feature = "test-support"))]
+            Arc::clone(&write_fault),
         )?;
         let handle = Self {
             path,
@@ -108,29 +115,36 @@ impl DatabaseHandle {
             current: AtomicUsize::new(0),
             retry: Mutex::new(Retry::default()),
             reopens: AtomicU64::new(0),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             write_fault,
         };
         let _ = handle.generations[0].set(first);
         Ok(handle)
     }
 
-    /// The database to use now: the current generation, or a new one when
-    /// the current one failed and the file opens again.
-    pub(crate) fn get(&self) -> &redb::Database {
-        let index = self.current.load(Ordering::Acquire);
-        let generation = self.generation(index);
-        if generation.control.failed()
+    /// The database to use now, and its generation (0 for the first): the
+    /// current generation, or a new one when the current one failed and the
+    /// file opens again.
+    pub(crate) fn get(&self) -> (u64, &redb::Database) {
+        let mut index = self.current.load(Ordering::Acquire);
+        if self.generation(index).control.failed()
             && let Some(reopened) = self.reopen(index)
         {
-            return reopened;
+            index = reopened;
         }
-        &generation.database
+        (index as u64, &self.generation(index).database)
     }
 
     /// How many times the database was opened again after an I/O error.
     pub(crate) fn reopens(&self) -> u64 {
         self.reopens.load(Ordering::Acquire)
+    }
+
+    /// Test support: every write of every generation fails as on a full disk
+    /// while `full`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_write_fault(&self, full: bool) {
+        self.write_fault.store(full, Ordering::Release);
     }
 
     /// Why the last reopen failed, while none succeeded since.
@@ -148,14 +162,14 @@ impl DatabaseHandle {
             .unwrap_or_else(|| unreachable!("generation {index} is published before it is current"))
     }
 
-    fn reopen(&self, failed: usize) -> Option<&redb::Database> {
+    fn reopen(&self, failed: usize) -> Option<usize> {
         let Ok(mut retry) = self.retry.try_lock() else {
             // Another caller is reopening: this one uses what is current.
             return None;
         };
         let current = self.current.load(Ordering::Acquire);
         if current != failed {
-            return Some(&self.generation(current).database);
+            return Some(current);
         }
         let next = failed + 1;
         let now = Instant::now();
@@ -170,15 +184,15 @@ impl DatabaseHandle {
         let _ = self.generation(failed).control.release();
         match open_generation(
             &self.path,
-            #[cfg(test)]
-            self.write_fault.clone(),
+            #[cfg(any(test, feature = "test-support"))]
+            Arc::clone(&self.write_fault),
         ) {
             Ok(generation) => {
                 let _ = self.generations[next].set(generation);
                 self.current.store(next, Ordering::Release);
                 self.reopens.fetch_add(1, Ordering::AcqRel);
                 *retry = Retry::default();
-                Some(&self.generation(next).database)
+                Some(next)
             }
             Err(error) => {
                 retry.last_error = Some(format!("{error:?}"));
@@ -195,7 +209,7 @@ impl DatabaseHandle {
 
 fn open_generation(
     path: &Path,
-    #[cfg(test)] write_fault: Option<Arc<AtomicBool>>,
+    #[cfg(any(test, feature = "test-support"))] write_fault: Arc<AtomicBool>,
 ) -> StoreResult<Generation> {
     let open_error = |source: redb::DatabaseError| StoreError::DatabaseOpen {
         path: path.to_path_buf(),
@@ -217,7 +231,7 @@ fn open_generation(
     });
     let backend = WatchedBackend {
         control: Arc::clone(&control),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         write_fault,
     };
     let database = redb::Builder::new()
@@ -262,8 +276,8 @@ impl BackendControl {
 /// database) and doing nothing once its lock went to a new generation.
 pub(crate) struct WatchedBackend {
     control: Arc<BackendControl>,
-    #[cfg(test)]
-    write_fault: Option<Arc<AtomicBool>>,
+    #[cfg(any(test, feature = "test-support"))]
+    write_fault: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for WatchedBackend {
@@ -302,12 +316,8 @@ impl WatchedBackend {
 
     /// The test and bot-swarm full disk.
     fn refuse_write(&self) -> io::Result<()> {
-        #[cfg(test)]
-        if self
-            .write_fault
-            .as_ref()
-            .is_some_and(|fault| fault.load(Ordering::Acquire))
-        {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.write_fault.load(Ordering::Acquire) {
             return Err(io::Error::new(
                 io::ErrorKind::StorageFull,
                 "test fault: the disk is full",
@@ -357,7 +367,10 @@ impl StorageBackend for WatchedBackend {
 #[cfg(test)]
 mod tests {
     use std::{
-        sync::{Arc, atomic::AtomicBool},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
         time::{Duration, Instant},
     };
 
@@ -396,7 +409,7 @@ mod tests {
         });
         let backend = Arc::new(WatchedBackend {
             control: Arc::clone(&control),
-            write_fault: None,
+            write_fault: Arc::new(AtomicBool::new(false)),
         });
         let (entered, entered_rx) = std::sync::mpsc::channel();
         let (resume, resume_rx) = std::sync::mpsc::channel();

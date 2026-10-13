@@ -101,7 +101,7 @@ async fn flush(app: &Arc<HubApp>) {
 
 /// SP-4: publishes how many of `app`'s relayed commits are on disk now.
 pub(super) fn publish_durable(app: &HubApp) {
-    let (_, durable) = app.store().relayed_commit_counts();
+    let durable = app.store().relayed_commit_counts().durable;
     app.scoped_room_runtime.publish_relayed_durable(durable);
 }
 
@@ -124,8 +124,8 @@ impl DurabilityGate {
     /// far -- or `None` while every one is on disk, or the app is gone.
     pub(super) fn mark(&self) -> Option<u64> {
         let app = self.app.upgrade()?;
-        let (committed, durable) = app.store().relayed_commit_counts();
-        (committed > durable).then_some(committed)
+        let counts = app.store().relayed_commit_counts();
+        (counts.committed > counts.durable).then_some(counts.committed)
     }
 
     /// How many relayed commits are on disk; with the app gone, every one
@@ -133,7 +133,7 @@ impl DurabilityGate {
     pub(super) fn durable(&self) -> u64 {
         self.app
             .upgrade()
-            .map_or(u64::MAX, |app| app.store().relayed_commit_counts().1)
+            .map_or(u64::MAX, |app| app.store().relayed_commit_counts().durable)
     }
 
     /// Waits until `mark` relayed commits are on disk: the flusher's next

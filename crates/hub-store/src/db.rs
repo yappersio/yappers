@@ -1,6 +1,9 @@
 use std::{
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Instant,
 };
 
@@ -18,6 +21,11 @@ pub struct Store {
     /// The redb database, opened again in place after an I/O error (SW-16,
     /// see [`crate::database_handle`]).
     database: crate::database_handle::DatabaseHandle,
+    /// The newest database generation whose reopen this store has handled
+    /// (see [`Self::database`]); the mutex orders the handling itself, the
+    /// atomic lets every later call see it is done without locking.
+    handled_generation: AtomicU64,
+    reopen_handling: Mutex<u64>,
     pub(crate) vault_guard: Mutex<()>,
     pub(crate) account_backup_guard: Mutex<()>,
     pub(crate) mirror_source_observer:
@@ -95,6 +103,8 @@ impl Store {
         let store = Self {
             data_dir,
             database,
+            handled_generation: AtomicU64::new(0),
+            reopen_handling: Mutex::new(0),
             vault_guard: Mutex::new(()),
             account_backup_guard: Mutex::new(()),
             mirror_source_observer: Mutex::new(None),
@@ -301,8 +311,49 @@ impl Store {
         crate::StreamResumeTicketRepository::new(self)
     }
 
+    /// The database to use now. The first call that gets a generation opened
+    /// again after an I/O error handles the reopen before any caller uses it
+    /// ([`Self::forget_what_a_reopen_lost`]); callers that come meanwhile
+    /// wait for that.
     pub(crate) fn database(&self) -> &redb::Database {
-        self.database.get()
+        let (generation, database) = self.database.get();
+        if generation > self.handled_generation.load(Ordering::Acquire) {
+            self.forget_what_a_reopen_lost(generation);
+        }
+        database
+    }
+
+    /// SW-16 (review HIGH-1): the database was opened again in place as
+    /// `generation`, from the file as the last durable commit left it, so
+    /// every `Durability::None` commit since then is gone. What this store
+    /// keeps in memory of them goes too, before anyone reads or writes the
+    /// new generation: the relayed commits' epoch moves on, so no evidence
+    /// stamped before counts on disk ever (`RelayedCommitCounts::epoch`),
+    /// the closure cache is emptied, and the relayed flusher is woken to
+    /// flush what the new generation holds and wake the writers that wait on
+    /// it.
+    #[cold]
+    fn forget_what_a_reopen_lost(&self, generation: u64) {
+        let waker = {
+            let mut handled = self
+                .reopen_handling
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if *handled >= generation {
+                return;
+            }
+            let waker = self.relayed_durability.reopened(generation);
+            self.room_scoped_closure_cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .reopened(generation);
+            *handled = generation;
+            self.handled_generation.store(generation, Ordering::Release);
+            waker
+        };
+        if let Some(waker) = waker {
+            waker();
+        }
     }
 
     /// How many times the database was opened again in place after an I/O
@@ -310,6 +361,14 @@ impl Store {
     #[must_use]
     pub fn database_reopens(&self) -> u64 {
         self.database.reopens()
+    }
+
+    /// Test support: every database write fails as on a full disk while
+    /// `full`, so a test can make the store open its database again in place
+    /// (SW-16).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_disk_full_for_test(&self, full: bool) {
+        self.database.set_write_fault(full);
     }
 
     /// Why the last attempt to open the database again failed, while none
