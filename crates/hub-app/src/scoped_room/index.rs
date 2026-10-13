@@ -349,7 +349,7 @@ impl<'a> RowReader<'a> {
 /// The reasons a stored row or a profile verdict can carry, by code: what
 /// the content judge, an epoch and a fork give. Any other reason, which none
 /// of them gives, encodes as code 0 and reads back as `InvalidPayload`.
-const REASONS: [ScopedRejectReason; 19] = [
+const REASONS: [ScopedRejectReason; 20] = [
     ScopedRejectReason::IneffectiveReference,
     ScopedRejectReason::AfterDenialCutoff,
     ScopedRejectReason::PermissionRevoked,
@@ -369,6 +369,7 @@ const REASONS: [ScopedRejectReason; 19] = [
     ScopedRejectReason::GroupRolesFixed,
     ScopedRejectReason::GroupSettingsInvalid,
     ScopedRejectReason::GroupInviteRequired,
+    ScopedRejectReason::GroupApprovalRequired,
 ];
 
 fn reason_code(reason: ScopedRejectReason) -> u8 {

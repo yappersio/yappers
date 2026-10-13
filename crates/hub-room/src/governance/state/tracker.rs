@@ -113,6 +113,8 @@ struct Revoked {
 /// the record changes or leaves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Contribution {
+    GroupPendingClosed(RoomOperationId),
+    GroupPending(Arc<hub_core::room_scoped_operation::SignedRoomScopedOperation>),
     Created(u64),
     ChannelAuthor(RoomChannelId, AccountId),
     StatementFree,
@@ -615,6 +617,12 @@ impl Book {
                 |announcements| keep(announcements, id, *channel, add),
                 BTreeMap::is_empty,
             ),
+            Contribution::GroupPendingClosed(request) => {
+                count(&mut state.group_pending_closed, *request, add)
+            }
+            Contribution::GroupPending(record) => {
+                set(&mut state.group_pending, id, Arc::clone(record), add)
+            }
             Contribution::Invite(invite) => {
                 set(&mut state.invites, id, invite.clone(), add);
                 index(&mut self.invites_to, invite.target_account_id, id, add);
@@ -1206,6 +1214,14 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
     };
     given.push(Contribution::Admitted(reason));
     let effective = reason.is_none();
+    if reason == Some(crate::ScopedRejectReason::GroupApprovalRequired)
+        && matches!(
+            record.action,
+            Action::TargetInviteCreated(_) | Action::JoinLinkCreated(_)
+        )
+    {
+        given.push(Contribution::GroupPending(Arc::clone(&record.operation)));
+    }
     match (&record.action, channel) {
         (Action::SpaceCreated(created), _) if effective => {
             given.push(Contribution::Founder(created.genesis.creator_account_id));
@@ -1249,7 +1265,15 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                 requires_approval: created.requires_approval,
             }));
         }
+        (Action::TargetInviteCancelled(cancellation), _) if effective => {
+            given.push(Contribution::GroupPendingClosed(
+                cancellation.invite_operation_id,
+            ));
+        }
         (Action::JoinLinkRevoked(revocation), _) if effective => {
+            given.push(Contribution::GroupPendingClosed(
+                revocation.link_operation_id,
+            ));
             given.push(Contribution::JoinLinkRevoked(revocation.link_operation_id));
         }
         (Action::TargetInviteAccepted(acceptance), _) => {

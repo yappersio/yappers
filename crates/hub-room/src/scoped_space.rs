@@ -404,6 +404,8 @@ impl From<hub_core::room_scoped_control::GroupRestriction> for ScopedRejectReaso
 /// arrive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ScopedRejectReason {
+    #[error("group admission requires owner or admin approval")]
+    GroupApprovalRequired,
     #[error("group channel structure is fixed by genesis")]
     GroupStructureFixed,
     #[error("groups have only owner, admin and member roles")]

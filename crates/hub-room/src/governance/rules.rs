@@ -2657,6 +2657,63 @@ impl<'a> Ctx<'a> {
         missing.then_some(GovernanceVerdict::Held)
     }
 
+    fn group_approval_required(&self, at: NodeId) -> bool {
+        let Some(genesis) = self.genesis() else {
+            return false;
+        };
+        let Action::SpaceCreated(created) = &self.record(genesis).action else {
+            return false;
+        };
+        if created.genesis.space_kind != hub_core::room_scoped_control::SpaceKind::GROUP {
+            return false;
+        }
+        let subject =
+            SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::JoinPolicy.code());
+        let policies: Vec<_> = self
+            .effective_of(subject)
+            .filter_map(|node| match &self.record(node).action {
+                Action::SpaceJoinPolicySet(set) => Some((node, set.policy)),
+                _ => None,
+            })
+            .collect();
+        let latest = |nodes: Vec<(NodeId, hub_core::room_scoped_control::RoomScopedJoinPolicy)>| {
+            nodes
+                .iter()
+                .filter(|(node, _)| {
+                    !nodes
+                        .iter()
+                        .any(|(other, _)| other != node && self.graph.in_past(*other, *node))
+                })
+                .max_by_key(|(node, _)| self.conflict_key(*node))
+                .copied()
+        };
+        let seen = policies
+            .iter()
+            .copied()
+            .filter(|(node, _)| self.graph.in_past(at, *node))
+            .collect();
+        if latest(seen).is_some_and(|(_, policy)| {
+            policy == hub_core::room_scoped_control::RoomScopedJoinPolicy::APPROVAL
+        }) {
+            return true;
+        }
+        latest(policies).is_some_and(|(node, policy)| {
+            policy == hub_core::room_scoped_control::RoomScopedJoinPolicy::APPROVAL
+                && !self.graph.in_past(node, at)
+        })
+    }
+    fn require_group_approver(&self, node: NodeId, at: NodeId) -> Judged<GovernanceVerdict> {
+        if !self.group_approval_required(node) {
+            return Ok(GovernanceVerdict::Effective);
+        }
+        let standing = self.standing_at(node, at)?;
+        Ok(if standing.owner || standing.admin {
+            GovernanceVerdict::Effective
+        } else {
+            no_effect(ScopedRejectReason::GroupApprovalRequired)
+        })
+    }
+
     /// The kind's rule.
     fn rule(&self, node: NodeId) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
@@ -2687,16 +2744,28 @@ impl<'a> Ctx<'a> {
                     RoomPermissions::INVITE,
                     Reason::InvitePermissionDenied,
                 )?;
+                if verdict.is_effective() {
+                    let approval = self.require_group_approver(node, node)?;
+                    if !approval.is_effective() {
+                        return Ok(approval);
+                    }
+                }
                 match invite.ext.link {
                     Some(link) if verdict.is_effective() => self.link_admits(node, link),
                     _ => Ok(verdict),
                 }
             }
-            Action::JoinLinkCreated(_) => self.require(
-                node,
-                RoomPermissions::INVITE,
-                Reason::InvitePermissionDenied,
-            ),
+            Action::JoinLinkCreated(_) => {
+                let permission = self.require(
+                    node,
+                    RoomPermissions::INVITE,
+                    Reason::InvitePermissionDenied,
+                )?;
+                if !permission.is_effective() {
+                    return Ok(permission);
+                }
+                self.require_group_approver(node, node)
+            }
             Action::JoinLinkRevoked(revocation) => {
                 self.link_revoked(node, revocation.link_operation_id)
             }
@@ -2972,6 +3041,10 @@ impl<'a> Ctx<'a> {
             return Ok(reject(Reason::InvalidTargetInviteContext));
         }
         self.join_standing(node, action.target_account_id, invite)?;
+        let approval = self.require_group_approver(invite, node)?;
+        if !approval.is_effective() {
+            return Ok(approval);
+        }
         if !self
             .standing_at(invite, node)?
             .holds(RoomPermissions::INVITE)
@@ -3071,7 +3144,30 @@ impl<'a> Ctx<'a> {
     /// effect, and its author is the link's creator, as a member, or holds
     /// `invite`.
     fn link_revoked(&self, node: NodeId, link_id: RoomOperationId) -> Judged<GovernanceVerdict> {
-        let link = self.named_link(node, link_id)?;
+        let link = self.lookup(link_id).ok_or_else(|| missing(link_id))?;
+        if !matches!(self.record(link).action, Action::JoinLinkCreated(_))
+            || !self.dominates(node, SubjectId::JoinLink(link_id), link)
+        {
+            return Ok(reject(ScopedRejectReason::InvalidJoinLinkContext));
+        }
+        if *self.verdict(link)
+            != GovernanceVerdict::NoEffect(ScopedRejectReason::GroupApprovalRequired)
+        {
+            self.rests_on(link)?;
+        }
+        let group = self.genesis().is_some_and(|genesis| {
+            matches!(&self.record(genesis).action,Action::SpaceCreated(created)
+                if created.genesis.space_kind==hub_core::room_scoped_control::SpaceKind::GROUP)
+        });
+        let withdrawing_own_pending = self.record(link).author() == self.record(node).author()
+            && *self.verdict(link)
+                == GovernanceVerdict::NoEffect(ScopedRejectReason::GroupApprovalRequired);
+        if group && !withdrawing_own_pending {
+            let standing = self.standing_at(node, node)?;
+            if !standing.owner && !standing.admin {
+                return Ok(no_effect(ScopedRejectReason::InvitePermissionDenied));
+            }
+        }
         let needed = if self.record(link).author() == self.record(node).author() {
             RoomPermissions::NONE
         } else {
@@ -3148,6 +3244,15 @@ impl<'a> Ctx<'a> {
         );
         match self.verdict(invite) {
             GovernanceVerdict::Effective => {}
+            GovernanceVerdict::NoEffect(Reason::GroupApprovalRequired) if context.is_ok() => {
+                let standing = self.standing_at(node, node)?;
+                if !standing.owner
+                    && !standing.admin
+                    && self.record(node).author() != self.record(invite).author()
+                {
+                    return Ok(no_effect(Reason::InvitePermissionDenied));
+                }
+            }
             GovernanceVerdict::NoEffect(_) if context.is_ok() => {
                 return Ok(no_effect(Reason::IneffectiveReference));
             }

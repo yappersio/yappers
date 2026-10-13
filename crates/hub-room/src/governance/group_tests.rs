@@ -96,7 +96,7 @@ fn slot(
     (id, creation)
 }
 
-fn assert_group_parity(
+pub(super) fn assert_group_parity(
     story: &Story<'_>,
     probes: &[(RoomOperationId, Class)],
 ) -> GovernanceEvaluator {

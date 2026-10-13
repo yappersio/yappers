@@ -232,6 +232,9 @@ pub struct GovernanceState {
     >,
     // The Space's own settings, computed whole on every change.
     genesis: Option<ScopedSpaceGenesis>,
+    group_pending_closed: Sharded<RoomOperationId, u32>,
+    group_pending:
+        Sharded<RoomOperationId, Arc<hub_core::room_scoped_operation::SignedRoomScopedOperation>>,
     owner: Option<AccountId>,
     name: Option<RoomName>,
     description: Option<hub_core::room_scoped_control::RoomDescription>,
@@ -325,6 +328,8 @@ impl GovernanceState {
             room_id,
             view: Arc::new(GovernanceSnapshot::empty()),
             genesis: None,
+            group_pending_closed: Sharded::default(),
+            group_pending: Sharded::default(),
             owner: None,
             name: None,
             description: None,
@@ -397,6 +402,8 @@ impl GovernanceState {
         compare!(
             room_id,
             genesis,
+            group_pending_closed,
+            group_pending,
             owner,
             name,
             description,
@@ -937,6 +944,19 @@ impl GovernanceState {
         self.genesis
             .as_ref()
             .map(|genesis| genesis.identity.space_kind)
+    }
+    pub fn group_pending_approvals(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            RoomOperationId,
+            &Arc<hub_core::room_scoped_operation::SignedRoomScopedOperation>,
+        ),
+    > + '_ {
+        self.group_pending
+            .iter()
+            .filter(|(id, _)| !self.group_pending_closed.contains_key(id))
+            .map(|(id, record)| (*id, record))
     }
     pub fn group_channels(&self) -> Option<hub_core::room_scoped_control::GroupChannelSeeds> {
         self.genesis.as_ref()?.identity.group_channels
