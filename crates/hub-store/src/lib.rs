@@ -212,7 +212,7 @@ pub use content_resource_policy::{
     MAX_CONTENT_RESOURCE_COPY_COUNT, MAX_CONTENT_RESOURCE_DISK_BYTES,
 };
 pub use content_staging::{ContentSourceFile, ContentStagingError};
-pub use data_dir::{DataDir, DataDirNotice, DataDirResolution, HUB_DATA_DIR_ENV};
+pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
 pub use db::Store;
 pub use device_route::{
     DeviceRouteCommitToken, DeviceRouteInstallOutcome, DeviceRouteRepository, DeviceRouteSelector,
