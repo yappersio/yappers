@@ -11,8 +11,8 @@ use std::{
 
 use clap::Parser;
 use hub_mailbox::{
-    DEFAULT_MAILBOX_OBSERVABILITY_ADDR, MailboxAbusePolicy, MailboxObservabilityServer,
-    MailboxRouteFile, MailboxService, MailboxServiceConfig,
+    DEFAULT_MAILBOX_OBSERVABILITY_ADDR, MailboxObservabilityServer, MailboxRouteFile,
+    MailboxService, MailboxServiceConfig, load_mailbox_policy,
 };
 use hub_net::EndpointMode;
 
@@ -45,8 +45,14 @@ struct Cli {
     /// Write Hub client endpoint JSON after the Iroh endpoint becomes dialable.
     #[arg(long)]
     write_client_config: Option<PathBuf>,
-    /// Ask proof of work of first-contact deliveries once 60 arrived in a minute
-    /// (backlog item 7h). Clients solve it when asked; the per-endpoint rate limits stay.
+    /// The operator policy file (TOML, a `[policy]` table): quotas, the store's budget,
+    /// stranger caps, inactivity, rates and work. Without it the defaults run;
+    /// deploy/hub-mailbox/config.example.toml lists every key. An invalid file refuses the
+    /// start.
+    #[arg(long, value_name = "PATH")]
+    config: Option<PathBuf>,
+    /// Ask proof of work of strangers' submissions even when the policy file turns it off
+    /// (backlog item 7h; the default policy asks it already). Clients solve it when asked.
     #[arg(long)]
     first_contact_work: bool,
 }
@@ -70,18 +76,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         EndpointMode::Public
     };
     let bind_port = resolve_bind_port(cli.bind_port, std::env::var_os(BIND_PORT_ENV).as_deref())?;
-    let config = MailboxServiceConfig::load_or_create(cli.data_dir.as_deref(), endpoint_mode)?;
+    // The policy is read before anything else is touched: an invalid file starts nothing.
+    let policy = load_mailbox_policy(cli.config.as_deref(), cli.first_contact_work)?;
+    let config = MailboxServiceConfig::load_or_create(cli.data_dir.as_deref(), endpoint_mode)?
+        .with_policy(policy);
     let config = match bind_port {
         Some(port) => config.with_bind_port(port),
         None => config,
     };
     let config = if cli.drain_only {
         config.enter_drain_only()?
-    } else {
-        config
-    };
-    let config = if cli.first_contact_work {
-        config.with_abuse_policy(MailboxAbusePolicy::default().with_first_contact_work())
     } else {
         config
     };
@@ -103,6 +107,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!("mailbox_endpoint_id={}", service.endpoint_id());
     println!("mailbox_data_dir={}", service.data_dir().display());
     println!("mailbox_mode={}", service.mode().as_str());
+    match &cli.config {
+        Some(path) => println!("mailbox_policy={}", path.display()),
+        None => println!("mailbox_policy=defaults"),
+    }
     let observability =
         MailboxObservabilityServer::start(service.health(), cli.health_bind).await?;
     println!("mailbox_observability_addr={}", observability.local_addr());
@@ -171,6 +179,8 @@ mod tests {
         assert!(defaults.data_dir.is_none());
         assert!(defaults.bind_port.is_none());
         assert!(defaults.write_client_config.is_none());
+        assert!(defaults.config.is_none());
+        assert!(!defaults.first_contact_work);
         assert_eq!(
             defaults.health_bind,
             DEFAULT_MAILBOX_OBSERVABILITY_ADDR
@@ -190,6 +200,9 @@ mod tests {
             "4433",
             "--write-client-config",
             "mailbox-client.json",
+            "--config",
+            "hub-mailbox.toml",
+            "--first-contact-work",
         ])
         .unwrap();
         assert!(configured.local_only);
@@ -201,6 +214,8 @@ mod tests {
             configured.write_client_config,
             Some(PathBuf::from("mailbox-client.json"))
         );
+        assert_eq!(configured.config, Some(PathBuf::from("hub-mailbox.toml")));
+        assert!(configured.first_contact_work);
     }
 
     #[test]
