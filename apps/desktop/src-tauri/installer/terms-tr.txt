@@ -1,6 +1,6 @@
 ﻿Yüklemeden önce
 
-Verileriniz cihazlarınızda yaşar. Mesajlar ve dosyalar bizim sunucularımızda değil, kendi cihazlarınızda şifreli olarak saklanır. Sunucularımız yalnızca cihazların birbirini bulmasına yardım eder ve çevrimdışı arkadaşlar için şifreli mesajları kısa süre tutar; bunları okuyamaz.
+Verileriniz cihazlarınızda yaşar. Mesajlarınız ve dosyalarınız bizim sunucularımızda değil, kendi cihazlarınızda saklanır. Sunucularımız yalnızca cihazların birbirine bağlanmasına yardım eder ve çevrimdışı arkadaşlar için şifreli mesajları kısa süre tutar; bunları okuyamaz.
 
 Anahtarlar sizde. Kurtarma kelimelerinizi güvende tutun. Tüm cihazlarınızı ve kurtarma kelimelerinizi kaybederseniz biz dahil hiç kimse hesabınızı ya da mesajlarınızı geri getiremez.
 
@@ -10,6 +10,6 @@ Paylaştığınız şeyler saklanabilir. Mesaj gönderdiğiniz kişiler ve bir S
 
 Düzgün olun. Yappers'ı yasa dışı içerik için ya da başkalarına zarar vermek için kullanmayın. Space moderatörleri sizi Space'lerinden çıkarabilir.
 
-Beta yazılım. Yappers "olduğu gibi", hiçbir garanti olmadan sunulur. Kullanım riski size aittir.
+Alfa yazılım. Yappers "olduğu gibi", hiçbir garanti olmadan sunulur. Kullanım riski size aittir.
 
 Devam ederek bu koşulları kabul etmiş olursunuz. Koşulların tam metni yappers.io adresinde yayımlanacak.

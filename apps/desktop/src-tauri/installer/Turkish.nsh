@@ -28,7 +28,7 @@ LangString deleteAppData ${LANG_TURKISH} "Yerel verileri sil (yalnızca burada s
 
 ; Yappers' own pages and copy (installer.nsi, yappers-pages.nsh).
 LangString yappersWelcomeTitle ${LANG_TURKISH} "Yappers'a hoş geldiniz."
-LangString yappersWelcomeText ${LANG_TURKISH} "Yappers eşler arası bir sohbet uygulamasıdır: mesajlarınız, aramalarınız ve dosyalarınız uçtan uca şifreli olarak doğrudan cihazlar arasında gider.$\r$\n$\r$\nBu sihirbaz Yappers'ı bilgisayarınıza yükler."
+LangString yappersWelcomeText ${LANG_TURKISH} "Yappers eşler arası bir sohbet uygulamasıdır: mesajlarınız, aramalarınız ve dosyalarınız uçtan uca şifrelidir ve mümkün olduğunda doğrudan cihazlar arasında gider.$\r$\n$\r$\nBu sihirbaz Yappers'ı bilgisayarınıza yükler."
 LangString yappersLicenseAgree ${LANG_TURKISH} "Kabul ediyorum"
 ; Tauri copies only the configured terms (bundle.licenseFile) into its output folder;
 ; the Turkish ones are read where yappers-pages.nsh says the installer sources are.

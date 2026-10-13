@@ -28,7 +28,7 @@ LangString deleteAppData ${LANG_ENGLISH} "Delete local data (messages and device
 
 ; Yappers' own pages and copy (installer.nsi, yappers-pages.nsh).
 LangString yappersWelcomeTitle ${LANG_ENGLISH} "Welcome to Yappers."
-LangString yappersWelcomeText ${LANG_ENGLISH} "Yappers is a peer-to-peer chat app: your messages, calls and files go directly between devices, end-to-end encrypted.$\r$\n$\r$\nThis wizard installs Yappers on your computer."
+LangString yappersWelcomeText ${LANG_ENGLISH} "Yappers is a peer-to-peer chat app: your messages, calls and files are end-to-end encrypted and go directly between devices whenever possible.$\r$\n$\r$\nThis wizard installs Yappers on your computer."
 LangString yappersLicenseAgree ${LANG_ENGLISH} "I agree"
 LicenseLangString yappersLicense ${LANG_ENGLISH} "${LICENSE}"
 LangString yappersModeTitle ${LANG_ENGLISH} "Who is Yappers for?"
