@@ -363,6 +363,22 @@ impl Ledger {
         })
     }
 
+    /// Whether one process lifetime of `device` covers `from` through `until` (through now when
+    /// `until` is `None`).
+    #[must_use]
+    pub fn online_throughout(&self, device: &str, from: u64, until: Option<u64>) -> bool {
+        self.devices.get(device).is_some_and(|record| {
+            record.online.iter().any(|(start, end)| {
+                *start <= from
+                    && match (end, until) {
+                        (None, _) => true,
+                        (Some(end), Some(until)) => until <= *end,
+                        (Some(_), None) => false,
+                    }
+            })
+        })
+    }
+
     pub fn begin_phase(&mut self, name: &str) {
         let now = now_ms();
         if let Some(last) = self.phases.last_mut()

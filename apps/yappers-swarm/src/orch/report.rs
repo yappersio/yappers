@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
-    ledger::Ledger,
+    ledger::{ItemRecord, Ledger},
     plan::Plan,
     resources::DeviceResources,
     verify::{Finding, Verification},
@@ -67,6 +67,64 @@ fn rows(groups: Groups) -> Vec<LatencyRow> {
         .collect()
 }
 
+/// How `item`, or its change made at `at`, reached `device`, and the time its latency counts
+/// from. A Space member that joined after `at` received it as joined history, measured from the
+/// join; a device that was down at `at`, or went down before it showed the item (`seen`), took
+/// the offline path, so `online`, `direct`, `mailbox` and `own_device` hold only devices that
+/// ran throughout.
+fn delivery_path(
+    ledger: &Ledger,
+    item: &ItemRecord,
+    device: &str,
+    at: u64,
+    seen: Option<u64>,
+) -> (String, u64) {
+    let device_account = ledger
+        .devices
+        .get(device)
+        .map(|record| record.account.as_str())
+        .unwrap_or_default();
+    let joined_after = (item.kind == "space")
+        .then(|| {
+            item.space
+                .as_ref()
+                .and_then(|space| ledger.spaces.get(space))
+                .and_then(|space| space.members.get(device_account))
+                .and_then(|member| member.joined_at)
+        })
+        .flatten()
+        .filter(|joined| *joined > at);
+    let from = joined_after.unwrap_or(at);
+    let ran_throughout = ledger.online_throughout(device, from, seen);
+    let path = if device_account == item.from {
+        if ran_throughout {
+            "own_device"
+        } else {
+            "own_device_offline"
+        }
+    } else if joined_after.is_some() {
+        "history_backfill"
+    } else if !ledger.online_at(device, from) {
+        if item.kind == "dm" {
+            "offline_recipient"
+        } else {
+            "offline_member"
+        }
+    } else if !ran_throughout {
+        "offline_after_send"
+    } else if item.kind == "dm" {
+        match item.delivery_path.as_deref() {
+            Some("direct_receipt") => "direct",
+            Some("mailbox_submitted") => "mailbox",
+            Some(other) => return (other.to_owned(), from),
+            None => "unknown",
+        }
+    } else {
+        "online"
+    };
+    (path.to_owned(), from)
+}
+
 /// Send-to-first-seen latencies per item type and delivery path, plus the
 /// friend request, pairing, join and restart durations.
 #[must_use]
@@ -83,30 +141,6 @@ pub fn latencies(ledger: &Ledger, verification: &Verification) -> Vec<LatencyRow
             continue;
         };
         let Some(sent) = item.sent_at else { continue };
-        let device_account = ledger
-            .devices
-            .get(device)
-            .map(|record| record.account.as_str())
-            .unwrap_or_default();
-        let online = ledger.online_at(device, sent);
-        let path = if device_account == item.from {
-            "own_device".to_owned()
-        } else if !online {
-            if item.kind == "dm" {
-                "offline_recipient".to_owned()
-            } else {
-                "offline_member".to_owned()
-            }
-        } else if item.kind == "dm" {
-            match item.delivery_path.as_deref() {
-                Some("direct_receipt") => "direct".to_owned(),
-                Some("mailbox_submitted") => "mailbox".to_owned(),
-                Some(other) => other.to_owned(),
-                None => "unknown".to_owned(),
-            }
-        } else {
-            "online".to_owned()
-        };
         let kind = format!(
             "{}_{}",
             item.kind,
@@ -116,11 +150,14 @@ pub fn latencies(ledger: &Ledger, verification: &Verification) -> Vec<LatencyRow
                 "files"
             }
         );
-        let entry = groups
-            .entry((kind, path.clone(), mode(device)))
-            .or_default();
-        match ledger.seen.get(&(device.clone(), item.nonce.clone())) {
-            Some(seen) => entry.0.push(seen.saturating_sub(sent)),
+        let seen = ledger
+            .seen
+            .get(&(device.clone(), item.nonce.clone()))
+            .copied();
+        let (path, from) = delivery_path(ledger, item, device, sent, seen);
+        let entry = groups.entry((kind, path, mode(device))).or_default();
+        match seen {
+            Some(seen) => entry.0.push(seen.saturating_sub(from)),
             None => entry.1 += 1,
         }
         for edit in item
@@ -131,11 +168,16 @@ pub fn latencies(ledger: &Ledger, verification: &Verification) -> Vec<LatencyRow
             let (Some(edit_nonce), Some(at)) = (&edit.nonce, edit.at) else {
                 continue;
             };
+            let seen = ledger
+                .seen
+                .get(&(device.clone(), edit_nonce.clone()))
+                .copied();
+            let (path, from) = delivery_path(ledger, item, device, at, seen);
             let entry = groups
-                .entry((format!("{}_edit", item.kind), path.clone(), mode(device)))
+                .entry((format!("{}_edit", item.kind), path, mode(device)))
                 .or_default();
-            match ledger.seen.get(&(device.clone(), edit_nonce.clone())) {
-                Some(seen) => entry.0.push(seen.saturating_sub(at)),
+            match seen {
+                Some(seen) => entry.0.push(seen.saturating_sub(from)),
                 None => entry.1 += 1,
             }
         }
@@ -652,7 +694,7 @@ pub fn build(input: &ReportInput<'_>) -> (bool, Value, String) {
     }
     let _ = writeln!(
         md,
-        "\n## Latency (send to first seen)\n\nPaths: `direct`/`mailbox` are the DM sender's delivery path, `offline_*` a device that was offline at send time, `own_device` the sender's other devices. Edits are measured from the edit.\n\n| item | path | n | never seen | p50 | p95 | p99 | max |\n|---|---|---|---|---|---|---|---|"
+        "\n## Latency (send to first seen)\n\nPaths: `direct`/`mailbox` are the DM sender's delivery path and `online` a Space member, each for a device that ran from the send until it showed the item; `offline_*` a device that was down at send time, `offline_after_send` one that went down before it showed the item, `history_backfill` a member that joined after the send (measured from the join), `own_device` / `own_device_offline` the sender's other devices (ran throughout / did not). Edits are measured from the edit.\n\n| item | path | n | never seen | p50 | p95 | p99 | max |\n|---|---|---|---|---|---|---|---|"
     );
     // A run that chose transports per device splits every row by the
     // receiving device's transport.
@@ -860,5 +902,64 @@ mod tests {
         );
         assert_eq!(percentile(&[1, 2, 3, 4], 50), Some(2));
         assert_eq!(percentile(&[], 50), None);
+    }
+
+    #[test]
+    fn a_late_joiner_and_a_device_that_went_down_leave_the_online_path() {
+        use super::super::ledger::{DeviceRecord, MemberRecord, SpaceRecord};
+
+        let mut ledger = Ledger::default();
+        for (device, account, online) in [
+            ("a00-d1", "a00", vec![(0, None)]),
+            ("a01-d1", "a01", vec![(0, None)]),
+            ("a02-d1", "a02", vec![(0, None)]),
+            ("a03-d1", "a03", vec![(0, Some(150)), (400, None)]),
+            ("a00-d2", "a00", vec![(0, Some(150)), (400, None)]),
+        ] {
+            ledger.devices.insert(
+                device.to_owned(),
+                DeviceRecord {
+                    account: account.to_owned(),
+                    online,
+                    ..DeviceRecord::default()
+                },
+            );
+        }
+        let mut space = SpaceRecord::default();
+        for (account, joined_at) in [("a00", 0), ("a01", 0), ("a02", 300), ("a03", 0)] {
+            space.members.insert(
+                account.to_owned(),
+                MemberRecord {
+                    account: account.to_owned(),
+                    joined_at: Some(joined_at),
+                    ..MemberRecord::default()
+                },
+            );
+        }
+        ledger.spaces.insert("s1".to_owned(), space);
+        let item = ItemRecord {
+            kind: "space".to_owned(),
+            from: "a00".to_owned(),
+            space: Some("s1".to_owned()),
+            sent_at: Some(100),
+            ..ItemRecord::default()
+        };
+        let path = |device: &str, seen| delivery_path(&ledger, &item, device, 100, seen);
+        assert_eq!(path("a01-d1", Some(101)), ("online".to_owned(), 100));
+        assert_eq!(
+            path("a02-d1", Some(301)),
+            ("history_backfill".to_owned(), 300)
+        );
+        assert_eq!(
+            path("a03-d1", Some(401)),
+            ("offline_after_send".to_owned(), 100)
+        );
+        assert_eq!(path("a03-d1", Some(120)), ("online".to_owned(), 100));
+        assert_eq!(
+            path("a00-d2", Some(401)),
+            ("own_device_offline".to_owned(), 100)
+        );
+        assert_eq!(path("a00-d2", Some(120)), ("own_device".to_owned(), 100));
+        assert_eq!(path("a03-d1", None), ("offline_after_send".to_owned(), 100));
     }
 }
