@@ -6,6 +6,7 @@
 
 # Local Hub state and secrets
 /.hub-data/
+/.yappers-data/
 /data/
 *.db
 *.db-lock

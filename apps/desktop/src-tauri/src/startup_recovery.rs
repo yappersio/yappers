@@ -208,8 +208,8 @@ pub async fn move_data_aside_and_restart(app: AppHandle) -> Result<(), StartupCo
     }
 }
 
-/// Renames `data_dir` to a sibling named after it and `seconds` (`IrohHub` becomes
-/// `IrohHub.moved-20261006-141320`; a taken name tries `-2`, `-3` and on), and answers the new
+/// Renames `data_dir` to a sibling named after it and `seconds` (`yappers` becomes
+/// `yappers.moved-20261006-141320`; a taken name tries `-2`, `-3` and on), and answers the new
 /// path. Nothing is deleted, and an existing sibling is never replaced.
 fn move_data_aside(data_dir: &Path, seconds: u64) -> io::Result<PathBuf> {
     let (Some(parent), Some(name)) = (data_dir.parent(), data_dir.file_name()) else {
@@ -260,13 +260,13 @@ mod tests {
     #[test]
     fn a_data_folder_moves_to_a_time_named_sibling_with_everything_in_it() {
         let root = tempfile::tempdir().unwrap();
-        let data_dir = root.path().join("IrohHub");
+        let data_dir = root.path().join("yappers");
         fs::create_dir_all(data_dir.join("vault")).unwrap();
         fs::write(data_dir.join("vault").join("identity"), b"fixture").unwrap();
 
         let moved = move_data_aside(&data_dir, MOVED_AT).unwrap();
 
-        assert_eq!(moved, root.path().join("IrohHub.moved-20260921-141320"));
+        assert_eq!(moved, root.path().join("yappers.moved-20260921-141320"));
         assert!(!data_dir.exists());
         assert_eq!(
             fs::read(moved.join("vault").join("identity")).unwrap(),
@@ -277,15 +277,15 @@ mod tests {
     #[test]
     fn a_taken_sibling_is_kept_and_the_move_takes_the_next_name() {
         let root = tempfile::tempdir().unwrap();
-        let data_dir = root.path().join("IrohHub");
+        let data_dir = root.path().join("yappers");
         fs::create_dir(&data_dir).unwrap();
-        let taken = root.path().join("IrohHub.moved-20260921-141320");
+        let taken = root.path().join("yappers.moved-20260921-141320");
         fs::create_dir(&taken).unwrap();
         fs::write(taken.join("kept"), b"earlier").unwrap();
 
         let moved = move_data_aside(&data_dir, MOVED_AT).unwrap();
 
-        assert_eq!(moved, root.path().join("IrohHub.moved-20260921-141320-2"));
+        assert_eq!(moved, root.path().join("yappers.moved-20260921-141320-2"));
         assert_eq!(fs::read(taken.join("kept")).unwrap(), b"earlier");
         assert!(!data_dir.exists());
     }
@@ -293,7 +293,7 @@ mod tests {
     #[test]
     fn a_missing_data_folder_is_not_moved() {
         let root = tempfile::tempdir().unwrap();
-        let error = move_data_aside(&root.path().join("IrohHub"), MOVED_AT).unwrap_err();
+        let error = move_data_aside(&root.path().join("yappers"), MOVED_AT).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }
