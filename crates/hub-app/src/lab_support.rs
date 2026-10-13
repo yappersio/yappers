@@ -47,6 +47,10 @@ pub struct LabSessionBudgetSnapshot {
     pub protected_rotating: bool,
     pub overdue_visits: usize,
     pub oldest_visit_overdue_ms: u64,
+    pub maintenance_dirty_rooms: usize,
+    pub maintenance_rounds: usize,
+    pub visit_retries_pending: usize,
+    pub empty_maintenance_rounds: u64,
 }
 /// Native inputs read from one room's event-updated priority cache.
 #[derive(Clone, Debug)]
@@ -104,6 +108,10 @@ impl LabSessionRuntime {
             protected_rotating: snapshot.protected_rotating,
             overdue_visits: snapshot.overdue_visits,
             oldest_visit_overdue_ms: snapshot.oldest_visit_overdue_ms,
+            maintenance_dirty_rooms: snapshot.maintenance_dirty_rooms,
+            maintenance_rounds: snapshot.maintenance_rounds,
+            visit_retries_pending: snapshot.visit_retries_pending,
+            empty_maintenance_rounds: snapshot.empty_maintenance_rounds,
         }
     }
     pub async fn room_session_priority(&self, room: RoomId) -> Option<LabRoomSessionPriority> {

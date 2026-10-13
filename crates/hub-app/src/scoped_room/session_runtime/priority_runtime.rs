@@ -84,6 +84,18 @@ pub(crate) struct SessionBudgetSnapshot {
     pub overdue_visits: usize,
     #[cfg_attr(test, allow(dead_code))] // Read by the scale-lab diagnostic consumer.
     pub oldest_visit_overdue_ms: u64,
+    /// Rooms whose admitted activity no completed round has covered yet.
+    #[cfg_attr(test, allow(dead_code))] // Read by the scale-lab probe.
+    pub maintenance_dirty_rooms: usize,
+    /// Rooms with a maintenance round prepared and not yet ended.
+    #[cfg_attr(test, allow(dead_code))] // Read by the scale-lab probe.
+    pub maintenance_rounds: usize,
+    /// Rooms waiting out a failed visit's retry backoff.
+    #[cfg_attr(test, allow(dead_code))] // Read by the scale-lab probe.
+    pub visit_retries_pending: usize,
+    /// Maintenance rounds that ended without one dial.
+    #[cfg_attr(test, allow(dead_code))] // Read by the scale-lab probe.
+    pub empty_maintenance_rounds: u64,
 }
 #[derive(Default)]
 struct RoomSignals {
@@ -129,6 +141,9 @@ pub(super) struct PriorityRuntime {
     covered_activity_revisions: BTreeMap<RoomId, u64>,
     /// Each room's last round its time floor had not yet allowed.
     early_rounds: BTreeMap<RoomId, EarlyRound>,
+    /// Rounds that ended without one dial: no candidate was dialable.
+    #[cfg(any(test, feature = "scale-lab"))]
+    empty_rounds: u64,
 }
 
 /// A round only uncovered activity started inside the time floor. The next
@@ -1216,6 +1231,14 @@ impl PriorityRuntime {
                 .map(|late| late.as_millis().min(u128::from(u64::MAX)) as u64)
                 .max()
                 .unwrap_or(0),
+            maintenance_dirty_rooms: self.maintenance_dirty.len(),
+            maintenance_rounds: self.maintenance.round_count(),
+            visit_retries_pending: self
+                .visit_retry_until
+                .values()
+                .filter(|until| now < **until)
+                .count(),
+            empty_maintenance_rounds: self.empty_rounds,
         }
     }
 }
@@ -1462,6 +1485,10 @@ impl PriorityRuntime {
             if !found {
                 if let Some(peer) = last_examined {
                     self.maintenance.advance(*room, peer);
+                }
+                #[cfg(any(test, feature = "scale-lab"))]
+                if self.maintenance.attempts(*room) == 0 {
+                    self.empty_rounds = self.empty_rounds.saturating_add(1);
                 }
                 if let Some(outcome) = self.maintenance.exhaust(*room) {
                     self.note_maintenance_end(*room, outcome, now);

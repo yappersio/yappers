@@ -125,7 +125,11 @@ async fn components_deliver_after_links_heal(rings: &[usize]) {
     }
     // Expire the existing ordinary failed-dial cooldown before the measured
     // send, so a refusal from the setup partition is not its missing premise.
-    tokio::time::sleep(Duration::from_secs(35)).await;
+    // Each partitioned pair's redial backoff doubles up to the runtime's
+    // 60 s cap (full jitter), and maintenance rounds skip a member in it: a
+    // shorter wait left every candidate of the source blocked, its rounds
+    // ending without a dial every 10 s.
+    tokio::time::sleep(Duration::from_secs(65)).await;
     let wire = WireCount::default();
     let spaces = [space];
     let run = Run {
@@ -145,7 +149,7 @@ async fn components_deliver_after_links_heal(rings: &[usize]) {
     // this phase proves prompt fresh delivery after sender-round completion,
     // with other peers' temporary sessions allowed, not global idle cooldown.
     let after_source_completion = async {
-        tokio::time::timeout(DELIVERY_BOUND, async {
+        let completed = tokio::time::timeout(DELIVERY_BOUND, async {
             loop {
                 let budget = runtimes[0].session_budget_snapshot().await;
                 if budget.completed_visits > completed_before {
@@ -154,8 +158,16 @@ async fn components_deliver_after_links_heal(rings: &[usize]) {
                 tokio::time::sleep(DELIVERY_POLL).await;
             }
         })
-        .await
-        .expect("a current authenticated source opening round must actually complete");
+        .await;
+        if completed.is_err() {
+            for (index, runtime) in runtimes.iter().enumerate() {
+                eprintln!(
+                    "source round missing: node={index}, budget={:?}",
+                    runtime.session_budget_snapshot().await
+                );
+            }
+        }
+        completed.expect("a current authenticated source opening round must actually complete");
         if spec.online != 12 {
             return None;
         }
@@ -202,23 +214,33 @@ async fn components_deliver_after_links_heal(rings: &[usize]) {
             runtime.session_budget_snapshot().await,
         );
     }
-    // The Space is idle once the operations are delivered: every temporary
-    // visit closes and each runtime returns to its persistent degree of two.
-    let converged = tokio::time::timeout(DELIVERY_BOUND, async {
+    // The Space settles once the operations are delivered: every temporary
+    // visit closes, each runtime returns to its persistent degree of two, and
+    // no runtime owes maintenance -- uncovered activity, a round, or a failed
+    // round's retry backoff. A runtime with no visit live can still owe a
+    // round (its last one failed, or the floor paces the next), so idle is
+    // measured from here, not from the first instant without a live visit.
+    let settle_started = Instant::now();
+    let converged = tokio::time::timeout(SETTLE_BOUND, async {
         loop {
-            let mut closed = true;
+            let mut settled = true;
             for runtime in &runtimes {
                 let budget = runtime.session_budget_snapshot().await;
-                closed &=
-                    budget.visits_live == 0 && budget.in_flight == 0 && budget.off_screen_live == 2;
+                settled &= budget.visits_live == 0
+                    && budget.in_flight == 0
+                    && budget.off_screen_live == 2
+                    && budget.maintenance_dirty_rooms == 0
+                    && budget.maintenance_rounds == 0
+                    && budget.visit_retries_pending == 0;
             }
-            if closed {
+            if settled {
                 break;
             }
             tokio::time::sleep(DELIVERY_POLL).await;
         }
     })
     .await;
+    eprintln!("settled after {:?}", settle_started.elapsed());
     // And it stays idle: three more floors without traffic start no visit.
     let mut idle_visits = Vec::new();
     if converged.is_ok() {
@@ -231,8 +253,13 @@ async fn components_deliver_after_links_heal(rings: &[usize]) {
         for (index, runtime) in runtimes.iter().enumerate() {
             let budget = runtime.session_budget_snapshot().await;
             let ended = budget.completed_visits + budget.failed_visits - before[index];
-            if ended > 0 || budget.visits_live > 0 {
-                idle_visits.push((index, ended, budget.visits_live));
+            if ended > 0 || budget.visits_live > 0 || budget.maintenance_dirty_rooms > 0 {
+                idle_visits.push((
+                    index,
+                    ended,
+                    budget.visits_live,
+                    budget.maintenance_dirty_rooms,
+                ));
             }
         }
     }
@@ -269,11 +296,12 @@ async fn components_deliver_after_links_heal(rings: &[usize]) {
     }
     assert!(
         converged.is_ok(),
-        "temporary sessions must close and every runtime return to its persistent degree \
-         within {DELIVERY_BOUND:?} once the Space is idle"
+        "temporary sessions must close, every runtime return to its persistent degree and \
+         finish its maintenance within {SETTLE_BOUND:?} once the operations are delivered"
     );
     assert!(
         idle_visits.is_empty(),
-        "an idle Space must start no visit (node, visits ended, visits live): {idle_visits:?}"
+        "a settled Space must start no visit and admit no uncovered activity \
+         (node, visits ended, visits live, dirty rooms): {idle_visits:?}"
     );
 }
