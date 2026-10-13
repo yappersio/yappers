@@ -619,6 +619,68 @@ fn a_dm_dated_ahead_lists_only_once_it_is_due() {
     );
 }
 
+/// LOW-1: this account's own DM dated ahead -- written by a sibling whose clock runs ahead, or
+/// before this device's clock was set back -- lists at once, in its place as written, as a Space
+/// shows the local account's own content (OR-3); the peer's stays held until it is due. Pages
+/// cut inside the own rows dated ahead resume after their last one.
+#[test]
+fn an_own_dm_dated_ahead_lists_at_once() {
+    const NOW_MS: u64 = 20_000;
+    const HOUR_MS: u64 = 3_600_000;
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(162);
+    let account = test_account(162);
+    let peer = test_account(163);
+    for (marker, direction, created_at_ms) in [
+        (71, LocalMessageDirection::Incoming, NOW_MS),
+        (72, LocalMessageDirection::Outgoing, NOW_MS + HOUR_MS),
+        (73, LocalMessageDirection::Incoming, NOW_MS + 2 * HOUR_MS),
+        (74, LocalMessageDirection::Outgoing, NOW_MS + 3 * HOUR_MS),
+    ] {
+        let mut packet = envelope(&device, account, peer, direction, marker);
+        packet.created_at_ms = created_at_ms;
+        refresh_packet_id(&mut packet);
+        insert(
+            &store,
+            &device,
+            account,
+            direction,
+            &packet,
+            b"dated",
+            NOW_MS + u64::from(marker),
+        )
+        .unwrap();
+    }
+    let page = |before, limit| {
+        store
+            .message_archive()
+            .page_at(account, peer, before, limit, NOW_MS)
+            .unwrap()
+    };
+    let created = |page: &super::super::MessageArchivePage| {
+        page.messages
+            .iter()
+            .map(super::super::ArchivedMessage::created_at_ms)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        created(&page(None, 10)),
+        [NOW_MS + 3 * HOUR_MS, NOW_MS + HOUR_MS, NOW_MS]
+    );
+    let mut before = None;
+    let mut listed = Vec::new();
+    loop {
+        let one = page(before, 1);
+        listed.extend(created(&one));
+        before = one.next_before;
+        if before.is_none() {
+            break;
+        }
+    }
+    assert_eq!(listed, [NOW_MS + 3 * HOUR_MS, NOW_MS + HOUR_MS, NOW_MS]);
+}
+
 #[test]
 fn log_keeps_one_row_per_subject() {
     let directory = tempfile::tempdir().unwrap();

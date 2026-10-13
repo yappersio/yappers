@@ -1,3 +1,5 @@
+use std::ops::Bound;
+
 use hub_core::ids::{AccountId, DeliveryId};
 use hub_crypto::LocalMessageDirection;
 use redb::{ReadableDatabase, ReadableTable};
@@ -20,6 +22,10 @@ use super::{
         load_global_usage_in_read,
     },
 };
+
+/// LOW-1: how many rows dated past the due bound a conversation page looks at for this
+/// account's own DMs ([`MessageArchiveRepository::page`]).
+const OWN_AHEAD_ROWS: usize = MAX_MESSAGE_ARCHIVE_PAGE;
 
 impl MessageArchiveRepository<'_> {
     /// One page of an account's records in archive sequence, for a paged walk such as the
@@ -85,9 +91,13 @@ impl MessageArchiveRepository<'_> {
     /// The newest-first page of the conversation with `peer_account_id` older than `before` in
     /// its timeline (P-MULTI-DEVICE-DM, D3): ordered by when each message was written, then by
     /// archive sequence, with the newest edit of each message that has one (D4). OR-12: a DM
-    /// written more than `ALLOWED_CLOCK_SKEW_MS` after this device's clock is held, archived but
-    /// not listed until it is due, as a Space holds such content (OR-3), so it never sorts last
-    /// for good: every listed DM is written at or before the clock plus the skew.
+    /// of the peer written more than `ALLOWED_CLOCK_SKEW_MS` after this device's clock is held,
+    /// archived but not listed until it is due, as a Space holds such content (OR-3), so it never
+    /// sorts last for good. LOW-1: this account's own DMs list as written, dated ahead too -- by a
+    /// sibling whose clock runs ahead, or before this device's clock was set back -- as a Space
+    /// shows the local account's own content; at most [`OWN_AHEAD_ROWS`] rows dated ahead are
+    /// looked at for them, from the bound up, so a peer's DMs dated far ahead never make a page
+    /// walk them all.
     pub fn page(
         &self,
         account_id: AccountId,
@@ -129,7 +139,7 @@ impl MessageArchiveRepository<'_> {
         let records = read
             .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
             .map_err(StoreError::from)?;
-        let (start, _) = timeline_range(account_id, peer_account_id);
+        let (start, conversation_end) = timeline_range(account_id, peer_account_id);
         let due = timeline_key(
             account_id,
             peer_account_id,
@@ -144,38 +154,73 @@ impl MessageArchiveRepository<'_> {
                 cursor.archive_seq,
             )
         });
-        let rows = match before {
-            Some(end) if end <= due => timeline.range(start.as_slice()..end.as_slice()),
-            _ => timeline.range(start.as_slice()..=due.as_slice()),
-        }
-        .map_err(StoreError::from)?;
+        // A timeline row's message, checked against its record.
+        let message_of =
+            |key: &[u8], delivery: &[u8]| -> Result<ArchivedMessage, MessageArchiveStoreError> {
+                let (stored_account, stored_peer, created_at_ms, archive_seq) =
+                    decode_timeline_key(key)?;
+                let delivery_id = decode_delivery_marker(delivery)?;
+                let record = records
+                    .get(record_key(stored_account, archive_seq).as_slice())
+                    .map_err(StoreError::from)?
+                    .ok_or(MessageArchiveStoreError::Corrupt(
+                        "timeline record is missing",
+                    ))?;
+                let message = decode_record(stored_account, archive_seq, record.value())?;
+                if message.peer_account_id != stored_peer
+                    || message.delivery_id != delivery_id
+                    || message.created_at_ms != created_at_ms
+                {
+                    return Err(MessageArchiveStoreError::Corrupt(
+                        "timeline does not match its record",
+                    ));
+                }
+                Ok(message)
+            };
         let mut messages = Vec::with_capacity(limit);
         let mut has_more = false;
-        for row in rows.rev() {
-            let (key, delivery) = row.map_err(StoreError::from)?;
-            let (stored_account, stored_peer, created_at_ms, archive_seq) =
-                decode_timeline_key(key.value())?;
-            let delivery_id = decode_delivery_marker(delivery.value())?;
-            let record = records
-                .get(record_key(stored_account, archive_seq).as_slice())
+        // LOW-1: this account's own DMs dated past the bound, newest first.
+        let ahead_end = match &before {
+            Some(end) if *end <= due => None,
+            Some(end) => Some(Bound::Excluded(end.as_slice())),
+            None => Some(Bound::Included(conversation_end.as_slice())),
+        };
+        if let Some(ahead_end) = ahead_end {
+            let mut own = Vec::new();
+            for row in timeline
+                .range::<&[u8]>((Bound::Excluded(due.as_slice()), ahead_end))
                 .map_err(StoreError::from)?
-                .ok_or(MessageArchiveStoreError::Corrupt(
-                    "timeline record is missing",
-                ))?;
-            let message = decode_record(stored_account, archive_seq, record.value())?;
-            if message.peer_account_id != stored_peer
-                || message.delivery_id != delivery_id
-                || message.created_at_ms != created_at_ms
+                .take(OWN_AHEAD_ROWS)
             {
-                return Err(MessageArchiveStoreError::Corrupt(
-                    "timeline does not match its record",
-                ));
+                let (key, delivery) = row.map_err(StoreError::from)?;
+                let message = message_of(key.value(), delivery.value())?;
+                if message.direction == LocalMessageDirection::Outgoing {
+                    own.push(message);
+                }
             }
-            if messages.len() == limit {
-                has_more = true;
-                break;
+            for message in own.into_iter().rev() {
+                if messages.len() == limit {
+                    has_more = true;
+                    break;
+                }
+                messages.push(message);
             }
-            messages.push(message);
+        }
+        if !has_more {
+            let rows = match before {
+                Some(end) if end <= due => timeline.range(start.as_slice()..end.as_slice()),
+                _ => timeline.range(start.as_slice()..=due.as_slice()),
+            }
+            .map_err(StoreError::from)?;
+            for row in rows.rev() {
+                let (key, delivery) = row.map_err(StoreError::from)?;
+                let message = message_of(key.value(), delivery.value())?;
+                if messages.len() == limit {
+                    has_more = true;
+                    break;
+                }
+                messages.push(message);
+            }
         }
         let edits = read
             .open_table(schema::MESSAGE_ARCHIVE_EDITS)
