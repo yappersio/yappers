@@ -4885,6 +4885,17 @@ async fn install_session(
         }
         let _ = previous.handle.stop().await;
     }
+    // Joiner visibility (2026-10-13): the start of each session, beside its
+    // end above and in `reap_finished_sessions`, so a log tells which session
+    // brought what a device lacked.
+    tracing::info!(
+        account = ?local_account_id,
+        room = ?key.0,
+        peer = ?key.1,
+        device = ?slot.2,
+        outbound,
+        "scoped session runtime: a session started"
+    );
     // ADR 0055 plan slice S27: record this pair as the most recently
     // sessioned -- [`reconcile_targets`]'s own candidate order reads this --
     // after the successful `insert` above, in either direction: a
