@@ -1067,40 +1067,7 @@ impl<'store> DocumentRepository<'store> {
         Ok(())
     }
 
-    /// The account's activity documents, which device sync no longer carries: they hold only
-    /// retired activity operations (P-ACCOUNT-LOG AL5).
-    pub fn activity_descriptors(
-        &self,
-        account_id: AccountId,
-    ) -> Result<Vec<DocumentIdBody>, DocumentStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let documents = read
-            .open_table(schema::DOCUMENTS)
-            .map_err(StoreError::from)?;
-        let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
-        let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
-        let mut activity = Vec::new();
-        for entry in documents
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
-            let (_, document_id) = decode_document_key(key.value())?;
-            let metadata = decode_stored_document_metadata(account_id, document_id, value.value())?;
-            if let Some(body) = metadata.descriptor.account
-                && body.document_kind == DocumentKind::ACTIVITY
-            {
-                activity.push(body);
-            }
-        }
-        Ok(activity)
-    }
-
-    /// The account's synced documents: all but its activity documents.
+    /// The account's synced documents.
     pub fn catalog_entries(
         &self,
         account_id: AccountId,
@@ -1128,9 +1095,6 @@ impl<'store> DocumentRepository<'store> {
                 ));
             }
             let metadata = decode_stored_document_metadata(account_id, document_id, value.value())?;
-            if !is_synced(&metadata.descriptor) {
-                continue;
-            }
             entries.push(DocumentCatalogEntry {
                 document_id,
                 descriptor: sync_document_descriptor(metadata.descriptor)?,
@@ -1168,10 +1132,7 @@ impl<'store> DocumentRepository<'store> {
                 .get(key.as_slice())
                 .map_err(StoreError::from)?
                 .ok_or(DocumentStoreError::InvalidPageCursor)?;
-            let cursor = decode_stored_document_metadata(account_id, cursor, value.value())?;
-            if !is_synced(&cursor.descriptor) {
-                return Err(DocumentStoreError::InvalidPageCursor);
-            }
+            decode_stored_document_metadata(account_id, cursor, value.value())?;
         }
 
         let start = document_key(
@@ -1196,9 +1157,6 @@ impl<'store> DocumentRepository<'store> {
                 continue;
             }
             let metadata = decode_stored_document_metadata(account_id, document_id, value.value())?;
-            if !is_synced(&metadata.descriptor) {
-                continue;
-            }
             if entries.len() == max_records {
                 has_more = true;
                 break;
@@ -2130,24 +2088,11 @@ fn validate_id_body(id_body: &DocumentIdBody) -> Result<(), DocumentStoreError> 
     if id_body.document_kind == DocumentKind::ACCOUNT_CORE && id_body.partition != 0 {
         return Err(DocumentStoreError::InvalidDescriptor);
     }
+    // Activity documents held only the retired packet activity (P-ACCOUNT-LOG AL2).
     if id_body.document_kind == DocumentKind::ACTIVITY {
-        let year = id_body.partition / 100;
-        let month = id_body.partition % 100;
-        if !(2000..=9999).contains(&year) || !(1..=12).contains(&month) {
-            return Err(DocumentStoreError::InvalidDescriptor);
-        }
+        return Err(DocumentStoreError::InvalidDescriptor);
     }
     Ok(())
-}
-
-/// Whether device sync carries the document. Activity documents hold only retired activity
-/// operations (P-ACCOUNT-LOG AL2), which an account checkpoint lets every store prune, so they
-/// are no longer synced; a store keeps its own until its checkpoint covers them.
-fn is_synced(descriptor: &PersistedDocumentDescriptor) -> bool {
-    descriptor
-        .account
-        .as_ref()
-        .is_none_or(|body| body.document_kind != DocumentKind::ACTIVITY)
 }
 
 fn validate_heads(heads: &[DocumentHead]) -> Result<(), DocumentStoreError> {
@@ -2666,43 +2611,6 @@ mod tests {
     }
 
     #[test]
-    fn schema107_upgrade_preserves_existing_document_without_startup_backfill() {
-        let temp = tempfile::tempdir().unwrap();
-        let account = AccountId::from_bytes([73; 32]);
-        let descriptor;
-        {
-            let store = Store::open(Some(temp.path())).unwrap();
-            descriptor = account_descriptor(account, DocumentKind::ACCOUNT_CORE);
-            store
-                .documents()
-                .compare_and_replace(&descriptor, None, &[], b"legacy kept")
-                .unwrap();
-            let write = store.database().begin_write().unwrap();
-            crate::schema_init::rewind_in_write(&write, 106);
-            write.commit().unwrap();
-        }
-        let upgraded = Store::open(Some(temp.path())).expect("schema106 must migrate in place");
-        let evidence = upgraded
-            .account_views()
-            .load_checkpoint_candidate(account)
-            .unwrap();
-        assert!(
-            evidence.origin_descriptors().is_empty(),
-            "migration must not walk history"
-        );
-        assert_eq!(evidence.documents().len(), 1);
-        assert_eq!(
-            upgraded
-                .documents()
-                .get(account, descriptor.document_id)
-                .unwrap()
-                .unwrap()
-                .bytes,
-            b"legacy kept"
-        );
-    }
-
-    #[test]
     fn origin_guard_refuses_preparation_without_limiting_legacy_writes() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
@@ -3037,20 +2945,20 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
         let account = AccountId::from_bytes([76; 32]);
-        let activity = DocumentDescriptor::new(
+        let note = DocumentDescriptor::new(
             account,
             DocumentIdBody {
                 version: WireVersion::new(),
                 scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
-                document_kind: DocumentKind::ACTIVITY,
-                partition: 200_001,
+                document_kind: DocumentKind::NOTE,
+                partition: 1,
                 generation: 1,
             },
         )
         .unwrap();
         store
             .documents()
-            .compare_and_replace(&activity, None, &[], b"activity")
+            .compare_and_replace(&note, None, &[], b"note")
             .unwrap();
         let read = store.database().begin_read().unwrap();
         let before = account_state::decoded_in_read(&read, account)
@@ -3060,7 +2968,7 @@ mod tests {
 
         store
             .documents()
-            .detach(account, activity.document_id, 1)
+            .detach(account, note.document_id, 1)
             .unwrap();
 
         let read = store.database().begin_read().unwrap();

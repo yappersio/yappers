@@ -28,9 +28,8 @@ use hub_viewbase::{
     AccountReduceError, AccountReducerInput, AccountReduction, AccountSourceReductions,
     CompleteGovernance, DocumentCatalog, DomainOperationRejectionReason,
     ExternalContactEvidenceCatalog, ManifestCatalog, SourceReduction, SourceRejectionReason,
-    SourceSelectorKey, VerifiedSignatures, prepare_account_checkpoint, reduce_account,
-    reduce_account_sources, reduce_source_generation, uncovered_activity_operations,
-    validate_complete_governance,
+    SourceSelectorKey, VerifiedSignatures, reduce_account, reduce_account_sources,
+    reduce_source_generation, validate_complete_governance,
 };
 
 const MNEMONIC: &str =
@@ -821,210 +820,42 @@ fn account_view_reduces_with_more_than_the_directory_bound() {
     assert!(directory.is_dropped(oldest_room, oldest_incarnation));
 }
 
-/// P-ACCOUNT-LOG AL5-lite: two devices' chains interleave profile, contact and retired activity
-/// operations, and device A checkpoints both. Then a profile edit and a block land above the
-/// covered heads, the block right over a pruned covered head.
-struct CheckpointWorld {
-    fixture: Fixture,
-    /// Every operation, in order.
-    full: Vec<SignedOp>,
-    /// The retired activity operations the checkpoint covers.
-    activity: Vec<SignedOp>,
-    current: Vec<OperationId>,
-    checkpoint: SignedOp,
-    profile_edit: SignedOp,
-    block: SignedOp,
-    peer: AccountId,
-    blocked: AccountId,
-}
-
-impl CheckpointWorld {
-    fn new() -> Self {
-        let fixture = Fixture::new();
-        let peer = AccountId::from_bytes([61; 32]);
-        let blocked = AccountId::from_bytes([62; 32]);
-        let (a, b) = (&fixture.device_a, &fixture.device_b);
-        let a1 = fixture.profile_operation(a, 1, None, 1, &[], "first");
-        let a2 = fixture.retired_activity_operation(a, 2, Some(operation_id(&a1)));
-        let a3 = fixture.retired_activity_operation(a, 3, Some(operation_id(&a2)));
-        let a4 = fixture.contact_requested_operation(
-            a,
-            4,
-            Some(operation_id(&a3)),
-            FriendRequestId::from_bytes([63; 16]),
-            peer,
-        );
-        let a5 = fixture.retired_activity_operation(a, 5, Some(operation_id(&a4)));
-        let b1 = fixture.retired_activity_operation(b, 1, None);
-        let b2 = fixture.profile_operation(
-            b,
-            2,
-            Some(operation_id(&b1)),
-            2,
-            &[operation_id(&a1)],
-            "second",
-        );
-        let b3 = fixture.retired_activity_operation(b, 3, Some(operation_id(&b2)));
-        let before = vec![
-            a1.clone(),
-            a2.clone(),
-            a3.clone(),
-            a4.clone(),
-            a5.clone(),
-            b1.clone(),
-            b2.clone(),
-            b3.clone(),
-        ];
-        let prepared = fixture.account_sources(&before);
-        assert!(prepared.checkpoint().is_none());
-        let sources = ok_sources(&prepared);
-        assert_eq!(uncovered_activity_operations(&sources), 5);
-        let body = prepare_account_checkpoint(None, &sources).unwrap();
-        let checkpoint = fixture.checkpoint_operation(a, 6, Some(operation_id(&a5)), &body);
-        let profile_edit = fixture.profile_operation(
-            a,
-            7,
-            Some(operation_id(&checkpoint)),
-            3,
-            &[operation_id(&b2)],
-            "third",
-        );
-        let block = fixture.contact_blocked_operation(b, 4, Some(operation_id(&b3)), blocked, None);
-        let mut full = before;
-        full.extend([checkpoint.clone(), profile_edit.clone(), block.clone()]);
-        let mut current = vec![operation_id(&a1), operation_id(&a4), operation_id(&b2)];
-        current.sort_unstable();
-        Self {
-            fixture,
-            full,
-            activity: vec![a2, a3, a5, b1, b3],
-            current,
-            checkpoint,
-            profile_edit,
-            block,
-            peer,
-            blocked,
-        }
-    }
-
-    /// The operations a store keeps once it pruned the covered activity.
-    fn pruned(&self) -> Vec<SignedOp> {
-        self.full
-            .iter()
-            .filter(|operation| !self.activity.contains(operation))
-            .cloned()
-            .collect()
-    }
-}
-
-#[test]
-fn verdicts_are_identical_with_and_without_pruned_activity_operations() {
-    let world = CheckpointWorld::new();
-    let full_sources = world.fixture.account_sources(&world.full);
-    let pruned_sources = world.fixture.account_sources(&world.pruned());
-    for sources in [&full_sources, &pruned_sources] {
-        let applied = sources.checkpoint().expect("the checkpoint is applied");
-        assert_eq!(applied.operation_id(), operation_id(&world.checkpoint));
-        assert_eq!(applied.checkpoint().current_count, 3);
-        assert_eq!(uncovered_activity_operations(&ok_sources(sources)), 0);
-    }
-    for activity in &world.activity {
-        assert!(full_sources.checkpoint().unwrap().prunes(activity));
-    }
-    for kept in [&world.checkpoint, &world.profile_edit, &world.block] {
-        assert!(!full_sources.checkpoint().unwrap().prunes(kept));
-    }
-
-    let full = world.fixture.reduce_sources(&full_sources);
-    let pruned = world.fixture.reduce_sources(&pruned_sources);
-    assert_eq!(full.snapshot(), pruned.snapshot());
-    assert_eq!(full.profile(), pruned.profile());
-    assert_eq!(full.contacts(), pruned.contacts());
-
-    let profile = pruned.snapshot().id_body.profile.as_ref().unwrap();
-    assert_eq!(profile.operation_id, operation_id(&world.profile_edit));
-    assert_eq!(profile.revision, 3);
-    let contacts = pruned.snapshot().id_body.contacts.as_slice();
-    assert_eq!(contacts.len(), 2);
-    assert!(contacts.iter().any(|contact| {
-        contact.peer_account == world.peer && contact.state == ReducedContactState::PENDING
-    }));
-    assert!(contacts.iter().any(|contact| {
-        contact.peer_account == world.blocked
-            && contact.decision_operation_id == Some(operation_id(&world.block))
-    }));
-    let decoded_current = {
-        let mut ids: Vec<_> = pruned
-            .domain()
-            .decoded
-            .iter()
-            .map(|operation| operation.operation().unsigned.operation_id)
-            .filter(|operation_id| world.current.contains(operation_id))
-            .collect();
-        ids.sort_unstable();
-        ids
-    };
-    assert_eq!(decoded_current, world.current);
-}
-
-#[test]
-fn checkpoint_with_a_wrong_digest_is_passed_over() {
-    let world = CheckpointWorld::new();
-    let fixture = &world.fixture;
-    let before = ok_sources(&fixture.account_sources(&world.full[..8]));
-    let mut body = prepare_account_checkpoint(None, &before).unwrap();
-    body.current_digest = [0; 32];
-    let a5 = &world.full[4];
-    let forged = fixture.checkpoint_operation(&fixture.device_a, 6, Some(operation_id(a5)), &body);
-    let mut held = world.full[..8].to_vec();
-    held.push(forged.clone());
-    let sources = fixture.account_sources(&held);
-    assert!(sources.checkpoint().is_none());
-    assert_eq!(uncovered_activity_operations(&ok_sources(&sources)), 5);
-
-    // Without its activity a store cannot link device B's profile edit: nothing vouches for the
-    // gap.
-    let pruned: Vec<_> = held
-        .iter()
-        .filter(|operation| !world.activity.contains(operation))
-        .cloned()
-        .collect();
-    let sources = fixture.account_sources(&pruned);
-    assert!(sources.checkpoint().is_none());
-    let device_b = sources
-        .reductions()
-        .get(&(fixture.device_b.device_id(), fixture.device_b.generation()))
-        .unwrap()
-        .as_ref()
-        .unwrap();
-    assert!(device_b.accepted().is_empty());
-}
-
 #[test]
 fn verified_signatures_are_checked_once_and_never_vouch_for_a_forgery() {
-    let world = CheckpointWorld::new();
-    let fixture = &world.fixture;
+    let fixture = &Fixture::new();
+    let (a, b) = (&fixture.device_a, &fixture.device_b);
+    let first_edit = fixture.profile_operation(a, 1, None, 1, &[], "first");
+    let second_edit =
+        fixture.profile_operation(b, 1, None, 2, &[operation_id(&first_edit)], "second");
+    let profile_edit = fixture.profile_operation(
+        a,
+        2,
+        Some(operation_id(&first_edit)),
+        3,
+        &[operation_id(&second_edit)],
+        "third",
+    );
+    let full = vec![first_edit, second_edit, profile_edit.clone()];
     let first = VerifiedSignatures::default();
-    let sources = fixture.account_sources_with(&world.full, &first);
+    let sources = fixture.account_sources_with(&full, &first);
     let (verified, dropped) = first.changes();
-    assert_eq!(verified.len(), world.full.len());
+    assert_eq!(verified.len(), full.len());
     assert!(dropped.is_empty());
 
     let known = VerifiedSignatures::new(verified.iter().copied());
-    let again = fixture.account_sources_with(&world.full, &known);
+    let again = fixture.account_sources_with(&full, &known);
     assert_eq!(known.changes(), (Vec::new(), Vec::new()));
     assert_eq!(ok_sources(&again), ok_sources(&sources));
 
     // A cached verdict names the signature it checked: a forged copy is verified afresh.
-    let mut forged = world.profile_edit.clone();
+    let mut forged = profile_edit.clone();
     let mut signature_bytes = forged.device_signature.into_bytes();
     signature_bytes[0] ^= 1;
     forged.device_signature = hub_core::wire::Ed25519Signature::from_bytes(signature_bytes);
-    let held: Vec<_> = world
-        .full
+    let held: Vec<_> = full
         .iter()
         .map(|operation| {
-            if *operation == world.profile_edit {
+            if *operation == profile_edit {
                 forged.clone()
             } else {
                 operation.clone()
@@ -1047,19 +878,6 @@ fn verified_signatures_are_checked_once_and_never_vouch_for_a_forgery() {
         rejected.operation_id == operation_id(&forged)
             && rejected.reason == SourceRejectionReason::InvalidSignature
     }));
-}
-
-#[test]
-fn missing_current_operation_holds_the_checkpoint_back() {
-    let world = CheckpointWorld::new();
-    let missing = world.current[0];
-    let held: Vec<_> = world
-        .pruned()
-        .into_iter()
-        .filter(|operation| operation_id(operation) != missing)
-        .collect();
-    let sources = world.fixture.account_sources(&held);
-    assert!(sources.checkpoint().is_none());
 }
 
 #[test]
@@ -1840,7 +1658,7 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
     let (checkpoint, retained) = revoked_fold(&fixture.device_b, &profiles.device_b, &full);
     let (_, compacted) = revoked_fold(&fixture.device_b, &profiles.device_b, &pruned);
     assert_eq!(checkpoint.operation_id(), operation_id(&checkpoint_op));
-    let current = checkpoint.rotating_current_ids().unwrap();
+    let current = checkpoint.rotating_current_ids();
     assert!(current.contains(&operation_id(&profiles.device_b)));
     assert!(!current.contains(&operation_id(&feature)));
     assert_eq!(retained.snapshot(), compacted.snapshot());
@@ -2212,26 +2030,7 @@ impl Fixture {
         )
     }
 
-    fn checkpoint_operation(
-        &self,
-        device: &DeviceKeyBundle,
-        source_seq: u64,
-        previous_operation_id: Option<OperationId>,
-        checkpoint: &AccountCheckpoint,
-    ) -> SignedOp {
-        self.domain_operation(
-            device,
-            source_seq,
-            previous_operation_id,
-            AccountOperationKind::ACCOUNT_CHECKPOINT,
-            &[],
-            encode_canonical_body(checkpoint).unwrap(),
-            DocumentKind::ACCOUNT_CORE,
-            0,
-        )
-    }
-
-    /// Every chain of `operations`, reduced under its winning checkpoint.
+    /// Every chain of `operations`, reduced without a rotating checkpoint.
     fn account_sources(&self, operations: &[SignedOp]) -> AccountSourceReductions {
         self.account_sources_with(operations, &VerifiedSignatures::default())
     }

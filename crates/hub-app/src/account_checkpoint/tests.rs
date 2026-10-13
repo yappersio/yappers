@@ -9,7 +9,7 @@ use hub_core::{
     codec::decode_canonical_body,
     domain::{ProfileSet, SpaceDirectoryJoined},
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{DeviceId, IrohEndpointId, RoomId, RoomOperationId},
+    ids::{AccountId, DeviceId, IrohEndpointId, RoomId, RoomOperationId},
 };
 use hub_crypto::{
     AccountMnemonic, EntropyError, EntropySource, OsEntropy, RootSigningKey, VaultPassword,

@@ -1,27 +1,23 @@
-//! P-ACCOUNT-LOG AL5-lite and AL6: account checkpoints, account-core rotation and the pruning
-//! they allow.
+//! P-ACCOUNT-LOG AL6: account checkpoints, account-core rotation and the pruning they allow.
 //!
 //! At runtime start a device declares account-core rotation support once (`DEVICE_FEATURES`,
 //! bit 0); rotation waits until every active device of the manifest has declared it. One
 //! maintenance pass then runs at runtime start and after each account sync:
-//! 1. AL5-lite: while no rotation applies, a device whose view holds retired activity that no
-//!    applied checkpoint covers writes a generation-one checkpoint.
-//! 2. B2: this device's newest profile edit that lost to a concurrent rotation is written again
+//! 1. B2: this device's newest profile edit that lost to a concurrent rotation is written again
 //!    on top of the current profile, once.
-//! 3. Rotation (D4): when enough superseded account events lie above the applied rotating
+//! 2. Rotation (D4): when enough superseded account events lie above the applied rotating
 //!    checkpoint, the device writes the next account-core generation: its checkpoint, then the
 //!    original signed operations still current (B1), in the same write as the checkpoint's
 //!    source append. Devices rotate at thresholds staggered by their place in the manifest, so
 //!    siblings seldom rotate at once; the fold judges a merged pair of containers alike on every
 //!    device, and the next rotation supersedes it.
-//! 4. Older generations are detached as far as no single revocation could leave the device
+//! 3. Older generations are detached as far as no single revocation could leave the device
 //!    without a valid checkpoint over them (`rotation_retention`): under its own checkpoint two
 //!    below the applied one, under a sibling's only below the newest earlier rotation by another
 //!    device. Their operations are carried first: what the applied checkpoint does not cover
 //!    into its container, what the fallback checkpoint does not cover into the fallback's.
-//! 5. Own source rows the applied checkpoint supersedes at or below the fallback's covered head
-//!    (D5) become pruned links, and activity documents whose operations are all covered are
-//!    detached.
+//! 4. Own source rows the applied checkpoint supersedes at or below the fallback's covered head
+//!    (D5) become pruned links.
 //!
 //! Every write is one transaction, so a crash at any step leaves the next pass to finish it. A
 //! pass at an unchanged evidence revision after an idle one returns at once; each new checkpoint
@@ -43,7 +39,7 @@ use hub_core::{
         DocumentIdBody, DomainOperationPayload, OperationIdBody, SignedOp, SignedOpUnsigned,
         derive_operation_id,
     },
-    ids::{AccountId, DocumentId, ManifestId, OperationId},
+    ids::{DocumentId, ManifestId, OperationId},
     wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle};
@@ -58,9 +54,8 @@ use hub_viewbase::{
         rotation_backlog, rotation_retention, rotation_trails,
     },
     domain::DecodedDomainBody,
-    prepare_account_checkpoint,
     profile::ProfileRejectionReason,
-    uncovered_activity_operations, validate_complete_governance,
+    validate_complete_governance,
 };
 
 use crate::{
@@ -123,8 +118,6 @@ impl RotationPolicy {
 /// What one [`AccountCheckpointUseCases::maintain`] pass did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AccountCheckpointReport {
-    /// The generation-one (AL5-lite) checkpoint this pass wrote, if one was due.
-    pub written: Option<OperationId>,
     /// This device's profile edit written again after it lost to a rotation.
     pub reapplied: Option<OperationId>,
     /// The rotating checkpoint that opened a new account-core generation.
@@ -133,7 +126,7 @@ pub struct AccountCheckpointReport {
     pub carried: u64,
     /// Local source rows replaced with their pruned links.
     pub pruned_rows: u64,
-    /// Activity and account-core documents detached.
+    /// Account-core documents detached.
     pub detached_documents: u64,
 }
 
@@ -205,17 +198,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
         }
         let selector = local_selector(identity);
         let mut report = AccountCheckpointReport::default();
-        let activity = self
-            .app
-            .store()
-            .documents()
-            .activity_descriptors(account_id)?;
         let mut prepared = self.app.prepare_rebuilt_account_view(account_id)?;
-        if !activity.is_empty() {
-            report.written = self.retry(&mut prepared, |prepared| {
-                self.write_activity_checkpoint(identity, selector, device, created_at_ms, prepared)
-            })?;
-        }
         report.reapplied = self.reapply_lost_profile(selector, device, created_at_ms, &prepared)?;
         if report.reapplied.is_some() {
             prepared = self.app.prepare_rebuilt_account_view(account_id)?;
@@ -246,8 +229,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
                 self.detach_old_cores(identity, &prepared, &applied, &retention, actor)?;
             report.carried = carried;
             report.pruned_rows = self.prune_local_rows(selector, &applied, &retention)?;
-            report.detached_documents = detached_cores
-                .saturating_add(self.detach_activity_documents(account_id, &applied, activity)?);
+            report.detached_documents = detached_cores;
         }
         if report == AccountCheckpointReport::default() {
             self.app
@@ -298,36 +280,6 @@ impl<'app> AccountCheckpointUseCases<'app> {
             }
         }
         Err(AccountCheckpointError::ConcurrentSourceUpdates)
-    }
-
-    /// AL5-lite: a generation-one checkpoint when the view holds activity no applied checkpoint
-    /// covers. Under a rotation the next rotation covers activity instead.
-    fn write_activity_checkpoint(
-        &self,
-        identity: LocalIdentity,
-        selector: SourceSelector,
-        device: &DeviceKeyBundle,
-        created_at_ms: u64,
-        prepared: &PreparedAccountViewPublication,
-    ) -> Result<Step, AccountCheckpointError> {
-        let applied = prepared.applied_checkpoint.as_ref();
-        if applied.is_some_and(|applied| applied.core_generation() >= 2)
-            || uncovered_activity_operations(&prepared.sources) == 0
-        {
-            return Ok(Step::Idle);
-        }
-        let Some(checkpoint) = prepare_account_checkpoint(applied, &prepared.sources) else {
-            return Ok(Step::Idle);
-        };
-        self.publish_own(
-            identity,
-            selector,
-            device,
-            prepared,
-            AccountOperationKind::ACCOUNT_CHECKPOINT,
-            encode_canonical_body(&checkpoint)?,
-            created_at_ms,
-        )
     }
 
     /// Declares this device's account-core rotation support, once.
@@ -777,38 +729,6 @@ impl<'app> AccountCheckpointUseCases<'app> {
                 return Ok(pruned);
             }
         }
-    }
-
-    /// Detaches every activity document whose operations the checkpoint all lets prune.
-    fn detach_activity_documents(
-        &self,
-        account_id: AccountId,
-        applied: &AppliedAccountCheckpoint,
-        activity: Vec<DocumentIdBody>,
-    ) -> Result<u64, AccountCheckpointError> {
-        let documents = self.app.store().documents();
-        let mut detached = 0_u64;
-        for body in activity {
-            let descriptor = AccountDocumentDescriptor::new(account_id, body)?;
-            let document_id = descriptor.document_id;
-            let Some(snapshot) = documents.get(account_id, document_id)? else {
-                continue;
-            };
-            let (extracted, _) = SignedOpDocument::extract_saved(
-                descriptor,
-                &snapshot.bytes,
-                DocumentLimits::production(),
-            )?;
-            if extracted
-                .operations
-                .iter()
-                .all(|operation| applied.prunes(operation))
-            {
-                documents.detach(account_id, document_id, snapshot.revision)?;
-                detached = detached.saturating_add(1);
-            }
-        }
-        Ok(detached)
     }
 }
 

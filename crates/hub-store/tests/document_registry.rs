@@ -164,52 +164,20 @@ fn descriptor_scope_id_and_generation_fail_closed() {
 }
 
 #[test]
-fn activity_partition_is_canonical_yyyymm() {
+fn retired_activity_documents_are_refused() {
     let account_id = AccountId::from_bytes([12; 32]);
-    for partition in [200001, 200012, 999901, 999912] {
-        let descriptor = descriptor_for(account_id, DocumentKind::ACTIVITY, partition, 1)
-            .expect("valid YYYYMM boundary");
-        assert_eq!(descriptor.id_body.partition, partition);
-    }
-    for partition in [0, 199912, 200000, 200013, 999900, 999913, 1_000_001] {
+    // Activity documents held only the retired packet activity (P-ACCOUNT-LOG AL2).
+    for (partition, generation) in [(200001, 1), (202607, 1), (202607, 2), (0, 1)] {
         assert!(matches!(
-            descriptor_for(account_id, DocumentKind::ACTIVITY, partition, 1),
+            descriptor_for(account_id, DocumentKind::ACTIVITY, partition, generation),
             Err(DocumentStoreError::InvalidDescriptor)
         ));
     }
-    let regenerated = descriptor_for(account_id, DocumentKind::ACTIVITY, 202607, 2)
-        .expect("activity generations are nonzero coordinates");
-    assert_eq!(regenerated.id_body.generation, 2);
-    assert!(matches!(
-        descriptor_for(account_id, DocumentKind::ACTIVITY, 202607, 0),
-        Err(DocumentStoreError::InvalidDescriptor)
-    ));
 
     let rotated_note = descriptor_for(account_id, DocumentKind::NOTE, u32::MAX, u32::MAX)
         .expect("note partition and generation stay opaque");
     assert_eq!(rotated_note.id_body.partition, u32::MAX);
     assert_eq!(rotated_note.id_body.generation, u32::MAX);
-
-    // Activity documents stay storable: their retired operations still link device chains.
-    let persisted = descriptor_for(account_id, DocumentKind::ACTIVITY, 202607, 1).unwrap();
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    store
-        .documents()
-        .compare_and_replace(&persisted, None, &[], b"activity")
-        .unwrap();
-    // Device sync no longer carries them (P-ACCOUNT-LOG AL5).
-    assert!(
-        store
-            .documents()
-            .catalog_entries(account_id)
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        store.documents().activity_descriptors(account_id).unwrap(),
-        vec![persisted.id_body]
-    );
 }
 
 #[test]

@@ -319,9 +319,7 @@ fn reduce_account_inner(
     }
     let mut profile_rotation = ProfileRotation::default();
     if let Some(checkpoint) = rotation {
-        let current = checkpoint
-            .rotating_current_ids()
-            .ok_or(AccountReduceError::RotationCurrentSetMissing)?;
+        let current = checkpoint.rotating_current_ids();
         if !current.is_subset(&accepted_source_operations) {
             return Err(AccountReduceError::RotationCurrentSetMissing);
         }
@@ -332,8 +330,7 @@ fn reduce_account_inner(
             .flat_map(|source| source.accepted().iter())
         {
             let op = accepted.operation();
-            // Account source chains can also contain operations of other documents, such as
-            // retired activity; those are outside this checkpoint's rotating core barrier.
+            // Operations of other documents are outside this checkpoint's rotating core barrier.
             if input
                 .documents
                 .descriptor(op.unsigned.id_body.document_id)
@@ -502,8 +499,8 @@ fn collect_sources(
             let candidate = (body.source_seq, operation.unsigned.operation_id);
             head = Some(head.map_or(candidate, |current| current.max(candidate)));
         }
-        // A covered head stands for the pruned activity operations up to it, so a store with and
-        // without them holds the same heads.
+        // A covered head stands for the pruned operations up to it, so a store with and without
+        // them holds the same heads.
         if let Some(covered) = source.covered() {
             let candidate = (covered.source_seq, covered.operation_id);
             head = Some(head.map_or(candidate, |current| current.max(candidate)));

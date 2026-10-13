@@ -42,9 +42,7 @@ pub use account_document::{
     extract_saved_account_document, parse_account_document_operation_key,
 };
 pub use checkpoint::{
-    AccountSourceReductions, AppliedAccountCheckpoint, SourceSelectorKey,
-    is_prunable_activity_operation, prepare_account_checkpoint, reduce_account_sources,
-    uncovered_activity_operations,
+    AccountSourceReductions, AppliedAccountCheckpoint, SourceSelectorKey, reduce_account_sources,
 };
 pub use contacts::{
     AcceptedContactEvidence, BufferedContactEvidence, ContactBufferReason, ContactEvidenceKind,
