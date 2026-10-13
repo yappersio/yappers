@@ -362,7 +362,7 @@ async fn attempt(
             error,
             crate::LocalHubCardError::ResolverRejected(hub_core::wire::MailboxOutcome::REJECTED)
         ) {
-            super::legacy::refresh_initialized_history(
+            super::root_reconcile::refresh_initialized_history(
                 app, keys, identity, endpoint, mailbox, owner, cancel,
             )
             .await

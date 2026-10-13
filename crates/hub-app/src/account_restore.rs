@@ -7,7 +7,7 @@ use hub_crypto::{
 };
 use hub_store::VaultKey;
 pub(crate) mod friends;
-mod legacy;
+mod root_reconcile;
 mod runtime;
 pub(crate) mod service;
 pub use runtime::{AccountRestoreError, AccountRestoreLocalHandoff, AccountRestoreRuntime};
@@ -83,7 +83,7 @@ pub(crate) struct AccountRestoreServiceOwner {
 #[derive(Default)]
 pub(crate) struct AccountRestoreState {
     credentials: Mutex<Option<Arc<RestoreCredentials>>>,
-    legacy_requested: AtomicBool,
+    root_reconcile_requested: AtomicBool,
     pub(crate) owner: AtomicU64,
     pub(crate) cancel: Mutex<Option<tokio_util::sync::CancellationToken>>,
     pub(crate) transient: Mutex<Option<(u64, AccountRestoreStatus)>>,
@@ -469,16 +469,16 @@ impl crate::HubApp {
     pub fn account_restore_owner_is_current(&self, owner: u64) -> bool {
         self.account_restore.owner.load(Ordering::Acquire) == owner
     }
-    pub fn legacy_account_restore_requested(&self) -> bool {
+    pub fn root_reconcile_restore_requested(&self) -> bool {
         self.account_restore
-            .legacy_requested
+            .root_reconcile_requested
             .load(Ordering::Acquire)
     }
-    pub(crate) fn request_legacy_account_restore(&self, identity: hub_store::LocalIdentity) {
+    pub(crate) fn request_root_reconcile_restore(&self, identity: hub_store::LocalIdentity) {
         if identity.kind() == hub_store::LocalIdentityKind::Root {
             if !self
                 .account_restore
-                .legacy_requested
+                .root_reconcile_requested
                 .swap(true, Ordering::AcqRel)
             {
                 let _ = self.publish_state_invalidation(

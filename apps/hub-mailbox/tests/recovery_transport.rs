@@ -683,7 +683,7 @@ async fn no_sibling_word_restore_publishes_a_descendant_card_and_fetches_its_old
     expected_parents.push(legacy_identity.governance_op_id());
     expected_parents.sort();
     expected_parents.dedup();
-    let legacy_runtime = AccountRestoreRuntime::start_legacy_with_password(
+    let legacy_runtime = AccountRestoreRuntime::start_root_reconcile_with_password(
         Arc::clone(&legacy),
         EndpointMode::LocalOnly,
         &route,

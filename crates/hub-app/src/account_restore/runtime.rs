@@ -73,21 +73,21 @@ pub struct AccountRestoreRuntime {
     task: Option<JoinHandle<()>>,
     status: watch::Receiver<AccountRestoreStatus>,
     owner_generation: u64,
-    legacy: bool,
+    root_reconcile: bool,
     #[cfg(test)]
     transport: Option<Arc<Mutex<Option<IrohEndpoint>>>>,
 }
 
 impl AccountRestoreRuntime {
-    pub async fn start_legacy(
+    pub async fn start_root_reconcile(
         app: Arc<crate::HubApp>,
         mode: EndpointMode,
         mailbox: &crate::DefaultMailboxRoute,
     ) -> Result<Self, AccountRestoreError> {
-        super::legacy::start(app, mode, mailbox).await
+        super::root_reconcile::start(app, mode, mailbox).await
     }
     /// Opens both password-protected credentials through their real repositories.
-    pub async fn start_legacy_with_password(
+    pub async fn start_root_reconcile_with_password(
         app: Arc<crate::HubApp>,
         mode: EndpointMode,
         mailbox: &crate::DefaultMailboxRoute,
@@ -109,20 +109,21 @@ impl AccountRestoreRuntime {
             }
             app.replace_app_password_open(Some(unlocked));
         }
-        Self::start_legacy_with_root_password(app, mode, mailbox, password, now_ms).await
+        Self::start_root_reconcile_with_root_password(app, mode, mailbox, password, now_ms).await
     }
     /// The device must already be unlocked; the root credential may use a different password.
-    pub async fn start_legacy_with_root_password(
+    pub async fn start_root_reconcile_with_root_password(
         app: Arc<crate::HubApp>,
         mode: EndpointMode,
         mailbox: &crate::DefaultMailboxRoute,
         root_password: VaultPassword,
         now_ms: u64,
     ) -> Result<Self, AccountRestoreError> {
-        super::legacy::start_with_root_password(app, mode, mailbox, root_password, now_ms).await
+        super::root_reconcile::start_with_root_password(app, mode, mailbox, root_password, now_ms)
+            .await
     }
 
-    pub(super) fn from_legacy(
+    pub(super) fn from_root_reconcile(
         cancel: CancellationToken,
         task: JoinHandle<()>,
         status: watch::Receiver<AccountRestoreStatus>,
@@ -133,7 +134,7 @@ impl AccountRestoreRuntime {
             task: Some(task),
             status,
             owner_generation,
-            legacy: true,
+            root_reconcile: true,
             app: None,
             #[cfg(test)]
             transport: None,
@@ -227,7 +228,7 @@ impl AccountRestoreRuntime {
             task: Some(task),
             status,
             owner_generation,
-            legacy: false,
+            root_reconcile: false,
             app: Some(handoff_app),
             #[cfg(test)]
             transport: Some(transport),
@@ -258,8 +259,8 @@ impl AccountRestoreRuntime {
         self.owner_generation
     }
     #[must_use]
-    pub const fn is_legacy(&self) -> bool {
-        self.legacy
+    pub const fn is_root_reconcile(&self) -> bool {
+        self.root_reconcile
     }
 
     #[cfg(test)]
@@ -1001,7 +1002,7 @@ async fn attempt(
                     hub_core::wire::MailboxOutcome::REJECTED
                 )
             ) {
-                super::legacy::refresh_initialized_history(
+                super::root_reconcile::refresh_initialized_history(
                     app,
                     keys,
                     identity,
