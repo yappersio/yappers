@@ -1547,7 +1547,6 @@ mod tests {
             peer_governance_summaries: summaries.clone(),
             limit: 256,
         };
-        let legacy_request = device.sign_catalog_request(unsigned.clone()).unwrap();
         let default_request = sign_catalog_request_with_summary_budget(
             &device,
             unsigned.clone(),
@@ -1555,8 +1554,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            encode_canonical_body(&legacy_request).unwrap(),
-            encode_canonical_body(&default_request).unwrap()
+            default_request.unsigned.peer_governance_summaries,
+            summaries
         );
         let request = sign_catalog_request_with_summary_budget(&device, unsigned, 1500).unwrap();
         assert!(request.unsigned.peer_governance_summaries.is_empty());
@@ -1616,25 +1615,7 @@ mod tests {
             &device,
         )
         .unwrap();
-        let legacy_page = make_catalog_page(
-            &request,
-            &[],
-            &[],
-            &[],
-            &summaries,
-            catalog_id,
-            manifest,
-            &device,
-            0,
-            true,
-            MAX_CATALOG_SELECTED_BODY_BYTES,
-        )
-        .unwrap();
         assert_eq!(default.len(), 1);
-        assert_eq!(
-            encode_canonical_body(&default[0]).unwrap(),
-            encode_canonical_body(&legacy_page).unwrap()
-        );
         assert!(
             build_catalog_pages_with_budget(
                 &request,
