@@ -8,8 +8,6 @@ import { isLookId, type LookId } from "../../shared/theme/experiences";
 export const APPEARANCE_VERSION = 1;
 export const APPEARANCE_STORAGE_KEY = "hub.appearance.v1";
 export const APPEARANCE_MAX_BYTES = 2_048;
-/** Prefix of the removed per-account preference keys (owner decision D7). */
-export const LEGACY_PREFERENCES_PREFIX = "hub.preferences.v1.";
 
 export type LookSelection =
   | { kind: "fixed"; look: LookId }
