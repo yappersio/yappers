@@ -380,12 +380,12 @@ impl Store {
             epoch,
             expected,
             binding,
-            Some(MirrorInterestProvenance {
+            MirrorInterestProvenance {
                 account_id: source.target.local_account_id,
                 channel_id: source.target.channel_id,
                 create_operation_id: source.target.create_operation_id,
                 origin_operation_id: source.target.origin_operation_id,
-            }),
+            },
         )?;
         require_existing_custody(&write, binding, physical_revision, now_ms)?;
         let own = PhysicalBlobOwner {
@@ -640,30 +640,6 @@ pub(super) fn bootstrap_room_fence(
                 .map_err(StoreError::from)?;
             Ok(true)
         }
-    }
-}
-
-impl Store {
-    /// Bounded legacy bootstrap with exact observed epoch/progress CAS.
-    /// Preserves cursor, interests, pending count and physical owners.
-    pub fn bootstrap_mirror_room_fence(
-        &self,
-        room: RoomId,
-        expected: &MirrorRoomProgress,
-    ) -> Result<(), MirrorBookkeepingError> {
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
-        {
-            let mut states = write
-                .open_table(schema::MIRROR_ROOM_PROGRESS)
-                .map_err(StoreError::from)?;
-            if expected.epoch == 0 || state(&states, room)? != *expected {
-                return Err(MirrorBookkeepingError::Conflict);
-            }
-            bootstrap_room_fence(&mut states, room)?;
-        }
-        write.commit().map_err(StoreError::from)?;
-        Ok(())
     }
 }
 

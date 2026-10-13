@@ -97,6 +97,21 @@ fn revision(store: &Store) -> u64 {
         .unwrap()
         .revision
 }
+/// The room's admission revision, which a fence bootstrap compares.
+fn admission_revision(store: &Store) -> u64 {
+    let read = store.database().begin_read().unwrap();
+    read.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
+        .unwrap()
+        .get(target().room_id.as_bytes().as_slice())
+        .unwrap()
+        .map_or(0, |revision| revision.value())
+}
+/// Bootstraps the room's fences as the cached worker does at an epoch start.
+fn bootstrap(store: &Store, progress: &MirrorRoomProgress) -> Result<(), MirrorBookkeepingError> {
+    store
+        .bootstrap_cached_mirror_fences(target().room_id, progress, admission_revision(store))
+        .map(|_| ())
+}
 fn snapshot(store: &Store) -> MirrorCustodySourceSnapshot {
     store
         .capture_mirror_custody_source(target(), binding(), &[])
@@ -676,20 +691,16 @@ fn bootstrap_requires_exact_progress_and_invalidates_pre_missing_proof() {
     let mut wrong = progress.clone();
     wrong.complete = true;
     assert!(matches!(
-        store.bootstrap_mirror_room_fence(target().room_id, &wrong),
+        bootstrap(&store, &wrong),
         Err(MirrorBookkeepingError::Conflict)
     ));
-    store
-        .bootstrap_mirror_room_fence(target().room_id, &progress)
-        .unwrap();
+    bootstrap(&store, &progress).unwrap();
     assert!(matches!(
         store.finish_mirror_reconcile_guarded(target().room_id, epoch, None, &old),
         Err(MirrorBookkeepingError::SourceChanged)
     ));
     let current = snapshot(&store);
-    store
-        .bootstrap_mirror_room_fence(target().room_id, &progress)
-        .unwrap();
+    bootstrap(&store, &progress).unwrap();
     assert!(current == snapshot(&store));
     store
         .promote_cached_mirror_interest_guarded(
@@ -715,11 +726,7 @@ fn corrupt_room_counter_never_resets_and_does_not_block_ordinary_index() {
         .insert(key.as_slice(), b"malformed-room-counter".as_slice())
         .unwrap();
     write.commit().unwrap();
-    assert!(
-        store
-            .bootstrap_mirror_room_fence(target().room_id, &progress)
-            .is_err()
-    );
+    assert!(bootstrap(&store, &progress).is_err());
     let mut delta = RoomScopedIndexDelta::for_room(target().room_id);
     delta.put(
         RoomScopedIndexTable::Messages,
@@ -1176,8 +1183,7 @@ fn v2_same_epoch_provenance_renewal_is_not_removed_by_a_partial_old_observation(
     // It is not authority; even this exact local row renewal must fail old CAS.
     let write = store.database().begin_write().unwrap();
     let mut renewed = input.row.clone();
-    renewed.provenance.as_mut().unwrap().create_operation_id =
-        RoomOperationId::from_bytes([99; 32]);
+    renewed.provenance.create_operation_id = RoomOperationId::from_bytes([99; 32]);
     for (table, key) in [
         (
             schema::MIRROR_ROOM_INTERESTS,

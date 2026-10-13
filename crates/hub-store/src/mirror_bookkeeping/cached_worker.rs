@@ -191,8 +191,8 @@ impl Store {
         {
             return Err(MirrorBookkeepingError::Conflict);
         }
-        if current.enabled && row.version == 2 && reproof.is_none() {
-            // Legacy epoch/binding observations omit the V2 reference identity.
+        if current.enabled && reproof.is_none() {
+            // Epoch/binding observations omit the row's reference identity.
             // They cannot retire a repaired/renewed enabled provenance row.
             return Err(MirrorBookkeepingError::Retained);
         }
@@ -272,16 +272,14 @@ impl MirrorInterestReproofInput {
         self.row.observation()
     }
     pub fn target(&self) -> Option<crate::MirrorSourceTarget> {
-        self.row
-            .provenance
-            .as_ref()
-            .map(|p| crate::MirrorSourceTarget {
-                room_id: self.room,
-                channel_id: p.channel_id,
-                local_account_id: p.account_id,
-                create_operation_id: p.create_operation_id,
-                origin_operation_id: p.origin_operation_id,
-            })
+        let p = &self.row.provenance;
+        Some(crate::MirrorSourceTarget {
+            room_id: self.room,
+            channel_id: p.channel_id,
+            local_account_id: p.account_id,
+            create_operation_id: p.create_operation_id,
+            origin_operation_id: p.origin_operation_id,
+        })
     }
 }
 

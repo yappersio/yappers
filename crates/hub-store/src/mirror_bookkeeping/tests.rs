@@ -279,10 +279,10 @@ fn aborted_bidirectional_interest_write_leaves_no_row() {
         let key = pair(room(1).as_bytes(), value.content_id.as_bytes());
         let reverse = pair(value.content_id.as_bytes(), room(1).as_bytes());
         let row = InterestRow {
-            version: 1,
+            version: INTEREST_ROW_VERSION,
             epoch,
             binding: value,
-            provenance: None,
+            provenance: test_interest_provenance(value.content_id),
         };
         write
             .open_table(schema::MIRROR_ROOM_INTERESTS)
@@ -385,39 +385,26 @@ fn renewed_same_binding_interest_rejects_cleanup_using_an_older_observation() {
 }
 
 #[test]
-fn local_interest_v1_fixed_bytes_and_v2_worst_case_fit_the_existing_row_bound() {
+fn local_interest_worst_case_fits_the_row_bound_and_other_shapes_fail_closed() {
     let binding = MirrorContentBinding {
         content_id: ContentId::from_bytes([3; 32]),
         blob: PhysicalBlobKey::from_bytes([4; 32]),
         exact_bytes: 100,
     };
-    let old = InterestRow {
-        version: 1,
-        epoch: 7,
-        binding,
-        provenance: None,
-    };
-    let mut fixed = vec![1, 7];
-    fixed.extend_from_slice(&[3; 32]);
-    fixed.extend_from_slice(&[4; 32]);
-    fixed.push(100);
-    assert_eq!(postcard::to_allocvec(&old).unwrap(), fixed);
-    let parsed: InterestRow = postcard::from_bytes(&fixed).unwrap();
-    assert_eq!(parsed, old);
     let maximal = InterestRow {
-        version: 2,
+        version: INTEREST_ROW_VERSION,
         epoch: u64::MAX,
         binding: MirrorContentBinding {
             content_id: ContentId::from_bytes([255; 32]),
             blob: PhysicalBlobKey::from_bytes([255; 32]),
             exact_bytes: u64::MAX,
         },
-        provenance: Some(MirrorInterestProvenance {
+        provenance: MirrorInterestProvenance {
             account_id: hub_core::ids::AccountId::from_bytes([255; 32]),
             channel_id: hub_core::ids::RoomChannelId::from_bytes([255; 32]),
             create_operation_id: hub_core::ids::RoomOperationId::from_bytes([255; 32]),
             origin_operation_id: hub_core::ids::RoomOperationId::from_bytes([255; 32]),
-        }),
+        },
     };
     let key = pair(
         RoomId::from_bytes([8; 32]).as_bytes(),
@@ -427,9 +414,16 @@ fn local_interest_v1_fixed_bytes_and_v2_worst_case_fit_the_existing_row_bound() 
     assert_eq!(encoded.len(), 245);
     assert!(encoded.len() <= MAX_ROW_BYTES);
     assert_eq!(decode::<InterestRow>(&key, &encoded).unwrap(), maximal);
-    let mut unsupported = postcard::to_allocvec(&old).unwrap();
-    unsupported[0] = 3;
-    assert!(postcard::from_bytes::<InterestRow>(&unsupported).is_err());
+    // Another row version decodes but never validates; a row without its provenance, or cut
+    // short, does not decode.
+    let mut other = maximal.clone();
+    other.version = 1;
+    assert!(validate_interest(&other).is_err());
+    let mut without_provenance = vec![2, 7];
+    without_provenance.extend_from_slice(&[3; 32]);
+    without_provenance.extend_from_slice(&[4; 32]);
+    without_provenance.push(100);
+    assert!(postcard::from_bytes::<InterestRow>(&without_provenance).is_err());
     let mut truncated = postcard::to_allocvec(&maximal).unwrap();
     truncated.pop();
     assert!(postcard::from_bytes::<InterestRow>(&truncated).is_err());

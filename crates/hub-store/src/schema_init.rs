@@ -42,7 +42,6 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     if fresh {
         crate::message_archive::initialize_in_write(&write)?;
         crate::mirror_bookkeeping::initialize_in_write(&write)?;
-        crate::mirror_bookkeeping::initialize_interest_provenance_in_write(&write)?;
         crate::physical_blobs::owner_locator_index::initialize_in_write(&write)?;
     }
     if fresh {
