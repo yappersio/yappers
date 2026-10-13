@@ -1,0 +1,933 @@
+#![cfg(windows)]
+//! P-SIBLING-MAILBOX-CARRIER SC5: the sibling mailbox carrier end to end. Three paired devices of
+//! one account and a friend's account run the full account network on real local endpoints with
+//! an in-process mailbox and production intervals, driven as the desktop drives them (the harness
+//! of `sibling_sync_latency.rs`).
+//!
+//! - A DM change made while every sibling was away reaches a returning sibling through the
+//!   account's own mailbox while its author is still away: the chaos swarm's
+//!   `sibling_pair_rejoin` case, made deterministic.
+//! - Online siblings take sent DMs over live DM history, and the author puts no copy into the
+//!   mailbox.
+//!
+//! The author's `dm sibling copy: submitted` traces with `accepted` are counted; the tests run one
+//! at a time, so each count is its own. `SIBLING_CARRIER_LOG=<filter>` prints the traces too.
+
+use std::{
+    fmt::{Debug, Write},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant, SystemTime},
+};
+
+use hub_app::{
+    AccountNetworkSupervisor, ConversationHistoryPage, DefaultMailboxRoute, HubApp,
+    InitialVaultProtector, PendingDevicePairing, StateInvalidation, StateInvalidationScope,
+    UnlockedLocalDevice, enqueue_friend_packet_for_retry,
+};
+use hub_core::{
+    friend::FriendDisplayName,
+    ids::{AccountId, DeliveryId, DeviceId},
+    pairing_code::decode_pairing_qr,
+    wire::ContactState,
+};
+use hub_crypto::{DeviceKeyBundle, LocalMessageDirection};
+use hub_net::EndpointMode;
+use tokio::sync::broadcast::{Receiver, error::TryRecvError};
+use tracing_subscriber::{Layer, filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
+
+/// How long a change may take to show on a sibling: a returning one polls the mailbox at start,
+/// an online one syncs live.
+const SIBLING_BOUND: Duration = Duration::from_secs(15);
+/// The author's grace before a mailbox copy (5 s), with room for the live confirmation and the
+/// worker's round.
+const QUIET_AFTER_SEND: Duration = Duration::from_secs(15);
+const EMOJI: &str = "\u{1f44d}";
+
+/// The tests share one trace counter, so they run one at a time.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// `dm sibling copy: submitted` traces the mailbox accepted, over the whole process.
+static ACCEPTED_COPIES: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Default)]
+struct SubmitFields {
+    submitted: bool,
+    accepted: bool,
+}
+
+impl tracing::field::Visit for SubmitFields {
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        if field.name() == "accepted" {
+            self.accepted = value;
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn Debug) {
+        if field.name() == "message" {
+            self.submitted = format!("{value:?}") == "dm sibling copy: submitted";
+        }
+    }
+}
+
+/// Counts the carrier worker's accepted submits.
+struct CopyCounter;
+
+impl<S: tracing::Subscriber> Layer<S> for CopyCounter {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _context: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut fields = SubmitFields::default();
+        event.record(&mut fields);
+        if fields.submitted && fields.accepted {
+            ACCEPTED_COPIES.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+fn init_tracing() {
+    let log = std::env::var("SIBLING_CARRIER_LOG").ok().map(|filter| {
+        tracing_subscriber::fmt::layer()
+            .with_test_writer()
+            .with_filter(tracing_subscriber::EnvFilter::new(filter))
+    });
+    let _ = tracing_subscriber::registry()
+        .with(CopyCounter.with_filter(
+            Targets::new().with_target("hub_app::dm_history::carrier", tracing::Level::INFO),
+        ))
+        .with(log)
+        .try_init();
+}
+
+fn accepted_copies() -> usize {
+    ACCEPTED_COPIES.load(Ordering::SeqCst)
+}
+
+/// A stopped device's loopback port, taken as soon as its endpoint frees it and kept until the
+/// device starts again. A `LocalOnly` device rebinds the port its route names on restart
+/// (`local_device.rs`), and Windows hands a freed port to the next socket that asks.
+struct PortHold {
+    port: u16,
+    socket: Arc<std::sync::Mutex<Option<std::net::UdpSocket>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl PortHold {
+    fn take(port: u16) -> Self {
+        let socket = Arc::new(std::sync::Mutex::new(None));
+        let task = tokio::spawn({
+            let socket = Arc::clone(&socket);
+            async move {
+                loop {
+                    if let Ok(bound) =
+                        std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, port))
+                    {
+                        *socket.lock().unwrap() = Some(bound);
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        });
+        Self { port, socket, task }
+    }
+
+    /// Frees the port for the device's own endpoint. Until the hold took it, the stopped
+    /// endpoint still had it: the app keeps its pooled friend-packet connections up to their
+    /// 15 s idle close past the network's shutdown, and they hold the old endpoint's socket.
+    async fn release(self, name: &str) {
+        let started = Instant::now();
+        while self.socket.lock().unwrap().is_none() && started.elapsed() < Duration::from_secs(30) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.task.abort();
+        let held = self.socket.lock().unwrap().take();
+        if started.elapsed() >= Duration::from_secs(1) {
+            eprintln!(
+                "{name}: port {} was free again only after {} ms more (held: {})",
+                self.port,
+                started.elapsed().as_millis(),
+                held.is_some()
+            );
+        }
+        drop(held);
+    }
+}
+
+struct Device {
+    name: &'static str,
+    app: Arc<HubApp>,
+    network: Option<AccountNetworkSupervisor>,
+    events: Receiver<StateInvalidation>,
+    unlocked: Option<UnlockedLocalDevice>,
+    /// While the device is away, its loopback port ([`PortHold`]).
+    port_hold: Option<PortHold>,
+    _directory: tempfile::TempDir,
+}
+
+impl Device {
+    fn open(name: &'static str) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let events = app.subscribe_state_invalidations();
+        Self {
+            name,
+            app,
+            network: None,
+            events,
+            unlocked: None,
+            port_hold: None,
+            _directory: directory,
+        }
+    }
+
+    async fn start(&mut self, mailbox: &DefaultMailboxRoute) {
+        if let Some(hold) = self.port_hold.take() {
+            hold.release(self.name).await;
+        }
+        self.network = Some(
+            AccountNetworkSupervisor::start(
+                Arc::clone(&self.app),
+                EndpointMode::LocalOnly,
+                mailbox.clone(),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{}: network start: {error:?}", self.name)),
+        );
+    }
+
+    /// A graceful stop, as quitting the desktop app: the carrier spends its shutdown flush.
+    async fn stop(&mut self) {
+        let Some(network) = self.network.take() else {
+            return;
+        };
+        let port = network.endpoint_addr().and_then(|address| {
+            address
+                .ip_addrs()
+                .find(|address| address.ip().is_loopback())
+                .map(|address| address.port())
+        });
+        network
+            .shutdown()
+            .await
+            .unwrap_or_else(|error| panic!("{}: network stop: {error:?}", self.name));
+        if let Some(port) = port {
+            self.port_hold = Some(PortHold::take(port));
+        }
+    }
+
+    fn network(&mut self) -> &mut AccountNetworkSupervisor {
+        self.network.as_mut().expect("network started")
+    }
+
+    fn account(&self) -> AccountId {
+        self.app
+            .store()
+            .local_identity()
+            .unwrap()
+            .expect("identity")
+            .account_id()
+    }
+
+    fn device_key(&self) -> (DeviceId, u32) {
+        let identity = self
+            .app
+            .store()
+            .local_identity()
+            .unwrap()
+            .expect("identity");
+        (identity.device_id(), identity.device_generation())
+    }
+
+    fn unlock(&mut self) {
+        self.unlocked = Some(self.app.unlock_local_device_windows().unwrap());
+    }
+
+    fn keys(&self) -> &DeviceKeyBundle {
+        self.unlocked.as_ref().expect("unlocked").signing_device()
+    }
+
+    /// Refreshes the network whenever this device's invalidations ask for it, as the desktop's
+    /// invalidation loop does.
+    async fn drive(&mut self) {
+        let mut refresh = false;
+        loop {
+            match self.events.try_recv() {
+                Ok(event) => {
+                    refresh |= event
+                        .scopes
+                        .as_slice()
+                        .contains(&StateInvalidationScope::NetworkRoutes);
+                }
+                Err(TryRecvError::Lagged(_)) => refresh = true,
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+            }
+        }
+        if refresh
+            && let Some(network) = self.network.as_mut()
+            && let Err(error) = network.refresh_after_mutation().await
+        {
+            eprintln!("{}: network refresh failed: {error:?}", self.name);
+        }
+    }
+
+    fn active_devices(&self) -> usize {
+        self.app
+            .current_manifest_authority(self.account())
+            .map(|authority| authority.manifest().id_body.active_devices.len())
+            .unwrap_or(0)
+    }
+
+    fn contact(&self, peer: AccountId) -> Option<ContactState> {
+        self.app
+            .store()
+            .account_views()
+            .load_current_checkpoint(self.account())
+            .ok()
+            .flatten()?
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .find(|contact| contact.peer_account == peer)
+            .map(|contact| contact.state)
+    }
+
+    fn holds(&self, delivery: DeliveryId) -> bool {
+        self.app
+            .store()
+            .message_archive()
+            .message(self.account(), delivery)
+            .is_ok_and(|message| message.is_some())
+    }
+
+    fn conversation(&self, peer: AccountId) -> Option<ConversationHistoryPage> {
+        self.app
+            .message_history()
+            .page(self.keys(), self.account(), peer, None, 50)
+            .ok()
+    }
+
+    /// The carrier intents this device still owes its siblings.
+    fn carrier_intents(&self) -> usize {
+        self.app
+            .store()
+            .message_archive()
+            .carrier_intents(self.account(), 0, hub_store::DM_SIBLING_CARRIER_MAX_INTENTS)
+            .map_or(usize::MAX, |intents| intents.len())
+    }
+
+    /// Whether this device holds a signed route it can dial `sibling` by.
+    fn routes_to(&self, sibling: &Self) -> bool {
+        let (device_id, device_generation) = sibling.device_key();
+        let Ok(authority) = self.app.current_manifest_authority(self.account()) else {
+            return false;
+        };
+        let Ok(snapshot) = authority.governance().authority_snapshot() else {
+            return false;
+        };
+        self.app
+            .store()
+            .device_routes()
+            .selected_for_dial(
+                &snapshot,
+                hub_store::DeviceRouteSelector {
+                    account_id: self.account(),
+                    device_id,
+                    device_generation,
+                },
+                now_ms(),
+            )
+            .is_ok()
+    }
+
+    /// This device's history log head.
+    fn history_head(&self) -> u64 {
+        self.app.store().message_archive().history_log().unwrap().1
+    }
+
+    /// Where this device stands in `sibling`'s history log: what live DM history admitted.
+    fn cursor_in(&self, sibling: &Self) -> u64 {
+        let (device_id, generation) = sibling.device_key();
+        let (log_id, _) = sibling.app.store().message_archive().history_log().unwrap();
+        self.app
+            .store()
+            .message_archive()
+            .history_cursor(self.account(), device_id, generation, log_id)
+            .unwrap()
+    }
+
+    /// Sends `payload` of `content_type` to `peer` as the desktop's send does.
+    fn send(&self, peer: AccountId, draft: hub_app::DirectMessageDraft) -> DeliveryId {
+        enqueue_friend_packet_for_retry(
+            &self.app,
+            self.keys(),
+            self.account(),
+            peer,
+            draft.content_type,
+            &draft.payload,
+            now_ms(),
+        )
+        .unwrap_or_else(|error| panic!("{}: send: {error:?}", self.name))
+        .delivery_id
+    }
+
+    fn send_text(&self, peer: AccountId, text: &str) -> DeliveryId {
+        let draft = self
+            .app
+            .message_history()
+            .direct_message(self.account(), peer, text, None)
+            .unwrap();
+        self.send(peer, draft)
+    }
+
+    /// The conversation with `peer` as one line, for a failure message.
+    fn summary(&self, peer: AccountId) -> String {
+        let mut line = format!(
+            "{} up={} devices={} intents={}",
+            self.name,
+            self.network.is_some(),
+            self.active_devices(),
+            self.carrier_intents(),
+        );
+        if self.unlocked.is_none() {
+            return line;
+        }
+        let Some(page) = self.conversation(peer) else {
+            return line + " conversation=unreadable";
+        };
+        let _ = write!(
+            line,
+            " read_through={:?} messages=[",
+            page.read_through_created_at_ms
+        );
+        for message in &page.messages {
+            let _ = write!(
+                line,
+                "{:02x?}:{:?}:{:?}:edited={}:reactions={} ",
+                &message.delivery_id.as_bytes()[..3],
+                message.direction,
+                message.text,
+                message.edited_at_ms.is_some(),
+                message.reactions.len(),
+            );
+        }
+        line + "]"
+    }
+}
+
+/// What the author changed while its siblings were away, as a sibling must show it.
+struct Expected {
+    peer: AccountId,
+    account: AccountId,
+    m1: DeliveryId,
+    m1_text: String,
+    m2: DeliveryId,
+    read_through_created_at_ms: u64,
+}
+
+impl Expected {
+    /// `device` shows m1 edited with the account's reaction, no m2, the read marker, and exactly
+    /// the friend's DM and m1: no duplicate.
+    fn shown_on(&self, device: &Device) -> bool {
+        let Some(page) = device.conversation(self.peer) else {
+            return false;
+        };
+        let m1 = page
+            .messages
+            .iter()
+            .find(|message| message.delivery_id == self.m1);
+        page.messages.len() == 2
+            && m1.is_some_and(|m1| {
+                m1.direction == LocalMessageDirection::Outgoing
+                    && m1.text == self.m1_text
+                    && m1.edited_at_ms.is_some()
+                    && m1.reactions.len() == 1
+                    && m1.reactions[0].emoji == EMOJI
+                    && m1.reactions[0].reactors == vec![self.account]
+            })
+            && !page
+                .messages
+                .iter()
+                .any(|message| message.delivery_id == self.m2)
+            && page
+                .read_through_created_at_ms
+                .is_some_and(|read| read >= self.read_through_created_at_ms)
+    }
+}
+
+/// Drives every device until `done` holds, and returns how long that took; panics after `bound`
+/// with what each device shows of its conversation with `peer`.
+async fn until(
+    devices: &mut [&mut Device],
+    peer: AccountId,
+    what: &str,
+    bound: Duration,
+    done: impl Fn(&[&mut Device]) -> bool,
+) -> Duration {
+    let started = Instant::now();
+    let mut reported = started;
+    loop {
+        for device in devices.iter_mut() {
+            device.drive().await;
+        }
+        if done(devices) {
+            let took = started.elapsed();
+            eprintln!("{what}: {} ms", took.as_millis());
+            return took;
+        }
+        if reported.elapsed() >= Duration::from_secs(5) {
+            reported = Instant::now();
+            eprintln!(
+                "{what}: still waiting after {} s: {}",
+                started.elapsed().as_secs(),
+                describe(devices, peer)
+            );
+        }
+        assert!(
+            started.elapsed() < bound,
+            "{what} did not happen within {} s: {}",
+            bound.as_secs(),
+            describe(devices, peer)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Drives every device for `length`.
+async fn drive_for(devices: &mut [&mut Device], length: Duration) {
+    let started = Instant::now();
+    while started.elapsed() < length {
+        for device in devices.iter_mut() {
+            device.drive().await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn describe(devices: &[&mut Device], peer: AccountId) -> String {
+    devices
+        .iter()
+        .map(|device| device.summary(peer))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn now_ms() -> u64 {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+/// The items in `account`'s own mailbox inbox that `account` itself submitted: sibling copies.
+fn own_items_queued(
+    mailbox: &hub_mailbox::MailboxService,
+    device: &Device,
+    account: AccountId,
+) -> usize {
+    let inbox = device
+        .app
+        .current_manifest_authority(account)
+        .unwrap()
+        .manifest()
+        .id_body
+        .mailbox_inbox_id;
+    mailbox
+        .store()
+        .queued_items(inbox, now_ms())
+        .unwrap()
+        .iter()
+        .filter(|item| item.submitting_account == account)
+        .count()
+}
+
+/// Pairs `joiner` through `approver`'s running network, then starts the joiner's network.
+async fn pair(approver: &mut Device, joiner: &mut Device, mailbox: &DefaultMailboxRoute) {
+    let pending = PendingDevicePairing::start(Arc::clone(&joiner.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+    let joining = tokio::spawn(pending.complete());
+    approver.network().approve_pairing(&qr).await.unwrap();
+    joining.await.unwrap().unwrap();
+    joiner.start(mailbox).await;
+}
+
+struct Mailbox {
+    service: hub_mailbox::MailboxService,
+    route: DefaultMailboxRoute,
+    _directory: tempfile::TempDir,
+}
+
+impl Mailbox {
+    async fn start() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let service = hub_mailbox::MailboxService::start(
+            hub_mailbox::MailboxServiceConfig::load_or_create(
+                Some(directory.path()),
+                EndpointMode::LocalOnly,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let route = DefaultMailboxRoute::from_endpoint_addr(service.endpoint_addr()).unwrap();
+        Self {
+            service,
+            route,
+            _directory: directory,
+        }
+    }
+}
+
+/// One account on three paired devices, all online, and a friend's account it accepted; every
+/// device unlocked for authoring and reading.
+async fn three_siblings_and_a_friend(mailbox: &Mailbox) -> [Device; 4] {
+    let mut d1 = Device::open("d1");
+    d1.app
+        .create_account(InitialVaultProtector::WindowsUser)
+        .unwrap();
+    d1.start(&mailbox.route).await;
+    let mut friend = Device::open("friend");
+    friend
+        .app
+        .create_account(InitialVaultProtector::WindowsUser)
+        .unwrap();
+    friend.start(&mailbox.route).await;
+    let account = d1.account();
+    let friend_account = friend.account();
+
+    let mut d2 = Device::open("d2");
+    pair(&mut d1, &mut d2, &mailbox.route).await;
+    let mut d3 = Device::open("d3");
+    pair(&mut d1, &mut d3, &mailbox.route).await;
+    until(
+        &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+        friend_account,
+        "device list on every sibling",
+        SIBLING_BOUND,
+        |devices| {
+            devices[..3]
+                .iter()
+                .all(|device| device.active_devices() == 3)
+        },
+    )
+    .await;
+
+    let invite = d1
+        .network()
+        .prepare_friend_invite(now_ms())
+        .await
+        .unwrap()
+        .friend_invite;
+    friend
+        .network()
+        .request_friend_invite(
+            invite,
+            FriendDisplayName::new("Friend".to_owned()).unwrap(),
+            None,
+            now_ms(),
+        )
+        .await
+        .unwrap();
+    until(
+        &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+        friend_account,
+        "friend request on the first device",
+        SIBLING_BOUND,
+        |devices| devices[0].contact(friend_account) == Some(ContactState::PENDING),
+    )
+    .await;
+    let request_id = d1
+        .app
+        .store()
+        .account_views()
+        .load_current_checkpoint(account)
+        .unwrap()
+        .unwrap()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == friend_account)
+        .and_then(|contact| contact.request_id)
+        .expect("friend request id");
+    d1.network()
+        .accept_friend(request_id, now_ms())
+        .await
+        .unwrap();
+    until(
+        &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+        friend_account,
+        "accepted friendship on every device",
+        SIBLING_BOUND,
+        |devices| {
+            devices[..3]
+                .iter()
+                .all(|device| device.contact(friend_account) == Some(ContactState::ACCEPTED))
+                && devices[3].contact(account) == Some(ContactState::ACCEPTED)
+        },
+    )
+    .await;
+    // The author dials both others and they dial it: each holds the other's signed route.
+    until(
+        &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+        friend_account,
+        "routes between the first device and the others",
+        SIBLING_BOUND,
+        |devices| {
+            (1..3).all(|other| {
+                devices[0].routes_to(&*devices[other]) && devices[other].routes_to(&*devices[0])
+            })
+        },
+    )
+    .await;
+    for device in [&mut d1, &mut d2, &mut d3, &mut friend] {
+        device.unlock();
+    }
+    [d1, d2, d3, friend]
+}
+
+async fn shut_down(devices: [Device; 4], mailbox: Mailbox) {
+    for mut device in devices {
+        device.stop().await;
+        if let Some(unlocked) = device.unlocked.take() {
+            unlocked.lock();
+        }
+    }
+    mailbox.service.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_returning_sibling_gets_a_sent_dm_and_its_changes_from_the_mailbox_while_the_author_is_offline()
+ {
+    init_tracing();
+    let _serial = SERIAL.lock().await;
+    tokio::time::timeout(Duration::from_secs(360), async {
+        let mailbox = Mailbox::start().await;
+        let [mut d1, mut d2, mut d3, mut friend] = three_siblings_and_a_friend(&mailbox).await;
+        let account = d1.account();
+        let friend_account = friend.account();
+
+        // The friend's DM, which the author reads later, on every sibling.
+        let from_friend = friend.send_text(account, "from the friend");
+        until(
+            &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+            friend_account,
+            "the friend's DM on every sibling",
+            SIBLING_BOUND,
+            |devices| devices[..3].iter().all(|device| device.holds(from_friend)),
+        )
+        .await;
+
+        // d2 and d3 go away; what they hold of d1's log is what live sync gave them.
+        d2.stop().await;
+        d3.stop().await;
+        let d2_cursor = d2.cursor_in(&d1);
+        let d3_cursor = d3.cursor_in(&d1);
+        let copies_before = accepted_copies();
+
+        // d1, alone: sends m1 and m2, edits and reacts to m1, deletes m2, reads the friend's DM.
+        let m1 = d1.send_text(friend_account, "m1 sent while the siblings are away");
+        let m2 = d1.send_text(friend_account, "m2, deleted while the siblings are away");
+        until(
+            &mut [&mut d1, &mut friend],
+            friend_account,
+            "m1 and m2 at the friend",
+            SIBLING_BOUND,
+            |devices| devices[1].holds(m1) && devices[1].holds(m2),
+        )
+        .await;
+        let m1_text = "m1 edited while the siblings are away".to_owned();
+        let edit = d1
+            .app
+            .message_history()
+            .edit_draft(account, friend_account, m1, &m1_text)
+            .unwrap();
+        d1.send(friend_account, edit);
+        let reaction = d1
+            .app
+            .message_history()
+            .reaction_draft(d1.keys(), account, friend_account, m1, EMOJI, true)
+            .unwrap();
+        d1.send(friend_account, reaction);
+        let delete = d1
+            .app
+            .message_history()
+            .delete_draft(account, friend_account, m2)
+            .await
+            .unwrap();
+        d1.send(friend_account, delete);
+        let friend_dm_seq = d1
+            .conversation(friend_account)
+            .unwrap()
+            .messages
+            .iter()
+            .find(|message| message.delivery_id == from_friend)
+            .expect("the friend's DM on d1")
+            .archive_seq;
+        d1.app
+            .message_history()
+            .mark_read_through(account, friend_account, friend_dm_seq)
+            .unwrap();
+        let read_through_created_at_ms = d1
+            .conversation(friend_account)
+            .unwrap()
+            .read_through_created_at_ms
+            .expect("d1 read the friend's DM");
+        let expected = Expected {
+            peer: friend_account,
+            account,
+            m1,
+            m1_text,
+            m2,
+            read_through_created_at_ms,
+        };
+        assert!(expected.shown_on(&d1), "{}", d1.summary(friend_account));
+
+        // d1's intents settle: every change went to the mailbox, slotted to d2 and d3.
+        until(
+            &mut [&mut d1, &mut friend],
+            friend_account,
+            "d1's carrier intents settled",
+            Duration::from_secs(30),
+            |devices| devices[0].carrier_intents() == 0,
+        )
+        .await;
+        let carried = accepted_copies() - copies_before;
+        let queued = own_items_queued(&mailbox.service, &d1, account);
+        eprintln!("mailbox copies d1 submitted: {carried}; own-account items queued: {queued}");
+        d1.stop().await;
+
+        // d2 returns while d1 and d3 are away: only the mailbox holds d1's changes.
+        d2.start(&mailbox.route).await;
+        until(
+            &mut [&mut d2, &mut friend],
+            friend_account,
+            "d1's changes on d2 from the mailbox",
+            SIBLING_BOUND,
+            |devices| expected.shown_on(&*devices[0]),
+        )
+        .await;
+        assert!(carried > 0, "d1 put no copy into the mailbox");
+        assert!(
+            queued > 0,
+            "the mailbox held no own-account copy when d1 left"
+        );
+        assert!(d1.network.is_none() && d3.network.is_none());
+        assert_eq!(
+            d2.cursor_in(&d1),
+            d2_cursor,
+            "no live DM history session gave d2 any of d1's log"
+        );
+
+        // d3 returns too, d1 still away.
+        d3.start(&mailbox.route).await;
+        until(
+            &mut [&mut d2, &mut d3, &mut friend],
+            friend_account,
+            "d1's changes on d3",
+            SIBLING_BOUND,
+            |devices| expected.shown_on(&*devices[1]),
+        )
+        .await;
+        assert_eq!(
+            d3.cursor_in(&d1),
+            d3_cursor,
+            "no live DM history session gave d3 any of d1's log"
+        );
+
+        // d1 returns: live sync converges with the copies the others admitted, without a
+        // duplicate, and the mailbox holds no own-account copy any more.
+        d1.start(&mailbox.route).await;
+        until(
+            &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+            friend_account,
+            "live DM history between the author and the others",
+            Duration::from_secs(45),
+            |devices| {
+                let (d1, d2, d3): (&Device, &Device, &Device) =
+                    (&*devices[0], &*devices[1], &*devices[2]);
+                d2.cursor_in(d1) == d1.history_head()
+                    && d3.cursor_in(d1) == d1.history_head()
+                    && d1.cursor_in(d2) == d2.history_head()
+                    && d1.cursor_in(d3) == d3.history_head()
+            },
+        )
+        .await;
+        for device in [&d1, &d2, &d3] {
+            assert!(
+                expected.shown_on(device),
+                "duplicate or missing after d1's return: {}",
+                device.summary(friend_account)
+            );
+        }
+        until(
+            &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+            friend_account,
+            "no own-account copy left in the mailbox",
+            Duration::from_secs(30),
+            |devices| own_items_queued(&mailbox.service, &*devices[0], account) == 0,
+        )
+        .await;
+
+        shut_down([d1, d2, d3, friend], mailbox).await;
+    })
+    .await
+    .expect("the sibling mailbox carrier must not hang");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn online_siblings_get_sent_dms_live_without_a_mailbox_copy() {
+    init_tracing();
+    let _serial = SERIAL.lock().await;
+    tokio::time::timeout(Duration::from_secs(300), async {
+        let mailbox = Mailbox::start().await;
+        let [mut d1, mut d2, mut d3, mut friend] = three_siblings_and_a_friend(&mailbox).await;
+        let account = d1.account();
+        let friend_account = friend.account();
+        let copies_before = accepted_copies();
+
+        let sent = (0..5)
+            .map(|index| d1.send_text(friend_account, &format!("live DM {index}")))
+            .collect::<Vec<_>>();
+        until(
+            &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+            friend_account,
+            "five DMs on the online siblings",
+            SIBLING_BOUND,
+            |devices| {
+                devices[1..3]
+                    .iter()
+                    .all(|device| sent.iter().all(|delivery| device.holds(*delivery)))
+            },
+        )
+        .await;
+        // Past the author's grace: every intent was confirmed live and dropped unsubmitted.
+        drive_for(
+            &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+            QUIET_AFTER_SEND,
+        )
+        .await;
+        assert_eq!(d1.carrier_intents(), 0, "{}", d1.summary(friend_account));
+        assert_eq!(
+            accepted_copies(),
+            copies_before,
+            "the author submitted a mailbox copy although every sibling was online"
+        );
+        assert_eq!(own_items_queued(&mailbox.service, &d1, account), 0);
+
+        shut_down([d1, d2, d3, friend], mailbox).await;
+    })
+    .await
+    .expect("live sibling sync must not hang");
+}
