@@ -12,7 +12,7 @@ use hub_core::{
     ids::{AccountId, DeliveryId, PacketId},
     limits::{
         DM_HISTORY_HELLO_BODY_BYTES, DM_HISTORY_PAGE_BODY_BYTES, DM_HISTORY_PAGE_ENTRIES,
-        DM_HISTORY_WANT_BODY_BYTES, FRAME_EXTENSION_BYTES, max_body_bytes,
+        DM_HISTORY_WANT_BODY_BYTES, FRAME_EXTENSION_BYTES, SMALL_EXTENSION_BYTES, max_body_bytes,
     },
     message::MessageType,
     wire::{ActivityDirection, ContentType, WireVersion},
@@ -658,4 +658,142 @@ fn shapes_refuse_zero_ids_unordered_entries_and_bad_cursors() {
         assert!(entry.validate_shape().is_err());
         assert!(encode_canonical_body(&page(vec![entry], 1, 1)).is_err());
     }
+}
+
+fn sibling_copy(entry: DmHistoryEntry) -> DmSiblingCopy {
+    DmSiblingCopy {
+        version: WireVersion::new(),
+        entry,
+        ext: Default::default(),
+    }
+}
+
+/// P-SIBLING-MAILBOX-CARRIER SC1: a sibling copy carries one history entry exactly as a live
+/// page does -- golden bytes for a small one, every kind, and a kind this build does not know --
+/// and its largest entry, a message of the largest body at the largest sequence, fits its bound
+/// with room left for a whole extension region.
+#[test]
+fn dm_sibling_copy_round_trips_at_its_largest_entry() {
+    assert_eq!(
+        DM_SIBLING_COPY_CONTENT_TYPE,
+        "application/vnd.hub.dm-sibling-copy.v1"
+    );
+    assert!(ContentType::new(DM_SIBLING_COPY_CONTENT_TYPE.to_owned()).is_ok());
+
+    // Version 1, then the entry: seq 4, the peer, kind READ (5) and its two-byte payload, the
+    // time 1000. The empty extension region is left off.
+    let golden = hex(&format!("0104{}0502e807", "22".repeat(32)));
+    let small = sibling_copy(read(4));
+    assert_eq!(encode_canonical_body(&small).unwrap(), golden);
+    assert_eq!(
+        decode_canonical_body::<DmSiblingCopy>(&golden).unwrap(),
+        small
+    );
+    // An ignorable field of the copy's own region is kept as received.
+    let mut even = golden;
+    even.extend([2, 2, 0]);
+    let preserved = decode_canonical_body::<DmSiblingCopy>(&even).unwrap();
+    assert_eq!(preserved.entry, read(4));
+    assert_eq!(encode_canonical_body(&preserved).unwrap(), even);
+
+    let kind = postcard::from_bytes::<DmHistoryEntryKind>(&[9]).unwrap();
+    let unknown = raw_entry(7, peer(), kind, vec![1, 2, 3]);
+    for entry in every_entry().into_iter().chain([unknown]) {
+        let value = sibling_copy(entry);
+        let encoded = encode_canonical_body(&value).unwrap();
+        assert_eq!(
+            decode_canonical_body::<DmSiblingCopy>(&encoded).unwrap(),
+            value
+        );
+    }
+
+    let largest = sibling_copy(message(u64::MAX, DM_HISTORY_MESSAGE_BODY_BYTES));
+    let encoded = encode_canonical_body(&largest).unwrap();
+    assert!(encoded.len() <= DM_SIBLING_COPY_BODY_BYTES - SMALL_EXTENSION_BYTES);
+    assert!(DM_SIBLING_COPY_BODY_BYTES < 19 * 1024);
+    let decoded = decode_canonical_body::<DmSiblingCopy>(&encoded).unwrap();
+    assert_eq!(decoded, largest);
+    assert_eq!(
+        decoded.entry.decode().unwrap(),
+        DecodedDmHistoryEntry::Message(message_record(
+            ActivityDirection::SENT,
+            (0x33, 0x44),
+            1_700_000_000_000,
+            DM_HISTORY_MESSAGE_BODY_BYTES,
+        ))
+    );
+}
+
+/// SC1: a copy is the one canonical encoding of one entry a live page could carry. A byte past
+/// it, a cut, another version, an unknown critical field, an entry without a sequence,
+/// conversation or valid payload, or a payload past the entry bound is refused.
+#[test]
+fn dm_sibling_copy_refuses_trailing_bytes_and_an_invalid_entry() {
+    let encoded = encode_canonical_body(&sibling_copy(message(3, 5))).unwrap();
+    assert!(decode_canonical_body::<DmSiblingCopy>(&encoded).is_ok());
+    // An empty extension region written out is a second encoding.
+    let mut trailing = encoded.clone();
+    trailing.push(0);
+    assert!(decode_canonical_body::<DmSiblingCopy>(&trailing).is_err());
+    for end in 0..encoded.len() {
+        assert!(decode_canonical_body::<DmSiblingCopy>(&encoded[..end]).is_err());
+    }
+    for version in [0, 2] {
+        let mut other = encoded.clone();
+        other[0] = version;
+        assert!(decode_canonical_body::<DmSiblingCopy>(&other).is_err());
+    }
+    let mut critical = encoded;
+    critical.extend([2, 3, 0]);
+    assert!(matches!(
+        decode_canonical_body::<DmSiblingCopy>(&critical),
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+    ));
+
+    let read_payload = |through_created_at_ms| {
+        unchecked(&DmHistoryRead {
+            through_created_at_ms,
+            ext: Default::default(),
+        })
+    };
+    let refused = [
+        raw_entry(0, peer(), DmHistoryEntryKind::READ, read_payload(1_000)),
+        raw_entry(
+            1,
+            AccountId::from_bytes([0; 32]),
+            DmHistoryEntryKind::READ,
+            read_payload(1_000),
+        ),
+        raw_entry(1, peer(), DmHistoryEntryKind::READ, read_payload(0)),
+        raw_entry(1, peer(), DmHistoryEntryKind::MESSAGE, vec![0x80]),
+        raw_entry(
+            1,
+            peer(),
+            DmHistoryEntryKind::EDIT,
+            unchecked(&edit_record(" ")),
+        ),
+    ];
+    for entry in refused {
+        let value = sibling_copy(entry.clone());
+        assert!(value.validate_shape().is_err());
+        assert!(encode_canonical_body(&value).is_err());
+        let raw = postcard::to_allocvec(&(WireVersion::new(), &entry)).unwrap();
+        assert!(decode_canonical_body::<DmSiblingCopy>(&raw).is_err());
+    }
+
+    let raw = |payload_bytes: usize| {
+        postcard::to_allocvec(&(
+            WireVersion::new(),
+            1_u64,
+            peer(),
+            DmHistoryEntryKind::MESSAGE,
+            vec![0_u8; payload_bytes],
+        ))
+        .unwrap()
+    };
+    // A payload past the entry bound is refused while it is read, before its kind is looked at.
+    assert!(matches!(
+        decode_canonical_body::<DmSiblingCopy>(&raw(DM_HISTORY_ENTRY_PAYLOAD_BYTES + 1)),
+        Err(CanonicalWireError::Decode(_))
+    ));
 }

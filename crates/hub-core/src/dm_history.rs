@@ -19,6 +19,11 @@
 //! which the receiver validates as packet admission does before it seals the
 //! record with its own device key; who may author an edit or delete is
 //! checked against the archived target.
+//!
+//! A row this device authored also travels without a session
+//! (P-SIBLING-MAILBOX-CARRIER): one [`DmSiblingCopy`] in an own-addressed
+//! packet of content type [`DM_SIBLING_COPY_CONTENT_TYPE`], through the
+//! account's own mailbox inbox, to the siblings that did not take it live.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -35,7 +40,8 @@ use crate::{
     ids::{AccountId, DeliveryId, PacketId},
     limits::{
         DM_HISTORY_HELLO_BODY_BYTES, DM_HISTORY_PAGE_BODY_BYTES, DM_HISTORY_PAGE_ENTRIES,
-        DM_HISTORY_WANT_BODY_BYTES, FRAME_EXTENSION_BYTES, SMALL_EXTENSION_BYTES,
+        DM_HISTORY_WANT_BODY_BYTES, FRAME_EXTENSION_BYTES, INLINE_PLAINTEXT_PAYLOAD_BYTES,
+        SMALL_EXTENSION_BYTES,
     },
     message::MessageType,
     wire::{ActivityDirection, ContentType, WireVersion},
@@ -116,6 +122,45 @@ pub type DmHistoryMessageBody = BoundedBytes<DM_HISTORY_MESSAGE_BODY_BYTES>;
 
 /// One entry's payload: the canonical body of its kind.
 pub type DmHistoryEntryPayload = BoundedBytes<DM_HISTORY_ENTRY_PAYLOAD_BYTES>;
+
+/// The content type of a [`DmSiblingCopy`] packet (P-SIBLING-MAILBOX-CARRIER): a `GENERIC`
+/// packet one device of an account seals to its own account's siblings, schema 1, `INLINE`, with
+/// no expiry. It is no friend-packet content, so friend ingress refuses it.
+pub const DM_SIBLING_COPY_CONTENT_TYPE: &str = "application/vnd.hub.dm-sibling-copy.v1";
+
+/// The framing a [`DmSiblingCopy`] adds around its entry's payload: version (1) + the entry's
+/// `seq` (a u64 varint, 10), `peer` (32), `kind` (a u16 varint, 3) and the payload's length (3,
+/// the payload bound being under 2^21) = 49, rounded up to 64.
+const DM_SIBLING_COPY_FRAMING_BYTES: usize = 64;
+
+/// One encoded [`DmSiblingCopy`]'s bound: its largest entry's payload, the framing, then the
+/// extension region. About 18 KiB, far under the inline payload.
+pub const DM_SIBLING_COPY_BODY_BYTES: usize =
+    DM_HISTORY_ENTRY_PAYLOAD_BYTES + DM_SIBLING_COPY_FRAMING_BYTES + SMALL_EXTENSION_BYTES;
+
+const _: () = assert!(
+    1 + 10 + AccountId::BYTE_LEN + 3 + 3 <= DM_SIBLING_COPY_FRAMING_BYTES
+        && DM_HISTORY_ENTRY_PAYLOAD_BYTES < 1 << 21
+        && DM_SIBLING_COPY_BODY_BYTES <= INLINE_PLAINTEXT_PAYLOAD_BYTES
+);
+
+/// One history log row the sending device authored -- a sent DM, an edit, a delete, an own
+/// reaction, a read marker or a clear -- exactly as a live session serves it: `entry.seq` is its
+/// place in the sender's log. The plaintext of a [`DM_SIBLING_COPY_CONTENT_TYPE`] packet, which
+/// a sibling admits as it admits a live page's entry. An entry of a kind this build does not know
+/// keeps the copy valid (P-FORWARD-COMPAT); the receiver decides what to do with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmSiblingCopy {
+    pub version: WireVersion,
+    pub entry: DmHistoryEntry,
+    pub ext: OpaqueExtensions,
+}
+
+impl DmSiblingCopy {
+    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
+        self.entry.validate_shape()
+    }
+}
 
 /// The first frame each side sends: its log and the newest `seq` in it, 0 for
 /// an empty log.
@@ -552,6 +597,12 @@ canonical!(
     DmHistoryReaction,
     "dm-history-reaction-v1",
     DM_HISTORY_REACTION_ENTRY_BYTES,
+    SMALL_EXTENSION_BYTES
+);
+canonical!(
+    DmSiblingCopy,
+    "dm-sibling-copy-v1",
+    DM_SIBLING_COPY_BODY_BYTES,
     SMALL_EXTENSION_BYTES
 );
 
