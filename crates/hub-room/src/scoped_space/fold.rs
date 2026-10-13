@@ -5311,6 +5311,7 @@ fn granted_at(
 /// as their losses' records in that channel say instead (see
 /// [`channel_standing`]).
 struct RoleView<'a> {
+    operation_id: RoomOperationId,
     state: &'a ScopedSpaceState,
     operation: &'a RoomScopedOperationIdBody,
     /// Where the operation stands when it is an acceptance judging its
@@ -5321,6 +5322,7 @@ struct RoleView<'a> {
 impl<'a> RoleView<'a> {
     fn new(state: &'a ScopedSpaceState, operation: &'a SignedRoomScopedOperation) -> Self {
         Self {
+            operation_id: operation.unsigned.operation_id,
             state,
             operation: &operation.unsigned.id_body,
             acceptance: None,
@@ -5372,7 +5374,7 @@ impl<'a> RoleView<'a> {
         let unseen: Vec<(RoomOperationId, &ScopedRoleWrite)> = role
             .writes
             .iter()
-            .filter(|(_, write)| self.revoked_by(&write.place))
+            .filter(|(id, write)| **id != self.operation_id && self.revoked_by(&write.place))
             .map(|(operation_id, write)| (*operation_id, write))
             .collect();
         frontier_mask(&unseen)
@@ -5382,9 +5384,9 @@ impl<'a> RoleView<'a> {
     /// writes it is read through (see [`RoleView::role_mask`]), united.
     fn role_mask_had(&self, role: &ScopedRoleRecord) -> RoomPermissions {
         role.writes
-            .values()
-            .filter(|write| self.revoked_by(&write.place))
-            .fold(RoomPermissions::NONE, |mask, write| {
+            .iter()
+            .filter(|(id, write)| **id != self.operation_id && self.revoked_by(&write.place))
+            .fold(RoomPermissions::NONE, |mask, (_, write)| {
                 mask.union(write.permissions)
             })
     }

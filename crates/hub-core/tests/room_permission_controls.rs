@@ -41,8 +41,8 @@ fn permission_body_codecs_have_exact_golden_bytes_and_keep_old_wide_masks() {
     );
     assert_eq!(
         RoomPermissions::ALL_ASSIGNABLE.bits(),
-        0x1ffff,
-        "the complete feature registers all three permissions together"
+        0x3ffff,
+        "the current permission registry includes EDIT_INFO"
     );
     for old in 0..=0x3fff_u16 {
         let old_bytes = postcard::to_allocvec(&old).unwrap();
