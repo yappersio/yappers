@@ -15,7 +15,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   stepPair: "Eşleştir",
   experienceTitle: "Deneyimini seç",
   experienceSubtitle:
-    "Aynı Yappers'ı görmenin altı yolu. Bunu istediğin zaman Ayarlar'dan değiştirebilirsin.",
+    "Görünümü Ayarlar'dan değiştirebilirsin.",
   continue: "Devam et",
   welcomeTitle: "Yappers'a hoş geldin",
   welcomeLead: "Yeni bir hesap başlat ya da zaten olan hesabını bu cihaza getir.",
@@ -23,7 +23,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   createAccount: "Hesap oluştur",
   createTitle: "Yappers'ı ilk kez kullanıyorum",
   createDescription:
-    "Bu cihazda yeni bir kimlikle başla. Sonra 12 kurtarma kelimesini yazıp saklayacaksın.",
+    "Bir hesap oluştur ve 12 kurtarma kelimesini sakla.",
   existingTitle: "Zaten Yappers kullanıyorum",
   existingDescription: "Hesabını bu cihaza getir.",
   importWithSeed: "Kurtarma kelimelerimle içe aktar",
@@ -37,6 +37,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   seedWords: "Kurtarma kelimeleri",
   hideWords: "Kelimeleri gizle",
   hideWordsShort: "Gizle",
+  showWordsShort: "Göster",
   backedUp: "Yazdım",
   returnToWords: "Kelimelere dön",
   verifyTitle: "Yedeğini kontrol et",
@@ -50,7 +51,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   backupResumeFailed: "Kurtarma kelimelerin yeniden açılamadı",
   importTitle: "Kurtarma kelimeleriyle içe aktar",
   importSecurityNote:
-    "İçe aktarma, bu cihazda kimliği ve kök yönetici yetkisini geri yükler. Hesap geçmişi için yine de mevcut bir cihaz veya yedek gerekir.",
+    "Hesabını ve yönetici erişimini geri getirir. Kurtarma kelimeleri mesaj geçmişini içermez.",
   importSpacesNote:
     "Space'lerin, diğer cihazların eşitlendikçe geri gelir. Hiçbiri çevrimiçi değilse, bir Space'i geri almak için o Space'in herhangi bir üyesinden aldığın davet bağlantısını aç.",
   seedWordLabel: (position: number) => `${position}. kelime`,

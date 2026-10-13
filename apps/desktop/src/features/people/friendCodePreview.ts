@@ -5,6 +5,7 @@
 // A long friend invite carries its owner's signed card and goes out as before. Pure.
 
 import type { ResolvedShortCode } from "../../bridge/shortCodesBridge";
+import { parseOpenIntent } from "../../app/open-intents/parseOpenIntent";
 import { PERMANENT_CODE_PREFIX, type InviteInput } from "../shortCodes/shortCode";
 
 /** Who a looked-up friend code stands for, as the preview shows them. */
@@ -24,6 +25,12 @@ export function friendCodeToLookUp(input: InviteInput): string | null {
   if (input.kind === "code") return input.code;
   if (input.kind === "long" && input.text.startsWith(PERMANENT_CODE_PREFIX)) return input.text;
   return null;
+}
+
+/** A pasted app invite link uses the same validated payload as a native open intent. */
+export function friendRequestInviteText(text: string): string {
+  const parsed = parseOpenIntent(text);
+  return parsed.ok && parsed.intent.kind === "add-friend" ? parsed.intent.invite : text;
 }
 
 /**

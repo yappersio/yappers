@@ -9,7 +9,7 @@
 // Continue, the error: every field is described by that line, and the error
 // is announced once when it appears. Continue is busy while it runs.
 
-import { EyeOff } from "lucide-react";
+import { Eye, EyeOff } from "lucide-react";
 import { useId, useMemo, useState, type FormEvent } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
@@ -76,12 +76,14 @@ export function BackupReveal({
       actions={
         <>
           <HubButton
-            icon={<EyeOff aria-hidden="true" size={18} />}
-            aria-label={ios ? copy.hideWords : undefined}
+            icon={hidden ? <Eye aria-hidden="true" size={18} /> : <EyeOff aria-hidden="true" size={18} />}
+            aria-label={ios ? (hidden ? copy.showSeedWords : copy.hideWords) : undefined}
+            // Keep both label widths reserved so the other backup actions stay in place.
+            doneLabel={hidden ? (ios ? copy.hideWordsShort : copy.hideWords) : ios ? copy.showWordsShort : copy.showSeedWords}
             pressed={hidden}
             onClick={() => setHidden((current) => !current)}
           >
-            {ios ? copy.hideWordsShort : copy.hideWords}
+            {hidden ? (ios ? copy.showWordsShort : copy.showSeedWords) : ios ? copy.hideWordsShort : copy.hideWords}
           </HubButton>
           <RecoveryWordsButtons actions={recovery} />
           <HubButton variant="primary" size="lg" onClick={onWrittenDown}>

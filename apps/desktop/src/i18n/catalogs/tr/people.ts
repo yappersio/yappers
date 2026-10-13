@@ -66,10 +66,10 @@ export const peopleMessages: MessageCatalog["people"] = {
   noSearchResults: "Bu grupta eşleşen kişi yok.",
   profileRequiredForRequest:
     "Arkadaşlık isteği göndermeden önce bir hesap profili ayarla.",
-  requestPending: "Kalıcı arkadaşlık isteği gönderiliyor",
+  requestPending: "İstek gönderiliyor…",
   requestPendingDetail:
-    "Ağ hizmeti hazır olmasa bile deneme kuyruğa alınabilir.",
-  requestFailed: "Arkadaşlık isteği denemesi başarısız oldu",
+    "Ağ hazır olana kadar bu cihazda bekleyebilir.",
+  requestFailed: "İstek gönderilemedi",
   requestOutcomeTitle: (
     kind: "direct_verified" | "mailbox_submitted" | "deferred" | "retry_later" | "degraded",
   ): string => {
@@ -95,14 +95,14 @@ export const peopleMessages: MessageCatalog["people"] = {
       case "mailbox_submitted":
         return "Gönderildi ve teslim alma için kuyruğa alındı. Alıcıya iletim doğrulanmadı.";
       case "deferred":
-        return "Yerel tekrar deneme sorumluluğu etkin kalmaya devam ediyor.";
+        return "Bu cihaz yeniden deneyecek. Yappers açık kalsın.";
       case "retry_later":
         return "İstek listesi dolu. Yappers isteğini daha sonra yeniden gönderecek.";
       case "degraded":
-        return "Deneme, bozulmuş veya eksik bir durumla sonuçlandı.";
+        return "Bazı istek ayrıntıları kontrol edilemedi. Ayrıntılar aşağıda.";
     }
   },
-  durableOutboxPending: "Kalıcı giden kutusunda hâlâ bekleyen iş var.",
+  durableOutboxPending: "Bu cihazda hâlâ bekleyen bir istek var.",
   requestIssue: (
     issue:
       | "receipt_unverified"

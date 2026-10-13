@@ -60,7 +60,8 @@ import {
   scopedGrantChannelAccess,
   scopedRevokeChannelAccess,
 } from "../bridge/scopedChannelAccessBridge";
-import { scopedHistoryPolicy, scopedSetHistoryPolicy } from "../bridge/scopedHistoryBridge";
+import { scopedChooseJoinHistory, scopedHistoryPolicy, scopedSetHistoryPolicy } from "../bridge/scopedHistoryBridge";
+import { SCOPED_PERMISSIONS } from "../bridge/scopedValidation";
 import {
   scopedCancelInvite,
   scopedCreateInviteLink,
@@ -208,6 +209,17 @@ beforeEach(() => {
 });
 
 describe("preview scoped backend reads", () => {
+  it('grants the current permission contract to fixture owners/admins',async()=>{
+    installScenario('default');
+    const {spaces}=await scopedListSpaces();
+    expect(spaces.find(space=>space.spaceId===TOKYO)?.permissions).toEqual([...SCOPED_PERMISSIONS]);
+  });
+  it('accepts a joining account history choice before membership exists',async()=>{
+    installScenario('empty');
+    for(const history of ['last_7_days','last_30_days','all'] as const) {
+      await expect(scopedChooseJoinHistory(TOKYO,history)).resolves.toBeUndefined();
+    }
+  });
   it("answers every read of every Space in a shape its bridge parses", async () => {
     installScenario("default");
     const { spaces } = await scopedListSpaces();

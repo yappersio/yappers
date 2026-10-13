@@ -22,7 +22,7 @@ describe("pick your experience", () => {
     expect(title).not.toBeNull();
     expect(html).toContain('data-scope="experience-picker" data-part="root" data-variant="onboarding"');
     expect(html).toContain(`aria-labelledby="${title?.[1] ?? ""}"`);
-    expect(html).toContain("Six ways to see the same Yappers.");
+    expect(html).toContain("You can change your look in Settings.");
   });
 
   it("offers the six experiences as radios and Continue as the primary action", () => {

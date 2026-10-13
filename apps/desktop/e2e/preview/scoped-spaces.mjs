@@ -109,6 +109,12 @@ export function spaceHandlers(context) {
   }
 
   return {
+    scoped_choose_join_history(args) {
+      if (!['last_7_days','last_30_days','all'].includes(args.history)) refuse('scoped_invalid_input');
+      state.joinHistoryChoices ??= new Map();
+      state.joinHistoryChoices.set(args.spaceId,args.history);
+      return null;
+    },
     // T18: labelled in-memory local summary, distinct from the frozen base Space list DTO.
     scoped_spaces_dashboard() {
       const local = context.localAccountId();

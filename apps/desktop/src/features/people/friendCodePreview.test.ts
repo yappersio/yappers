@@ -6,12 +6,22 @@ import {
   accountFingerprint,
   friendCodeLookup,
   friendCodeToLookUp,
+  friendRequestInviteText,
   previewStillShown,
 } from "./friendCodePreview";
 
 const OWN = "1".repeat(64);
 const AYLA = "ab12cd34".padEnd(64, "0");
 const PERMANENT = `hubcode1:${"Yp".repeat(35)}`;
+
+describe("pasted friend invite links", () => {
+  it("unwraps only a validated add-friend destination", () => {
+    expect(friendRequestInviteText("iroh-hub://people/add?invite=hubfriend2%3AAbc_123")).toBe("hubfriend2:Abc_123");
+    for (const text of ["hubfriend2:Abc_123", PERMANENT, "iroh-hub://spaces/join?link=hubjoin1:Abc", "iroh-hub://user@people/add?invite=hubfriend2:Abc", "iroh-hub://people/add?invite=hubfriend2:Abc&extra=1"]) {
+      expect(friendRequestInviteText(text)).toBe(text);
+    }
+  });
+});
 
 describe("what Add person looks up first (R-FRIEND-1)", () => {
   it("looks up a short code and a permanent code, and sends a long invite as before", () => {

@@ -11,6 +11,7 @@
 const pickExperience = { kind: "click", role: "button", nameKey: "onboarding.continue" };
 const startPairing = { kind: "click", role: "button", nameKey: "onboarding.pairThisDevice" };
 const createAccount = { kind: "click", role: "button", nameKey: "onboarding.createAccount" };
+const skipPassword = { kind: "click", role: "button", nameKey: "lock.onboarding.skip" };
 
 export const ONBOARDING_SCENARIOS = [
   { id: "startup-loading", world: "startup" },
@@ -27,10 +28,11 @@ export const ONBOARDING_SCENARIOS = [
     world: "onboarding",
     steps: [pickExperience, { kind: "pairing-script", name: "deviceLimit" }, startPairing],
   },
-  { id: "onboarding-backup-reveal", world: "onboarding", steps: [pickExperience, createAccount] },
+  { id: "onboarding-password", world: "onboarding", steps: [pickExperience, createAccount] },
+  { id: "onboarding-backup-reveal", world: "onboarding", steps: [pickExperience, createAccount, skipPassword] },
   {
     id: "onboarding-backup-verify",
     world: "onboarding",
-    steps: [pickExperience, createAccount, { kind: "click", role: "button", nameKey: "onboarding.backedUp" }],
+    steps: [pickExperience, createAccount, skipPassword, { kind: "click", role: "button", nameKey: "onboarding.backedUp" }],
   },
 ];

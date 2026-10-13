@@ -31,6 +31,7 @@ import {
   accountFingerprint,
   friendCodeLookup,
   friendCodeToLookUp,
+  friendRequestInviteText,
   previewStillShown,
   type FriendCodePreview,
 } from "./friendCodePreview";
@@ -274,7 +275,7 @@ export function AddFriendDialog({
       return undefined;
     }
     if (input.kind === "long" && lookupCode === null) {
-      const invite = input.text;
+      const invite = friendRequestInviteText(input.text);
       await onSubmit((displayName) => requestFriend(invite, displayName));
       return undefined;
     }
