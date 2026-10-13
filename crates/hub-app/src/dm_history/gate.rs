@@ -11,6 +11,8 @@ use tokio_util::sync::CancellationToken;
 use super::DmHistoryError;
 
 type Peer = (DeviceId, u32);
+/// The DM history sessions, inbound and outbound, one app runs at once.
+const SESSION_PERMITS: u32 = 4;
 struct Active {
     id: u64,
     preferred: bool,
@@ -34,11 +36,23 @@ impl Default for SessionAdmission {
     fn default() -> Self {
         Self {
             state: Arc::new(Mutex::new(State::default())),
-            permits: Arc::new(Semaphore::new(4)),
+            permits: Arc::new(Semaphore::new(SESSION_PERMITS as usize)),
         }
     }
 }
 impl SessionAdmission {
+    /// Waits until no session holds a permit: every session that began here has returned, with
+    /// all it recorded. A session's peer can finish before this side's session returns.
+    #[cfg(test)]
+    pub(super) async fn wait_idle(&self) {
+        drop(
+            self.permits
+                .acquire_many(SESSION_PERMITS)
+                .await
+                .expect("session permits are never closed"),
+        );
+    }
+
     pub(super) fn reserve(
         &self,
         peer: Peer,

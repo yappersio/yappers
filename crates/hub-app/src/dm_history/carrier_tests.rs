@@ -443,6 +443,14 @@ async fn sync(
     .await
 }
 
+/// Waits until `app` runs no DM history session. Its peer's session can return first: the peer
+/// reads this side's stream end, while this side still reads the peer's and then records.
+async fn sessions_returned(app: &HubApp) {
+    tokio::time::timeout(Duration::from_secs(30), app.dm_history_sessions.wait_idle())
+        .await
+        .expect("the served session returned");
+}
+
 fn slots(copy: &SubmittedCopy) -> Vec<(DeviceId, u32)> {
     let mut slots = copy
         .envelope
@@ -1230,6 +1238,7 @@ async fn session_records_want_cursors_and_converged_heads_as_confirmations() {
         .await,
         Err(DmHistoryError::BudgetExhausted(_))
     ));
+    sessions_returned(&sibling).await;
     assert_eq!(held(&author, author_log, 1), 64);
     assert_eq!(
         sibling
@@ -1252,6 +1261,9 @@ async fn session_records_want_cursors_and_converged_heads_as_confirmations() {
     .await
     .unwrap();
     assert!(report.converged);
+    // The sibling records its own side once it read the author's stream end, which can be after
+    // the author's session returned.
+    sessions_returned(&sibling).await;
     // The author's head as the session began (session 1 appended the sibling's DM to it), and
     // the sibling's (the author's DMs it copied in session 1): each is the other's durable cursor.
     let author_head = author.store().message_archive().history_log().unwrap().1;
