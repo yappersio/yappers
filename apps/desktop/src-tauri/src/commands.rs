@@ -1623,6 +1623,10 @@ mod tests {
         assert_eq!(
             capability["permissions"],
             serde_json::json!([
+                // Signed updates: check, close the update resource, relaunch after install.
+                "updater:allow-check",
+                "core:resources:allow-close",
+                "process:allow-restart",
                 "core:event:allow-listen",
                 "core:event:allow-unlisten",
                 "core:image:allow-new",
