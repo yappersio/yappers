@@ -309,9 +309,12 @@ impl AccountNetworkSupervisor {
         supervisor.runtime = Some(runtime);
         supervisor.start_pending_cleanup();
         supervisor.schedule_refresh_retry();
-        // Plan slice FF1: codes kept from an earlier run are republished.
-        // R-NET-4: optional; the network runs without them.
-        if supervisor.app.short_codes().has_codes().unwrap_or(false)
+        // Plan slice FF1: codes kept from an earlier run are republished,
+        // and on a public network the short friend code is readied before
+        // anyone asks for it (the republisher's first pass). R-NET-4:
+        // optional; the network runs without them.
+        let readies_friend_code = supervisor.mode != EndpointMode::LocalOnly;
+        if (readies_friend_code || supervisor.app.short_codes().has_codes().unwrap_or(false))
             && let Err(error) = supervisor.short_code_registry()
         {
             tracing::warn!(?error, "account network: short codes are not republished");

@@ -376,6 +376,29 @@ pub(crate) fn friend_invite_of_card(
     }
 }
 
+/// The friend invite the friend codes stand for (`crate::short_codes`): of
+/// `card` without its device route, signed by `device`. The route lives ten
+/// minutes and is renewed every few while a code lives a day, so in a code
+/// it would soon be stale and, followed, would publish the code again at
+/// every renewal; a request through the code dials the device by its
+/// endpoint id and falls back to the mailbox the card names. Without the
+/// route a one-device account's code takes two records instead of three. A
+/// card still too large goes without its proof too, as
+/// [`friend_invite_of_card`] makes it.
+pub(crate) fn code_invite_of_card(
+    card: &HubCard,
+    device: &DeviceKeyBundle,
+) -> Result<FriendInvite, AccountFriendControlError> {
+    if card.unsigned.route.is_none() {
+        return friend_invite_of_card(card, device);
+    }
+    let routeless = device.sign_hub_card(HubCardUnsigned {
+        route: None,
+        ..card.unsigned.clone()
+    })?;
+    friend_invite_of_card(&routeless, device)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AccountFriendControlError {
     #[error("friend operation failed ({operation}) and account network refresh failed ({refresh})")]

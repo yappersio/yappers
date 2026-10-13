@@ -53,4 +53,7 @@ hub-crypto = { workspace = true, features = ["internal-test-hooks"] }
 hub-room = { workspace = true, features = ["fold-oracle"] }
 # Tests compare persisted-row fingerprints, which only this feature compiles.
 hub-store = { workspace = true, features = ["test-support"] }
+# Tests time short codes against a simulated pkarr relay with our relay's
+# limit on writes, which only this feature compiles.
+hub-net = { workspace = true, features = ["test-support"] }
 tracing-subscriber.workspace = true

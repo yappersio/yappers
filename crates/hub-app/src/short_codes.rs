@@ -41,7 +41,23 @@
 //! keeps the codes standing for it, publishing them at once when it, or the
 //! display name, changed. A new mailbox, device or manifest reaches senders
 //! without the owner opening their code again, and an old mailbox is not
-//! left to its grace.
+//! left to its grace. The invite is the card without its device route
+//! (`crate::account_friendship::code_invite_of_card`), so the route's
+//! renewal every few minutes changes nothing a code stands for.
+//!
+//! ## Showing a friend code soon
+//!
+//! The operator's pkarr relay takes two writes from one address at once,
+//! then one every four seconds, and a code is two records or more. So a
+//! code asked for is published alone, the other one following in the
+//! background (`crate::AccountShortCodeClient`); a code the registry took
+//! as it stands within [`FRIEND_CODE_HELD_FOR_MS`] is not published again
+//! when asked for, which the device notes in `short-codes-held.v1` so it
+//! holds across restarts; one publish of each code runs at a time, so an
+//! ask during the republisher's publish waits for it rather than writing
+//! again; and on a public network the republisher's first pass makes and
+//! publishes the short code before anyone asks, which Home would ask for at
+//! once anyway.
 //!
 //! ## The work asked of strangers
 //!
@@ -63,7 +79,8 @@
 //! codes with their ticket and expiry. A Space code lives at most
 //! [`SHORT_CODE_MAX_LIFETIME_MS`]. The republisher
 //! ([`spawn_short_code_republisher`]) publishes every kept code again every
-//! [`SHORT_CODE_REPUBLISH_EVERY`] and forgets a Space code once it expires.
+//! [`SHORT_CODE_REPUBLISH_EVERY`], a friend code only when the registry did
+//! not take it within that time, and forgets a Space code once it expires.
 //! Failed passes retry after one second, backing off to one minute. A code
 //! nobody republishes lapses at the relay. Rotating a friend code keeps only
 //! the new one, and revoking a Space code, or cancelling the invite it
@@ -104,7 +121,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     AccountFriendControlError, AccountShortCodeError, HubApp,
-    account_friendship::friend_invite_of_card,
+    account_friendship::code_invite_of_card,
     friend_request_policy::WORK_LEVEL_CHECK_EVERY,
     scoped_invite_link::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink},
     scoped_join_link::{SCOPED_JOIN_LINK_PREFIX, ScopedJoinLink},
@@ -133,6 +150,17 @@ const SHORT_CODE_RETRY_INITIAL: Duration = Duration::from_secs(1);
 const SHORT_CODE_RETRY_MAX: Duration = Duration::from_secs(60);
 /// The file the kept codes live in, in the data directory.
 const BOOK_FILE: &str = "short-codes.v2";
+/// How long a friend code's records, once published, are taken as held by
+/// the registry when the code is asked for: the operator's pkarr relay keeps
+/// a record for days, so a code published within the last day is handed out
+/// at once instead of being published again.
+const FRIEND_CODE_HELD_FOR_MS: u64 = 24 * 60 * 60 * 1_000;
+/// The file the held friend codes are noted in, in the data directory.
+const HELD_FILE: &str = "short-codes-held.v1";
+const HELD_MAGIC: &[u8; 6] = b"hubsh1";
+/// The held-codes file: the magic, then for each friend code a flag, the
+/// fingerprint and when it was published.
+const HELD_BYTES: usize = HELD_MAGIC.len() + 2 * (1 + 32 + 8);
 const BOOK_MAGIC: &[u8; 6] = b"hubsc2";
 /// A kept short code's bytes: the code, its secret and its expiry.
 const KEPT_SHORT_BYTES: usize = SHORT_CODE_CHARS + SHORT_CODE_SECRET_BYTES + 8;
@@ -210,6 +238,34 @@ struct ShortCodeBook {
     space: Vec<KeptSpaceCode>,
 }
 
+/// One of the two friend codes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FriendCodeForm {
+    /// The short friend code, `XXXXX-XXXXX`.
+    Short,
+    /// The permanent friend code, `hubcode1:...`.
+    Permanent,
+}
+
+impl FriendCodeForm {
+    const BOTH: [Self; 2] = [Self::Short, Self::Permanent];
+
+    const fn index(self) -> usize {
+        match self {
+            Self::Short => 0,
+            Self::Permanent => 1,
+        }
+    }
+}
+
+/// A friend code's records the registry took: what they carried
+/// ([`friend_fingerprint`]) and when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HeldRecords {
+    fingerprint: [u8; 32],
+    published_at_ms: u64,
+}
+
 /// A kept code the republisher can retry on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeptKey {
@@ -225,6 +281,11 @@ enum KeptKey {
 pub(crate) struct ShortCodeState {
     book: Mutex<Option<ShortCodeBook>>,
     registry: Mutex<Option<Arc<dyn ShortCodeRegistry>>>,
+    /// What the registry holds of each friend code, read from disk once.
+    held: Mutex<Option<[Option<HeldRecords>; 2]>>,
+    /// One publish of each friend code at a time: a second publish of the
+    /// same code waits for the first and then finds it held.
+    lanes: [tokio::sync::Mutex<()>; 2],
 }
 
 /// What a code stands for, as [`ShortCodes::resolve`] opens it.
@@ -278,6 +339,8 @@ impl<'app> ShortCodes<'app> {
 
     /// The short friend code, with `invite` published under it as of
     /// `now_ms`: the kept code while enough of it is left, else a new one.
+    /// Only the short code is published here; the permanent one, if any,
+    /// follows through [`Self::publish_friend_code`].
     pub async fn friend_code(
         &self,
         registry: &dyn ShortCodeRegistry,
@@ -285,12 +348,18 @@ impl<'app> ShortCodes<'app> {
         now_ms: u64,
     ) -> Result<ShortCode, ShortCodeUseError> {
         let (friend, _) = self
-            .share_friend(registry, invite, now_ms, |friend, publisher| {
-                if friend.short.is_none_or(|short| short.is_due(now_ms)) {
-                    friend.short = Some(new_friend_short(publisher, now_ms)?);
-                }
-                Ok(())
-            })
+            .share_friend(
+                registry,
+                invite,
+                now_ms,
+                FriendCodeForm::Short,
+                |friend, publisher| {
+                    if friend.short.is_none_or(|short| short.is_due(now_ms)) {
+                        friend.short = Some(new_friend_short(publisher, now_ms)?);
+                    }
+                    Ok(())
+                },
+            )
             .await?;
         friend
             .short
@@ -307,10 +376,16 @@ impl<'app> ShortCodes<'app> {
         now_ms: u64,
     ) -> Result<ShortCode, ShortCodeUseError> {
         let (friend, _) = self
-            .share_friend(registry, invite, now_ms, |friend, publisher| {
-                friend.short = Some(new_friend_short(publisher, now_ms)?);
-                Ok(())
-            })
+            .share_friend(
+                registry,
+                invite,
+                now_ms,
+                FriendCodeForm::Short,
+                |friend, publisher| {
+                    friend.short = Some(new_friend_short(publisher, now_ms)?);
+                    Ok(())
+                },
+            )
             .await?;
         friend
             .short
@@ -319,7 +394,8 @@ impl<'app> ShortCodes<'app> {
     }
 
     /// The permanent friend code, with `invite` published under it: the
-    /// kept code, else a new one.
+    /// kept code, else a new one. Only the permanent code is published here;
+    /// the short one, if any, follows through [`Self::publish_friend_code`].
     pub async fn permanent_friend_code(
         &self,
         registry: &dyn ShortCodeRegistry,
@@ -327,12 +403,18 @@ impl<'app> ShortCodes<'app> {
         now_ms: u64,
     ) -> Result<PermanentCode, ShortCodeUseError> {
         let (friend, publisher) = self
-            .share_friend(registry, invite, now_ms, |friend, _| {
-                if friend.permanent.is_none() {
-                    friend.permanent = Some(generate_code_secret(&mut OsEntropy)?);
-                }
-                Ok(())
-            })
+            .share_friend(
+                registry,
+                invite,
+                now_ms,
+                FriendCodeForm::Permanent,
+                |friend, _| {
+                    if friend.permanent.is_none() {
+                        friend.permanent = Some(generate_code_secret(&mut OsEntropy)?);
+                    }
+                    Ok(())
+                },
+            )
             .await?;
         permanent_code(&publisher, &friend).ok_or(ShortCodeUseError::Storage)
     }
@@ -346,10 +428,16 @@ impl<'app> ShortCodes<'app> {
         now_ms: u64,
     ) -> Result<PermanentCode, ShortCodeUseError> {
         let (friend, publisher) = self
-            .share_friend(registry, invite, now_ms, |friend, _| {
-                friend.permanent = Some(generate_code_secret(&mut OsEntropy)?);
-                Ok(())
-            })
+            .share_friend(
+                registry,
+                invite,
+                now_ms,
+                FriendCodeForm::Permanent,
+                |friend, _| {
+                    friend.permanent = Some(generate_code_secret(&mut OsEntropy)?);
+                    Ok(())
+                },
+            )
             .await?;
         permanent_code(&publisher, &friend).ok_or(ShortCodeUseError::Storage)
     }
@@ -376,13 +464,19 @@ impl<'app> ShortCodes<'app> {
     }
 
     /// Makes `invite` and the owner's display name what the friend codes
-    /// stand for, has `change` change the codes, publishes them all as of
-    /// `now_ms`, and keeps them once they are published.
+    /// stand for, has `change` change the codes, publishes the `form` code
+    /// as of `now_ms` unless the registry already holds it as it stands, and
+    /// keeps the codes once it is published. An invite that differs from
+    /// the kept one in its card's device route alone leaves the kept one in
+    /// place: that route lives minutes and is renewed every few, a friend
+    /// request falls back to the mailbox the card names, and publishing it
+    /// each time would spend the relay's limit on writes for nothing.
     async fn share_friend(
         &self,
         registry: &dyn ShortCodeRegistry,
         invite: &FriendInvite,
         now_ms: u64,
+        form: FriendCodeForm,
         change: impl FnOnce(&mut FriendCodes, &ShortCodePublisher) -> Result<(), ShortCodeUseError>,
     ) -> Result<(FriendCodes, ShortCodePublisher), ShortCodeUseError> {
         let text = invite
@@ -398,18 +492,218 @@ impl<'app> ShortCodes<'app> {
             permanent: None,
             short: None,
         });
-        friend.ticket = ticket;
+        if !same_invite_but_route(&friend.ticket, &ticket) {
+            friend.ticket = ticket;
+        }
         friend.label = label;
         change(&mut friend, &publisher)?;
         let work_bits = self
             .app
             .friend_request_work_target(invite.card().unsigned.account_id);
-        publish_friend(registry, &publisher, &friend, work_bits, now_ms).await?;
-        self.app
-            .note_friend_request_work_published(work_bits, now_ms);
+        let published = self
+            .publish_friend_form(
+                registry,
+                form,
+                &publisher,
+                &friend,
+                work_bits,
+                now_ms,
+                FRIEND_CODE_HELD_FOR_MS,
+            )
+            .await?;
+        if published {
+            self.app
+                .note_friend_request_work_published(work_bits, now_ms);
+        }
         let kept = friend.clone();
         self.update(|book| book.friend = Some(kept))?;
         Ok((friend, publisher))
+    }
+
+    /// Publishes the kept `form` friend code as of `now_ms` unless the
+    /// registry already holds it as it stands; `false` when there was
+    /// nothing to publish. What follows the code asked for -- the other
+    /// code, after a request -- comes through here.
+    pub(crate) async fn publish_friend_code(
+        &self,
+        registry: &dyn ShortCodeRegistry,
+        form: FriendCodeForm,
+        now_ms: u64,
+    ) -> Result<bool, ShortCodeUseError> {
+        let (publisher, friend) = {
+            let book = self.book()?;
+            let Some(book) = book.as_ref() else {
+                return Ok(false);
+            };
+            match (book.publisher.clone(), book.friend.clone()) {
+                (Some(publisher), Some(friend)) => (publisher, friend),
+                _ => return Ok(false),
+            }
+        };
+        let work_bits = friend_account(&friend)
+            .map_or(0, |account| self.app.friend_request_work_target(account));
+        let published = self
+            .publish_friend_form(
+                registry,
+                form,
+                &publisher,
+                &friend,
+                work_bits,
+                now_ms,
+                FRIEND_CODE_HELD_FOR_MS,
+            )
+            .await?;
+        if published {
+            self.app
+                .note_friend_request_work_published(work_bits, now_ms);
+        }
+        Ok(published)
+    }
+
+    /// Without kept friend codes, makes a short one as of `now_ms`, standing
+    /// for the invite of the account's current HubCard, signed by `device`,
+    /// and keeps it unpublished; `true` when it made one. Home shows the
+    /// short code at every start, so publishing it before anyone asks
+    /// publishes nothing that showing it would not.
+    pub(crate) fn make_friend_code(
+        &self,
+        device: &DeviceKeyBundle,
+        now_ms: u64,
+    ) -> Result<bool, AccountShortCodeError> {
+        if self.has_friend_codes()? {
+            return Ok(false);
+        }
+        let Some(prepared) = self
+            .app
+            .prepared_local_hub_card(now_ms)
+            .map_err(AccountFriendControlError::from)?
+        else {
+            return Ok(false);
+        };
+        let card = prepared.card();
+        if card.unsigned.signer_device_id != device.device_id()
+            || card.unsigned.signer_device_generation != device.generation()
+            || card.unsigned.signer_public_key != device.signing_key().public_key()
+        {
+            return Ok(false);
+        }
+        let text = code_invite_of_card(card, device)?
+            .encode()
+            .map_err(|_| ShortCodeUseError::TicketMalformed)?;
+        let ticket = ticket_binary(ShortTicketKind::FriendInvite, &text)?;
+        let label = self.local_label(card.unsigned.account_id);
+        let publisher = self.publisher()?;
+        let short = new_friend_short(&publisher, now_ms)?;
+        let mut made = false;
+        self.update(|book| {
+            if book.friend.is_none() {
+                book.friend = Some(FriendCodes {
+                    ticket,
+                    label,
+                    permanent: None,
+                    short: Some(short),
+                });
+                made = true;
+            }
+        })?;
+        Ok(made)
+    }
+
+    /// Publishes the `form` code of `friend`, sealed by `publisher` with
+    /// `work_bits` asked of a stranger's request, unless the registry took
+    /// the same records within the last `held_for_ms` (`0`: always);
+    /// `false` when there was nothing to publish. One publish of each code
+    /// runs at a time, so one that waited for another finds it held.
+    #[allow(clippy::too_many_arguments)]
+    async fn publish_friend_form(
+        &self,
+        registry: &dyn ShortCodeRegistry,
+        form: FriendCodeForm,
+        publisher: &ShortCodePublisher,
+        friend: &FriendCodes,
+        work_bits: u8,
+        now_ms: u64,
+        held_for_ms: u64,
+    ) -> Result<bool, ShortCodeUseError> {
+        let Some(fingerprint) = friend_fingerprint(form, publisher, friend, work_bits) else {
+            return Ok(false);
+        };
+        let _lane = self.app.short_code_state().lanes[form.index()].lock().await;
+        let held = self.held()[form.index()];
+        if held.is_some_and(|held| {
+            held.fingerprint == fingerprint
+                && now_ms.saturating_sub(held.published_at_ms) < held_for_ms
+        }) {
+            return Ok(false);
+        }
+        let ticket = ShortTicket {
+            kind: ShortTicketKind::FriendInvite,
+            ticket: &friend.ticket,
+            label: friend.label.as_deref(),
+            expires_at_ms: None,
+            friend_request_work_bits: work_bits,
+        };
+        match form {
+            FriendCodeForm::Short => {
+                let Some(short) = friend.short.filter(|short| short.is_live(now_ms)) else {
+                    return Ok(false);
+                };
+                let ticket = ShortTicket {
+                    expires_at_ms: Some(short.expires_at_ms),
+                    ..ticket
+                };
+                let chunks = seal_short_ticket(
+                    &short.code,
+                    &short.secret,
+                    publisher,
+                    &ticket,
+                    &mut OsEntropy,
+                )?;
+                publish_chunks(registry, |index| short.code.record_seed(index), &chunks).await?;
+            }
+            FriendCodeForm::Permanent => {
+                let Some(code) = permanent_code(publisher, friend) else {
+                    return Ok(false);
+                };
+                let chunks = seal_permanent_ticket(&code, publisher, &ticket, &mut OsEntropy)?;
+                publish_chunks(registry, |index| code.record_seed(index), &chunks).await?;
+            }
+        }
+        self.note_held(
+            form,
+            HeldRecords {
+                fingerprint,
+                published_at_ms: now_ms,
+            },
+        );
+        Ok(true)
+    }
+
+    /// What the registry holds of each friend code, as last noted.
+    fn held(&self) -> [Option<HeldRecords>; 2] {
+        let mut held = self
+            .app
+            .short_code_state()
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *held.get_or_insert_with(|| read_held(&self.app.data_dir().join(HELD_FILE)))
+    }
+
+    /// Notes that the registry took `form`'s `records`, on disk too; a
+    /// failed write only costs a publish after the next start.
+    fn note_held(&self, form: FriendCodeForm, records: HeldRecords) {
+        let mut held = self
+            .app
+            .short_code_state()
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entries = held.get_or_insert_with(|| read_held(&self.app.data_dir().join(HELD_FILE)));
+        entries[form.index()] = Some(records);
+        if write_held(&self.app.data_dir().join(HELD_FILE), entries).is_err() {
+            tracing::warn!("short codes: the held friend codes could not be noted on disk");
+        }
     }
 
     /// This device's publisher key: the kept one, else a new one, kept.
@@ -641,11 +935,16 @@ impl<'app> ShortCodes<'app> {
         {
             return Ok(false);
         }
-        let text = friend_invite_of_card(card, device)?
+        let text = code_invite_of_card(card, device)?
             .encode()
             .map_err(|_| ShortCodeUseError::TicketMalformed)?;
         let ticket = ticket_binary(ShortTicketKind::FriendInvite, &text)?;
         let label = self.local_label(card.unsigned.account_id);
+        let ticket = if same_invite_but_route(&kept.ticket, &ticket) {
+            kept.ticket.clone()
+        } else {
+            ticket
+        };
         if kept.ticket == ticket && kept.label == label {
             return Ok(false);
         }
@@ -711,16 +1010,20 @@ impl<'app> ShortCodes<'app> {
         registry: &dyn ShortCodeRegistry,
         now_ms: u64,
     ) -> Result<ShortCodeRepublishReport, ShortCodeUseError> {
-        self.republish_selected(registry, now_ms, None)
+        self.republish_selected(registry, now_ms, None, 0)
             .await
             .map(|(report, _)| report)
     }
 
+    /// [`Self::republish`] of the codes in `only` (all without), leaving
+    /// out a friend code the registry took as it stands within the last
+    /// `held_for_ms`.
     async fn republish_selected(
         &self,
         registry: &dyn ShortCodeRegistry,
         now_ms: u64,
         only: Option<&[KeptKey]>,
+        held_for_ms: u64,
     ) -> Result<(ShortCodeRepublishReport, Vec<KeptKey>), ShortCodeUseError> {
         let selected = |key: KeptKey| only.is_none_or(|keys| keys.contains(&key));
         let mut report = ShortCodeRepublishReport::default();
@@ -766,17 +1069,38 @@ impl<'app> ShortCodes<'app> {
         if let Some(friend) = &friend {
             let work_bits = friend_account(friend)
                 .map_or(0, |account| self.app.friend_request_work_target(account));
-            match publish_friend(registry, &publisher, friend, work_bits, now_ms).await {
-                Ok(published) => {
-                    report.published += published;
-                    self.app
-                        .note_friend_request_work_published(work_bits, now_ms);
+            let mut failed = false;
+            // The short code first: it is the one Home shows.
+            for form in FriendCodeForm::BOTH {
+                let published = self
+                    .publish_friend_form(
+                        registry,
+                        form,
+                        &publisher,
+                        friend,
+                        work_bits,
+                        now_ms,
+                        held_for_ms,
+                    )
+                    .await;
+                match published {
+                    Ok(published) => report.published += usize::from(published),
+                    Err(error) => {
+                        tracing::warn!(
+                            ?error,
+                            ?form,
+                            "short codes: a friend code republish failed"
+                        );
+                        failed = true;
+                    }
                 }
-                Err(error) => {
-                    tracing::warn!(?error, "short codes: a friend code republish failed");
-                    report.failed += 1;
-                    failed_keys.push(KeptKey::Friend);
-                }
+            }
+            if failed {
+                report.failed += 1;
+                failed_keys.push(KeptKey::Friend);
+            } else {
+                self.app
+                    .note_friend_request_work_published(work_bits, now_ms);
             }
         }
         for kept in &space {
@@ -886,49 +1210,117 @@ fn friend_account(friend: &FriendCodes) -> Option<AccountId> {
         .map(|invite| invite.card().unsigned.account_id)
 }
 
-/// Publishes the friend codes in `friend`, sealed afresh by `publisher`
-/// with `work_bits` asked of a stranger's request: the short code while it
-/// lives at `now_ms`, and the permanent code; returns how many codes it
-/// published.
-async fn publish_friend(
-    registry: &dyn ShortCodeRegistry,
+/// What `form`'s records carry for `friend`, sealed by `publisher` with
+/// `work_bits`: the code and what it stands for, hashed; `None` without that
+/// code. The records themselves differ at every seal (a fresh nonce), so
+/// this is what tells whether the registry holds the code as it stands.
+fn friend_fingerprint(
+    form: FriendCodeForm,
     publisher: &ShortCodePublisher,
     friend: &FriendCodes,
     work_bits: u8,
-    now_ms: u64,
-) -> Result<usize, ShortCodeUseError> {
-    let mut published = 0;
-    if let Some(short) = friend.short.filter(|short| short.is_live(now_ms)) {
-        let ticket = ShortTicket {
-            kind: ShortTicketKind::FriendInvite,
-            ticket: &friend.ticket,
-            label: friend.label.as_deref(),
-            expires_at_ms: Some(short.expires_at_ms),
-            friend_request_work_bits: work_bits,
-        };
-        let chunks = seal_short_ticket(
-            &short.code,
-            &short.secret,
-            publisher,
-            &ticket,
-            &mut OsEntropy,
-        )?;
-        publish_chunks(registry, |index| short.code.record_seed(index), &chunks).await?;
-        published += 1;
+) -> Option<[u8; 32]> {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.short-codes.held.v1");
+    match form {
+        FriendCodeForm::Short => {
+            let short = friend.short?;
+            hasher.update(b"short");
+            hasher.update(short.code.as_str().as_bytes());
+            hasher.update(&short.expires_at_ms.to_be_bytes());
+        }
+        FriendCodeForm::Permanent => {
+            hasher.update(b"permanent");
+            hasher.update(permanent_code(publisher, friend)?.encode().as_bytes());
+        }
     }
-    if let Some(code) = permanent_code(publisher, friend) {
-        let ticket = ShortTicket {
-            kind: ShortTicketKind::FriendInvite,
-            ticket: &friend.ticket,
-            label: friend.label.as_deref(),
-            expires_at_ms: None,
-            friend_request_work_bits: work_bits,
-        };
-        let chunks = seal_permanent_ticket(&code, publisher, &ticket, &mut OsEntropy)?;
-        publish_chunks(registry, |index| code.record_seed(index), &chunks).await?;
-        published += 1;
+    hasher.update(
+        &u64::try_from(friend.ticket.len())
+            .unwrap_or(u64::MAX)
+            .to_be_bytes(),
+    );
+    hasher.update(&friend.ticket);
+    match &friend.label {
+        Some(label) => {
+            hasher.update(&[1]);
+            hasher.update(&u64::try_from(label.len()).unwrap_or(u64::MAX).to_be_bytes());
+            hasher.update(label.as_bytes());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
     }
-    Ok(published)
+    hasher.update(&[work_bits]);
+    Some(*hasher.finalize().as_bytes())
+}
+
+/// Whether the friend invites in the tickets `kept` and `fresh` differ in
+/// their card's device route alone (see `ShortCodes::share_friend`).
+fn same_invite_but_route(kept: &[u8], fresh: &[u8]) -> bool {
+    let card = |ticket: &[u8]| {
+        FriendInvite::parse(&ticket_text(ShortTicketKind::FriendInvite, ticket))
+            .ok()
+            .map(|invite| hub_core::hub_card::HubCardUnsigned {
+                route: None,
+                ..invite.card().unsigned.clone()
+            })
+    };
+    match (card(kept), card(fresh)) {
+        (Some(kept), Some(fresh)) => kept == fresh,
+        _ => false,
+    }
+}
+
+/// The held friend codes noted at `path`; none when it is missing or
+/// unreadable, which only costs a publish.
+fn read_held(path: &std::path::Path) -> [Option<HeldRecords>; 2] {
+    let Ok(bytes) = std::fs::read(path) else {
+        return [None, None];
+    };
+    if bytes.len() != HELD_BYTES || !bytes.starts_with(HELD_MAGIC) {
+        return [None, None];
+    }
+    let mut held = [None, None];
+    for (slot, entry) in held
+        .iter_mut()
+        .zip(bytes[HELD_MAGIC.len()..].chunks_exact(1 + 32 + 8))
+    {
+        if entry[0] == 1 {
+            let mut fingerprint = [0; 32];
+            fingerprint.copy_from_slice(&entry[1..33]);
+            let mut at = [0; 8];
+            at.copy_from_slice(&entry[33..]);
+            *slot = Some(HeldRecords {
+                fingerprint,
+                published_at_ms: u64::from_be_bytes(at),
+            });
+        }
+    }
+    held
+}
+
+fn write_held(
+    path: &std::path::Path,
+    held: &[Option<HeldRecords>; 2],
+) -> Result<(), ShortCodeUseError> {
+    let mut bytes = HELD_MAGIC.to_vec();
+    for entry in held {
+        match entry {
+            Some(records) => {
+                bytes.push(1);
+                bytes.extend_from_slice(&records.fingerprint);
+                bytes.extend_from_slice(&records.published_at_ms.to_be_bytes());
+            }
+            None => bytes.extend_from_slice(&[0; 1 + 32 + 8]),
+        }
+    }
+    let directory = path.parent().ok_or(ShortCodeUseError::Storage)?;
+    let mut file =
+        tempfile::NamedTempFile::new_in(directory).map_err(|_| ShortCodeUseError::Storage)?;
+    file.write_all(&bytes)
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(|_| ShortCodeUseError::Storage)?;
+    file.persist(path).map_err(|_| ShortCodeUseError::Storage)?;
+    Ok(())
 }
 
 /// Publishes the Space code `kept`, sealed afresh by `publisher`.
@@ -1317,6 +1709,11 @@ async fn republish_pass(
         failed_keys: Vec::new(),
         retry_all: false,
     };
+    // A pass of every code readies the short friend code before anyone asks
+    // for it; the pass then publishes it first.
+    if every_code && let Err(error) = codes.make_friend_code(device, now_ms) {
+        tracing::warn!(?error, "short codes: no friend code could be made ahead");
+    }
     let followed = match codes.follow_current_card(device, now_ms) {
         Ok(changed) => changed,
         Err(error) => {
@@ -1332,11 +1729,19 @@ async fn republish_pass(
         }
     };
     let work_changed = !every_code && matches!(codes.friend_work_changed(), Ok(true));
+    let held_for_ms = u64::try_from(SHORT_CODE_REPUBLISH_EVERY.as_millis()).unwrap_or(u64::MAX);
     let republished = if every_code {
-        codes.republish_selected(registry, now_ms, only).await
+        codes
+            .republish_selected(registry, now_ms, only, held_for_ms)
+            .await
     } else if followed || work_changed {
         codes
-            .republish_selected(registry, now_ms, Some([KeptKey::Friend].as_slice()))
+            .republish_selected(
+                registry,
+                now_ms,
+                Some([KeptKey::Friend].as_slice()),
+                held_for_ms,
+            )
             .await
     } else {
         Ok((ShortCodeRepublishReport::default(), Vec::new()))

@@ -421,6 +421,12 @@ impl LocalAccount {
     fn invite(&self) -> FriendInvite {
         FriendInvite::new(self.card.clone()).expect("the card fits a friend invite")
     }
+
+    /// The invite the friend codes stand for, as the account network makes
+    /// it: the card without its device route.
+    fn code_invite(&self) -> FriendInvite {
+        crate::account_friendship::code_invite_of_card(&self.card, &self.device).unwrap()
+    }
 }
 
 /// A `hubjoin1:` link text for a Space of room id `room`.
@@ -1481,4 +1487,269 @@ fn the_republish_cadences_fit_the_pkarr_relays_write_limit() {
         code_writes + address_writes < limit,
         "{code_writes} + {address_writes} writes/s against {limit}"
     );
+}
+
+/// `local_account`'s card as a running device makes it: with its device
+/// route (two IPv4 and two IPv6 addresses, sorted, and our relay, issued at
+/// `route_issued_at_ms`) and the mailbox's addresses and relay.
+fn running_card(
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+    authority: &CurrentManifestAuthority,
+    marker: u8,
+    route_issued_at_ms: u64,
+) -> HubCard {
+    use hub_core::manifest::{
+        DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, DirectRouteAddress,
+    };
+    let relays = || {
+        RelayUrls::new(vec![
+            BoundedString::new("https://relay.example.net/".to_owned()).unwrap(),
+        ])
+        .unwrap()
+    };
+    let route = device
+        .sign_device_route(DeviceRouteUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            route_generation: route_issued_at_ms,
+            issued_at_ms: route_issued_at_ms,
+            expires_at_ms: route_issued_at_ms + 600_000,
+            hint_mode: DeviceRouteHintMode::DIRECT_AND_RELAY,
+            direct_addresses: DeviceRouteDirectAddresses::new(vec![
+                DirectRouteAddress::Ipv4 {
+                    octets: [88, 230, 14, 7],
+                    port: 52_413,
+                },
+                DirectRouteAddress::Ipv4 {
+                    octets: [192, 168, 1, 23],
+                    port: 52_413,
+                },
+                DirectRouteAddress::Ipv6 {
+                    octets: [
+                        0x2a, 0x02, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x34,
+                    ],
+                    port: 52_414,
+                },
+                DirectRouteAddress::Ipv6 {
+                    octets: [
+                        0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x1a, 0x2b, 0, 0, 0, 0, 0x3c, 0x4d,
+                    ],
+                    port: 52_414,
+                },
+            ])
+            .unwrap(),
+            relay_urls: relays(),
+        })
+        .unwrap();
+    let card = hub_card(account_id, device, authority, marker);
+    device
+        .sign_hub_card(HubCardUnsigned {
+            route: Some(route),
+            mailbox_service_direct_addresses: DirectAddresses::new(vec![
+                BoundedString::new("203.0.113.10:7843".to_owned()).unwrap(),
+                BoundedString::new("[2a0a:4cc0:1:1c7::1]:7843".to_owned()).unwrap(),
+            ])
+            .unwrap(),
+            mailbox_service_relay_urls: relays(),
+            ..card.unsigned
+        })
+        .unwrap()
+}
+
+/// `local_account` with [`running_card`] in place of its plain card.
+async fn running_account(words: &str, password_text: &str, marker: u8) -> LocalAccount {
+    let fixture = AccountFixture::new(words, marker);
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_initial_account(&app, &fixture, words, password_text, marker);
+    let account_id = fixture.root.account_id();
+    let device = Arc::new(fixture.device);
+    let authority = app.current_manifest_authority(account_id).unwrap();
+    let card = running_card(account_id, &device, &authority, marker, NOW_MS - 1_000);
+    app.install_local_hub_card(&card, NOW_MS).unwrap();
+    LocalAccount {
+        directory,
+        app,
+        account_id,
+        device,
+        authority,
+        card,
+    }
+}
+
+/// How long after the network comes up a fresh account's short friend code
+/// shows when asked for, against our pkarr relay as iroh-dns-server limits
+/// it (two writes from one address at once, then one per four seconds), the
+/// address record having taken one write as the network came up; with the
+/// republisher readying the code for `readied_for` first, when given. Also
+/// how many records the code took.
+async fn time_a_fresh_friend_code(
+    marker: u8,
+    readied_for: Option<std::time::Duration>,
+) -> (std::time::Duration, usize) {
+    use hub_net::short_code_registry::{PkarrShortCodeRegistry, test_support::SimulatedRelay};
+
+    let alice = running_account(ALICE_WORDS, "timed-friend-code", marker).await;
+    let relay = SimulatedRelay::limited();
+    let registry = Arc::new(PkarrShortCodeRegistry::over_simulated(&[&relay]));
+    let up = tokio::time::Instant::now();
+    assert!(relay.other_write(), "the address record went out");
+    if let Some(readied_for) = readied_for {
+        let app = Arc::clone(&alice.app);
+        let device = Arc::clone(&alice.device);
+        let registry = Arc::clone(&registry);
+        // The republisher's first pass, as the network comes up.
+        tokio::spawn(async move {
+            super::republish_pass(&app, registry.as_ref(), &device, true, None, NOW_MS).await;
+        });
+        tokio::time::sleep(readied_for).await;
+    }
+    let code = alice
+        .app
+        .short_codes()
+        .friend_code(registry.as_ref(), &alice.code_invite(), NOW_MS)
+        .await
+        .unwrap();
+    let shown = up.elapsed();
+    assert_eq!(
+        alice.app.short_codes().current_friend_code(NOW_MS),
+        Ok(Some(code))
+    );
+    (shown, relay.taken().len())
+}
+
+/// Measured on the simulated relay: a fresh account's code (two records,
+/// one fewer than with its device route) shows one refill after the network
+/// came up when asked for at once, the address record having taken one of
+/// the two writes at once, and at once when the republisher readied it for
+/// five seconds first; a returning account's code, which the relay still
+/// holds from an earlier run, shows at once and costs no write.
+#[tokio::test(start_paused = true)]
+async fn a_friend_code_shows_within_seconds_of_the_network_coming_up() {
+    use hub_net::short_code_registry::{PkarrShortCodeRegistry, test_support::SimulatedRelay};
+
+    let (asked_at_once, records) = time_a_fresh_friend_code(101, None).await;
+    let (asked_after_five, _) =
+        time_a_fresh_friend_code(102, Some(std::time::Duration::from_secs(5))).await;
+    println!(
+        "friend code: {records} records; shown {asked_at_once:?} after the network came up when \
+         asked at once, {asked_after_five:?} when asked 5 s later with the code readied"
+    );
+    assert_eq!(records, 2);
+    assert!(
+        asked_at_once <= std::time::Duration::from_secs(5),
+        "{asked_at_once:?}"
+    );
+    assert_eq!(asked_after_five, std::time::Duration::from_secs(5));
+
+    // A returning account: the code went out in an earlier run.
+    let alice = running_account(ALICE_WORDS, "returning-friend-code", 103).await;
+    let first = SimulatedRelay::limited();
+    let code = alice
+        .app
+        .short_codes()
+        .friend_code(
+            &PkarrShortCodeRegistry::over_simulated(&[&first]),
+            &alice.code_invite(),
+            NOW_MS,
+        )
+        .await
+        .unwrap();
+    let invite = alice.code_invite();
+    let LocalAccount { directory, app, .. } = alice;
+    drop(app);
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    let relay = SimulatedRelay::limited();
+    let registry = PkarrShortCodeRegistry::over_simulated(&[&relay]);
+    let up = tokio::time::Instant::now();
+    let later = NOW_MS + 3 * 60 * 60 * 1_000;
+    assert_eq!(
+        reopened
+            .short_codes()
+            .friend_code(&registry, &invite, later)
+            .await,
+        Ok(code)
+    );
+    assert_eq!(up.elapsed(), std::time::Duration::ZERO);
+    assert!(relay.taken().is_empty(), "the relay still held it");
+}
+
+/// The code asked for goes out first and alone; the other one follows
+/// through `publish_friend_code`, and a second ask, or an invite whose card
+/// differs in its device route alone, publishes nothing again.
+#[tokio::test(start_paused = true)]
+async fn the_asked_for_friend_code_goes_out_first_and_alone() {
+    use hub_net::short_code_registry::{
+        PkarrShortCodeRegistry,
+        test_support::{Health, SimulatedRelay},
+    };
+
+    let alice = running_account(ALICE_WORDS, "friend-code-first", 104).await;
+    let relay = SimulatedRelay::new(Health::Up);
+    let registry = PkarrShortCodeRegistry::over_simulated(&[&relay]);
+    let codes = alice.app.short_codes();
+    let permanent = codes
+        .permanent_friend_code(&registry, &alice.invite(), NOW_MS)
+        .await
+        .unwrap();
+    let permanent_records = relay.taken().len();
+    let short = codes
+        .friend_code(&registry, &alice.invite(), NOW_MS)
+        .await
+        .unwrap();
+    let short_records = relay.taken().len() - permanent_records;
+    assert!(short_records > 0);
+    for index in 0..short_records {
+        assert!(
+            relay
+                .holds(&short.record_seed(u8::try_from(index).unwrap()))
+                .is_some()
+        );
+    }
+
+    // Asked again, and with a renewed device route: nothing to publish.
+    let renewed = running_card(
+        alice.account_id,
+        &alice.device,
+        &alice.authority,
+        104,
+        NOW_MS + 240_000,
+    );
+    assert_ne!(renewed, alice.card);
+    assert_eq!(
+        codes
+            .friend_code(
+                &registry,
+                &FriendInvite::new(renewed).unwrap(),
+                NOW_MS + 240_000
+            )
+            .await,
+        Ok(short)
+    );
+    assert_eq!(
+        codes
+            .permanent_friend_code(&registry, &alice.invite(), NOW_MS)
+            .await,
+        Ok(permanent)
+    );
+    assert_eq!(relay.taken().len(), permanent_records + short_records);
+
+    // A changed display name changes what both codes stand for: asking for
+    // the short one publishes it alone, and the permanent one follows.
+    name_profile(&alice, "Alice");
+    codes
+        .friend_code(&registry, &alice.invite(), NOW_MS)
+        .await
+        .unwrap();
+    assert_eq!(relay.taken().len(), permanent_records + 2 * short_records);
+    assert_eq!(
+        codes
+            .publish_friend_code(&registry, super::FriendCodeForm::Permanent, NOW_MS)
+            .await,
+        Ok(true)
+    );
+    assert_eq!(relay.taken().len(), 2 * (permanent_records + short_records));
 }
