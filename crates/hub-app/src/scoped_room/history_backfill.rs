@@ -688,11 +688,6 @@ impl Book {
         if selected.session != id || selected.topic != page.topic {
             return Ok(false);
         }
-        if page.ext.request_nonce.is_none() {
-            drop(rooms);
-            self.unsupported(room_id, id);
-            return Ok(false);
-        }
         if page.ext.request_nonce != Some(selected.nonce) || room.held.is_some() {
             return Ok(false);
         }

@@ -538,23 +538,6 @@ impl GovernanceEvaluator {
             .ok_or(GovernanceWait::Dependency)
     }
 
-    /// Explicitly enriches a legacy digest's missing member count. No load path calls this.
-    pub fn enrich_checkpoint_member_count(
-        &mut self,
-        operation: RoomOperationId,
-    ) -> Result<u32, GovernanceWait> {
-        let cached = self.prepare_member_count_summary(operation)?;
-        let node = self
-            .graph
-            .get(operation)
-            .ok_or(GovernanceWait::Missing(vec![operation]))?;
-        if let Some(mut digest) = self.graph.nodes[node].digest.take() {
-            digest.members = Some(cached.members);
-            let _ = self.graph.nodes[node].digest.set(digest);
-        }
-        Ok(cached.members)
-    }
-
     #[doc(hidden)]
     /// Completed bounded parent-map recounts and ancestry-walk recount attempts.
     /// Validated scalar cache hits do not recount and do not increment this metric.

@@ -2686,72 +2686,6 @@ fn pin_permission_is_independent_from_delete_others_and_preflight_authors_nothin
     );
 }
 
-#[test]
-fn old_six_need_rows_are_version_checked_before_decode_and_rebuilt_from_unchanged_signed_originals()
-{
-    fn six_need(raw: &[u8]) -> Vec<u8> {
-        let magic = b"lane-profile-v3\0";
-        assert_eq!(&raw[..16], magic);
-        let body = &raw[16..];
-        let at = body.windows(16).position(|bytes| bytes == magic).unwrap();
-        let mut old = body[..at].to_vec();
-        let rest = &body[at + 16..];
-        let count = u32::from_be_bytes(rest[..4].try_into().unwrap());
-        old.extend(&rest[..4]);
-        let mut offset = 4;
-        for _ in 0..count {
-            old.extend(&rest[offset..offset + 8]);
-            offset += 8;
-            let reach = &rest[offset..offset + 14];
-            offset += 14;
-            old.extend(&reach[..8]);
-            old.extend(&reach[10..]);
-            let held = &rest[offset..offset + 7];
-            offset += 7;
-            old.extend(&held[..4]);
-            old.extend(&held[5..]);
-        }
-        old.extend(&rest[offset..]);
-        old
-    }
-    let owner = TestAccount::create("7f-v2-owner");
-    let member = TestAccount::create("7f-v2-member");
-    let (room, channel) = room_with_member(&owner, &member, &[]);
-    let message = send(&owner, room, channel, "retained original", 1_100);
-    let originals = lane_operations_of(&owner, room, channel, owner.account_id());
-    let store = owner.app.store();
-    let before = index::index_rows(store).unwrap();
-    let mut delta = hub_store::RoomScopedIndexDelta::for_room(room);
-    for ((table, key), raw) in &before {
-        if *table == RoomScopedIndexTable::Chains {
-            delta.put(*table, key, &six_need(raw));
-        }
-    }
-    let mut meta = 2_u32.to_be_bytes().to_vec();
-    meta.extend(0_u64.to_be_bytes());
-    delta.put(RoomScopedIndexTable::IndexMeta, room.as_bytes(), &meta);
-    store.commit_room_scoped_index(&delta).unwrap();
-    assert!(!index::index_ready(store, room));
-    assert!(
-        matches!(
-            index::listed_message(&owner.app, room, channel, message.message_id),
-            Err(super::ScopedRoomError::Pending { .. })
-        ),
-        "old arrays must not be reinterpreted as seven slots"
-    );
-    finish_index_upgrade(&owner.app, room);
-    assert!(index::index_ready(store, room));
-    assert_eq!(
-        lane_operations_of(&owner, room, channel, owner.account_id()),
-        originals
-    );
-    assert_eq!(
-        index::index_rows(store).unwrap(),
-        before,
-        "explicit derived-version rebuild restores the current rows"
-    );
-}
-
 /// Drives distinct owned transactions, preserving every old rebuild assertion.
 fn finish_index_upgrade(app: &Arc<HubApp>, room: RoomId) {
     let owner = app.scoped_rooms().room_owner(room).unwrap();
@@ -2777,36 +2711,10 @@ fn finish_index_upgrade(app: &Arc<HubApp>, room: RoomId) {
     panic!("bounded index upgrade did not finish");
 }
 
-fn stamp_v2_for_upgrade(store: &hub_store::Store, room: RoomId) {
+/// Stamps `room`'s content index with a meta row of another version, so the
+/// next read rebuilds it ([`index::reconcile_index_upgrade_chunk`]).
+fn stamp_stale_for_upgrade(store: &hub_store::Store, room: RoomId) {
     let mut delta = hub_store::RoomScopedIndexDelta::for_room(room);
-    for ((table, key), raw) in index::index_rows(store).unwrap() {
-        if table != RoomScopedIndexTable::Chains {
-            continue;
-        }
-        let magic = b"lane-profile-v3\0";
-        assert_eq!(&raw[..16], magic);
-        let body = &raw[16..];
-        let at = body.windows(16).position(|bytes| bytes == magic).unwrap();
-        let mut old = body[..at].to_vec();
-        let rest = &body[at + 16..];
-        let count = u32::from_be_bytes(rest[..4].try_into().unwrap());
-        old.extend(&rest[..4]);
-        let mut offset = 4;
-        for _ in 0..count {
-            old.extend(&rest[offset..offset + 8]);
-            offset += 8;
-            let reach = &rest[offset..offset + 14];
-            offset += 14;
-            old.extend(&reach[..8]);
-            old.extend(&reach[10..]);
-            let held = &rest[offset..offset + 7];
-            offset += 7;
-            old.extend(&held[..4]);
-            old.extend(&held[5..]);
-        }
-        old.extend(&rest[offset..]);
-        delta.put(table, &key, &old);
-    }
     let mut meta = 2_u32.to_be_bytes().to_vec();
     meta.extend(0_u64.to_be_bytes());
     delta.put(RoomScopedIndexTable::IndexMeta, room.as_bytes(), &meta);
@@ -2814,7 +2722,8 @@ fn stamp_v2_for_upgrade(store: &hub_store::Store, room: RoomId) {
 }
 
 #[test]
-fn v2_upgrade_resumes_after_cold_open_and_resets_on_source_change_without_history_vector() {
+fn stale_index_upgrade_resumes_after_cold_open_and_resets_on_source_change_without_history_vector()
+{
     use hub_core::{
         room_permission_controls::RoomPermissionOverrideTarget, room_permissions::RoomPermissions,
     };
@@ -2848,7 +2757,7 @@ fn v2_upgrade_resumes_after_cold_open_and_resets_on_source_change_without_histor
         .store()
         .room_scoped_author_chain_tip(&original_chain)
         .unwrap();
-    stamp_v2_for_upgrade(owner.app.store(), room);
+    stamp_stale_for_upgrade(owner.app.store(), room);
     let lock = owner.app.scoped_rooms().room_owner(room).unwrap();
     for _ in 0..10 {
         let metrics = owner.app.scoped_room_runtime.index_knobs();
@@ -2869,9 +2778,9 @@ fn v2_upgrade_resumes_after_cold_open_and_resets_on_source_change_without_histor
         .unwrap()
         .unwrap();
     // A permission override waits for a ready index while the upgrade runs
-    // (`ensure_index_ready_held`), and so do lane records, whose v2 chain
-    // rows are unreadable until upgraded. A signed Space rename reads no
-    // lane and still moves the source the job was recorded against.
+    // (`ensure_index_ready_held`), and so do lane records. A signed Space
+    // rename reads no lane and still moves the source the job was recorded
+    // against.
     assert!(matches!(
         owner.app.scoped_rooms().set_channel_permission_override(
             owner.device(),
@@ -2966,13 +2875,14 @@ fn v2_upgrade_resumes_after_cold_open_and_resets_on_source_change_without_histor
 }
 
 #[test]
-fn v2_upgrade_with_original_but_missing_derived_chain_stays_pending_without_dropping_bytes() {
+fn stale_index_upgrade_with_original_but_missing_derived_chain_stays_pending_without_dropping_bytes()
+ {
     let owner = TestAccount::create("7f-upgrade-missing-owner");
     let member = TestAccount::create("7f-upgrade-missing-member");
     let (room, channel) = room_with_member(&owner, &member, &[]);
     send(&owner, room, channel, "signed evidence remains", 1_100);
     let originals = lane_operations_of(&owner, room, channel, owner.account_id());
-    stamp_v2_for_upgrade(owner.app.store(), room);
+    stamp_stale_for_upgrade(owner.app.store(), room);
     let rows = index::index_rows(owner.app.store()).unwrap();
     let chain = rows
         .keys()

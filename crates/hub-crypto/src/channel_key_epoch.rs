@@ -52,7 +52,7 @@ const CHANNEL_HISTORY_KEY_COMMITMENT_DOMAIN: &str = "hub.channel-history-key-com
 const CHANNEL_HISTORY_LINK_DOMAIN: &str = "hub.channel-history-link.v1";
 
 /// A channel's current-epoch symmetric key. Sealed once per currently
-/// authorized device by [`crate::seal_channel_epoch_key_grant`]; every
+/// authorized device by [`crate::seal_compact_key_grant`]; every
 /// message's own content key is derived from this key plus that message's
 /// identity by [`derive_channel_message_key`], so no per-message grant is
 /// sealed at all.

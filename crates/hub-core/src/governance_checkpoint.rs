@@ -129,37 +129,35 @@ impl CheckpointEntry {
     }
 }
 
-/// The committed stub entry, independent of untrusted transport details.
-/// v1: tag, operation id, chain ref, sequence, counted newest-loss ids.
-/// v2 appends depth:u32 and ORIGINAL canonical body_bytes:u32, big-endian.
+/// The committed stub entry, independent of untrusted transport details:
+/// tag, operation id, chain ref, sequence, counted newest-loss ids, then
+/// depth:u32 and ORIGINAL canonical body_bytes:u32, big-endian.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckpointStubCommitment {
     pub operation: RoomOperationId,
     pub chain: [u8; 32],
     pub seq: u64,
     pub newest_losses: Vec<RoomOperationId>,
-    pub depth: Option<u32>,
-    pub body_bytes: Option<u32>,
+    pub depth: u32,
+    pub body_bytes: u32,
 }
 
 impl CheckpointStubCommitment {
     #[must_use]
-    pub fn to_entry(&self, version: u8) -> Option<Vec<u8>> {
-        let entry = CheckpointEntry::new(1)
+    pub fn to_entry(&self) -> Vec<u8> {
+        CheckpointEntry::new(1)
             .id(self.operation.as_bytes())
             .id(&self.chain)
             .u64(self.seq)
-            .ids(self.newest_losses.iter());
-        match version {
-            1 => Some(entry.into_bytes()),
-            2 => Some(entry.u32(self.depth?).u32(self.body_bytes?).into_bytes()),
-            _ => None,
-        }
+            .ids(self.newest_losses.iter())
+            .u32(self.depth)
+            .u32(self.body_bytes)
+            .into_bytes()
     }
 
     #[must_use]
-    pub fn from_entry(bytes: &[u8], version: u8) -> Option<Self> {
-        if bytes.first() != Some(&1) || !matches!(version, 1 | 2) {
+    pub fn from_entry(bytes: &[u8]) -> Option<Self> {
+        if bytes.first() != Some(&1) {
             return None;
         }
         let operation = RoomOperationId::from_bytes(bytes.get(1..33)?.try_into().ok()?);
@@ -181,20 +179,16 @@ impl CheckpointStubCommitment {
         {
             return None;
         }
-        let (depth, body_bytes) = match version {
-            1 if bytes.len() == end => (None, None),
-            2 if bytes.len() == end.checked_add(8)? => {
-                let depth = u32::from_be_bytes(bytes.get(end..end + 4)?.try_into().ok()?);
-                let measured = u32::from_be_bytes(bytes.get(end + 4..end + 8)?.try_into().ok()?);
-                if measured == 0
-                    || u64::from(measured) > crate::limits::ROOM_OPERATION_BODY_BYTES as u64
-                {
-                    return None;
-                }
-                (Some(depth), Some(measured))
-            }
-            _ => return None,
-        };
+        if bytes.len() != end.checked_add(8)? {
+            return None;
+        }
+        let depth = u32::from_be_bytes(bytes.get(end..end + 4)?.try_into().ok()?);
+        let body_bytes = u32::from_be_bytes(bytes.get(end + 4..end + 8)?.try_into().ok()?);
+        if body_bytes == 0
+            || u64::from(body_bytes) > crate::limits::ROOM_OPERATION_BODY_BYTES as u64
+        {
+            return None;
+        }
         Some(Self {
             operation,
             chain,
@@ -473,36 +467,33 @@ mod tests {
     }
 
     #[test]
-    fn stub_v2_golden_binds_depth_and_original_bytes_and_legacy_stays_v1() {
+    fn stub_golden_binds_depth_and_original_bytes() {
         let committed = CheckpointStubCommitment {
             operation: RoomOperationId::from_bytes([0x11; 32]),
             chain: [0x22; 32],
             seq: 9,
             newest_losses: vec![RoomOperationId::from_bytes([0x33; 32])],
-            depth: Some(7),
-            body_bytes: Some(4096),
+            depth: 7,
+            body_bytes: 4096,
         };
-        let v2 = committed.to_entry(2).unwrap();
+        let entry = committed.to_entry();
         assert_eq!(
-            v2,
+            entry,
             hex(include_str!(
                 "../../../testdata/wire-v1/governance-checkpoint-stub-v2-entry.hex"
             ))
         );
         assert_eq!(
-            CheckpointStubCommitment::from_entry(&v2, 2),
+            CheckpointStubCommitment::from_entry(&entry),
             Some(committed.clone())
         );
-        assert!(CheckpointStubCommitment::from_entry(&v2, 1).is_none());
-        let legacy = committed.to_entry(1).unwrap();
-        let decoded = CheckpointStubCommitment::from_entry(&legacy, 1).unwrap();
-        assert_eq!((decoded.depth, decoded.body_bytes), (None, None));
-        assert!(CheckpointStubCommitment::from_entry(&legacy, 2).is_none());
-        let pages = checkpoint_pages(vec![v2.clone()]);
+        // An entry without the trailing depth and byte count is not one.
+        assert!(CheckpointStubCommitment::from_entry(&entry[..entry.len() - 8]).is_none());
+        let pages = checkpoint_pages(vec![entry.clone()]);
         let root = checkpoint_root(CheckpointList::Stubs, &pages);
         let proof = checkpoint_page_proof(CheckpointList::Stubs, &pages, 0).unwrap();
-        for at in [v2.len() - 8, v2.len() - 1] {
-            let mut altered = v2.clone();
+        for at in [entry.len() - 8, entry.len() - 1] {
+            let mut altered = entry.clone();
             altered[at] ^= 1;
             let altered_pages = checkpoint_pages(vec![altered]);
             assert!(!verify_checkpoint_page(
@@ -514,19 +505,6 @@ mod tests {
                 &proof
             ));
         }
-        let ext = crate::room_scoped_control::RoomGovernanceCheckpointExtensions {
-            stub_entry_version: Some(2),
-            ..Default::default()
-        };
-        let encoded = postcard::to_allocvec(&ext).unwrap();
-        assert_eq!(
-            encoded,
-            hex(include_str!(
-                "../../../testdata/wire-v1/governance-checkpoint-stub-v2-region.hex"
-            ))
-        );
-        let older: crate::codec::OpaqueExtensions = postcard::from_bytes(&encoded).unwrap();
-        assert_eq!(postcard::to_allocvec(&older).unwrap(), encoded);
     }
 
     fn entries(count: usize, size: usize) -> Vec<Vec<u8>> {

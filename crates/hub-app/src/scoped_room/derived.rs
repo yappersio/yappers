@@ -55,7 +55,7 @@
 //! An item whose epoch key this device cannot open waits under (room,
 //! epoch): the worker moves it from the queued rows to the waiting ones and
 //! nothing reads it again until a key grant of that epoch comes to count
-//! (ADR 0055 plan slice S46a): a writer-lane `KEYS_SEALED` stored with
+//! (ADR 0055 plan slice S46a): a writer-lane `KEYS_SEALED_V2` stored with
 //! effect or coming to have it, or the arrival of the incarnation a stored
 //! seal's grant goes to (`super::index`'s "Sealed keys"). That event releases
 //! the epoch with one marker row ([`release`]), whatever waits under it; the
@@ -106,9 +106,7 @@ use std::{
 };
 
 use hub_core::{
-    channel_epoch_key_grant::{
-        ChannelEpochKeyGrant, CompactKeyGrantDevice, CompactKeyGrantGroup, KeyGrantor,
-    },
+    channel_epoch_key_grant::{CompactKeyGrantDevice, CompactKeyGrantGroup, KeyGrantor},
     channel_message_payload::ChannelMessageBody,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::{ChannelObjectPublication, decode_scoped_channel_publication},
@@ -883,25 +881,6 @@ pub(super) fn winner(
         .transpose()
 }
 
-/// Leaves `create`'s derived rows as a build before an edit derived its
-/// create's references left them for a message whose winning edit carried
-/// no attachment: no references at all (SW-1b's starting point).
-#[cfg(test)]
-pub(super) fn forget_references_as_an_older_build_did(
-    app: &HubApp,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-    create: RoomOperationId,
-) -> Result<(), ScopedRoomError> {
-    let mut batch = IndexBatch::new(app, room_id);
-    let topic = index::channel_topic(room_id, channel_id)?;
-    set_references(batch.rows(), topic, create, &BTreeSet::new())?;
-    batch.forget_edit_references_repair();
-    let delta = batch.into_delta()?;
-    app.store().commit_room_scoped_index_deferred(&delta)?;
-    Ok(())
-}
-
 /// Every create whose current revision, as this device decrypted it,
 /// references the attachment `origin`.
 pub(super) fn referencing_creates(
@@ -1275,36 +1254,40 @@ impl EpochKeyFailures {
 }
 
 /// P-KEY-BUNDLE: opens a compact grant sealed to `local_device`, its AAD
-/// rebuilt from its group, epoch and grantor. No signature to check: the seal
-/// carrying it was judged with effect, or the bundle it came from was checked
-/// against its announcement.
+/// rebuilt from its group, epoch and grantor: `None` when it does not open,
+/// and the next grant is tried. No signature to check: the seal carrying it
+/// was judged with effect, or the bundle it came from was checked against
+/// its announcement.
 fn open_compact_epoch_key(
     local_device: &DeviceKeyBundle,
     epoch_id: ChannelKeyEpochId,
     grantor: &KeyGrantor,
     group: &CompactKeyGrantGroup,
     device: &CompactKeyGrantDevice,
-) -> GrantOpening {
+) -> Option<ChannelEpochKey> {
     let aad = group.aad(
         epoch_id,
         grantor,
         device,
         local_device.encryption_key().key_id(),
     );
-    match hub_crypto::open_compact_key_grant(local_device, &aad, device) {
-        Ok((epoch_key, _history_key)) => GrantOpening::Opened(epoch_key),
-        Err(_) => GrantOpening::Failed,
-    }
+    hub_crypto::open_compact_key_grant(local_device, &aad, device)
+        .ok()
+        .map(|(epoch_key, _history_key)| epoch_key)
 }
 
-/// What opening one sealed epoch key grant came to.
-enum GrantOpening {
-    Opened(ChannelEpochKey),
-    /// Its grantor's authority or device is not known here yet: it may open
-    /// later.
-    Unverifiable,
-    /// It does not open: the next grant is tried.
-    Failed,
+/// The key `grant`, sealed to `local_device`, opens to.
+fn open_sealed_grant(
+    local_device: &DeviceKeyBundle,
+    grant: &index::SealedKeyGrant,
+) -> Option<ChannelEpochKey> {
+    open_compact_epoch_key(
+        local_device,
+        grant.epoch_id,
+        &grant.grantor,
+        &grant.group,
+        &grant.device,
+    )
 }
 
 impl ScopedRoomUseCases {
@@ -1315,13 +1298,11 @@ impl ScopedRoomUseCases {
     /// commitment ([`derive_channel_epoch_key_commitment`]) kept. A grant that
     /// does not open, or opens to another key -- a garbage key a member sealed
     /// -- is skipped and never used. `None` when none gives the key. When every
-    /// grant failed and none waits on a grantor this device does not know
-    /// yet, that is remembered while the room's governance stays `state` and
-    /// the same grants count ([`EpochKeyFailures`]), so a read of every
-    /// message of the epoch does not open them again.
+    /// grant failed, that is remembered while the room's governance stays
+    /// `state` and the same grants count ([`EpochKeyFailures`]), so a read of
+    /// every message of the epoch does not open them again.
     pub(super) fn open_sealed_epoch_key(
         &self,
-        room_id: RoomId,
         local_device: &DeviceKeyBundle,
         state: &Arc<GovernanceState>,
         epoch: &ScopedChannelKeyEpoch,
@@ -1345,35 +1326,15 @@ impl ScopedRoomUseCases {
         if failures.failed(epoch.epoch_id, state, &keys) {
             return Ok(None);
         }
-        let mut unverifiable = false;
         for counted in &grants {
-            let opening = match &counted.grant {
-                index::SealedKeyGrant::V1(grant) => {
-                    self.open_epoch_key_grant(room_id, local_device, grant)?
-                }
-                index::SealedKeyGrant::V2 {
-                    epoch_id,
-                    grantor,
-                    group,
-                    device,
-                } => open_compact_epoch_key(local_device, *epoch_id, grantor, group, device),
-            };
-            match opening {
-                GrantOpening::Opened(epoch_key)
-                    if derive_channel_epoch_key_commitment(epoch.epoch_id, &epoch_key)
-                        == epoch.key_commitment =>
-                {
-                    return Ok(Some(epoch_key));
-                }
-                GrantOpening::Opened(_) | GrantOpening::Failed => {}
-                GrantOpening::Unverifiable => unverifiable = true,
+            if let Some(epoch_key) = open_sealed_grant(local_device, &counted.grant)
+                && derive_channel_epoch_key_commitment(epoch.epoch_id, &epoch_key)
+                    == epoch.key_commitment
+            {
+                return Ok(Some(epoch_key));
             }
         }
-        // A grant whose grantor is not known yet may open once it is: only
-        // grants that all failed are remembered.
-        if !unverifiable {
-            failures.record(epoch.epoch_id, state, keys);
-        }
+        failures.record(epoch.epoch_id, state, keys);
         Ok(None)
     }
 
@@ -1385,96 +1346,15 @@ impl ScopedRoomUseCases {
         _state: &Arc<GovernanceState>,
         epoch: &ScopedChannelKeyEpoch,
         grants: &[index::CountedKeyGrant],
-        authorities: &BTreeMap<AccountId, Arc<hub_room::AcceptedRoomAccountAuthority>>,
     ) -> Result<Option<ChannelEpochKey>, ScopedRoomError> {
         for counted in grants {
-            let opening = match &counted.grant {
-                index::SealedKeyGrant::V1(grant) => {
-                    let Some(authority) = authorities.get(&grant.unsigned.aad.grantor_account_id)
-                    else {
-                        return Ok(None);
-                    };
-                    self.open_epoch_key_grant_with_authority(local_device, grant, authority)?
-                }
-                index::SealedKeyGrant::V2 {
-                    epoch_id,
-                    grantor,
-                    group,
-                    device,
-                } => open_compact_epoch_key(local_device, *epoch_id, grantor, group, device),
-            };
-            if let GrantOpening::Opened(key) = opening
+            if let Some(key) = open_sealed_grant(local_device, &counted.grant)
                 && derive_channel_epoch_key_commitment(epoch.epoch_id, &key) == epoch.key_commitment
             {
                 return Ok(Some(key));
             }
         }
         Ok(None)
-    }
-
-    /// Opens `grant`, sealed to `local_device`, with its grantor device's
-    /// signing key.
-    fn open_epoch_key_grant(
-        &self,
-        room_id: RoomId,
-        local_device: &DeviceKeyBundle,
-        grant: &ChannelEpochKeyGrant,
-    ) -> Result<GrantOpening, ScopedRoomError> {
-        let aad = grant.unsigned.aad;
-        let grantor_authority = match self.resolve_authority(room_id, aad.grantor_account_id) {
-            Ok(authority) => authority,
-            Err(ScopedRoomError::AuthorityUnavailable { .. }) => {
-                return Ok(GrantOpening::Unverifiable);
-            }
-            Err(other) => return Err(other),
-        };
-        self.open_epoch_key_grant_with_authority(local_device, grant, &grantor_authority)
-    }
-
-    fn open_epoch_key_grant_with_authority(
-        &self,
-        local_device: &DeviceKeyBundle,
-        grant: &ChannelEpochKeyGrant,
-        grantor_authority: &hub_room::AcceptedRoomAccountAuthority,
-    ) -> Result<GrantOpening, ScopedRoomError> {
-        let aad = grant.unsigned.aad;
-        // ADR 0055 plan slice S37d: the grantor device is looked up in the
-        // manifest the grant names first, from the grantor account's history,
-        // so a key sealed by a device revoked since, or by one of a manifest
-        // before a later pairing, still opens; else in the current manifest.
-        let grantor_device = grantor_authority
-            .manifests()
-            .active_device(
-                aad.grantor_account_id,
-                aad.grantor_manifest_id,
-                aad.grantor_device_id,
-                aad.grantor_device_generation,
-            )
-            .or_else(|| {
-                grantor_authority
-                    .current_manifest()
-                    .id_body
-                    .active_devices
-                    .as_slice()
-                    .iter()
-                    .find(|entry| {
-                        entry.device_id == aad.grantor_device_id
-                            && entry.device_generation == aad.grantor_device_generation
-                    })
-            });
-        let Some(grantor_device) = grantor_device else {
-            return Ok(GrantOpening::Unverifiable);
-        };
-        Ok(
-            match hub_crypto::open_channel_epoch_key_grant(
-                local_device,
-                grantor_device.signing_public_key,
-                grant,
-            ) {
-                Ok(epoch_key) => GrantOpening::Opened(epoch_key),
-                Err(_) => GrantOpening::Failed,
-            },
-        )
     }
 
     /// Runs one transaction of this device's decrypt worker over `room_id`
@@ -1532,10 +1412,7 @@ impl ScopedRoomUseCases {
             });
         }
         index::drain(&self.app, room_id)?;
-        let mut batch = IndexBatch::new(&self.app, room_id);
-        // SW-1b: edits an older build derived without their create's
-        // references are queued again first, a bounded walk per chunk.
-        let repaired = batch.repair_edit_references(index::EDIT_REFERENCES_REPAIR_ROWS)?;
+        let batch = IndexBatch::new(&self.app, room_id);
         let mut worker = Worker {
             uses: self,
             device,
@@ -1545,7 +1422,7 @@ impl ScopedRoomUseCases {
             items: 0,
             channels: BTreeSet::new(),
         };
-        let emptied = worker.run(derive_chunk_items(&self.app))? && repaired;
+        let emptied = worker.run(derive_chunk_items(&self.app))?;
         #[cfg(test)]
         self.app
             .scoped_room_runtime

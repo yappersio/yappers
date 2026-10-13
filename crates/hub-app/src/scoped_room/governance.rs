@@ -690,9 +690,8 @@ fn stored_frontier(
 }
 
 /// Every checkpoint digest the governance checkpoints table holds of
-/// `room_id`, verified when its checkpoint was stored.
-/// Legacy 124-byte digests seed with no member count. Loading does not walk their past;
-/// lazy enrichment belongs to the future causal member-count consumer.
+/// `room_id`, verified when its checkpoint was stored. Loading does not walk
+/// their past.
 fn stored_digests_checked(
     app: &HubApp,
     room_id: RoomId,
@@ -1381,7 +1380,7 @@ fn committed_checkpoint(
     }
     let digest = governance
         .evaluator
-        .checkpoint_digest_at_version(scope, &roots, placeholder.stub_entry_version())
+        .checkpoint_digest_at(scope, &roots)
         .ok_or(ScopedRoomError::Pending { missing: 0 })?;
     Ok(RoomScopedControlAction::governance_checkpoint(
         &RoomGovernanceCheckpointAction {

@@ -539,21 +539,6 @@ impl DeviceKeyBundle {
         crate::signing::sign_channel_object_key_grant(&self.signing_key.0, unsigned)
     }
 
-    pub(crate) fn sign_channel_epoch_key_grant(
-        &self,
-        unsigned: hub_core::channel_epoch_key_grant::ChannelEpochKeyGrantUnsigned,
-    ) -> Result<hub_core::channel_epoch_key_grant::ChannelEpochKeyGrant, CryptoError> {
-        unsigned
-            .validate_shape()
-            .map_err(|_| CryptoError::InvalidProtocolBody)?;
-        if unsigned.aad.grantor_device_id != self.device_id()
-            || unsigned.aad.grantor_device_generation != self.generation()
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        crate::signing::sign_channel_epoch_key_grant(&self.signing_key.0, unsigned)
-    }
-
     pub(crate) fn sign_media_key_grant(
         &self,
         unsigned: hub_core::audio_media::MediaKeyGrantUnsigned,

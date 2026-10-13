@@ -30,7 +30,7 @@
 //!
 //! # Sealed keys
 //!
-//! A writer-lane `KEYS_SEALED` (ADR 0055 plan slice S46a) is content like
+//! A writer-lane `KEYS_SEALED_V2` (P-KEY-BUNDLE D4) is content like
 //! any other: judged by its lane position, needing read access, bound to its
 //! epoch. Beside its content row, each grant it carries has a key-grant row
 //! under (epoch, target device, seal, index) holding its recipient
@@ -122,8 +122,8 @@ use hub_core::{
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_writer::{
         RoomScopedWriterActionKind, RoomScopedWriterShapeError, decode_room_scoped_writer_anchored,
-        decode_room_scoped_writer_keys_sealed, decode_room_scoped_writer_keys_sealed_v2,
-        decode_room_scoped_writer_opened, keys_sealed_v2_grantor, room_scoped_writer_action_kind,
+        decode_room_scoped_writer_keys_sealed_v2, decode_room_scoped_writer_opened,
+        keys_sealed_v2_grantor, room_scoped_writer_action_kind,
     },
 };
 use hub_room::{
@@ -1332,8 +1332,7 @@ impl ParsedContent {
                     Err(RoomScopedWriterShapeError::Unknown(_)) => return Ok(Self::UNKNOWN),
                     Err(_) => None,
                 };
-                let sealed = action_kind == Some(RoomScopedWriterActionKind::KEYS_SEALED);
-                let sealed_v2 = action_kind == Some(RoomScopedWriterActionKind::KEYS_SEALED_V2);
+                let sealed = action_kind == Some(RoomScopedWriterActionKind::KEYS_SEALED_V2);
                 let anchored = action_kind == Some(RoomScopedWriterActionKind::ANCHORED);
                 let (kind, epoch) = if anchored {
                     match decode_room_scoped_writer_anchored(operation) {
@@ -1343,16 +1342,6 @@ impl ParsedContent {
                     }
                     (ContentKind::Anchored, None)
                 } else if sealed {
-                    let action = match decode_room_scoped_writer_keys_sealed(operation) {
-                        Ok(action) => action,
-                        Err(RoomScopedWriterShapeError::Unknown(_)) => return Ok(Self::UNKNOWN),
-                        Err(_) => {
-                            return Err(ScopedRejectReason::InvalidChannelKeyEpochSealedContext);
-                        }
-                    };
-                    (ContentKind::KeysSealed, Some(action.epoch_id))
-                } else if sealed_v2 {
-                    // P-KEY-BUNDLE D4: judged and indexed exactly as a `KEYS_SEALED`.
                     let action = match decode_room_scoped_writer_keys_sealed_v2(operation) {
                         Ok(action) => action,
                         Err(RoomScopedWriterShapeError::Unknown(_)) => return Ok(Self::UNKNOWN),
@@ -1833,41 +1822,6 @@ fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
 
 const PERMISSION_PAIR_CHUNK: usize = 8;
 const PERMISSION_MARKER_TAG: u8 = 0x71;
-/// SW-1b: the room's edit-reference repair row among its index meta rows
-/// ([`IndexBatch::repair_edit_references`]): done, or where it resumes.
-const EDIT_REFERENCES_REPAIR_TAG: u8 = 0x75;
-const EDIT_REFERENCES_REPAIRED: &[u8] = &[1];
-const EDIT_REFERENCES_RESUME: u8 = 0;
-/// The timeline rows one decrypt-worker chunk walks for the repair.
-pub(super) const EDIT_REFERENCES_REPAIR_ROWS: usize = 256;
-fn edit_references_repair_key(room: RoomId) -> Vec<u8> {
-    let mut key = room.as_bytes().to_vec();
-    key.push(EDIT_REFERENCES_REPAIR_TAG);
-    key
-}
-/// `resume(1) ++ channel(32) ++ the last timeline key walked (72), if any`.
-fn encode_edit_references_cursor(channel: RoomChannelId, after: Option<&[u8]>) -> Vec<u8> {
-    let mut value = vec![EDIT_REFERENCES_RESUME];
-    value.extend(channel.as_bytes());
-    if let Some(after) = after {
-        value.extend(after);
-    }
-    value
-}
-/// A cursor [`encode_edit_references_cursor`] wrote; anything else starts the
-/// pass over, which only queues again what the worker judges afresh.
-fn decode_edit_references_cursor(value: &[u8]) -> Option<(RoomChannelId, Option<Vec<u8>>)> {
-    let (&[EDIT_REFERENCES_RESUME], rest) = value.split_at_checked(1)? else {
-        return None;
-    };
-    let (channel, after) = rest.split_at_checked(32)?;
-    let channel = RoomChannelId::from_bytes(channel.try_into().ok()?);
-    match after.len() {
-        0 => Some((channel, None)),
-        len if len == hub_store::TIMELINE_KEY_BYTES => Some((channel, Some(after.to_vec()))),
-        _ => None,
-    }
-}
 fn permission_marker_key(room: RoomId, channel: Option<RoomChannelId>) -> Vec<u8> {
     let mut key = room.as_bytes().to_vec();
     key.push(PERMISSION_MARKER_TAG);
@@ -3198,7 +3152,6 @@ impl<'a> IndexBatch<'a> {
                 &index_meta_key(self.room_id),
                 IndexMeta::ready(0).encode(),
             );
-            self.note_edit_references_current();
         }
 
         let operation_id = operation.unsigned.operation_id;
@@ -4140,8 +4093,7 @@ impl<'a> IndexBatch<'a> {
     }
 
     /// Writes the key-grant and seal-recipient rows of `operation`, a
-    /// `KEYS_SEALED` or `KEYS_SEALED_V2` stored as `row` (ADR 0055 plan slice
-    /// S46a, see the module doc's "Sealed keys"): two rows per grant, the
+    /// `KEYS_SEALED_V2` stored as `row` (see the module doc's "Sealed keys"): two rows per grant, the
     /// key-grant row recording whether the seal has effect, and a history row
     /// for a grant that carries its epoch's history key (P-SPACE-SCALE
     /// R-SPACE-1 C). A seal with effect releases its epoch for this device's
@@ -4277,10 +4229,7 @@ impl<'a> IndexBatch<'a> {
         let meta = match self.rows.get(Table::IndexMeta, &meta_key)? {
             Some(raw) => IndexMeta::decode(&raw).unwrap_or(IndexMeta::stale(0)),
             // Missing derived metadata is not evidence of an empty signed source.
-            None if empty_index_source(self.app.store(), self.room_id)? => {
-                self.note_edit_references_current();
-                IndexMeta::ready(0)
-            }
+            None if empty_index_source(self.app.store(), self.room_id)? => IndexMeta::ready(0),
             None => IndexMeta::stale(0),
         };
         let seqno = meta.fallout_seqno;
@@ -4343,7 +4292,6 @@ impl<'a> IndexBatch<'a> {
                 Ok(DecodedRoomScopedControlAction::SpaceCreated(action)) if action.kind == hub_core::room_scoped_control::RoomSpaceCreatedKind::GENESIS))
             && empty_index_source(self.app.store(), self.room_id)? {
             self.rows.put(Table::IndexMeta, &index_meta_key(self.room_id), IndexMeta::ready(0).encode());
-            self.note_edit_references_current();
         }
         self.release_named_seals(operations)?;
         for operation in operations
@@ -4582,10 +4530,7 @@ impl<'a> IndexBatch<'a> {
         let meta_key = index_meta_key(self.room_id);
         let meta = match self.rows.get(Table::IndexMeta, &meta_key)? {
             Some(raw) => IndexMeta::decode(&raw).unwrap_or(IndexMeta::stale(0)),
-            None if empty_index_source(self.app.store(), self.room_id)? => {
-                self.note_edit_references_current();
-                IndexMeta::ready(0)
-            }
+            None if empty_index_source(self.app.store(), self.room_id)? => IndexMeta::ready(0),
             None => IndexMeta::stale(0),
         };
         let revision = meta.fallout_seqno.checked_add(1).ok_or_else(corrupt)?;
@@ -5324,101 +5269,6 @@ impl<'a> IndexBatch<'a> {
         self.derive(operation_id)
     }
 
-    /// SW-1b: queues for the worker, `budget` timeline rows at a time, the
-    /// winning edit of every message this room shows, once per room. A build
-    /// before an edit took its create's references derived a text-only edit
-    /// from its own empty attachment list and so left its message with no
-    /// reference: peers were refused its files (`NOT_LIVE`) until the message
-    /// was derived again. The worker derives each queued edit with today's
-    /// rule; a message whose references already stand is left as it is.
-    /// Resumes where the last chunk stopped (a cursor in the room's index
-    /// meta rows); a room this build indexed from its start needs none
-    /// ([`Self::note_edit_references_current`]). Returns whether the pass is
-    /// done.
-    pub(super) fn repair_edit_references(
-        &mut self,
-        budget: usize,
-    ) -> Result<bool, ScopedRoomError> {
-        let marker = edit_references_repair_key(self.room_id);
-        let resume = match self.rows.get(Table::IndexMeta, &marker)? {
-            Some(raw) if raw == EDIT_REFERENCES_REPAIRED => return Ok(true),
-            Some(raw) => decode_edit_references_cursor(&raw),
-            None => None,
-        };
-        let channels = projection::known_channel_ids(self.app, self.room_id)?;
-        let mut taken = 0_usize;
-        for channel_id in channels {
-            let after = match &resume {
-                Some((resume_channel, _)) if channel_id < *resume_channel => continue,
-                Some((resume_channel, after)) if channel_id == *resume_channel => after.clone(),
-                _ => None,
-            };
-            if taken >= budget {
-                self.rows.put(
-                    Table::IndexMeta,
-                    &marker,
-                    encode_edit_references_cursor(channel_id, after.as_deref()),
-                );
-                return Ok(false);
-            }
-            let topic = channel_topic(self.room_id, channel_id)?;
-            let start = match &after {
-                Some(key) => self::after(key),
-                None => timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)).to_vec(),
-            };
-            let end = timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID));
-            let left = budget - taken;
-            let rows = self.rows.range(Table::Timeline, &start, &end, left + 1)?;
-            for (key, _) in rows.iter().take(left) {
-                let create = key
-                    .get(40..72)
-                    .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-                    .map(RoomOperationId::from_bytes)
-                    .ok_or_else(corrupt)?;
-                if let Some(row) = self
-                    .content(create)?
-                    .filter(|row| row.kind == ContentKind::Create)
-                    && let Some((_, edit)) = self.message(create, &row)?.edit
-                {
-                    self.derive(edit)?;
-                }
-                taken += 1;
-            }
-            if rows.len() > left {
-                // `left` is at least one here, so a row was taken.
-                let last = &rows[left - 1].0;
-                self.rows.put(
-                    Table::IndexMeta,
-                    &marker,
-                    encode_edit_references_cursor(channel_id, Some(last)),
-                );
-                return Ok(false);
-            }
-        }
-        self.rows
-            .put(Table::IndexMeta, &marker, EDIT_REFERENCES_REPAIRED.to_vec());
-        Ok(true)
-    }
-
-    /// A room this build indexes from its start derives every edit with
-    /// today's rule: its edit-reference repair is done before it begins
-    /// ([`Self::repair_edit_references`]).
-    fn note_edit_references_current(&mut self) {
-        self.rows.put(
-            Table::IndexMeta,
-            &edit_references_repair_key(self.room_id),
-            EDIT_REFERENCES_REPAIRED.to_vec(),
-        );
-    }
-
-    /// Leaves the room as a store an older build indexed: its edit-reference
-    /// repair not yet run.
-    #[cfg(test)]
-    pub(super) fn forget_edit_references_repair(&mut self) {
-        self.rows
-            .delete(Table::IndexMeta, &edit_references_repair_key(self.room_id));
-    }
-
     /// Queues `operation_id`, stored content that came to count on its
     /// message, for the worker -- unless the local account's history of its
     /// channel starts at an anchor after it was created (`FROM_GRANT`, the
@@ -6013,14 +5863,52 @@ struct SealedGrantRow {
     history: bool,
 }
 
-/// The epoch `operation`, a `KEYS_SEALED` or `KEYS_SEALED_V2`, seals and its
-/// grants in their place order.
+/// The epoch `operation`, a `KEYS_SEALED_V2`, seals and its grants in their
+/// place order.
 fn sealed_grants(
     operation: &SignedRoomScopedOperation,
 ) -> Result<(ChannelKeyEpochId, Vec<SealedGrantRow>), ScopedRoomError> {
-    if room_scoped_writer_action_kind(operation) == Ok(RoomScopedWriterActionKind::KEYS_SEALED_V2) {
+    let action = decode_room_scoped_writer_keys_sealed_v2(operation).map_err(|_| corrupt())?;
+    let grants = action
+        .groups
+        .as_slice()
+        .iter()
+        .flat_map(|group| {
+            group
+                .devices
+                .as_slice()
+                .iter()
+                .map(|device| SealedGrantRow {
+                    recipient: group.recipient_membership_operation_id,
+                    target_account_id: group.target_account_id,
+                    target_device_id: device.device_id,
+                    target_device_generation: device.device_generation,
+                    history: device.wrapped_history_key.is_some(),
+                })
+        })
+        .collect();
+    Ok((action.epoch_id, grants))
+}
+
+/// One sealed key as its `KEYS_SEALED_V2` seal carries it: a compact grant
+/// with its group and grantor (P-KEY-BUNDLE).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SealedKeyGrant {
+    pub(super) epoch_id: ChannelKeyEpochId,
+    pub(super) grantor: KeyGrantor,
+    pub(super) group: CompactKeyGrantGroup,
+    pub(super) device: CompactKeyGrantDevice,
+}
+
+impl SealedKeyGrant {
+    /// The grant at `index` of `operation`, a `KEYS_SEALED_V2`: a grant's
+    /// place counts the devices across the groups in order.
+    fn of_seal(
+        operation: &SignedRoomScopedOperation,
+        index: usize,
+    ) -> Result<Self, ScopedRoomError> {
         let action = decode_room_scoped_writer_keys_sealed_v2(operation).map_err(|_| corrupt())?;
-        let grants = action
+        let (group, device) = action
             .groups
             .as_slice()
             .iter()
@@ -6029,56 +5917,21 @@ fn sealed_grants(
                     .devices
                     .as_slice()
                     .iter()
-                    .map(|device| SealedGrantRow {
-                        recipient: group.recipient_membership_operation_id,
-                        target_account_id: group.target_account_id,
-                        target_device_id: device.device_id,
-                        target_device_generation: device.device_generation,
-                        history: device.wrapped_history_key.is_some(),
-                    })
+                    .map(move |device| (group, device))
             })
-            .collect();
-        return Ok((action.epoch_id, grants));
-    }
-    let action = decode_room_scoped_writer_keys_sealed(operation).map_err(|_| corrupt())?;
-    let grants = action
-        .grants
-        .as_slice()
-        .iter()
-        .map(|grant| {
-            let aad = &grant.unsigned.aad;
-            SealedGrantRow {
-                recipient: aad.recipient_membership_operation_id,
-                target_account_id: aad.target_account_id,
-                target_device_id: aad.target_device_id,
-                target_device_generation: aad.target_device_generation,
-                history: false,
-            }
+            .nth(index)
+            .ok_or_else(corrupt)?;
+        Ok(Self {
+            epoch_id: action.epoch_id,
+            grantor: keys_sealed_v2_grantor(operation),
+            group: group.clone(),
+            device: device.clone(),
         })
-        .collect();
-    Ok((action.epoch_id, grants))
-}
+    }
 
-/// One sealed key as its seal carries it: a signed `KEYS_SEALED` grant, or a
-/// compact `KEYS_SEALED_V2` grant with its group and grantor (P-KEY-BUNDLE).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum SealedKeyGrant {
-    V1(hub_core::channel_epoch_key_grant::ChannelEpochKeyGrant),
-    V2 {
-        epoch_id: ChannelKeyEpochId,
-        grantor: KeyGrantor,
-        group: CompactKeyGrantGroup,
-        device: CompactKeyGrantDevice,
-    },
-}
-
-impl SealedKeyGrant {
     /// The account that sealed the key.
     pub(super) fn grantor_account_id(&self) -> AccountId {
-        match self {
-            Self::V1(grant) => grant.unsigned.aad.grantor_account_id,
-            Self::V2 { grantor, .. } => grantor.account_id,
-        }
+        self.grantor.account_id
     }
 }
 
@@ -6175,40 +6028,7 @@ pub(super) fn mirror_grant_from_source(
     {
         return Err(corrupt());
     }
-    let grant = if room_scoped_writer_action_kind(operation)
-        == Ok(RoomScopedWriterActionKind::KEYS_SEALED_V2)
-    {
-        let action = decode_room_scoped_writer_keys_sealed_v2(operation).map_err(|_| corrupt())?;
-        let (group, device) = action
-            .groups
-            .as_slice()
-            .iter()
-            .flat_map(|group| {
-                group
-                    .devices
-                    .as_slice()
-                    .iter()
-                    .map(move |device| (group, device))
-            })
-            .nth(index)
-            .ok_or_else(corrupt)?;
-        SealedKeyGrant::V2 {
-            epoch_id: action.epoch_id,
-            grantor: keys_sealed_v2_grantor(operation),
-            group: group.clone(),
-            device: device.clone(),
-        }
-    } else {
-        let action = decode_room_scoped_writer_keys_sealed(operation).map_err(|_| corrupt())?;
-        SealedKeyGrant::V1(
-            action
-                .grants
-                .as_slice()
-                .get(index)
-                .ok_or_else(corrupt)?
-                .clone(),
-        )
-    };
+    let grant = SealedKeyGrant::of_seal(operation, index)?;
     Ok(CountedKeyGrant {
         key: row.key().to_vec(),
         target_account_id: account,
@@ -6327,41 +6147,7 @@ pub(super) fn counted_key_grants(
         let operation = store
             .room_scoped_durable_operation(row.lane_scope, row.seal)?
             .ok_or_else(corrupt)?;
-        let grant = if room_scoped_writer_action_kind(&operation)
-            == Ok(RoomScopedWriterActionKind::KEYS_SEALED_V2)
-        {
-            let action =
-                decode_room_scoped_writer_keys_sealed_v2(&operation).map_err(|_| corrupt())?;
-            // A grant's place counts the devices across the groups in order.
-            let (group, device) = action
-                .groups
-                .as_slice()
-                .iter()
-                .flat_map(|group| {
-                    group
-                        .devices
-                        .as_slice()
-                        .iter()
-                        .map(move |device| (group, device))
-                })
-                .nth(row.index)
-                .ok_or_else(corrupt)?;
-            SealedKeyGrant::V2 {
-                epoch_id: action.epoch_id,
-                grantor: keys_sealed_v2_grantor(&operation),
-                group: group.clone(),
-                device: device.clone(),
-            }
-        } else {
-            let action =
-                decode_room_scoped_writer_keys_sealed(&operation).map_err(|_| corrupt())?;
-            let grant = action
-                .grants
-                .as_slice()
-                .get(row.index)
-                .ok_or_else(corrupt)?;
-            SealedKeyGrant::V1(grant.clone())
-        };
+        let grant = SealedKeyGrant::of_seal(&operation, row.index)?;
         counted.push(CountedKeyGrant {
             key: row.key,
             target_account_id: row.target_account_id,
@@ -7939,8 +7725,8 @@ fn upgrade_opened_key(room: RoomId, chain: &IndexChain) -> Vec<u8> {
     key.extend(chain.key());
     key
 }
-// This reads only the fixed header. In particular, it never reads a legacy
-// six-need segment or mistakes it for the seven-need profile.
+// This reads only the fixed header, behind the current profile prefix: a row
+// without it is corrupt, never read as another layout.
 fn upgrade_chain_header(
     key: &[u8],
     raw: &[u8],
@@ -7960,8 +7746,8 @@ fn upgrade_chain_header(
     let device_generation = k.u32()?;
     k.finish()?;
     let mut input = RowReader(raw);
-    if raw.starts_with(b"lane-profile-v3\0") {
-        input.take(16)?;
+    if input.take(16)? != b"lane-profile-v3\0" {
+        return Err(corrupt());
     }
     let lane = LaneChainId {
         channel_id: RoomChannelId::from_bytes(input.id()?),

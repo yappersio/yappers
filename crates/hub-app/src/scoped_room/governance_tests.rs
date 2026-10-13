@@ -1475,62 +1475,6 @@ fn a_due_checkpoint_is_written_attested_and_its_attestation_kept() {
 }
 
 #[test]
-fn legacy_checkpoint_member_metadata_loads_after_restart() {
-    let owner = TestAccount::create("mc1-legacy-checkpoint");
-    let room_id = new_space(&owner, &[], 1_000);
-    let controls: Vec<RoomScopedControlAction> = (0..256).map(role).collect();
-    author(&owner, room_id, &controls, 1_100);
-    let checkpoints = owner
-        .app
-        .scoped_rooms()
-        .author_checkpoints(owner.device(), room_id, 2_000)
-        .unwrap();
-    let [checkpoint] = checkpoints.as_slice() else {
-        panic!("one due checkpoint");
-    };
-    let checkpoint = *checkpoint;
-    let key = hub_store::gov_checkpoints_key(room_id, checkpoint);
-    let rows = owner
-        .app
-        .store()
-        .room_scoped_index_range(RoomScopedIndexTable::GovCheckpoints, &key, &key, 1)
-        .unwrap();
-    let [(_, bytes)] = rows.as_slice() else {
-        panic!("stored digest row");
-    };
-    assert_eq!(bytes.len(), 128);
-    assert_eq!(
-        hub_room::CheckpointDigest::from_bytes(bytes)
-            .unwrap()
-            .members,
-        Some(1)
-    );
-    let mut delta = hub_store::RoomScopedIndexDelta::default();
-    delta.put(RoomScopedIndexTable::GovCheckpoints, &key, &bytes[..124]);
-    owner.app.store().commit_room_scoped_index(&delta).unwrap();
-    let TestAccount { _dir, app, .. } = owner;
-    drop(app);
-    let reopened = HubApp::open(Some(_dir.path())).unwrap();
-    let state = governance::state(&reopened, room_id).unwrap();
-    assert!(state.is_effective(checkpoint));
-    assert_eq!(state.members().count(), 1);
-    let rows = reopened
-        .store()
-        .room_scoped_index_range(RoomScopedIndexTable::GovCheckpoints, &key, &key, 1)
-        .unwrap();
-    let [(_, bytes)] = rows.as_slice() else {
-        panic!("legacy digest survives restart");
-    };
-    assert_eq!(bytes.len(), 124, "load leaves legacy metadata unenriched");
-    assert_eq!(
-        hub_room::CheckpointDigest::from_bytes(bytes)
-            .unwrap()
-            .members,
-        None
-    );
-}
-
-#[test]
 fn a_restart_does_not_recount_joins() {
     let owner = TestAccount::create("mc2-count-restart-owner");
     let member = TestAccount::create("mc2-count-restart-member");

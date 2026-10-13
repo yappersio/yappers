@@ -2,18 +2,14 @@ use std::collections::BTreeMap;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    channel_epoch_key_grant::{
-        ChannelEpochKeyGrant, ChannelEpochKeyGrantAad, ChannelEpochKeyGrantUnsigned,
-        CompactKeyGrantDevice, CompactKeyGrantGroup, KeyGrantor,
-    },
+    channel_epoch_key_grant::{CompactKeyGrantDevice, CompactKeyGrantGroup, KeyGrantor},
     codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{
-        AccountId, ChannelKeyEpochId, DeviceId, EncryptionKeyId, ManifestId, RoomChannelId, RoomId,
-        RoomOperationId, RoomSegmentId,
+        AccountId, ChannelKeyEpochId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId,
+        RoomSegmentId,
     },
     limits::{
-        KEY_GRANT_DEVICES_PER_ACCOUNT, ROOM_SCOPED_ANCHOR_BYTES, ROOM_SCOPED_KEYS_SEALED_GRANTS,
-        ROOM_SCOPED_KEYS_SEALED_V2_GROUPS, ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES,
+        KEY_GRANT_DEVICES_PER_ACCOUNT, ROOM_SCOPED_ANCHOR_BYTES, ROOM_SCOPED_KEYS_SEALED_V2_GROUPS,
         ROOM_SCOPED_WRITER_KEYS_SEALED_V2_ACTION_BYTES, SMALL_EXTENSION_BYTES,
     },
     room_operation::RoomOperationKind,
@@ -378,9 +374,10 @@ fn scoped_writer_bodies_reject_unknown_version_kind_trailing_noncanonical_and_ov
     .unwrap();
     assert!(decode_canonical_body::<RoomScopedWriterOpenedAction>(&unknown).is_err());
     // Both kinds are open: any code decodes, and only the known ones are
-    // known. 4 is KEYS_SEALED since ADR 0055 plan slice S46a, 5 ANCHORED
-    // since P-SPACE-AUTHZ slice AZ2 and 6 KEYS_SEALED_V2 since P-KEY-BUNDLE;
-    // 7 is the first unassigned code.
+    // known. 4 is the retired KEYS_SEALED (refused as malformed, see
+    // `retired_keys_sealed_kind_is_malformed_not_unknown`), 5 ANCHORED since
+    // P-SPACE-AUTHZ slice AZ2 and 6 KEYS_SEALED_V2 since P-KEY-BUNDLE; 7 is
+    // the first unassigned code.
     let writer_kind = |code: u8| postcard::from_bytes::<RoomScopedWriterActionKind>(&[code]);
     assert!(!writer_kind(0).unwrap().is_known());
     assert_eq!(
@@ -579,212 +576,29 @@ fn scoped_writer_open_matches_independent_golden_vectors() {
     assert_eq!(decode_room_scoped_writer_opened(&signed).unwrap(), action);
 }
 
-// ADR 0055 plan slice S46a (decision 95): sealed epoch keys in the sealer's
-// own writer lane.
-
-/// A shape-valid, maximum-size grant (455 canonical bytes) from the
-/// envelope's own author -- account 3, device 6 at generation 7, manifest 9
-/// -- to `target_device`, of `epoch_id`: `u64::MAX` pushes the sequence
-/// varint to its widest, and the target generation's varint with it.
-fn keys_sealed_grant(epoch_id: ChannelKeyEpochId, target_device: u8) -> ChannelEpochKeyGrant {
-    ChannelEpochKeyGrant {
-        version: WireVersion::new(),
-        unsigned: ChannelEpochKeyGrantUnsigned {
-            version: WireVersion::new(),
-            aad: ChannelEpochKeyGrantAad {
-                version: WireVersion::new(),
-                epoch_id,
-                grantor_account_id: AccountId::from_bytes([3; 32]),
-                grantor_device_id: DeviceId::from_bytes([6; 32]),
-                grantor_device_generation: u32::MAX,
-                grantor_manifest_id: ManifestId::from_bytes([9; 32]),
-                target_account_id: AccountId::from_bytes([40; 32]),
-                target_device_id: DeviceId::from_bytes([target_device; 32]),
-                target_device_generation: u32::MAX,
-                target_manifest_id: ManifestId::from_bytes([41; 32]),
-                target_encryption_key_id: EncryptionKeyId::from_bytes([42; 32]),
-                recipient_membership_operation_id: RoomOperationId::from_bytes([43; 32]),
-                grant_sequence: u64::MAX,
-            },
-            hpke_enc: HpkeEncapsulation::from_bytes([44; 32]),
-            wrapped_content_key: ContentKeyCiphertext::from_bytes([45; 48]),
-        },
-        device_signature: Ed25519Signature::from_bytes([46; 64]),
-    }
-}
-
-fn keys_sealed(grants: usize) -> RoomScopedWriterKeysSealedAction {
-    let epoch_id = ChannelKeyEpochId::from_bytes([10; 32]);
-    RoomScopedWriterKeysSealedAction {
-        version: WireVersion::new(),
-        kind: RoomScopedWriterActionKind::KEYS_SEALED,
-        epoch_id,
-        grants: BoundedVec::new(
-            (1..=grants)
-                .map(|target| keys_sealed_grant(epoch_id, target as u8))
-                .collect(),
-        )
-        .unwrap(),
-        ext: Default::default(),
-    }
-}
-
-/// `action` in the lane of its grantor's device, whose generation is at
-/// its largest, so the grants reach their largest encoding.
-fn keys_sealed_envelope(action: &RoomScopedWriterKeysSealedAction) -> SignedRoomScopedOperation {
-    envelope(
-        encode_canonical_body(action).unwrap(),
+/// The retired `KEYS_SEALED` kind (ADR 0055 plan slice S46a's signed
+/// exact-device grants) fails closed: its action kind reads as a malformed
+/// header, never as an unknown future kind a lane would store.
+#[test]
+fn retired_keys_sealed_kind_is_malformed_not_unknown() {
+    let mut body = encode_canonical_body(&keys_sealed_v2(1)).unwrap();
+    assert_eq!(body[1], 6);
+    body[1] = 4;
+    let operation = envelope(
+        body,
         writer_scope(),
         3,
         6,
-        u32::MAX,
+        7,
         RoomOperationKind::WRITER_LANE_CONTROL,
-    )
-}
-
-#[test]
-fn keys_sealed_round_trips_at_its_exact_bound_and_matches_an_assembled_body() {
-    let maximum = keys_sealed(ROOM_SCOPED_KEYS_SEALED_GRANTS);
-    maximum.validate_shape().unwrap();
-    let encoded = encode_canonical_body(&maximum).unwrap();
-    assert_eq!(encoded.len(), ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES);
-    assert_eq!(ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES, 58_276);
-    // The bound holds the core and a whole extension region (P-FORWARD-COMPAT).
-    assert_eq!(
-        RoomScopedWriterKeysSealedAction::MAX_BODY_BYTES,
-        ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES + SMALL_EXTENSION_BYTES
     );
     assert_eq!(
-        decode_canonical_body::<RoomScopedWriterKeysSealedAction>(&encoded).unwrap(),
-        maximum
+        room_scoped_writer_action_kind(&operation),
+        Err(RoomScopedWriterShapeError::InvalidActionHeader)
     );
-    assert!(
-        BoundedVec::<ChannelEpochKeyGrant, ROOM_SCOPED_KEYS_SEALED_GRANTS>::new(
-            (0..=ROOM_SCOPED_KEYS_SEALED_GRANTS)
-                .map(|_| keys_sealed_grant(ChannelKeyEpochId::from_bytes([10; 32]), 1))
-                .collect()
-        )
-        .is_err()
-    );
-
-    // Independently assembled: V1, the kind as a one-byte varint, the epoch
-    // id, a one-byte grant count and the grant's own canonical bytes.
-    let one = keys_sealed(1);
-    let mut assembled = vec![1, 4];
-    assembled.extend_from_slice(&[10; 32]);
-    assembled.push(1);
-    assembled.extend_from_slice(&encode_canonical_body(&one.grants.as_slice()[0]).unwrap());
-    assert_eq!(encode_canonical_body(&one).unwrap(), assembled);
-
-    let operation = keys_sealed_envelope(&one);
-    assert_eq!(
-        room_scoped_writer_action_kind(&operation).unwrap(),
-        RoomScopedWriterActionKind::KEYS_SEALED
-    );
-    assert_eq!(
-        room_scoped_writer_action_kind(&valid_envelope()).unwrap(),
-        RoomScopedWriterActionKind::OPENED
-    );
-    assert_eq!(
-        decode_room_scoped_writer_keys_sealed(&operation).unwrap(),
-        one
-    );
+    assert!(decode_room_scoped_writer_keys_sealed_v2(&operation).is_err());
     assert!(decode_room_scoped_writer_opened(&operation).is_err());
-    assert!(decode_room_scoped_writer_keys_sealed(&valid_envelope()).is_err());
-}
-
-#[test]
-fn keys_sealed_rejects_malformed_grant_lists() {
-    let valid = keys_sealed(3);
-    valid.validate_shape().unwrap();
-    let invalid = |action: RoomScopedWriterKeysSealedAction| {
-        assert_eq!(
-            action.validate_shape(),
-            Err(RoomScopedWriterShapeError::InvalidKeysSealedAction)
-        );
-        assert!(encode_canonical_body(&action).is_err());
-    };
-    let with_grants = |edit: &dyn Fn(&mut Vec<ChannelEpochKeyGrant>)| {
-        let mut action = valid.clone();
-        let mut grants = action.grants.into_inner();
-        edit(&mut grants);
-        action.grants = BoundedVec::new(grants).unwrap();
-        action
-    };
-
-    invalid(RoomScopedWriterKeysSealedAction {
-        epoch_id: ChannelKeyEpochId::from_bytes([0; 32]),
-        ..valid.clone()
-    });
-    invalid(RoomScopedWriterKeysSealedAction {
-        kind: RoomScopedWriterActionKind::OPENED,
-        ..valid.clone()
-    });
-    invalid(RoomScopedWriterKeysSealedAction {
-        grants: BoundedVec::new(Vec::new()).unwrap(),
-        ..valid.clone()
-    });
-    invalid(with_grants(&|grants| {
-        grants[0].unsigned.aad.target_account_id = AccountId::from_bytes([0; 32]);
-    }));
-    invalid(with_grants(&|grants| {
-        grants[0].unsigned.aad.epoch_id = ChannelKeyEpochId::from_bytes([200; 32]);
-    }));
-    invalid(with_grants(&|grants| {
-        grants[1].unsigned.aad.grantor_manifest_id = ManifestId::from_bytes([99; 32]);
-    }));
-    invalid(with_grants(&|grants| grants.swap(0, 1)));
-    invalid(with_grants(&|grants| {
-        grants[1].unsigned.aad.target_device_id = grants[0].unsigned.aad.target_device_id;
-    }));
-}
-
-#[test]
-fn keys_sealed_decoder_binds_the_lane_and_every_grantor_to_the_author() {
-    let action = keys_sealed(2);
-    decode_room_scoped_writer_keys_sealed(&keys_sealed_envelope(&action)).unwrap();
-
-    // Another device of the author seals nothing it did not seal itself.
-    let other_device = envelope(
-        encode_canonical_body(&action).unwrap(),
-        writer_scope(),
-        3,
-        16,
-        u32::MAX,
-        RoomOperationKind::WRITER_LANE_CONTROL,
-    );
-    assert!(matches!(
-        decode_room_scoped_writer_keys_sealed(&other_device),
-        Err(RoomScopedWriterShapeError::OperationContextMismatch)
-    ));
-
-    // The lane must be the author's own: the id body's own shape refuses
-    // any other before an operation id exists to seal under.
-    let mut foreign_lane = writer_scope();
-    foreign_lane.subject_account_id = Some(AccountId::from_bytes([30; 32]));
-    let foreign = envelope_body(
-        encode_canonical_body(&action).unwrap(),
-        foreign_lane,
-        3,
-        6,
-        u32::MAX,
-        RoomOperationKind::WRITER_LANE_CONTROL,
-    );
-    assert!(derive_room_scoped_operation_id(&foreign).is_err());
-
-    // A writer-lane envelope of another broad kind is no seal.
-    let message = envelope(
-        encode_canonical_body(&action).unwrap(),
-        writer_scope(),
-        3,
-        6,
-        u32::MAX,
-        RoomOperationKind::MESSAGE,
-    );
-    assert!(matches!(
-        decode_room_scoped_writer_keys_sealed(&message),
-        Err(RoomScopedWriterShapeError::WrongOperationKind)
-    ));
+    assert!(decode_room_scoped_writer_anchored(&operation).is_err());
 }
 
 /// One maximal compact grant of `device`: its generation at its largest and a
@@ -930,10 +744,16 @@ fn keys_sealed_v2_rejects_empty_unsorted_and_zero_groups() {
     let mut wrong_kind = keys_sealed_v2(1);
     wrong_kind.kind = RoomScopedWriterActionKind::KEYS_SEALED;
     assert!(wrong_kind.validate_shape().is_err());
+    wrong_kind.kind = RoomScopedWriterActionKind::OPENED;
+    assert!(wrong_kind.validate_shape().is_err());
+    let mut zero_epoch = keys_sealed_v2(1);
+    zero_epoch.epoch_id = ChannelKeyEpochId::from_bytes([0; 32]);
+    assert!(zero_epoch.validate_shape().is_err());
+    assert!(encode_canonical_body(&zero_epoch).is_err());
 }
 
-/// The V2 seal binds its lane like V1, and its grantor is the operation's
-/// author.
+/// The V2 seal binds its lane, authored by the lane's own account, and its
+/// grantor is the operation's author.
 #[test]
 fn keys_sealed_v2_decoder_binds_the_lane_and_names_the_author_as_grantor() {
     let action = keys_sealed_v2(2);
@@ -962,6 +782,26 @@ fn keys_sealed_v2_decoder_binds_the_lane_and_names_the_author_as_grantor() {
         room_scoped_writer_action_kind(&operation).unwrap(),
         RoomScopedWriterActionKind::KEYS_SEALED_V2
     );
+    assert_eq!(
+        room_scoped_writer_action_kind(&valid_envelope()).unwrap(),
+        RoomScopedWriterActionKind::OPENED
+    );
+    assert!(decode_room_scoped_writer_opened(&operation).is_err());
+    assert!(decode_room_scoped_writer_keys_sealed_v2(&valid_envelope()).is_err());
+
+    // The lane must be the author's own: the id body's own shape refuses
+    // any other before an operation id exists to seal under.
+    let mut foreign_lane = writer_scope();
+    foreign_lane.subject_account_id = Some(AccountId::from_bytes([30; 32]));
+    let foreign = envelope_body(
+        encode_canonical_body(&action).unwrap(),
+        foreign_lane,
+        3,
+        6,
+        7,
+        RoomOperationKind::WRITER_LANE_CONTROL,
+    );
+    assert!(derive_room_scoped_operation_id(&foreign).is_err());
 
     let message = envelope(
         encode_canonical_body(&action).unwrap(),

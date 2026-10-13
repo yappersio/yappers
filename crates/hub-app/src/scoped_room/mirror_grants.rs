@@ -369,13 +369,8 @@ impl ScopedRoomUseCases {
             .filter(|grant| grant.key.get(..32) == Some(epoch_id.as_bytes().as_slice()))
             .cloned()
             .collect();
-        let key = self.open_mirror_prepared_grants(
-            device,
-            prepared.actor.state(),
-            epoch,
-            &grants,
-            &authorities,
-        )?;
+        let key =
+            self.open_mirror_prepared_grants(device, prepared.actor.state(), epoch, &grants)?;
         // Complete expanded captured rows, not merely a numeric/latest stamp.
         self.app
             .store()

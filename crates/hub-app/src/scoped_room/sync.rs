@@ -454,9 +454,8 @@
 //! `MemberInviteRequest` through the same command channel as a permit
 //! request and awaits the `MemberInviteResponse` of its nonce, bounded by
 //! [`SCOPED_SYNC_MEMBER_INVITE_REQUEST_TIMEOUT`], with at most one pending
-//! per session ([`ScopedMemberInviteError::TooManyOutstanding`]). A peer of
-//! an older build answers `Unsupported`, which ends the request as a
-//! refusal. [`serve_member_invite_request`] answers an inbound request with
+//! per session ([`ScopedMemberInviteError::TooManyOutstanding`]).
+//! [`serve_member_invite_request`] answers an inbound request with
 //! what `member_profiles`'s `member_invite_for` decides: the invite only
 //! for a current member of the Space past its newcomer probation while
 //! this account lets members of Spaces it shares send it requests, `None`
@@ -3014,12 +3013,6 @@ async fn handle_inbound_frame(
                 app.scoped_room_runtime
                     .history_backfill()
                     .unsupported(room_id, session.id);
-            }
-            // R-FRIEND-1: a peer of an older build hands out no invite.
-            if kind == 57
-                && let Some((_, reply)) = pending_member_invite.take()
-            {
-                let _ = reply.send(Ok(None));
             }
             tracing::debug!(
                 room = ?room_id,
