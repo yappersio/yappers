@@ -311,7 +311,16 @@ pub(super) async fn run(
                 }
                 for entry in page.entries.as_slice() {
                     authorization::revalidate(app, identity, device, &context)?;
-                    if admission::apply(app, identity, device, &context, entry, endpoint).await? {
+                    if admission::apply(
+                        app,
+                        identity,
+                        device,
+                        admission::CopySource::Session(&context),
+                        entry,
+                        endpoint,
+                    )
+                    .await?
+                    {
                         // A later entry may fail: already committed rows still need a nudge.
                         app.notify_dm_history_changed(identity.account_id());
                         let _ = app.publish_state_invalidation(

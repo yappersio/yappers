@@ -864,6 +864,9 @@ fn merge_report(combined: &mut MailboxPollReport, report: MailboxPollReport) {
     combined.lease_items_acknowledged = combined
         .lease_items_acknowledged
         .saturating_add(report.lease_items_acknowledged);
+    combined.sibling_copies_admitted = combined
+        .sibling_copies_admitted
+        .saturating_add(report.sibling_copies_admitted);
 }
 
 #[derive(Debug, thiserror::Error)]

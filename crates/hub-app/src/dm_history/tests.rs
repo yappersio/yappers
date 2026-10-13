@@ -488,7 +488,7 @@ async fn partial_page_failure_keeps_cursor_and_replays_committed_entries() {
             &fixture.apps[0],
             fixture.identities[0],
             &fixture.devices[0],
-            &context,
+            admission::CopySource::Session(&context),
             &reaction,
             None
         )
@@ -500,7 +500,7 @@ async fn partial_page_failure_keeps_cursor_and_replays_committed_entries() {
             &fixture.apps[0],
             fixture.identities[0],
             &fixture.devices[0],
-            &context,
+            admission::CopySource::Session(&context),
             &reaction,
             None
         )
@@ -1060,7 +1060,7 @@ async fn apply_sibling_delete(
         &fixture.app,
         fixture.app.store().local_identity().unwrap().unwrap(),
         &fixture.local.device(0),
-        &context,
+        admission::CopySource::Session(&context),
         wire,
         None,
     )
@@ -1536,7 +1536,7 @@ async fn reaction_winner_reaches_real_sibling_with_local_sealing_and_durable_cur
             &fixture.apps[0],
             fixture.identities[0],
             &fixture.devices[0],
-            &context,
+            admission::CopySource::Session(&context),
             &invalid,
             None
         )

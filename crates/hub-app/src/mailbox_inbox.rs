@@ -24,8 +24,8 @@ mod terminal;
 
 use terminal::{
     ItemOutcome, MailboxFailureDisposition, MailboxItemResult, ReceiptOutcome, ReceiptPersistence,
-    classify_apply_receipt_error, classify_mailbox_ingress_error, is_terminal_obsolete_receipt,
-    mailbox_terminal_fingerprint, record_item_result,
+    classify_apply_receipt_error, classify_mailbox_ingress_error, classify_sibling_copy_error,
+    is_terminal_obsolete_receipt, mailbox_terminal_fingerprint, record_item_result,
 };
 #[cfg(test)]
 use terminal::{
@@ -59,6 +59,9 @@ pub struct MailboxPollReport {
     pub receipt_returns_failed: u16,
     pub rejected: u16,
     pub lease_items_acknowledged: u16,
+    /// Own-account copies of a sibling's DM change (P-SIBLING-MAILBOX-CARRIER) whose admission
+    /// changed this device's archive.
+    pub sibling_copies_admitted: u16,
 }
 
 pub(crate) struct MailboxPollAttempt {
@@ -251,7 +254,7 @@ impl MailboxInbox {
                 &mut report,
                 &mut acknowledged,
                 frame.header.item_id,
-                self.process_item(frame, now_ms).await,
+                self.process_item(frame, Some(endpoint), now_ms).await,
             );
             if terminal_obsolete {
                 obsolete_receipts = obsolete_receipts.saturating_add(1);
@@ -298,6 +301,7 @@ impl MailboxInbox {
     async fn process_item(
         &self,
         frame: &UnverifiedMailboxFetchFrame,
+        endpoint: Option<&IrohEndpoint>,
         now_ms: u64,
     ) -> MailboxItemResult {
         let fingerprint = match mailbox_terminal_fingerprint(frame) {
@@ -317,7 +321,7 @@ impl MailboxInbox {
             item_id,
             fingerprint,
             now_ms,
-            || self.process_untombstoned_item(frame, now_ms),
+            || self.process_untombstoned_item(frame, endpoint, now_ms),
         )
         .await
     }
@@ -325,6 +329,7 @@ impl MailboxInbox {
     async fn process_untombstoned_item(
         &self,
         frame: &UnverifiedMailboxFetchFrame,
+        endpoint: Option<&IrohEndpoint>,
         now_ms: u64,
     ) -> MailboxItemResult {
         match &frame.item {
@@ -352,6 +357,10 @@ impl MailboxInbox {
                             &frame.authority,
                         )
                         .map_err(|error| MailboxInboxError::FriendIngress(Box::new(error))),
+                    // P-SIBLING-MAILBOX-CARRIER: the account's own packets are sibling copies.
+                    PacketKind::GENERIC if packet.from_account == self.account_id => {
+                        return self.receive_sibling_copy(packet, endpoint, now_ms).await;
+                    }
                     PacketKind::GENERIC => self
                         .friend_packet
                         .receive_from_mailbox_with_finalized_authority(
@@ -434,6 +443,46 @@ impl MailboxInbox {
                             return MailboxItemResult::TerminalInvalid;
                         }
                         disposition.with_error(error)
+                    }
+                }
+            }
+        }
+    }
+
+    /// An own-account packet: a sibling's copy of a DM change it authored. Acknowledged once
+    /// committed or refused for good; no receipt is owed.
+    async fn receive_sibling_copy(
+        &self,
+        packet: &hub_core::packet::PacketEnvelope,
+        endpoint: Option<&IrohEndpoint>,
+        now_ms: u64,
+    ) -> MailboxItemResult {
+        match crate::dm_history::receive_sibling_copy(
+            &self.app,
+            &self.recipient,
+            packet,
+            endpoint,
+            now_ms,
+        )
+        .await
+        {
+            Ok(outcome) => MailboxItemResult::Success(ItemOutcome::SiblingCopy(outcome)),
+            Err(error) => {
+                let disposition = classify_sibling_copy_error(&error);
+                tracing::info!(
+                    delivery = %crate::latency_trace::Short(packet.delivery_id.as_bytes()),
+                    revision = packet.delivery_revision,
+                    ?disposition,
+                    %error,
+                    "dm sibling copy: refused"
+                );
+                match disposition {
+                    MailboxFailureDisposition::TerminalInvalid => {
+                        MailboxItemResult::TerminalInvalid
+                    }
+                    MailboxFailureDisposition::AdmittedNeedsReceiptRetry
+                    | MailboxFailureDisposition::TransientRetry => {
+                        MailboxItemResult::TransientRetry
                     }
                 }
             }
@@ -778,6 +827,10 @@ pub enum MailboxInboxError {
 #[cfg(test)]
 #[path = "mailbox_inbox/receipt_capacity_tests.rs"]
 mod receipt_capacity_tests;
+
+#[cfg(test)]
+#[path = "mailbox_inbox/sibling_copy_tests.rs"]
+mod sibling_copy_tests;
 
 #[cfg(test)]
 mod tests {

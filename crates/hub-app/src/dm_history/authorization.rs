@@ -85,3 +85,32 @@ pub(super) fn revalidate(
     app.revalidate_sync_peer(context)?;
     Ok(())
 }
+
+/// A mailbox copy's author is a current sibling (P-SIBLING-MAILBOX-CARRIER): an active device of
+/// the local account's current manifest, and not this one.
+pub(super) fn validate_mailbox_sibling(
+    app: &HubApp,
+    identity: LocalIdentity,
+    device: &DeviceKeyBundle,
+    sibling: DeviceId,
+    generation: u32,
+) -> Result<(), DmHistoryError> {
+    validate_local(app, identity, device)?;
+    if sibling == identity.device_id() && generation == identity.device_generation() {
+        return Err(DmHistoryError::Identity);
+    }
+    let authority = app
+        .current_manifest_authority(identity.account_id())
+        .map_err(|_| DmHistoryError::Identity)?;
+    if !authority
+        .manifest()
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .any(|entry| entry.device_id == sibling && entry.device_generation == generation)
+    {
+        return Err(DmHistoryError::Identity);
+    }
+    Ok(())
+}
