@@ -359,7 +359,6 @@ impl Device {
             display_name: BoundedString::new(name.to_owned()).unwrap(),
             about: None,
             status: None,
-            small_avatar: None,
             banner: None,
             ext: Default::default(),
         };

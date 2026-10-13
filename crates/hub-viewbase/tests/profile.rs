@@ -87,7 +87,7 @@ mod profile;
 
 use domain::{DecodedDomainBody, DecodedDomainOperation};
 use hub_core::{
-    bounded::{BoundedBytes, BoundedString},
+    bounded::BoundedString,
     domain::{AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileSet},
     governance::{DomainOperationPayload, OperationIdBody, SignedOp, SignedOpUnsigned},
     ids::{AccountId, DeviceId, DocumentId, ManifestId, OperationId, ScopeId},
@@ -163,7 +163,6 @@ fn optional_profile_fields_are_preserved_in_snapshot() {
     };
     profile.about = Some(BoundedString::new("about alice".to_owned()).unwrap());
     profile.status = Some(BoundedString::new("online".to_owned()).unwrap());
-    profile.small_avatar = Some(BoundedBytes::new(vec![1, 2, 3]).unwrap());
 
     let snapshot = reduce_profile(account(), &[genesis])
         .unwrap()
@@ -172,7 +171,6 @@ fn optional_profile_fields_are_preserved_in_snapshot() {
 
     assert_eq!(snapshot.about.unwrap().as_str(), "about alice");
     assert_eq!(snapshot.status.unwrap().as_str(), "online");
-    assert_eq!(snapshot.small_avatar.unwrap().as_slice(), &[1, 2, 3]);
 }
 
 #[test]
@@ -520,7 +518,6 @@ fn operation(
         display_name: BoundedString::new(display_name.to_owned()).unwrap(),
         about: None,
         status: None,
-        small_avatar: None,
         banner: None,
         ext: Default::default(),
     };

@@ -499,7 +499,6 @@ fn profile_operation(
         display_name: BoundedString::new(display_name.to_owned()).unwrap(),
         about: None,
         status: None,
-        small_avatar: None,
         banner: None,
         ext: Default::default(),
     };

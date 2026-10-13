@@ -909,7 +909,6 @@ fn sibling_state(fixture: &Fixture, sibling: &mut Sibling, name: &str) -> (Signe
             display_name: BoundedString::new(name.to_owned()).unwrap(),
             about: None,
             status: None,
-            small_avatar: None,
             banner: None,
             ext: Default::default(),
         })
@@ -1268,7 +1267,6 @@ fn a_backup_restores_sparse_original_cores_without_inferring_generation_ranges()
             display_name: BoundedString::new("sparse original".to_owned()).unwrap(),
             about: None,
             status: None,
-            small_avatar: None,
             banner: None,
             ext: Default::default(),
         })
@@ -1406,7 +1404,6 @@ fn a_backup_restores_sparse_original_cores_without_inferring_generation_ranges()
             display_name: BoundedString::new("not a core".to_owned()).unwrap(),
             about: None,
             status: None,
-            small_avatar: None,
             banner: None,
             ext: Default::default(),
         })
@@ -1608,7 +1605,6 @@ fn a_later_backup_origin_keeps_the_checkpoint_gap_in_its_source_chain() {
             display_name: BoundedString::new("after compacted history".to_owned()).unwrap(),
             about: None,
             status: None,
-            small_avatar: None,
             banner: None,
             ext: Default::default(),
         })
@@ -1726,7 +1722,6 @@ fn a_later_backup_origin_retains_domain_inert_source_predecessors() {
             display_name: BoundedString::new("after inert predecessor".to_owned()).unwrap(),
             about: None,
             status: None,
-            small_avatar: None,
             banner: None,
             ext: Default::default(),
         })

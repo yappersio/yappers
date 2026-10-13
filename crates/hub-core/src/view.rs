@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    bounded::{BoundedBytes, BoundedString, BoundedVec},
+    bounded::{BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, private},
     domain::{SpaceDirectoryBootstrap, validate_space_directory_bootstrap},
     domains::IdentifierDomain,
@@ -13,7 +13,7 @@ use crate::{
     },
     limits::{
         ABOUT_STATUS_BYTES, ACCOUNT_VIEW_SNAPSHOT_BYTES, CONTACT_VIEW_BYTES, DISPLAY_NAME_BYTES,
-        GOVERNANCE_HEADS_PARENTS, PROFILE_SMALL_AVATAR_BYTES, RELATIONSHIP_EVENT_PROVENANCE_BYTES,
+        GOVERNANCE_HEADS_PARENTS, RELATIONSHIP_EVENT_PROVENANCE_BYTES,
         RELATIONSHIP_FREEZE_OPENINGS, SPACE_DIRECTORY_ROOMS, SPACE_DIRECTORY_VIEW_BYTES,
         TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES, TRUSTED_SOURCE_HEADS,
     },
@@ -41,7 +41,6 @@ pub struct ProfileView {
     pub display_name: BoundedString<DISPLAY_NAME_BYTES>,
     pub about: Option<BoundedString<ABOUT_STATUS_BYTES>>,
     pub status: Option<BoundedString<ABOUT_STATUS_BYTES>>,
-    pub small_avatar: Option<BoundedBytes<PROFILE_SMALL_AVATAR_BYTES>>,
 }
 
 /// One live incarnation of the account's Space directory (ADR 0055 plan

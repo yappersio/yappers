@@ -118,7 +118,6 @@ mod tests {
             display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
             about: Some(ProfileText::new("notes".to_owned()).unwrap()),
             status: None,
-            small_avatar: None,
             issued_at_ms: 50,
             ext: ProfileCardExt::default(),
         };

@@ -634,7 +634,6 @@ mod tests {
             display_name: BoundedString::new("alice".to_owned()).unwrap(),
             about: None,
             status: None,
-            small_avatar: None,
             banner: None,
             ext: Default::default(),
         }

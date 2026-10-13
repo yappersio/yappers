@@ -1153,7 +1153,6 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
         display_name: BoundedString::new("new generation profile".to_owned()).unwrap(),
         about: None,
         status: None,
-        small_avatar: None,
         banner: None,
         ext: Default::default(),
     };
@@ -1433,7 +1432,6 @@ impl Fixture {
             display_name: BoundedString::new(display_name.to_owned()).unwrap(),
             about: None,
             status: None,
-            small_avatar: None,
             banner: None,
             ext: Default::default(),
         };

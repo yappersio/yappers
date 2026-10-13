@@ -26,7 +26,6 @@ pub struct KnownProfile {
     pub display_name: String,
     pub about: Option<String>,
     pub status: Option<String>,
-    pub small_avatar: Option<Vec<u8>>,
     /// Hash photo bytes are loaded on demand by the existing avatar loader.
     pub small_avatar_ref: Option<hub_core::profile_avatar::ProfileAvatarBlobRef>,
     /// C25: the built-in backdrop key the profile names as its banner.
@@ -78,16 +77,7 @@ impl<'app> ProfileSearchUseCases<'app> {
             .app
             .profile_avatar_reference_for_operation(identity.account_id(), profile.operation_id)?
             .ok_or(ProfileSearchError::ProfileUnavailable)?;
-        let small_avatar_ref = match selected_reference {
-            Some(reference) => Some(reference),
-            None => profile
-                .small_avatar
-                .as_ref()
-                .map(|avatar| {
-                    crate::profile_photo::store_photo(self.app, identity.account_id(), avatar)
-                })
-                .transpose()?,
-        };
+        let small_avatar_ref = selected_reference;
         let unsigned = ProfileCardUnsigned {
             version: WireVersion::new(),
             account_id: identity.account_id(),
@@ -100,7 +90,6 @@ impl<'app> ProfileSearchUseCases<'app> {
             display_name: profile.display_name,
             about: profile.about,
             status: profile.status,
-            small_avatar: None,
             issued_at_ms: now_ms,
             ext: ProfileCardExt {
                 banner,
@@ -282,11 +271,6 @@ fn known_profile(snapshot: ProfileCacheSnapshot) -> Result<KnownProfile, Profile
             .status
             .as_ref()
             .map(|value| value.as_str().to_owned()),
-        small_avatar: card
-            .unsigned
-            .small_avatar
-            .as_ref()
-            .map(|value| value.as_slice().to_vec()),
         small_avatar_ref: card.unsigned.ext.small_avatar_ref,
         banner: card
             .unsigned
@@ -461,7 +445,10 @@ mod tests {
         assert_eq!(cached[0].display_name, "Alice");
         assert_eq!(cached[0].about.as_deref(), Some("private about"));
         assert_eq!(cached[0].status.as_deref(), Some("busy"));
-        assert_eq!(cached[0].small_avatar.as_deref(), Some(&[9, 8, 7][..]));
+        assert_eq!(
+            cached[0].small_avatar_ref,
+            hub_core::profile_avatar::ProfileAvatarBlobRef::of(&[9, 8, 7])
+        );
 
         let projection = friendship
             .receiver_app
@@ -508,7 +495,6 @@ mod tests {
         let mut unsigned = peer_profile_card(&friendship, "Alice", "about", "busy", &[9, 8, 7])
             .card
             .unsigned;
-        unsigned.small_avatar = None;
         unsigned.ext.small_avatar_ref = Some(reference);
         let card = friendship
             .sender_device
@@ -527,7 +513,6 @@ mod tests {
                 .unwrap();
             assert_eq!(found.len(), 1);
             assert_eq!(found[0].small_avatar_ref, Some(reference));
-            assert_eq!(found[0].small_avatar, None);
         }
         assert_eq!(
             crate::profile_photo::read_photo(
@@ -761,9 +746,11 @@ mod tests {
                 display_name: ProfileDisplayName::new(display_name.to_owned()).unwrap(),
                 about: Some(ProfileText::new(about.to_owned()).unwrap()),
                 status: Some(ProfileText::new(status.to_owned()).unwrap()),
-                small_avatar: Some(ProfileSmallAvatar::new(avatar.to_vec()).unwrap()),
                 issued_at_ms: 2_500,
-                ext: ProfileCardExt::default(),
+                ext: ProfileCardExt {
+                    small_avatar_ref: hub_core::profile_avatar::ProfileAvatarBlobRef::of(avatar),
+                    ..ProfileCardExt::default()
+                },
             })
             .unwrap();
         PeerProfile { card, revision }

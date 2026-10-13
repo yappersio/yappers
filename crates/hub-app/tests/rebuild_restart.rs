@@ -414,7 +414,6 @@ fn profile_operation(
         display_name: BoundedString::new(display_name.to_owned()).expect("display name"),
         about: None,
         status: None,
-        small_avatar: None,
         banner: None,
         ext: Default::default(),
     };

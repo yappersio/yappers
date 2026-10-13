@@ -265,7 +265,6 @@ fn profile_photo_is_set_replaced_and_removed() {
         .unwrap();
     assert_eq!(set.write, ProfileWrite::Inserted);
     assert_eq!(set.profile.revision, 2);
-    assert_eq!(set.profile.small_avatar, None);
     assert_eq!(
         app.profile_avatar(unlocked.identity().account_id())
             .unwrap()
@@ -290,7 +289,6 @@ fn profile_photo_is_set_replaced_and_removed() {
         .set(device, update("Ada Lovelace", None, None), 6)
         .unwrap();
     assert_eq!(renamed.profile.revision, 4);
-    assert_eq!(renamed.profile.small_avatar, None);
     assert_eq!(
         app.profile_avatar(unlocked.identity().account_id())
             .unwrap()
@@ -303,7 +301,6 @@ fn profile_photo_is_set_replaced_and_removed() {
         .set(device, with_avatar(ProfileAvatarUpdate::Remove), 7)
         .unwrap();
     assert_eq!(removed.write, ProfileWrite::Inserted);
-    assert_eq!(removed.profile.small_avatar, None);
     assert_eq!(
         app.profile_avatar_reference(unlocked.identity().account_id())
             .unwrap(),
@@ -323,193 +320,6 @@ fn profile_photo_is_set_replaced_and_removed() {
         .rebuild_account_reduction(unlocked.identity().account_id())
         .unwrap();
     assert_eq!(reduction.profile().accepted.len(), 5);
-}
-
-#[test]
-fn legacy_photo_migrates_without_changing_signed_bytes_and_survives_hundred_updates() {
-    use hub_core::{
-        codec::{decode_canonical_body, encode_canonical_body},
-        domain::{AccountOperationBody, AccountOperationPayload, ProfileSet},
-        governance::{DomainOperationPayload, SignedOpUnsigned, derive_operation_id},
-        profile_avatar::ProfileAvatarBlobRef,
-    };
-
-    let directory = tempfile::tempdir().unwrap();
-    let password = VaultPassword::new("legacy-profile-photo");
-    let app = HubApp::open(Some(directory.path())).unwrap();
-    let identity = app
-        .create_account(InitialVaultProtector::Password(&password))
-        .unwrap()
-        .into_account()
-        .identity();
-    let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
-    let account = identity.account_id();
-    let device = unlocked.signing_device();
-    let descriptor = AccountDocumentDescriptor::account_core(account).unwrap();
-    let actor = DocumentActor::new(identity.device_id(), identity.device_generation()).unwrap();
-    let selector = SourceSelector {
-        account_id: account,
-        device_id: identity.device_id(),
-        device_generation: identity.device_generation(),
-    };
-    let reduction = app.rebuild_account_reduction(account).unwrap();
-    let draft = build_operation(
-        device,
-        reduction.snapshot().id_body.manifest.manifest_id,
-        &descriptor,
-        None,
-        reduction.profile(),
-        &update("Ada", None, None),
-        None,
-        2,
-    )
-    .unwrap();
-    let bytes = png(512, 512, PROFILE_SMALL_AVATAR_BYTES);
-    let mut payload: AccountOperationPayload =
-        decode_canonical_body(draft.unsigned.id_body.payload.as_slice()).unwrap();
-    let mut legacy_profile: ProfileSet =
-        decode_canonical_body(payload.operation_body.as_slice()).unwrap();
-    legacy_profile.small_avatar = Some(ProfileSmallAvatar::new(bytes.clone()).unwrap());
-    let mut legacy_body = encode_canonical_body(&legacy_profile).unwrap();
-    // This is the older signed form, before the frozen optional banner byte shipped.
-    assert_eq!(legacy_body.pop(), Some(0));
-    payload.operation_body = AccountOperationBody::new(legacy_body.clone()).unwrap();
-    let mut id_body = draft.unsigned.id_body;
-    id_body.payload =
-        DomainOperationPayload::new(encode_canonical_body(&payload).unwrap()).unwrap();
-    let legacy = device
-        .sign_operation(SignedOpUnsigned {
-            version: id_body.version,
-            operation_id: derive_operation_id(&id_body).unwrap(),
-            id_body,
-        })
-        .unwrap();
-    let local = device.prove_locally_authored(&legacy).unwrap();
-    app.local_documents()
-        .publish_at_governance_frontier(
-            &local,
-            None,
-            reduction
-                .snapshot()
-                .id_body
-                .manifest
-                .id_body
-                .governance_heads
-                .as_slice(),
-            descriptor.clone(),
-            actor.clone(),
-            DocumentLimits::production(),
-        )
-        .unwrap();
-    app.rebuild_account_view(account).unwrap();
-    assert_eq!(
-        app.profile_avatar(account).unwrap().unwrap().as_slice(),
-        bytes
-    );
-    assert_eq!(app.profile_avatar_reference(account).unwrap(), None);
-
-    // Even an otherwise identical Keep update must move the carried legacy photo to custody.
-    let migrated = app
-        .profile_authoring()
-        .set(device, update("Ada", None, None), 3)
-        .unwrap();
-    assert_eq!(migrated.write, ProfileWrite::Inserted);
-    assert!(migrated.profile.small_avatar.is_none());
-    let reference = ProfileAvatarBlobRef::of(&bytes).unwrap();
-    assert_eq!(
-        app.profile_avatar_reference(account).unwrap(),
-        Some(reference)
-    );
-    let card = app
-        .profile_search()
-        .author_local_profile_card(device, 4)
-        .unwrap()
-        .card;
-    assert!(card.unsigned.small_avatar.is_none());
-    assert_eq!(card.unsigned.ext.small_avatar_ref, Some(reference));
-    hub_crypto::verify_profile_card(&card, &reduction.snapshot().id_body.manifest).unwrap();
-
-    for index in 0..100 {
-        app.profile_authoring()
-            .set(
-                device,
-                update(&format!("Ada {index}"), None, None),
-                5 + index,
-            )
-            .unwrap();
-    }
-    let page = app
-        .store()
-        .local_sources()
-        .load_page(selector, 1, 128)
-        .unwrap();
-    let kept_legacy = page
-        .operations
-        .iter()
-        .find(|operation| operation.unsigned.operation_id == legacy.unsigned.operation_id)
-        .unwrap();
-    assert_eq!(kept_legacy, &legacy);
-    let saved_payload: AccountOperationPayload =
-        decode_canonical_body(kept_legacy.unsigned.id_body.payload.as_slice()).unwrap();
-    assert_eq!(saved_payload.operation_body.as_slice(), legacy_body);
-    let mut profiles = 0;
-    let mut new_profile_bytes = 0;
-    for operation in page
-        .operations
-        .iter()
-        .filter(|operation| operation.unsigned.operation_id != legacy.unsigned.operation_id)
-    {
-        let payload: AccountOperationPayload =
-            decode_canonical_body(operation.unsigned.id_body.payload.as_slice()).unwrap();
-        let profile: ProfileSet = decode_canonical_body(payload.operation_body.as_slice()).unwrap();
-        assert!(profile.small_avatar.is_none());
-        assert_eq!(profile.ext.small_avatar_ref, Some(reference));
-        assert!(payload.operation_body.as_slice().len() < 256);
-        profiles += 1;
-        new_profile_bytes += payload.operation_body.as_slice().len();
-    }
-    assert_eq!(profiles, 101);
-    assert!(new_profile_bytes < 26_000);
-    assert_eq!(
-        app.profile_avatar(account).unwrap().unwrap().as_slice(),
-        bytes
-    );
-    unlocked.lock();
-    drop(app);
-    let reopened = HubApp::open(Some(directory.path())).unwrap();
-    assert_eq!(
-        reopened.profile_avatar_reference(account).unwrap(),
-        Some(reference)
-    );
-    assert_eq!(
-        reopened
-            .profile_avatar(account)
-            .unwrap()
-            .unwrap()
-            .as_slice(),
-        bytes
-    );
-    let unlocked = reopened
-        .unlock_local_device_password(&password, 110)
-        .unwrap();
-    reopened
-        .profile_authoring()
-        .set(
-            unlocked.signing_device(),
-            with_avatar(ProfileAvatarUpdate::Remove),
-            111,
-        )
-        .unwrap();
-    assert_eq!(reopened.profile_avatar_reference(account).unwrap(), None);
-    assert_eq!(reopened.profile_avatar(account).unwrap(), None);
-    // Remove changes the reference, while historical photo custody remains intact.
-    assert_eq!(
-        crate::profile_photo::read_photo(&reopened, account, &reference)
-            .unwrap()
-            .unwrap()
-            .as_slice(),
-        bytes
-    );
 }
 
 #[test]
@@ -716,8 +526,5 @@ fn a_photo_that_is_no_small_avatar_is_refused() {
         .rebuild_account_reduction(unlocked.identity().account_id())
         .unwrap();
     assert_eq!(reduction.profile().accepted.len(), 1);
-    assert_eq!(
-        reduction.profile().profile.as_ref().unwrap().small_avatar,
-        None
-    );
+    assert_eq!(reduction.profile().small_avatar_ref, None);
 }

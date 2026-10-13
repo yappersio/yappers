@@ -231,7 +231,6 @@ fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
         display_name: BoundedString::new("target-current".to_owned()).unwrap(),
         about: None,
         status: None,
-        small_avatar: None,
         banner: None,
         ext: Default::default(),
     };

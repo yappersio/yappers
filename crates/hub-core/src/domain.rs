@@ -102,7 +102,6 @@ pub struct ProfileSet {
     pub display_name: ProfileDisplayName,
     pub about: Option<ProfileText>,
     pub status: Option<ProfileText>,
-    pub small_avatar: Option<ProfileSmallAvatar>,
     /// `None` shows the default banner. A frozen tail field (P-FORWARD-COMPAT D5): always
     /// encoded, and read as `None` from a body stored before it.
     pub banner: Option<ProfileBannerKey>,

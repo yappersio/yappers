@@ -284,9 +284,6 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
             .expect("fixture display name must fit"),
         about: Some(BoundedString::new("About Hub".to_owned()).expect("fixture about must fit")),
         status: Some(BoundedString::new("Online".to_owned()).expect("fixture status must fit")),
-        small_avatar: Some(
-            BoundedBytes::new(vec![35, 36, 37]).expect("fixture small avatar must fit"),
-        ),
         banner: None,
         ext: Default::default(),
     };

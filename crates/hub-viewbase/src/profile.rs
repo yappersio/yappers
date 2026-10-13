@@ -897,7 +897,6 @@ fn select_profile(
         display_name: profile.display_name.clone(),
         about: profile.about.clone(),
         status: profile.status.clone(),
-        small_avatar: profile.small_avatar.clone(),
     })
 }
 

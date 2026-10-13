@@ -1030,11 +1030,7 @@ pub(super) fn member_name(
             .profile_avatar_reference_for_operation(local_account_id, profile.operation_id)
             .ok()
             .flatten()?;
-        let has_avatar = reference.is_some()
-            || profile
-                .small_avatar
-                .as_ref()
-                .is_some_and(|avatar| inspect_small_avatar(avatar.as_slice()).is_ok());
+        let has_avatar = reference.is_some();
         return Some((
             profile.display_name.as_str().to_owned(),
             PhotoMark {
@@ -1125,11 +1121,7 @@ fn local_card(
             hash: hub_core::ids::CiphertextBlobHash::from_bytes(reference.hash.into_bytes()),
             bytes: u32::try_from(reference.bytes).ok()?,
         }),
-        Some(None) => profile
-            .small_avatar
-            .as_ref()
-            .filter(|avatar| inspect_small_avatar(avatar.as_slice()).is_ok())
-            .and_then(|avatar| MemberPhoto::of(avatar.as_slice())),
+        Some(None) => None,
         None => return None,
     };
     let authority = app.scoped_rooms().local_account_authority(room_id).ok()?;

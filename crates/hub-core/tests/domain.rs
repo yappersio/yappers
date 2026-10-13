@@ -148,7 +148,6 @@ fn every_kind_accepts_its_selected_canonical_body() {
             display_name: BoundedString::new("Hub User".to_owned()).unwrap(),
             about: None,
             status: None,
-            small_avatar: None,
             banner: None,
             ext: Default::default(),
         },
@@ -282,7 +281,6 @@ fn causal_and_profile_parents_must_be_strictly_sorted_and_unique() {
         display_name: BoundedString::new(String::new()).unwrap(),
         about: None,
         status: None,
-        small_avatar: None,
         banner: None,
         ext: Default::default(),
     };
@@ -298,7 +296,6 @@ fn profile_revision_must_be_nonzero() {
         display_name: BoundedString::new(String::new()).unwrap(),
         about: None,
         status: None,
-        small_avatar: None,
         banner: None,
         ext: Default::default(),
     };
@@ -306,7 +303,7 @@ fn profile_revision_must_be_nonzero() {
 }
 
 #[test]
-fn maximal_profile_fills_the_account_payload_budget_but_its_region() {
+fn maximal_profile_fits_the_account_payload_budget() {
     let profile_parents = (0..ACCOUNT_OPERATION_CAUSAL_REFS)
         .map(|index| operation_id(index as u8))
         .collect();
@@ -317,14 +314,15 @@ fn maximal_profile_fills_the_account_payload_budget_but_its_region() {
         display_name: BoundedString::new("d".repeat(128)).unwrap(),
         about: Some(BoundedString::new("a".repeat(4_096)).unwrap()),
         status: Some(BoundedString::new("s".repeat(4_096)).unwrap()),
-        small_avatar: Some(BoundedBytes::new(vec![0; PROFILE_SMALL_AVATAR_BYTES]).unwrap()),
         banner: Some(ProfileBannerKey::new("k".repeat(PROFILE_BANNER_KEY_BYTES)).unwrap()),
         ext: Default::default(),
     };
-    // The bound leaves room for a whole extension region.
+    // The bound leaves room for a whole extension region, and still for the retired inline
+    // photo: its tag, a three-byte length and a small avatar's bytes.
+    let retired_photo = 1 + 3 + PROFILE_SMALL_AVATAR_BYTES;
     let profile_bytes = encode_canonical_body(&profile).unwrap();
     assert_eq!(
-        profile_bytes.len() + PROFILE_EXTENSION_BYTES,
+        profile_bytes.len() + PROFILE_EXTENSION_BYTES + retired_photo,
         ACCOUNT_OPERATION_BODY_BYTES
     );
 
@@ -335,10 +333,11 @@ fn maximal_profile_fills_the_account_payload_budget_but_its_region() {
         causal_parents: BoundedVec::new(causal_parents).unwrap(),
         operation_body: AccountOperationBody::new(profile_bytes).unwrap(),
     };
-    // A known kind's code is one byte of the three an open kind may take.
+    // A known kind's code is one byte of the three an open kind may take, and the shorter body
+    // takes a two-byte length of the three the bound allows.
     let encoded = encode_canonical_body(&payload).unwrap();
     assert_eq!(
-        encoded.len() + PROFILE_EXTENSION_BYTES + 2,
+        encoded.len() + PROFILE_EXTENSION_BYTES + 2 + 1 + retired_photo,
         SIGNED_OP_DOMAIN_PAYLOAD_BYTES
     );
     assert_eq!(
@@ -400,11 +399,10 @@ fn profile_banner_key_is_bounded_lowercase_ascii() {
     assert!(decode_canonical_body::<ProfileSet>(&empty).is_err());
 }
 
-/// A minimal profile as the build before C25 encoded it, and as a minimal
-/// client that writes only the core fields still does: version, revision,
-/// no parents, the name "Ada", no about, status or photo.
+/// A minimal profile as a minimal client that writes only the core fields
+/// does: version, revision, no parents, the name "Ada", no about or status.
 fn minimal_profile_bytes() -> Vec<u8> {
-    vec![1, 1, 0, 3, b'A', b'd', b'a', 0, 0, 0]
+    vec![1, 1, 0, 3, b'A', b'd', b'a', 0, 0]
 }
 
 fn minimal_profile(banner: Option<&str>) -> ProfileSet {
@@ -415,7 +413,6 @@ fn minimal_profile(banner: Option<&str>) -> ProfileSet {
         display_name: BoundedString::new("Ada".to_owned()).unwrap(),
         about: None,
         status: None,
-        small_avatar: None,
         banner: banner.map(|key| ProfileBannerKey::new(key.to_owned()).unwrap()),
         ext: Default::default(),
     }
