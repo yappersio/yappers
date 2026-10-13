@@ -111,7 +111,9 @@ pub extern "C" fn hub_ios_register_native_hooks(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
-    if windows_update::handle_helper() { return; }
+    if windows_update::handle_helper() {
+        return;
+    }
     #[cfg(target_os = "ios")]
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
