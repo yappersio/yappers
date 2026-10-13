@@ -567,6 +567,89 @@ async fn a_send_right_after_an_evidence_write_waits_for_the_rebuilt_view() {
     );
 }
 
+/// Holds `app`'s next account-view rebuild just before it publishes: the first receiver answers
+/// once a rebuild got there, and sending on the second lets it publish.
+fn hold_next_rebuild(app: &HubApp) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (entered, rebuilding) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    crate::account_view_publication::set_rebuilt_view_pre_publish_hook_for_app(
+        app,
+        Box::new(move |_| {
+            entered.send(()).unwrap();
+            released.recv().unwrap();
+        }),
+    );
+    (rebuilding, release)
+}
+
+/// SW-19 follow-up: a send that finds another reader rebuilding the account's view waits for
+/// that rebuild to end and takes the view it published -- told when it ends, never reading the
+/// stored view again and again meanwhile (no polling), and running no rebuild of its own.
+#[tokio::test]
+async fn a_reader_joining_a_rebuild_is_told_when_it_ends_instead_of_polling() {
+    let Friends { alice, .. } = friends().await;
+    invalidate_account_view(&alice.app, alice.account_id);
+    let (rebuilding, release) = hold_next_rebuild(&alice.app);
+    let refreshes = alice.app.account_view_refreshes_for_test();
+
+    std::thread::scope(|scope| {
+        let rebuilder = scope.spawn(|| alice.app.current_account_view(alice.account_id).unwrap());
+        rebuilding.recv().unwrap();
+        let reads = alice.app.account_view_wait_reads_for_test();
+        let waiter = scope.spawn(|| {
+            alice
+                .app
+                .current_account_view_within(alice.account_id, std::time::Duration::from_secs(30))
+                .unwrap()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        release.send(()).unwrap();
+        let rebuilt = rebuilder.join().unwrap();
+        assert_eq!(waiter.join().unwrap(), Some(rebuilt));
+        let polled = alice.app.account_view_wait_reads_for_test() - reads;
+        assert!(
+            polled <= 2,
+            "the waiting reader read the stored view {polled} times while the rebuild ran"
+        );
+    });
+    assert_eq!(
+        alice.app.account_view_refreshes_for_test() - refreshes,
+        1,
+        "the waiting reader rebuilt the view again"
+    );
+}
+
+/// MEDIUM-2: a typing notice is best effort and runs in the shared document CPU lane, so its
+/// contact check reads the stored current view only: with the view stale it neither waits for
+/// another reader's rebuild nor runs one, and the notice counts as no contact.
+#[tokio::test]
+async fn typing_never_waits_for_or_runs_an_account_view_rebuild() {
+    let Friends { alice, bob } = friends().await;
+    invalidate_account_view(&alice.app, alice.account_id);
+    let refreshes = alice.app.account_view_refreshes_for_test();
+    assert!(!alice.app.dm_typing_active(alice.account_id, bob.account_id));
+    assert_eq!(
+        alice.app.account_view_refreshes_for_test(),
+        refreshes,
+        "a typing check rebuilt the account view"
+    );
+
+    let (rebuilding, release) = hold_next_rebuild(&alice.app);
+    std::thread::scope(|scope| {
+        let rebuilder = scope.spawn(|| alice.app.current_account_view(alice.account_id).unwrap());
+        rebuilding.recv().unwrap();
+        let started = std::time::Instant::now();
+        assert!(!alice.app.dm_typing_active(alice.account_id, bob.account_id));
+        let waited = started.elapsed();
+        release.send(()).unwrap();
+        rebuilder.join().unwrap();
+        assert!(
+            waited < std::time::Duration::from_secs(1),
+            "a typing check waited {waited:?} for another reader's rebuild"
+        );
+    });
+}
+
 #[tokio::test]
 async fn concurrent_readers_of_a_stale_view_share_one_rebuild() {
     let Friends { alice, .. } = friends().await;

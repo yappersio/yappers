@@ -239,13 +239,17 @@ impl<'app> FriendPacketAuthoring<'app> {
         };
         let delivery = match queued {
             Ok(delivery) => delivery,
-            Err(hub_store::OutboxStoreError::AccountViewUnavailable) if retry_view_invalidation => {
+            Err(hub_store::OutboxStoreError::AccountViewUnavailable)
+                if retry_view_invalidation
+                    && !crate::account_view_publication::stored_account_view_only() =>
+            {
                 // SW-21: only an absent current view permits one retry. The
                 // rejected transaction committed no outbox/archive/activity
                 // or pending-intent receipt. Re-enter all preflight checks
                 // with current local and peer authority, then authorize in
                 // the final write again. A current block/unfriend refusal
-                // is never retried.
+                // is never retried. MEDIUM-1: a send holding a lock tries
+                // again with it released instead (`with_stored_account_view`).
                 drop(_dm_content_operation);
                 let authority = self.app.current_manifest_authority(local_account)?;
                 return self.enqueue_completing_send_attempt(
@@ -482,8 +486,9 @@ pub(crate) fn validate_local_device(
 
 /// SW-19: how long a send waits to join another reader's account-view
 /// rebuild before it fails as unavailable (retryable). Its own synchronous
-/// rebuild has no end-to-end deadline.
-pub(crate) const ACCOUNT_VIEW_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// rebuild has no end-to-end deadline. The desktop's DM send bounds its whole
+/// try by it (MEDIUM-1).
+pub const ACCOUNT_VIEW_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(crate) fn require_accepted_contact(
     app: &HubApp,
@@ -493,10 +498,16 @@ pub(crate) fn require_accepted_contact(
     // SW-19: evidence (a peer's governance after a thaw or a network
     // restart) drops the stored view until it is rebuilt; a send joins or
     // runs that rebuild, for a while, instead of failing at once or reading
-    // the stale view.
-    let checkpoint = app
-        .current_account_view_within(local_account, ACCOUNT_VIEW_WAIT)?
-        .ok_or(FriendPacketAuthoringError::AccountViewUnavailable)?;
+    // the stale view. MEDIUM-1: work holding a lock others wait on reads the
+    // stored view only (`with_stored_account_view`).
+    let checkpoint = if crate::account_view_publication::stored_account_view_only() {
+        app.store()
+            .account_views()
+            .load_current_checkpoint(local_account)?
+    } else {
+        app.current_account_view_within(local_account, ACCOUNT_VIEW_WAIT)?
+    }
+    .ok_or(FriendPacketAuthoringError::AccountViewUnavailable)?;
     let accepted = checkpoint
         .snapshot
         .id_body

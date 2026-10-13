@@ -261,54 +261,81 @@ impl DesktopState {
             .unlock_local_device_platform_user()
             .await
             .map_err(super::map_device_unlock_error)?;
-        let _operation = self.operations.lock().await;
-        if self.shutting_down.load(Ordering::Acquire)
-            || !binding.matches(
-                self.session_id,
-                device.identity().account_id(),
-                device.identity().device_id(),
-                device.identity().device_generation(),
-            )
-        {
-            device.lock();
-            return Err(DesktopStateError::PacketNetworkUnavailable);
-        }
-        let account = self.ready_account()?;
-        if !matches!(
-            account,
-            StartupAccount::Ready(identity)
-                if binding.matches(
+        // MEDIUM-1: one deadline for the whole send. Every other command waits
+        // for `operations`, keeping the composer's next unsent message among
+        // them, so the account view the enqueue authorizes against is made
+        // current before it is taken: joining another reader's rebuild, or
+        // running one, may take seconds. Under it the enqueue reads the stored
+        // view only and never waits; a view an evidence write dropped in
+        // between fails it at once, committing nothing, and the send tries
+        // again with `operations` released until the deadline.
+        let deadline = std::time::Instant::now() + hub_app::ACCOUNT_VIEW_WAIT;
+        let (_operation, account, delivery) = loop {
+            let view_current = hub_app::run_store_work(|| {
+                self.app
+                    .await_current_account_view(binding.account_id, deadline)
+            });
+            let operation = self.operations.lock().await;
+            if self.shutting_down.load(Ordering::Acquire)
+                || !binding.matches(
                     self.session_id,
-                    identity.account_id(),
-                    identity.device_id(),
-                    identity.device_generation(),
+                    device.identity().account_id(),
+                    device.identity().device_id(),
+                    device.identity().device_generation(),
                 )
-        ) {
-            device.lock();
-            return Err(DesktopStateError::PacketNetworkUnavailable);
-        }
-        // R-DESK-1: the enqueue writes the outbox and its index on the store.
-        let delivery = hub_app::run_store_work(|| match request_id {
-            Some(request_id) => enqueue_friend_packet_completing_send(
-                &self.app,
-                device.signing_device(),
-                binding.account_id,
-                binding.peer_account,
-                content_type,
-                &payload,
-                authored_at_ms,
-                request_id,
-            ),
-            None => enqueue_friend_packet_for_retry(
-                &self.app,
-                device.signing_device(),
-                binding.account_id,
-                binding.peer_account,
-                content_type,
-                &payload,
-                authored_at_ms,
-            ),
-        });
+            {
+                device.lock();
+                return Err(DesktopStateError::PacketNetworkUnavailable);
+            }
+            let account = self.ready_account()?;
+            if !matches!(
+                account,
+                StartupAccount::Ready(identity)
+                    if binding.matches(
+                        self.session_id,
+                        identity.account_id(),
+                        identity.device_id(),
+                        identity.device_generation(),
+                    )
+            ) {
+                device.lock();
+                return Err(DesktopStateError::PacketNetworkUnavailable);
+            }
+            // R-DESK-1: the enqueue writes the outbox and its index on the store.
+            let delivery = hub_app::run_store_work(|| {
+                hub_app::with_stored_account_view(|| match request_id {
+                    Some(request_id) => enqueue_friend_packet_completing_send(
+                        &self.app,
+                        device.signing_device(),
+                        binding.account_id,
+                        binding.peer_account,
+                        content_type.clone(),
+                        &payload,
+                        authored_at_ms,
+                        request_id,
+                    ),
+                    None => enqueue_friend_packet_for_retry(
+                        &self.app,
+                        device.signing_device(),
+                        binding.account_id,
+                        binding.peer_account,
+                        content_type.clone(),
+                        &payload,
+                        authored_at_ms,
+                    ),
+                })
+            });
+            match delivery {
+                Err(error)
+                    if view_current
+                        && error.is_account_view_unavailable()
+                        && std::time::Instant::now() < deadline =>
+                {
+                    drop(operation);
+                }
+                delivery => break (operation, account, delivery),
+            }
+        };
         device.lock();
         // The person sees `packet_delivery_failed`; the log keeps why (SW-16:
         // a full disk, SW-19: a send during a network restart).
