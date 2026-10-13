@@ -1,5 +1,5 @@
 import { House } from "lucide-react";
-import { Navigate, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 
 import { DevicesRoute as DevicesSurface } from "../../features/devices/DevicesRoute";
 import { ActivityRoute } from "../../features/activity/ActivityRoute";
@@ -14,12 +14,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { useSnapshotCoordinator } from "../bootstrap/SnapshotOwner";
-import {
-  buildSettingsRoute,
-  productLocationState,
-  productRoutePaths,
-  type ProductSettingsSection,
-} from "./routeDescriptors";
+import { productLocationState, productRoutePaths } from "./routeDescriptors";
 
 export function HomeProductRoute() {
   const state = useCanonicalStore((canonical) => canonical.loadState);
@@ -182,19 +177,6 @@ function useReadyAccountId(): string | null {
     }
     return state.loadState.snapshot.account.accountId;
   });
-}
-
-/** A retired settings section (owner decision D13) leads to its successor. */
-export function SettingsRedirect({ section }: { section: ProductSettingsSection }) {
-  const accountId = useReadyAccountId();
-  if (accountId === null) return null;
-  return (
-    <Navigate
-      replace
-      to={buildSettingsRoute(section)}
-      state={productLocationState(accountId)}
-    />
-  );
 }
 
 /** Not found (design-system 10.18): "Destination unavailable" with Return Home. */

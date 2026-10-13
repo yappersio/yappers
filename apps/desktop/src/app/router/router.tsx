@@ -1,13 +1,8 @@
-import { Navigate, createMemoryRouter, useLocation, type RouteObject } from "react-router";
+import { Navigate, createMemoryRouter, type RouteObject } from "react-router";
 
 import { DesktopShell } from "../shell/DesktopShell";
 import { RouteError } from "./RouteError";
-import {
-  productLocationState,
-  productRoutePaths,
-  settingsRedirects,
-  type RetiredSettingsSection,
-} from "./routeDescriptors";
+import { productLocationState, productRoutePaths } from "./routeDescriptors";
 import {
   ActivityProductRoute,
   DevicesRoute,
@@ -17,16 +12,7 @@ import {
   ProductNotFoundRoute,
   ScopedSpacesProductRoute,
   SettingsProductRoute,
-  SettingsRedirect,
 } from "./routes";
-
-const retiredSettings = Object.keys(settingsRedirects) as RetiredSettingsSection[];
-
-/** Retired mobile landing keeps the current account binding and replaces its route. */
-function LegacyYouRedirect() {
-  const location = useLocation();
-  return <Navigate to={productRoutePaths.home} replace state={location.state} />;
-}
 
 /**
  * The routed views inside the shell. A view that throws shows the route
@@ -34,10 +20,6 @@ function LegacyYouRedirect() {
  * failure of the shell itself replaces the whole window.
  */
 const productRoutes: RouteObject[] = [
-  {
-    path: "you",
-    element: <LegacyYouRedirect />,
-  },
   {
     index: true,
     element: <Navigate to={productRoutePaths.home} replace />,
@@ -82,12 +64,6 @@ const productRoutes: RouteObject[] = [
     path: productRoutePaths.activity.slice(1),
     element: <ActivityProductRoute />,
   },
-  ...retiredSettings.map(
-    (section): RouteObject => ({
-      path: `${productRoutePaths.settings.slice(1)}/${section}`,
-      element: <SettingsRedirect section={settingsRedirects[section]} />,
-    }),
-  ),
   {
     path: `${productRoutePaths.settings.slice(1)}/:section?`,
     element: <SettingsProductRoute />,

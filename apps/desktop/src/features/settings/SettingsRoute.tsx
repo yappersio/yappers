@@ -1,12 +1,7 @@
 import { Navigate, useParams } from "react-router";
 
 import type { AppSnapshot } from "../../bridge/backend";
-import {
-  productLocationState,
-  productRoutePaths,
-  settingsRedirects,
-  type RetiredSettingsSection,
-} from "../../app/router/routeDescriptors";
+import { productLocationState, productRoutePaths } from "../../app/router/routeDescriptors";
 import { ContentContributionSection } from "./ContentContributionSection";
 import { SettingsAboutSection } from "./SettingsAboutSection";
 import { SettingsAppearanceSection } from "./SettingsAppearanceSection";
@@ -25,10 +20,6 @@ import { SettingsVoiceSection } from "./SettingsVoiceSection";
 
 type ReadyAccount = Extract<AppSnapshot["account"], { state: "ready" }>;
 
-function isRetiredSettingsSection(value: string): value is RetiredSettingsSection {
-  return value in settingsRedirects;
-}
-
 export function SettingsRoute({
   snapshot,
   account,
@@ -44,15 +35,6 @@ export function SettingsRoute({
 
   if (section === undefined && isMobileRuntime()) return <MobileSettingsIndex accountId={account.accountId} />;
 
-  if (section !== undefined && isRetiredSettingsSection(section)) {
-    return (
-      <Navigate
-        replace
-        to={`${productRoutePaths.settings}/${settingsRedirects[section]}`}
-        state={productLocationState(account.accountId)}
-      />
-    );
-  }
   if (!isSettingsSectionId(section)) {
     return (
       <Navigate
