@@ -87,11 +87,7 @@ impl PreparedAccountViewPublication {
         &self,
     ) -> Result<AccountCoreTarget, AccountCoreAuthoringError> {
         let account = self.base.snapshot().id_body.account_id;
-        let Some(checkpoint) = self
-            .applied_checkpoint
-            .as_ref()
-            .filter(|checkpoint| checkpoint.core_generation() >= 2)
-        else {
+        let Some(checkpoint) = self.applied_checkpoint.as_ref() else {
             return Ok(AccountCoreTarget {
                 descriptor: AccountDocumentDescriptor::account_core(account)?,
                 covered: BTreeMap::new(),

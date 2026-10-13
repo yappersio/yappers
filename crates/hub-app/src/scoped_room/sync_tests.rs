@@ -1275,7 +1275,7 @@ async fn duplicate_push_is_idempotent() {
 
     // `ops` carries the channel's own `CHANNEL_KEY_EPOCH` announcement
     // alongside `CHANNEL_CREATED`/`CHANNEL_ACCESS_GRANTED`, and the owner's
-    // lane carries member's own sealed key as a `KEYS_SEALED` (ADR 0055 plan
+    // lane carries member's own sealed key as a `KEYS_SEALED_V2` (ADR 0055 plan
     // slice S46a: `setup_pending_channel`'s own `grant_channel_access` call
     // committed it into the lane `writer_ops` reads back) -- no separate
     // epoch key grant to push alongside this batch.

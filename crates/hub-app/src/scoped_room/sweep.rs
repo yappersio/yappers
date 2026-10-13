@@ -1419,7 +1419,7 @@ impl ScopedRoomUseCases {
     /// Commits `grants` -- the sweep's reseal of `channel_id`'s current epoch
     /// ([`Self::seal_current_epoch`]) or its retained history for every
     /// reader of all of it ([`Self::seal_retained_epochs`]), sealed against
-    /// `state` -- as `author`'s `device`'s `KEYS_SEALED` operations in its own
+    /// `state` -- as `author`'s `device`'s `KEYS_SEALED_V2` operations in its own
     /// lane of the channel, in one batch of their own. Returns whether it
     /// committed any: none when there are no grants, as when this device
     /// cannot open the epoch.

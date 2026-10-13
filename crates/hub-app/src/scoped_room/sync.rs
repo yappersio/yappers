@@ -75,7 +75,7 @@
 //!    plan slice S37d) -- and each `MESSAGE` operation's channel object the
 //!    peer reads (O3, see "Channel objects by entitlement" below), chunked to
 //!    respect the frame's per-kind bounds. A sealed channel epoch key travels
-//!    as an ordinary writer-lane `KEYS_SEALED` operation (ADR 0055 plan slice
+//!    as an ordinary writer-lane `KEYS_SEALED_V2` operation (ADR 0055 plan slice
 //!    S46a), so it needs no separate resolution here; see "Channel epoch key
 //!    grants" below.
 //! 4. **On an incoming `OpsPush`:** drop every operation this device already
@@ -399,7 +399,7 @@
 //!
 //! ## Channel epoch key grants (ADR 0055 plan slices S27b2 and S46a)
 //!
-//! A channel's sealed epoch keys are ordinary writer-lane `KEYS_SEALED`
+//! A channel's sealed epoch keys are ordinary writer-lane `KEYS_SEALED_V2`
 //! operations in their sealer's own lane of the channel, not a separate
 //! detached carrier this loop resolves or serves -- they replicate exactly
 //! like any other writer-lane operation, through steps 1-4

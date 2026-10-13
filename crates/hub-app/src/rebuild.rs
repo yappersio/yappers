@@ -338,10 +338,8 @@ fn rebuild_account_from_store_with_checkpoint(
         documents: &documents,
     };
     let account = match applied.as_ref() {
-        Some(checkpoint) if checkpoint.core_generation() >= 2 => {
-            reduce_account_with_rotation(input, checkpoint)?
-        }
-        _ => reduce_account(input)?,
+        Some(checkpoint) => reduce_account_with_rotation(input, checkpoint)?,
+        None => reduce_account(input)?,
     };
     if store.local_sources().usage_snapshot(account_id)? != source_usage_before {
         return Err(AccountRebuildError::ConcurrentMutation(

@@ -30,12 +30,6 @@ use crate::{
 /// The HPKE info of a compact key grant (P-KEY-BUNDLE).
 pub const CHANNEL_KEY_GRANT_V2_INFO: &[u8] = b"hub.channel-key-grant.v2";
 
-/// The canonical size of the retired signed exact-device grant (ADR 0055
-/// plan slice S46a). It only sizes the retired
-/// `limits::ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES` until the registry
-/// pass removes both.
-pub const CHANNEL_EPOCH_KEY_GRANT_BYTES: usize = 455;
-
 /// Who sealed a compact grant: a `KEYS_SEALED_V2` operation's author, or a key
 /// bundle's announcement's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

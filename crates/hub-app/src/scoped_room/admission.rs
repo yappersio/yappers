@@ -101,7 +101,7 @@
 //!    through here, and stay immediately durable.
 //!    Nothing this module rejects, and no object this module cannot verify,
 //!    is ever stored. A sealed channel epoch key travels as an ordinary
-//!    writer-lane `KEYS_SEALED` operation (ADR 0055 plan slice S46a), judged
+//!    writer-lane `KEYS_SEALED_V2` operation (ADR 0055 plan slice S46a), judged
 //!    by the content index like any other writer-lane content.
 //!
 //! A candidate's companion objects -- whether supplied on this exact call or

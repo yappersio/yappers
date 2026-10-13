@@ -134,6 +134,8 @@ impl AppliedAccountCheckpoint {
     pub fn account_id(&self) -> AccountId {
         self.account_id
     }
+    /// The account-core generation the applied checkpoint opened: two or more, since only a
+    /// rotating checkpoint is ever applied.
     pub fn core_generation(&self) -> u32 {
         self.core_generation
     }
@@ -425,7 +427,6 @@ pub fn rotation_backlog(
     current: &BTreeSet<OperationId>,
     documents: &DocumentCatalog,
 ) -> (u64, u64) {
-    let rotating = applied.filter(|applied| applied.core_generation() >= 2);
     let mut count = 0_u64;
     let mut bytes = 0_u64;
     for operation in sources
@@ -434,7 +435,7 @@ pub fn rotation_backlog(
         .map(AcceptedSourceOperation::operation)
     {
         let body = &operation.unsigned.id_body;
-        let covered = rotating.is_some_and(|applied| {
+        let covered = applied.is_some_and(|applied| {
             applied
                 .checkpoint()
                 .covered_head(body.author_device_id, body.author_device_generation)
@@ -493,12 +494,6 @@ pub fn rotation_retention(
     local: SourceSelectorKey,
 ) -> RotationRetention {
     let generation = applied.core_generation();
-    if generation < 2 {
-        return RotationRetention {
-            detach_below: 1,
-            fallback: None,
-        };
-    }
     let own = applied.selector() == local;
     let author = applied.selector().0;
     let accepted: BTreeMap<_, _> = sources
@@ -559,8 +554,7 @@ pub fn rotation_trails(
     documents: &DocumentCatalog,
     local: SourceSelectorKey,
 ) -> bool {
-    applied.core_generation() >= 2
-        && applied.selector() != local
+    applied.selector() != local
         && rotation_retention(applied, sources, documents, local)
             .fallback
             .is_none_or(|fallback| {
