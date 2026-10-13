@@ -12,6 +12,11 @@ use maintenance::MaintenanceRounds;
 
 const PRIORITY_ROOM_CAP: usize = 4096;
 const PENDING_NOTICE_LIFETIME: Duration = Duration::from_secs(30);
+/// The longest visit floor: a room not on `All` notifications.
+const MAX_VISIT_PERIOD: Duration = Duration::from_secs(60);
+/// How often consecutive early rounds double their wait: at most sixteen
+/// floors between two of them while a room never goes idle.
+const EARLY_ROUND_DOUBLINGS: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SessionBudgetFallback {
@@ -122,6 +127,17 @@ pub(super) struct PriorityRuntime {
     maintenance: MaintenanceRounds,
     maintenance_dirty: BTreeSet<RoomId>,
     covered_activity_revisions: BTreeMap<RoomId, u64>,
+    /// Each room's last round its time floor had not yet allowed.
+    early_rounds: BTreeMap<RoomId, EarlyRound>,
+}
+
+/// A round only uncovered activity started inside the time floor. The next
+/// such round waits one floor after this one began, doubled for each early
+/// round since the room last went idle ([`EARLY_ROUND_DOUBLINGS`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EarlyRound {
+    at: Instant,
+    streak: u32,
 }
 impl PriorityRuntime {
     pub(super) fn new(full_target: usize) -> Self {
@@ -179,6 +195,11 @@ impl PriorityRuntime {
             .retain(|room| eligible.contains(room));
         self.covered_activity_revisions
             .retain(|room, _| eligible.contains(room));
+        // Kept across eligibility changes until it can constrain nothing, so
+        // a room that leaves and re-enters the plan cannot renew its credit.
+        self.early_rounds.retain(|_, early| {
+            early.at.elapsed() < MAX_VISIT_PERIOD * (1 << EARLY_ROUND_DOUBLINGS)
+        });
         self.requested_slots = self
             .requested_order
             .iter()
@@ -279,7 +300,7 @@ impl PriorityRuntime {
         {
             Duration::from_secs(10)
         } else {
-            Duration::from_secs(60)
+            MAX_VISIT_PERIOD
         }
     }
 
@@ -737,8 +758,17 @@ impl PriorityRuntime {
                 == revision
         {
             self.maintenance_dirty.remove(&room);
+            self.note_maintenance_idle(room);
         }
         self.record_visit_end(room, complete, now);
+    }
+
+    /// `room` has no uncovered activity left: its next early round waits one
+    /// floor again, however many came in a row before.
+    fn note_maintenance_idle(&mut self, room: RoomId) {
+        if let Some(early) = self.early_rounds.get_mut(&room) {
+            early.streak = 1;
+        }
     }
 
     fn record_visit_end(&mut self, room: RoomId, complete: bool, now: Instant) {
@@ -787,6 +817,7 @@ impl PriorityRuntime {
             self.visit_started_at.remove(&room);
             self.visit_retry_until.remove(&room);
             self.covered_activity_revisions.remove(&room);
+            self.early_rounds.remove(&room);
             self.visitable_rooms.remove(&room);
             self.unread_available.remove(&room);
             self.legacy_rooms.remove(&room);
@@ -1221,15 +1252,57 @@ impl PriorityRuntime {
             })
     }
 
+    fn visit_period_elapsed(&self, room: RoomId, now: Instant) -> bool {
+        self.last_visit
+            .get(&room)
+            .is_none_or(|at| now.duration_since(*at) >= self.visit_period(room))
+    }
+
+    fn early_round_ready(&self, room: RoomId, now: Instant) -> bool {
+        self.early_rounds.get(&room).is_none_or(|early| {
+            let doublings = early.streak.saturating_sub(1).min(EARLY_ROUND_DOUBLINGS);
+            now.duration_since(early.at) >= self.visit_period(room) * (1 << doublings)
+        })
+    }
+
     fn visit_floor_ready(&self, room: RoomId, now: Instant, maintenance: bool) -> bool {
         // A completed opening covered one Activity revision. Fresh uncovered
-        // work can request another bounded round, still sharing dial credit
-        // and retry backoff; ordinary visits keep their existing time floor.
-        (maintenance && self.uncovered_activity(room))
-            || self
-                .last_visit
+        // work can start one more bounded round inside the time floor, still
+        // sharing dial credit and retry backoff; a further early round waits a
+        // whole floor after that one began, twice that after two in a row,
+        // and so on until the room goes idle. Constant traffic therefore
+        // falls back to the time floor instead of chaining rounds back to
+        // back. Ordinary visits keep their existing time floor.
+        self.visit_period_elapsed(room, now)
+            || (maintenance && self.uncovered_activity(room) && self.early_round_ready(room, now))
+    }
+
+    /// Prepares `room`'s round, charging its early-round credit when only
+    /// uncovered activity, not the time floor, made a new round due.
+    fn begin_maintenance_round(
+        &mut self,
+        room: RoomId,
+        state: Arc<GovernanceState>,
+        local: AccountId,
+        now: Instant,
+    ) {
+        if !self.maintenance.contains(room) && !self.visit_period_elapsed(room, now) {
+            let streak = self
+                .early_rounds
                 .get(&room)
-                .is_none_or(|at| now.duration_since(*at) >= self.visit_period(room))
+                .map_or(1, |early| early.streak.saturating_add(1));
+            self.early_rounds
+                .insert(room, EarlyRound { at: now, streak });
+        }
+        self.maintenance.prepare(
+            room,
+            state,
+            local,
+            self.signals
+                .get(&room)
+                .map(|signal| signal.activity_revision),
+            now,
+        );
     }
 
     fn maintenance_due(&self, room: RoomId, now: Instant) -> bool {
@@ -1351,18 +1424,11 @@ impl PriorityRuntime {
             if state.member_count() <= connected.len() + 1 {
                 if !self.maintenance.contains(*room) {
                     self.maintenance_dirty.remove(room);
+                    self.note_maintenance_idle(*room);
                 }
                 continue;
             }
-            self.maintenance.prepare(
-                *room,
-                Arc::clone(&state),
-                local,
-                self.signals
-                    .get(room)
-                    .map(|signal| signal.activity_revision),
-                now,
-            );
+            self.begin_maintenance_round(*room, Arc::clone(&state), local, now);
             if self.maintenance.expired(*room, now) {
                 self.visit_retry_until
                     .insert(*room, now + Duration::from_secs(10));
@@ -1501,6 +1567,189 @@ mod maintenance_accounting_tests {
         assert!(priority.covered_activity_revisions.is_empty());
         assert!(!priority.maintenance_due(room, now + Duration::from_secs(9)));
         assert!(priority.maintenance_due(room, now + Duration::from_secs(10)));
+    }
+
+    /// Drives one room in `every` steps: an admission at each of the first
+    /// `traffic` steps, then `quiet` steps without one; each round completes
+    /// `round` after it starts, through the real due/prepare/finish accounting.
+    /// Returns every round start.
+    fn rounds_under_traffic(
+        priority: &mut PriorityRuntime,
+        room: RoomId,
+        start: Instant,
+        every: Duration,
+        (traffic, quiet): (u32, u32),
+        round: Duration,
+    ) -> Vec<Instant> {
+        let state = Arc::new(hub_room::GovernanceEvaluator::new(room, 1).state());
+        let local = AccountId::from_bytes([0; 32]);
+        let key = (room, SessionPeer::Member(AccountId::from_bytes([1; 32])));
+        let mut starts = Vec::new();
+        let mut finish_at = None;
+        for step in 0..traffic + quiet {
+            let now = start + every * step;
+            if finish_at.is_some_and(|at| now >= at) {
+                finish_at = None;
+                assert_eq!(priority.maintenance.finish(key, true), Some(None));
+                let outcome = priority.maintenance.exhaust(room).unwrap();
+                priority.note_maintenance_end(room, outcome, now);
+            }
+            if step < traffic {
+                let signal = priority.signals.get_mut(&room).unwrap();
+                signal.activity = Some(now);
+                signal.activity_revision = signal.activity_revision.wrapping_add(1);
+                priority.maintenance_dirty.insert(room);
+            }
+            if finish_at.is_none() && priority.maintenance_due(room, now) {
+                priority.begin_maintenance_round(room, Arc::clone(&state), local, now);
+                assert!(priority.maintenance.propose(key) && priority.maintenance.start(key));
+                starts.push(now);
+                finish_at = Some(now + round);
+            }
+        }
+        starts
+    }
+
+    #[test]
+    fn constant_traffic_cannot_chain_maintenance_rounds() {
+        let room = RoomId::from_bytes([36; 32]);
+        let start = Instant::now();
+        let mut priority = priority_with_activity(room, start, 0);
+        // An admission every 500 ms for two minutes, then 30 s of quiet;
+        // each round takes one second.
+        let every = Duration::from_millis(500);
+        let starts = rounds_under_traffic(
+            &mut priority,
+            room,
+            start,
+            every,
+            (240, 60),
+            Duration::from_secs(1),
+        );
+        let quiet = start + every * 240;
+        let rendered: Vec<_> = starts
+            .iter()
+            .map(|at| at.duration_since(start).as_millis())
+            .collect();
+        // Fresh work right after the first completed round still gets a
+        // prompt round inside the floor.
+        assert!(starts.len() >= 2);
+        assert!(starts[1].duration_since(starts[0]) <= Duration::from_secs(2));
+        for (index, at) in starts.iter().enumerate() {
+            let in_window = starts[index..]
+                .iter()
+                .take_while(|next| next.duration_since(*at) < Duration::from_secs(10))
+                .count();
+            assert!(
+                in_window <= 2,
+                "constant traffic chained {in_window} rounds inside one floor from {:?}: \
+                 {rendered:?}",
+                at.duration_since(start),
+            );
+        }
+        let busy = starts.iter().filter(|at| **at < quiet).count();
+        // Two minutes of traffic: about one round per floor, never one per
+        // admission (back to back, that would be 120).
+        assert!(
+            busy <= 120 / 10 + 2,
+            "{busy} rounds in two minutes: {rendered:?}"
+        );
+        // Once traffic stops, one round covers the last activity and the
+        // room goes idle: nothing is dirty or due, however long it waits.
+        assert!(starts.len() - busy <= 1, "{rendered:?}");
+        assert!(!priority.maintenance.contains(room));
+        assert!(!priority.maintenance_dirty.contains(&room));
+        assert!(!priority.maintenance_due(room, quiet + Duration::from_secs(600)));
+    }
+
+    #[test]
+    fn an_early_round_credit_returns_one_floor_after_it_was_spent() {
+        let room = RoomId::from_bytes([37; 32]);
+        let now = Instant::now();
+        let mut priority = priority_with_activity(room, now, 1);
+        let state = Arc::new(hub_room::GovernanceEvaluator::new(room, 1).state());
+        let local = AccountId::from_bytes([0; 32]);
+        priority.note_maintenance_end(room, (true, Some(1)), now);
+        priority.signals.get_mut(&room).unwrap().activity_revision = 2;
+        priority.maintenance_dirty.insert(room);
+        assert!(
+            priority.maintenance_due(room, now),
+            "first fresh work is prompt"
+        );
+        priority.begin_maintenance_round(room, Arc::clone(&state), local, now);
+        let spent = EarlyRound { at: now, streak: 1 };
+        assert_eq!(priority.early_rounds.get(&room), Some(&spent));
+        let key = (room, SessionPeer::Member(AccountId::from_bytes([1; 32])));
+        assert!(priority.maintenance.propose(key) && priority.maintenance.start(key));
+        assert_eq!(priority.maintenance.finish(key, true), Some(None));
+        let outcome = priority.maintenance.exhaust(room).unwrap();
+        assert_eq!(outcome, (true, Some(2)));
+        priority.note_maintenance_end(room, outcome, now + Duration::from_secs(1));
+        // More fresh work inside the same floor waits for the spent credit.
+        priority.signals.get_mut(&room).unwrap().activity_revision = 3;
+        priority.maintenance_dirty.insert(room);
+        let later = now + Duration::from_secs(2);
+        assert!(!priority.maintenance_due(room, later));
+        assert!(!priority.maintenance_due(room, now + Duration::from_millis(9_999)));
+        assert!(priority.maintenance_due(room, now + Duration::from_secs(10)));
+        // A floor-paced round charges no early credit.
+        priority.begin_maintenance_round(room, state, local, now + Duration::from_secs(11));
+        assert_eq!(priority.early_rounds.get(&room), Some(&spent));
+    }
+
+    #[test]
+    fn consecutive_early_rounds_back_off_until_the_room_goes_idle() {
+        let room = RoomId::from_bytes([38; 32]);
+        let start = Instant::now();
+        let mut priority = priority_with_activity(room, start, 0);
+        // Activity every 500 ms never lets a one-second round cover it all.
+        let starts = rounds_under_traffic(
+            &mut priority,
+            room,
+            start,
+            Duration::from_millis(500),
+            (240, 0),
+            Duration::from_secs(1),
+        );
+        let seconds: Vec<_> = starts
+            .iter()
+            .map(|at| at.duration_since(start).as_secs())
+            .collect();
+        // Early rounds at 1, 11, 31 and 71 s wait one, two and four floors;
+        // the rest are paced by the time floor after each completion.
+        assert_eq!(
+            seconds,
+            [0, 1, 11, 22, 31, 42, 53, 64, 71, 82, 93, 104, 115]
+        );
+        let early = priority.early_rounds[&room];
+        assert_eq!(early.at.duration_since(start), Duration::from_secs(71));
+        assert_eq!(early.streak, 4);
+        // A completed round covering the latest activity leaves the room
+        // idle: the next fresh work waits one floor after the last early
+        // round again, not eight.
+        let quiet = start + Duration::from_secs(120);
+        let state = Arc::new(hub_room::GovernanceEvaluator::new(room, 1).state());
+        let local = AccountId::from_bytes([0; 32]);
+        let key = (room, SessionPeer::Member(AccountId::from_bytes([1; 32])));
+        // The round started at 115 s completed at 116 s; the floor allows
+        // the next at 126 s, which covers everything left.
+        assert!(!priority.maintenance.contains(room));
+        assert!(!priority.maintenance_due(room, start + Duration::from_secs(125)));
+        assert!(priority.maintenance_due(room, start + Duration::from_secs(126)));
+        priority.begin_maintenance_round(room, state, local, start + Duration::from_secs(126));
+        assert!(priority.maintenance.propose(key) && priority.maintenance.start(key));
+        assert_eq!(priority.maintenance.finish(key, true), Some(None));
+        let outcome = priority.maintenance.exhaust(room).unwrap();
+        priority.note_maintenance_end(room, outcome, quiet + Duration::from_secs(7));
+        assert!(!priority.maintenance_dirty.contains(&room));
+        assert_eq!(priority.early_rounds[&room].streak, 1);
+        let signal = priority.signals.get_mut(&room).unwrap();
+        signal.activity_revision += 1;
+        priority.maintenance_dirty.insert(room);
+        assert!(
+            priority.maintenance_due(room, quiet + Duration::from_secs(8)),
+            "fresh work after an idle room is prompt again"
+        );
     }
 
     #[test]
