@@ -35,6 +35,14 @@ const TRANSPORT_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const TRANSPORT_DATAGRAM_RECEIVE_BUFFER_BYTES: usize = 64 * 1024;
 const TRANSPORT_DATAGRAM_SEND_BUFFER_BYTES: usize = 16 * 1024;
 
+/// How often a public endpoint publishes its address record again while it
+/// is unchanged, in place of iroh's five minutes: the operator's pkarr relay
+/// keeps a record for days, and every device behind one IP address shares
+/// that relay's limit on writes
+/// ([`crate::short_code_registry::RELAY_WRITE_REFILL`]). A changed record,
+/// a new home relay, still goes out at once.
+pub const ADDRESS_RECORD_REPUBLISH_EVERY: Duration = Duration::from_secs(15 * 60);
+
 /// Discovery and relay policy applied when binding a Hub endpoint. The
 /// public modes use the operator's own services alone: its relays
 /// ([`crate::relays::default_relay_map`]) unless custom ones are chosen, and
@@ -225,7 +233,8 @@ struct AddressLookupConfig {
     /// record names the home relay alone, never an IP address. A publish the
     /// relay refuses, its rate limit included, is tried again after one
     /// second, then two, three and so on, and a record is published again
-    /// every five minutes and whenever the home relay changes.
+    /// every [`ADDRESS_RECORD_REPUBLISH_EVERY`] and at once whenever the home
+    /// relay changes.
     pkarr_relays: Vec<Url>,
     /// The relays the endpoint uses itself, where a peer most likely homes
     /// ([`HomeRelayHint`]).
@@ -236,7 +245,10 @@ impl AddressLookupConfig {
     fn apply(self, mut builder: Builder) -> Builder {
         for relay in self.pkarr_relays {
             builder = builder
-                .address_lookup(PkarrPublisher::builder(relay.clone()))
+                .address_lookup(
+                    PkarrPublisher::builder(relay.clone())
+                        .republish_interval(ADDRESS_RECORD_REPUBLISH_EVERY),
+                )
                 .address_lookup(PkarrResolver::builder(relay));
         }
         if !self.home_relays.is_empty() {

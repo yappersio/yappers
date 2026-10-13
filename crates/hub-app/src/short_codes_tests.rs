@@ -1447,3 +1447,38 @@ fn install_initial_account(
         .unwrap();
     app.rebuild_account_view(account.root.account_id()).unwrap();
 }
+
+/// The republish cadences: a pass comes inside every renewal window, so a
+/// short friend code is made anew before it expires, and 24 devices behind
+/// one IP address (the bot swarm on one machine, a household, mobile CGNAT),
+/// each sharing both friend codes at their largest and its address record,
+/// stay under our pkarr relay's limit on writes from that address in steady
+/// state.
+#[test]
+fn the_republish_cadences_fit_the_pkarr_relays_write_limit() {
+    use hub_net::{ADDRESS_RECORD_REPUBLISH_EVERY, short_code_registry::RELAY_WRITE_REFILL};
+
+    assert_eq!(
+        super::SHORT_CODE_REPUBLISH_EVERY,
+        std::time::Duration::from_secs(45 * 60)
+    );
+    assert_eq!(
+        ADDRESS_RECORD_REPUBLISH_EVERY,
+        std::time::Duration::from_secs(15 * 60)
+    );
+    assert!(
+        super::SHORT_CODE_REPUBLISH_EVERY.as_millis()
+            < u128::from(super::FRIEND_CODE_RENEW_BEFORE_MS)
+    );
+
+    let devices = 24.0;
+    // The short and the permanent friend code, each at its most records.
+    let code_records = 2.0 * SHORT_CODE_MAX_CHUNKS as f64;
+    let code_writes = devices * code_records / super::SHORT_CODE_REPUBLISH_EVERY.as_secs_f64();
+    let address_writes = devices / ADDRESS_RECORD_REPUBLISH_EVERY.as_secs_f64();
+    let limit = 1.0 / RELAY_WRITE_REFILL.as_secs_f64();
+    assert!(
+        code_writes + address_writes < limit,
+        "{code_writes} + {address_writes} writes/s against {limit}"
+    );
+}

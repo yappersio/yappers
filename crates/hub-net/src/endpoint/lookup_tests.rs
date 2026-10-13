@@ -277,3 +277,33 @@ async fn a_bare_id_on_the_same_relays_needs_no_pkarr_lookup() {
     listener.close().await;
     relay_server.shutdown().await.expect("stop the test relay");
 }
+
+/// The record is published again only every
+/// [`ADDRESS_RECORD_REPUBLISH_EVERY`] while it is unchanged, but a new home
+/// relay goes out at once: the endpoint's relay moves, and the record naming
+/// the new one reaches our pkarr relay long before the next republish.
+#[tokio::test]
+async fn a_new_home_relay_is_published_at_once() {
+    let (_map, first, first_server) = run_relay_server().await.expect("start a local test relay");
+    let (second_map, second, second_server) =
+        run_relay_server().await.expect("start a local test relay");
+    let pkarr = LoopbackPkarrRelay::start().await;
+    let endpoint = config(EndpointMode::RelayOnly, 0x56, &first, &pkarr.url)
+        .bind()
+        .await
+        .unwrap();
+    pkarr.record_naming(endpoint.id(), &first).await;
+
+    let moved = tokio::time::Instant::now();
+    endpoint
+        .insert_relay(second.clone(), second_map.get(&second).unwrap())
+        .await;
+    endpoint.remove_relay(&first).await;
+    let record = pkarr.record_naming(endpoint.id(), &second).await;
+    assert!(record.relay_urls().all(|url| url == &second));
+    assert!(moved.elapsed() < TEST_TIMEOUT);
+    assert!(TEST_TIMEOUT < ADDRESS_RECORD_REPUBLISH_EVERY);
+    endpoint.close().await;
+    first_server.shutdown().await.expect("stop the test relay");
+    second_server.shutdown().await.expect("stop the test relay");
+}

@@ -112,13 +112,23 @@ use crate::{
 
 /// The most Space codes this device keeps at once.
 pub const MAX_SPACE_CODES: usize = 64;
-/// How often every kept code is published again.
-pub const SHORT_CODE_REPUBLISH_EVERY: Duration = Duration::from_secs(10 * 60);
+/// How often every kept code is published again: inside the renewal window
+/// ([`FRIEND_CODE_RENEW_BEFORE_MS`]), so a pass always comes to make a short
+/// friend code anew before it expires, and seldom enough that many devices
+/// behind one IP address stay under the pkarr relay's limit on writes from
+/// it (`hub_net::short_code_registry::RELAY_WRITE_REFILL`). The relay keeps a
+/// record for days; a changed code is published at once, not at the next
+/// pass.
+pub const SHORT_CODE_REPUBLISH_EVERY: Duration = Duration::from_secs(45 * 60);
 /// How long a short friend code lives.
 pub const FRIEND_CODE_LIFETIME_MS: u64 = 24 * 60 * 60 * 1_000;
 /// How much of a short friend code's life must be left for it to be handed
 /// out, or kept by the republisher; with less, a new one is made.
 pub const FRIEND_CODE_RENEW_BEFORE_MS: u64 = 60 * 60 * 1_000;
+const _: () = assert!(
+    SHORT_CODE_REPUBLISH_EVERY.as_millis() < FRIEND_CODE_RENEW_BEFORE_MS as u128,
+    "a republish pass must come inside every renewal window"
+);
 const SHORT_CODE_RETRY_INITIAL: Duration = Duration::from_secs(1);
 const SHORT_CODE_RETRY_MAX: Duration = Duration::from_secs(60);
 /// The file the kept codes live in, in the data directory.
