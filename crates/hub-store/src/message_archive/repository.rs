@@ -534,7 +534,6 @@ impl MessageArchiveRepository<'_> {
         now_ms: u64,
         carry_to_siblings: bool,
     ) -> Result<(u64, bool), MessageArchiveStoreError> {
-        super::copied_tombstones::ensure_ready(self.store)?;
         validate_conversation(account_id, peer_account_id)?;
         let mut write = self
             .store

@@ -673,7 +673,6 @@ impl MessageArchiveRepository<'_> {
         if admitted_at_ms == 0 {
             return Err(MessageArchiveStoreError::InvalidEnvelope);
         }
-        super::copied_tombstones::ensure_ready(self.store)?;
         let mut write = self
             .store
             .database()
@@ -700,7 +699,6 @@ impl MessageArchiveRepository<'_> {
         if admitted_at_ms == 0 {
             return Err(MessageArchiveStoreError::InvalidEnvelope);
         }
-        super::copied_tombstones::ensure_ready(self.store)?;
         let mut write = self
             .store
             .database()
@@ -881,7 +879,6 @@ impl MessageArchiveRepository<'_> {
         through: u64,
         now_ms: u64,
     ) -> Result<bool, MessageArchiveStoreError> {
-        super::copied_tombstones::ensure_ready(self.store)?;
         let mut write = self
             .store
             .database()
