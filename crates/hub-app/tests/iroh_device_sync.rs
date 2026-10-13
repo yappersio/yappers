@@ -415,6 +415,134 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
     Store::open(Some(&path_b)).unwrap();
 }
 
+/// A relationship document reaches a sibling that holds none of it when the device holding it
+/// opens the session (a push): the opener's first turn names its heads and carries no
+/// changes, which the responder answers without committing an empty document.
+#[tokio::test]
+async fn relationship_document_push_reaches_a_sibling_without_the_document() {
+    let fixture = Fixture::new(121, true).await;
+    let account_id = fixture.descriptor.account_id;
+    let peer_account = AccountId::from_bytes([202; 32]);
+    let relationship = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: account_id,
+        peer_account,
+        generation: 1,
+    })
+    .unwrap();
+    let governance = fixture
+        .app_b
+        .store()
+        .governance()
+        .load_page(account_id, None, 512)
+        .unwrap()
+        .operations;
+    let complete = validate_complete_governance(account_id, &governance).unwrap();
+    let mut manifests = ManifestCatalog::new();
+    manifests
+        .validate_and_insert(complete.reduction().manifest.as_ref().unwrap(), &governance)
+        .unwrap();
+    let event = relationship_event(
+        &fixture.device_b,
+        account_id,
+        peer_account,
+        fixture.manifest_id,
+        1,
+        None,
+    );
+    let reduction = reduce_relationship_lane(RelationshipLaneInput {
+        selector: relationship_selector(&event),
+        governance: &complete,
+        events: std::slice::from_ref(&event),
+        freeze_openings: &[],
+        manifests: &manifests,
+        quarantine: RelationshipLaneQuarantine::default(),
+    })
+    .unwrap();
+    fixture
+        .app_b
+        .store()
+        .relationships()
+        .publish_authored_relationship(
+            account_id,
+            event.unsigned.event_id,
+            &reduction,
+            &[RelationshipDocumentRecord::relationship_event(&event).unwrap()],
+        )
+        .unwrap();
+    assert!(
+        fixture
+            .app_a
+            .store()
+            .documents()
+            .get_relationship(&relationship)
+            .unwrap()
+            .is_none()
+    );
+
+    let router = HubRouterBuilder::new(fixture.endpoint_a)
+        .accept_handler(
+            HubProtocol::DeviceSync,
+            DeviceSyncHandler::new(
+                fixture.app_a.clone(),
+                fixture.device_a.clone(),
+                DeviceSyncRuntimeConfig::production(),
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let report = timeout(
+        TEST_TIMEOUT,
+        DeviceSyncClient::new(DeviceSyncRuntimeConfig::production()).sync_relationship_document(
+            &fixture.app_b,
+            &fixture.endpoint_b,
+            DeviceSyncTarget::new(
+                fixture.device_a.device_id(),
+                fixture.device_a.generation(),
+                router.endpoint().addr(),
+            )
+            .unwrap(),
+            &fixture.device_b,
+            relationship.clone(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(report.applied_changes, 0);
+    assert_eq!(
+        fixture
+            .app_a
+            .store()
+            .documents()
+            .get_relationship(&relationship)
+            .unwrap()
+            .expect("the pushed document is committed on the responder")
+            .heads,
+        fixture
+            .app_b
+            .store()
+            .documents()
+            .get_relationship(&relationship)
+            .unwrap()
+            .unwrap()
+            .heads
+    );
+    assert_eq!(
+        fixture
+            .app_a
+            .store()
+            .relationships()
+            .load_event(account_id, event.unsigned.event_id)
+            .unwrap(),
+        Some(event)
+    );
+
+    fixture.endpoint_b.close().await;
+    router.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn signed_device_catalog_fetches_current_account_descriptors() {
     let fixture = Fixture::new(61, true).await;
