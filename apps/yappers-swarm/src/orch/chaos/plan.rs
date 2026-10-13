@@ -34,6 +34,16 @@ pub const PRE_DOWN_MS: u64 = 5_000;
 pub const POST_RETURN_MS: u64 = 30_000;
 /// An edit, delete, reaction or pin comes at least this long after its item.
 const FOLLOWUP_GAP_MS: u64 = 15_000;
+/// In a `sibling_pair_rejoin`, C alone changes the account's DMs while A and B are away, then
+/// leaves before they return (P-SIBLING-MAILBOX-CARRIER): its DM comes this long after B's
+/// departure...
+pub const CARRIER_START_MS: u64 = 3_000;
+/// ...its edit and reaction of that DM a followup gap later, its delete of an older own DM in
+/// between...
+const CARRIER_LAST_MS: u64 = CARRIER_START_MS + FOLLOWUP_GAP_MS + 2_000;
+/// ...and the last of them at least this long before C's own departure: the carrier's 5 s grace
+/// and its mailbox submit happen while C is still up, before a hard kill too.
+pub const CARRIER_LEAD_MS: u64 = 15_000;
 /// Episode kinds, in the order they are planned (most constrained first).
 pub const KINDS: [&str; 4] = [
     "space_member_away",
@@ -439,6 +449,8 @@ pub fn generate(config: &Config, plan: &mut Plan) -> ChaosPlan {
         dms: 0,
         messages: 0,
         reacted: BTreeSet::new(),
+        carried: BTreeMap::new(),
+        reserved: BTreeSet::new(),
     };
     timeline.run(&chaos.episodes);
     let mut actions = timeline.actions;
@@ -584,9 +596,11 @@ impl<'a> Episodes<'a> {
             "sibling_pair_rejoin" => {
                 let mut order = devices.clone();
                 self.rng.shuffle(&mut order);
+                // B to C leaves room for C's own changes and the carrier's lead.
+                let carrier_ms = CARRIER_LAST_MS + CARRIER_LEAD_MS;
                 let (gap_ab, gap_bc) = (
                     self.rng.range(20_000, 45_000),
-                    self.rng.range(20_000, 45_000),
+                    self.rng.range(carrier_ms + 5_000, carrier_ms + 25_000),
                 );
                 let all_dark = self.rng.range(30_000, 75_000);
                 let c_after = deadline + self.rng.range(10_000, 40_000);
@@ -922,6 +936,14 @@ enum Want {
     React,
     /// The Space owner pins a message in the episode's Space.
     Pin,
+    /// `sibling_pair_rejoin` (P-SIBLING-MAILBOX-CARRIER): C, the account's only device up, writes
+    /// a DM...
+    CarrierDm,
+    /// ...edits it and reacts to it...
+    CarrierEdit,
+    CarrierReact,
+    /// ...and deletes an older DM of the account; then C leaves before A and B return.
+    CarrierDelete,
 }
 
 /// The random actions and the episodes' own, in time order.
@@ -935,6 +957,11 @@ struct Timeline<'a> {
     messages: usize,
     /// `(item key, account)` pairs that reacted.
     reacted: BTreeSet<(String, String)>,
+    /// Episode id -> the DM C wrote in it ([`Want::CarrierDm`]).
+    carried: BTreeMap<String, String>,
+    /// DMs only their episode's carrier actions change: no random or other directed edit,
+    /// delete or reaction picks them.
+    reserved: BTreeSet<String>,
 }
 
 /// Times spread over `[from, to]`, `count` of them.
@@ -1003,7 +1030,8 @@ impl Timeline<'_> {
                 let (Some(a), Some(b), Some(c)) = (step("A"), step("B"), step("C")) else {
                     return intents;
                 };
-                // B and C see these, A does not.
+                // B and C see these, A does not; the account's own DM is one C can delete
+                // later.
                 add(
                     a.down_ms + 4_000,
                     b.down_ms.saturating_sub(4_000),
@@ -1015,6 +1043,12 @@ impl Timeline<'_> {
                     b.down_ms.saturating_sub(4_000),
                     1,
                     Want::SpaceMessage,
+                );
+                add(
+                    a.down_ms + 4_000,
+                    b.down_ms.saturating_sub(4_000),
+                    1,
+                    Want::DmFrom,
                 );
                 // Every device away: the mailbox holds the DMs.
                 add(
@@ -1037,6 +1071,14 @@ impl Timeline<'_> {
                 add(back, c_gone, 1, Want::DmFrom);
                 add(back, c_gone, 1, Want::Edit);
                 add(back, c_gone, 1, Want::React);
+                // C alone between B's departure and its own: A and B, back while C is away,
+                // get these only from the account's mailbox. The delete comes before the new
+                // DM is a followup gap old, so it takes an older one.
+                let first = b.down_ms + CARRIER_START_MS;
+                intents.push((first, Want::CarrierDm));
+                intents.push((first + 2_000, Want::CarrierDelete));
+                intents.push((first + FOLLOWUP_GAP_MS + 1_000, Want::CarrierEdit));
+                intents.push((b.down_ms + CARRIER_LAST_MS, Want::CarrierReact));
             }
             "sibling_offline" => {
                 add(down, up, chaos.episode_dms, Want::DmTo);
@@ -1203,7 +1245,45 @@ impl Timeline<'_> {
                 let index = *self.rng.pick(&self.world.online(&owner, at))?;
                 self.space_pin(&owner, index, at, Some(&space))
             }
+            Want::CarrierDm | Want::CarrierEdit | Want::CarrierReact | Want::CarrierDelete => {
+                self.carrier(want, episode, at)
+            }
             Want::Random => None,
+        }
+    }
+
+    /// C's own DM changes in a `sibling_pair_rejoin`, from C while it is the account's only
+    /// device up: a DM (reserved for the edit and reaction that follow), its edit, the account's
+    /// reaction to it, and the delete of an older DM of the account.
+    fn carrier(&mut self, want: Want, episode: &Episode, at: u64) -> Option<PlannedAction> {
+        let account = episode.account.as_str();
+        let c = episode.steps.iter().find(|step| step.role == "C")?;
+        let index = self
+            .world
+            .devices(account)
+            .iter()
+            .position(|device| *device == c.device)?;
+        let index = u32::try_from(index).ok()?;
+        if self.world.online(account, at) != [index] {
+            return None;
+        }
+        match want {
+            Want::CarrierDm => {
+                let action = self.dm(account, index, None, at)?;
+                self.reserved.insert(action.target.clone());
+                self.carried
+                    .insert(episode.id.clone(), action.target.clone());
+                Some(action)
+            }
+            Want::CarrierEdit => {
+                let key = self.carried.get(&episode.id)?.clone();
+                self.dm_edit(account, index, at, Some(&key))
+            }
+            Want::CarrierReact => {
+                let key = self.carried.get(&episode.id)?.clone();
+                self.dm_react(account, index, at, Some(&key))
+            }
+            _ => self.dm_delete(account, index, at, None),
         }
     }
 
@@ -1214,6 +1294,7 @@ impl Timeline<'_> {
             .dms
             .iter()
             .filter(|dm| dm.key.starts_with("cd") && dm.at_ms + FOLLOWUP_GAP_MS <= at)
+            .filter(|dm| !self.reserved.contains(&dm.key))
             .filter(|dm| dm.from == scope.account || dm.to == scope.account)
             .filter(|dm| dm.delete_at_ms.is_none())
             .flat_map(|dm| {
@@ -1460,7 +1541,7 @@ impl Timeline<'_> {
             .filter(|(_, dm)| {
                 dm.key.starts_with("cd")
                     && dm.from == account
-                    && key.is_none_or(|key| dm.key == *key)
+                    && key.map_or(!self.reserved.contains(&dm.key), |key| dm.key == *key)
                     && dm.at_ms + FOLLOWUP_GAP_MS <= at
                     && dm.delete_at_ms.is_none()
                     && (!edit || dm.edit.is_none())
@@ -1528,7 +1609,7 @@ impl Timeline<'_> {
             .filter(|(_, dm)| {
                 dm.key.starts_with("cd")
                     && (dm.from == account || dm.to == account)
-                    && key.is_none_or(|key| dm.key == *key)
+                    && key.map_or(!self.reserved.contains(&dm.key), |key| dm.key == *key)
                     && dm.at_ms + FOLLOWUP_GAP_MS <= at
                     && dm.delete_at_ms.is_none()
                     && !self.reacted.contains(&(dm.key.clone(), account.to_owned()))
@@ -2012,6 +2093,78 @@ mod tests {
                     assert!(chaos.online(&device(&space.owner, pref), pin.at_ms));
                 }
             }
+        }
+    }
+
+    /// P-SIBLING-MAILBOX-CARRIER: in every `sibling_pair_rejoin`, C alone writes a DM, edits it,
+    /// reacts to it and deletes an older DM of the account, all well before it leaves; A and B
+    /// return while C is away, so only the account's mailbox holds these for them.
+    #[test]
+    fn sibling_pair_rejoin_c_changes_dms_alone_and_leaves_before_a_and_b_return() {
+        for seed in 1..=12 {
+            let (_, plan, chaos) = chaos(seed);
+            let mut episodes = 0;
+            for episode in chaos
+                .episodes
+                .iter()
+                .filter(|episode| episode.kind == "sibling_pair_rejoin")
+            {
+                episodes += 1;
+                let step =
+                    |role: &str| episode.steps.iter().find(|step| step.role == role).unwrap();
+                let (a, b, c) = (step("A"), step("B"), step("C"));
+                assert!(
+                    b.down_ms + CARRIER_LAST_MS + CARRIER_LEAD_MS <= c.down_ms,
+                    "seed {seed}: {} leaves C no room",
+                    episode.id
+                );
+                assert!(c.down_ms < a.up_ms && c.up_ms > a.up_ms);
+                let action = |kind: &str, at: u64| {
+                    chaos
+                        .actions
+                        .iter()
+                        .find(|action| {
+                            action.kind == kind
+                                && action.at_ms == at
+                                && action.episode.as_deref() == Some(episode.id.as_str())
+                        })
+                        .unwrap_or_else(|| {
+                            panic!("seed {seed}: {} has no carrier {kind}", episode.id)
+                        })
+                };
+                let first = b.down_ms + CARRIER_START_MS;
+                let dm = action("dm", first);
+                let delete = action("dm_delete", first + 2_000);
+                let edit = action("dm_edit", first + FOLLOWUP_GAP_MS + 1_000);
+                let react = action("dm_react", b.down_ms + CARRIER_LAST_MS);
+                for done in [dm, delete, edit, react] {
+                    assert_eq!(done.account, episode.account);
+                    assert_eq!(done.device, c.device, "seed {seed}: {done:?}");
+                    assert!(chaos.online(&c.device, done.at_ms));
+                    assert!(!chaos.online(&a.device, done.at_ms));
+                    assert!(!chaos.online(&b.device, done.at_ms));
+                }
+                assert_eq!(edit.target, dm.target);
+                assert_eq!(react.target, dm.target);
+                assert_ne!(delete.target, dm.target);
+                // The plan agrees: C's DM keeps its edit and the account's reaction, and nothing
+                // else changes it; the deleted DM is an older one of the account.
+                let written = plan.dms.iter().find(|item| item.key == dm.target).unwrap();
+                assert_eq!(written.from, episode.account);
+                assert_eq!(written.edit.as_ref().unwrap().at_ms, edit.at_ms);
+                assert_eq!(written.reactions.len(), 1);
+                assert_eq!(written.reactions[0].by, episode.account);
+                assert!(written.delete_at_ms.is_none());
+                let deleted = plan
+                    .dms
+                    .iter()
+                    .find(|item| item.key == delete.target)
+                    .unwrap();
+                assert_eq!(deleted.from, episode.account);
+                assert_eq!(deleted.delete_at_ms, Some(delete.at_ms));
+                assert!(deleted.at_ms + FOLLOWUP_GAP_MS <= delete.at_ms);
+            }
+            assert!(episodes >= 2, "seed {seed}: {episodes} sibling_pair_rejoin");
         }
     }
 

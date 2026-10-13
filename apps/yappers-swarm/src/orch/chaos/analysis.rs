@@ -6,7 +6,11 @@
 //! the deadline, with no crash, panic, startup failure or hang on its
 //! devices during it. One that did not exercise what it is for -- a device
 //! that never went away or never came back, or whose catch-up scope held no
-//! changed item -- does not pass: `chaos_episode_not_exercised`.
+//! changed item -- does not pass: `chaos_episode_not_exercised`. Neither
+//! does a `sibling_pair_rejoin` in which C changed none of the account's
+//! DMs while A and B were away (P-SIBLING-MAILBOX-CARRIER: only the
+//! account's mailbox holds those for A and B, since C leaves before they
+//! return); its A and B findings about C's items are listed apart.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,6 +44,12 @@ pub struct EpisodeVerdict {
     pub incidents: Vec<String>,
     /// Why it did not exercise what it is for, when it did not.
     pub not_exercised: Vec<String>,
+    /// `sibling_pair_rejoin`: what C changed in the account's DMs while A
+    /// and B were away and it was still up ([`carried_items`], `key kind`).
+    pub carried: Vec<String>,
+    /// A's and B's findings at their deadline about those items, `device:
+    /// item`.
+    pub carrier_missed: Vec<String>,
 }
 
 /// Catch-up latency of one episode kind on one receiving transport.
@@ -100,13 +110,59 @@ fn not_exercised(planned: &Episode, device: Option<&str>, reason: &str) -> Findi
     }
 }
 
+/// P-SIBLING-MAILBOX-CARRIER: what C of a `sibling_pair_rejoin` changed in
+/// the account's DMs from B's departure to its own, as `key kind` (`dm`,
+/// `edit`, `react`, `delete`): A and B are away then, and C leaves before
+/// they return, so these reach them only through the account's mailbox.
+/// Empty for another kind, or before B and C both went away.
+#[must_use]
+pub fn carried_items(planned: &Episode, record: &EpisodeRecord, ledger: &Ledger) -> Vec<String> {
+    if planned.kind != "sibling_pair_rejoin" {
+        return Vec::new();
+    }
+    let down = |role: &str| {
+        record
+            .devices
+            .iter()
+            .find(|device| device.role == role)
+            .and_then(|device| device.down_at.map(|at| (device.device.as_str(), at)))
+    };
+    let (Some((_, from)), Some((c, to))) = (down("B"), down("C")) else {
+        return Vec::new();
+    };
+    let within = |at: Option<u64>| at.is_some_and(|at| at >= from && at <= to);
+    let mut carried = Vec::new();
+    for item in ledger
+        .items
+        .values()
+        .filter(|item| item.kind == "dm" && item.from == planned.account)
+    {
+        if item.device.as_deref() == Some(c) && item.outcome == "ok" && within(item.sent_at) {
+            carried.push(format!("{} dm", item.key));
+        }
+        for change in &item.changes {
+            if change.by == planned.account
+                && change.device.as_deref() == Some(c)
+                && change.outcome == "ok"
+                && within(change.at)
+            {
+                carried.push(format!("{} {}", item.key, change.kind));
+            }
+        }
+    }
+    carried.sort();
+    carried
+}
+
 /// One episode's verdict and the hard findings it adds to the run, from
-/// what it did (`record`, none when it never ran) and the process incidents
-/// of the run.
+/// what it did (`record`, none when it never ran), what C carried in a
+/// `sibling_pair_rejoin` ([`carried_items`]) and the process incidents of
+/// the run.
 #[must_use]
 pub fn judge_episode(
     planned: &Episode,
     record: Option<&EpisodeRecord>,
+    carried: &[String],
     incidents: &[ProcessIncident],
 ) -> (EpisodeVerdict, Vec<Finding>) {
     let mut findings = Vec::new();
@@ -124,6 +180,8 @@ pub fn judge_episode(
                 devices: Vec::new(),
                 incidents: Vec::new(),
                 not_exercised: vec![reason.to_owned()],
+                carried: Vec::new(),
+                carrier_missed: Vec::new(),
             },
             findings,
         );
@@ -177,6 +235,36 @@ pub fn judge_episode(
             }));
         }
     }
+    let mut carrier_missed = Vec::new();
+    if planned.kind == "sibling_pair_rejoin" {
+        if let Some(c) = planned.steps.iter().find(|step| step.role == "C")
+            && carried.is_empty()
+        {
+            reasons.push((
+                c.device.clone(),
+                "changed none of the account's DMs while A and B were away: their catch-up from \
+                 the account's mailbox was not exercised"
+                    .to_owned(),
+            ));
+        }
+        for device in record
+            .devices
+            .iter()
+            .filter(|device| matches!(device.role.as_str(), "A" | "B") && !device.in_time)
+        {
+            for finding in &device.findings {
+                let Some(item) = &finding.item else { continue };
+                let carried_item = carried.iter().any(|entry| {
+                    entry
+                        .split_once(' ')
+                        .is_some_and(|(key, _)| item.starts_with(&format!("{key} (")))
+                });
+                if carried_item {
+                    carrier_missed.push(format!("{}: {item}", device.device));
+                }
+            }
+        }
+    }
     for (device, reason) in &reasons {
         findings.push(not_exercised(planned, Some(device), reason));
     }
@@ -216,6 +304,8 @@ pub fn judge_episode(
                 .into_iter()
                 .map(|(device, reason)| format!("{device}: {reason}"))
                 .collect(),
+            carried: carried.to_vec(),
+            carrier_missed,
         },
         findings,
     )
@@ -229,7 +319,10 @@ pub fn analyze(chaos: &Chaos, ledger: &Ledger) -> ChaosReport {
     let mut findings = Vec::new();
     for planned in &chaos.plan.episodes {
         let record = records.iter().find(|record| record.id == planned.id);
-        let (verdict, found) = judge_episode(planned, record, &ledger.incidents);
+        let carried = record
+            .map(|record| carried_items(planned, record, ledger))
+            .unwrap_or_default();
+        let (verdict, found) = judge_episode(planned, record, &carried, &ledger.incidents);
         episodes.push(verdict);
         findings.extend(found);
     }
@@ -444,9 +537,14 @@ impl ChaosReport {
                 .iter()
                 .map(|device| self.catch_up_cell(device))
                 .collect();
+            let carried = if episode.carried.is_empty() {
+                String::new()
+            } else {
+                format!(" ({} by C alone)", episode.carried.len())
+            };
             let _ = writeln!(
                 md,
-                "| {} | {} | {}{} | {} | {} | {items} items, {state} state | {} | {} |",
+                "| {} | {} | {}{} | {} | {} | {items} items{carried}, {state} state | {} | {} |",
                 episode.id,
                 episode.kind,
                 episode.account,
@@ -475,6 +573,16 @@ impl ChaosReport {
             }
             for reason in &episode.not_exercised {
                 let _ = writeln!(md, "- not exercised: {reason}");
+            }
+            if !episode.carried.is_empty() {
+                let _ = writeln!(
+                    md,
+                    "- C's changes while A and B were away (the mailbox carries them): {}",
+                    episode.carried.join(", ")
+                );
+            }
+            for missed in &episode.carrier_missed {
+                let _ = writeln!(md, "- missed one of C's changes: {missed}");
             }
             for device in &episode.devices {
                 if let Some(error) = &device.error {
@@ -594,13 +702,13 @@ mod tests {
     fn an_episode_passes_only_when_it_exercised_something() {
         let planned = episode();
         let good = record(vec![caught_up("a00-d2", 4), caught_up("a00-d3", 2)]);
-        let (verdict, findings) = judge_episode(&planned, Some(&good), &[]);
+        let (verdict, findings) = judge_episode(&planned, Some(&good), &[], &[]);
         assert_eq!(verdict.verdict, "PASS");
         assert!(findings.is_empty());
 
         // Caught up in time, but nothing changed while it was away.
         let empty = record(vec![caught_up("a00-d2", 0), caught_up("a00-d3", 2)]);
-        let (verdict, findings) = judge_episode(&planned, Some(&empty), &[]);
+        let (verdict, findings) = judge_episode(&planned, Some(&empty), &[], &[]);
         assert_eq!(verdict.verdict, "FAIL");
         let found = not_exercised_of(&findings);
         assert_eq!(found.len(), 1);
@@ -614,7 +722,8 @@ mod tests {
         stayed.error = Some("not taken down: not_online".to_owned());
         let mut lost = caught_up("a00-d3", 3);
         lost.ready_at = None;
-        let (verdict, findings) = judge_episode(&planned, Some(&record(vec![stayed, lost])), &[]);
+        let (verdict, findings) =
+            judge_episode(&planned, Some(&record(vec![stayed, lost])), &[], &[]);
         assert_eq!(verdict.verdict, "FAIL");
         let found = not_exercised_of(&findings);
         assert_eq!(found.len(), 2);
@@ -622,13 +731,17 @@ mod tests {
         assert!(found[1].detail.contains("never came back"));
 
         // A planned device with no record of its absence.
-        let (verdict, findings) =
-            judge_episode(&planned, Some(&record(vec![caught_up("a00-d2", 3)])), &[]);
+        let (verdict, findings) = judge_episode(
+            &planned,
+            Some(&record(vec![caught_up("a00-d2", 3)])),
+            &[],
+            &[],
+        );
         assert_eq!(verdict.verdict, "FAIL");
         assert_eq!(not_exercised_of(&findings).len(), 1);
 
         // Never ran at all.
-        let (verdict, findings) = judge_episode(&planned, None, &[]);
+        let (verdict, findings) = judge_episode(&planned, None, &[], &[]);
         assert_eq!(verdict.verdict, "NOT RUN");
         assert_eq!(not_exercised_of(&findings).len(), 1);
     }
@@ -651,6 +764,7 @@ mod tests {
             &planned,
             Some(&record(vec![late, caught_up("a00-d3", 1)])),
             &[],
+            &[],
         );
         assert_eq!(verdict.verdict, "FAIL");
         assert_eq!(findings.len(), 1);
@@ -662,12 +776,141 @@ mod tests {
             detail: String::new(),
         };
         let good = record(vec![caught_up("a00-d2", 4), caught_up("a00-d3", 2)]);
-        let (verdict, findings) = judge_episode(&planned, Some(&good), &[crash]);
+        let (verdict, findings) = judge_episode(&planned, Some(&good), &[], &[crash]);
         assert_eq!(verdict.verdict, "FAIL");
         assert!(
             findings.is_empty(),
             "the incident is already the run's finding"
         );
+    }
+
+    /// P-SIBLING-MAILBOX-CARRIER: C's DM changes between B's departure and
+    /// its own are what A and B must get from the mailbox; an episode without
+    /// any is not exercised, and A's or B's findings about them are listed.
+    #[test]
+    fn a_sibling_pair_rejoin_needs_c_changes_and_lists_its_misses() {
+        use crate::orch::ledger::{ChangeRecord, ItemRecord};
+
+        let step = |device: &str, role: &str, down_ms: u64| EpisodeStep {
+            device: device.to_owned(),
+            role: role.to_owned(),
+            down_ms,
+            up_ms: 300_000,
+            mode: "quit".to_owned(),
+            after_checks: role == "C",
+        };
+        let planned = Episode {
+            id: "e02".to_owned(),
+            kind: "sibling_pair_rejoin".to_owned(),
+            account: "a01".to_owned(),
+            space: None,
+            steps: vec![
+                step("a01-d1", "A", 100_000),
+                step("a01-d2", "B", 130_000),
+                step("a01-d3", "C", 180_000),
+            ],
+            busy_from_ms: 90_000,
+            busy_to_ms: 500_000,
+        };
+        let away = |device: &str, role: &str, down_at: u64| DeviceCatchUp {
+            role: role.to_owned(),
+            down_at: Some(down_at),
+            ..caught_up(device, 3)
+        };
+        let mut record = EpisodeRecord {
+            id: "e02".to_owned(),
+            kind: "sibling_pair_rejoin".to_owned(),
+            account: "a01".to_owned(),
+            space: None,
+            started_at: Some(1_000),
+            ended_at: Some(900_000),
+            devices: vec![
+                away("a01-d1", "A", 10_000),
+                away("a01-d2", "B", 40_000),
+                away("a01-d3", "C", 90_000),
+            ],
+        };
+        let item = |key: &str, device: &str, sent_at: u64| ItemRecord {
+            key: key.to_owned(),
+            nonce: format!("n-{key}"),
+            kind: "dm".to_owned(),
+            from: "a01".to_owned(),
+            device: Some(device.to_owned()),
+            to: Some("a05".to_owned()),
+            sent_at: Some(sent_at),
+            outcome: "ok".to_owned(),
+            ..ItemRecord::default()
+        };
+        let change = |kind: &str, device: &str, at: u64| ChangeRecord {
+            kind: kind.to_owned(),
+            by: "a01".to_owned(),
+            device: Some(device.to_owned()),
+            at: Some(at),
+            outcome: "ok".to_owned(),
+            ..ChangeRecord::default()
+        };
+        let mut ledger = Ledger::default();
+        // C's DM with its edit and reaction, and its delete of an older DM.
+        let mut written = item("cd0007", "a01-d3", 45_000);
+        written.changes = vec![
+            change("edit", "a01-d3", 61_000),
+            change("react", "a01-d3", 62_000),
+        ];
+        let mut older = item("cd0002", "a01-d1", 5_000);
+        older.changes = vec![change("delete", "a01-d3", 47_000)];
+        // B's DM before it left, and C's DM after it left: not C's alone.
+        let before = item("cd0004", "a01-d2", 30_000);
+        let after = item("cd0009", "a01-d3", 95_000);
+        for item in [written, older, before, after] {
+            ledger.items.insert(item.nonce.clone(), item);
+        }
+        let carried = carried_items(&planned, &record, &ledger);
+        assert_eq!(
+            carried,
+            vec!["cd0002 delete", "cd0007 dm", "cd0007 edit", "cd0007 react"]
+        );
+        let (verdict, findings) = judge_episode(&planned, Some(&record), &carried, &[]);
+        assert_eq!(verdict.verdict, "PASS", "{findings:?}");
+        assert_eq!(verdict.carried.len(), 4);
+        assert!(verdict.carrier_missed.is_empty());
+
+        // C changed nothing: not exercised, on C.
+        let (verdict, findings) = judge_episode(&planned, Some(&record), &[], &[]);
+        assert_eq!(verdict.verdict, "FAIL");
+        let found = not_exercised_of(&findings);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].device.as_deref(), Some("a01-d3"));
+
+        // A missed C's edit at its deadline: listed apart from its other findings.
+        let missing = |item: &str| Finding {
+            category: "catch_up_mismatch".to_owned(),
+            hard: true,
+            device: Some("a01-d1".to_owned()),
+            account: Some("a01".to_owned()),
+            item: Some(item.to_owned()),
+            detail: "e02 sibling_pair_rejoin: edit_not_applied".to_owned(),
+        };
+        record.devices[0].in_time = false;
+        record.devices[0].latency_ms = None;
+        record.devices[0].findings =
+            vec![missing("cd0007 (n-cd0007)"), missing("cs0001 (n-cs0001)")];
+        let (verdict, findings) = judge_episode(&planned, Some(&record), &carried, &[]);
+        assert_eq!(verdict.verdict, "FAIL");
+        assert_eq!(findings.len(), 2);
+        assert_eq!(verdict.carrier_missed, vec!["a01-d1: cd0007 (n-cd0007)"]);
+        let report = ChaosReport {
+            pass: false,
+            deadline_s: 90,
+            poll_s: 3,
+            activity_start: 0,
+            relay_only: Vec::new(),
+            episodes: vec![verdict],
+            latency: Vec::new(),
+            findings,
+        };
+        let markdown = report.markdown();
+        assert!(markdown.contains("3 items (4 by C alone)"), "{markdown}");
+        assert!(markdown.contains("- missed one of C's changes: a01-d1: cd0007 (n-cd0007)"));
     }
 
     #[test]
