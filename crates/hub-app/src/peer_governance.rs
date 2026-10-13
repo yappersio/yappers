@@ -156,6 +156,13 @@ impl PeerGovernanceService for PeerGovernanceIngress {
         manifest_authority: ManifestAuthorityCarrier,
         authority_pages: Vec<ManifestAuthorityPage>,
     ) -> Result<Vec<PeerGovernancePage>, PeerGovernanceServiceError> {
+        // LOW-5 (TH-32): the request's work runs within the protocol's work permits.
+        let _work = self
+            .app
+            .responder_work
+            .admit(crate::responder_work::ResponderProtocol::PeerGovernance)
+            .await
+            .ok_or(PeerGovernanceServiceError::Rejected)?;
         self.pages(peer, &request, &manifest_authority, &authority_pages)
             .map_err(|_| PeerGovernanceServiceError::Rejected)
     }

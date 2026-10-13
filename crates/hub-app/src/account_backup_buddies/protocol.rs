@@ -111,21 +111,27 @@ impl BackupBuddyHandler {
         let (local, local_endpoint) = (self.local, self.local_endpoint);
         // TH-34: the requester's standing is judged from the authenticated endpoint and the
         // small request alone, before a byte of any file is read. Store reads run off the
-        // networking task.
+        // networking task, each within the protocol's work permits (LOW-5, TH-32), none held
+        // while the requester's bytes are awaited.
         let app = Arc::clone(&self.app);
         let asked = request.clone();
-        let admitted =
-            tokio::task::spawn_blocking(move || admit(&app, local, local_endpoint, remote, &asked))
-                .await
-                .map_err(|_| BackupExchangeError::State)??;
+        let work = self.admit_work().await?;
+        let admitted = tokio::task::spawn_blocking(move || {
+            let _work = work;
+            admit(&app, local, local_endpoint, remote, &asked)
+        })
+        .await
+        .map_err(|_| BackupExchangeError::State)??;
         let file = match request.file_len {
             0 => None,
             length => Some(read_file(&mut stream, length).await?),
         };
         stream.require_request_end(CONTROL_TIMEOUT).await?;
         let app = Arc::clone(&self.app);
+        let work = self.admit_work().await?;
         // The possession hash runs off the networking task too.
         let (response, file) = tokio::task::spawn_blocking(move || {
+            let _work = work;
             answer(&app, local, admitted, request, file, now_ms())
         })
         .await
@@ -136,6 +142,15 @@ impl BackupBuddyHandler {
         }
         stream.finish_response(CONTROL_TIMEOUT).await?;
         Ok(())
+    }
+
+    /// One of the protocol's work permits (`crate::responder_work`).
+    async fn admit_work(&self) -> Result<tokio::sync::OwnedSemaphorePermit, BackupExchangeError> {
+        self.app
+            .responder_work
+            .admit(crate::responder_work::ResponderProtocol::AccountBackup)
+            .await
+            .ok_or(BackupExchangeError::State)
     }
 }
 

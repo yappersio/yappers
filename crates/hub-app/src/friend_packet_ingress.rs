@@ -719,6 +719,13 @@ impl FriendPacketService for FriendPacketIngress {
         body: FriendPacketBody,
         authority: FinalizedArtifactAuthorityEvidence,
     ) -> Result<PreparedFriendReceipt, FriendPacketServiceError> {
+        // LOW-5 (TH-32): the packet's work runs within the protocol's work permits.
+        let _work = self
+            .app
+            .responder_work
+            .admit(crate::responder_work::ResponderProtocol::FriendPacket)
+            .await
+            .ok_or(FriendPacketServiceError::Rejected("responder is closing"))?;
         self.receive_with_finalized_authority(peer, body, &authority)
             .map_err(|error| FriendPacketServiceError::Rejected(error.service_rejection()))
     }

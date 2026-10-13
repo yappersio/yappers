@@ -2386,3 +2386,317 @@ async fn a_restart_right_after_a_stop_rebinds_the_pinned_port_its_pooled_connect
     target.shutdown().await.unwrap();
     mailbox.close().await;
 }
+
+/// LOW-5 (TH-32): a friend request's work runs within the receiver's friend-request work
+/// permits. While other answers hold them all, the request is read and then waits, none of it
+/// stored; once one is free it is received and answered.
+#[tokio::test]
+async fn a_friend_request_waits_for_the_receivers_work_permits() {
+    let receiver = TestAccount::new();
+    let sender = TestAccount::new();
+    let (mailbox, route) = mailbox(183).await;
+    let receiver_server = AccountProtocolServer::start_with_mailbox_route(
+        Arc::clone(&receiver.app),
+        EndpointMode::LocalOnly,
+        &route,
+    )
+    .await
+    .unwrap();
+    let sender_server = AccountProtocolServer::start_with_mailbox_route(
+        Arc::clone(&sender.app),
+        EndpointMode::LocalOnly,
+        &route,
+    )
+    .await
+    .unwrap();
+    let authored = authored_request(&sender.app, &sender_server, &receiver.app, 23);
+    let receiver_account = receiver_server.identity().account_id();
+    let sender_account = sender_server.identity().account_id();
+    let held = receiver
+        .app
+        .responder_work
+        .hold_all_for_test(crate::responder_work::ResponderProtocol::FriendRequest);
+    let receipt = {
+        let send = send_request(&sender_server, receiver_server.endpoint_addr(), &authored);
+        tokio::pin!(send);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), &mut send)
+                .await
+                .is_err(),
+            "the request waits for a work permit"
+        );
+        assert!(
+            receiver
+                .app
+                .store()
+                .peer_governance()
+                .snapshot(receiver_account, sender_account)
+                .unwrap()
+                .is_none(),
+            "nothing of the request is stored while it waits"
+        );
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(10), send)
+            .await
+            .expect("the request is received once a permit is free")
+    };
+    assert_eq!(
+        receipt.body.receipt.unsigned.packet_id,
+        authored.request.packet.packet_id
+    );
+    assert!(
+        receiver
+            .app
+            .store()
+            .peer_governance()
+            .snapshot(receiver_account, sender_account)
+            .unwrap()
+            .is_some()
+    );
+
+    sender_server.shutdown().await.unwrap();
+    receiver_server.shutdown().await.unwrap();
+    mailbox.close().await;
+}
+
+/// LOW-5 (TH-32): a device catalog request and a peer governance refresh do their work within
+/// the responder's permits of their protocol. While other answers hold them all, each is read
+/// and then waits; once one is free it is answered.
+#[tokio::test]
+async fn catalog_and_governance_requests_wait_for_the_responders_work_permits() {
+    use crate::responder_work::ResponderProtocol;
+    let responder = TestAccount::new();
+    let requester = TestAccount::new();
+    let (mailbox, route) = mailbox(185).await;
+    let responder_server = AccountProtocolServer::start_with_mailbox_route(
+        Arc::clone(&responder.app),
+        EndpointMode::LocalOnly,
+        &route,
+    )
+    .await
+    .unwrap();
+    let requester_server = AccountProtocolServer::start_with_mailbox_route(
+        Arc::clone(&requester.app),
+        EndpointMode::LocalOnly,
+        &route,
+    )
+    .await
+    .unwrap();
+    let responder_identity = responder_server.identity();
+    let responder_authority = responder
+        .app
+        .current_manifest_authority(responder_identity.account_id())
+        .unwrap();
+    let requester_authority = requester
+        .app
+        .current_manifest_authority(requester_server.identity().account_id())
+        .unwrap();
+    let device = requester_server.signing_device();
+
+    let held = responder
+        .app
+        .responder_work
+        .hold_all_for_test(ResponderProtocol::DeviceCatalog);
+    {
+        // A request the requester's device signs for its own account, as a sibling's would be;
+        // the responder answers it only once a permit is free, and then refuses a stranger.
+        let request = device
+            .sign_catalog_request(hub_core::device_catalog::CatalogRequestUnsigned {
+                version: hub_core::wire::WireVersion::new(),
+                account_id: requester_server.identity().account_id(),
+                requester_device_id: device.device_id(),
+                requester_device_generation: device.generation(),
+                requester_manifest_id: requester_authority.manifest().manifest_id,
+                initiator_endpoint_id: requester_server.identity().iroh_endpoint_id(),
+                responder_endpoint_id: responder_identity.iroh_endpoint_id(),
+                request_nonce: hub_core::wire::CatalogRequestNonce::from_bytes([51; 32]),
+                peer_governance_summaries: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+                limit: 256,
+            })
+            .unwrap();
+        let authority = requester_authority
+            .for_catalog_request(&device, request.request_id)
+            .unwrap();
+        let client = hub_net::DeviceCatalogClient::new();
+        let fetch = client.fetch(
+            requester_server.endpoint(),
+            responder_server.endpoint_addr(),
+            &request,
+            &authority.carrier,
+            &authority.pages,
+        );
+        tokio::pin!(fetch);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), &mut fetch)
+                .await
+                .is_err(),
+            "the catalog request waits for a work permit"
+        );
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(10), fetch)
+            .await
+            .expect("the catalog request is answered once a permit is free")
+            .expect_err("a stranger is no sibling");
+    }
+
+    let held = responder
+        .app
+        .responder_work
+        .hold_all_for_test(ResponderProtocol::PeerGovernance);
+    {
+        let request = device
+            .sign_peer_governance_request(
+                hub_core::peer_governance_exchange::PeerGovernanceRequestUnsigned {
+                    version: hub_core::wire::WireVersion::new(),
+                    local_account: requester_server.identity().account_id(),
+                    peer_account: responder_identity.account_id(),
+                    target_manifest_id: responder_authority.manifest().manifest_id,
+                    target_governance_op_ids: hub_core::bounded::BoundedVec::new(
+                        responder_authority
+                            .manifest()
+                            .id_body
+                            .governance_heads
+                            .as_slice()
+                            .to_vec(),
+                    )
+                    .unwrap(),
+                    requester_device_id: device.device_id(),
+                    requester_device_generation: device.generation(),
+                    requester_manifest_id: requester_authority.manifest().manifest_id,
+                    initiator_endpoint_id: requester_server.identity().iroh_endpoint_id(),
+                    responder_endpoint_id: responder_identity.iroh_endpoint_id(),
+                    request_nonce: hub_core::wire::PeerGovernanceRequestNonce::from_bytes([61; 32]),
+                    limit: 512,
+                },
+            )
+            .unwrap();
+        let authority = requester_authority
+            .for_peer_governance_request(&device, request.request_id)
+            .unwrap();
+        let client = hub_net::PeerGovernanceClient::new();
+        let fetch = client.fetch(
+            requester_server.endpoint(),
+            responder_server.endpoint_addr(),
+            &request,
+            &authority.carrier,
+            &authority.pages,
+        );
+        tokio::pin!(fetch);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), &mut fetch)
+                .await
+                .is_err(),
+            "the governance request waits for a work permit"
+        );
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(10), fetch)
+            .await
+            .expect("the governance request is answered once a permit is free")
+            .expect_err("a stranger is no sibling");
+    }
+
+    requester_server.shutdown().await.unwrap();
+    responder_server.shutdown().await.unwrap();
+    mailbox.close().await;
+}
+
+/// LOW-5 (TH-32): a friend packet's work runs within the receiver's friend-packet work permits.
+/// While other answers hold them all, a friend's DM is read and then waits; once one is free it
+/// is received and answered.
+#[tokio::test]
+async fn a_friend_packet_waits_for_the_receivers_work_permits() {
+    use hub_core::{
+        friend::FriendPacketBody,
+        wire::{ContentType, WireVersion},
+    };
+    let sender = TestAccount::new();
+    let receiver = TestAccount::new();
+    let (mailbox, route) = mailbox(187).await;
+    let source = AccountProtocolServer::start_with_mailbox_route(
+        Arc::clone(&sender.app),
+        EndpointMode::LocalOnly,
+        &route,
+    )
+    .await
+    .unwrap();
+    let target = AccountProtocolServer::start_with_mailbox_route(
+        Arc::clone(&receiver.app),
+        EndpointMode::LocalOnly,
+        &route,
+    )
+    .await
+    .unwrap();
+    let requested = authored_request(&sender.app, &source, &receiver.app, 43);
+    send_request(&source, target.endpoint_addr(), &requested).await;
+    crate::friend_request_outbound::send_friend_accept_on_endpoint(
+        &receiver.app,
+        target.identity(),
+        target.endpoint(),
+        &target.signing_device(),
+        requested.request_id,
+        2000,
+    )
+    .await
+    .unwrap();
+    let local = source.identity().account_id();
+    let peer = target.identity().account_id();
+    sender.app.rebuild_account_view(local).unwrap();
+    receiver.app.rebuild_account_view(peer).unwrap();
+    let device = source.signing_device();
+    let delivery = sender
+        .app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&device),
+            sender.app.current_manifest_authority(local).unwrap(),
+            peer,
+            ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+            b"a DM that waits",
+            3000,
+            &mut PatternEntropy(243),
+        )
+        .unwrap();
+    let authority = sender
+        .app
+        .prepare_packet_authority(&delivery.envelope, &device)
+        .unwrap();
+    let body = FriendPacketBody {
+        version: WireVersion::new(),
+        authority: authority.carrier,
+        packet: delivery.envelope.clone(),
+    };
+
+    let held = receiver
+        .app
+        .responder_work
+        .hold_all_for_test(crate::responder_work::ResponderProtocol::FriendPacket);
+    {
+        let client = hub_net::FriendPacketClient::new();
+        let send = client.send(
+            source.endpoint(),
+            target.endpoint_addr(),
+            &body,
+            &authority.page_plan,
+        );
+        tokio::pin!(send);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), &mut send)
+                .await
+                .is_err(),
+            "the DM waits for a work permit"
+        );
+        drop(held);
+        let receipt = tokio::time::timeout(Duration::from_secs(10), send)
+            .await
+            .expect("the DM is received once a permit is free")
+            .unwrap();
+        assert_eq!(
+            receipt.body.receipt.unsigned.packet_id,
+            delivery.envelope.packet_id
+        );
+    }
+
+    source.shutdown().await.unwrap();
+    target.shutdown().await.unwrap();
+    mailbox.close().await;
+}
