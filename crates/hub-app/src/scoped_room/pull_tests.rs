@@ -3294,7 +3294,7 @@ async fn history_pull_serves_seeded_runs_replays_exactly_and_preserves_read_gate
             Some(nonce),
             "a retry echoes THIS accepted request selector"
         );
-        response.ext.request_nonce = None;
+        response.ext.request_nonce = first.ext.request_nonce;
         assert_eq!(
             response, first,
             "request binding changes no Original/object/floor contents"
