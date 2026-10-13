@@ -664,3 +664,53 @@ async fn pooled_friend_packet_connection_closes_after_its_quiet_period() {
     client.close().await;
     router.shutdown().await.unwrap();
 }
+
+/// A stopping network closes the connections its endpoint pooled at once
+/// (`ConnectionPool::close_from`), and only those: another endpoint's stay.
+#[tokio::test]
+async fn closing_an_endpoints_pooled_connections_keeps_another_endpoints() {
+    let sender = AccountFixture::new(103);
+    let receiver = AccountFixture::new(104);
+    let (packet, packet_plan) = packet_body(&sender, &receiver, true);
+    let (response_body, _) = receipt_body(&packet, &receiver, true);
+    let (server, stopping) = endpoints(105, 106).await;
+    let staying = EndpointConfig::new(SecretKey::from_bytes(&[107; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::FriendPacket,
+            FriendPacketHandler::new(FixedPacketService::new(&response_body, &receiver, true)),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let events = HubConnectionEvents::new();
+    let mut dialed = events.subscribe();
+    let connections = ConnectionPool::default();
+    let client = FriendPacketClient::with_connection_events(events)
+        .with_connection_pool(connections.clone());
+    for local in [&stopping, &staying] {
+        client
+            .send(local, router.endpoint().addr(), &packet, &packet_plan)
+            .await
+            .unwrap();
+    }
+    assert_eq!(connections.len(), 2);
+
+    connections.close_from(stopping.id());
+    assert_eq!(connections.len(), 1);
+    // The staying endpoint's connection carries its next packet; the stopped
+    // one's is gone, so its next packet dials again.
+    for local in [&staying, &stopping] {
+        client
+            .send(local, router.endpoint().addr(), &packet, &packet_plan)
+            .await
+            .unwrap();
+    }
+    assert_eq!(dialed_connections(&mut dialed), 3);
+    stopping.close().await;
+    staying.close().await;
+    router.shutdown().await.unwrap();
+}

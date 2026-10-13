@@ -453,7 +453,9 @@ pub use word_filter::{
 // `pub(crate)`: `HubApp` (crate root) holds this device's voice links, and
 // `crate::account_protocol_server` hands them the voice link transport of
 // the shared router (plan slice V5b).
-pub(crate) use voice_links::{ScopedVoiceLinks, attach_voice_link_transport, voice_link_capacity};
+pub(crate) use voice_links::{
+    ScopedVoiceLinks, attach_voice_link_transport, detach_voice_link_transport, voice_link_capacity,
+};
 
 use std::{
     collections::{BTreeMap, BTreeSet},

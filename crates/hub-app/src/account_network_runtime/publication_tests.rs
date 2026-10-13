@@ -2288,3 +2288,101 @@ async fn live_dm_typing_lock_epoch_clears_and_closes_subscription_without_anothe
     server.shutdown().await.unwrap();
     mailbox.close().await;
 }
+
+/// A stopped network lets go of the friend-packet connections it pooled, which hold its
+/// endpoint's socket for as long as they are held (up to the pool's 15 s quiet period): a restart
+/// right after the stop binds the loopback port the device's route pins.
+#[tokio::test]
+async fn a_restart_right_after_a_stop_rebinds_the_pinned_port_its_pooled_connections_held() {
+    use hub_core::{
+        friend::FriendPacketBody,
+        wire::{ContentType, WireVersion},
+    };
+    use hub_net::FriendPacketClient;
+    let loopback_port = |endpoint: &hub_net::IrohEndpoint| {
+        endpoint
+            .addr()
+            .ip_addrs()
+            .find(|address| address.ip().is_loopback())
+            .map(|address| address.port())
+            .expect("a local-only endpoint has a loopback address")
+    };
+    let sender = TestAccount::new();
+    let receiver = TestAccount::new();
+    let (mailbox, route) = mailbox(221).await;
+    let runtime =
+        AccountNetworkRuntime::start(Arc::clone(&sender.app), EndpointMode::LocalOnly, &route)
+            .await
+            .unwrap();
+    let target = AccountProtocolServer::start_with_mailbox_route(
+        Arc::clone(&receiver.app),
+        EndpointMode::LocalOnly,
+        &route,
+    )
+    .await
+    .unwrap();
+    let source = &runtime.server;
+    let requested = authored_request(&sender.app, source, &receiver.app, 41);
+    send_request(source, target.endpoint_addr(), &requested).await;
+    crate::friend_request_outbound::send_friend_accept_on_endpoint(
+        &receiver.app,
+        target.identity(),
+        target.endpoint(),
+        &target.signing_device(),
+        requested.request_id,
+        2000,
+    )
+    .await
+    .unwrap();
+    let local = source.identity().account_id();
+    let peer = target.identity().account_id();
+    sender.app.rebuild_account_view(local).unwrap();
+    receiver.app.rebuild_account_view(peer).unwrap();
+
+    // A delivered DM pools its connection, as every delivery attempt does.
+    let device = source.signing_device();
+    let delivery = sender
+        .app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&device),
+            sender.app.current_manifest_authority(local).unwrap(),
+            peer,
+            ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+            b"pooled DM",
+            3000,
+            &mut PatternEntropy(241),
+        )
+        .unwrap();
+    let authority = sender
+        .app
+        .prepare_packet_authority(&delivery.envelope, &device)
+        .unwrap();
+    FriendPacketClient::new()
+        .with_connection_pool(sender.app.friend_packet_connections.clone())
+        .send(
+            source.endpoint(),
+            target.endpoint_addr(),
+            &FriendPacketBody {
+                version: WireVersion::new(),
+                authority: authority.carrier,
+                packet: delivery.envelope.clone(),
+            },
+            &authority.page_plan,
+        )
+        .await
+        .unwrap();
+    assert!(!sender.app.friend_packet_connections.is_empty());
+    let port = loopback_port(runtime.endpoint());
+
+    runtime.shutdown().await.unwrap();
+    let restarted =
+        AccountNetworkRuntime::start(Arc::clone(&sender.app), EndpointMode::LocalOnly, &route)
+            .await
+            .unwrap_or_else(|error| panic!("restart on pinned port {port}: {error:?}"));
+    assert_eq!(loopback_port(restarted.endpoint()), port);
+
+    restarted.shutdown().await.unwrap();
+    target.shutdown().await.unwrap();
+    mailbox.close().await;
+}
