@@ -1423,7 +1423,13 @@ pub const ROOM_LIVE_PROVIDER_HINT_TTL_MS: u64 = 5 * 60_000;
 /// signature and AAD domains bind.
 pub const ROOM_SYNC_BODY_BYTES: usize = DEVICE_SYNC_CONTROL_BODY_BYTES;
 pub const INLINE_HUB_CARD_BYTES: usize = 65_536;
-pub const FRIEND_SMALL_AVATAR_BYTES: usize = 32_768;
+/// Owner 2026-10-13: the most bytes a friend request's preview of its sender's photo may take
+/// (`crate::profile_avatar::inspect_request_preview`), a thumbnail, so a request a stranger
+/// leaves in an offline recipient's mailbox stays small. A contact gets the full photo by
+/// reference once the request is accepted.
+pub const FRIEND_SMALL_AVATAR_BYTES: usize = 4_096;
+/// Owner 2026-10-13: the most pixels a friend request's preview may have a side.
+pub const FRIEND_SMALL_AVATAR_MAX_DIMENSION: u32 = 96;
 pub const CONTENT_CONTROL_BODY_BYTES: usize = 65_536;
 pub const CONTENT_FILE_NAME_BYTES: usize = 255;
 pub const CONTENT_METADATA_PLAINTEXT_BYTES: usize = 1_024;
