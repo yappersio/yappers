@@ -440,12 +440,12 @@ fn every_open_error_maps_to_a_startup_failure() {
 }
 
 #[test]
-fn startup_failure_codes_are_stable_and_only_damaged_stores_offer_a_fresh_start() {
+fn startup_failure_codes_are_stable_and_only_refused_stores_offer_a_fresh_start() {
     let failures = [
         (
             DesktopStartupFailure::SchemaResetRequired,
             "store_schema_reset_required",
-            false,
+            true,
         ),
         (
             DesktopStartupFailure::WipeUnfinished,

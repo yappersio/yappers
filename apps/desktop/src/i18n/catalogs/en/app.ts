@@ -4,7 +4,7 @@ export const appMessages = {
   appOpening: "Opening Yappers",
   localDataUnavailable: "Local data could not be read.",
   schemaResetRequired:
-    "This version cannot open your local data format. Your account and files have been kept. Quit Yappers and use a compatible version, or back up your data before explicitly resetting development data.",
+    "Another Yappers version wrote this data. Starting fresh keeps it in a renamed folder.",
   backendUnavailable: "Backend is not responding.",
   diagnosticCode: (code: string) => `Diagnostic code: ${code}`,
   contentStorageDegraded: "Content storage needs maintenance.",

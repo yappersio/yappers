@@ -7,7 +7,7 @@
 //!
 //! - `retry_startup_open` opens the state again in this process. Once it opens, everything setup
 //!   starts after a good open starts too (`start_services` in `lib.rs`).
-//! - `move_data_aside_and_restart`, for a damaged store only
+//! - `move_data_aside_and_restart`, for a damaged store or one another build's schema wrote
 //!   ([`DesktopStartupFailure::allows_fresh_start`]): renames the data folder to a sibling named
 //!   after the time, deletes nothing, and restarts the app. The next start creates an empty
 //!   folder where it was, so the person lands in onboarding and restores from their words.

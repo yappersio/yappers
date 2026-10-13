@@ -1149,9 +1149,13 @@ impl DesktopStartupFailure {
     }
 
     /// Whether the startup error screen may offer to move the data folder aside and start fresh:
-    /// only where nothing but a fresh store (and a restore from the recovery words) gets past it.
+    /// only where nothing but a fresh store (and a restore from the recovery words) gets past it,
+    /// a store another build's schema wrote included.
     pub(crate) const fn allows_fresh_start(self) -> bool {
-        matches!(self, Self::StoreCorrupt | Self::StoreOpen)
+        matches!(
+            self,
+            Self::SchemaResetRequired | Self::StoreCorrupt | Self::StoreOpen
+        )
     }
 }
 

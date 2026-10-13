@@ -19,13 +19,13 @@ function startupError(code: string): string {
 }
 
 describe("startup schema rejection", () => {
-  it("explains preserved data and requires closing Yappers instead of offering a false retry", () => {
+  it("offers to start fresh with the data kept aside instead of a false retry", () => {
     const markup = startupError("store_schema_reset_required");
     expect(markup).toContain("This version can\u2019t open your data");
-    expect(markup).toContain("Your account and files have been kept.");
-    expect(markup).toContain("Quit Yappers");
+    expect(markup).toContain("Starting fresh keeps it in a renamed folder.");
     expect(markup).toContain("store_schema_reset_required");
-    expect(markup).not.toContain("<button");
+    expect(markup).toContain("Move data aside and start fresh");
+    expect(markup).not.toContain("Retry");
   });
 
   it("keeps transient startup failures retryable without claiming schema preservation", () => {
@@ -34,7 +34,7 @@ describe("startup schema rejection", () => {
     expect(markup).toContain("Backend is not responding.");
     expect(markup).toMatch(/<button[^>]*data-variant="primary"/);
     expect(markup).toContain("Retry");
-    expect(markup).not.toContain("Your account and files have been kept.");
+    expect(markup).not.toContain("Starting fresh keeps it in a renamed folder.");
   });
 
   it("names an unreadable store by its own title and keeps Retry", () => {
