@@ -53,6 +53,9 @@ impl FrameHeader {
         }
 
         let message_code = u16::from_be_bytes([bytes[6], bytes[7]]);
+        if MessageType::is_reserved(message_code) {
+            return Err(FrameError::ReservedMessageType(message_code));
+        }
         let message_type = MessageType::from_code(message_code)
             .ok_or(FrameError::UnknownMessageType(message_code))?;
 
@@ -152,6 +155,10 @@ pub enum FrameError {
     /// as unknown (`CanonicalWireError::Unknown`), never as malformed.
     #[error("message type is unknown: {0}")]
     UnknownMessageType(u16),
+    /// A retired message type's code ([`MessageType::RESERVED_CODES`]): refused as invalid, never
+    /// read as a newer build's unknown type.
+    #[error("message type is retired and reserved: {0}")]
+    ReservedMessageType(u16),
     #[error("frame flags are unsupported: {0:#010x}")]
     UnsupportedFlags(u32),
     #[error("frame body is too large for {message_type:?}: {actual} > {max}")]

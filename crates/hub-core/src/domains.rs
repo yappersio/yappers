@@ -5,28 +5,98 @@ use crate::{limits::max_body_bytes, message::MessageType};
 const TRANSCRIPT_MAGIC: &[u8; 8] = b"HUBSIG\0\0";
 const WIRE_VERSION: u16 = 1;
 
-// The retired legacy room protocols keep their registry variants below. Their
-// module-local domains and discriminators stay reserved as well and are never
-// reused: the `hub.room-core.<name>.v1` contexts (actor, anchor-actor,
-// pre-checkpoint-snapshot, pre-checkpoint-heads, accepted-effect,
-// authority-binding, ban-catalog, catalog-manifest, catalog-page,
-// channel-metadata, concurrent-no-effect, evidence-frontier, governance-state,
-// lane-catalog, permission-no-effect and replay-floor);
-// `hub.room-approval-join-secret-commitment.v1`; `hub.room-lane-smt-node.v1`;
-// `hub.room-join.authority-subject.v1` and `hub.room-join.transcript.v1`;
-// `hub.room-metadata-operation-set-hash.v1`; `hub.room-open-join.challenge.v1`,
-// `hub.room-open-join.core-heads.v1` and `hub.room-open-join.request.v1`;
-// `hub.room-retention-lane-catalog.v1`; `hub.room-session-authority-subject.v1`
-// and `hub.room-session-transcript-digest.v1`;
-// `hub.room-sibling-bootstrap-closure.v1`; the
-// `hub.room-sibling-bootstrap.<name>.v1` and `hub.space-blob-preflight.<name>.v1`
-// contexts (authority-subject, exporter-context and transcript);
-// `hub.room-authority-transfer-author.v1`,
-// `hub.room-authority-transfer-commitments.v1` and
-// `hub.room-sync-checkpoint-heads.v1`;
-// `hub.room-terminal-governance-acceptance-receipt-digest.v1` and
-// `hub.room-terminal-governance-closure-set.v1`; and the `HUBSIB1\0` and
-// `HUBSBP1\0` protocol discriminators.
+/// Domain-separation strings of retired protocols. No current signature, AAD or identifier domain
+/// or protocol discriminator takes one again, so nothing signed, sealed or hashed under a retired
+/// protocol ever reads under a current one: the legacy room protocols' module-local contexts and
+/// their `HUBSIB1` and `HUBSBP1` protocol discriminators; the signed exact-device channel epoch
+/// key grant of ADR 0055 plan slice S46a (writer action `KEYS_SEALED`, retired for
+/// `KEYS_SEALED_V2`); then the signature and identifier domains of the legacy room, join, session,
+/// sibling bootstrap and Space blob preflight protocols and of the content-offer provider claims.
+pub const RESERVED_DOMAINS: &[&[u8]] = &[
+    b"hub.room-core.actor.v1",
+    b"hub.room-core.anchor-actor.v1",
+    b"hub.room-core.pre-checkpoint-snapshot.v1",
+    b"hub.room-core.pre-checkpoint-heads.v1",
+    b"hub.room-core.accepted-effect.v1",
+    b"hub.room-core.authority-binding.v1",
+    b"hub.room-core.ban-catalog.v1",
+    b"hub.room-core.catalog-manifest.v1",
+    b"hub.room-core.catalog-page.v1",
+    b"hub.room-core.channel-metadata.v1",
+    b"hub.room-core.concurrent-no-effect.v1",
+    b"hub.room-core.evidence-frontier.v1",
+    b"hub.room-core.governance-state.v1",
+    b"hub.room-core.lane-catalog.v1",
+    b"hub.room-core.permission-no-effect.v1",
+    b"hub.room-core.replay-floor.v1",
+    b"hub.room-approval-join-secret-commitment.v1",
+    b"hub.room-lane-smt-node.v1",
+    b"hub.room-join.authority-subject.v1",
+    b"hub.room-join.transcript.v1",
+    b"hub.room-metadata-operation-set-hash.v1",
+    b"hub.room-open-join.challenge.v1",
+    b"hub.room-open-join.core-heads.v1",
+    b"hub.room-open-join.request.v1",
+    b"hub.room-retention-lane-catalog.v1",
+    b"hub.room-session-authority-subject.v1",
+    b"hub.room-session-transcript-digest.v1",
+    b"hub.room-sibling-bootstrap-closure.v1",
+    b"hub.room-sibling-bootstrap.authority-subject.v1",
+    b"hub.room-sibling-bootstrap.exporter-context.v1",
+    b"hub.room-sibling-bootstrap.transcript.v1",
+    b"hub.space-blob-preflight.authority-subject.v1",
+    b"hub.space-blob-preflight.exporter-context.v1",
+    b"hub.space-blob-preflight.transcript.v1",
+    b"hub.room-authority-transfer-author.v1",
+    b"hub.room-authority-transfer-commitments.v1",
+    b"hub.room-sync-checkpoint-heads.v1",
+    b"hub.room-terminal-governance-acceptance-receipt-digest.v1",
+    b"hub.room-terminal-governance-closure-set.v1",
+    b"HUBSIB1\0",
+    b"HUBSBP1\0",
+    b"hub.channel-epoch-key-grant-signature.v1",
+    b"hub.channel-epoch-key-grant-aad.v1",
+    b"hub.room-operation-signature.v1",
+    b"hub.room-open-join-request-signature.v1",
+    b"hub.room-approval-join-request-signature.v1",
+    b"hub.room-approval-join-secret-proof-signature.v1",
+    b"hub.room-approval-join-admission-signature.v1",
+    b"hub.room-approval-join-denial-signature.v1",
+    b"hub.room-approval-join-status-signature.v1",
+    b"hub.room-provider-hint-signature.v1",
+    b"hub.room-durability-claim-signature.v1",
+    b"hub.room-metadata-acceptance-receipt.v1",
+    b"hub.room-terminal-governance-acceptance-receipt.v1",
+    b"hub.room-session-initiator-proof-signature.v1",
+    b"hub.room-session-responder-proof-signature.v1",
+    b"hub.room-join.requester-session-proof-signature.v1",
+    b"hub.room-join.provider-session-proof-signature.v1",
+    b"hub.room-join.requester-submit-proof-signature.v1",
+    b"hub.room-sibling-bootstrap.initiator-proof.v1",
+    b"hub.room-sibling-bootstrap.responder-proof.v1",
+    b"hub.space-blob-preflight.requester-proof.v1",
+    b"hub.space-blob-preflight.provider-proof.v1",
+    b"hub.content-provider-claim-signature.v1",
+    b"hub.room-branding-provider-claim-signature.v1",
+    b"hub.room-id.v1",
+    b"hub.room-operation-id.v1",
+    b"hub.room-join-link-id.v1",
+    b"hub.room-approval-join-request.v1",
+    b"hub.room-approval-join-admission-id.v1",
+    b"hub.room-approval-join-denial-resolution-id.v1",
+    b"hub.room-approval-join-governance-frontier-digest.v1",
+    b"hub.room-segment-id.v1",
+    b"hub.room-checkpoint-id.v1",
+    b"hub.room-document-id.v1",
+    b"hub.room-message-id.v1",
+    b"hub.room-attachment-id.v1",
+    b"hub.space-attachment-descriptor-commitment.v1",
+    b"hub.space-attachment-key-grant-context-id.v1",
+    b"hub.room-lane-map-key.v1",
+    b"hub.room-lane-map-value.v1",
+    b"hub.room-genesis-map-key.v1",
+    b"hub.room-genesis-map-value.v1",
+];
 
 /// Error returned when a body cannot be represented by a Hub transcript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -45,7 +115,6 @@ pub enum TranscriptError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SignatureDomain {
     ChannelObjectKeyGrant,
-    ChannelEpochKeyGrant,
     MediaAdmissionLease,
     MediaKeyGrant,
     FriendRequest,
@@ -67,30 +136,10 @@ pub enum SignatureDomain {
     PairingRecoveryBootstrap,
     PairingRecoveryInstalled,
     RelationshipEvent,
-    RoomOperation,
     RoomScopedOperation,
-    RoomOpenJoinRequest,
-    RoomApprovalJoinRequest,
     RoomTargetJoinRequest,
-    RoomApprovalJoinSecretProof,
-    RoomApprovalJoinAdmission,
-    RoomApprovalJoinDenial,
-    RoomApprovalJoinStatus,
-    RoomProviderHint,
-    RoomDurabilityClaim,
-    RoomMetadataAcceptanceReceipt,
-    RoomTerminalGovernanceAcceptanceReceipt,
-    RoomSessionInitiatorProof,
-    RoomSessionResponderProof,
     RoomScopedSessionInitiatorProof,
     RoomScopedSessionResponderProof,
-    RoomJoinRequesterSessionProof,
-    RoomJoinProviderSessionProof,
-    RoomJoinRequesterSubmitProof,
-    RoomSiblingBootstrapInitiatorProof,
-    RoomSiblingBootstrapResponderProof,
-    SpaceBlobPreflightRequesterProof,
-    SpaceBlobPreflightProviderProof,
     DeviceCatalogRequest,
     DeviceCatalogPage,
     PeerGovernanceRequest,
@@ -101,8 +150,6 @@ pub enum SignatureDomain {
     ManifestRefreshPage,
     HubCardGovernanceBootstrapAnchor,
     HubCardGovernanceBootstrapPage,
-    ContentProviderClaim,
-    RoomBrandingProviderClaim,
     StreamResumeCapability,
     StreamSessionProof,
     AudioSessionProof,
@@ -129,7 +176,6 @@ impl SignatureDomain {
     pub const fn as_bytes(self) -> &'static [u8] {
         match self {
             Self::ChannelObjectKeyGrant => b"hub.channel-object-key-grant-signature.v1",
-            Self::ChannelEpochKeyGrant => b"hub.channel-epoch-key-grant-signature.v1",
             Self::MediaAdmissionLease => b"hub.media-admission-lease-signature.v1",
             Self::MediaKeyGrant => b"hub.media-key-grant-signature.v1",
             Self::FriendRequest => b"hub.friend-request-signature.v1",
@@ -157,50 +203,14 @@ impl SignatureDomain {
                 crate::pairing_recovery::PAIRING_RECOVERY_INSTALLED_SIGNATURE_DOMAIN
             }
             Self::RelationshipEvent => b"hub.relationship-event-signature.v1",
-            Self::RoomOperation => b"hub.room-operation-signature.v1",
             Self::RoomScopedOperation => b"hub.room-scoped-operation-signature.v1",
-            Self::RoomOpenJoinRequest => b"hub.room-open-join-request-signature.v1",
-            Self::RoomApprovalJoinRequest => b"hub.room-approval-join-request-signature.v1",
             Self::RoomTargetJoinRequest => b"hub.room-target-join-request-signature.v1",
-            Self::RoomApprovalJoinSecretProof => {
-                b"hub.room-approval-join-secret-proof-signature.v1"
-            }
-            Self::RoomApprovalJoinAdmission => b"hub.room-approval-join-admission-signature.v1",
-            Self::RoomApprovalJoinDenial => b"hub.room-approval-join-denial-signature.v1",
-            Self::RoomApprovalJoinStatus => b"hub.room-approval-join-status-signature.v1",
-            Self::RoomProviderHint => b"hub.room-provider-hint-signature.v1",
-            Self::RoomDurabilityClaim => b"hub.room-durability-claim-signature.v1",
-            Self::RoomMetadataAcceptanceReceipt => b"hub.room-metadata-acceptance-receipt.v1",
-            Self::RoomTerminalGovernanceAcceptanceReceipt => {
-                b"hub.room-terminal-governance-acceptance-receipt.v1"
-            }
-            Self::RoomSessionInitiatorProof => b"hub.room-session-initiator-proof-signature.v1",
-            Self::RoomSessionResponderProof => b"hub.room-session-responder-proof-signature.v1",
             Self::RoomScopedSessionInitiatorProof => {
                 b"hub.room-scoped-session-initiator-proof-signature.v1"
             }
             Self::RoomScopedSessionResponderProof => {
                 b"hub.room-scoped-session-responder-proof-signature.v1"
             }
-            Self::RoomJoinRequesterSessionProof => {
-                b"hub.room-join.requester-session-proof-signature.v1"
-            }
-            Self::RoomJoinProviderSessionProof => {
-                b"hub.room-join.provider-session-proof-signature.v1"
-            }
-            Self::RoomJoinRequesterSubmitProof => {
-                b"hub.room-join.requester-submit-proof-signature.v1"
-            }
-            Self::RoomSiblingBootstrapInitiatorProof => {
-                b"hub.room-sibling-bootstrap.initiator-proof.v1"
-            }
-            Self::RoomSiblingBootstrapResponderProof => {
-                b"hub.room-sibling-bootstrap.responder-proof.v1"
-            }
-            Self::SpaceBlobPreflightRequesterProof => {
-                b"hub.space-blob-preflight.requester-proof.v1"
-            }
-            Self::SpaceBlobPreflightProviderProof => b"hub.space-blob-preflight.provider-proof.v1",
             Self::DeviceCatalogRequest => b"hub.device-catalog-request.v1",
             Self::DeviceCatalogPage => b"hub.device-catalog-page.v1",
             Self::PeerGovernanceRequest => b"hub.peer-governance-request.v1",
@@ -213,8 +223,6 @@ impl SignatureDomain {
                 b"hub.hub-card-governance-bootstrap-anchor.v1"
             }
             Self::HubCardGovernanceBootstrapPage => b"hub.hub-card-governance-bootstrap-page.v1",
-            Self::ContentProviderClaim => b"hub.content-provider-claim-signature.v1",
-            Self::RoomBrandingProviderClaim => b"hub.room-branding-provider-claim-signature.v1",
             Self::StreamResumeCapability => b"hub.stream-resume-capability.v1",
             Self::StreamSessionProof => b"hub.byte-stream-session-proof.v1",
             Self::AudioSessionProof => b"hub.live-audio-session-proof.v1",
@@ -240,7 +248,6 @@ impl SignatureDomain {
     pub const fn message_type(self) -> MessageType {
         match self {
             Self::ChannelObjectKeyGrant => MessageType::RoomSync,
-            Self::ChannelEpochKeyGrant => MessageType::RoomSync,
             Self::MediaAdmissionLease => MessageType::LiveAudio,
             Self::MediaKeyGrant => MessageType::LiveAudio,
             Self::FriendRequest => MessageType::FriendRequest,
@@ -262,22 +269,8 @@ impl SignatureDomain {
             | Self::PairingRecoveryBootstrap
             | Self::PairingRecoveryInstalled => MessageType::Pairing,
             Self::RelationshipEvent => MessageType::DeviceOperation,
-            Self::RoomOperation | Self::RoomScopedOperation | Self::RoomOpenJoinRequest => {
-                MessageType::Room
-            }
-            Self::RoomTargetJoinRequest
-            | Self::RoomApprovalJoinRequest
-            | Self::RoomApprovalJoinSecretProof
-            | Self::RoomApprovalJoinAdmission
-            | Self::RoomApprovalJoinDenial
-            | Self::RoomApprovalJoinStatus => MessageType::RoomJoin,
-            Self::RoomProviderHint | Self::RoomDurabilityClaim => MessageType::RoomLive,
-            Self::RoomMetadataAcceptanceReceipt | Self::RoomTerminalGovernanceAcceptanceReceipt => {
-                MessageType::Receipt
-            }
-            Self::RoomSessionInitiatorProof | Self::RoomSessionResponderProof => {
-                MessageType::RoomSession
-            }
+            Self::RoomScopedOperation => MessageType::Room,
+            Self::RoomTargetJoinRequest => MessageType::RoomJoin,
             Self::RoomScopedSessionInitiatorProof
             | Self::RoomScopedSessionResponderProof
             | Self::VoiceState
@@ -286,15 +279,6 @@ impl SignatureDomain {
             | Self::CheckpointAttestation
             | Self::RoomJoinLinkPossession
             | Self::RoomJoinLinkRequest => MessageType::RoomScoped,
-            Self::RoomJoinRequesterSessionProof
-            | Self::RoomJoinProviderSessionProof
-            | Self::RoomJoinRequesterSubmitProof => MessageType::RoomJoin,
-            Self::RoomSiblingBootstrapInitiatorProof | Self::RoomSiblingBootstrapResponderProof => {
-                MessageType::RoomSiblingSession
-            }
-            Self::SpaceBlobPreflightRequesterProof | Self::SpaceBlobPreflightProviderProof => {
-                MessageType::SpaceBlobPreflight
-            }
             Self::DeviceCatalogRequest | Self::DeviceCatalogPage => MessageType::DeviceCatalog,
             Self::PeerGovernanceRequest | Self::PeerGovernancePage => MessageType::PeerGovernance,
             Self::AccountGovernanceRequest | Self::AccountGovernancePage => MessageType::Pairing,
@@ -302,8 +286,6 @@ impl SignatureDomain {
             | Self::ManifestRefreshPage
             | Self::HubCardGovernanceBootstrapAnchor
             | Self::HubCardGovernanceBootstrapPage => MessageType::ManifestRefresh,
-            Self::ContentProviderClaim => MessageType::Content,
-            Self::RoomBrandingProviderClaim => MessageType::RoomLive,
             Self::StreamResumeCapability | Self::StreamSessionProof => MessageType::ByteStream,
             Self::AudioSessionProof
             | Self::VoiceLinkInitiatorProof
@@ -321,7 +303,6 @@ impl SignatureDomain {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AadDomain {
     ChannelObjectKeyGrant,
-    ChannelEpochKeyGrant,
     PacketPayload,
     HpkeKeySlot,
     ContentManifest,
@@ -382,28 +363,10 @@ pub enum IdentifierDomain {
     RelationshipLaneMapValue,
     RelationshipLaneOverflowWitness,
     RelationshipSelectorOverflowWitness,
-    Room,
-    RoomOperation,
-    RoomJoinLink,
-    RoomApprovalJoinRequest,
     RoomTargetJoinRequest,
-    RoomApprovalJoinAdmission,
-    RoomApprovalJoinDenialResolution,
-    RoomGovernanceFrontierDigest,
     RoomChannel,
     RoomCategory,
-    RoomSegment,
-    RoomCheckpoint,
-    RoomDocument,
-    RoomMessage,
-    RoomAttachment,
-    RoomAttachmentDescriptorCommitment,
-    RoomAttachmentKeyGrantContext,
     SpaceBlobGetIntent,
-    RoomLaneMapKey,
-    RoomLaneMapValue,
-    RoomGenesisMapKey,
-    RoomGenesisMapValue,
     RoomAuthorityScope,
     RoomScopeGeneration,
     RoomScopedWriterLane,
@@ -463,34 +426,10 @@ impl IdentifierDomain {
             Self::RelationshipSelectorOverflowWitness => {
                 "hub.relationship-selector-overflow-witness.v1"
             }
-            Self::Room => "hub.room-id.v1",
-            Self::RoomOperation => "hub.room-operation-id.v1",
-            Self::RoomJoinLink => "hub.room-join-link-id.v1",
-            Self::RoomApprovalJoinRequest => "hub.room-approval-join-request.v1",
             Self::RoomTargetJoinRequest => "hub.room-target-join-request.v1",
-            Self::RoomApprovalJoinAdmission => "hub.room-approval-join-admission-id.v1",
-            Self::RoomApprovalJoinDenialResolution => {
-                "hub.room-approval-join-denial-resolution-id.v1"
-            }
-            Self::RoomGovernanceFrontierDigest => {
-                "hub.room-approval-join-governance-frontier-digest.v1"
-            }
             Self::RoomChannel => "hub.room-channel-id.v1",
             Self::RoomCategory => "hub.room-category-id.v1",
-            Self::RoomSegment => "hub.room-segment-id.v1",
-            Self::RoomCheckpoint => "hub.room-checkpoint-id.v1",
-            Self::RoomDocument => "hub.room-document-id.v1",
-            Self::RoomMessage => "hub.room-message-id.v1",
-            Self::RoomAttachment => "hub.room-attachment-id.v1",
-            Self::RoomAttachmentDescriptorCommitment => {
-                "hub.space-attachment-descriptor-commitment.v1"
-            }
-            Self::RoomAttachmentKeyGrantContext => "hub.space-attachment-key-grant-context-id.v1",
             Self::SpaceBlobGetIntent => "hub.space-blob-get-intent.v1",
-            Self::RoomLaneMapKey => "hub.room-lane-map-key.v1",
-            Self::RoomLaneMapValue => "hub.room-lane-map-value.v1",
-            Self::RoomGenesisMapKey => "hub.room-genesis-map-key.v1",
-            Self::RoomGenesisMapValue => "hub.room-genesis-map-value.v1",
             Self::RoomAuthorityScope => "hub.room-authority-scope-id.v1",
             Self::RoomScopeGeneration => "hub.room-scope-generation-id.v1",
             Self::RoomScopedWriterLane => "hub.room-scoped-writer-lane-id.v1",
@@ -517,7 +456,6 @@ impl AadDomain {
             Self::ContentKeySlot => b"hub.content-key-slot-aad.v1",
             Self::SpaceAttachmentKeyGrant => b"hub.space-attachment-key-grant-aad.v1",
             Self::ChannelObjectKeyGrant => b"hub.channel-object-key-grant-aad.v1",
-            Self::ChannelEpochKeyGrant => b"hub.channel-epoch-key-grant-aad.v1",
             Self::MediaKeyGrant => b"hub.media-key-grant-aad.v1",
             Self::MediaFrame => b"hub.media-frame-aad.v1",
             Self::ChannelKeyGrantV2 => b"hub.channel-key-grant-v2-aad.v1",
@@ -535,7 +473,6 @@ impl AadDomain {
             | Self::ContentKeySlot => MessageType::Content,
             Self::SpaceAttachmentKeyGrant
             | Self::ChannelObjectKeyGrant
-            | Self::ChannelEpochKeyGrant
             | Self::ChannelKeyGrantV2 => MessageType::RoomSync,
             Self::MediaKeyGrant | Self::MediaFrame => MessageType::LiveAudio,
         }

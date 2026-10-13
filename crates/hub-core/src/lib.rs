@@ -22,7 +22,6 @@ pub mod channel_reaction;
 pub mod channel_tombstone;
 pub mod codec;
 pub mod content;
-pub mod content_provider;
 pub mod control;
 pub mod device_catalog;
 pub mod device_route_state;
@@ -81,7 +80,6 @@ pub mod room;
 pub mod room_category;
 pub mod room_channel;
 pub mod room_document;
-pub mod room_join;
 pub mod room_join_link;
 pub mod room_join_preview;
 pub mod room_member_profile_card;
@@ -132,8 +130,6 @@ pub const ALPN_FRIEND_PACKET: &[u8] = b"/hub/friend-packet/1";
 pub const ALPN_DEVICE_SYNC: &[u8] = b"/hub/device-sync/1";
 pub const ALPN_PAIRING: &[u8] = b"/hub/pairing/1";
 pub const ALPN_MAILBOX: &[u8] = b"/hub/mailbox/1";
-/// Reserved ALPN of the retired unpaged account recovery: never served, never reused.
-pub const ALPN_ACCOUNT_RECOVERY: &[u8] = b"/hub/account-recovery/1";
 pub const ALPN_ACCOUNT_RECOVERY_PAGED: &[u8] = b"/hub/account-recovery/2";
 pub const ALPN_FRIEND_RECOVERY: &[u8] = b"/hub/friend-recovery/1";
 pub const ALPN_RESTORE_RENDEZVOUS: &[u8] = b"/hub/restore-rendezvous/1";
@@ -141,11 +137,6 @@ pub const ALPN_RESTORE_RENDEZVOUS: &[u8] = b"/hub/restore-rendezvous/1";
 pub const ALPN_DEVICE_CATALOG: &[u8] = b"/hub/device-catalog/1";
 pub const ALPN_PEER_GOVERNANCE: &[u8] = b"/hub/peer-governance/1";
 pub const ALPN_MANIFEST_REFRESH: &[u8] = b"/hub/manifest-refresh/1";
-// Reserved ALPNs of the retired legacy room protocols, never to be reused:
-// `/hub/room-live/1`, `/hub/room-sync/1`, `/hub/room-join/1`,
-// `/hub/room-bootstrap/1`, `/hub/room-sibling-bootstrap/1`,
-// `/hub/room-terminal-governance/1`, `/hub/room-terminal-governance-acceptance/1`
-// and `/hub/space-blob-preflight/1`.
 pub const ALPN_BYTE_STREAM: &[u8] = b"/hub/byte-stream/1";
 pub const ALPN_LIVE_AUDIO: &[u8] = b"/hub/live-audio/1";
 pub const ALPN_ROOM_SCOPED_SESSION: &[u8] = b"/hub/room-scoped/1";
@@ -156,6 +147,20 @@ pub const ALPN_VOICE_LINK: &[u8] = b"/hub/voice-link/1";
 pub const ALPN_DM_HISTORY: &[u8] = b"/hub/dm-history/1";
 pub const ALPN_PROFILE_PHOTO: &[u8] = b"/hub/profile-photo/1";
 pub const ALPN_ACCOUNT_BACKUP: &[u8] = b"/hub/account-backup/1";
+
+/// ALPNs of retired protocols: never registered, so a connection naming one fails its handshake,
+/// and never reused. The unpaged account recovery, then the legacy room protocols.
+pub const RESERVED_ALPNS: [&[u8]; 9] = [
+    b"/hub/account-recovery/1",
+    b"/hub/room-live/1",
+    b"/hub/room-sync/1",
+    b"/hub/room-join/1",
+    b"/hub/room-bootstrap/1",
+    b"/hub/room-sibling-bootstrap/1",
+    b"/hub/room-terminal-governance/1",
+    b"/hub/room-terminal-governance-acceptance/1",
+    b"/hub/space-blob-preflight/1",
+];
 
 pub const MVP_ALPNS: [&[u8]; 8] = [
     ALPN_FRIEND_REQUEST,

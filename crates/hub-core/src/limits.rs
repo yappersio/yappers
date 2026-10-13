@@ -1431,7 +1431,6 @@ pub const CONTENT_METADATA_PLAINTEXT_BYTES: usize = 1_024;
 pub const CONTENT_METADATA_CIPHERTEXT_BYTES: usize =
     CONTENT_METADATA_PLAINTEXT_BYTES + PAYLOAD_AEAD_TAG_BYTES;
 pub const CONTENT_PROVIDER_HINTS: usize = 8;
-pub const CONTENT_PROVIDER_CLAIM_TTL_MS: u64 = 24 * 60 * 60_000;
 pub const STREAM_CONTROL_BODY_BYTES: usize = 8_192;
 pub const STREAM_RESUME_CAPABILITY_BODY_BYTES: usize = 2_048;
 pub const STREAM_SESSION_HELLO_BODY_BYTES: usize = 1_024;
@@ -1683,9 +1682,6 @@ pub const FRIEND_CODE_ZBASE32_CHARS: usize = 31;
 pub const FRIEND_CODE_VISIBLE_CHARS: usize = 43;
 
 /// Maximum canonical body size accepted for a registered message type.
-///
-/// The retired legacy room message types keep their reserved codes but bound
-/// their bodies to zero bytes, so nothing non-empty is signed under them.
 #[must_use]
 pub const fn max_body_bytes(message_type: MessageType) -> usize {
     match message_type {
@@ -1730,12 +1726,5 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::ProfilePhotoResponse => {
             crate::profile_photo::PROFILE_PHOTO_RESPONSE_BODY_BYTES
         }
-        MessageType::RoomSession
-        | MessageType::RoomLive
-        | MessageType::RoomBootstrap
-        | MessageType::RoomSiblingSession
-        | MessageType::RoomSiblingBootstrap
-        | MessageType::RoomTerminalGovernance
-        | MessageType::SpaceBlobPreflight => 0,
     }
 }

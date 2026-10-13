@@ -77,6 +77,7 @@ fn classify_frame(error: FrameError) -> &'static str {
         FrameError::InvalidMagic => "INVALID_MAGIC",
         FrameError::UnsupportedVersion(_) => "UNSUPPORTED_VERSION",
         FrameError::UnknownMessageType(_) => "UNKNOWN_MESSAGE_TYPE",
+        FrameError::ReservedMessageType(_) => "RESERVED_MESSAGE_TYPE",
         FrameError::UnsupportedFlags(_) => "UNSUPPORTED_FLAGS",
         FrameError::BodyTooLarge { .. } => "BODY_TOO_LARGE",
         FrameError::BodyLengthOverflow { .. } => "BODY_LENGTH_OVERFLOW",

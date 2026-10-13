@@ -5,7 +5,6 @@ use std::fmt;
 use hub_core::{
     audio_session::{AudioSessionProof, AudioSessionProofUnsigned},
     codec::decode_canonical_body,
-    content_provider::{ContentProviderClaim, ContentProviderClaimUnsigned},
     friend_request_control::{
         FriendCancellationUnsigned, FriendRejectionUnsigned, FriendRequestUnsigned,
         SignedFriendCancellation, SignedFriendRejection, SignedFriendRequest,
@@ -41,8 +40,8 @@ use crate::{
     provider::{HpkeRecipientSecret, SigningSecret},
     signing::{
         sign_account_governance_page, sign_account_governance_request, sign_audio_session_proof,
-        sign_catalog_page, sign_catalog_request, sign_content_provider_claim,
-        sign_current_carriage_proof, sign_device_operation, sign_device_route, sign_hub_card,
+        sign_catalog_page, sign_catalog_request, sign_current_carriage_proof,
+        sign_device_operation, sign_device_route, sign_hub_card,
         sign_hub_card_governance_bootstrap_anchor, sign_hub_card_governance_bootstrap_page,
         sign_mailbox_device_command, sign_manifest_authority_binding, sign_manifest_refresh_page,
         sign_manifest_refresh_request, sign_packet, sign_pairing_recovery_bootstrap,
@@ -507,21 +506,6 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_room_scoped_operation(&self.signing_key.0, unsigned)
-    }
-
-    pub fn sign_content_provider_claim(
-        &self,
-        unsigned: ContentProviderClaimUnsigned,
-    ) -> Result<ContentProviderClaim, CryptoError> {
-        if unsigned.provider_device_id != self.device_id
-            || unsigned.provider_device_generation != self.generation
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        if let Some(route) = &unsigned.route {
-            verify_device_route_signature(self.signing_key.public_key(), route)?;
-        }
-        sign_content_provider_claim(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_channel_object_key_grant(

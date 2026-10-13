@@ -106,8 +106,8 @@ fn target_join_signatures_bind_every_context_and_domain_without_authority_claims
         .is_err()
     );
     for domain in [
-        SignatureDomain::RoomOpenJoinRequest,
-        SignatureDomain::RoomApprovalJoinRequest,
+        SignatureDomain::RoomJoinLinkRequest,
+        SignatureDomain::RoomJoinLinkPossession,
         SignatureDomain::RoomScopedOperation,
     ] {
         let bytes = signature_preimage(domain, &encode_canonical_body(&original.unsigned).unwrap())
