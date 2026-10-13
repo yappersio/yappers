@@ -2,7 +2,7 @@
 use super::*;
 use crate::physical_blobs::{PhysicalBlobApply, PhysicalBlobOwnerKind, budget};
 use hub_core::ids::ContentId;
-use redb::{ReadableDatabase, TableDefinition, TableHandle};
+use redb::ReadableDatabase;
 use std::collections::BTreeSet;
 
 fn blob(n: u32) -> PhysicalBlobKey {
@@ -22,8 +22,9 @@ fn open(dir: &tempfile::TempDir) -> Store {
     store.set_storage_budget(budget::StorageBudget::FreeSpace(u64::MAX));
     store
 }
-/// Blob `n` held by owner `n` for each `n` in `1..=count`, written at schema
-/// 117 and reopened, so the schema 118 step leaves the index to build.
+/// Blob `n` held by owner `n` for each `n` in `1..=count`, with the index
+/// emptied and set to build again, as a count-mismatch repair leaves it, and
+/// reopened.
 fn fixture(count: u32) -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(Some(dir.path())).unwrap();
@@ -31,7 +32,10 @@ fn fixture(count: u32) -> (tempfile::TempDir, Store) {
     for n in 1..=count {
         budget::seed_held_in_write(&write, blob(n), 100, &owner(n), 10).unwrap();
     }
-    crate::schema_init::rewind_in_write(&write, 117);
+    write
+        .delete_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)
+        .unwrap();
+    initialize_in_write(&write).unwrap();
     write.commit().unwrap();
     drop(store);
     let store = open(&dir);
@@ -320,53 +324,4 @@ fn stale_lost_or_corrupt_index_state_never_decides_uniqueness_wrongly() {
     assert!(fallback_visited_rows() > 0);
     build(&store);
     assert_eq!(index_rows(&store), expected_rows(&store));
-}
-
-#[test]
-fn schema_118_drops_the_old_index_unread_and_the_deferred_pass_builds_the_new_one() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(dir.path())).unwrap();
-    let write = store.database().begin_write().unwrap();
-    for n in 1..=5 {
-        budget::seed_held_in_write(&write, blob(n), 100, &owner(n), 10).unwrap();
-    }
-    crate::schema_init::rewind_in_write(&write, 117);
-    {
-        let mut old = write
-            .open_table(TableDefinition::<&[u8], &[u8]>::new(
-                "physical_owner_locators",
-            ))
-            .unwrap();
-        old.insert(b"control".as_slice(), b"corrupt".as_slice())
-            .unwrap();
-        old.insert([7_u8; 3].as_slice(), [1_u8; 600].as_slice())
-            .unwrap();
-    }
-    write.commit().unwrap();
-    drop(store);
-    let store = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 126);
-    let read = store.database().begin_read().unwrap();
-    assert!(
-        !read
-            .list_tables()
-            .unwrap()
-            .any(|table| table.name() == "physical_owner_locators")
-    );
-    drop(read);
-    assert_eq!(phase(&store), OwnerLocatorIndexPhase::Building);
-    assert!(index_rows(&store).is_empty());
-    assert!(store.physical_blobs().is_held(blob(5)).unwrap());
-    store.run_deferred_audits();
-    assert_eq!(phase(&store), OwnerLocatorIndexPhase::Ready);
-    assert_eq!(index_rows(&store), expected_rows(&store));
-    assert_eq!(index_rows(&store).len(), 5);
-    // A fresh store has nothing to build.
-    let fresh_dir = tempfile::tempdir().unwrap();
-    let fresh = Store::open(Some(fresh_dir.path())).unwrap();
-    assert_eq!(phase(&fresh), OwnerLocatorIndexPhase::Ready);
-    assert_eq!(
-        fresh.backfill_owner_locator_index(1).unwrap().visited_rows,
-        0
-    );
 }

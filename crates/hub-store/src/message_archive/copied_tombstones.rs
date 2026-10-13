@@ -8,7 +8,7 @@ use super::{
     sibling_changes::{COPIED_TOMBSTONE_WINDOW, CopiedTombstone, decode_copied_tombstone},
     usage::durable_write,
 };
-use crate::{Store, StoreError, StoreResult, schema};
+use crate::{Store, StoreError, schema};
 use hub_core::ids::{AccountId, DeliveryId};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use std::ops::Bound;
@@ -44,19 +44,6 @@ fn decode_order(
     );
     let target = DeliveryId::from_bytes(key[CONVERSATION_KEY_BYTES + 8..].try_into().unwrap());
     Ok((account, peer, deleted, target))
-}
-
-pub(crate) fn migrate_to_99_in_write(write: &redb::WriteTransaction) -> StoreResult<()> {
-    write.open_table(schema::MESSAGE_ARCHIVE_COPIED_COUNTS)?;
-    let mut order = write.open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)?;
-    if write
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?
-        .len()?
-        > 0
-    {
-        order.insert(BACKFILL_KEY, &[][..])?;
-    }
-    Ok(())
 }
 
 pub(super) fn pending(database: &redb::Database) -> Result<bool, MessageArchiveStoreError> {

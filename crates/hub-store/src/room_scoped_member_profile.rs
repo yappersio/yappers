@@ -720,67 +720,6 @@ mod tests {
         ));
     }
 
-    /// P-PRESENCE-SCALE: schema 85 drops the cached cards and last-seen rows,
-    /// whose shapes changed, adds the names table and keeps every other row.
-    #[test]
-    fn schema_84_store_drops_cached_cards_and_last_seen_and_keeps_the_rest() {
-        let temp = tempfile::tempdir().unwrap();
-        let room = RoomId::from_bytes([1; 32]);
-        let other_key = [7_u8; 8];
-        {
-            let store = Store::open(Some(temp.path())).unwrap();
-            store
-                .put_room_scoped_member_profile(&card(1, 3, 2, "Ada"))
-                .unwrap();
-        }
-        let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
-        let write = database.begin_write().unwrap();
-        crate::schema_init::rewind_in_write(&write, 84);
-        write
-            .open_table(schema::ROOM_SCOPED_LAST_SEEN)
-            .unwrap()
-            .insert([1_u8; 64].as_slice(), [2_u8; 4].as_slice())
-            .unwrap();
-        write
-            .open_table(schema::ROOM_SCOPED_READ_MARKERS)
-            .unwrap()
-            .insert(other_key.as_slice(), [3_u8; 4].as_slice())
-            .unwrap();
-        write.commit().unwrap();
-        drop(database);
-
-        let store = Store::open(Some(temp.path())).unwrap();
-        assert_eq!(
-            store.schema_version().unwrap(),
-            crate::CURRENT_SCHEMA_VERSION
-        );
-        assert!(store.room_scoped_member_names(room).unwrap().is_empty());
-        assert!(
-            store
-                .room_scoped_member_cards(room, &[AccountId::from_bytes([3; 32])])
-                .unwrap()
-                .is_empty()
-        );
-        let path = store.database_path();
-        drop(store);
-        let database = redb::Database::open(&path).unwrap();
-        let read = database.begin_read().unwrap();
-        assert_eq!(
-            read.open_table(schema::ROOM_SCOPED_LAST_SEEN)
-                .unwrap()
-                .len()
-                .unwrap(),
-            0
-        );
-        assert!(
-            read.open_table(schema::ROOM_SCOPED_READ_MARKERS)
-                .unwrap()
-                .get(other_key.as_slice())
-                .unwrap()
-                .is_some()
-        );
-    }
-
     /// A card of the same revision never replaces the row, issued later or
     /// not, with or without an older build's friend code in its retired slot
     /// (R-FRIEND-1), so re-greetings never ripple through a Space.

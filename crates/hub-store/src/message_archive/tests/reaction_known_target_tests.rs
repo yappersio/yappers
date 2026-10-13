@@ -491,58 +491,6 @@ fn known_reaction_sealed_ciphertext_tamper_and_wrong_device_cannot_be_promoted()
 }
 
 #[test]
-fn reaction_schema106_migration_is_empty_rollback_safe_and_preserves_existing_archive() {
-    let (dir, store, _, _, _, _) = fixture();
-    let write = store.database().begin_write().unwrap();
-    crate::schema_init::rewind_in_write(&write, 105);
-    write.commit().unwrap();
-    drop(store);
-    crate::schema_init::fail_next_migration();
-    assert!(Store::open(Some(dir.path())).is_err());
-    {
-        let database = redb::Database::open(dir.path().join("hub.redb")).unwrap();
-        let read = database.begin_read().unwrap();
-        assert_eq!(
-            read.open_table(schema::META)
-                .unwrap()
-                .get(schema::SCHEMA_VERSION_KEY)
-                .unwrap()
-                .unwrap()
-                .value(),
-            105
-        );
-        assert!(read.open_table(schema::MESSAGE_ARCHIVE_REACTIONS).is_err());
-        assert_eq!(
-            read.open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-                .unwrap()
-                .len()
-                .unwrap(),
-            1
-        );
-    }
-    let reopened = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(
-        reopened.schema_version().unwrap(),
-        crate::CURRENT_SCHEMA_VERSION
-    );
-    let read = reopened.database().begin_read().unwrap();
-    assert_eq!(
-        read.open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
-            .unwrap()
-            .len()
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        read.open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-            .unwrap()
-            .len()
-            .unwrap(),
-        1
-    );
-}
-
-#[test]
 fn known_reaction_keys_hold_only_fixed_opaque_device_indexes() {
     let (_dir, store, device, account, peer, target) = fixture();
     let row = prepared(

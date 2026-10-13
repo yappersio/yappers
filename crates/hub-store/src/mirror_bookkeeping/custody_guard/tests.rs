@@ -467,131 +467,6 @@ fn corrupt_or_missing_fence_disables_mirror_but_ordinary_index_commit_still_succ
 }
 
 #[test]
-fn old_108_epochs_interests_and_last_good_custody_survive_109_upgrade_and_restart() {
-    for existing in [None, Some(77u64), Some(u64::MAX)] {
-        let (dir, store, epoch) = fixture();
-        let source = snapshot(&store);
-        store
-            .promote_cached_mirror_interest_guarded(
-                target().room_id,
-                epoch,
-                None,
-                &source,
-                revision(&store),
-                11,
-            )
-            .unwrap();
-        let before_state = store.mirror_room_progress(target().room_id).unwrap();
-        let before_interest = store
-            .mirror_interest_page(target().room_id, None, 64)
-            .unwrap();
-        let before_record = store.physical_blobs().get(binding().blob).unwrap();
-        let before_owners = store.physical_blobs().owners(binding().blob, 10).unwrap();
-        let expected_fence = existing.map(|value| encode(INDEX_FENCE, &value).unwrap());
-        {
-            let write = store.database().begin_write().unwrap();
-            crate::schema_init::rewind_in_write(&write, 108);
-            let mut states = write.open_table(schema::MIRROR_ROOM_PROGRESS).unwrap();
-            if let Some(raw) = &expected_fence {
-                states.insert(INDEX_FENCE, raw.as_slice()).unwrap();
-            } else {
-                states.remove(INDEX_FENCE).unwrap();
-            }
-            drop(states);
-            write.commit().unwrap();
-        }
-        drop(store);
-        crate::schema_init::fail_next_migration();
-        assert!(Store::open(Some(dir.path())).is_err());
-        let store = Store::open(Some(dir.path())).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 126);
-        assert_eq!(
-            store.mirror_room_progress(target().room_id).unwrap(),
-            before_state
-        );
-        assert_eq!(
-            store
-                .mirror_interest_page(target().room_id, None, 64)
-                .unwrap(),
-            before_interest
-        );
-        assert_eq!(
-            store.physical_blobs().get(binding().blob).unwrap(),
-            before_record
-        );
-        assert_eq!(
-            store.physical_blobs().owners(binding().blob, 10).unwrap(),
-            before_owners
-        );
-        let read = store.database().begin_read().unwrap();
-        let table = read.open_table(schema::MIRROR_ROOM_PROGRESS).unwrap();
-        assert_eq!(read_fence(&table).unwrap(), existing.unwrap_or(0));
-        if let Some(raw) = &expected_fence {
-            assert_eq!(table.get(INDEX_FENCE).unwrap().unwrap().value(), raw);
-        }
-        drop(table);
-        drop(read);
-        drop(store);
-        let reopened = Store::open(Some(dir.path())).unwrap();
-        assert_eq!(
-            reopened
-                .mirror_interest_page(target().room_id, None, 64)
-                .unwrap(),
-            before_interest
-        );
-        assert_eq!(
-            reopened
-                .physical_blobs()
-                .owners(binding().blob, 10)
-                .unwrap(),
-            before_owners
-        );
-    }
-}
-
-#[test]
-fn malformed_existing_108_fence_is_poisoned_without_reset_or_startup_failure() {
-    let (dir, store, _epoch) = fixture();
-    let before = store.physical_blobs().owners(binding().blob, 10).unwrap();
-    {
-        let write = store.database().begin_write().unwrap();
-        crate::schema_init::rewind_in_write(&write, 108);
-        write
-            .open_table(schema::MIRROR_ROOM_PROGRESS)
-            .unwrap()
-            .insert(INDEX_FENCE, b"malformed-old-counter".as_slice())
-            .unwrap();
-        write.commit().unwrap();
-    }
-    drop(store);
-    let store = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 126);
-    assert!(
-        store
-            .capture_mirror_custody_source(target(), binding(), &[])
-            .is_err()
-    );
-    assert_eq!(
-        store.physical_blobs().owners(binding().blob, 10).unwrap(),
-        before
-    );
-    let mut ordinary = RoomScopedIndexDelta::default();
-    ordinary.put(
-        RoomScopedIndexTable::Messages,
-        &messages_key(RoomOperationId::from_bytes([30; 32])),
-        b"ordinary",
-    );
-    store.commit_room_scoped_index(&ordinary).unwrap();
-    assert!(
-        store
-            .capture_mirror_custody_source(target(), binding(), &[])
-            .is_err()
-    );
-    drop(store);
-    assert!(Store::open(Some(dir.path())).is_ok());
-}
-
-#[test]
 fn own_release_does_not_remove_standing_mirror_interest_retention() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(Some(dir.path())).unwrap();
@@ -852,17 +727,8 @@ fn corrupt_room_counter_never_resets_and_does_not_block_ordinary_index() {
         b"ordinary",
     );
     store.commit_room_scoped_index(&delta).unwrap();
-    let write = store.database().begin_write().unwrap();
-    crate::schema_init::rewind_in_write(&write, 111);
-    write
-        .open_table(schema::MIRROR_ROOM_PROGRESS)
-        .unwrap()
-        .remove(ROOM_FORMAT)
-        .unwrap();
-    write.commit().unwrap();
     drop(store);
     let store = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 126);
     assert!(
         store
             .capture_mirror_custody_source(target(), binding(), &[])
@@ -877,76 +743,6 @@ fn corrupt_room_counter_never_resets_and_does_not_block_ordinary_index() {
             .unwrap()
             .value(),
         b"malformed-room-counter"
-    );
-}
-
-#[test]
-fn old111_upgrade_preserves_epoch_interest_custody_and_requires_explicit_bootstrap() {
-    let (dir, store, epoch) = fixture();
-    store
-        .promote_cached_mirror_interest_guarded(
-            target().room_id,
-            epoch,
-            None,
-            &snapshot(&store),
-            revision(&store),
-            11,
-        )
-        .unwrap();
-    let progress = store.mirror_room_progress(target().room_id).unwrap();
-    let interests = store
-        .mirror_interest_page(target().room_id, None, 64)
-        .unwrap();
-    let record = store.physical_blobs().get(binding().blob).unwrap();
-    let owners = store.physical_blobs().owners(binding().blob, 10).unwrap();
-    let key = room_fence_key(target().room_id);
-    let write = store.database().begin_write().unwrap();
-    crate::schema_init::rewind_in_write(&write, 111);
-    let mut states = write.open_table(schema::MIRROR_ROOM_PROGRESS).unwrap();
-    states.remove(ROOM_FORMAT).unwrap();
-    states.remove(key.as_slice()).unwrap();
-    drop(states);
-    write.commit().unwrap();
-    drop(store);
-    let store = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 126);
-    assert_eq!(
-        store.mirror_room_progress(target().room_id).unwrap(),
-        progress
-    );
-    assert_eq!(
-        store
-            .mirror_interest_page(target().room_id, None, 64)
-            .unwrap(),
-        interests
-    );
-    assert_eq!(store.physical_blobs().get(binding().blob).unwrap(), record);
-    assert_eq!(
-        store.physical_blobs().owners(binding().blob, 10).unwrap(),
-        owners
-    );
-    assert!(
-        store
-            .capture_mirror_custody_source(target(), binding(), &[])
-            .is_err()
-    );
-    store
-        .bootstrap_mirror_room_fence(target().room_id, &progress)
-        .unwrap();
-    store
-        .finish_mirror_reconcile_guarded(target().room_id, epoch, None, &snapshot(&store))
-        .unwrap();
-    drop(store);
-    let store = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(
-        store
-            .mirror_interest_page(target().room_id, None, 64)
-            .unwrap(),
-        interests
-    );
-    assert_eq!(
-        store.physical_blobs().owners(binding().blob, 10).unwrap(),
-        owners
     );
 }
 

@@ -559,8 +559,8 @@ impl Store {
     }
 }
 
-/// Called only for a fresh store or schema108's empty-table migration.
-/// Missing control on an existing database is corruption, never reset to zero.
+/// Called only for a fresh store. Missing control on an existing database is corruption,
+/// never reset to zero.
 pub(crate) fn initialize_in_write(write: &redb::WriteTransaction) -> Result<(), StoreError> {
     let mut states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
     if states.len()? != 0 {
@@ -572,7 +572,7 @@ pub(crate) fn initialize_in_write(write: &redb::WriteTransaction) -> Result<(), 
         .map_err(|_| StoreError::Corrupt("mirror control encoding failed"))?;
     states.insert(CONTROL, zero.as_slice())?;
     drop(states);
-    custody_guard::initialize_fence_upgrade_in_write(write)?;
+    custody_guard::initialize_fence_in_write(write)?;
     custody_guard::initialize_room_fence_format_in_write(write)?;
     governance_fence::initialize_in_write(write)?;
     Ok(())

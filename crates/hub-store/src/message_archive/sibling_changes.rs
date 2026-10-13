@@ -7,9 +7,9 @@ use hub_core::{
     wire::ActivityDirection,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, LocalMessageDirection};
-use redb::{ReadableTable, ReadableTableMetadata};
+use redb::ReadableTable;
 
-use crate::{StoreError, StoreResult, schema};
+use crate::{StoreError, schema};
 
 use super::{
     changes::{
@@ -915,33 +915,6 @@ impl MessageArchiveRepository<'_> {
         write.commit().map_err(StoreError::from)?;
         Ok(changed)
     }
-}
-
-/// Opens schema 97's watermark and copied-tombstone tables, empty. The legacy read watermark a
-/// read cursor implies is derived lazily at the first mark instead: no store work at open
-/// (ADR 0056 rule 6).
-pub(crate) fn migrate_to_97_in_write(write: &redb::WriteTransaction) -> StoreResult<()> {
-    write.open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?;
-    write.open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)?;
-    write.open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?;
-    Ok(())
-}
-
-/// Opens schema 98's incoming tip table, empty. A store that already holds records takes the
-/// table's legacy marker: its conversations' tips are built lazily -- an admission notes the
-/// highest incoming sequence, the first mark grounds the prefix maximum with one exact scan --
-/// never by scanning records at open.
-pub(crate) fn mark_legacy_incoming_tips_in_write(
-    write: &redb::WriteTransaction,
-) -> StoreResult<()> {
-    let mut tips = write.open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)?;
-    let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
-    let held = records.len()?;
-    drop(records);
-    if held > 0 {
-        tips.insert(LEGACY_INCOMING_TIPS_KEY, &[1_u8][..])?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

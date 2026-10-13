@@ -271,29 +271,3 @@ fn lease_operations_read_rows_independent_of_other_leases() {
     );
     audit_derived_rows(store.database()).unwrap();
 }
-
-/// Schema 87 derives the pin rows' byte total from the rows of a schema-86 store.
-#[test]
-fn schema_87_migration_derives_the_pin_byte_total() {
-    let (directory, store) = store();
-    ContentPinRepository::new(&store)
-        .add_reference(content(1), hash(2), 1_024, owner(1, None), 20)
-        .unwrap();
-    let path = store.database_path();
-    drop(store);
-    let database = redb::Database::open(&path).unwrap();
-    let write = database.begin_write().unwrap();
-    crate::schema_init::rewind_in_write(&write, 86);
-    write.commit().unwrap();
-    drop(database);
-
-    let store = Store::open(Some(directory.path())).unwrap();
-    assert_eq!(
-        store.schema_version().unwrap(),
-        crate::CURRENT_SCHEMA_VERSION
-    );
-    audit_derived_rows(store.database()).unwrap();
-    let read = store.database().begin_read().unwrap();
-    let usage = read.open_table(schema::CONTENT_PIN_USAGE).unwrap();
-    assert!(usage.get(PIN_USAGE_KEY).unwrap().unwrap().value() > 0);
-}

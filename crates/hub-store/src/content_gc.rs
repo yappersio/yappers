@@ -625,48 +625,4 @@ mod tests {
         crate::pins::persistence::audit_derived_rows(store.database()).unwrap();
         crate::physical_blobs::gc::audit_eligible_rows(store.database()).unwrap();
     }
-
-    /// BE-02: schema 124 derives the pin refresh and hash indexes and the physical eligibility
-    /// index of a schema-123 store, which then collects as before.
-    #[test]
-    fn schema_124_migration_derives_the_collection_indexes() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(directory.path())).unwrap();
-        let held = reference(9, None);
-        store
-            .content_pins()
-            .add_reference(content(7), hash(8), 100, held.clone(), 10)
-            .unwrap();
-        let now_ms = store
-            .content_pins()
-            .remove_reference(content(7), &held, 20)
-            .unwrap()
-            .unwrap()
-            .eligible_after_ms
-            .unwrap();
-        add_unrelated(&store, 30, now_ms);
-        let path = store.database_path();
-        drop(store);
-        let database = redb::Database::open(&path).unwrap();
-        let write = database.begin_write().unwrap();
-        crate::schema_init::rewind_in_write(&write, 123);
-        write.commit().unwrap();
-        drop(database);
-
-        let store = Store::open(Some(directory.path())).unwrap();
-        assert_eq!(
-            store.schema_version().unwrap(),
-            crate::CURRENT_SCHEMA_VERSION
-        );
-        crate::pins::persistence::audit_derived_rows(store.database()).unwrap();
-        crate::physical_blobs::gc::audit_eligible_rows(store.database()).unwrap();
-        let candidates = store.physical_blobs().candidates(now_ms, 8).unwrap();
-        assert_eq!(
-            candidates
-                .iter()
-                .map(|record| record.key)
-                .collect::<Vec<_>>(),
-            vec![PhysicalBlobKey::from_bytes(*hash(8).as_bytes())]
-        );
-    }
 }

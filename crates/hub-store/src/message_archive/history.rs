@@ -12,10 +12,10 @@ use hub_core::{
     ids::{AccountId, DeliveryId, DeviceId},
     limits::DM_HISTORY_PAGE_ENTRIES,
 };
-use hub_crypto::{EntropySource, OsEntropy};
+use hub_crypto::EntropySource;
 use redb::{ReadableDatabase, ReadableTable};
 
-use crate::{StoreError, StoreResult, schema};
+use crate::{StoreError, schema};
 
 use super::{
     changes::{decode_edit, decode_tombstone},
@@ -24,9 +24,8 @@ use super::{
         encode_history_cursor, encode_log_meta,
     },
     keys::{
-        ACCOUNT_BYTES, DELIVERY_BYTES, decode_log_row_key, decode_record_key, decode_sequence,
-        delivery_index_key, history_cursor_key, log_row_key, log_subject_key, record_key,
-        timeline_key,
+        ACCOUNT_BYTES, DELIVERY_BYTES, decode_log_row_key, decode_sequence, delivery_index_key,
+        history_cursor_key, log_row_key, log_subject_key, record_key,
     },
     model::{
         LogMeta, MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveRepository,
@@ -231,7 +230,7 @@ impl LogSubject {
     }
 }
 
-/// Creates the history log of a fresh or migrated archive: a random id and no row.
+/// Creates the history log of a fresh or repaired archive: a random id and no row.
 pub(super) fn initialize_log_in_write(
     write: &redb::WriteTransaction,
     entropy: &mut impl EntropySource,
@@ -339,81 +338,6 @@ fn remove_row(
         return Err(MessageArchiveStoreError::Corrupt(
             "history log row does not match its subject",
         ));
-    }
-    Ok(())
-}
-
-/// Schema 76 (P-MULTI-DEVICE-DM, MD2a): a new history log, and the timeline and log filled from
-/// every archived record in archive sequence order, in the migration's one write. The timeline
-/// and log hold one small row per record, built in one pass; no sealed body is opened.
-pub(crate) fn migrate_to_76_in_write(write: &redb::WriteTransaction) -> StoreResult<()> {
-    rebuild_timeline_and_log_in_write(write, &mut OsEntropy).map_err(|error| match error {
-        MessageArchiveStoreError::Store(error) => error,
-        _ => StoreError::Corrupt("message archive migration to schema 76 failed"),
-    })
-}
-
-/// Builds the timeline and a new history log, under a new id, from every record that decodes:
-/// schema 76's fill, and the archive repair's rebuild.
-pub(super) fn rebuild_timeline_and_log_in_write(
-    write: &redb::WriteTransaction,
-    entropy: &mut impl EntropySource,
-) -> Result<(), MessageArchiveStoreError> {
-    for table in [
-        schema::MESSAGE_ARCHIVE_TIMELINE,
-        schema::MESSAGE_ARCHIVE_LOG,
-        schema::MESSAGE_ARCHIVE_LOG_META,
-        schema::MESSAGE_ARCHIVE_CURSORS,
-        schema::MESSAGE_ARCHIVE_EDITS,
-        schema::MESSAGE_ARCHIVE_TOMBSTONES,
-        schema::MESSAGE_ARCHIVE_PENDING,
-    ] {
-        write.open_table(table).map_err(StoreError::from)?;
-    }
-    initialize_log_in_write(write, entropy)?;
-    let mut records = Vec::new();
-    {
-        let table = write
-            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-            .map_err(StoreError::from)?;
-        // A record that does not decode is left for the deferred archive audit, which keeps it
-        // aside and rebuilds what derives from the rest; it never fails the migration.
-        for row in table.iter().map_err(StoreError::from)? {
-            let (key, value) = row.map_err(StoreError::from)?;
-            let Ok((account_id, archive_seq)) = decode_record_key(key.value()) else {
-                continue;
-            };
-            let Ok(message) = decode_record(account_id, archive_seq, value.value()) else {
-                continue;
-            };
-            records.push((
-                archive_seq,
-                account_id,
-                message.peer_account_id(),
-                message.created_at_ms(),
-                message.delivery_id(),
-            ));
-        }
-    }
-    records.sort_unstable_by_key(|record| record.0);
-    let mut timeline = write
-        .open_table(schema::MESSAGE_ARCHIVE_TIMELINE)
-        .map_err(StoreError::from)?;
-    for (archive_seq, account_id, peer_account_id, created_at_ms, delivery_id) in records {
-        timeline
-            .insert(
-                timeline_key(account_id, peer_account_id, created_at_ms, archive_seq).as_slice(),
-                delivery_id.as_bytes().as_slice(),
-            )
-            .map_err(StoreError::from)?;
-        append_log_in_write(
-            write,
-            LogSubject::Message {
-                account_id,
-                peer_account_id,
-                delivery_id,
-            },
-        )?;
     }
     Ok(())
 }

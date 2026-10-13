@@ -1577,51 +1577,6 @@ mod tests {
     }
 
     #[test]
-    fn schema_99_upgrade_adds_empty_count_cache_and_preserves_real_pin_rows() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(dir.path())).unwrap();
-        let content = hub_core::ids::ContentId::from_bytes([71; 32]);
-        let hash = hub_core::ids::CiphertextBlobHash::from_bytes([72; 32]);
-        store
-            .content_pins()
-            .add_reference(
-                content,
-                hash,
-                100,
-                crate::ContentPinReference {
-                    owner_id: crate::ContentPinOwnerId::from_bytes([73; 16]),
-                    reason: crate::ContentPinReason::User,
-                    created_at_ms: 10,
-                    expires_at_ms: None,
-                    retain_until_ms: 10,
-                },
-                20,
-            )
-            .unwrap();
-        let before = store.content_pins().get(content).unwrap();
-        let path = store.database_path();
-        drop(store);
-        let database = redb::Database::open(path).unwrap();
-        let write = database.begin_write().unwrap();
-        crate::schema_init::rewind_in_write(&write, 99);
-        write.commit().unwrap();
-        drop(database);
-        let store = Store::open(Some(dir.path())).unwrap();
-        assert_eq!(
-            store.schema_version().unwrap(),
-            crate::CURRENT_SCHEMA_VERSION
-        );
-        assert_eq!(store.content_pins().get(content).unwrap(), before);
-        assert!(
-            store
-                .room_scoped_member_count_cache_page(ROOM, None, usize::MAX)
-                .unwrap()
-                .0
-                .is_empty()
-        );
-    }
-
-    #[test]
     fn optional_count_cache_skips_orphans_bad_shapes_and_reads_bounded_pages() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();

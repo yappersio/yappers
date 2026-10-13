@@ -3,7 +3,7 @@
 //! first row is the delivery terminal-history pruning removes next, and the
 //! table's length is the terminal count, so a terminal transition never reads
 //! the other outbox rows. The index is derived from the outbox rows: the
-//! migration and the deferred audit's repair rebuild it from them.
+//! deferred audit's repair rebuilds it from them.
 
 use super::*;
 use redb::ReadableTableMetadata;
@@ -55,13 +55,6 @@ pub(super) fn insert_terminal_index(
         ));
     }
     Ok(())
-}
-
-/// Schema 78: builds the terminal index from the outbox rows. A row that does
-/// not decode is skipped rather than failing the open; the delivery-history
-/// audit reports it after the open.
-pub(crate) fn migrate_to_78_in_write(write: &redb::WriteTransaction) -> crate::StoreResult<()> {
-    fill_terminal_index(write)
 }
 
 /// Repair of the deferred terminal-index audit: drops the index and rebuilds

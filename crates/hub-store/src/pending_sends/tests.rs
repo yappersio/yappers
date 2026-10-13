@@ -285,50 +285,6 @@ fn unsent_messages_and_receipts_stay_within_their_bounds() {
     audit(store.database()).unwrap();
 }
 
-/// Schema 124 to 125 adds the three empty tables in one step: a failed step
-/// leaves the store at 124 with every row it held, the next open retries, and
-/// a row kept afterwards survives a restart.
-#[test]
-fn schema_124_upgrades_to_125_and_keeps_unsent_messages_across_a_restart() {
-    let directory = tempfile::tempdir().unwrap();
-    let room = RoomId::from_bytes([9; 32]);
-    let requester = AccountId::from_bytes([4; 32]);
-    let store = Store::open(Some(directory.path())).unwrap();
-    store
-        .put_room_scoped_join_request(room, requester, Some("Ada"), None, None, 1_000)
-        .unwrap();
-    {
-        let write = store.database().begin_write().unwrap();
-        crate::schema_init::rewind_in_write(&write, 124);
-        write.commit().unwrap();
-    }
-    drop(store);
-    crate::schema_init::fail_next_migration();
-    assert!(Store::open(Some(directory.path())).is_err());
-
-    let store = Store::open(Some(directory.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 126);
-    let mine = owner(1, 2, 1);
-    assert!(store.pending_sends(mine).unwrap().is_empty());
-    assert!(
-        store
-            .room_scoped_join_request(room, requester)
-            .unwrap()
-            .is_some()
-    );
-    store
-        .put_pending_send(mine, request(60), 1_000, &[6; 16])
-        .unwrap();
-    drop(store);
-
-    let store = Store::open(Some(directory.path())).unwrap();
-    assert_eq!(
-        requests(&store.pending_sends(mine).unwrap()),
-        vec![request(60)]
-    );
-    audit(store.database()).unwrap();
-}
-
 /// Rows sealed under another generation of this device, or another device
 /// of this account, can never be opened again: dropping them for the
 /// current owner removes their unsent rows, requests and receipts, and

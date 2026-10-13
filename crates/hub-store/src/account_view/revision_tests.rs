@@ -11,10 +11,10 @@ use hub_core::{
         DocumentIdBody, GovernanceEnvelope, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOp,
         SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
     relationship_store::RelationshipQuarantineFrontier,
     view::{ContactView, SpaceDirectoryViews},
-    wire::{ContactState, DeviceOperationKind, DocumentKind, Ed25519Signature, WireVersion},
+    wire::{DeviceOperationKind, DocumentKind, Ed25519Signature, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, validate_complete_governance};
@@ -435,84 +435,4 @@ fn space_member_governance_leaves_the_view_current() {
         .unwrap();
     assert_eq!(revision(&store, identity.account), before);
     assert_eq!(current(&store, identity.account), Some(checkpoint));
-}
-
-/// P-NO-CAPS D2: schema 95 fills the block index from the blocked contacts of the stored
-/// checkpoints.
-#[test]
-fn schema_94_store_fills_the_block_index_from_its_checkpoints() {
-    let temp = tempfile::tempdir().unwrap();
-    let identity = Identity::new(1);
-    let blocked = AccountId::from_bytes([3; 32]);
-    let block = OperationId::from_bytes([5; 32]);
-    {
-        let store = Store::open(Some(temp.path())).unwrap();
-        identity.install(&store);
-        // A blocked contact names its block and nothing of a request.
-        identity.publish_checkpoint_with_contacts(
-            &store,
-            vec![ContactView {
-                version: WireVersion::new(),
-                peer_account: blocked,
-                state: ContactState::BLOCKED,
-                request_id: None,
-                requested: None,
-                accepted: None,
-                private_policy_operation_id: Some(block),
-            }],
-        );
-    }
-    let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
-    let write = database.begin_write().unwrap();
-    crate::schema_init::rewind_in_write(&write, 94);
-    write.commit().unwrap();
-    drop(database);
-
-    let store = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(
-        store.schema_version().unwrap(),
-        crate::CURRENT_SCHEMA_VERSION
-    );
-    assert_eq!(
-        store.account_blocks(identity.account).unwrap(),
-        BTreeMap::from([(blocked, block)])
-    );
-}
-
-#[test]
-fn schema_80_store_migrates_and_rebuilds_on_first_read() {
-    let temp = tempfile::tempdir().unwrap();
-    let identity = Identity::new(1);
-    {
-        let store = Store::open(Some(temp.path())).unwrap();
-        identity.install(&store);
-        identity.publish_checkpoint(&store);
-        assert!(current(&store, identity.account).is_some());
-    }
-    let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
-    let write = database.begin_write().unwrap();
-    crate::schema_init::rewind_in_write(&write, 80);
-    write.commit().unwrap();
-    drop(database);
-
-    let store = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(
-        store.schema_version().unwrap(),
-        crate::CURRENT_SCHEMA_VERSION
-    );
-    // The stored checkpoint was current by the dropped token: the first read rebuilds the view.
-    assert!(current(&store, identity.account).is_none());
-    assert_eq!(revision(&store, identity.account), 0);
-    let candidate = store
-        .account_views()
-        .load_checkpoint_candidate(identity.account)
-        .unwrap();
-    assert_eq!(candidate.governance_frontier(), identity.frontier());
-    assert!(
-        store.run_deferred_audits().iter().all(|finding| ![
-            "account_views",
-            "local_packet_activity"
-        ]
-        .contains(&finding.table))
-    );
 }

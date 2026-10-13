@@ -31,7 +31,7 @@ use hub_crypto::{
 };
 use redb::{ReadableDatabase, ReadableTable};
 
-use crate::{Store, StoreError, schema};
+use crate::{Store, schema};
 
 use super::{
     insert_in_write,

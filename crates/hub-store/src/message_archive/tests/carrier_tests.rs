@@ -46,7 +46,7 @@ use hub_crypto::{
     verify_receipt_for_manifest,
 };
 use hub_viewbase::validate_complete_governance;
-use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
+use redb::{ReadableDatabase, ReadableTableMetadata};
 
 use crate::{
     DM_SIBLING_CARRIER_MAX_INTENTS, DmSiblingCarrierIntent, OutboxDelivery, OutboxStoreError,
@@ -1069,58 +1069,6 @@ fn carrier_delivery_id_is_stable_per_subject_and_differs_across_stores() {
             .unwrap(),
         None
     );
-}
-
-/// Schema 125 to 126 adds the two carrier tables, empty, in one step: a failed step leaves the
-/// store at 125 with every row it held, the next open retries, and the first carried change
-/// creates the carrier key and starts the revisions at 1.
-#[test]
-fn schema_125_store_migrates_to_126_with_empty_carrier_tables() {
-    let directory = tempfile::tempdir().unwrap();
-    let fixture = Fixture::new();
-    let store = fixture.open(directory.path());
-    let incoming = fixture.copied_incoming(&store, 0x61, 1_000);
-    let log = store.message_archive().history_log().unwrap();
-    {
-        let write = store.database().begin_write().unwrap();
-        crate::schema_init::rewind_in_write(&write, 125);
-        write.commit().unwrap();
-    }
-    drop(store);
-    crate::schema_init::fail_next_migration();
-    assert!(Store::open(Some(directory.path())).is_err());
-    {
-        let database = redb::Database::open(directory.path().join("hub.redb")).unwrap();
-        let read = database.begin_read().unwrap();
-        assert!(
-            read.list_tables()
-                .unwrap()
-                .all(|table| !table.name().starts_with("dm_sibling_carrier"))
-        );
-    }
-
-    let store = Store::open(Some(directory.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 126);
-    assert_eq!(crate::CURRENT_SCHEMA_VERSION, 126);
-    {
-        let read = store.database().begin_read().unwrap();
-        for table in [schema::DM_SIBLING_CARRIER, schema::DM_SIBLING_CARRIER_ORDER] {
-            assert!(read.open_table(table).unwrap().is_empty().unwrap());
-        }
-    }
-    assert_eq!(store.message_archive().history_log().unwrap(), log);
-    assert!(
-        store
-            .message_archive()
-            .page(fixture.account, fixture.peer, None, 10)
-            .unwrap()
-            .messages
-            .iter()
-            .any(|message| message.archive_seq() == incoming)
-    );
-    assert!(intents(&store, &fixture).is_empty());
-    fixture.text(&store, "after the upgrade", 1_100, true, 100);
-    assert_eq!(revisions(&intents(&store, &fixture)), vec![1]);
 }
 
 /// Intents are durable: after a restart the same intents come back in order, still carry their
