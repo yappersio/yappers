@@ -1,6 +1,7 @@
 use hub_core::{
     codec::CanonicalWireError,
     dm_history::{DecodedDmHistoryEntry, DmHistoryEntry},
+    ids::DeviceId,
     wire::ActivityDirection,
 };
 use hub_crypto::{DeviceKeyBundle, LocalMessageDirection, OsEntropy};
@@ -9,11 +10,50 @@ use hub_store::{CopiedArchiveMessage, LocalIdentity};
 use super::DmHistoryError;
 use crate::{HubApp, sync::AuthorizedPeerContext};
 
+/// Where a copied history entry comes from: a live session with an authenticated sibling, or
+/// an own-account mailbox packet a current sibling signed (P-SIBLING-MAILBOX-CARRIER).
+#[derive(Clone, Copy)]
+pub(super) enum CopySource<'a> {
+    Session(&'a AuthorizedPeerContext),
+    Mailbox { device: DeviceId, generation: u32 },
+}
+
+impl CopySource<'_> {
+    /// The sibling device the archive names as the copy's author.
+    fn sibling(self) -> (DeviceId, u32) {
+        match self {
+            Self::Session(context) => (context.peer_device_id(), context.peer_device_generation()),
+            Self::Mailbox { device, generation } => (device, generation),
+        }
+    }
+
+    /// The session's authority still holds; for a mailbox copy, its author is still a current
+    /// sibling.
+    fn revalidate(
+        self,
+        app: &HubApp,
+        identity: LocalIdentity,
+        device: &DeviceKeyBundle,
+    ) -> Result<(), DmHistoryError> {
+        match self {
+            Self::Session(context) => {
+                super::authorization::revalidate(app, identity, device, context)
+            }
+            Self::Mailbox {
+                device: sibling,
+                generation,
+            } => super::authorization::validate_mailbox_sibling(
+                app, identity, device, sibling, generation,
+            ),
+        }
+    }
+}
+
 pub(super) async fn apply(
     app: &HubApp,
     identity: LocalIdentity,
     device: &std::sync::Arc<DeviceKeyBundle>,
-    context: &AuthorizedPeerContext,
+    source: CopySource<'_>,
     entry: &DmHistoryEntry,
     endpoint: Option<&hub_net::IrohEndpoint>,
 ) -> Result<bool, DmHistoryError> {
@@ -54,8 +94,8 @@ pub(super) async fn apply(
                 device,
                 identity.account_id(),
                 CopiedArchiveMessage {
-                    sibling_device_id: context.peer_device_id(),
-                    sibling_device_generation: context.peer_device_generation(),
+                    sibling_device_id: source.sibling().0,
+                    sibling_device_generation: source.sibling().1,
                     peer_account_id: entry.peer,
                     direction,
                     delivery_id: message.delivery_id,
@@ -85,7 +125,7 @@ pub(super) async fn apply(
                 .delivery_lock(delete.target)
                 .ok_or(DmHistoryError::Identity)?;
             let guard = lock.lock().await;
-            super::authorization::revalidate(app, identity, device, context)?;
+            source.revalidate(app, identity, device)?;
             let pending = app.store().outbox().get(delete.target)?;
             if pending.as_ref().is_some_and(|delivery| {
                 delivery.envelope.from_account != identity.account_id()
@@ -141,7 +181,7 @@ pub(super) async fn apply(
                 );
             }
             if let Some((envelope, copy)) = mailbox_copy {
-                super::authorization::revalidate(app, identity, device, context)?;
+                source.revalidate(app, identity, device)?;
                 let cleaned = match endpoint {
                     Some(endpoint) => {
                         cleanup_mailbox_copy(app, identity, device, endpoint, &envelope, copy, now)
@@ -154,7 +194,7 @@ pub(super) async fn apply(
                     cleaned,
                     "dm sibling delete: mailbox cleanup completed"
                 );
-                super::authorization::revalidate(app, identity, device, context)?;
+                source.revalidate(app, identity, device)?;
             }
             changed || cancelled
         }

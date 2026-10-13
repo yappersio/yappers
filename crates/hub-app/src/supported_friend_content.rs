@@ -40,6 +40,10 @@ const RETIRED_CONTENT_TYPES: [&str; 6] = [
     hub_core::room_join::ROOM_JOIN_GRANTED_CONTENT_TYPE,
 ];
 
+/// Content types that travel only between one account's own devices (P-SIBLING-MAILBOX-CARRIER):
+/// known to this build, and never friend-packet content.
+const OWN_ACCOUNT_CONTENT_TYPES: [&str; 1] = [hub_core::dm_history::DM_SIBLING_COPY_CONTENT_TYPE];
+
 /// P-FORWARD-COMPAT: an unknown content type under this prefix is a DM a
 /// newer build shows, so this one shows a row saying it needs a newer
 /// version; any other unknown type stays silent.
@@ -92,6 +96,9 @@ impl SupportedFriendPacketContent {
     ) -> Result<Self, UnsupportedFriendPacketContent> {
         if RETIRED_CONTENT_TYPES.contains(&content_type) {
             return Err(UnsupportedFriendPacketContent::Retired);
+        }
+        if OWN_ACCOUNT_CONTENT_TYPES.contains(&content_type) {
+            return Err(UnsupportedFriendPacketContent::OwnAccountOnly);
         }
         let Some(content) = Self::from_content_type(content_type) else {
             return Ok(Self::Unknown);
@@ -174,6 +181,8 @@ pub(crate) enum UnsupportedFriendPacketContent {
     Retired,
     #[error("friend packet content is unknown to this build, which never sends it")]
     UnknownToThisBuild,
+    #[error("friend packet content type travels only between one account's own devices")]
+    OwnAccountOnly,
     #[error("friend packet payload class is unsupported for content type")]
     PayloadClass,
 }

@@ -8,6 +8,8 @@ use tokio::time::timeout;
 use crate::HubApp;
 
 mod admission;
+mod carrier_receive;
+pub(crate) use carrier_receive::{SiblingCopyError, SiblingCopyOutcome, receive_sibling_copy};
 mod gate;
 mod parked;
 pub(crate) use gate::SessionAdmission;
