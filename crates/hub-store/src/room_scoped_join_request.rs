@@ -12,22 +12,18 @@
 //! governance, so no copy needs reconciling with another.
 //!
 //! Keyed by `(room_id, requester_account_id)`, so a requester has at most one
-//! pending request per room: a repeat request refreshes the same row's time,
-//! self-asserted name and note rather than accumulating duplicates. `hub-app`'s
-//! `scoped_room::join_request` module is the use-case layer on top of this
-//! table: it resolves the Space's current join policy and membership before
-//! ever calling [`Store::put_room_scoped_join_request`], so this table itself
-//! only ever enforces what it *can* verify on its own -- display-name and
-//! note shape and the two bounded quotas below.
+//! pending request per room: a repeat request replaces the same row rather
+//! than accumulating duplicates. `hub-app`'s `scoped_room::join_request`
+//! module is the use-case layer on top of this table: it resolves the
+//! Space's current join policy and membership, and checks the request's
+//! signatures, before ever calling
+//! [`Store::put_signed_room_scoped_join_request`], so this table itself only
+//! ever enforces what it *can* verify on its own -- the request's shape and
+//! the two bounded quotas below.
 //!
-//! A row's value is its version, time and length-prefixed display name, then
-//! (version 2, 6e E1) a presence byte and the join link the request came
-//! through, followed by the note (a 2-byte length, then its bytes) only when
-//! it has one. A version 1 row, written before join links, has no link and
-//! still reads. TH-36: a version 3 row is the request as its requester's
-//! device signed it ([`SignedRoomJoinLinkRequest`], canonical), which a relay
-//! carries verbatim; a version 1 or 2 row, stored before requests were
-//! signed, still reads, stays in its book and is never relayed.
+//! TH-36: a request row, version 3, is the request as its requester's device
+//! signed it ([`SignedRoomJoinLinkRequest`], canonical), which a relay carries
+//! verbatim. A row of any other version is corrupt.
 //!
 //! TH-36: a denial leaves a version 4 row in place of the request -- the link
 //! it came through and the signed time of the request denied
@@ -40,27 +36,17 @@
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, RoomId, RoomOperationId},
-    limits::ROOM_SCOPED_JOIN_LINK_NOTE_BYTES,
     room_join_link::SignedRoomJoinLinkRequest,
-    room_scoped_session::is_join_link_note,
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{Store, StoreError, schema};
 
 const KEY_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN;
-const VALUE_VERSION: u16 = 2;
-/// A row written before join links: no presence byte, no link.
-const VALUE_VERSION_WITHOUT_LINK: u16 = 1;
 /// TH-36: a row holding the request as its requester signed it.
 const VALUE_VERSION_SIGNED: u16 = 3;
 /// TH-36: a row holding a denial: the link, then the signed time denied.
 const VALUE_VERSION_DENIED: u16 = 4;
-/// version(2) + requested_at_ms(8) + display_name length prefix(1).
-const VALUE_HEADER_BYTES: usize = 2 + 8 + 1;
-/// The note's length prefix, present only with a note.
-const NOTE_PREFIX_BYTES: usize = 2;
-const MAX_DISPLAY_NAME_BYTES: usize = 64;
 
 /// Per-room cap on pending join requests (ADR 0055 plan slice S25b1): a
 /// generous ceiling far above any real Space's realistic approval backlog,
@@ -88,9 +74,8 @@ pub struct RoomScopedJoinRequest {
     /// The requester's optional, self-asserted note to whoever decides.
     pub note: Option<String>,
     /// TH-36: the request as its requester's device signed it, which a relay
-    /// carries verbatim; `None` for a row stored before requests were
-    /// signed, which stays in the book but is never relayed.
-    pub signed: Option<Box<SignedRoomJoinLinkRequest>>,
+    /// carries verbatim.
+    pub signed: Box<SignedRoomJoinLinkRequest>,
 }
 
 /// TH-36: a denial a book holds for one requester (see the module doc).
@@ -117,7 +102,7 @@ enum StoredRow {
     Denied(RoomScopedJoinDenial),
 }
 
-/// Outcome of [`Store::put_room_scoped_join_request`]: whether this call
+/// Outcome of [`Store::put_signed_room_scoped_join_request`]: whether this call
 /// created the room/requester pair's first row or refreshed its existing one
 /// in place. Either way there is exactly one row per `(room_id,
 /// requester_account_id)` afterwards -- never a duplicate.
@@ -128,43 +113,13 @@ pub enum RoomScopedJoinRequestPut {
 }
 
 impl Store {
-    /// Inserts a fresh pending request, or refreshes the existing row for
-    /// the same `(room_id, requester_account_id)` with this call's own
-    /// `requested_at_ms`/`display_name`/`note` -- never a second row for the
-    /// same key. `display_name` is trimmed and validated (UTF-8, 1..=64 bytes
-    /// after trimming, no control characters) before anything is written;
-    /// an invalid name fails the whole call without touching any existing
-    /// row. `note` is trimmed, an empty one stored as none, and otherwise
-    /// held to [`is_join_link_note`] the same way. The two quotas below are enforced only when this call would add
-    /// a genuinely new row: a refresh of an already-stored request never
-    /// fails on either bound.
-    pub fn put_room_scoped_join_request(
-        &self,
-        room_id: RoomId,
-        requester_account_id: AccountId,
-        display_name: Option<&str>,
-        note: Option<&str>,
-        link_operation_id: Option<RoomOperationId>,
-        requested_at_ms: u64,
-    ) -> Result<RoomScopedJoinRequestPut, RoomScopedJoinRequestError> {
-        let display_name = validate_display_name(display_name)?;
-        let note = validate_note(note)?;
-        let key = encode_key(room_id, requester_account_id);
-        let value = encode_value(
-            requested_at_ms,
-            display_name.as_deref(),
-            link_operation_id,
-            note,
-        );
-        self.write_join_request(room_id, &key, &value, |_| true)
-            .map(|written| written.unwrap_or(RoomScopedJoinRequestPut::Refreshed))
-    }
-
     /// TH-36: stores `request`, as its requester's device signed it (the
     /// caller checked the signatures), in place of any request of the same
-    /// requester: the signed form of [`Self::put_room_scoped_join_request`],
-    /// with the same quotas. A request of another room, or of no request's
-    /// shape, is refused, and so is one a held denial covers
+    /// requester -- never a second row for the same requester. The two
+    /// quotas below are enforced only when this call would add a genuinely
+    /// new row: a refresh of an already-stored request never fails on either
+    /// bound. A request of another room, or of no request's shape, is
+    /// refused, and so is one a held denial covers
     /// ([`RoomScopedJoinRequestError::Denied`]).
     pub fn put_signed_room_scoped_join_request(
         &self,
@@ -189,7 +144,7 @@ impl Store {
     /// the invite permission (TH-36: signed by its requester, which the
     /// caller checked), unless this book holds the same requester's request
     /// as new or newer, or a denial that covers it. Whether the book changed.
-    /// The quotas hold as for [`Self::put_room_scoped_join_request`].
+    /// The quotas hold as for [`Self::put_signed_room_scoped_join_request`].
     pub fn merge_room_scoped_join_request(
         &self,
         room_id: RoomId,
@@ -441,38 +396,6 @@ impl Store {
     }
 }
 
-/// Trims `display_name`, then requires 1..=64 UTF-8 bytes and no control
-/// characters -- `None` passes through untouched. The trimmed form (not the
-/// caller's raw string) is what gets stored, so a repeat lookup always sees
-/// the same canonical text a first store already normalized.
-fn validate_display_name(
-    display_name: Option<&str>,
-) -> Result<Option<String>, RoomScopedJoinRequestError> {
-    let Some(raw) = display_name else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    validate_display_name_text(trimmed)?;
-    Ok(Some(trimmed.to_owned()))
-}
-
-/// Trims `note`; an empty one is none, any other must pass [`is_join_link_note`].
-fn validate_note(note: Option<&str>) -> Result<Option<&str>, RoomScopedJoinRequestError> {
-    match note.map(str::trim) {
-        None | Some("") => Ok(None),
-        Some(note) if is_join_link_note(note) => Ok(Some(note)),
-        Some(_) => Err(RoomScopedJoinRequestError::InvalidNote),
-    }
-}
-
-fn validate_display_name_text(text: &str) -> Result<(), RoomScopedJoinRequestError> {
-    if text.is_empty() || text.len() > MAX_DISPLAY_NAME_BYTES || text.chars().any(char::is_control)
-    {
-        return Err(RoomScopedJoinRequestError::InvalidDisplayName);
-    }
-    Ok(())
-}
-
 fn encode_key(room_id: RoomId, requester_account_id: AccountId) -> [u8; KEY_BYTES] {
     let mut key = [0_u8; KEY_BYTES];
     key[..RoomId::BYTE_LEN].copy_from_slice(room_id.as_bytes());
@@ -499,43 +422,6 @@ fn account_id_from_key(key: &[u8]) -> Result<AccountId, RoomScopedJoinRequestErr
     let mut account_bytes = [0_u8; AccountId::BYTE_LEN];
     account_bytes.copy_from_slice(&key[RoomId::BYTE_LEN..]);
     Ok(AccountId::from_bytes(account_bytes))
-}
-
-fn encode_value(
-    requested_at_ms: u64,
-    display_name: Option<&str>,
-    link_operation_id: Option<RoomOperationId>,
-    note: Option<&str>,
-) -> Vec<u8> {
-    let name_bytes = display_name.map(str::as_bytes).unwrap_or(&[]);
-    let note_bytes = note.map(str::as_bytes);
-    let mut value = Vec::with_capacity(
-        VALUE_HEADER_BYTES
-            + name_bytes.len()
-            + 1
-            + RoomOperationId::BYTE_LEN
-            + note_bytes.map_or(0, |note| NOTE_PREFIX_BYTES + note.len()),
-    );
-    value.extend_from_slice(&VALUE_VERSION.to_be_bytes());
-    value.extend_from_slice(&requested_at_ms.to_be_bytes());
-    // Safe: `name_bytes.len()` is bounded by `MAX_DISPLAY_NAME_BYTES` (64)
-    // via `validate_display_name` before this is ever called.
-    value.push(name_bytes.len() as u8);
-    value.extend_from_slice(name_bytes);
-    match link_operation_id {
-        Some(link) => {
-            value.push(1);
-            value.extend_from_slice(link.as_bytes());
-        }
-        None => value.push(0),
-    }
-    if let Some(note_bytes) = note_bytes {
-        // Safe: `validate_note` bounds the note to
-        // `ROOM_SCOPED_JOIN_LINK_NOTE_BYTES` (1,024).
-        value.extend_from_slice(&(note_bytes.len() as u16).to_be_bytes());
-        value.extend_from_slice(note_bytes);
-    }
-    value
 }
 
 /// A version 4 row: its version, the denial's time, a presence byte and the
@@ -619,10 +505,11 @@ fn decode_signed_value(
             .as_ref()
             .map(|name| name.as_str().to_owned()),
         note: statement.note.as_ref().map(|note| note.as_str().to_owned()),
-        signed: Some(Box::new(signed)),
+        signed: Box::new(signed),
     })
 }
 
+/// A request row: version 3, the request as its requester signed it.
 fn decode_value(
     requester_account_id: AccountId,
     value: &[u8],
@@ -630,51 +517,14 @@ fn decode_value(
     let (version, body) = value
         .split_first_chunk::<2>()
         .ok_or(RoomScopedJoinRequestError::Corrupt)?;
-    let version = u16::from_be_bytes(*version);
-    if version == VALUE_VERSION_SIGNED {
-        return decode_signed_value(requester_account_id, body);
-    }
-    if value.len() < VALUE_HEADER_BYTES {
+    if u16::from_be_bytes(*version) != VALUE_VERSION_SIGNED {
         return Err(RoomScopedJoinRequestError::Corrupt);
     }
-    if version != VALUE_VERSION && version != VALUE_VERSION_WITHOUT_LINK {
-        return Err(RoomScopedJoinRequestError::Corrupt);
-    }
-    let requested_at_ms = u64::from_be_bytes(
-        value[2..10]
-            .try_into()
-            .map_err(|_| RoomScopedJoinRequestError::Corrupt)?,
-    );
-    let name_len = value[10] as usize;
-    let name_end = VALUE_HEADER_BYTES + name_len;
-    if name_len > MAX_DISPLAY_NAME_BYTES || value.len() < name_end {
-        return Err(RoomScopedJoinRequestError::Corrupt);
-    }
-    let display_name = if name_len == 0 {
-        None
-    } else {
-        let text = std::str::from_utf8(&value[VALUE_HEADER_BYTES..name_end])
-            .map_err(|_| RoomScopedJoinRequestError::Corrupt)?;
-        validate_display_name_text(text).map_err(|_| RoomScopedJoinRequestError::Corrupt)?;
-        Some(text.to_owned())
-    };
-    let (link_operation_id, rest) = if version == VALUE_VERSION_WITHOUT_LINK {
-        (None, &value[name_end..])
-    } else {
-        decode_link(&value[name_end..])?
-    };
-    Ok(RoomScopedJoinRequest {
-        requester_account_id,
-        requested_at_ms,
-        link_operation_id,
-        display_name,
-        note: decode_note(rest)?,
-        signed: None,
-    })
+    decode_signed_value(requester_account_id, body)
 }
 
-/// A version 2 row's link: its presence byte, then the link's id when
-/// present, and the bytes after it.
+/// A denial row's link: its presence byte, then the link's id when present,
+/// and the bytes after it.
 fn decode_link(
     rest: &[u8],
 ) -> Result<(Option<RoomOperationId>, &[u8]), RoomScopedJoinRequestError> {
@@ -691,26 +541,6 @@ fn decode_link(
         }
         _ => Err(RoomScopedJoinRequestError::Corrupt),
     }
-}
-
-/// The bytes after the display name: none for a row without a note, else
-/// exactly one length-prefixed, well-shaped note.
-fn decode_note(rest: &[u8]) -> Result<Option<String>, RoomScopedJoinRequestError> {
-    if rest.is_empty() {
-        return Ok(None);
-    }
-    let (prefix, note) = rest
-        .split_first_chunk::<NOTE_PREFIX_BYTES>()
-        .ok_or(RoomScopedJoinRequestError::Corrupt)?;
-    let note_len = usize::from(u16::from_be_bytes(*prefix));
-    if note_len > ROOM_SCOPED_JOIN_LINK_NOTE_BYTES || note.len() != note_len {
-        return Err(RoomScopedJoinRequestError::Corrupt);
-    }
-    let note = std::str::from_utf8(note).map_err(|_| RoomScopedJoinRequestError::Corrupt)?;
-    if !is_join_link_note(note) {
-        return Err(RoomScopedJoinRequestError::Corrupt);
-    }
-    Ok(Some(note.to_owned()))
 }
 
 pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
@@ -733,10 +563,6 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RoomScopedJoinRequestError {
-    #[error("room-scoped join request display name is invalid")]
-    InvalidDisplayName,
-    #[error("room-scoped join request note is invalid")]
-    InvalidNote,
     /// TH-36: a signed request of another room, or of no request's shape.
     #[error("room-scoped signed join request is invalid")]
     InvalidRequest,
@@ -761,6 +587,13 @@ mod tests {
         (RoomId::from_bytes([1; 32]), AccountId::from_bytes([2; 32]))
     }
 
+    /// The `index`th of many distinct, nonzero requester accounts.
+    fn nth_account(index: usize) -> AccountId {
+        let mut bytes = [0_u8; 32];
+        bytes[..8].copy_from_slice(&(index as u64 + 1).to_be_bytes());
+        AccountId::from_bytes(bytes)
+    }
+
     #[test]
     fn insert_then_get_round_trips_and_lists() {
         let directory = tempfile::tempdir().unwrap();
@@ -771,18 +604,19 @@ mod tests {
             store.room_scoped_join_request(room_id, account_id).unwrap(),
             None
         );
+        let request = signed(room_id, account_id, 1_000, "Ada");
         let outcome = store
-            .put_room_scoped_join_request(room_id, account_id, Some("  Ada  "), None, None, 1_000)
+            .put_signed_room_scoped_join_request(room_id, &request)
             .unwrap();
         assert_eq!(outcome, RoomScopedJoinRequestPut::Inserted);
 
         let expected = RoomScopedJoinRequest {
             requester_account_id: account_id,
             requested_at_ms: 1_000,
-            link_operation_id: None,
+            link_operation_id: Some(RoomOperationId::from_bytes([7; 32])),
             display_name: Some("Ada".to_owned()),
             note: None,
-            signed: None,
+            signed: Box::new(request),
         };
         assert_eq!(
             store.room_scoped_join_request(room_id, account_id).unwrap(),
@@ -801,16 +635,15 @@ mod tests {
         let (room_id, account_id) = scope();
 
         store
-            .put_room_scoped_join_request(room_id, account_id, Some("Ada"), None, None, 1_000)
+            .put_signed_room_scoped_join_request(
+                room_id,
+                &signed(room_id, account_id, 1_000, "Ada"),
+            )
             .unwrap();
         let outcome = store
-            .put_room_scoped_join_request(
+            .put_signed_room_scoped_join_request(
                 room_id,
-                account_id,
-                Some("Ada Lovelace"),
-                None,
-                None,
-                2_000,
+                &signed(room_id, account_id, 2_000, "Ada Lovelace"),
             )
             .unwrap();
         assert_eq!(outcome, RoomScopedJoinRequestPut::Refreshed);
@@ -830,15 +663,16 @@ mod tests {
         let early_low = AccountId::from_bytes([0x01; 32]);
         let late = AccountId::from_bytes([0x50; 32]);
 
-        store
-            .put_room_scoped_join_request(room_id, late, None, None, None, 2_000)
-            .unwrap();
-        store
-            .put_room_scoped_join_request(room_id, early_high, None, None, None, 1_000)
-            .unwrap();
-        store
-            .put_room_scoped_join_request(room_id, early_low, None, None, None, 1_000)
-            .unwrap();
+        for (account_id, requested_at_ms) in
+            [(late, 2_000), (early_high, 1_000), (early_low, 1_000)]
+        {
+            store
+                .put_signed_room_scoped_join_request(
+                    room_id,
+                    &signed(room_id, account_id, requested_at_ms, "Ada"),
+                )
+                .unwrap();
+        }
 
         let requests = store.room_scoped_join_requests(room_id).unwrap();
         let ordered: Vec<AccountId> = requests.iter().map(|r| r.requester_account_id).collect();
@@ -851,7 +685,10 @@ mod tests {
         let store = Store::open(Some(directory.path())).unwrap();
         let (room_id, account_id) = scope();
         store
-            .put_room_scoped_join_request(room_id, account_id, None, None, None, 1_000)
+            .put_signed_room_scoped_join_request(
+                room_id,
+                &signed(room_id, account_id, 1_000, "Ada"),
+            )
             .unwrap();
 
         assert!(
@@ -879,7 +716,10 @@ mod tests {
         let account_id = AccountId::from_bytes([3; 32]);
 
         store
-            .put_room_scoped_join_request(room_id, account_id, None, None, None, 1_000)
+            .put_signed_room_scoped_join_request(
+                room_id,
+                &signed(room_id, account_id, 1_000, "Ada"),
+            )
             .unwrap();
         assert_eq!(
             store.room_scoped_join_requests(other_room_id).unwrap(),
@@ -894,214 +734,68 @@ mod tests {
         let room_id = RoomId::from_bytes([4; 32]);
 
         for index in 0..MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM {
-            let mut bytes = [0_u8; 32];
-            bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
-            let account_id = AccountId::from_bytes(bytes);
             store
-                .put_room_scoped_join_request(room_id, account_id, None, None, None, 1_000)
+                .put_signed_room_scoped_join_request(
+                    room_id,
+                    &signed(room_id, nth_account(index), 1_000, "Ada"),
+                )
                 .unwrap();
         }
 
         // Refreshing an already-stored row never trips the per-room bound.
-        let first = AccountId::from_bytes({
-            let mut bytes = [0_u8; 32];
-            bytes[..8].copy_from_slice(&0_u64.to_be_bytes());
-            bytes
-        });
         assert_eq!(
             store
-                .put_room_scoped_join_request(room_id, first, None, None, None, 2_000)
+                .put_signed_room_scoped_join_request(
+                    room_id,
+                    &signed(room_id, nth_account(0), 2_000, "Ada"),
+                )
                 .unwrap(),
             RoomScopedJoinRequestPut::Refreshed
         );
 
         // A genuinely new row past the bound is refused.
-        let overflow_account_id = AccountId::from_bytes([0xAA; 32]);
+        let overflow = signed(room_id, AccountId::from_bytes([0xAA; 32]), 1_000, "Ada");
         assert!(matches!(
-            store.put_room_scoped_join_request(room_id, overflow_account_id, None, None, None, 1_000),
+            store.put_signed_room_scoped_join_request(room_id, &overflow),
             Err(RoomScopedJoinRequestError::RoomQuotaExceeded { room_id: refused_room_id })
                 if refused_room_id == room_id
         ));
     }
 
+    /// Only a signed request row and a denial row read: a row of another
+    /// version, the unsigned rows of builds before TH-36 among them, is
+    /// corrupt, and so is a signed row of another requester.
     #[test]
-    fn display_name_validation_trims_rejects_empty_long_and_control_characters() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(directory.path())).unwrap();
+    fn a_row_of_another_version_or_requester_is_corrupt() {
         let (room_id, account_id) = scope();
-
+        let request = signed(room_id, account_id, 1_000, "Ada");
+        let row = encode_signed_value(room_id, &request).unwrap();
         assert!(matches!(
-            store.put_room_scoped_join_request(room_id, account_id, Some("   "), None, None, 1_000),
-            Err(RoomScopedJoinRequestError::InvalidDisplayName)
+            decode_row(account_id, &row),
+            Ok(StoredRow::Request(stored)) if *stored.signed == request
         ));
         assert!(matches!(
-            store.put_room_scoped_join_request(
-                room_id,
-                account_id,
-                Some(&"a".repeat(MAX_DISPLAY_NAME_BYTES + 1)),
-                None,
-                None,
-                1_000
-            ),
-            Err(RoomScopedJoinRequestError::InvalidDisplayName)
+            decode_row(AccountId::from_bytes([3; 32]), &row),
+            Err(RoomScopedJoinRequestError::Corrupt)
         ));
-        assert!(matches!(
-            store.put_room_scoped_join_request(
-                room_id,
-                account_id,
-                Some("a\u{0007}b"),
-                None,
-                None,
-                1_000
-            ),
-            Err(RoomScopedJoinRequestError::InvalidDisplayName)
-        ));
-        // Exactly the bound, after trimming, is accepted.
-        let exact = "a".repeat(MAX_DISPLAY_NAME_BYTES);
-        store
-            .put_room_scoped_join_request(room_id, account_id, Some(&exact), None, None, 1_000)
-            .unwrap();
-        assert_eq!(
-            store
-                .room_scoped_join_request(room_id, account_id)
-                .unwrap()
-                .and_then(|request| request.display_name),
-            Some(exact)
-        );
-    }
-
-    #[test]
-    fn a_note_is_trimmed_stored_refreshed_and_cleared() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(directory.path())).unwrap();
-        let (room_id, account_id) = scope();
-        let note_of = |store: &Store| {
-            store
-                .room_scoped_join_request(room_id, account_id)
-                .unwrap()
-                .and_then(|request| request.note)
-        };
-
-        store
-            .put_room_scoped_join_request(
-                room_id,
-                account_id,
-                Some("Ada"),
-                Some("  Hi,\nAda sent me  "),
-                None,
-                1_000,
-            )
-            .unwrap();
-        assert_eq!(note_of(&store).as_deref(), Some("Hi,\nAda sent me"));
-
-        store
-            .put_room_scoped_join_request(room_id, account_id, None, Some("Second"), None, 2_000)
-            .unwrap();
-        let requests = store.room_scoped_join_requests(room_id).unwrap();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].display_name, None);
-        assert_eq!(requests[0].note.as_deref(), Some("Second"));
-
-        // A blank note is no note.
-        store
-            .put_room_scoped_join_request(room_id, account_id, None, Some("   "), None, 3_000)
-            .unwrap();
-        assert_eq!(note_of(&store), None);
-    }
-
-    /// 6e E1: a row names the join link its request came through; a row
-    /// written before join links, version 1, still reads, with no link.
-    #[test]
-    fn a_stored_join_request_without_a_link_still_reads() {
-        let account_id = AccountId::from_bytes([2; 32]);
-        let mut legacy = vec![0, 1];
-        legacy.extend_from_slice(&1_000_u64.to_be_bytes());
-        legacy.push(3);
-        legacy.extend_from_slice(b"Ada");
-        let request = decode_value(account_id, &legacy).unwrap();
-        assert_eq!(request.display_name.as_deref(), Some("Ada"));
-        assert_eq!(request.link_operation_id, None);
-        assert_eq!(request.note, None);
-        legacy.extend_from_slice(&[0, 2, b'H', b'i']);
-        assert_eq!(
-            decode_value(account_id, &legacy).unwrap().note.as_deref(),
-            Some("Hi")
-        );
-
-        let link = RoomOperationId::from_bytes([7; 32]);
-        let linked = encode_value(1_000, Some("Ada"), Some(link), None);
-        let mut expected = vec![0, 2];
-        expected.extend_from_slice(&1_000_u64.to_be_bytes());
-        expected.push(3);
-        expected.extend_from_slice(b"Ada");
-        expected.push(1);
-        expected.extend_from_slice(&[7; 32]);
-        assert_eq!(linked, expected);
-        assert_eq!(
-            decode_value(account_id, &linked).unwrap().link_operation_id,
-            Some(link)
-        );
-        // A zero link id, or an unknown presence byte, is corrupt.
-        let mut zero = linked.clone();
-        zero[VALUE_HEADER_BYTES + 3 + 1..].fill(0);
-        let mut unknown = linked;
-        unknown[VALUE_HEADER_BYTES + 3] = 2;
-        for broken in [zero, unknown] {
+        let mut unsigned = vec![0, 2];
+        unsigned.extend_from_slice(&1_000_u64.to_be_bytes());
+        unsigned.push(3);
+        unsigned.extend_from_slice(b"Ada");
+        unsigned.push(0);
+        for version in [0_u8, 1, 2, 5] {
+            unsigned[1] = version;
             assert!(matches!(
-                decode_value(account_id, &broken),
+                decode_row(account_id, &unsigned),
                 Err(RoomScopedJoinRequestError::Corrupt)
             ));
         }
-    }
-
-    #[test]
-    fn a_row_without_a_note_ends_after_its_link() {
-        let account_id = AccountId::from_bytes([2; 32]);
-        let with_note = encode_value(1_000, None, None, Some("Hi"));
-        assert_eq!(&with_note[VALUE_HEADER_BYTES..], [0, 0, 2, b'H', b'i']);
-        assert_eq!(
-            decode_value(account_id, &with_note)
-                .unwrap()
-                .note
-                .as_deref(),
-            Some("Hi")
-        );
-        // A note cut short, or with a byte past it, is corrupt.
-        let mut overlong = with_note.clone();
-        overlong.push(0);
-        for broken in [&with_note[..with_note.len() - 1], overlong.as_slice()] {
-            assert!(matches!(
-                decode_value(account_id, broken),
-                Err(RoomScopedJoinRequestError::Corrupt)
-            ));
-        }
-    }
-
-    #[test]
-    fn note_validation_rejects_control_characters_and_overlong_notes() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(directory.path())).unwrap();
-        let (room_id, account_id) = scope();
-        for note in [
-            "a\u{0007}b".to_owned(),
-            "a".repeat(hub_core::limits::ROOM_SCOPED_JOIN_LINK_NOTE_CHARS + 1),
-        ] {
-            assert!(matches!(
-                store.put_room_scoped_join_request(
-                    room_id,
-                    account_id,
-                    None,
-                    Some(&note),
-                    None,
-                    1_000
-                ),
-                Err(RoomScopedJoinRequestError::InvalidNote)
-            ));
-        }
-        assert_eq!(
-            store.room_scoped_join_request(room_id, account_id).unwrap(),
-            None
-        );
+        let mut other = row;
+        other[1] = 2;
+        assert!(matches!(
+            decode_row(account_id, &other),
+            Err(RoomScopedJoinRequestError::Corrupt)
+        ));
     }
 
     /// TH-36: a request shaped as its requester would sign it. The store
@@ -1188,7 +882,7 @@ mod tests {
             .unwrap();
         assert_eq!(stored.requested_at_ms, 2_000);
         assert_eq!(stored.display_name.as_deref(), Some("Ada"));
-        assert_eq!(stored.signed.as_deref(), Some(&request));
+        assert_eq!(*stored.signed, request);
         assert!(matches!(
             store.put_signed_room_scoped_join_request(RoomId::from_bytes([3; 32]), &request),
             Err(RoomScopedJoinRequestError::InvalidRequest)
@@ -1224,7 +918,7 @@ mod tests {
             store
                 .room_scoped_join_request(room_id, account_id)
                 .unwrap()
-                .and_then(|stored| stored.signed),
+                .map(|stored| stored.signed),
             Some(Box::new(relayed(2_000, "Ada")))
         );
         let link = Some(RoomOperationId::from_bytes([7; 32]));
@@ -1331,10 +1025,10 @@ mod tests {
                 )
                 .unwrap();
         }
-        let newcomer = AccountId::from_bytes([0xee; 32]);
+        let newcomer = signed(other_room, AccountId::from_bytes([0xee; 32]), 5_000, "New");
         assert_eq!(
             store
-                .put_room_scoped_join_request(other_room, newcomer, None, None, link, 5_000)
+                .put_signed_room_scoped_join_request(other_room, &newcomer)
                 .unwrap(),
             RoomScopedJoinRequestPut::Inserted
         );

@@ -227,7 +227,7 @@ impl ScopedRoomUseCases {
     /// for approval or while this device's surge mode is on (6e E3,
     /// `join_guard`), stores the request durably (inserting, or refreshing an
     /// existing row for the same requester -- see
-    /// [`hub_store::Store::put_room_scoped_join_request`]), relays it to the
+    /// [`hub_store::Store::put_signed_room_scoped_join_request`]), relays it to the
     /// other devices holding `invite` (`join_request_relay`), publishes the
     /// Space's state invalidation so an approval list open on this device
     /// reads the book again, and returns [`ScopedJoinRequestRecorded::Stored`];
@@ -252,9 +252,9 @@ impl ScopedRoomUseCases {
         )
     }
 
-    /// [`Self::record_signed_join_request`] for a request no device signed,
-    /// which a test of the request book records: it is stored but never
-    /// relayed.
+    /// [`Self::record_signed_join_request`] for [`test_request`], which a
+    /// test of the request book records: stored like any request, and refused
+    /// by every device it is relayed to, since no key signed it.
     #[cfg(test)]
     pub(crate) fn record_join_request(
         &self,
@@ -265,16 +265,15 @@ impl ScopedRoomUseCases {
         link: &GovernanceJoinLink,
         now_ms: u64,
     ) -> Result<ScopedJoinRequestRecorded, ScopedJoinRequestError> {
-        self.record_join_request_with(room_id, requester_account_id, link, now_ms, |store| {
-            store.put_room_scoped_join_request(
-                room_id,
-                requester_account_id,
-                display_name,
-                note,
-                Some(link.operation_id),
-                now_ms,
-            )
-        })
+        let request = test_request(
+            room_id,
+            requester_account_id,
+            display_name,
+            note,
+            link,
+            now_ms,
+        );
+        self.record_signed_join_request(room_id, &request, link, now_ms)
     }
 
     fn record_join_request_with(
@@ -327,9 +326,8 @@ impl ScopedRoomUseCases {
             return Ok(ScopedJoinRequestRecorded::ApproveNow);
         }
         put(store)?;
-        if let Some(stored) = store.room_scoped_join_request(room_id, requester_account_id)?
-            && let Some(entry) = join_request_relay::relayed(&stored, false)
-        {
+        if let Some(stored) = store.room_scoped_join_request(room_id, requester_account_id)? {
+            let entry = join_request_relay::relayed(&stored, false);
             join_request_relay::relay(&self.app, room_id, vec![entry]);
         }
         // A stored request, new or refreshed, is what an approval list
@@ -514,10 +512,8 @@ impl ScopedRoomUseCases {
             request.link_operation_id,
             request.requested_at_ms,
         )?;
-        // A request stored before requests were signed is denied here alone.
-        if let Some(entry) = join_request_relay::relayed(&request, true) {
-            join_request_relay::relay(&self.app, room_id, vec![entry]);
-        }
+        let entry = join_request_relay::relayed(&request, true);
+        join_request_relay::relay(&self.app, room_id, vec![entry]);
         Ok(removed)
     }
 
@@ -554,6 +550,81 @@ fn require_invite_permission(
             room_id,
             account_id,
         }),
+    }
+}
+
+/// A request of `requester_account_id` through `link`, shaped as its
+/// requester's device would sign it but signed by no key: what a test of
+/// the request book records.
+#[cfg(test)]
+pub(super) fn test_request(
+    room_id: RoomId,
+    requester_account_id: AccountId,
+    display_name: Option<&str>,
+    note: Option<&str>,
+    link: &GovernanceJoinLink,
+    requested_at_ms: u64,
+) -> SignedRoomJoinLinkRequest {
+    use hub_core::{
+        bounded::{BoundedBytes, BoundedString, BoundedVec},
+        codec::encode_canonical_body,
+        governance::{
+            DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceSigner,
+            GovernanceUnsigned,
+        },
+        ids::{DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId},
+        room_join_link::RoomJoinLinkRequestStatement,
+        wire::{Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, X25519PublicKey},
+    };
+    let display_name = display_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| BoundedString::new(name.to_owned()).unwrap());
+    let note = note
+        .map(str::trim)
+        .filter(|note| !note.is_empty())
+        .map(|note| BoundedString::new(note.to_owned()).unwrap());
+    let device_id = DeviceId::from_bytes([0x71; 32]);
+    let payload = encode_canonical_body(&DeviceAuthorizedPayload {
+        version: WireVersion::new(),
+        device_id,
+        device_generation: 1,
+        signing_public_key: Ed25519PublicKey::from_bytes([0x72; 32]),
+        encryption_public_key: X25519PublicKey::from_bytes([0x73; 32]),
+        iroh_endpoint_id: IrohEndpointId::from_bytes([0x74; 32]),
+        mailbox_inbox_id: MailboxInboxId::from_bytes([0x75; 32]),
+    })
+    .unwrap();
+    SignedRoomJoinLinkRequest {
+        statement: RoomJoinLinkRequestStatement {
+            version: WireVersion::new(),
+            room_id,
+            requester_account_id,
+            device_id,
+            device_generation: 1,
+            link_operation_id: link.operation_id,
+            requested_at_ms,
+            display_name,
+            note,
+        },
+        device_signature: Ed25519Signature::from_bytes([0x76; 64]),
+        device_authorization: GovernanceEnvelope {
+            signer: GovernanceSigner::Root,
+            unsigned: GovernanceUnsigned {
+                version: WireVersion::new(),
+                governance_op_id: GovernanceOpId::from_bytes([0x77; 32]),
+                id_body: GovernanceOpIdBody {
+                    version: WireVersion::new(),
+                    account_id: requester_account_id,
+                    parents: BoundedVec::new(Vec::new()).unwrap(),
+                    logical_height: 1,
+                    action_kind: GovernanceActionKind::AUTHORIZE,
+                    action_schema_version: 1,
+                    action_payload: BoundedBytes::new(payload).unwrap(),
+                },
+            },
+            signature: Ed25519Signature::from_bytes([0x78; 64]),
+        },
     }
 }
 
