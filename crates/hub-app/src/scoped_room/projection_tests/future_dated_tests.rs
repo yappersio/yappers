@@ -245,3 +245,43 @@ async fn the_due_timer_is_armed_only_for_held_content_and_moves_for_an_earlier_o
     cancel.cancel();
     task.await.unwrap();
 }
+
+/// LOW-3: a room whose release keeps failing -- here a held row that no longer reads -- is tried
+/// again after a delay that doubles up to a bound, never every second for good. The count is of
+/// the timers the task arms, one per try.
+#[tokio::test(start_paused = true)]
+async fn a_room_whose_release_keeps_failing_is_retried_with_a_bounded_backoff() {
+    let owner = TestAccount::create("or3-backoff-owner");
+    governance::set_admission_clock(&owner.app, NOW_MS);
+    let room_id = RoomId::from_bytes([0x5A; 32]);
+    let mut key = room_id.as_bytes().to_vec();
+    key.push(0x75);
+    key.extend(1_u64.to_be_bytes());
+    key.extend([0_u8; 31]);
+    let mut delta = hub_store::RoomScopedIndexDelta::for_room(room_id);
+    delta.put(hub_store::RoomScopedIndexTable::IndexMeta, &key, &[]);
+    owner.app.store().commit_room_scoped_index(&delta).unwrap();
+    owner.app.scoped_room_runtime.note_content_due(room_id, 1);
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .release_due_content(room_id)
+            .is_err()
+    );
+
+    let mut armed = owner.app.scoped_room_runtime.content_deadline();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let task = super::super::due_content::spawn(Arc::clone(&owner.app), cancel.clone());
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+    let mut tries = 0_u32;
+    while let Ok(Ok(())) = tokio::time::timeout_at(end, armed.changed()).await {
+        tries += 1;
+    }
+    cancel.cancel();
+    task.await.unwrap();
+    assert!(
+        (2..=10).contains(&tries),
+        "the failing room was tried {tries} times in two minutes"
+    );
+}
