@@ -10,7 +10,7 @@ $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $desktopDir = Join-Path $repoRoot "apps\desktop"
-$binary = Join-Path $repoRoot "target\$Mode\hub-desktop.exe"
+$binary = Join-Path $repoRoot "target\$Mode\yappers.exe"
 $provenanceFile = "$binary.provenance.json"
 
 function Invoke-GitText {

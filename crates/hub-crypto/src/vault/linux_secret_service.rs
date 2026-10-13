@@ -7,11 +7,11 @@ use zeroize::Zeroizing;
 use super::VaultError;
 
 const APPLICATION_ATTRIBUTE: &str = "application";
-const APPLICATION_VALUE: &str = "computer.iroh.hub";
+const APPLICATION_VALUE: &str = "io.yappers.app";
 const SCHEMA_ATTRIBUTE: &str = "hub-vault-schema";
 const SCHEMA_VALUE: &str = "1";
 const LOCATOR_ATTRIBUTE: &str = "hub-vault-credential";
-const ITEM_LABEL: &str = "Hub vault key";
+const ITEM_LABEL: &str = "Yappers vault key";
 
 #[allow(async_fn_in_trait)]
 pub(super) trait LinuxDekStore {

@@ -12,7 +12,7 @@ const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
 const desktopExecutable =
   process.env.HUB_DESKTOP_EXE ??
-  path.join(repoRoot, "target", "release", "hub-desktop.exe");
+  path.join(repoRoot, "target", "release", "yappers.exe");
 const mailboxExecutable =
   process.env.HUB_MAILBOX_EXE ??
   path.join(repoRoot, "target", "release", "hub-mailbox.exe");

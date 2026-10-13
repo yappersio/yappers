@@ -90,10 +90,12 @@ pub(crate) struct InstanceLock {
     _file: File,
 }
 
+/// Windows and macOS name the folder after the bundle identifier; Windows keeps it beside the
+/// desktop's WebView data, as the desktop itself does.
 fn platform_default_data_dir() -> StoreResult<PathBuf> {
     #[cfg(windows)]
     if let Some(base) = env::var_os("LOCALAPPDATA") {
-        return Ok(PathBuf::from(base).join("IrohHub"));
+        return Ok(PathBuf::from(base).join("io.yappers.app").join("store"));
     }
 
     #[cfg(target_os = "macos")]
@@ -101,7 +103,7 @@ fn platform_default_data_dir() -> StoreResult<PathBuf> {
         return Ok(PathBuf::from(home)
             .join("Library")
             .join("Application Support")
-            .join("IrohHub"));
+            .join("io.yappers.app"));
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -114,16 +116,16 @@ fn platform_default_data_dir() -> StoreResult<PathBuf> {
     #[cfg(any(windows, target_os = "macos"))]
     Ok(env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
-        .join(".hub-data"))
+        .join(".yappers-data"))
 }
 
 #[cfg(any(test, not(any(windows, target_os = "macos"))))]
 fn linux_default_data_dir(xdg: Option<&Path>, home: Option<&Path>) -> std::io::Result<PathBuf> {
     if let Some(base) = xdg.filter(|path| path.is_absolute()) {
-        return Ok(base.join("iroh-hub"));
+        return Ok(base.join("yappers"));
     }
     home.filter(|path| path.is_absolute())
-        .map(|home| home.join(".local").join("share").join("iroh-hub"))
+        .map(|home| home.join(".local").join("share").join("yappers"))
         .ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::NotFound, "user data home unavailable")
         })
@@ -132,10 +134,21 @@ fn linux_default_data_dir(xdg: Option<&Path>, home: Option<&Path>) -> std::io::R
 #[cfg(test)]
 mod linux_tests;
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_default_is_the_desktop_store() {
+        let base = env::var_os("LOCALAPPDATA").expect("Windows user has LOCALAPPDATA");
+        assert_eq!(
+            platform_default_data_dir().unwrap(),
+            PathBuf::from(base).join("io.yappers.app").join("store")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn macos_default_uses_user_application_support() {
         let home = env::var_os("HOME").expect("macOS user has HOME");
@@ -144,7 +157,7 @@ mod tests {
             PathBuf::from(home)
                 .join("Library")
                 .join("Application Support")
-                .join("IrohHub")
+                .join("io.yappers.app")
         );
     }
 }

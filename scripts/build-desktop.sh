@@ -96,7 +96,7 @@ fi
 run_step "tauri build ($mode, CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS)" \
     npm run build -- ${tauri_args[@]+"${tauri_args[@]}"}
 
-echo "binary: $repo_root/target/$mode/hub-desktop"
+echo "binary: $repo_root/target/$mode/yappers"
 if [ "$no_bundle" -eq 0 ]; then
     find "$repo_root/target/$mode/bundle" -maxdepth 2 \
         \( -name '*.dmg' -o -name '*.AppImage' -o -name '*.app' \) -print

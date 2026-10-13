@@ -51,6 +51,7 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        CFBundleDisplayName: Yappers
         CFBundleShortVersionString: 0.1.0
         CFBundleVersion: "0.1.0"
         CFBundleURLTypes:

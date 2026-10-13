@@ -4,6 +4,8 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>Yappers</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -25,7 +27,7 @@
 				<string>hubjoin1</string>
 			</array>
 			<key>CFBundleURLName</key>
-			<string>iroh-hub</string>
+			<string>io.yappers.app</string>
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>

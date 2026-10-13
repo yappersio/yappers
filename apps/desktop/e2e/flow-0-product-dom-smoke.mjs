@@ -45,7 +45,7 @@ const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
 const targetRoot = path.join(repoRoot, "target");
 const executable =
-  process.env.HUB_DESKTOP_EXE ?? path.join(targetRoot, "debug", "hub-desktop.exe");
+  process.env.HUB_DESKTOP_EXE ?? path.join(targetRoot, "debug", "yappers.exe");
 const provenanceFile = resolveBinaryProvenanceFile(
   executable,
   process.env.HUB_DESKTOP_PROVENANCE,
