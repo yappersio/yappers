@@ -279,6 +279,8 @@ pub async fn fetch_profile_photo(
         {
             let attempt = tokio::time::timeout(PROVIDER_TIMEOUT, async {
                 let address = provider_address(app, local, owner, provider)?;
+                #[cfg(test)]
+                note_photo_dial(app);
                 let connection = HubDialer::new(HubProtocol::ProfilePhoto)
                     .connect(endpoint, address)
                     .await?;
@@ -321,6 +323,8 @@ pub async fn fetch_profile_photo(
     if retain {
         let newly_available = !matches!(read_photo(app, owner, reference), Ok(Some(_)));
         store_photo(app, owner, &photo)?;
+        // A newly accepted friend's request preview stood in for this photo until now.
+        app.prune_request_previews(local);
         if newly_available {
             app.notify_profile_photo_ready(owner);
         }

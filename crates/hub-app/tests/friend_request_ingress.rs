@@ -22,7 +22,7 @@ use hub_core::{
     frame::FrameHeader,
     friend::{
         FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendPacketBody, FriendPayloadError,
-        FriendRequestBody, FriendRequestPayload, ReceiptBody,
+        FriendRequestBody, FriendRequestPayload, FriendSmallAvatar, ReceiptBody,
     },
     governance::{
         DocumentIdBody, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOpUnsigned,
@@ -375,13 +375,40 @@ fn request_payload_with_preview_at(
     packet_display_name: &str,
     created_at_ms: u64,
 ) -> FriendRequestPayload {
+    request_payload_carrying_at(
+        sender,
+        receiver,
+        signed_display_name,
+        packet_display_name,
+        created_at_ms,
+        None,
+    )
+}
+
+/// A request whose signed event says it carries `small_avatar`, and does.
+fn request_payload_carrying(
+    sender: &AccountFixture,
+    receiver: &AccountFixture,
+    small_avatar: Option<FriendSmallAvatar>,
+) -> FriendRequestPayload {
+    request_payload_carrying_at(sender, receiver, "Sender", "Sender", 1_000, small_avatar)
+}
+
+fn request_payload_carrying_at(
+    sender: &AccountFixture,
+    receiver: &AccountFixture,
+    signed_display_name: &str,
+    packet_display_name: &str,
+    created_at_ms: u64,
+    small_avatar: Option<FriendSmallAvatar>,
+) -> FriendRequestPayload {
     let request_id = FriendRequestId::from_bytes([41; 16]);
     let event_body = RelationshipContactRequested {
         version: WireVersion::new(),
         request_id,
         peer_account: receiver.root.account_id(),
         display_name: FriendDisplayName::new(signed_display_name.to_owned()).unwrap(),
-        avatar_included: false,
+        avatar_included: small_avatar.is_some(),
     };
     let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
@@ -416,7 +443,7 @@ fn request_payload_with_preview_at(
         proof,
         return_hub_card: sender.card(),
         display_name: FriendDisplayName::new(packet_display_name.to_owned()).unwrap(),
-        small_avatar: None,
+        small_avatar,
         ext: Default::default(),
     }
 }
@@ -1040,6 +1067,56 @@ fn friend_request_rejects_avatar_presence_not_bound_to_signed_event() {
         payload.validate_shape(),
         Err(FriendPayloadError::ProfilePreviewMismatch)
     );
+}
+
+/// A still JPEG container of `width` x `height` and exactly `total` bytes, a
+/// comment segment its padding: a preview's checks read the container only.
+fn padded_jpeg(width: u16, height: u16, total: usize) -> Vec<u8> {
+    let mut frame = vec![0xff, 0xc0, 0x00, 0x0b, 0x08];
+    frame.extend_from_slice(&height.to_be_bytes());
+    frame.extend_from_slice(&width.to_be_bytes());
+    frame.extend_from_slice(&[0x01, 0x01, 0x11, 0x00]);
+    let scan = [0xff, 0xda, 0x00, 0x02, 0xff, 0xd9];
+    let comment = total - 2 - 4 - frame.len() - scan.len();
+    let mut encoded = vec![0xff, 0xd8, 0xff, 0xfe];
+    encoded.extend_from_slice(&u16::try_from(comment + 2).unwrap().to_be_bytes());
+    encoded.extend(std::iter::repeat_n(0x5a, comment));
+    encoded.extend_from_slice(&frame);
+    encoded.extend_from_slice(&scan);
+    assert_eq!(encoded.len(), total);
+    encoded
+}
+
+/// Owner 2026-10-13: a request's preview is a thumbnail, a still image of at
+/// most 4,096 bytes and 96 pixels a side. A byte past it is no preview at
+/// all; a pixel past it, or bytes of no image, are refused.
+#[test]
+fn friend_request_preview_is_bounded_to_a_thumbnail() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 11);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 31);
+    let carrying = |preview: Vec<u8>| {
+        request_payload_carrying(
+            &sender,
+            &receiver,
+            Some(FriendSmallAvatar::new(preview).unwrap()),
+        )
+    };
+
+    assert_eq!(
+        carrying(padded_jpeg(96, 96, 4_096)).validate_shape(),
+        Ok(())
+    );
+    assert!(FriendSmallAvatar::new(padded_jpeg(96, 96, 4_097)).is_err());
+    for preview in [
+        padded_jpeg(97, 96, 600),
+        padded_jpeg(96, 97, 600),
+        b"no image".to_vec(),
+    ] {
+        assert_eq!(
+            carrying(preview).validate_shape(),
+            Err(FriendPayloadError::InvalidProfilePreview)
+        );
+    }
 }
 
 #[test]

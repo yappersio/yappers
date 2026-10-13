@@ -78,6 +78,7 @@ mod friend_packet_outbound;
 mod friend_private_decision;
 mod friend_request_outbound;
 mod friend_request_policy;
+mod friend_request_preview;
 mod friends;
 mod hub_card_bootstrap_import;
 mod inbox_processing_runtime;
@@ -692,6 +693,9 @@ pub struct HubApp {
             ),
         >,
     >,
+    /// Owner 2026-10-13: the previews friend requests carry, the local account's own and the
+    /// ones received ([`friend_request_preview`]).
+    request_previews: friend_request_preview::RequestPreviews,
     /// R-SYNC-3: the targets peer-governance summaries name, by closure.
     summary_targets: device_catalog::SummaryTargetCache,
     /// Plan slice FF1: the short codes this device shares, read from disk
@@ -826,6 +830,7 @@ impl HubApp {
             account_core_targets: Mutex::new(BTreeMap::new()),
             profile_banners: Mutex::new(BTreeMap::new()),
             profile_avatar_refs: Mutex::new(BTreeMap::new()),
+            request_previews: friend_request_preview::RequestPreviews::default(),
             summary_targets: device_catalog::SummaryTargetCache::default(),
             short_codes: short_codes::ShortCodeState::default(),
             app_password: app_password::AppPasswordState::default(),
