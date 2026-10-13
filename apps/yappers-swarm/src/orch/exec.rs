@@ -36,6 +36,14 @@ use crate::{config::Config, now_ms};
 const PREFETCH_FILES: usize = 3;
 const PREFETCH_MEMBERS: usize = 2;
 
+/// One file a member opens before its author leaves or is kicked.
+struct PrefetchFile {
+    nonce: String,
+    channel: String,
+    file: String,
+    sha256: String,
+}
+
 /// How an action may be retried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retry {
@@ -2190,7 +2198,9 @@ impl Exec {
     /// Before `author` leaves `space` or is kicked from it, up to
     /// [`PREFETCH_MEMBERS`] other members who stay -- never all of them, when
     /// more than one stays -- open up to [`PREFETCH_FILES`] of the author's
-    /// files there, as people who saw them would have: the Space then has
+    /// files there that their history entitles them to read
+    /// ([`super::verify::history_entitles`]: in a `from_grant` Space nothing
+    /// from before a member's join), as people who saw them would have: the Space then has
     /// holders besides the author, and the file check expects those files
     /// to stay fetchable by the members who did not open them
     /// (`file_fetch_failed`), while a file nobody opened
@@ -2226,8 +2236,15 @@ impl Exec {
         // check sees a member fetch them from the others after the removal.
         let openers = fetchers.len().saturating_sub(1).clamp(1, PREFETCH_MEMBERS);
         fetchers.truncate(openers);
-        let files: Vec<(String, String, String, String)> = {
+        // Each opener opens the author's first files its history entitles
+        // it to read: in a `from_grant` Space a member who joined later
+        // never sees what came before its join (the app hides it by
+        // design), so a fetch of those would only report the policy.
+        let per_fetcher: Vec<(String, Vec<PrefetchFile>)> = {
             let ledger = ledger::lock(&self.ledger);
+            let Some(record) = ledger.spaces.get(&space.id) else {
+                return;
+            };
             let mut items: Vec<&ItemRecord> = ledger
                 .items
                 .values()
@@ -2244,52 +2261,70 @@ impl Exec {
                 })
                 .collect();
             items.sort_by_key(|item| item.sent_at);
-            items
+            fetchers
                 .into_iter()
-                .flat_map(|item| {
-                    item.files.iter().map(|file| {
-                        (
-                            item.nonce.clone(),
-                            item.channel.clone().unwrap_or_default(),
-                            file.name.clone(),
-                            file.sha256.clone(),
-                        )
-                    })
+                .map(|account| {
+                    let files: Vec<PrefetchFile> = items
+                        .iter()
+                        .filter(|item| {
+                            item.sent_at.is_some_and(|sent| {
+                                super::verify::history_entitles(
+                                    &self.config,
+                                    record,
+                                    &account,
+                                    sent,
+                                )
+                            })
+                        })
+                        .flat_map(|item| {
+                            item.files.iter().map(|file| PrefetchFile {
+                                nonce: item.nonce.clone(),
+                                channel: item.channel.clone().unwrap_or_default(),
+                                file: file.name.clone(),
+                                sha256: file.sha256.clone(),
+                            })
+                        })
+                        .take(PREFETCH_FILES)
+                        .collect();
+                    (account, files)
                 })
-                .take(PREFETCH_FILES)
+                .filter(|(_, files)| !files.is_empty())
                 .collect()
         };
-        if files.is_empty() || fetchers.is_empty() {
+        if per_fetcher.is_empty() {
             return;
         }
         self.progress(&format!(
-            "{} member(s) open {} of {author}'s files in {} before the {kind}",
-            fetchers.len(),
-            files.len(),
+            "{} member(s) open up to {} of {author}'s files in {} they may read before the {kind}",
+            per_fetcher.len(),
+            per_fetcher
+                .iter()
+                .map(|(_, files)| files.len())
+                .max()
+                .unwrap_or(0),
             space.id
         ));
-        let items: Vec<Value> = files
-            .iter()
-            .map(|(nonce, channel, file, _)| {
-                json!({
-                    "key": format!("{nonce}/{file}"),
-                    "kind": "space",
-                    "spaceId": space_id,
-                    "channelId": channel,
-                    "nonce": nonce,
-                    "fileName": file,
-                    "timeoutMs": 60_000,
-                })
-            })
-            .collect();
         let mut tasks = tokio::task::JoinSet::new();
-        for account in fetchers {
+        for (account, files) in per_fetcher {
             let exec = Arc::clone(&exec);
-            let items = items.clone();
+            let items: Vec<Value> = files
+                .iter()
+                .map(|file| {
+                    json!({
+                        "key": format!("{}/{}", file.nonce, file.file),
+                        "kind": "space",
+                        "spaceId": space_id,
+                        "channelId": file.channel,
+                        "nonce": file.nonce,
+                        "fileName": file.file,
+                        "timeoutMs": 60_000,
+                    })
+                })
+                .collect();
             tasks.spawn(async move {
                 let Some(slot) = exec.pick_device(&account, 0, Duration::from_secs(30)).await
                 else {
-                    return (account, None, Err("bot_offline".to_owned()));
+                    return (account, None, files, Err("bot_offline".to_owned()));
                 };
                 let answer = {
                     let _permit = exec.slots.acquire().await;
@@ -2310,21 +2345,21 @@ impl Exec {
                             .unwrap_or_default()
                     })
                     .map_err(|error| error.code());
-                (account, Some(slot.id.clone()), results)
+                (account, Some(slot.id.clone()), files, results)
             });
         }
         let at = now_ms();
         let mut records = Vec::new();
         while let Some(joined) = tasks.join_next().await {
-            let Ok((account, device, results)) = joined else {
+            let Ok((account, device, files, results)) = joined else {
                 continue;
             };
-            for (index, (nonce, _, file, sha256)) in files.iter().enumerate() {
+            for (index, opened) in files.iter().enumerate() {
                 let (ok, error) = match &results {
                     Err(error) => (false, Some(error.clone())),
                     Ok(results) => match results.get(index) {
                         Some(result) if result["ok"] == true => {
-                            if result["sha256"].as_str() == Some(sha256.as_str()) {
+                            if result["sha256"].as_str() == Some(opened.sha256.as_str()) {
                                 (true, None)
                             } else {
                                 (false, Some("hash_mismatch".to_owned()))
@@ -2345,8 +2380,8 @@ impl Exec {
                     author: author.to_owned(),
                     account: account.clone(),
                     device: device.clone().unwrap_or_default(),
-                    item: nonce.clone(),
-                    file: file.clone(),
+                    item: opened.nonce.clone(),
+                    file: opened.file.clone(),
                     at,
                     ok,
                     error,

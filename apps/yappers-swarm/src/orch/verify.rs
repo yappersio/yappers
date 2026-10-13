@@ -23,8 +23,9 @@
 //!   and those within `join_grace_ms` of the join are not checked.
 //! - **Friends**: each device's accepted contacts are exactly the account's
 //!   accepted friendships (the blocked pair counts only once befriended
-//!   again); a declined request shows as ignored on the decliner's devices
-//!   (soft).
+//!   again); a declined request (ignored, then retired) shows no contact
+//!   entry on the decliner's devices, or `ignored` while its retirement is
+//!   deferred; any other state is reported (soft).
 //! - **Devices**: each device lists exactly its account's devices as active.
 //! - **Files**: every expected file that was fetched on a device hashes to
 //!   the SHA-256 of the bytes sent. A file whose author left or was kicked
@@ -254,6 +255,18 @@ fn blocked_window(ledger: &Ledger, item: &ItemRecord) -> bool {
     pair && sent + 2_000 >= start && sent <= end.saturating_add(2_000)
 }
 
+/// Whether a declined request's requester shows on the decliner's devices
+/// as the app intends: a decline is the app's IGNORE, which retires the
+/// ended pair at once (`hub-app` `FriendPrivateDecisionAuthoring::ignore`,
+/// then `retire_ended_best_effort`), and a retired peer has no contact entry
+/// at all (the desktop's `assert_retired_ignored`: the contacts list is
+/// empty). An `ignored` entry is the same decision whose retirement was
+/// deferred (best effort: the signed history stays), so it passes too;
+/// anything else (`pending`, `accepted`, `blocked`) did not take the decline.
+fn decline_shown_as_intended(state: Option<&Value>) -> bool {
+    state.is_none_or(|state| *state == "ignored")
+}
+
 /// Space membership of `account` at the end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Membership {
@@ -275,6 +288,25 @@ fn membership(space: &SpaceRecord, account: &str) -> Membership {
     } else {
         Membership::Never
     }
+}
+
+/// Whether `account`, a member of `space`, may read a message sent there at
+/// `sent_at` under the Space's history policy, so that its device showing
+/// it (or fetching its files) is expected: always in an `all_retained`
+/// Space and for the owner; in a `from_grant` one only what was sent at
+/// least `verify.join_grace_ms` after its join (earlier messages are hidden
+/// from it by design, those within the grace are not judged either way;
+/// see [`space_expect`]).
+#[must_use]
+pub fn history_entitles(config: &Config, space: &SpaceRecord, account: &str, sent_at: u64) -> bool {
+    if space.owner == account || space.history != "from_grant" {
+        return true;
+    }
+    space
+        .members
+        .get(account)
+        .and_then(|member| member.joined_at)
+        .is_some_and(|joined| sent_at >= joined + config.verify.join_grace_ms)
 }
 
 fn space_expect(config: &Config, space: &SpaceRecord, item: &ItemRecord, account: &str) -> Expect {
@@ -531,7 +563,7 @@ pub fn verify(
                 .iter()
                 .find(|contact| contact["accountId"] == requester.as_str())
                 .map(|contact| contact["state"].clone());
-            if state.as_ref().is_none_or(|state| *state != "ignored") {
+            if !decline_shown_as_intended(state.as_ref()) {
                 result.find(
                     "decline_state",
                     false,
@@ -539,7 +571,7 @@ pub fn verify(
                     account,
                     None,
                     format!(
-                        "declined request from {} shows as {state:?}",
+                        "declined request from {} shows as {state:?} (a retired decline shows no entry, one whose retirement waits shows `ignored`)",
                         record.requester
                     ),
                 );
@@ -2078,4 +2110,58 @@ pub fn attachment_plan(
         }
     }
     plan
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::orch::ledger::MemberRecord;
+
+    #[test]
+    fn a_declined_request_shows_retired_or_ignored() {
+        assert!(decline_shown_as_intended(None));
+        assert!(decline_shown_as_intended(Some(&json!("ignored"))));
+        for state in ["pending", "accepted", "blocked"] {
+            assert!(!decline_shown_as_intended(Some(&json!(state))), "{state}");
+        }
+    }
+
+    #[test]
+    fn history_entitles_only_what_follows_a_from_grant_join() {
+        let config = Config::smoke();
+        let grace = config.verify.join_grace_ms;
+        let mut space = SpaceRecord {
+            plan_id: "s1".to_owned(),
+            owner: "a04".to_owned(),
+            history: "from_grant".to_owned(),
+            ..SpaceRecord::default()
+        };
+        space.members.insert(
+            "a00".to_owned(),
+            MemberRecord {
+                account: "a00".to_owned(),
+                started_at: Some(100_000),
+                joined_at: Some(100_500),
+                ..MemberRecord::default()
+            },
+        );
+        // Before the join (seed 2's sm0031, 200 s before a00 joined), and
+        // within the grace after it: not the member's to read.
+        assert!(!history_entitles(&config, &space, "a00", 20_000));
+        assert!(!history_entitles(
+            &config,
+            &space,
+            "a00",
+            100_500 + grace - 1
+        ));
+        assert!(history_entitles(&config, &space, "a00", 100_500 + grace));
+        // The owner reads everything; a member that never joined nothing.
+        assert!(history_entitles(&config, &space, "a04", 1));
+        assert!(!history_entitles(&config, &space, "a09", 500_000));
+        // An all_retained Space shows its whole history to every member.
+        space.history = "all_retained".to_owned();
+        assert!(history_entitles(&config, &space, "a00", 20_000));
+    }
 }
