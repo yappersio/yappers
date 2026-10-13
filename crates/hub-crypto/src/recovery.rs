@@ -2,13 +2,12 @@
 
 use hub_core::{
     codec::{ExtensionRegion, encode_canonical_body},
-    recovery::{RecoveryClaimBody, RecoveryProbeBody},
+    recovery::RecoveryProbeBody,
     wire::{RecoveryCapability, RecoveryProof},
 };
 
 use crate::CryptoError;
 
-const RECOVERY_PROOF_DOMAIN: &[u8] = b"hub.account-recovery-proof.v1";
 const RECOVERY_PROBE_PROOF_DOMAIN: &[u8] = b"hub.account-recovery-probe-proof.v1";
 
 pub(crate) fn recovery_read_signing_bytes(
@@ -40,19 +39,6 @@ pub fn verify_recovery_read(
     )
 }
 
-pub fn create_recovery_proof(
-    capability: RecoveryCapability,
-    body: &RecoveryClaimBody,
-) -> Result<RecoveryProof, CryptoError> {
-    let encoded = encode_canonical_body(body).map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let mut input = Vec::with_capacity(RECOVERY_PROOF_DOMAIN.len() + encoded.len());
-    input.extend_from_slice(RECOVERY_PROOF_DOMAIN);
-    input.extend_from_slice(&encoded);
-    Ok(RecoveryProof::from_bytes(
-        *blake3::keyed_hash(capability.as_bytes(), &input).as_bytes(),
-    ))
-}
-
 pub fn create_recovery_probe_proof(
     capability: RecoveryCapability,
     body: &RecoveryProbeBody,
@@ -66,14 +52,6 @@ pub fn verify_recovery_probe_proof(
     proof: RecoveryProof,
 ) -> Result<(), CryptoError> {
     verify_proof(create_recovery_probe_proof(capability, body)?, proof)
-}
-
-pub fn verify_recovery_proof(
-    capability: RecoveryCapability,
-    body: &RecoveryClaimBody,
-    proof: RecoveryProof,
-) -> Result<(), CryptoError> {
-    verify_proof(create_recovery_proof(capability, body)?, proof)
 }
 
 fn create_proof(

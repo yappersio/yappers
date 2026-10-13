@@ -1,12 +1,12 @@
 //! AS-7 row 3, TH-14 (`docs/design/protocol-guarantees.md`): the account-recovery
-//! responders refuse a malicious claimant with no effect. Over real `LocalOnly`
+//! responder refuses a malicious claimant with no effect. Over real `LocalOnly`
 //! endpoints, a client that holds the account's recovery material (or not) speaks
-//! `/hub/account-recovery/1` and `/2` to a seeded device's protocol server: a probe
-//! proved with the wrong capability, a probe naming another endpoint than its TLS
-//! peer, a claim whose AUTHORIZE names another endpoint than its TLS peer, a claim
-//! carrying an operation without a valid root signature, and (`/2`) a claim header
-//! declaring more operations than the paging cap. Each exchange ends without the responder's answer, and the
-//! responder's governance is unchanged.
+//! `/hub/account-recovery/2` to a seeded device's protocol server: a probe proved
+//! with the wrong capability, a probe naming another endpoint than its TLS peer, a
+//! claim whose AUTHORIZE names another endpoint than its TLS peer, a claim carrying
+//! an operation without a valid root signature, and a claim header declaring more
+//! operations than the paging cap. Each exchange ends without the responder's
+//! answer, and the responder's governance is unchanged.
 
 use std::time::Duration;
 
@@ -19,7 +19,7 @@ use hub_core::{
     wire::{Ed25519Signature, RecoveryCapability},
 };
 use hub_crypto::{AccountMnemonic, create_recovery_claim_header_fields_proof};
-use hub_net::{EndpointConfig, EndpointMode, read_wire_body, write_wire_body};
+use hub_net::{EndpointConfig, EndpointMode};
 use iroh::SecretKey;
 
 use super::*;
@@ -106,44 +106,6 @@ fn unsigned_context(context: &AccountRecoveryContext) -> AccountRecoveryContext 
     signature[0] ^= 0xff;
     tampered.governance[0].signature = Ed25519Signature::from_bytes(signature);
     tampered
-}
-
-/// `/1`: sends `probe`, then -- when the responder answers -- `claim` for its
-/// nonce, and reports whether the responder ended the exchange cleanly.
-async fn legacy_exchange(
-    from: &IrohEndpoint,
-    to: IrohEndpointAddr,
-    probe: RecoveryProbe,
-    claim: impl FnOnce(IrohEndpointId, [u8; 32]) -> RecoveryClaim,
-) -> bool {
-    let limits = ProtocolLimits::for_protocol(HubProtocol::AccountRecovery);
-    let connection = HubDialer::new(HubProtocol::AccountRecovery)
-        .connect(from, to)
-        .await
-        .unwrap();
-    let local = IrohEndpointId::from_bytes(*from.id().as_bytes());
-    let mut stream = connection.open_bi().await.unwrap();
-    let nonce = probe.body.nonce;
-    write_wire_body(stream.send_mut(), &probe, limits.frame_write_timeout)
-        .await
-        .unwrap();
-    let answered: Result<RecoveryClaim, _> =
-        read_wire_body(stream.recv_mut(), limits.frame_read_timeout).await;
-    if answered.is_err() {
-        return false;
-    }
-    if write_wire_body(
-        stream.send_mut(),
-        &claim(local, nonce),
-        limits.frame_write_timeout,
-    )
-    .await
-    .is_err()
-        || stream.finish_request().is_err()
-    {
-        return false;
-    }
-    stream.require_response_end(EXCHANGE_TIMEOUT).await.is_ok()
 }
 
 /// What a malicious `/2` client sends after reading the responder's claim.
@@ -296,11 +258,6 @@ async fn recovery_probes_with_a_bad_mac_or_a_foreign_endpoint_are_refused_withou
     let foreign = IrohEndpointId::from_bytes([0x42; 32]);
     let wrong_capability = RecoveryCapability::from_bytes([0x55; 32]);
     let good_capability = context.material.capability();
-    let honest_claim = |local: IrohEndpointId, nonce: [u8; 32]| {
-        context
-            .claim(RecoveryClaimKind::Request, local, nonce)
-            .unwrap()
-    };
 
     for (case, probe) in [
         ("bad MAC", probe_with(context, own, wrong_capability)),
@@ -309,10 +266,6 @@ async fn recovery_probes_with_a_bad_mac_or_a_foreign_endpoint_are_refused_withou
             probe_with(context, foreign, good_capability),
         ),
     ] {
-        assert!(
-            !legacy_exchange(from, to.clone(), probe.clone(), honest_claim).await,
-            "/1 refuses a probe with a {case}"
-        );
         assert!(
             !paged_exchange(
                 &accounts.claimant,
@@ -342,15 +295,6 @@ async fn recovery_claims_with_a_foreign_authorize_endpoint_or_no_root_signature_
     let stranger = stranger_endpoint().await;
     let stranger_id = IrohEndpointId::from_bytes(*stranger.id().as_bytes());
     let probe = probe_with(context, stranger_id, good_capability);
-    let claim = |local: IrohEndpointId, nonce: [u8; 32]| {
-        context
-            .claim(RecoveryClaimKind::Request, local, nonce)
-            .unwrap()
-    };
-    assert!(
-        !legacy_exchange(&stranger, to.clone(), probe.clone(), claim).await,
-        "/1 refuses a claim whose AUTHORIZE endpoint is not its TLS peer"
-    );
     assert!(
         !paged_exchange(
             &accounts.claimant,
@@ -374,15 +318,6 @@ async fn recovery_claims_with_a_foreign_authorize_endpoint_or_no_root_signature_
     let own = accounts.claimant_endpoint_id();
     let tampered = unsigned_context(context);
     let probe = probe_with(context, own, good_capability);
-    let claim = |local: IrohEndpointId, nonce: [u8; 32]| {
-        tampered
-            .claim(RecoveryClaimKind::Request, local, nonce)
-            .unwrap()
-    };
-    assert!(
-        !legacy_exchange(from, to.clone(), probe.clone(), claim).await,
-        "/1 refuses a claim without a valid root signature"
-    );
     assert!(
         !paged_exchange(
             &accounts.claimant,

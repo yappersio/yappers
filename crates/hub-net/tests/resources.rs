@@ -223,7 +223,6 @@ async fn one_peer_holding_its_streams_never_blocks_another_peers_stream() {
         HubProtocol::DeviceCatalog,
         HubProtocol::PeerGovernance,
         HubProtocol::ManifestRefresh,
-        HubProtocol::AccountRecovery,
         HubProtocol::AccountRecoveryPaged,
         HubProtocol::ProfilePhoto,
         HubProtocol::AccountBackup,

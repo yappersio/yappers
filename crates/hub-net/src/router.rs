@@ -7,10 +7,10 @@ use std::{
 };
 
 use hub_core::{
-    ALPN_ACCOUNT_BACKUP, ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG,
-    ALPN_DEVICE_SYNC, ALPN_DM_HISTORY, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO,
-    ALPN_MAILBOX, ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_PROFILE_PHOTO,
-    ALPN_ROOM_SCOPED_PREVIEW, ALPN_ROOM_SCOPED_SESSION, ALPN_VOICE_LINK,
+    ALPN_ACCOUNT_BACKUP, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_DM_HISTORY,
+    ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
+    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_PROFILE_PHOTO, ALPN_ROOM_SCOPED_PREVIEW,
+    ALPN_ROOM_SCOPED_SESSION, ALPN_VOICE_LINK,
 };
 use iroh::{
     Endpoint,
@@ -236,7 +236,8 @@ impl KnownPeerEndpoints {
 ///
 /// The retired legacy room protocols (room live, sync, join, bootstrap,
 /// sibling bootstrap, terminal governance and its acceptance, and Space blob
-/// preflight) have no variant; their ALPNs stay reserved and are never reused.
+/// preflight) and the unpaged account recovery `/1` have no variant; their
+/// ALPNs stay reserved and are never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HubProtocol {
     FriendRequest,
@@ -250,7 +251,6 @@ pub enum HubProtocol {
     ManifestRefresh,
     ByteStream,
     LiveAudio,
-    AccountRecovery,
     AccountRecoveryPaged,
     FriendRecovery,
     RestoreRendezvous,
@@ -260,7 +260,7 @@ pub enum HubProtocol {
 
 impl HubProtocol {
     /// Every Hub protocol.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 16] = [
         Self::FriendRequest,
         Self::FriendPacket,
         Self::DeviceSync,
@@ -272,7 +272,6 @@ impl HubProtocol {
         Self::ManifestRefresh,
         Self::ByteStream,
         Self::LiveAudio,
-        Self::AccountRecovery,
         Self::AccountRecoveryPaged,
         Self::FriendRecovery,
         Self::RestoreRendezvous,
@@ -294,7 +293,6 @@ impl HubProtocol {
             Self::ManifestRefresh => ALPN_MANIFEST_REFRESH,
             Self::ByteStream => ALPN_BYTE_STREAM,
             Self::LiveAudio => ALPN_LIVE_AUDIO,
-            Self::AccountRecovery => ALPN_ACCOUNT_RECOVERY,
             Self::AccountRecoveryPaged => hub_core::ALPN_ACCOUNT_RECOVERY_PAGED,
             Self::FriendRecovery => hub_core::ALPN_FRIEND_RECOVERY,
             Self::RestoreRendezvous => hub_core::ALPN_RESTORE_RENDEZVOUS,
@@ -317,7 +315,6 @@ impl HubProtocol {
             Self::ManifestRefresh => "manifest-refresh",
             Self::ByteStream => "byte-stream",
             Self::LiveAudio => "live-audio",
-            Self::AccountRecovery => "account-recovery",
             Self::AccountRecoveryPaged => "account-recovery-paged",
             Self::FriendRecovery => "friend-recovery",
             Self::RestoreRendezvous => "restore-rendezvous",
