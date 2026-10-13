@@ -114,7 +114,7 @@ impl RingLoadError<AdmissionError> {
     const fn on(side: RingStale, error: AdmissionError) -> Self {
         let stale = match error {
             AdmissionError::Changed => Some(side),
-            AdmissionError::Unavailable | AdmissionError::RoomScopeUnsupported => None,
+            AdmissionError::Unavailable => None,
         };
         Self { error, stale }
     }
@@ -546,9 +546,7 @@ pub(crate) fn dm_call_ring_targets(
 ) -> Result<Vec<ActiveDeviceEntry>, RingTargetsError> {
     let targets_error = |error| match error {
         AdmissionError::Unavailable => RingTargetsError::Unavailable,
-        AdmissionError::Changed | AdmissionError::RoomScopeUnsupported => {
-            RingTargetsError::NotAContact
-        }
+        AdmissionError::Changed => RingTargetsError::NotAContact,
     };
     let (local_checkpoint, _) =
         current_local_authority(app, local_account_id).map_err(targets_error)?;

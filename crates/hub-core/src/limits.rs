@@ -103,16 +103,38 @@ pub const PAYLOAD_AEAD_TAG_BYTES: usize = 16;
 /// `ACCOUNT_OPERATION_BODY_BYTES`) = 66,092.
 pub const SIGNED_OP_DOMAIN_PAYLOAD_BYTES: usize =
     1 + 3 + 1 + ACCOUNT_OPERATION_CAUSAL_REFS * 32 + 3 + ACCOUNT_OPERATION_BODY_BYTES;
-/// The largest account operation body, a maximal `ProfileSet`: version (1), revision (10), 32
-/// profile parents (1 + 32 * 32), display name (2 + 128), about and status (1 + 2 + 4,096 each),
-/// small avatar (1 + 3 + `PROFILE_SMALL_AVATAR_BYTES`) and banner (1 + 1 + 40), 64,548 bytes,
-/// then its extension region (`PROFILE_EXTENSION_BYTES`) = 65,060.
+/// The account operation body budget, 64,548 bytes and an extension region
+/// (`PROFILE_EXTENSION_BYTES`) = 65,060. A maximal `ProfileSet` core is 9,406 of them: version
+/// (1), revision (10), 32 profile parents (1 + 32 * 32), display name (2 + 128), about and status
+/// (1 + 2 + 4,096 each) and banner (1 + 1 + 40); an `ACCOUNT_CHECKPOINT` fits as well. The
+/// 55,142 bytes the retired inline photo held (1 + 3 + `PROFILE_SMALL_AVATAR_BYTES`) stay in the
+/// budget: `SIGNED_OP_DOMAIN_PAYLOAD_BYTES`, which this sizes, also bounds governance action
+/// payloads, private relationship policies and stored relationship-lane bodies.
 pub const ACCOUNT_OPERATION_BODY_BYTES: usize = 64_548 + PROFILE_EXTENSION_BYTES;
 pub const PROFILE_SMALL_AVATAR_BYTES: usize = 55_138;
 /// Test round 1, T9: the most pixels a small profile photo may have a side
 /// (`crate::profile_avatar`).
 pub const PROFILE_SMALL_AVATAR_MAX_DIMENSION: u32 = 512;
-pub const PROFILE_CARD_BYTES: usize = 64 * 1024;
+/// Exact maximum canonical `ProfileCard`: version (1), signature (64), then its unsigned body:
+/// version (1), account and manifest ids (32 each), manifest generation (u32 varint, 5),
+/// signer device id (32), its generation (5) and public key (32), profile revision (u64 varint,
+/// 10), display name (2 + 128), about and status (1 + 2 + 4,096 each), issue time (10) and its
+/// extension region (`PROFILE_EXTENSION_BYTES`) = 8,552 + 512 = 9,064. The unsigned body alone
+/// is 65 bytes less.
+pub const PROFILE_CARD_BYTES: usize = 1
+    + 64
+    + 1
+    + 32
+    + 32
+    + 5
+    + 32
+    + 5
+    + 32
+    + 10
+    + (2 + DISPLAY_NAME_BYTES)
+    + 2 * (1 + 2 + ABOUT_STATUS_BYTES)
+    + 10
+    + PROFILE_EXTENSION_BYTES;
 /// C25: the longest built-in backdrop key a profile's banner may name
 /// (`crate::domain::ProfileBannerKey`).
 pub const PROFILE_BANNER_KEY_BYTES: usize = 40;
@@ -139,7 +161,6 @@ pub const DEVICE_CATALOG_BODY_BYTES: usize = 262_144;
 pub const PEER_GOVERNANCE_BODY_BYTES: usize = 262_144;
 pub const MANIFEST_REFRESH_BODY_BYTES: usize = 262_144;
 pub const ROOM_CONTROL_BODY_BYTES: usize = 262_144;
-pub const ROOM_GENESIS_BODY_BYTES: usize = 2_048;
 pub const ROOM_NAME_BYTES: usize = 128;
 pub const ROOM_OPERATION_BODY_BYTES: usize = 65_536;
 pub const SIGNED_ROOM_OPERATION_BYTES: usize = 67_584;
@@ -279,30 +300,6 @@ pub const ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES: usize = 2;
 /// join policy's codes above) = 1 + 1 = 2. Every valid encoding is exactly
 /// this size, not merely bounded by it.
 pub const ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES: usize = 2;
-/// ADR 0055 plan slice S46a (decision 95): bound on the sealed channel epoch
-/// key grants one writer-lane `KEYS_SEALED` operation carries for a single
-/// epoch. A channel with more devices to seal one epoch to than this sees
-/// more than one `KEYS_SEALED` operation
-/// (`hub_app::scoped_room::authoring::group_and_chunk_epoch_key_grants`).
-pub const ROOM_SCOPED_KEYS_SEALED_GRANTS: usize = 128;
-/// Exact maximum canonical `KEYS_SEALED` writer-lane action (ADR 0055 plan
-/// slice S46a): V1 byte + one-byte Postcard varint action kind (4) + 32-byte
-/// epoch id + two-byte Postcard varint length prefix
-/// (`ROOM_SCOPED_KEYS_SEALED_GRANTS`, 128, is the first two-byte varint) for
-/// up to that many maximal `ChannelEpochKeyGrant`s
-/// (`CHANNEL_EPOCH_KEY_GRANT_BYTES`, 455 each) = 1 + 1 + 32 + 2 + 128 * 455 =
-/// 58,276.
-pub const ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES: usize = 1
-    + 1
-    + 32
-    + 2
-    + ROOM_SCOPED_KEYS_SEALED_GRANTS
-        * crate::channel_epoch_key_grant::CHANNEL_EPOCH_KEY_GRANT_BYTES;
-const _: () = assert!(
-    ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES + SMALL_EXTENSION_BYTES
-        <= ROOM_OPERATION_BODY_BYTES,
-    "a KEYS_SEALED action must fit one scoped operation's body"
-);
 /// P-KEY-BUNDLE (P-DEVICE-CAP's peer rule): the most devices of one account a compact sealed
 /// key group holds, inline or in a key bundle: the account's most recently authorized ones.
 pub const KEY_GRANT_DEVICES_PER_ACCOUNT: usize = 5;
@@ -883,8 +880,10 @@ pub const ROOM_SCOPED_SESSION_FRAME_KIND_BYTES: usize =
 /// P-KEY-BUNDLE: the most parts one `KeyBundleFetch` asks for: the header and the asker's own
 /// chunk, and room for a later build's wider ask.
 pub const ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS: usize = 8;
-/// Minimum framed legacy stub entry is 4 + 77 bytes. A v2 page fits fewer.
-pub const CHECKPOINT_STUB_DETAILS_PER_PAGE: usize = 64 * 1024 / 81;
+/// The most stubs one checkpoint page holds: the smallest stub entry is 85 bytes (its tag,
+/// operation id, chain, sequence, newest-loss count, depth and body bytes, no newest loss), 89
+/// framed behind its 4-byte length, and a page of several entries holds at most 64 KiB of them.
+pub const CHECKPOINT_STUB_DETAILS_PER_PAGE: usize = 64 * 1024 / (4 + 85);
 const _: () = assert!(
     64 * 1024 + 32 * 32 + CHECKPOINT_STUB_DETAILS_PER_PAGE * 256 + 128
         <= ROOM_SCOPED_SESSION_FRAME_KIND_BYTES,
@@ -1431,7 +1430,6 @@ pub const CONTENT_METADATA_PLAINTEXT_BYTES: usize = 1_024;
 pub const CONTENT_METADATA_CIPHERTEXT_BYTES: usize =
     CONTENT_METADATA_PLAINTEXT_BYTES + PAYLOAD_AEAD_TAG_BYTES;
 pub const CONTENT_PROVIDER_HINTS: usize = 8;
-pub const CONTENT_PROVIDER_CLAIM_TTL_MS: u64 = 24 * 60 * 60_000;
 pub const STREAM_CONTROL_BODY_BYTES: usize = 8_192;
 pub const STREAM_RESUME_CAPABILITY_BODY_BYTES: usize = 2_048;
 pub const STREAM_SESSION_HELLO_BODY_BYTES: usize = 1_024;
@@ -1515,7 +1513,6 @@ const _: () = assert!(
     "an account checkpoint must fit an account operation body"
 );
 pub const TRUSTED_SOURCE_HEADS: usize = 100_000;
-pub const CONTACT_VIEWS: usize = 10_000;
 pub const ENDPOINT_DIRECT_ADDRESSES: usize = 8;
 pub const RELAY_URLS: usize = 4;
 pub const SYNC_OFFER_DOCUMENTS: usize = 256;
@@ -1683,9 +1680,6 @@ pub const FRIEND_CODE_ZBASE32_CHARS: usize = 31;
 pub const FRIEND_CODE_VISIBLE_CHARS: usize = 43;
 
 /// Maximum canonical body size accepted for a registered message type.
-///
-/// The retired legacy room message types keep their reserved codes but bound
-/// their bodies to zero bytes, so nothing non-empty is signed under them.
 #[must_use]
 pub const fn max_body_bytes(message_type: MessageType) -> usize {
     match message_type {
@@ -1730,12 +1724,5 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::ProfilePhotoResponse => {
             crate::profile_photo::PROFILE_PHOTO_RESPONSE_BODY_BYTES
         }
-        MessageType::RoomSession
-        | MessageType::RoomLive
-        | MessageType::RoomBootstrap
-        | MessageType::RoomSiblingSession
-        | MessageType::RoomSiblingBootstrap
-        | MessageType::RoomTerminalGovernance
-        | MessageType::SpaceBlobPreflight => 0,
     }
 }

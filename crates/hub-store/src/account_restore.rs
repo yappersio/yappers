@@ -571,7 +571,7 @@ impl Store {
         let payload = hub_core::codec::decode_canonical_body::<
             hub_core::governance::DeviceAuthorizedPayload,
         >(authorization.unsigned.id_body.action_payload.as_slice())
-        .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair authorization shape"))?;
+        .map_err(|_| StoreError::IdentityInitCorrupt("root reconciliation authorization shape"))?;
         if authorization.unsigned.id_body.account_id != account
             || authorization.unsigned.id_body.action_kind
                 != hub_core::wire::GovernanceActionKind::AUTHORIZE
@@ -583,30 +583,30 @@ impl Store {
             || payload.mailbox_inbox_id != history.snapshot.manifest.id_body.mailbox_inbox_id
         {
             return Err(StoreError::IdentityInitCorrupt(
-                "legacy repair credential mismatch",
+                "root reconciliation credential mismatch",
             ));
         }
         let mut write = self.database().begin_write()?;
         write.set_durability(redb::Durability::Immediate)?;
         write.set_two_phase_commit(true);
         let local = crate::governance::snapshot_in_write(&write, account)
-            .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair local history"))?;
+            .map_err(|_| StoreError::IdentityInitCorrupt("root reconciliation local history"))?;
         let mut union = std::collections::BTreeMap::new();
         for op in local.operations.iter().chain(history.governance.iter()) {
             if let Some(old) = union.insert(op.unsigned.governance_op_id, op.clone()) {
                 if old != *op {
                     return Err(StoreError::IdentityInitCorrupt(
-                        "legacy repair history collision",
+                        "root reconciliation history collision",
                     ));
                 }
             }
         }
         let mut operations: Vec<_> = union.into_values().collect();
         let before = hub_viewbase::validate_complete_governance(account, &operations)
-            .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair incomplete union"))?;
+            .map_err(|_| StoreError::IdentityInitCorrupt("root reconciliation incomplete union"))?;
         let before_authority = before
             .authority_snapshot()
-            .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair union authority"))?;
+            .map_err(|_| StoreError::IdentityInitCorrupt("root reconciliation union authority"))?;
         if !before_authority
             .manifest()
             .id_body
@@ -622,12 +622,14 @@ impl Store {
             })
         {
             return Err(StoreError::IdentityInitCorrupt(
-                "legacy repair cannot resurrect or replace current device authority",
+                "root reconciliation cannot resurrect or replace current device authority",
             ));
         }
         let heads =
             hub_core::governance::GovernanceRefs::new(before.reduction().governance_heads.clone())
-                .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair union frontier"))?;
+                .map_err(|_| {
+                    StoreError::IdentityInitCorrupt("root reconciliation union frontier")
+                })?;
         let height = operations
             .iter()
             .map(|op| op.unsigned.id_body.logical_height)
@@ -639,12 +641,12 @@ impl Store {
             || authorization.unsigned.id_body.logical_height != height
         {
             return Err(StoreError::IdentityInitCorrupt(
-                "legacy repair is not exact union descendant",
+                "root reconciliation is not exact union descendant",
             ));
         }
         operations.push(authorization.clone());
         let complete = hub_viewbase::validate_complete_governance(account, &operations)
-            .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair child history"))?;
+            .map_err(|_| StoreError::IdentityInitCorrupt("root reconciliation child history"))?;
         if !complete
             .reduction()
             .accepted
@@ -652,18 +654,18 @@ impl Store {
             .any(|op| op.governance_op_id == authorization.unsigned.governance_op_id)
         {
             return Err(StoreError::IdentityInitCorrupt(
-                "legacy repair child ineffective",
+                "root reconciliation child ineffective",
             ));
         }
         let manifest = complete
             .authority_snapshot()
-            .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair child authority"))?
+            .map_err(|_| StoreError::IdentityInitCorrupt("root reconciliation child authority"))?
             .manifest()
             .clone();
         let mut catalog = hub_viewbase::ManifestCatalog::new();
         catalog
             .validate_and_insert(&manifest, &operations)
-            .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair manifest proof"))?;
+            .map_err(|_| StoreError::IdentityInitCorrupt("root reconciliation manifest proof"))?;
         let trusted = catalog
             .validated_manifest(manifest.manifest_id)
             .ok_or(StoreError::IdentityInitConflict)?;
@@ -672,19 +674,22 @@ impl Store {
             &operations,
             manifest.id_body.governance_heads.as_slice(),
         )
-        .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair closure commit"))?;
+        .map_err(|_| StoreError::IdentityInitCorrupt("root reconciliation closure commit"))?;
         for validated in [&history.manifest, &trusted] {
-            let prepared = crate::manifest::prepare_trusted_in_write(&write, validated)
-                .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair manifest prepare"))?;
-            crate::manifest::apply_prepared_trusted_in_write(&write, &prepared)
-                .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair manifest commit"))?;
+            let prepared =
+                crate::manifest::prepare_trusted_in_write(&write, validated).map_err(|_| {
+                    StoreError::IdentityInitCorrupt("root reconciliation manifest prepare")
+                })?;
+            crate::manifest::apply_prepared_trusted_in_write(&write, &prepared).map_err(|_| {
+                StoreError::IdentityInitCorrupt("root reconciliation manifest commit")
+            })?;
         }
         crate::hub_card::local_route::seed_recovery_route_floor_in_write(
             &write,
             &history.manifest,
             &history.card,
         )
-        .map_err(|_| StoreError::IdentityInitCorrupt("legacy repair mailbox floor"))?;
+        .map_err(|_| StoreError::IdentityInitCorrupt("root reconciliation mailbox floor"))?;
         write.commit()?;
         Ok(manifest)
     }

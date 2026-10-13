@@ -10,7 +10,7 @@ use hub_core::{
     frame::decode_frame,
     friend_code::FriendCode,
     governance::{
-        DeviceAuthorizedPayload, DeviceRevokedPayload, DocumentIdBody, GovernanceOpIdBody,
+        DeviceAuthorizedPayload, DeviceRevokedWithLanesPayload, DocumentIdBody, GovernanceOpIdBody,
         OperationIdBody, GovernanceEnvelope, GovernanceUnsigned, ScopeIdBody,
         SignedOpUnsigned, SignedOp,
     },
@@ -44,7 +44,7 @@ fn exercise(data: &[u8]) {
     decode_body::<PairingBody>(data);
     decode_body::<MailboxCommand>(data);
     decode_body::<DeviceAuthorizedPayload>(data);
-    decode_body::<DeviceRevokedPayload>(data);
+    decode_body::<DeviceRevokedWithLanesPayload>(data);
     decode_body::<GovernanceOpIdBody>(data);
     decode_body::<GovernanceUnsigned>(data);
     decode_body::<GovernanceEnvelope>(data);

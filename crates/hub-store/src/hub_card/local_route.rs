@@ -68,7 +68,7 @@ pub(crate) fn seed_restored_route_in_write(
     Ok(())
 }
 
-/// An initialized legacy restore may already have a fresh-root route. The
+/// An initialized Root's reconciliation may already have a fresh-root route. The
 /// authenticated historical route supplies its preserved account inbox; a
 /// strictly newer local mailbox epoch is never rolled back.
 pub(crate) fn seed_recovery_route_floor_in_write(

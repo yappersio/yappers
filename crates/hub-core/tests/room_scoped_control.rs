@@ -1129,9 +1129,16 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     // OWNERSHIP_TRANSFERRED since plan slice S38; 36-38 are the word filter
     // and its approvals since test round 1, T34; 39 is the first unassigned
     // code.
-    for code in [0, 17, 39, u16::MAX] {
-        assert!(RoomScopedControlKind::from_code(code).is_err());
+    for code in [0, 39, u16::MAX] {
+        assert!(matches!(
+            RoomScopedControlKind::from_code(code),
+            Err(RoomScopedControlShapeError::UnknownKind(unknown)) if unknown == code
+        ));
     }
+    assert!(matches!(
+        RoomScopedControlKind::from_code(17),
+        Err(RoomScopedControlShapeError::ReservedKind(17))
+    ));
     // 3 is MEMBER_LEFT since ADR 0055 owner decision 28.
     for code in [0, 4, u16::MAX] {
         assert!(RoomScopedDenialKind::from_code(code).is_err());
@@ -1740,23 +1747,30 @@ fn space_join_policy_set_rejects_unknown_policy_codes() {
 fn space_join_policy_set_kind_code_is_sixteen() {
     // Code 17 was still unassigned when this probe was written for S25a; it
     // was CHANNEL_KEY_EPOCH_SEALED from plan slice S27b1 until S46a retired
-    // it -- see `retired_channel_key_epoch_sealed_code_seventeen_is_refused`.
+    // it -- see `retired_channel_key_epoch_sealed_code_seventeen_is_reserved`.
     assert_eq!(RoomScopedControlKind::SPACE_JOIN_POLICY_SET.code(), 16);
     assert!(RoomScopedControlKind::from_code(16).is_ok());
 }
 
 // ADR 0055 plan slice S46a (decision 95): sealed epoch keys travel in the
-// sealer's writer lane (`KEYS_SEALED`, see `room_scoped_writer.rs`), and
+// sealer's writer lane (`KEYS_SEALED_V2`, see `room_scoped_writer.rs`), and
 // the control code that carried them before is reserved.
 
 #[test]
-fn retired_channel_key_epoch_sealed_code_seventeen_is_unknown() {
+fn retired_channel_key_epoch_sealed_code_seventeen_is_reserved() {
+    assert_eq!(RoomScopedControlKind::RESERVED, &[17]);
+    assert!(RoomScopedControlKind::is_reserved(17));
+    for code in [16, 18] {
+        assert!(!RoomScopedControlKind::is_reserved(code));
+    }
     assert!(matches!(
         RoomScopedControlKind::from_code(17),
-        Err(RoomScopedControlShapeError::UnknownKind(17))
+        Err(RoomScopedControlShapeError::ReservedKind(17))
     ));
-    // A control envelope naming 17, however well formed its body, decodes to
-    // no action: the kind is the envelope's second field, after its version.
+    assert!(postcard::from_bytes::<RoomScopedControlKind>(&[17]).is_err());
+    // A control envelope naming 17, however well formed its body, is refused
+    // as malformed, never read as a newer build's unknown action: the kind is
+    // the envelope's second field, after its version.
     let action = RoomScopedControlAction::space_join_policy_set(&RoomSpaceJoinPolicySetAction {
         version: WireVersion::new(),
         policy: RoomScopedJoinPolicy::OPEN,
@@ -1766,11 +1780,9 @@ fn retired_channel_key_epoch_sealed_code_seventeen_is_unknown() {
     let mut bytes = encode_canonical_body(&action).unwrap();
     assert_eq!(bytes[1], 16);
     bytes[1] = 17;
-    let wrapper = decode_canonical_body::<RoomScopedControlAction>(&bytes).unwrap();
-    assert!(matches!(
-        wrapper.decode(),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(17)))
-    ));
+    let decoded = decode_canonical_body::<RoomScopedControlAction>(&bytes);
+    assert!(decoded.is_err());
+    assert!(!matches!(decoded, Err(CanonicalWireError::Unknown(_))));
 }
 
 // ADR 0055 plan slice S33a, owner decision 30: roles and the system Admin
@@ -2147,9 +2159,9 @@ fn role_and_admin_controls_reject_malformed_shapes() {
     let mut trailing = defined.clone();
     trailing.push(0);
     assert!(decode_canonical_body::<RoomRoleDefinedAction>(&trailing).is_err());
-    // Cut before its frozen look ends, a body reads the missing fields as empty
-    // (P-FORWARD-COMPAT D5); cut into its core fields -- here inside the name -- it still
+    // Cut before its look ends, or into its core fields -- here inside the name -- a body
     // fails.
+    assert!(decode_canonical_body::<RoomRoleDefinedAction>(&defined[..defined.len() - 1]).is_err());
     let inside_the_name = 1 + 1 + "Moderators".len() - 1;
     let truncated = &defined[..inside_the_name];
     assert!(decode_canonical_body::<RoomRoleDefinedAction>(truncated).is_err());
@@ -3028,11 +3040,9 @@ fn channel_and_space_settings_reject_empty_updates_malformed_names_topics_and_ze
             "{body:?}"
         );
     }
-    // Without its frozen icon field, a body is one an older build signed before the icon
-    // existed: it reads as "no icon change".
-    assert_eq!(
-        decode_canonical_body::<RoomChannelUpdatedAction>(&[0x01, 0x01, 0x01, b'a', 0x00]).unwrap(),
-        channel_updated(Some("a"), None)
+    // Without its icon field, a body is cut short and refused.
+    assert!(
+        decode_canonical_body::<RoomChannelUpdatedAction>(&[0x01, 0x01, 0x01, b'a', 0x00]).is_err()
     );
     for name in ["", " lobby", "lobby ", "lob\u{7}by", "lob\nby"] {
         assert_eq!(
@@ -3918,25 +3928,18 @@ fn word_filter_kind_codes_are_thirty_six_to_thirty_eight() {
     }
 }
 
-/// P-FORWARD-COMPAT D5: bodies signed and stored before their frozen tail fields -- the channel
-/// icon and the role look -- decode with those fields empty, so an update never makes what an
-/// older build signed unreadable; a body cut short of every shape fails.
+/// A body cut short of its trailing fields -- the channel icon, the role look -- is refused,
+/// never read with them empty.
 #[test]
-fn bodies_from_before_their_appended_fields_decode_with_them_empty() {
+fn bodies_cut_before_their_trailing_fields_are_refused() {
     let created = channel_created(RoomChannelType::TEXT, "general");
     let bytes = encode_canonical_body(&created).unwrap();
     assert_eq!(bytes.last(), Some(&0));
-    assert_eq!(
-        decode_canonical_body::<RoomChannelCreatedAction>(&bytes[..bytes.len() - 1]).unwrap(),
-        created
-    );
+    assert!(decode_canonical_body::<RoomChannelCreatedAction>(&bytes[..bytes.len() - 1]).is_err());
 
     let renamed = channel_updated(Some("lounge"), None);
     let bytes = encode_canonical_body(&renamed).unwrap();
-    assert_eq!(
-        decode_canonical_body::<RoomChannelUpdatedAction>(&bytes[..bytes.len() - 1]).unwrap(),
-        renamed
-    );
+    assert!(decode_canonical_body::<RoomChannelUpdatedAction>(&bytes[..bytes.len() - 1]).is_err());
 
     let defined = RoomRoleDefinedAction {
         color: None,
@@ -3946,18 +3949,15 @@ fn bodies_from_before_their_appended_fields_decode_with_them_empty() {
     };
     let bytes = encode_canonical_body(&defined).unwrap();
     assert_eq!(&bytes[bytes.len() - 3..], &[0, 0, 0]);
-    assert_eq!(
-        decode_canonical_body::<RoomRoleDefinedAction>(&bytes[..bytes.len() - 3]).unwrap(),
-        defined
-    );
-    assert!(decode_canonical_body::<RoomRoleDefinedAction>(&bytes[..bytes.len() - 5]).is_err());
+    for cut in 1..=3 {
+        assert!(
+            decode_canonical_body::<RoomRoleDefinedAction>(&bytes[..bytes.len() - cut]).is_err()
+        );
+    }
 
     let updated = role_updated();
     let bytes = encode_canonical_body(&updated).unwrap();
-    assert_eq!(
-        decode_canonical_body::<RoomRoleUpdatedAction>(&bytes[..bytes.len() - 3]).unwrap(),
-        updated
-    );
+    assert!(decode_canonical_body::<RoomRoleUpdatedAction>(&bytes[..bytes.len() - 3]).is_err());
 }
 
 fn governance_checkpoint() -> RoomGovernanceCheckpointAction {

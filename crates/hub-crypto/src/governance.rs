@@ -10,9 +10,9 @@ use std::fmt;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
-        DeviceAuthorizedPayload, DeviceRevokedPayload, DeviceRevokedWithLanesPayload,
-        GovernanceActionPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
-        GovernanceUnsigned, derive_governance_op_id,
+        DeviceAuthorizedPayload, DeviceRevokedWithLanesPayload, GovernanceActionPayload,
+        GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs, GovernanceUnsigned,
+        derive_governance_op_id,
     },
     ids::{DeviceId, IrohEndpointId, MailboxInboxId, OperationId},
     manifest::ManifestGovernanceProof,
@@ -109,6 +109,10 @@ impl RootSigningKey {
         )
     }
 
+    /// Test fixtures only: revokes a device that authored no relationship lane, as
+    /// [`Self::revoke_device_with_lanes`] with the empty relationship lane map and no room lane
+    /// map. A device's real revocation names the lanes it froze.
+    #[cfg(any(test, feature = "internal-test-hooks"))]
     pub fn revoke_device(
         &self,
         device_id: DeviceId,
@@ -118,20 +122,15 @@ impl RootSigningKey {
         parents: GovernanceRefs,
         logical_height: u64,
     ) -> Result<GovernanceEnvelope, CryptoError> {
-        let payload = DeviceRevokedPayload {
-            version: WireVersion::new(),
+        let empty = hub_core::relationship_smt::RelationshipLaneMap::from_heads(&[])
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        self.revoke_device_with_lanes(
             device_id,
             device_generation,
             frozen_seq,
             frozen_head,
-        };
-        payload
-            .validate_freeze_point()
-            .map_err(|_| CryptoError::InvalidProtocolBody)?;
-        self.sign_action(
-            GovernanceActionKind::REVOKE,
-            1,
-            &payload,
+            empty.root(),
+            None,
             parents,
             logical_height,
         )
@@ -279,12 +278,6 @@ fn verify_governance_action_crypto(operation: &GovernanceEnvelope) -> Result<(),
         )
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
         validate_hpke_public_key(payload.encryption_public_key)
-    } else if operation.unsigned.id_body.action_kind == GovernanceActionKind::REVOKE {
-        decode_canonical_body::<DeviceRevokedPayload>(
-            operation.unsigned.id_body.action_payload.as_slice(),
-        )
-        .map(|_| ())
-        .map_err(|_| CryptoError::InvalidProtocolBody)
     } else {
         decode_canonical_body::<DeviceRevokedWithLanesPayload>(
             operation.unsigned.id_body.action_payload.as_slice(),

@@ -2485,7 +2485,10 @@ impl DesktopState {
                         }
                         continue;
                     }
-                    if self.begin_legacy_restore(generation, identity).await {
+                    if self
+                        .begin_root_reconcile_restore(generation, identity)
+                        .await
+                    {
                         continue;
                     }
                     return revision;
@@ -3433,7 +3436,7 @@ impl DesktopState {
             return None;
         }
         if self
-            .begin_legacy_restore(context.network_generation, context.identity)
+            .begin_root_reconcile_restore(context.network_generation, context.identity)
             .await
         {
             let mut changes = self.network_generation.subscribe();
@@ -3680,7 +3683,7 @@ impl DesktopState {
             .map_err(|_| DesktopStateError::StateUnavailable)?
             .filter(|status| status.account_id == account_id);
         let Some(status) = status else {
-            // A legacy repair uses a transient owner; it leaves no fake journal.
+            // A root reconciliation uses a transient owner; it leaves no fake journal.
             // Once closed, the verified installed identity remains a truthful
             // blocked recovery fallback rather than a snapshot read failure.
             let identity = self

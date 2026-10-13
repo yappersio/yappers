@@ -24,7 +24,7 @@
 //! report for the exact follow-up this defers. The epoch key cache is a pure
 //! performance amortization, never the sole record of a key: every entry is
 //! always re-derivable from a durable, restart-safe grant sealed to this
-//! device by a writer-lane `KEYS_SEALED` (ADR 0055 plan slice S46a; see
+//! device by a writer-lane `KEYS_SEALED_V2` (ADR 0055 plan slice S46a; see
 //! `super::mod`'s `resolve_channel_epoch_key`), so losing this cache (a
 //! restart, or simply never having warmed it) costs one extra HPKE-open,
 //! never data.

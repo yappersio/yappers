@@ -121,7 +121,8 @@ fn interrupt_peer_refresh(
         .operations
         .iter()
         .find(|operation| {
-            operation.unsigned.id_body.action_kind == hub_core::wire::GovernanceActionKind::REVOKE
+            operation.unsigned.id_body.action_kind
+                == hub_core::wire::GovernanceActionKind::REVOKE_WITH_LANES
         })
         .unwrap()
         .clone();

@@ -217,4 +217,7 @@ redb.workspace = true
 # (`hub_store::local_route_install_hooks`), which only this feature compiles.
 hub-store = { workspace = true, features = ["test-support"] }
 hub-viewbase = { path = "../../../crates/hub-viewbase" }
+# Test fixtures revoke a device without relationship lanes through
+# `RootSigningKey::revoke_device`, which only this feature compiles.
+hub-crypto = { workspace = true, features = ["internal-test-hooks"] }
 tempfile = "=3.20.0"

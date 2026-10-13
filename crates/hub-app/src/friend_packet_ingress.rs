@@ -188,12 +188,8 @@ impl FriendPacketIngress {
         let envelope = &body.packet;
         // A retained receipt/record is startup data, not permission to revive a
         // retired application protocol through the cached-receipt shortcut.
-        if matches!(
-            envelope.content_type.as_str(),
-            hub_core::content::CONTENT_OFFER_CONTENT_TYPE
-                | hub_core::content_provider::CONTENT_PROVIDER_CLAIM_CONTENT_TYPE
-                | hub_core::content::CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE
-        ) {
+        if hub_core::friend::RETIRED_FRIEND_CONTENT_TYPES.contains(&envelope.content_type.as_str())
+        {
             return Err(FriendPacketIngressError::UnsupportedFriendPacketContent);
         }
         if authenticated_sender.is_none() {

@@ -17,6 +17,7 @@ use hub_core::{
         DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
         DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
     },
+    friend::RETIRED_FRIEND_CONTENT_TYPES,
     profile_card::PROFILE_CARD_CONTENT_TYPE,
     restore_locator::RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE,
     stream::{
@@ -29,16 +30,6 @@ use hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE;
 
 const OPAQUE_CONTENT_TYPE: &str = "application/octet-stream";
 const CURRENT_SCHEMA_VERSION: u16 = 1;
-
-/// The content types of retired protocols, refused in every build.
-const RETIRED_CONTENT_TYPES: [&str; 6] = [
-    hub_core::content::CONTENT_OFFER_CONTENT_TYPE,
-    hub_core::content_provider::CONTENT_PROVIDER_CLAIM_CONTENT_TYPE,
-    hub_core::content::CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE,
-    hub_core::room_join::ROOM_INVITE_CONTENT_TYPE,
-    hub_core::room_join::ROOM_JOIN_REQUEST_CONTENT_TYPE,
-    hub_core::room_join::ROOM_JOIN_GRANTED_CONTENT_TYPE,
-];
 
 /// Content types that travel only between one account's own devices (P-SIBLING-MAILBOX-CARRIER):
 /// known to this build, and never friend-packet content.
@@ -94,7 +85,7 @@ impl SupportedFriendPacketContent {
         schema_version: u16,
         payload_class: PayloadClass,
     ) -> Result<Self, UnsupportedFriendPacketContent> {
-        if RETIRED_CONTENT_TYPES.contains(&content_type) {
+        if RETIRED_FRIEND_CONTENT_TYPES.contains(&content_type) {
             return Err(UnsupportedFriendPacketContent::Retired);
         }
         if OWN_ACCOUNT_CONTENT_TYPES.contains(&content_type) {
@@ -191,22 +182,28 @@ pub(crate) enum UnsupportedFriendPacketContent {
 mod tests {
     use super::*;
 
+    /// The retired protocols' content types are reserved: refused in every payload class and
+    /// schema version, never parked as unknown.
     #[test]
-    fn retired_dm_offer_provider_claim_and_finalize_labels_are_rejected_in_every_build() {
-        for label in [
-            hub_core::content::CONTENT_OFFER_CONTENT_TYPE,
-            hub_core::content_provider::CONTENT_PROVIDER_CLAIM_CONTENT_TYPE,
-            hub_core::content::CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE,
-        ] {
+    fn retired_content_types_are_reserved_and_refused_in_every_build() {
+        assert_eq!(
+            RETIRED_FRIEND_CONTENT_TYPES[1],
+            "application/vnd.hub.content-provider-claim.v1"
+        );
+        for label in RETIRED_FRIEND_CONTENT_TYPES {
+            assert_eq!(SupportedFriendPacketContent::from_content_type(label), None);
+            assert!(!OWN_ACCOUNT_CONTENT_TYPES.contains(&label));
             for class in [
                 PayloadClass::INLINE,
                 PayloadClass::CONTENT_REF,
                 PayloadClass::SESSION_CONTROL,
             ] {
-                assert_eq!(
-                    SupportedFriendPacketContent::validate(label, 1, class),
-                    Err(UnsupportedFriendPacketContent::Retired)
-                );
+                for schema_version in [CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION + 1] {
+                    assert_eq!(
+                        SupportedFriendPacketContent::validate(label, schema_version, class),
+                        Err(UnsupportedFriendPacketContent::Retired)
+                    );
+                }
             }
         }
     }
@@ -322,10 +319,9 @@ mod tests {
     }
 
     /// P-FORWARD-COMPAT: an unknown type, or an unknown schema version of a
-    /// known one, is parked in any payload class; the retired types stay
-    /// refused.
+    /// known one, is parked in any payload class.
     #[test]
-    fn registry_parks_unknown_labels_and_schema_versions_and_refuses_retired_ones() {
+    fn registry_parks_unknown_labels_and_schema_versions() {
         for class in [
             PayloadClass::INLINE,
             PayloadClass::CONTENT_REF,
@@ -338,20 +334,6 @@ mod tests {
                     class,
                 ),
                 Ok(SupportedFriendPacketContent::Unknown)
-            );
-        }
-        for retired in [
-            hub_core::room_join::ROOM_INVITE_CONTENT_TYPE,
-            hub_core::room_join::ROOM_JOIN_REQUEST_CONTENT_TYPE,
-            hub_core::room_join::ROOM_JOIN_GRANTED_CONTENT_TYPE,
-        ] {
-            assert_eq!(
-                SupportedFriendPacketContent::validate(
-                    retired,
-                    CURRENT_SCHEMA_VERSION,
-                    PayloadClass::INLINE,
-                ),
-                Err(UnsupportedFriendPacketContent::Retired)
             );
         }
         assert_eq!(

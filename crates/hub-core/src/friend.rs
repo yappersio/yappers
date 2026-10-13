@@ -9,7 +9,7 @@ use crate::{
         CanonicalBody, CanonicalShapeError, ExtensionRegion, WireBody, decode_canonical_body,
         encode_canonical_body, extensions, private,
     },
-    content::CONTENT_OFFER_CONTENT_TYPE,
+    content::{CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE},
     hub_card::HubCard,
     ids::{AccountId, FriendRequestId},
     limits::{
@@ -34,6 +34,19 @@ use crate::{
 
 pub const FRIEND_REQUEST_CONTENT_TYPE: &str = "application/vnd.hub.friend-request.v1";
 pub const FRIEND_DECISION_CONTENT_TYPE: &str = "application/vnd.hub.friend-decision.v1";
+
+/// Friend-packet content types of retired protocols, reserved: every build refuses a packet naming
+/// one as invalid, never parks it as a newer build's unknown content, and no protocol takes one
+/// again. The content-offer protocol's offers, provider claims and verified receipts, then the
+/// legacy room invite and join.
+pub const RETIRED_FRIEND_CONTENT_TYPES: [&str; 6] = [
+    CONTENT_OFFER_CONTENT_TYPE,
+    "application/vnd.hub.content-provider-claim.v1",
+    CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE,
+    "application/vnd.hub.room-invite.v1",
+    "application/vnd.hub.room-join-request.v1",
+    "application/vnd.hub.room-join-granted.v1",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendRequestBody {

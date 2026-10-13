@@ -6,7 +6,7 @@
 //! successor of its current one (`MEMBERSHIP_CHANGED`), under a fresh
 //! random key the announcement commits to, sealed to every current device
 //! of every current member holding effective access to the channel, as
-//! writer-lane `KEYS_SEALED` operations in the author's own lane of the
+//! writer-lane `KEYS_SEALED_V2` operations in the author's own lane of the
 //! channel, in the announcement's batch (ADR 0055 plan slice S46a). Every
 //! new channel object is encrypted under the channel's current epoch and
 //! binds its id, so what was written before a rotation stays readable to
@@ -429,7 +429,7 @@ impl ScopedRoomUseCases {
     /// ([`derive_channel_epoch_key_commitment`], ADR 0055 plan slice S46a),
     /// which is sealed to every current device of every member holding
     /// effective access in `state`, under the membership incarnation it
-    /// writes under, the author's own included, as `KEYS_SEALED` operations
+    /// writes under, the author's own included, as `KEYS_SEALED_V2` operations
     /// in the author's own lane of the channel
     /// ([`authoring::author_keys_sealed_operations`]); a member whose
     /// authority this device cannot resolve is sealed nothing now, and

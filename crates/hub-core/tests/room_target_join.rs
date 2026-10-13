@@ -136,8 +136,8 @@ fn target_join_signed_wrapper_rejects_noncanonical_versions_and_lengths() {
     let body = vector("basic.unsigned");
     let transcript = signature_preimage(SignatureDomain::RoomTargetJoinRequest, &body).unwrap();
     for other in [
-        SignatureDomain::RoomOpenJoinRequest,
-        SignatureDomain::RoomApprovalJoinRequest,
+        SignatureDomain::RoomJoinLinkRequest,
+        SignatureDomain::RoomJoinLinkPossession,
         SignatureDomain::RoomScopedOperation,
     ] {
         assert_ne!(transcript, signature_preimage(other, &body).unwrap());

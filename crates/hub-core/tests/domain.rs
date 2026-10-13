@@ -61,14 +61,6 @@ fn assert_carrier_roundtrip<T: hub_core::codec::CanonicalBody>(
 fn account_operation_and_activity_codes_are_exact_and_closed() {
     let operation_codes = [
         (AccountOperationKind::PROFILE_SET, 1),
-        (AccountOperationKind::CONTACT_REQUESTED, 2),
-        (AccountOperationKind::CONTACT_ACCEPTED, 3),
-        (AccountOperationKind::REQUEST_IGNORED, 4),
-        (AccountOperationKind::CONTACT_BLOCKED, 5),
-        (AccountOperationKind::CONTACT_UNBLOCKED, 6),
-        (AccountOperationKind::REQUEST_WITHDRAWN, 7),
-        (AccountOperationKind::REQUEST_EXPIRED, 8),
-        (AccountOperationKind::CONTACT_REMOVED, 9),
         (AccountOperationKind::SPACE_DIRECTORY_JOINED, 15),
         (AccountOperationKind::SPACE_DIRECTORY_LEFT, 16),
         (AccountOperationKind::ACCOUNT_CHECKPOINT, 17),
@@ -82,11 +74,8 @@ fn account_operation_and_activity_codes_are_exact_and_closed() {
             kind
         );
     }
-    // 10-11 are the retired signed packet activity and its retention
-    // checkpoint, 12-14 the retired legacy room-membership records, all
-    // reserved. The registry is open: an unknown code decodes, and is not
-    // known.
-    for code in [0_u8, 10, 11, 12, 13, 14, 19] {
+    // The registry is open: an unknown code decodes, and is not known.
+    for code in [0_u8, 19, 127] {
         assert!(
             !postcard::from_bytes::<AccountOperationKind>(&[code])
                 .unwrap()
@@ -193,16 +182,14 @@ fn carrier_reports_an_unknown_kind_and_rejects_a_wrong_selected_body() {
         Err(CanonicalWireError::InvalidShape { .. })
     ));
 
-    // A stored operation of a retired kind decodes as unknown, never as malformed.
+    // A kind this build does not know decodes as unknown, never as malformed.
     let valid = carrier(AccountOperationKind::DEVICE_FEATURES, &declaration());
-    for retired in [10_u8, 11, 12] {
-        let mut encoded = encode_canonical_body(&valid).unwrap();
-        encoded[1] = retired;
-        assert!(matches!(
-            decode_canonical_body::<AccountOperationPayload>(&encoded),
-            Err(CanonicalWireError::Unknown(UnknownPart::Kind(code))) if code == u16::from(retired)
-        ));
-    }
+    let mut encoded = encode_canonical_body(&valid).unwrap();
+    encoded[1] = 19;
+    assert!(matches!(
+        decode_canonical_body::<AccountOperationPayload>(&encoded),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(19)))
+    ));
 }
 
 fn bootstrap_hint(marker: u8) -> (AccountId, IrohEndpointId) {
@@ -418,22 +405,20 @@ fn minimal_profile(banner: Option<&str>) -> ProfileSet {
     }
 }
 
-/// P-FORWARD-COMPAT D5: the banner is a frozen tail field, always encoded in
-/// full; a profile stored before it, without the byte, still reads as "no
-/// banner"; and the empty extension region written out is a second encoding,
-/// refused.
+/// The banner is always encoded, its absence as one byte: a profile without that
+/// byte is cut short and refused, and the empty extension region written out is a
+/// second encoding, refused.
 #[test]
-fn profile_banner_is_a_frozen_tail_field_encoded_in_full() {
+fn profile_banner_is_encoded_in_full() {
     let core_only = minimal_profile(None);
     let mut full = minimal_profile_bytes();
     full.push(0);
     assert_eq!(encode_canonical_body(&core_only).unwrap(), full);
-    for stored in [minimal_profile_bytes(), full.clone()] {
-        assert_eq!(
-            decode_canonical_body::<ProfileSet>(&stored).unwrap(),
-            core_only
-        );
-    }
+    assert_eq!(
+        decode_canonical_body::<ProfileSet>(&full).unwrap(),
+        core_only
+    );
+    assert!(decode_canonical_body::<ProfileSet>(&minimal_profile_bytes()).is_err());
 
     let with_banner = minimal_profile(Some("region-anatolia"));
     let mut expected = minimal_profile_bytes();
@@ -477,12 +462,18 @@ fn account_payload_wire_order_is_explicit_not_a_serde_enum() {
     assert_eq!(&encoded[..2], &[1, 18]);
 }
 
-/// The account-log contact operations (codes 2 to 9) left for relationship events: a payload
-/// naming one is refused as invalid, never read as a newer build's unknown kind.
+/// The retired account-operation kinds -- the account-log contact operations (2-9), the signed
+/// packet activity and its retention checkpoint (10-11) and the legacy room-membership records
+/// (12-14) -- are reserved: a payload naming one is refused as invalid, never read as a newer
+/// build's unknown kind.
 #[test]
-fn retired_contact_kinds_are_refused_not_read_as_unknown() {
+fn retired_account_operation_kinds_are_reserved_and_refused() {
+    let reserved: Vec<u16> = (2..=14).collect();
+    assert_eq!(AccountOperationKind::RESERVED, reserved.as_slice());
     let valid = carrier(AccountOperationKind::DEVICE_FEATURES, &declaration());
-    for code in 2_u8..=9 {
+    for code in 2_u8..=14 {
+        assert!(AccountOperationKind::is_reserved(u16::from(code)));
+        assert!(postcard::from_bytes::<AccountOperationKind>(&[code]).is_err());
         let mut encoded = encode_canonical_body(&valid).unwrap();
         encoded[1] = code;
         let decoded = decode_canonical_body::<AccountOperationPayload>(&encoded);
@@ -491,5 +482,8 @@ fn retired_contact_kinds_are_refused_not_read_as_unknown() {
             !matches!(decoded, Err(CanonicalWireError::Unknown(_))),
             "code {code} must not decode as unknown"
         );
+    }
+    for code in [0, 1, 15, 18, 19] {
+        assert!(!AccountOperationKind::is_reserved(code));
     }
 }

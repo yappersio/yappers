@@ -14,9 +14,7 @@ use hub_core::{
     wire::WireVersion,
 };
 
-use crate::relationship_lane::{
-    RelationshipFreezeProvenance, RelationshipLaneReduction, RelationshipLaneSelector,
-};
+use crate::relationship_lane::{RelationshipLaneReduction, RelationshipLaneSelector};
 
 pub const MAX_RELATIONSHIP_DIRECTION_CANDIDATE_LANES: usize = 512;
 
@@ -281,7 +279,6 @@ pub fn reduce_relationship_direction(
         let freeze_ids: Vec<_> = lane
             .effective_freezes()
             .iter()
-            .filter(|freeze| freeze.provenance == RelationshipFreezeProvenance::CodeThree)
             .map(|freeze| freeze.governance_op_id)
             .collect();
         for event in lane.accepted() {

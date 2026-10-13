@@ -48,9 +48,6 @@ use hub_core::{
     },
     relationship_proof::RelationshipLaneProofCarrier,
     request_work::RequestWork,
-    room_join::{
-        ROOM_INVITE_CONTENT_TYPE, ROOM_JOIN_GRANTED_CONTENT_TYPE, ROOM_JOIN_REQUEST_CONTENT_TYPE,
-    },
     sender_authority::{
         ArtifactAuthorityCarrier, ArtifactAuthorityEvidenceSource, ArtifactAuthorityPagePlan,
         ArtifactAuthorityPageSequence, ArtifactSubject, CurrentCarriageProofUnsigned,
@@ -1329,13 +1326,13 @@ async fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
 
 #[tokio::test]
 async fn friend_packet_ingress_rejects_unsupported_signed_content_before_effects() {
-    // The retired legacy room control content types stay refused; a content
-    // type this build does not know is parked instead (P-FORWARD-COMPAT).
-    for content_type in [
-        ROOM_INVITE_CONTENT_TYPE,
-        ROOM_JOIN_REQUEST_CONTENT_TYPE,
-        ROOM_JOIN_GRANTED_CONTENT_TYPE,
-    ] {
+    // The retired legacy room control content types are reserved and stay
+    // refused; a content type this build does not know is parked instead
+    // (P-FORWARD-COMPAT).
+    for content_type in hub_core::friend::RETIRED_FRIEND_CONTENT_TYPES
+        .into_iter()
+        .filter(|content_type| content_type.starts_with("application/vnd.hub.room-"))
+    {
         let sender = AccountFixture::new(SENDER_MNEMONIC, 14);
         let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 34);
         let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;

@@ -139,10 +139,12 @@ fn request_unsigned(device: &DeviceKeyBundle) -> AccountGovernanceRequestUnsigne
 }
 
 fn governance_envelope(root: &hub_crypto::RootSigningKey) -> GovernanceEnvelope {
-    root.revoke_device(
+    root.revoke_device_with_lanes(
         DeviceId::from_bytes([60; 32]),
         1,
         0,
+        None,
+        hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
         None,
         GovernanceRefs::new(Vec::new()).unwrap(),
         0,

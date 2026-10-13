@@ -14,3 +14,8 @@ hub-core.workspace = true
 hub-crypto.workspace = true
 postcard.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+# Test fixtures revoke a device without relationship lanes through
+# `RootSigningKey::revoke_device`, which only this feature compiles.
+hub-crypto = { workspace = true, features = ["internal-test-hooks"] }

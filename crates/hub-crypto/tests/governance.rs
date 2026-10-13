@@ -151,10 +151,12 @@ fn root_governance_constructors_reject_invalid_stable_endpoint_and_freeze_points
     assert_eq!(
         fixture
             .root
-            .revoke_device(
+            .revoke_device_with_lanes(
                 fixture.device.device_id(),
                 fixture.device.generation(),
                 1,
+                None,
+                hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
                 None,
                 GovernanceRefs::new(vec![fixture.authorize_id]).unwrap(),
                 1,
@@ -165,11 +167,13 @@ fn root_governance_constructors_reject_invalid_stable_endpoint_and_freeze_points
 
     let revoke = fixture
         .root
-        .revoke_device(
+        .revoke_device_with_lanes(
             fixture.device.device_id(),
             fixture.device.generation(),
             1,
             Some(OperationId::from_bytes([7; 32])),
+            hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
+            None,
             GovernanceRefs::new(vec![fixture.authorize_id]).unwrap(),
             1,
         )

@@ -1,5 +1,7 @@
 //! Message-type registry for Hub wire frames. The header code is open: a code this build does
-//! not know reads as unknown (`FrameError::UnknownMessageType`), never as a malformed frame.
+//! not know reads as unknown (`FrameError::UnknownMessageType`), never as a malformed frame. A
+//! reserved code, a retired message type, is refused as invalid (`FrameError::ReservedMessageType`)
+//! and never reused.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
@@ -26,20 +28,13 @@ pub enum MessageType {
     PeerGovernance = 0x000e,
     ManifestRefresh = 0x000f,
     Room = 0x0010,
-    RoomSession = 0x0011,
-    RoomLive = 0x0012,
     RoomSync = 0x0013,
-    RoomBootstrap = 0x0014,
     Content = 0x0015,
     ByteStream = 0x0016,
     LiveAudio = 0x0017,
     MailboxResolverGovernance = 0x0018,
     ManifestAuthority = 0x0019,
     AccountRecovery = 0x001a,
-    RoomSiblingSession = 0x001b,
-    RoomSiblingBootstrap = 0x001c,
-    RoomTerminalGovernance = 0x001d,
-    SpaceBlobPreflight = 0x001e,
     ArtifactAuthority = 0x0020,
     RoomJoin = 0x001f,
     RoomScoped = 0x0021,
@@ -55,6 +50,18 @@ pub enum MessageType {
 }
 
 impl MessageType {
+    /// The retired message types' codes, which no frame carries and no type takes again: the
+    /// legacy room session, live, bootstrap, sibling session and bootstrap and terminal governance
+    /// protocols, and the Space blob preflight.
+    pub const RESERVED_CODES: &'static [u16] =
+        &[0x0011, 0x0012, 0x0014, 0x001b, 0x001c, 0x001d, 0x001e];
+
+    /// Whether `code` is a retired message type's.
+    #[must_use]
+    pub const fn is_reserved(code: u16) -> bool {
+        crate::wire::reserved_contains(Self::RESERVED_CODES, code)
+    }
+
     /// Returns the registered type for a raw header code.
     #[must_use]
     pub const fn from_code(code: u16) -> Option<Self> {
@@ -75,20 +82,13 @@ impl MessageType {
             0x000e => Some(Self::PeerGovernance),
             0x000f => Some(Self::ManifestRefresh),
             0x0010 => Some(Self::Room),
-            0x0011 => Some(Self::RoomSession),
-            0x0012 => Some(Self::RoomLive),
             0x0013 => Some(Self::RoomSync),
-            0x0014 => Some(Self::RoomBootstrap),
             0x0015 => Some(Self::Content),
             0x0016 => Some(Self::ByteStream),
             0x0017 => Some(Self::LiveAudio),
             0x0018 => Some(Self::MailboxResolverGovernance),
             0x0019 => Some(Self::ManifestAuthority),
             0x001a => Some(Self::AccountRecovery),
-            0x001b => Some(Self::RoomSiblingSession),
-            0x001c => Some(Self::RoomSiblingBootstrap),
-            0x001d => Some(Self::RoomTerminalGovernance),
-            0x001e => Some(Self::SpaceBlobPreflight),
             0x0020 => Some(Self::ArtifactAuthority),
             0x001f => Some(Self::RoomJoin),
             0x0021 => Some(Self::RoomScoped),
@@ -111,6 +111,17 @@ impl MessageType {
         self as u16
     }
 }
+
+const _: () = {
+    let mut index = 0;
+    while index < MessageType::RESERVED_CODES.len() {
+        assert!(
+            MessageType::from_code(MessageType::RESERVED_CODES[index]).is_none(),
+            "a reserved message type code is reused"
+        );
+        index += 1;
+    }
+};
 
 impl Serialize for MessageType {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>

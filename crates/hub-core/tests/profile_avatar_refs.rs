@@ -1,11 +1,15 @@
 use hub_core::{
+    bounded::BoundedString,
     codec::{OpaqueExtensions, decode_canonical_body, encode_canonical_body},
     domain::{OperationCausalParents, ProfileDisplayName, ProfileSet, ProfileSetExt},
     ids::{AccountId, DeviceId, ManifestId, ProfilePhotoHash},
-    limits::PROFILE_SMALL_AVATAR_BYTES,
+    limits::{
+        ABOUT_STATUS_BYTES, DISPLAY_NAME_BYTES, PROFILE_CARD_BYTES, PROFILE_EXTENSION_BYTES,
+        PROFILE_SMALL_AVATAR_BYTES,
+    },
     profile_avatar::ProfileAvatarBlobRef,
-    profile_card::{ProfileCardExt, ProfileCardUnsigned},
-    wire::{Ed25519PublicKey, WireVersion},
+    profile_card::{ProfileCard, ProfileCardExt, ProfileCardUnsigned},
+    wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
 fn profile() -> ProfileSet {
     ProfileSet {
@@ -90,4 +94,37 @@ fn card_photo_reference_roundtrips() {
         decode_canonical_body::<ProfileCardUnsigned>(&encoded).unwrap(),
         card
     );
+}
+
+/// A profile card carries no photo bytes, only its reference: a maximal card's core is exactly the
+/// bound less its extension region.
+#[test]
+fn maximal_profile_card_core_is_the_exact_bound() {
+    let card = ProfileCard {
+        version: WireVersion::new(),
+        device_signature: Ed25519Signature::from_bytes([5; 64]),
+        unsigned: ProfileCardUnsigned {
+            version: WireVersion::new(),
+            account_id: AccountId::from_bytes([1; 32]),
+            manifest_id: ManifestId::from_bytes([2; 32]),
+            manifest_generation: u32::MAX,
+            signer_device_id: DeviceId::from_bytes([3; 32]),
+            signer_device_generation: u32::MAX,
+            signer_public_key: Ed25519PublicKey::from_bytes([4; 32]),
+            profile_revision: u64::MAX,
+            display_name: ProfileDisplayName::new("d".repeat(DISPLAY_NAME_BYTES)).unwrap(),
+            about: Some(BoundedString::new("a".repeat(ABOUT_STATUS_BYTES)).unwrap()),
+            status: Some(BoundedString::new("s".repeat(ABOUT_STATUS_BYTES)).unwrap()),
+            issued_at_ms: u64::MAX,
+            ext: ProfileCardExt::default(),
+        },
+    };
+    let encoded = encode_canonical_body(&card).unwrap();
+    assert_eq!(encoded.len() + PROFILE_EXTENSION_BYTES, PROFILE_CARD_BYTES);
+    assert_eq!(
+        decode_canonical_body::<ProfileCard>(&encoded).unwrap(),
+        card
+    );
+    let unsigned = encode_canonical_body(&card.unsigned).unwrap();
+    assert_eq!(unsigned.len() + 65, encoded.len());
 }

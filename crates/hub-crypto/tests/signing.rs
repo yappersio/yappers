@@ -3,7 +3,7 @@ use hub_core::{
     codec::encode_canonical_body,
     domains::{SignatureDomain, signature_preimage},
     governance::{
-        DeviceRevokedPayload, GovernanceActionPayload, GovernanceOpIdBody, GovernanceRefs,
+        DeviceRevokedWithLanesPayload, GovernanceActionPayload, GovernanceOpIdBody, GovernanceRefs,
         GovernanceUnsigned, derive_governance_op_id,
     },
     ids::{
@@ -311,19 +311,21 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
 }
 
 fn governance_unsigned(account_id: hub_core::ids::AccountId) -> GovernanceUnsigned {
-    let payload = DeviceRevokedPayload {
+    let payload = DeviceRevokedWithLanesPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([9; 32]),
         device_generation: 1,
         frozen_seq: 0,
         frozen_head: None,
+        relationship_lane_map_root: hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
+        room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
         version: WireVersion::new(),
         account_id,
         parents: GovernanceRefs::new(Vec::new()).unwrap(),
         logical_height: 0,
-        action_kind: GovernanceActionKind::REVOKE,
+        action_kind: GovernanceActionKind::REVOKE_WITH_LANES,
         action_schema_version: 1,
         action_payload: GovernanceActionPayload::new(encode_canonical_body(&payload).unwrap())
             .unwrap(),

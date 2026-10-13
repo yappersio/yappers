@@ -8,7 +8,7 @@ use hub_core::ids::{DeviceId, IrohEndpointId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RestoreOwnerBinding {
-    legacy: bool,
+    root_reconcile: bool,
     session_id: u64,
     network_generation: u64,
     owner_generation: u64,
@@ -233,7 +233,7 @@ mod tests {
             assert_ne!(status.phase, AccountRestorePhase::Ready);
             let AccountSnapshot::Ready(ready) = state.snapshot().unwrap().account else { panic!("local account must be usable"); };
             assert!(ready.mailbox_recovery.is_some());
-            let stale = RestoreOwnerBinding { legacy: false, session_id: state.session_id,
+            let stale = RestoreOwnerBinding { root_reconcile: false, session_id: state.session_id,
                 network_generation: state.network_generation_value.load(Ordering::Acquire), owner_generation: 1,
                 account_id: status.account_id, device_id: status.device_id,
                 device_generation: status.device_generation, endpoint_id: status.endpoint_id };
@@ -277,7 +277,7 @@ mod tests {
                     .unwrap();
                 let status = runtime.status();
                 let binding = RestoreOwnerBinding {
-                    legacy: false,
+                    root_reconcile: false,
                     session_id: state.session_id,
                     network_generation: state.network_generation_value.load(Ordering::Acquire),
                     owner_generation: runtime.owner_generation(),
@@ -392,7 +392,7 @@ mod tests {
         state.import_account(SEED.to_owned()).await.unwrap();
         let mut status = state.app.account_restore_status().unwrap().unwrap();
         let binding = RestoreOwnerBinding {
-            legacy: false,
+            root_reconcile: false,
             session_id: state.session_id,
             network_generation: state.network_generation_value.load(Ordering::Acquire),
             owner_generation: 1,
@@ -509,7 +509,7 @@ mod tests {
             assert!(restored.restore_owner.lock().unwrap().is_none());
             assert!(restored.network.lock().await.is_running());
             let generation = restored.network_generation_value.load(Ordering::Acquire);
-            let stale = RestoreOwnerBinding { legacy: false, session_id: restored.session_id, network_generation: generation, owner_generation: 1,
+            let stale = RestoreOwnerBinding { root_reconcile: false, session_id: restored.session_id, network_generation: generation, owner_generation: 1,
                 account_id: status.account_id, device_id: status.device_id, device_generation: status.device_generation, endpoint_id: status.endpoint_id };
             let before = restored.revision();
             assert!(!restored.finish_account_restore(stale, &status).await, "a completed watch cannot hand off twice");
@@ -537,12 +537,12 @@ pub(super) struct RestoreOwnerSnapshot {
 }
 
 impl DesktopState {
-    pub(super) async fn begin_legacy_restore(
+    pub(super) async fn begin_root_reconcile_restore(
         &self,
         generation: u64,
         identity: LocalIdentity,
     ) -> bool {
-        if !self.app.legacy_account_restore_requested()
+        if !self.app.root_reconcile_restore_requested()
             || identity.kind() != hub_store::LocalIdentityKind::Root
             || crate::network::local_device_revoked(&self.app)
         {
@@ -652,7 +652,7 @@ impl DesktopState {
         {
             return false;
         }
-        if !binding.legacy
+        if !binding.root_reconcile
             && !self
                 .app
                 .account_restore_status()
@@ -700,7 +700,7 @@ impl DesktopState {
     ) -> bool {
         let _operation = self.operations.lock().await;
         let status = handoff.status();
-        if binding.legacy
+        if binding.root_reconcile
             || handoff.owner_generation() != binding.owner_generation
             || !binding.matches_status(status)
             || !self.restore_binding_is_current(binding)
@@ -778,13 +778,13 @@ impl DesktopState {
         let Some((mode, mailbox)) = self.network.lock().await.restore_bootstrap_config() else {
             return RecoveryDriveOutcome::Fatal;
         };
-        let legacy = self
+        let root_reconcile = self
             .app
             .account_restore_status()
             .is_ok_and(|status| status.is_none())
-            && self.app.legacy_account_restore_requested();
-        let started = if legacy {
-            AccountRestoreRuntime::start_legacy(Arc::clone(&self.app), mode, &mailbox).await
+            && self.app.root_reconcile_restore_requested();
+        let started = if root_reconcile {
+            AccountRestoreRuntime::start_root_reconcile(Arc::clone(&self.app), mode, &mailbox).await
         } else {
             AccountRestoreRuntime::start(Arc::clone(&self.app), mode, &mailbox).await
         };
@@ -797,7 +797,7 @@ impl DesktopState {
         };
         let initial = runtime.status();
         let binding = RestoreOwnerBinding {
-            legacy: runtime.is_legacy(),
+            root_reconcile: runtime.is_root_reconcile(),
             session_id: self.session_id,
             network_generation: generation,
             owner_generation: runtime.owner_generation(),
@@ -834,7 +834,7 @@ impl DesktopState {
             }
             // A mailbox outage may follow a real verified authority install.
             // Only the App/Store capability can authorize its local handoff.
-            if !binding.legacy
+            if !binding.root_reconcile
                 && status.phase == AccountRestorePhase::Incomplete
                 && status.reason == Some(hub_app::AccountRestoreReason::MailboxUnavailable)
                 && self.app.store().local_identity().is_ok_and(|identity| {

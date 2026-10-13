@@ -27,7 +27,7 @@
 //! the batch leave them, so a parent listed after its child is never left a
 //! head.
 //!
-//! A sealed channel epoch key is an ordinary writer-lane `KEYS_SEALED`
+//! A sealed channel epoch key is an ordinary writer-lane `KEYS_SEALED_V2`
 //! operation (ADR 0055 plan slice S46a), admitted through the plain
 //! operation path above like any other, so this module has no
 //! key-grant-specific admission step -- the content index's

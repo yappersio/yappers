@@ -70,8 +70,8 @@ impl RoomScopedSegmentIdBody {
     }
 }
 
-/// Open (P-FORWARD-COMPAT D3): any code decodes; an action of a kind this
-/// build does not know is unknown, never malformed.
+/// Open (P-FORWARD-COMPAT D3): any code but a reserved one decodes; an
+/// action of a kind this build does not know is unknown, never malformed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RoomScopedWriterActionKind(u16);
 
@@ -79,14 +79,14 @@ impl RoomScopedWriterActionKind {
     pub const OPENED: Self = Self(1);
     pub const ROLLED: Self = Self(2);
     pub const REPAIRED: Self = Self(3);
-    /// Retired: ADR 0055 plan slice S46a's signed exact-device grants.
-    /// [`room_scoped_writer_action_kind`] refuses it as malformed; never
-    /// reuse the code.
-    pub const KEYS_SEALED: Self = Self(4);
     /// P-SPACE-AUTHZ: the anchor of the lane's operations from this one on.
     pub const ANCHORED: Self = Self(5);
     /// P-KEY-BUNDLE D4: one account's compact sealed keys, no segment.
     pub const KEYS_SEALED_V2: Self = Self(6);
+
+    /// Retired codes, which never decode and are never reused: 4, ADR 0055
+    /// plan slice S46a's `KEYS_SEALED` of signed exact-device grants.
+    pub const RESERVED: &'static [u16] = &[4];
 
     #[must_use]
     pub const fn code(self) -> u16 {
@@ -96,9 +96,26 @@ impl RoomScopedWriterActionKind {
     /// Whether this build knows the kind.
     #[must_use]
     pub const fn is_known(self) -> bool {
-        matches!(self.0, 1..=6)
+        matches!(self.0, 1..=3 | 5 | 6)
+    }
+
+    /// Whether `code` is a retired code of this registry.
+    #[must_use]
+    pub const fn is_reserved(code: u16) -> bool {
+        crate::wire::reserved_contains(Self::RESERVED, code)
     }
 }
+
+const _: () = {
+    let mut index = 0;
+    while index < RoomScopedWriterActionKind::RESERVED.len() {
+        assert!(
+            !RoomScopedWriterActionKind(RoomScopedWriterActionKind::RESERVED[index]).is_known(),
+            "a reserved writer action kind is reused"
+        );
+        index += 1;
+    }
+};
 
 impl Serialize for RoomScopedWriterActionKind {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -108,7 +125,13 @@ impl Serialize for RoomScopedWriterActionKind {
 
 impl<'de> Deserialize<'de> for RoomScopedWriterActionKind {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        u16::deserialize(deserializer).map(Self)
+        let code = u16::deserialize(deserializer)?;
+        if Self::is_reserved(code) {
+            return Err(serde::de::Error::custom(
+                "reserved room scoped writer action kind",
+            ));
+        }
+        Ok(Self(code))
     }
 }
 
@@ -335,8 +358,8 @@ fn unknown_or(
 /// The action kind a `WRITER_LANE_CONTROL` operation's body names, read off
 /// its first fields alone: what tells an `OPENED` from a `KEYS_SEALED_V2`
 /// before either is decoded in full. A kind this build does not know is
-/// `Unknown`; a body whose first fields do not read, or that names the
-/// retired `KEYS_SEALED`, is `InvalidActionHeader`.
+/// `Unknown`; a body whose first fields do not read, or that names a
+/// reserved kind, is `InvalidActionHeader`.
 pub fn room_scoped_writer_action_kind(
     operation: &SignedRoomScopedOperation,
 ) -> Result<RoomScopedWriterActionKind, RoomScopedWriterShapeError> {
@@ -352,10 +375,7 @@ pub fn room_scoped_writer_action_kind(
     }
     let (header, remainder) = postcard::take_from_bytes::<Header>(body.operation_body.as_slice())
         .map_err(|_| RoomScopedWriterShapeError::InvalidActionHeader)?;
-    if header.version != WireVersion::new()
-        || remainder.is_empty()
-        || header.kind == RoomScopedWriterActionKind::KEYS_SEALED
-    {
+    if header.version != WireVersion::new() || remainder.is_empty() {
         return Err(RoomScopedWriterShapeError::InvalidActionHeader);
     }
     if !header.kind.is_known() {

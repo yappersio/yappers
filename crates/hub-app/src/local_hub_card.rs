@@ -323,7 +323,7 @@ impl HubApp {
         };
         if outcome.outcome != MailboxOutcome::ACCEPTED {
             if outcome.outcome == MailboxOutcome::REJECTED {
-                self.request_legacy_account_restore(identity);
+                self.request_root_reconcile_restore(identity);
             }
             return Err(LocalHubCardError::ResolverRejected(outcome.outcome));
         }

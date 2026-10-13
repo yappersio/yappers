@@ -42,7 +42,11 @@ fn audio_primitives_and_closed_registries_are_exact() {
     assert_eq!(AudioSessionId::BYTE_LEN, 16);
     assert_eq!(AudioAdmissionSecret::BYTE_LEN, 32);
     assert_eq!(AudioScopeKind::DIRECT.code(), 1);
-    assert_eq!(AudioScopeKind::ROOM.code(), 2);
+    // Code 2, the retired legacy room audio, is reserved: it never decodes and is never reused.
+    assert_eq!(AudioScopeKind::RESERVED, &[2]);
+    assert!(AudioScopeKind::is_reserved(2));
+    assert!(AudioScopeKind::from_code(2).is_err());
+    assert!(postcard::from_bytes::<AudioScopeKind>(&[2]).is_err());
     assert_eq!(AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS.code(), 1);
     assert_eq!(AudioCodecProfile::H264_ANNEXB.code(), 2);
     assert_eq!(AudioCodecProfile::VP8.code(), 3);
@@ -145,7 +149,7 @@ fn participant_identifiers_generations_and_accounts_fail_closed() {
 }
 
 #[test]
-fn scope_requires_exact_direct_or_room_shape() {
+fn scope_requires_exact_direct_shape() {
     let mut direct_with_room = offer();
     direct_with_room.context.scope.room_id = Some(RoomId::from_bytes([11; 32]));
     assert_eq!(
@@ -153,35 +157,17 @@ fn scope_requires_exact_direct_or_room_shape() {
         Err(AudioControlShapeError::InvalidScope)
     );
 
-    let mut room_without_authority = offer();
-    room_without_authority.context.scope = AudioScope {
-        kind: AudioScopeKind::ROOM,
-        room_id: Some(RoomId::from_bytes([11; 32])),
-        room_authority: None,
-    };
-    assert_eq!(
-        room_without_authority.validate_shape(),
-        Err(AudioControlShapeError::InvalidScope)
-    );
-
-    let mut zero_room = room_offer();
-    zero_room.context.scope.room_id = Some(RoomId::from_bytes([0; 32]));
-    assert_eq!(
-        zero_room.validate_shape(),
-        Err(AudioControlShapeError::InvalidScope)
-    );
-
-    let mut invalid_authority = room_offer();
-    invalid_authority.context.scope.room_authority = Some(RoomAuthorityReference {
-        epoch: 0,
-        governance_operation_id: Some(RoomOperationId::from_bytes([12; 32])),
+    let mut direct_with_authority = offer();
+    direct_with_authority.context.scope.room_authority = Some(RoomAuthorityReference {
+        epoch: 12,
+        governance_operation_id: Some(RoomOperationId::from_bytes([13; 32])),
     });
     assert_eq!(
-        invalid_authority.validate_shape(),
+        direct_with_authority.validate_shape(),
         Err(AudioControlShapeError::InvalidScope)
     );
 
-    assert!(room_offer().validate_shape().is_ok());
+    assert!(offer().validate_shape().is_ok());
 }
 
 #[test]
@@ -390,19 +376,6 @@ fn offer() -> AudioOffer {
         created_at_ms: CREATED_AT_MS,
         expires_at_ms: CREATED_AT_MS + AUDIO_CONTROL_TTL_MS,
     }
-}
-
-fn room_offer() -> AudioOffer {
-    let mut value = offer();
-    value.context.scope = AudioScope {
-        kind: AudioScopeKind::ROOM,
-        room_id: Some(RoomId::from_bytes([11; 32])),
-        room_authority: Some(RoomAuthorityReference {
-            epoch: 12,
-            governance_operation_id: Some(RoomOperationId::from_bytes([13; 32])),
-        }),
-    };
-    value
 }
 
 fn accept() -> AudioAccept {

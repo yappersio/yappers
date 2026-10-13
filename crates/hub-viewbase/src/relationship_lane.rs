@@ -124,16 +124,9 @@ pub struct RelationshipLaneInput<'a> {
     pub quarantine: RelationshipLaneQuarantine,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RelationshipFreezeProvenance {
-    LegacyCodeTwo,
-    CodeThree,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffectiveRelationshipFreeze {
     pub governance_op_id: GovernanceOpId,
-    pub provenance: RelationshipFreezeProvenance,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,7 +150,6 @@ pub enum RelationshipLaneRejectionReason {
     InvalidPredecessor { predecessor: RelationshipEventId },
     Fork { divergence_seq: u16 },
     LaneOverflowQuarantine,
-    LegacyFreeze,
     TooManyFreezeConstraints,
     InvalidFreezeOpening,
     FreezeHeadRejected { event_id: RelationshipEventId },
@@ -446,30 +438,12 @@ pub fn reduce_relationship_lane(
         .iter()
         .map(|freeze| EffectiveRelationshipFreeze {
             governance_op_id: freeze.governance_op_id,
-            provenance: if freeze.relationship_lane_map_root.is_some() {
-                RelationshipFreezeProvenance::CodeThree
-            } else {
-                RelationshipFreezeProvenance::LegacyCodeTwo
-            },
         })
         .collect();
     output
         .effective_freezes
         .sort_by_key(|freeze| freeze.governance_op_id);
 
-    if generation
-        .freezes
-        .iter()
-        .any(|freeze| freeze.relationship_lane_map_root.is_none())
-    {
-        reject_all_valid(
-            &mut output,
-            valid,
-            RelationshipLaneRejectionReason::LegacyFreeze,
-        );
-        sort_output(&mut output);
-        return Ok(output);
-    }
     if generation.freezes.len() > 3 {
         reject_all_valid(
             &mut output,
@@ -938,11 +912,7 @@ fn reduce_frozen(
         if head.validate_event(head_event).is_err()
             || opening.validate_shape().is_err()
             || !opening
-                .verify_membership_for_root(
-                    freeze
-                        .relationship_lane_map_root
-                        .expect("code-three freeze"),
-                )
+                .verify_membership_for_root(freeze.relationship_lane_map_root)
                 .unwrap_or(false)
         {
             reject_all_valid(

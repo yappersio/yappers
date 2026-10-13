@@ -68,6 +68,16 @@ fn frame_rejects_header_before_reading_body() {
         FrameHeader::decode(&invalid),
         Err(FrameError::UnknownMessageType(0xffff))
     );
+
+    // A retired message type's code is refused as invalid, never read as unknown.
+    for &code in MessageType::RESERVED_CODES {
+        let mut reserved = FrameHeader::new(MessageType::Packet, 0).unwrap().encode();
+        reserved[6..8].copy_from_slice(&code.to_be_bytes());
+        assert_eq!(
+            FrameHeader::decode(&reserved),
+            Err(FrameError::ReservedMessageType(code))
+        );
+    }
 }
 
 #[test]

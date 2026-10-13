@@ -154,7 +154,7 @@ fn invalid_freeze_outranks_an_earlier_missing_freeze() {
         governance_op_id: GovernanceOpId::from_bytes([2; 32]),
         frozen_seq: 2,
         frozen_head: Some(invalid_head),
-        relationship_lane_map_root: None,
+        relationship_lane_map_root: hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
         room_lane_map_root: None,
     });
     let result = fixture.reduce(&[first.clone(), invalid], state);
@@ -183,7 +183,7 @@ fn divergent_freezes_preserve_only_common_verified_prefix() {
         governance_op_id: GovernanceOpId::from_bytes([2; 32]),
         frozen_seq: 2,
         frozen_head: Some(id(&right)),
-        relationship_lane_map_root: None,
+        relationship_lane_map_root: hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
         room_lane_map_root: None,
     });
     let result = fixture.reduce(&[right, left, first.clone()], state);
@@ -523,7 +523,7 @@ fn frozen(frozen_seq: u64, frozen_head: Option<OperationId>) -> DeviceGeneration
         governance_op_id: GovernanceOpId::from_bytes([1; 32]),
         frozen_seq,
         frozen_head,
-        relationship_lane_map_root: None,
+        relationship_lane_map_root: hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
         room_lane_map_root: None,
     }])
 }

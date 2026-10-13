@@ -546,7 +546,7 @@ fn other_operation(
 ) -> DecodedDomainOperation {
     let payload = AccountOperationPayload {
         version: WireVersion::new(),
-        operation_kind: AccountOperationKind::CONTACT_REQUESTED,
+        operation_kind: AccountOperationKind::DEVICE_FEATURES,
         causal_parents: OperationCausalParents::new(ids(causal_parents)).unwrap(),
         operation_body: AccountOperationBody::new(Vec::new()).unwrap(),
     };

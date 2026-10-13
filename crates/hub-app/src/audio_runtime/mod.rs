@@ -489,7 +489,6 @@ impl HubAudioAuthority {
         let authority_error = |error| match error {
             AdmissionError::Changed => AudioAuthorityError::Changed,
             AdmissionError::Unavailable => AudioAuthorityError::Unavailable,
-            AdmissionError::RoomScopeUnsupported => AudioAuthorityError::RoomScopeUnsupported,
         };
         match self.basis {
             AuthorityBasis::Accepted { local_role, record } => {
@@ -586,9 +585,6 @@ fn handshake_admission_error(error: AdmissionError) -> AudioHandshakeError {
     match error {
         AdmissionError::Changed => AudioHandshakeError::Rejected("audio authority changed"),
         AdmissionError::Unavailable => AudioHandshakeError::Rejected("audio authority unavailable"),
-        AdmissionError::RoomScopeUnsupported => {
-            AudioHandshakeError::Rejected("room-scoped audio is unsupported")
-        }
     }
 }
 
@@ -597,9 +593,6 @@ fn authority_handshake_error(error: AudioAuthorityError) -> AudioHandshakeError 
         AudioAuthorityError::Changed => AudioHandshakeError::Rejected("audio authority changed"),
         AudioAuthorityError::Unavailable => {
             AudioHandshakeError::Rejected("audio authority unavailable")
-        }
-        AudioAuthorityError::RoomScopeUnsupported => {
-            AudioHandshakeError::Rejected("room-scoped audio is unsupported")
         }
     }
 }
@@ -617,7 +610,6 @@ impl From<AdmissionError> for AudioRuntimeError {
         match error {
             AdmissionError::Changed => Self::SessionAuthorityChanged,
             AdmissionError::Unavailable => Self::AuthorityUnavailable,
-            AdmissionError::RoomScopeUnsupported => Self::RoomScopeUnsupported,
         }
     }
 }
@@ -628,8 +620,6 @@ pub enum AudioAuthorityError {
     Changed,
     #[error("live-audio authority is unavailable")]
     Unavailable,
-    #[error("room-scoped live audio is unsupported until scoped voice")]
-    RoomScopeUnsupported,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -638,8 +628,6 @@ pub enum AudioRuntimeError {
     SessionAuthorityChanged,
     #[error("live-audio authority is unavailable")]
     AuthorityUnavailable,
-    #[error("room-scoped live audio is unsupported until scoped voice")]
-    RoomScopeUnsupported,
     #[error("local device is no longer authorized for the audio session")]
     LocalDeviceAuthorityChanged,
     #[error("accepted audio control packet is unavailable")]

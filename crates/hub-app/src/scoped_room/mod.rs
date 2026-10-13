@@ -3792,7 +3792,7 @@ impl ScopedRoomUseCases {
     /// buffer and are retried on this and every later call, including one
     /// supplying no new operations; `Reject`ed operations are dropped
     /// permanently and reported. A sealed channel epoch key travels as an
-    /// ordinary writer-lane `KEYS_SEALED` operation (ADR 0055 plan slice
+    /// ordinary writer-lane `KEYS_SEALED_V2` operation (ADR 0055 plan slice
     /// S46a), so it follows exactly this same pending/rejected treatment --
     /// there is no separate detached grant that this call resolves or
     /// silently drops on its own.
@@ -4403,7 +4403,7 @@ impl ScopedRoomUseCases {
     /// entry or something already durable) -- plus their companion channel
     /// objects, in one atomic [`RoomScopedAdmissionBatch`]. ADR 0055 plan
     /// slice S46a: a channel epoch announcement or access grant and the
-    /// writer-lane `KEYS_SEALED` operation(s) that seal it, in its author's
+    /// writer-lane `KEYS_SEALED_V2` operation(s) that seal it, in its author's
     /// own lane of the channel
     /// ([`authoring::author_keys_sealed_operations`]), are committed together
     /// here -- there is no separate detached grant list on the batch.

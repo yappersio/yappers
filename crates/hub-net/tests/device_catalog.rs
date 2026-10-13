@@ -18,7 +18,7 @@ use hub_core::{
     document::SyncDocumentDescriptor,
     frame::{FRAME_HEADER_LEN, FrameHeader},
     governance::{
-        DeviceRevokedPayload, DocumentIdBody, GovernanceEnvelope, GovernanceOpIdBody,
+        DeviceRevokedWithLanesPayload, DocumentIdBody, GovernanceEnvelope, GovernanceOpIdBody,
         GovernanceRefs, GovernanceUnsigned, ScopeIdBody, derive_governance_op_id, derive_scope_id,
     },
     ids::{
@@ -285,19 +285,21 @@ impl PeerGovernanceService for DelayedPeerGovernanceService {
 }
 
 fn governance_envelope(account_id: AccountId, marker: u8) -> GovernanceEnvelope {
-    let payload = DeviceRevokedPayload {
+    let payload = DeviceRevokedWithLanesPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([marker; 32]),
         device_generation: 1,
         frozen_seq: 0,
         frozen_head: None,
+        relationship_lane_map_root: hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
+        room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
         version: WireVersion::new(),
         account_id,
         parents: BoundedVec::new(Vec::new()).unwrap(),
         logical_height: 0,
-        action_kind: GovernanceActionKind::REVOKE,
+        action_kind: GovernanceActionKind::REVOKE_WITH_LANES,
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
     };
@@ -313,19 +315,21 @@ fn governance_envelope(account_id: AccountId, marker: u8) -> GovernanceEnvelope 
 }
 
 fn authority(request: &CatalogRequest) -> (ManifestAuthorityCarrier, ManifestAuthorityPage) {
-    let payload = DeviceRevokedPayload {
+    let payload = DeviceRevokedWithLanesPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([21; 32]),
         device_generation: 1,
         frozen_seq: 0,
         frozen_head: None,
+        relationship_lane_map_root: hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
+        room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
         version: WireVersion::new(),
         account_id: request.unsigned.account_id,
         parents: BoundedVec::new(Vec::new()).unwrap(),
         logical_height: 0,
-        action_kind: GovernanceActionKind::REVOKE,
+        action_kind: GovernanceActionKind::REVOKE_WITH_LANES,
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
     };

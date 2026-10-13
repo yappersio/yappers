@@ -515,7 +515,7 @@ fn shown_state_converges() {
     );
     // Each lane's own `OPENED` is its first stored operation, ahead of any
     // content -- one more than the content alone, on both lanes. The owner's
-    // lane also holds the `KEYS_SEALED` that sealed the channel's first key
+    // lane also holds the `KEYS_SEALED_V2` that sealed the channel's first key
     // to every member (ADR 0055 plan slice S46a: `create_channel` opened it
     // for that).
     let member_ops = lane_operations_of(&member, room_id, channel_id, member.account_id());
@@ -528,7 +528,7 @@ fn shown_state_converges() {
     assert_eq!(
         owner_ops.len(),
         7,
-        "the lane's OPENED and KEYS_SEALED plus two creates, a reaction, an edit, a tombstone"
+        "the lane's OPENED and KEYS_SEALED_V2 plus two creates, a reaction, an edit, a tombstone"
     );
     import(&member, &store_b, room_id, member_ops[..2].to_vec());
     import(&owner, &store_b, room_id, owner_ops[..3].to_vec());
@@ -1672,7 +1672,7 @@ fn a_plain_message_admission_writes_few_rows_and_queues_one_mention_check() {
 // ADR 0055 plan slice S46a: sealed keys in writer lanes.
 // ---------------------------------------------------------------------------
 
-/// `author`'s `KEYS_SEALED` of `grants` in its lane of `channel_id`, as
+/// `author`'s `KEYS_SEALED_V2` of `grants` in its lane of `channel_id`, as
 /// its own store's next operation there, admitted into that store: the
 /// seal.
 fn commit_seal(

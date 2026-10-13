@@ -8,10 +8,10 @@ use hub_core::{
     },
     frame::encode_frame,
     governance::{
-        DeviceAuthorizedPayload, DeviceRevokedPayload, DeviceRevokedWithLanesPayload,
-        GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned, OperationIdBody, ScopeIdBody,
-        SignedOp, SignedOpUnsigned, derive_document_id, derive_governance_op_id,
-        derive_operation_id, derive_scope_id,
+        DeviceAuthorizedPayload, DeviceRevokedWithLanesPayload, GovernanceEnvelope,
+        GovernanceOpIdBody, GovernanceUnsigned, OperationIdBody, ScopeIdBody, SignedOp,
+        SignedOpUnsigned, derive_document_id, derive_governance_op_id, derive_operation_id,
+        derive_scope_id,
     },
     ids::{
         AccountId, DeviceId, DocumentId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
@@ -162,12 +162,14 @@ fn governance_and_signed_op_use_derived_ids_and_separate_messages() {
 
 #[test]
 fn strict_freeze_rejects_mixed_empty_state_and_zero_generation() {
-    let mut revoked = DeviceRevokedPayload {
+    let mut revoked = DeviceRevokedWithLanesPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes(bytes32(1)),
         device_generation: 1,
         frozen_seq: 0,
         frozen_head: Some(OperationId::from_bytes(bytes32(2))),
+        relationship_lane_map_root: hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
+        room_lane_map_root: None,
     };
     assert!(revoked.validate_freeze_point().is_err());
     revoked.frozen_head = None;
@@ -198,17 +200,10 @@ fn code_three_freezes_source_and_commits_lane_map() {
         BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap();
     root.unsigned.id_body.validate_shape().unwrap();
 
-    root.unsigned.id_body.action_payload = BoundedBytes::new(
-        encode_canonical_body(&DeviceRevokedPayload {
-            version: WireVersion::new(),
-            device_id: payload.device_id,
-            device_generation: payload.device_generation,
-            frozen_seq: payload.frozen_seq,
-            frozen_head: payload.frozen_head,
-        })
-        .unwrap(),
-    )
-    .unwrap();
+    // The retired plain revoke's payload, the same freeze point without lane maps, is refused.
+    let mut without_lanes = encode_canonical_body(&payload).unwrap();
+    without_lanes.truncate(without_lanes.len() - 32 - 33);
+    root.unsigned.id_body.action_payload = BoundedBytes::new(without_lanes).unwrap();
     assert!(root.unsigned.id_body.validate_shape().is_err());
 }
 
@@ -218,7 +213,7 @@ fn governance_action_kind_rejects_wrong_canonical_payload_schema() {
         AccountId::from_bytes(bytes32(1)),
         DeviceId::from_bytes(bytes32(2)),
     );
-    root.unsigned.id_body.action_kind = GovernanceActionKind::REVOKE;
+    root.unsigned.id_body.action_kind = GovernanceActionKind::REVOKE_WITH_LANES;
     assert!(root.unsigned.id_body.validate_shape().is_err());
 
     let mut zero_endpoint = root_envelope(
@@ -276,12 +271,14 @@ fn governance_required_identifiers_reject_zero() {
         Err(hub_core::governance::GovernanceShapeError::ZeroGovernanceParentId)
     );
 
-    let zero_device = DeviceRevokedPayload {
+    let zero_device = DeviceRevokedWithLanesPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([0; 32]),
         device_generation: 1,
         frozen_seq: 0,
         frozen_head: None,
+        relationship_lane_map_root: hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
+        room_lane_map_root: None,
     };
     assert_eq!(
         zero_device.validate_freeze_point(),

@@ -14,7 +14,7 @@ use hub_core::{
         SpaceDirectoryView, SpaceDirectoryViews, TrustedRelationshipLaneHead,
         derive_account_view_id,
     },
-    wire::{ContactState, ReducedContactState, WireVersion},
+    wire::{ContactState, WireVersion},
 };
 
 fn empty_manifest(account_id: AccountId) -> DeviceManifest {
@@ -145,21 +145,6 @@ fn space_directory_view_shape_and_order_are_canonical() {
     let mut over_limit = at_limit;
     over_limit.push(directory_entry(u8::MAX, 1, 0));
     assert!(SpaceDirectoryViews::new(over_limit).is_err());
-}
-
-#[test]
-fn contact_state_codes_are_exact_and_closed() {
-    for (state, code) in [
-        (ReducedContactState::PENDING, 1),
-        (ReducedContactState::IGNORED, 2),
-        (ReducedContactState::ACCEPTED, 3),
-        (ReducedContactState::BLOCKED, 4),
-    ] {
-        assert_eq!(state.code(), code);
-        assert_eq!(ReducedContactState::from_code(code).expect("known"), state);
-    }
-    assert!(ReducedContactState::from_code(0).is_err());
-    assert!(ReducedContactState::from_code(5).is_err());
 }
 
 fn provenance(marker: u8, event_account: AccountId) -> RelationshipEventProvenance {

@@ -102,8 +102,7 @@ pub struct ProfileSet {
     pub display_name: ProfileDisplayName,
     pub about: Option<ProfileText>,
     pub status: Option<ProfileText>,
-    /// `None` shows the default banner. A frozen tail field (P-FORWARD-COMPAT D5): always
-    /// encoded, and read as `None` from a body stored before it.
+    /// `None` shows the default banner.
     pub banner: Option<ProfileBannerKey>,
     pub ext: ProfileSetExt,
 }
@@ -216,12 +215,6 @@ impl AccountOperationPayload {
         let bytes = self.operation_body.as_slice();
         let valid = if self.operation_kind == AccountOperationKind::PROFILE_SET {
             decode_canonical_body::<ProfileSet>(bytes).map(|_| ())
-        } else if (2..=9).contains(&self.operation_kind.code()) {
-            // The retired account-log contact operations (relationship events replaced them)
-            // are refused, never read as a newer build's unknown kind.
-            return Err(CanonicalShapeError::new(
-                "retired account contact operation kind",
-            ));
         } else if self.operation_kind == AccountOperationKind::SPACE_DIRECTORY_JOINED {
             decode_canonical_body::<SpaceDirectoryJoined>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::SPACE_DIRECTORY_LEFT {
@@ -264,8 +257,6 @@ impl CanonicalBody for ProfileSet {
     const BODY_NAME: &'static str = "profile-set-v1";
     const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
     const MAX_EXTENSION_BYTES: usize = PROFILE_EXTENSION_BYTES;
-    // `banner`.
-    const FROZEN_TAIL_FIELDS: usize = 1;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)

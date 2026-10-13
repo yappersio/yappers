@@ -854,10 +854,7 @@ fn prepare_account_view_from_evidence(
         sources: &source_reductions,
         documents: &document_catalog,
     };
-    let base = match applied_checkpoint
-        .as_ref()
-        .filter(|checkpoint| checkpoint.core_generation() >= 2)
-    {
+    let base = match applied_checkpoint.as_ref() {
         Some(checkpoint) => reduce_account_with_rotation(input, checkpoint)?,
         None => reduce_account(input)?,
     };

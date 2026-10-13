@@ -73,32 +73,66 @@ use crate::{
     wire::{ChannelKeyHistoryLink, SpaceMailboxIntakeSecret, WireVersion},
 };
 
-// P-FORWARD-COMPAT D3: every kind and value code here is open. Any code decodes, and the shape
-// check of a body naming one this build does not know reports `UnknownKind`, which the codec
-// turns into `CanonicalWireError::Unknown`: never a malformed body.
+// P-FORWARD-COMPAT D3: every kind and value code here is open. Any code but a reserved one
+// decodes, and the shape check of a body naming one this build does not know reports
+// `UnknownKind`, which the codec turns into `CanonicalWireError::Unknown`: never a malformed body.
+// A reserved code is a retired kind: it never decodes (fail closed), `from_code` refuses it as
+// `ReservedKind`, and no constant may take it again (checked when the crate compiles).
 macro_rules! open_kind {
     ($name:ident, $($variant:ident = $code:literal),+ $(,)?) => {
+        open_kind!($name, reserved [], $($variant = $code),+);
+    };
+    (
+        $name:ident,
+        reserved [$($reserved:literal),* $(,)?],
+        $($variant:ident = $code:literal),+ $(,)?
+    ) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub struct $name(u16);
         impl $name {
             $(pub const $variant: Self = Self($code);)+
+            /// Retired codes: they never decode and are never reused.
+            pub const RESERVED: &'static [u16] = &[$($reserved),*];
             pub const fn code(self) -> u16 { self.0 }
             pub const fn is_known(self) -> bool { false $(|| self.0 == $code)+ }
+            /// Whether `code` is a retired code of this registry.
+            pub const fn is_reserved(code: u16) -> bool {
+                crate::wire::reserved_contains(Self::RESERVED, code)
+            }
             /// This code, or `UnknownKind` when this build does not know it.
             pub const fn known(self) -> Result<Self, RoomScopedControlShapeError> {
                 if self.is_known() { Ok(self) } else { Err(RoomScopedControlShapeError::UnknownKind(self.0)) }
             }
-            /// The value `code` names, when this build knows it.
+            /// The value `code` names, when this build knows it; a reserved code is
+            /// `ReservedKind`.
             pub const fn from_code(code: u16) -> Result<Self, RoomScopedControlShapeError> {
+                if Self::is_reserved(code) {
+                    return Err(RoomScopedControlShapeError::ReservedKind(code));
+                }
                 Self(code).known()
             }
         }
+        const _: () = {
+            let mut index = 0;
+            while index < $name::RESERVED.len() {
+                assert!(!$name($name::RESERVED[index]).is_known(), "a reserved code is reused");
+                index += 1;
+            }
+        };
         impl Serialize for $name {
             fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> { serializer.serialize_u16(self.0) }
         }
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                u16::deserialize(deserializer).map(Self)
+                let code = u16::deserialize(deserializer)?;
+                if Self::is_reserved(code) {
+                    return Err(serde::de::Error::custom(concat!(
+                        "reserved ",
+                        stringify!($name),
+                        " code"
+                    )));
+                }
+                Ok(Self(code))
             }
         }
     };
@@ -106,6 +140,8 @@ macro_rules! open_kind {
 
 open_kind!(
     RoomScopedControlKind,
+    // Retired codes: they never decode and are never reused (17, below).
+    reserved[17],
     DENIAL = 1,
     OBSERVED_UNBAN = 2,
     // ADR 0055 owner decisions 28 and 33: one channel's record of one
@@ -140,9 +176,9 @@ open_kind!(
     // visibility the way a channel does.
     SPACE_JOIN_POLICY_SET = 16,
     // Code 17 (CHANNEL_KEY_EPOCH_SEALED, plan slices S27b1-S27b2) is retired
-    // and reserved: sealed epoch keys travel in the sealer's own writer lane
-    // (`crate::room_scoped_writer::RoomScopedWriterActionKind::KEYS_SEALED_V2`,
-    // P-KEY-BUNDLE D4), and a control naming 17 is unknown.
+    // and reserved, above: sealed epoch keys travel in the sealer's own writer
+    // lane (`crate::room_scoped_writer::RoomScopedWriterActionKind::KEYS_SEALED_V2`,
+    // P-KEY-BUNDLE D4), and a control naming 17 never decodes.
     // ADR 0055 plan slice S33a, owner decision 30: Space roles and the system
     // Admin class. All seven live in SPACE_GOVERNANCE: a role is Space-wide
     // and names no channel, and an Admin reads every channel without any
@@ -668,7 +704,8 @@ impl RoomScopedGenesisIdBody {
 }
 
 /// Domain-separated so the derived room ID cannot collide with the retired
-/// unscoped room identity space (`IdentifierDomain::Room`).
+/// unscoped room identity space (`hub.room-id.v1`, one of
+/// [`crate::domains::RESERVED_DOMAINS`]).
 pub fn derive_room_scoped_room_id(
     body: &RoomScopedGenesisIdBody,
 ) -> Result<RoomId, CanonicalWireError> {
@@ -708,8 +745,7 @@ impl RoomSpaceCreatedAction {
 /// channel-authority scope carrying no existing channel proof. Its
 /// `channel_type` is the channel's for good: no other operation carries one.
 /// `icon`, `None` for none, is the icon shown before its name, which a
-/// [`RoomChannelUpdatedAction`] may change or clear; it is a frozen tail field
-/// (P-FORWARD-COMPAT D5).
+/// [`RoomChannelUpdatedAction`] may change or clear.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomChannelCreatedAction {
     pub version: WireVersion,
@@ -1138,8 +1174,7 @@ impl RoomSpaceHistoryPolicySetAction {
 }
 
 /// Renames a channel and/or sets its topic and/or its icon (ADR 0055 plan
-/// slice S41a; `icon` is a frozen tail field, P-FORWARD-COMPAT D5), in the
-/// channel's own
+/// slice S41a), in the channel's own
 /// `CHANNEL_AUTHORITY` scope, so only its readers ever learn any of them. At
 /// least one field is present. A present name is a display name bounded like
 /// the channel's own; a present empty topic clears the topic, and a nonempty
@@ -2953,17 +2988,14 @@ fn control_shape_error(
     }
 }
 
-/// A governance action: its own core, then its extension region. `frozen`
-/// counts D5's shipped tail fields, which a body stored before them reads as
-/// empty.
+/// A governance action: its own core, then its extension region.
 macro_rules! canonical {
-    ($body:ty, $name:literal, $limit:ident, frozen $frozen:literal, $reason:literal) => {
+    ($body:ty, $name:literal, $limit:ident, $reason:literal) => {
         impl private::Sealed for $body {}
         impl CanonicalBody for $body {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = $limit + SMALL_EXTENSION_BYTES;
             const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
-            const FROZEN_TAIL_FIELDS: usize = $frozen;
             fn extensions(&self) -> Option<&dyn ExtensionRegion> {
                 Some(&self.ext)
             }
@@ -2972,11 +3004,8 @@ macro_rules! canonical {
             }
         }
     };
-    ($body:ty, $name:literal, $limit:ident, $reason:literal) => {
-        canonical!($body, $name, $limit, frozen 0, $reason);
-    };
     ($body:ty, $name:literal, $limit:ident) => {
-        canonical!($body, $name, $limit, frozen 0, "invalid scoped control body");
+        canonical!($body, $name, $limit, "invalid scoped control body");
     };
 }
 
@@ -3038,7 +3067,6 @@ canonical!(
     RoomChannelCreatedAction,
     "room-channel-created-action-v1",
     ROOM_CHANNEL_CREATED_ACTION_BYTES,
-    frozen 1,
     "invalid channel created action"
 );
 canonical!(
@@ -3092,7 +3120,6 @@ canonical!(
     RoomChannelUpdatedAction,
     "room-channel-updated-action-v1",
     ROOM_CHANNEL_UPDATED_ACTION_BYTES,
-    frozen 1,
     "invalid scoped control body"
 );
 canonical!(
@@ -3144,14 +3171,12 @@ canonical!(
     RoomRoleDefinedAction,
     "room-role-defined-action-v1",
     ROOM_ROLE_DEFINED_ACTION_BYTES,
-    frozen 3,
     "invalid scoped control body"
 );
 canonical!(
     RoomRoleUpdatedAction,
     "room-role-updated-action-v1",
     ROOM_ROLE_UPDATED_ACTION_BYTES,
-    frozen 3,
     "invalid scoped control body"
 );
 canonical!(
@@ -3263,6 +3288,8 @@ impl CanonicalBody for RoomScopedControlAction {
 pub enum RoomScopedControlShapeError {
     #[error("scoped control kind or value {0} is unknown to this build")]
     UnknownKind(u16),
+    #[error("scoped control kind or value {0} is retired and reserved")]
+    ReservedKind(u16),
     #[error("zero scoped control identifier")]
     ZeroIdentifier,
     #[error("denial grant does not match its kind")]

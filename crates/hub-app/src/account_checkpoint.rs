@@ -372,11 +372,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
         created_at_ms: u64,
         prepared: &PreparedAccountViewPublication,
     ) -> Result<Option<OperationId>, AccountCheckpointError> {
-        if prepared
-            .applied_checkpoint
-            .as_ref()
-            .is_none_or(|applied| applied.core_generation() < 2)
-        {
+        if prepared.applied_checkpoint.is_none() {
             return Ok(None);
         }
         let profile = prepared.base.profile();
@@ -688,9 +684,9 @@ impl<'app> AccountCheckpointUseCases<'app> {
         Ok((carried, detached))
     }
 
-    /// Replaces this device's covered rows with their pruned links, batch by batch: behind the
-    /// applied generation-one checkpoint, or, under a rotation, the operations the applied
-    /// checkpoint supersedes at or below the fallback checkpoint's covered head (D5, F1). Each
+    /// Replaces this device's covered rows with their pruned links, batch by batch: the
+    /// operations the applied rotating checkpoint supersedes at or below the fallback
+    /// checkpoint's covered head (D5, F1). Each
     /// checkpoint's pass judges every row again (F3), so a row an earlier pass kept as current
     /// is pruned once a later checkpoint supersedes it.
     fn prune_local_rows(
@@ -699,15 +695,10 @@ impl<'app> AccountCheckpointUseCases<'app> {
         applied: &AppliedAccountCheckpoint,
         retention: &RotationRetention,
     ) -> Result<u64, AccountCheckpointError> {
-        let bound = if applied.core_generation() >= 2 {
-            retention
-                .fallback
-                .as_ref()
-                .map(|fallback| &fallback.checkpoint)
-        } else {
-            Some(applied.checkpoint())
-        };
-        let Some(ceiling) = bound
+        let Some(ceiling) = retention
+            .fallback
+            .as_ref()
+            .map(|fallback| &fallback.checkpoint)
             .and_then(|checkpoint| {
                 checkpoint.covered_head(selector.device_id, selector.device_generation)
             })
@@ -783,7 +774,7 @@ fn core_growth(
     applied: Option<&AppliedAccountCheckpoint>,
     catalog: &DocumentCatalog,
 ) -> Result<u64, AccountCheckpointError> {
-    let Some(applied) = applied.filter(|applied| applied.core_generation() >= 2) else {
+    let Some(applied) = applied else {
         let target = prepared.core_authoring_target()?;
         return Ok(prepared
             .evidence

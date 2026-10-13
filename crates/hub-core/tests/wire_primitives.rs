@@ -124,18 +124,36 @@ fn content_type_rejects_too_long_and_non_ascii_values() {
 
 macro_rules! assert_registry {
     ($type:ty, [$($constant:expr => $code:literal),+ $(,)?]) => {{
+        assert_registry!($type, [$($constant => $code),+], reserved []);
+    }};
+    (
+        $type:ty,
+        [$($constant:expr => $code:literal),+ $(,)?],
+        reserved [$($reserved:literal),*]
+    ) => {{
         $(
             assert_eq!($constant.code(), $code);
             assert_eq!(<$type>::from_code($code).unwrap(), $constant);
             let encoded = postcard::to_allocvec(&$constant).unwrap();
             assert_eq!(encoded, [$code]);
             assert_eq!(postcard::from_bytes::<$type>(&encoded).unwrap(), $constant);
+            assert!(!<$type>::is_reserved($code));
         )+
 
         let error = <$type>::from_code(0).unwrap_err();
         assert_eq!(error.code(), 0);
         assert!(postcard::from_bytes::<$type>(&[0]).is_err());
         assert!(postcard::from_bytes::<$type>(&[127]).is_err());
+
+        // A retired code is reserved: it never decodes, and no constant takes it again.
+        let reserved: &[u16] = &[$($reserved),*];
+        assert_eq!(<$type>::RESERVED, reserved);
+        for &code in reserved {
+            assert!(<$type>::is_reserved(code));
+            assert_eq!(<$type>::from_code(code).unwrap_err().code(), code);
+            let encoded = postcard::to_allocvec(&code).unwrap();
+            assert!(postcard::from_bytes::<$type>(&encoded).is_err());
+        }
     }};
 }
 
@@ -143,9 +161,9 @@ macro_rules! assert_registry {
 fn closed_u16_registries_accept_only_frozen_codes() {
     assert_registry!(GovernanceActionKind, [
         GovernanceActionKind::AUTHORIZE => 1,
-        GovernanceActionKind::REVOKE => 2,
         GovernanceActionKind::REVOKE_WITH_LANES => 3,
-    ]);
+        GovernanceActionKind::DEVICE_ACTIVATED => 4,
+    ], reserved [2]);
     assert_registry!(RelationshipEventKind, [
         RelationshipEventKind::CONTACT_REQUESTED => 1,
         RelationshipEventKind::CONTACT_ACCEPTED => 2,
@@ -164,14 +182,12 @@ fn closed_u16_registries_accept_only_frozen_codes() {
     ]);
     assert_registry!(DeviceOperationKind, [
         DeviceOperationKind::DOMAIN_OPERATION => 1,
-        DeviceOperationKind::ROOM_GENESIS => 2,
-    ]);
+    ], reserved [2]);
     assert_registry!(ScopeKind, [ScopeKind::ACCOUNT => 1]);
     assert_registry!(DocumentKind, [
         DocumentKind::ACCOUNT_CORE => 1,
         DocumentKind::NOTE => 2,
-        DocumentKind::ACTIVITY => 3,
-    ]);
+    ], reserved [3]);
     assert_registry!(PacketKind, [
         PacketKind::GENERIC => 1,
         PacketKind::FRIEND_REQUEST => 2,

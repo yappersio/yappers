@@ -1,6 +1,6 @@
 use hub_core::domains::{
-    AadDomain, IdentifierDomain, SignatureDomain, TranscriptError, aad_transcript,
-    signature_preimage,
+    AadDomain, IdentifierDomain, RESERVED_DOMAINS, SignatureDomain, TranscriptError,
+    aad_transcript, signature_preimage,
 };
 use hub_core::ids::{
     AccountId, ChannelKeyEpochId, DeliveryId, DeviceId, HubCardGovernanceBootstrapAnchorId,
@@ -69,20 +69,13 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::PeerGovernance, 0x000e),
         (MessageType::ManifestRefresh, 0x000f),
         (MessageType::Room, 0x0010),
-        (MessageType::RoomSession, 0x0011),
-        (MessageType::RoomLive, 0x0012),
         (MessageType::RoomSync, 0x0013),
-        (MessageType::RoomBootstrap, 0x0014),
         (MessageType::Content, 0x0015),
         (MessageType::ByteStream, 0x0016),
         (MessageType::LiveAudio, 0x0017),
         (MessageType::MailboxResolverGovernance, 0x0018),
         (MessageType::ManifestAuthority, 0x0019),
         (MessageType::AccountRecovery, 0x001a),
-        (MessageType::RoomSiblingSession, 0x001b),
-        (MessageType::RoomSiblingBootstrap, 0x001c),
-        (MessageType::RoomTerminalGovernance, 0x001d),
-        (MessageType::SpaceBlobPreflight, 0x001e),
         (MessageType::RoomJoin, 0x001f),
         (MessageType::ArtifactAuthority, 0x0020),
         (MessageType::RoomScoped, 0x0021),
@@ -107,6 +100,20 @@ fn message_codes_are_explicit_and_closed() {
 
     let invalid_postcard_code = [0x2b];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
+
+    // The retired message types' codes are reserved: no type holds one, and a frame naming one is
+    // refused as invalid, never read as unknown.
+    assert_eq!(
+        MessageType::RESERVED_CODES,
+        &[0x0011, 0x0012, 0x0014, 0x001b, 0x001c, 0x001d, 0x001e]
+    );
+    for &code in MessageType::RESERVED_CODES {
+        assert!(MessageType::is_reserved(code));
+        assert_eq!(MessageType::from_code(code), None);
+    }
+    for code in [0x0010, 0x0013, 0x0015, 0x001a, 0x001f] {
+        assert!(!MessageType::is_reserved(code));
+    }
 }
 
 #[test]
@@ -309,11 +316,6 @@ fn signature_domain_registry_is_exact() {
             MessageType::DeviceOperation,
         ),
         (
-            SignatureDomain::RoomOperation,
-            b"hub.room-operation-signature.v1".as_slice(),
-            MessageType::Room,
-        ),
-        (
             SignatureDomain::RoomScopedOperation,
             b"hub.room-scoped-operation-signature.v1".as_slice(),
             MessageType::Room,
@@ -322,36 +324,6 @@ fn signature_domain_registry_is_exact() {
             SignatureDomain::RoomTargetJoinRequest,
             b"hub.room-target-join-request-signature.v1".as_slice(),
             MessageType::RoomJoin,
-        ),
-        (
-            SignatureDomain::RoomSessionInitiatorProof,
-            b"hub.room-session-initiator-proof-signature.v1".as_slice(),
-            MessageType::RoomSession,
-        ),
-        (
-            SignatureDomain::RoomSessionResponderProof,
-            b"hub.room-session-responder-proof-signature.v1".as_slice(),
-            MessageType::RoomSession,
-        ),
-        (
-            SignatureDomain::RoomSiblingBootstrapInitiatorProof,
-            b"hub.room-sibling-bootstrap.initiator-proof.v1".as_slice(),
-            MessageType::RoomSiblingSession,
-        ),
-        (
-            SignatureDomain::RoomSiblingBootstrapResponderProof,
-            b"hub.room-sibling-bootstrap.responder-proof.v1".as_slice(),
-            MessageType::RoomSiblingSession,
-        ),
-        (
-            SignatureDomain::SpaceBlobPreflightRequesterProof,
-            b"hub.space-blob-preflight.requester-proof.v1".as_slice(),
-            MessageType::SpaceBlobPreflight,
-        ),
-        (
-            SignatureDomain::SpaceBlobPreflightProviderProof,
-            b"hub.space-blob-preflight.provider-proof.v1".as_slice(),
-            MessageType::SpaceBlobPreflight,
         ),
         (
             SignatureDomain::AudioSessionProof,
@@ -396,11 +368,6 @@ fn signature_domain_registry_is_exact() {
         (
             SignatureDomain::ChannelObjectKeyGrant,
             b"hub.channel-object-key-grant-signature.v1".as_slice(),
-            MessageType::RoomSync,
-        ),
-        (
-            SignatureDomain::ChannelEpochKeyGrant,
-            b"hub.channel-epoch-key-grant-signature.v1".as_slice(),
             MessageType::RoomSync,
         ),
         (
@@ -482,7 +449,7 @@ fn relationship_signature_domain_cannot_replay_as_device_operation() {
 #[test]
 fn room_signature_domain_cannot_replay_as_other_device_domains() {
     let body = b"same-canonical-body";
-    let room = signature_preimage(SignatureDomain::RoomOperation, body).unwrap();
+    let room = signature_preimage(SignatureDomain::RoomScopedOperation, body).unwrap();
 
     assert_ne!(
         room,
@@ -549,16 +516,8 @@ fn aad_domains_are_closed_transcripts() {
         AadDomain::SpaceAttachmentKeyGrant.as_bytes(),
         b"hub.space-attachment-key-grant-aad.v1"
     );
-    assert_eq!(
-        AadDomain::ChannelEpochKeyGrant.message_type(),
-        MessageType::RoomSync
-    );
-    assert_eq!(
-        AadDomain::ChannelEpochKeyGrant.as_bytes(),
-        b"hub.channel-epoch-key-grant-aad.v1"
-    );
     assert_ne!(
-        aad_transcript(AadDomain::ChannelEpochKeyGrant, b"same-body").unwrap(),
+        aad_transcript(AadDomain::ChannelKeyGrantV2, b"same-body").unwrap(),
         aad_transcript(AadDomain::ChannelObjectKeyGrant, b"same-body").unwrap()
     );
     assert_eq!(
@@ -682,7 +641,6 @@ fn identifier_domain_registry_is_exact() {
             IdentifierDomain::RelationshipSelectorOverflowWitness,
             "hub.relationship-selector-overflow-witness.v1",
         ),
-        (IdentifierDomain::Room, "hub.room-id.v1"),
         (
             IdentifierDomain::RoomAuthorityScope,
             "hub.room-authority-scope-id.v1",
@@ -707,7 +665,6 @@ fn identifier_domain_registry_is_exact() {
             IdentifierDomain::RoomScopeFrontier,
             "hub.room-scope-frontier.v1",
         ),
-        (IdentifierDomain::RoomOperation, "hub.room-operation-id.v1"),
         (
             IdentifierDomain::RoomScopedOperation,
             "hub.room-scoped-operation-id.v1",
@@ -720,22 +677,9 @@ fn identifier_domain_registry_is_exact() {
             IdentifierDomain::RoomTargetJoinRequest,
             "hub.room-target-join-request.v1",
         ),
-        (IdentifierDomain::RoomLaneMapKey, "hub.room-lane-map-key.v1"),
         (
             IdentifierDomain::FriendRequestAttempt,
             "hub.friend-request-attempt-id.v1",
-        ),
-        (
-            IdentifierDomain::RoomLaneMapValue,
-            "hub.room-lane-map-value.v1",
-        ),
-        (
-            IdentifierDomain::RoomGenesisMapKey,
-            "hub.room-genesis-map-key.v1",
-        ),
-        (
-            IdentifierDomain::RoomGenesisMapValue,
-            "hub.room-genesis-map-value.v1",
         ),
         (IdentifierDomain::SpaceKeyLine, "hub.space-key-line.v1"),
         (IdentifierDomain::KeyBundle, "hub.key-bundle.v1"),
@@ -831,4 +775,180 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::max_body_bytes(MessageType::FriendDecision), 524_288);
     assert_eq!(limits::max_body_bytes(MessageType::Packet), 1_048_576);
     assert_eq!(limits::max_body_bytes(MessageType::Receipt), 131_072);
+}
+
+/// Every variant of a domain registry: the `match` stops compiling when a variant is missing from
+/// the list.
+macro_rules! every_domain {
+    ($enum:ident: $($variant:path),+ $(,)?) => {{
+        fn exhaustive(domain: $enum) {
+            match domain {
+                $($variant)|+ => {}
+            }
+        }
+        let _ = exhaustive;
+        [$($variant),+]
+    }};
+}
+
+/// The retired protocols' domain-separation strings are reserved: no current signature, AAD or
+/// identifier domain takes one, and every current and reserved string is distinct.
+#[test]
+fn reserved_domains_are_never_reused() {
+    let signature = every_domain!(SignatureDomain:
+        SignatureDomain::ChannelObjectKeyGrant,
+        SignatureDomain::MediaAdmissionLease,
+        SignatureDomain::MediaKeyGrant,
+        SignatureDomain::FriendRequest,
+        SignatureDomain::FriendRejection,
+        SignatureDomain::FriendCancellation,
+        SignatureDomain::RootGovernance,
+        SignatureDomain::DeviceActivation,
+        SignatureDomain::DeviceOperation,
+        SignatureDomain::DeviceRoute,
+        SignatureDomain::DeviceManifest,
+        SignatureDomain::HubCard,
+        SignatureDomain::ProfileCard,
+        SignatureDomain::RoomMemberProfileCard,
+        SignatureDomain::Packet,
+        SignatureDomain::Receipt,
+        SignatureDomain::MailboxCommand,
+        SignatureDomain::PairingControl,
+        SignatureDomain::PairingRecoveryRequest,
+        SignatureDomain::PairingRecoveryBootstrap,
+        SignatureDomain::PairingRecoveryInstalled,
+        SignatureDomain::RelationshipEvent,
+        SignatureDomain::RoomScopedOperation,
+        SignatureDomain::RoomTargetJoinRequest,
+        SignatureDomain::RoomScopedSessionInitiatorProof,
+        SignatureDomain::RoomScopedSessionResponderProof,
+        SignatureDomain::DeviceCatalogRequest,
+        SignatureDomain::DeviceCatalogPage,
+        SignatureDomain::PeerGovernanceRequest,
+        SignatureDomain::PeerGovernancePage,
+        SignatureDomain::AccountGovernanceRequest,
+        SignatureDomain::AccountGovernancePage,
+        SignatureDomain::ManifestRefreshRequest,
+        SignatureDomain::ManifestRefreshPage,
+        SignatureDomain::HubCardGovernanceBootstrapAnchor,
+        SignatureDomain::HubCardGovernanceBootstrapPage,
+        SignatureDomain::StreamResumeCapability,
+        SignatureDomain::StreamSessionProof,
+        SignatureDomain::AudioSessionProof,
+        SignatureDomain::ManifestAuthorityBinding,
+        SignatureDomain::CurrentCarriageProof,
+        SignatureDomain::SpaceAttachmentKeyGrant,
+        SignatureDomain::VoiceState,
+        SignatureDomain::VoiceLinkInitiatorProof,
+        SignatureDomain::VoiceLinkResponderProof,
+        SignatureDomain::PresenceState,
+        SignatureDomain::TypingSignal,
+        SignatureDomain::DmTypingNotice,
+        SignatureDomain::CheckpointAttestation,
+        SignatureDomain::VideoFrame,
+        SignatureDomain::VoiceFrame,
+        SignatureDomain::RoomJoinLinkPossession,
+        SignatureDomain::RoomJoinLinkRequest,
+    );
+    let aad = every_domain!(AadDomain:
+        AadDomain::ChannelObjectKeyGrant,
+        AadDomain::PacketPayload,
+        AadDomain::HpkeKeySlot,
+        AadDomain::ContentManifest,
+        AadDomain::ContentChunk,
+        AadDomain::ContentMetadata,
+        AadDomain::ContentKeySlot,
+        AadDomain::SpaceAttachmentKeyGrant,
+        AadDomain::MediaKeyGrant,
+        AadDomain::MediaFrame,
+        AadDomain::ChannelKeyGrantV2,
+    );
+    let identifier = every_domain!(IdentifierDomain:
+        IdentifierDomain::RoomScopedWriterSegment,
+        IdentifierDomain::RoomScopedDocumentActor,
+        IdentifierDomain::RoomScopedWriterChangeActor,
+        IdentifierDomain::RoomScopedCheckpointAnchorActor,
+        IdentifierDomain::RoomScopedDocument,
+        IdentifierDomain::RoomScopedAutomergeSnapshot,
+        IdentifierDomain::RoomScopedSnapshotCommitment,
+        IdentifierDomain::RoomScopedSupportPage,
+        IdentifierDomain::RoomScopedSupportPageKey,
+        IdentifierDomain::RoomScopedSupportManifest,
+        IdentifierDomain::RoomScopedMessage,
+        IdentifierDomain::ChannelObject,
+        IdentifierDomain::ChannelObjectCommitment,
+        IdentifierDomain::ChannelKeyEpochId,
+        IdentifierDomain::SpaceKeyLine,
+        IdentifierDomain::KeyBundle,
+        IdentifierDomain::KeyBundleChunk,
+        IdentifierDomain::FriendRequestAttempt,
+        IdentifierDomain::Manifest,
+        IdentifierDomain::EncryptionKey,
+        IdentifierDomain::Scope,
+        IdentifierDomain::Document,
+        IdentifierDomain::RelationshipDocument,
+        IdentifierDomain::Operation,
+        IdentifierDomain::GovernanceOperation,
+        IdentifierDomain::AccountView,
+        IdentifierDomain::AccountViewCheckpoint,
+        IdentifierDomain::Packet,
+        IdentifierDomain::Capability,
+        IdentifierDomain::StreamAdmissionCapability,
+        IdentifierDomain::AudioAdmissionCapability,
+        IdentifierDomain::StreamResumeCapability,
+        IdentifierDomain::StreamResumeNonce,
+        IdentifierDomain::StreamSessionTranscript,
+        IdentifierDomain::AudioSessionTranscript,
+        IdentifierDomain::RelationshipEvent,
+        IdentifierDomain::RelationshipFreezeEvidence,
+        IdentifierDomain::RelationshipLaneMapKey,
+        IdentifierDomain::RelationshipLaneMapValue,
+        IdentifierDomain::RelationshipLaneOverflowWitness,
+        IdentifierDomain::RelationshipSelectorOverflowWitness,
+        IdentifierDomain::RoomTargetJoinRequest,
+        IdentifierDomain::RoomChannel,
+        IdentifierDomain::RoomCategory,
+        IdentifierDomain::SpaceBlobGetIntent,
+        IdentifierDomain::RoomAuthorityScope,
+        IdentifierDomain::RoomScopeGeneration,
+        IdentifierDomain::RoomScopedWriterLane,
+        IdentifierDomain::RoomScopedChainRef,
+        IdentifierDomain::RoomScopedOperation,
+        IdentifierDomain::RoomScopedRoomId,
+        IdentifierDomain::RoomScopedContentFingerprint,
+        IdentifierDomain::RoomScopeFrontierPage,
+        IdentifierDomain::RoomScopeFrontier,
+    );
+    let current = signature
+        .into_iter()
+        .map(SignatureDomain::as_bytes)
+        .chain(aad.into_iter().map(AadDomain::as_bytes))
+        .chain(
+            identifier
+                .into_iter()
+                .map(|domain| domain.as_str().as_bytes()),
+        );
+    let mut seen = std::collections::BTreeSet::new();
+    for domain in current {
+        assert!(
+            !RESERVED_DOMAINS.contains(&domain),
+            "{} is reserved",
+            String::from_utf8_lossy(domain)
+        );
+        assert!(
+            seen.insert(domain),
+            "{} is taken twice",
+            String::from_utf8_lossy(domain)
+        );
+    }
+    for &reserved in RESERVED_DOMAINS {
+        assert!(
+            seen.insert(reserved),
+            "{} is listed twice",
+            String::from_utf8_lossy(reserved)
+        );
+    }
+    assert!(RESERVED_DOMAINS.contains(&b"hub.channel-epoch-key-grant-signature.v1".as_slice()));
+    assert!(RESERVED_DOMAINS.contains(&b"hub.room-operation-signature.v1".as_slice()));
+    assert!(RESERVED_DOMAINS.contains(&b"hub.room-id.v1".as_slice()));
 }
