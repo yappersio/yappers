@@ -286,7 +286,7 @@ impl PendingDevicePairing {
             installed.transcript.challenge.approver_route.as_ref(),
         )?;
         let local_authority = installed.authority;
-        let fetched = self
+        let fetched = match self
             .app
             .device_catalog()
             .fetch_with_authority(
@@ -299,7 +299,28 @@ impl PendingDevicePairing {
                 &mut entropy,
             )
             .await
-            .map_err(|error| DevicePairingError::DeviceCatalog(Box::new(error)))?;
+        {
+            Ok(fetched) => fetched,
+            // The approver's governance moved on after it froze this bootstrap -- another
+            // pairing, a removal -- so it declines a catalog request under the installed
+            // manifest. Recovery adopts an active source's current verified governance and
+            // catches up from any active source.
+            Err(error) if error.source_declined() => {
+                tracing::debug!(%error, "pairing: the approver declined catch-up; recovering");
+                let recovery = PendingPairingRecovery::for_running_attempt(
+                    Arc::clone(&self.app),
+                    Arc::clone(&self.device),
+                    self.router.endpoint().clone(),
+                    self.session_id,
+                )
+                .map_err(|error| DevicePairingError::Recovery(Box::new(error)))?;
+                return recovery
+                    .complete_inner(on_progress)
+                    .await
+                    .map_err(|error| DevicePairingError::Recovery(Box::new(error)));
+            }
+            Err(error) => return Err(DevicePairingError::DeviceCatalog(Box::new(error))),
+        };
         let catch_up = self
             .app
             .pairing_catch_up()

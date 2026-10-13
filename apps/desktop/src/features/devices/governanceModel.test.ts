@@ -34,12 +34,13 @@ describe("device governance model", () => {
     expect(revokeNote(device("active", false), false)).toBe("needs-admin");
   });
 
-  it("offers a device that never finished pairing for removal, through the same revocation", () => {
-    const ghost = { ...device("active", false), neverConnected: true };
-    expect(revokeNote(ghost, true)).toBe("remove");
-    expect(canRevokeDevice(ghost, true)).toBe(true);
-    expect(revokeNote(ghost, false)).toBe("needs-admin");
-    expect(revokeNote({ ...device("revoked", false), neverConnected: true }, true)).toBe("revoked");
+  it("offers a pending device for removal, through the same revocation", () => {
+    const pending = device("pending", false);
+    expect(revokeNote(pending, true)).toBe("remove");
+    expect(canRevokeDevice(pending, true)).toBe(true);
+    expect(revokeNote(pending, false)).toBe("needs-admin");
+    // An active device signed its own activation: it revokes, never "removes".
+    expect(revokeNote(device("active", false), true)).toBe("revoke");
   });
 
   it("matches revoke response by device id and generation together", () => {

@@ -10,18 +10,20 @@ use hub_core::{
         encode_canonical_body,
     },
     governance::{
-        DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
-        GovernanceUnsigned,
+        DeviceActivatedPayload, DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody,
+        GovernanceRefs, GovernanceUnsigned,
     },
     ids::{
         AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId, RoomId,
         RoomOperationId,
     },
     limits::{
-        GOVERNANCE_HEADS_PARENTS, ROOM_JOIN_LINK_MAX_USES,
-        ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES, ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES,
+        GOVERNANCE_HEADS_PARENTS, ROOM_JOIN_LINK_MAX_USES, ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES,
+        ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES, ROOM_JOIN_LINK_REQUEST_BYTES,
+        ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES,
         ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_FRAME_BYTES,
     },
+    pairing_bootstrap::PairingBootstrapHash,
     request_work::RequestWork,
     room_join_link::*,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
@@ -110,6 +112,56 @@ fn authorization(account: AccountId, parents: usize) -> GovernanceEnvelope {
     }
 }
 
+/// TH-36: the own `DEVICE_ACTIVATED` of device `[7; 32]` of `account` under `authorization`,
+/// with `parents` parents. Its signature is a shape only.
+fn activation(
+    account: AccountId,
+    authorization: &GovernanceEnvelope,
+    parents: usize,
+) -> GovernanceEnvelope {
+    let payload = encode_canonical_body(&DeviceActivatedPayload {
+        version: WireVersion::new(),
+        account_id: account,
+        device_id: DeviceId::from_bytes([7; 32]),
+        device_generation: 1,
+        authorization_op_id: authorization.unsigned.governance_op_id,
+        bootstrap_hash: PairingBootstrapHash::from_bytes([15; 32]),
+    })
+    .unwrap();
+    let parents = (0..parents)
+        .map(|index| GovernanceOpId::from_bytes([u8::try_from(index).unwrap(); 32]))
+        .collect();
+    GovernanceEnvelope {
+        signer: hub_core::governance::GovernanceSigner::Device {
+            signing_public_key: Ed25519PublicKey::from_bytes([8; 32]),
+        },
+        unsigned: GovernanceUnsigned {
+            version: WireVersion::new(),
+            governance_op_id: GovernanceOpId::from_bytes([16; 32]),
+            id_body: GovernanceOpIdBody {
+                version: WireVersion::new(),
+                account_id: account,
+                parents: GovernanceRefs::new(parents).unwrap(),
+                logical_height: u64::MAX,
+                action_kind: GovernanceActionKind::DEVICE_ACTIVATED,
+                action_schema_version: 1,
+                action_payload: BoundedBytes::new(payload).unwrap(),
+            },
+        },
+        signature: Ed25519Signature::from_bytes([17; 64]),
+    }
+}
+
+/// `signed`'s request from a paired device: a pairing authorization (schema 2) and the
+/// device's own activation of it, each with `parents` parents.
+fn paired(signed: &mut SignedRoomJoinLinkRequest, parents: usize) {
+    let account = signed.statement.requester_account_id;
+    let mut authorization = authorization(account, parents);
+    authorization.unsigned.id_body.action_schema_version = 2;
+    signed.ext.device_activation = Some(activation(account, &authorization, parents));
+    signed.device_authorization = authorization;
+}
+
 /// TH-36: a join request of `account` as its device would sign it. The signatures are shapes
 /// only; `hub_crypto` checks them.
 fn signed(account: u8, note: Option<&str>) -> SignedRoomJoinLinkRequest {
@@ -128,6 +180,7 @@ fn signed(account: u8, note: Option<&str>) -> SignedRoomJoinLinkRequest {
         },
         device_signature: Ed25519Signature::from_bytes([14; 64]),
         device_authorization: authorization(account, 1),
+        ext: Default::default(),
     }
 }
 
@@ -482,4 +535,76 @@ fn a_join_request_relay_round_trips_and_refuses_bad_lists() {
         .collect();
     let encoded = encode_canonical_body(&relay(full)).unwrap();
     assert!(encoded.len() <= ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_FRAME_BYTES);
+
+    // A paired device's request carries its activation as well, at its widest.
+    let mut widest_paired = signed(2, Some(&longest_note));
+    paired(&mut widest_paired, GOVERNANCE_HEADS_PARENTS);
+    assert!(
+        postcard::to_allocvec(widest_paired.ext.device_activation.as_ref().unwrap())
+            .unwrap()
+            .len()
+            <= ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES
+    );
+    assert!(encode_canonical_body(&widest_paired).unwrap().len() <= ROOM_JOIN_LINK_REQUEST_BYTES);
+    let full: Vec<RoomScopedRelayedJoinRequest> = (1
+        ..=ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES)
+        .map(|account| {
+            let mut entry = relayed(u8::try_from(account).unwrap(), Some(&longest_note));
+            paired(&mut entry.request, GOVERNANCE_HEADS_PARENTS);
+            entry
+        })
+        .collect();
+    let encoded = encode_canonical_body(&relay(full)).unwrap();
+    assert!(encoded.len() <= ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_FRAME_BYTES);
+}
+
+/// TH-36: a paired device's request carries its own activation of the very authorization it
+/// carries, and only a paired device's does; a request stored before the region existed
+/// still reads.
+#[test]
+fn a_paired_devices_request_carries_its_own_activation() {
+    let mut request = signed(2, None);
+    let directly_owned = encode_canonical_body(&request).unwrap();
+    assert_eq!(
+        decode_canonical_body::<SignedRoomJoinLinkRequest>(&directly_owned).unwrap(),
+        request
+    );
+
+    paired(&mut request, 1);
+    let encoded = encode_canonical_body(&request).unwrap();
+    assert_eq!(
+        decode_canonical_body::<SignedRoomJoinLinkRequest>(&encoded).unwrap(),
+        request
+    );
+
+    // Pending without its activation.
+    let mut pending = request.clone();
+    pending.ext.device_activation = None;
+    assert!(encode_canonical_body(&pending).is_err());
+    // An activation beside a directly owned device's authorization.
+    let mut owned = signed(2, None);
+    owned.ext.device_activation = request.ext.device_activation.clone();
+    owned
+        .device_authorization
+        .unsigned
+        .id_body
+        .action_schema_version = 1;
+    assert!(encode_canonical_body(&owned).is_err());
+    // An activation of another authorization, another device, or signed by the root.
+    let mut other_authorization = authorization(AccountId::from_bytes([2; 32]), 1);
+    other_authorization.unsigned.governance_op_id = GovernanceOpId::from_bytes([13; 32]);
+    let mut elsewhere = request.clone();
+    elsewhere.ext.device_activation = Some(activation(
+        request.statement.requester_account_id,
+        &other_authorization,
+        1,
+    ));
+    assert!(encode_canonical_body(&elsewhere).is_err());
+    let mut other_device = request.clone();
+    other_device.statement.device_id = DeviceId::from_bytes([8; 32]);
+    assert!(encode_canonical_body(&other_device).is_err());
+    let mut rooted = request.clone();
+    rooted.ext.device_activation.as_mut().unwrap().signer =
+        hub_core::governance::GovernanceSigner::Root;
+    assert!(encode_canonical_body(&rooted).is_err());
 }

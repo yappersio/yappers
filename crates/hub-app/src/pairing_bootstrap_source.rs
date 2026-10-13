@@ -258,15 +258,80 @@ impl PairingBootstrapSource {
         let _ = store.device_routes().admit(&snapshot, route, now_ms);
     }
 
+    /// Whether this source's bundle may still be delivered. Governance can move on after the
+    /// source froze -- another pairing, an activation, a removal elsewhere -- and the frozen
+    /// closure still answers the joiner's exact request. Delivery stays valid while current
+    /// governance still selects this exact authorization for the target, pending or activated
+    /// by it, and still holds this source device active; anything else is `GovernanceChanged`.
     pub(crate) fn ensure_current_governance(
         &self,
         store: &Store,
     ) -> Result<(), PairingBootstrapSourceError> {
         let account_id = self.bundle.manifest.id_body.account_id;
-        if store.governance().persisted_frontier_token(account_id)? != self.governance.frontier() {
+        if store.governance().persisted_frontier_token(account_id)? == self.governance.frontier() {
+            return Ok(());
+        }
+        let current = load_current_governance(store, account_id)
+            .map_err(|_| PairingBootstrapSourceError::GovernanceChanged)?;
+        let target = self
+            .target_generation(&current)
+            .ok_or(PairingBootstrapSourceError::GovernanceChanged)?;
+        if !(target.pending || target.active) {
             return Err(PairingBootstrapSourceError::GovernanceChanged);
         }
-        Ok(())
+        let manifest = current
+            .complete()
+            .authority_snapshot()
+            .map_err(|_| PairingBootstrapSourceError::GovernanceChanged)?
+            .manifest()
+            .clone();
+        validate_active_source(
+            &manifest,
+            &self.source,
+            PairingRecoveryDeviceSelector {
+                account_id,
+                device_id: self.bundle.source_device_id,
+                device_generation: self.bundle.source_device_generation,
+            },
+            self.bundle.source_endpoint_id,
+        )
+        .map_err(|_| PairingBootstrapSourceError::GovernanceChanged)
+    }
+
+    /// Whether the target already activated itself under this exact authorization: it holds
+    /// its credentials, so there is nothing left to deliver.
+    pub(crate) fn target_activated(
+        &self,
+        store: &Store,
+    ) -> Result<bool, PairingBootstrapSourceError> {
+        let account_id = self.bundle.manifest.id_body.account_id;
+        let current = load_current_governance(store, account_id)?;
+        Ok(self
+            .target_generation(&current)
+            .is_some_and(|generation| generation.active && generation.activation_id.is_some()))
+    }
+
+    /// The target's newest generation in `current`, while it is this exact unfrozen,
+    /// unconflicted authorization.
+    fn target_generation<'current>(
+        &self,
+        current: &'current GovernanceSnapshot,
+    ) -> Option<&'current hub_viewbase::DeviceGenerationState> {
+        let offer = &self.transcript.offer;
+        current
+            .complete()
+            .reduction()
+            .devices
+            .iter()
+            .find(|device| device.device_id == offer.initiator_device_id)
+            .and_then(|device| device.generations.last())
+            .filter(|generation| {
+                generation.device_generation == offer.proposed_device_generation
+                    && generation.selected_authorization_id
+                        == Some(self.bundle.authorization_operation_id)
+                    && generation.freezes.is_empty()
+                    && !generation.conflicting_authorizations
+            })
     }
 
     #[must_use]

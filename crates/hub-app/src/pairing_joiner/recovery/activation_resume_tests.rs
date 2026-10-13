@@ -3,11 +3,15 @@
 use std::{sync::Arc, time::Duration};
 
 use hub_core::{
-    codec::decode_canonical_body, governance::DeviceActivatedPayload,
+    codec::decode_canonical_body,
+    governance::{DeviceActivatedPayload, GovernanceEnvelope, GovernanceRefs},
+    ids::{AccountId, IrohEndpointId},
+    pairing::PairingQrPayload,
     pairing_code::decode_pairing_qr,
 };
-use hub_crypto::OsEntropy;
-use hub_net::{EndpointConfig, EndpointMode, PairingClient};
+use hub_crypto::{DeviceKeyBundle, OsEntropy};
+use hub_net::{EndpointConfig, EndpointMode, IrohEndpoint, PairingClient};
+use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
 
 use super::PendingPairingRecovery;
@@ -18,91 +22,126 @@ use crate::{
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
+/// The joiner of a pairing whose approver authorized it and serves recovery, interrupted
+/// before the approver delivered its bootstrap.
+struct AuthorizedTarget {
+    _source_directory: tempfile::TempDir,
+    target_directory: tempfile::TempDir,
+    source: Arc<HubApp>,
+    target: Arc<HubApp>,
+    account_id: AccountId,
+    qr: PairingQrPayload,
+    server: AccountProtocolServer,
+    mailbox: IrohEndpoint,
+}
+
+async fn authorized_target() -> AuthorizedTarget {
+    let source_directory = tempfile::tempdir().unwrap();
+    let target_directory = tempfile::tempdir().unwrap();
+    let source = Arc::new(HubApp::open(Some(source_directory.path())).unwrap());
+    source
+        .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
+        .unwrap();
+    let account_id = source
+        .store()
+        .local_identity()
+        .unwrap()
+        .unwrap()
+        .account_id();
+    let target = Arc::new(HubApp::open(Some(target_directory.path())).unwrap());
+    let pending = PendingDevicePairing::start(Arc::clone(&target), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+    let joiner_task = tokio::spawn(pending.complete());
+    let mailbox = EndpointConfig::new(SecretKey::from_bytes(&[0x5e; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+    let node = source
+        .unlock_local_device_windows()
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    node.prepare_local_hub_card(
+        &source,
+        &mailbox_route,
+        hub_core::time::unix_now_ms().unwrap(),
+    )
+    .unwrap();
+    let prepared = source
+        .prepare_pairing_transcript(
+            &node,
+            &qr,
+            hub_core::time::unix_now_ms().unwrap(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+    PairingClient::new()
+        .confirm_with_authority_pages(
+            node.endpoint(),
+            prepared.destination(),
+            prepared.transcript(),
+            prepared.authority_pages(),
+            &qr.session_secret,
+            node.shared_signing_device().encryption_key(),
+            &mut OsEntropy,
+        )
+        .await
+        .unwrap();
+    let approval = source.pairing_approval();
+    let received = approval
+        .request_authorization(
+            node.endpoint(),
+            prepared.destination(),
+            prepared.transcript().clone(),
+        )
+        .await
+        .unwrap();
+    let ceremony = approval.prepare_root_authorization(received).unwrap();
+    let authorized = approval
+        .authorize_with_root(source.unlock_local_root_windows().unwrap(), ceremony)
+        .unwrap();
+    assert_eq!(authorized.device_id(), qr.offer.initiator_device_id);
+    source.activate_local_account().unwrap().unwrap();
+    joiner_task.abort();
+    assert!(joiner_task.await.unwrap_err().is_cancelled());
+    node.shutdown().await;
+    let server = AccountProtocolServer::start_with_mailbox_route(
+        Arc::clone(&source),
+        EndpointMode::LocalOnly,
+        &mailbox_route,
+    )
+    .await
+    .unwrap();
+    AuthorizedTarget {
+        _source_directory: source_directory,
+        target_directory,
+        source,
+        target,
+        account_id,
+        qr,
+        server,
+        mailbox,
+    }
+}
+
 #[tokio::test]
 async fn installed_activation_restart_recovers_with_current_source_publication_and_original_install()
  {
     tokio::time::timeout(Duration::from_secs(120), async {
-        let source_directory = tempfile::tempdir().unwrap();
-        let target_directory = tempfile::tempdir().unwrap();
-        let source = Arc::new(HubApp::open(Some(source_directory.path())).unwrap());
-        source
-            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
-            .unwrap();
-        let account_id = source
-            .store()
-            .local_identity()
-            .unwrap()
-            .unwrap()
-            .account_id();
-        let target = Arc::new(HubApp::open(Some(target_directory.path())).unwrap());
-        let pending = PendingDevicePairing::start(Arc::clone(&target), EndpointMode::LocalOnly)
-            .await
-            .unwrap();
-        let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
-        let joiner_task = tokio::spawn(pending.complete());
-        let mailbox =
-            EndpointConfig::new(SecretKey::from_bytes(&[0x5e; 32]), EndpointMode::LocalOnly)
-                .bind()
-                .await
-                .unwrap();
-        let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-        let node = source
-            .unlock_local_device_windows()
-            .unwrap()
-            .bind(EndpointMode::LocalOnly)
-            .await
-            .unwrap();
-        node.prepare_local_hub_card(
-            &source,
-            &mailbox_route,
-            hub_core::time::unix_now_ms().unwrap(),
-        )
-        .unwrap();
-        let prepared = source
-            .prepare_pairing_transcript(
-                &node,
-                &qr,
-                hub_core::time::unix_now_ms().unwrap(),
-                &mut OsEntropy,
-            )
-            .unwrap();
-        PairingClient::new()
-            .confirm_with_authority_pages(
-                node.endpoint(),
-                prepared.destination(),
-                prepared.transcript(),
-                prepared.authority_pages(),
-                &qr.session_secret,
-                node.shared_signing_device().encryption_key(),
-                &mut OsEntropy,
-            )
-            .await
-            .unwrap();
-        let approval = source.pairing_approval();
-        let received = approval
-            .request_authorization(
-                node.endpoint(),
-                prepared.destination(),
-                prepared.transcript().clone(),
-            )
-            .await
-            .unwrap();
-        let ceremony = approval.prepare_root_authorization(received).unwrap();
-        let authorized = approval
-            .authorize_with_root(source.unlock_local_root_windows().unwrap(), ceremony)
-            .unwrap();
-        assert_eq!(authorized.device_id(), qr.offer.initiator_device_id);
-        source.activate_local_account().unwrap().unwrap();
-        joiner_task.abort();
-        assert!(joiner_task.await.unwrap_err().is_cancelled());
-        node.shutdown().await;
-        let server = AccountProtocolServer::start_with_mailbox_route(
-            Arc::clone(&source),
-            EndpointMode::LocalOnly,
-            &mailbox_route,
-        )
-        .await
-        .unwrap();
+        let AuthorizedTarget {
+            _source_directory,
+            target_directory,
+            source,
+            target,
+            account_id,
+            qr,
+            server,
+            mailbox,
+        } = authorized_target().await;
         let previous_card = source
             .prepared_local_hub_card(hub_core::time::unix_now_ms().unwrap())
             .unwrap()
@@ -262,4 +301,139 @@ async fn installed_activation_restart_recovers_with_current_source_publication_a
     })
     .await
     .expect("installed ACT recovery restart must finish");
+}
+
+/// The approver root-authorizes one more (pending) device, as a second pairing does, and
+/// serves the advanced authority.
+fn authorize_another_pending_device(source: &HubApp, account_id: AccountId) -> GovernanceEnvelope {
+    let current = source.current_manifest_authority(account_id).unwrap();
+    let reduction = current.governance().reduction();
+    let device = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    let height = reduction
+        .accepted
+        .iter()
+        .map(|node| node.logical_height)
+        .max()
+        .unwrap()
+        + 1;
+    let root = source.unlock_local_root_windows().unwrap();
+    let authorization = root
+        .root()
+        .authorize_pending_device(
+            &device,
+            IrohEndpointId::from_bytes([0x71; 32]),
+            reduction.mailbox_inbox_id.unwrap(),
+            GovernanceRefs::new(reduction.governance_heads.clone()).unwrap(),
+            height,
+        )
+        .unwrap();
+    root.lock();
+    let mut operations = current.operations().to_vec();
+    operations.push(authorization.clone());
+    let complete = validate_complete_governance(account_id, &operations).unwrap();
+    let manifest = complete.authority_snapshot().unwrap().manifest().clone();
+    let mut catalog = ManifestCatalog::new();
+    catalog.validate_and_insert(&manifest, &operations).unwrap();
+    source
+        .store()
+        .append_governance_with_manifest(
+            &authorization,
+            &reduction.governance_heads,
+            &catalog.validated_manifest(manifest.manifest_id).unwrap(),
+        )
+        .unwrap();
+    source
+        .rebuild_current_account_authority(account_id)
+        .unwrap();
+    source.rebuild_account_view(account_id).unwrap();
+    authorization
+}
+
+/// An installed, activated joiner whose approver moved on -- here another pairing -- before
+/// it caught up resumes to a ready device: recovery hands it the approver's newer verified
+/// governance, so its catch-up asks under the approver's current manifest.
+#[tokio::test]
+async fn installed_activation_resume_adopts_the_sources_newer_governance_before_catch_up() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let AuthorizedTarget {
+            _source_directory,
+            target_directory: _target_directory,
+            source,
+            target,
+            account_id,
+            qr,
+            server,
+            mailbox,
+        } = authorized_target().await;
+        let recovery = PendingPairingRecovery::start(
+            Arc::clone(&target),
+            EndpointMode::LocalOnly,
+            qr.offer.session_id,
+        )
+        .await
+        .unwrap();
+        // Installed, self-activated and acknowledged; interrupted before catch-up.
+        recovery.recover_bootstrap().await.unwrap();
+        recovery.endpoint.close().await;
+        drop(recovery);
+        assert_eq!(
+            source
+                .current_manifest_authority(account_id)
+                .unwrap()
+                .manifest(),
+            target
+                .current_manifest_authority(account_id)
+                .unwrap()
+                .manifest()
+        );
+
+        let other = authorize_another_pending_device(&source, account_id);
+        assert_ne!(
+            source
+                .current_manifest_authority(account_id)
+                .unwrap()
+                .manifest(),
+            target
+                .current_manifest_authority(account_id)
+                .unwrap()
+                .manifest()
+        );
+
+        let resumed = PendingPairingRecovery::start(
+            Arc::clone(&target),
+            EndpointMode::LocalOnly,
+            qr.offer.session_id,
+        )
+        .await
+        .unwrap();
+        let report = resumed
+            .complete_until(std::future::pending(), |_| {})
+            .await
+            .unwrap();
+        assert_eq!(report.identity.account_id(), account_id);
+        assert_eq!(report.identity.device_id(), qr.offer.initiator_device_id);
+        assert_eq!(
+            target
+                .current_manifest_authority(account_id)
+                .unwrap()
+                .manifest(),
+            source
+                .current_manifest_authority(account_id)
+                .unwrap()
+                .manifest()
+        );
+        assert_eq!(
+            target
+                .store()
+                .governance()
+                .get(account_id, other.unsigned.governance_op_id)
+                .unwrap(),
+            Some(other)
+        );
+        assert!(target.store().pending_paired_identity().unwrap().is_none());
+        server.shutdown().await.unwrap();
+        mailbox.close().await;
+    })
+    .await
+    .expect("installed ACT resume after a source governance advance must finish");
 }

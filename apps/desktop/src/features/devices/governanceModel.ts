@@ -24,8 +24,8 @@ export function revokeNote(
   if (device.status === "revoked") return "revoked";
   if (device.status !== "active" && device.status !== "pending") return "unavailable";
   if (!isAdmin) return "needs-admin";
-  // SW-17: a device that never finished pairing is removed through the same revocation.
-  return device.status === "pending" || device.neverConnected === true ? "remove" : "revoke";
+  // A pending device never finished pairing; it is removed through the same revocation.
+  return device.status === "pending" ? "remove" : "revoke";
 }
 
 export function canRevokeDevice(

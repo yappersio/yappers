@@ -3107,11 +3107,10 @@ impl DesktopState {
             })?;
         // SW-17: before any lock (see `open_network_content`).
         self.open_network_content().await;
-        // SW-17: booked as the approval starts, before it commits the device, so an approval that
-        // crashes after its commit still leaves this machine knowing it approved the device: the
-        // device list marks it "Never connected" if it never finishes pairing.
+        // Booked as the approval starts, before it commits the device, so an approval that
+        // crashes after its commit still knows when the device was added.
         if let Ok(approving_at_ms) = now_ms() {
-            self.device_book.note_approving(
+            self.device_book.note_added(
                 &encode_id(qr.offer.initiator_device_id.as_bytes()),
                 qr.offer.proposed_device_generation,
                 approving_at_ms,

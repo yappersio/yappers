@@ -183,7 +183,7 @@ use std::{
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    governance::{DeviceAuthorizedPayload, GovernanceEnvelope},
+    governance::{DeviceActivatedPayload, DeviceAuthorizedPayload, GovernanceEnvelope},
     ids::{AccountId, DeviceId, RoomId, RoomOperationId, RoomScopeId},
     limits::{ALLOWED_CLOCK_SKEW_MS, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS},
     message::MessageType,
@@ -1669,7 +1669,46 @@ pub(super) fn sign_link_request(
     let authorization = own_device_authorization(authority.governance_envelopes(), device).ok_or(
         ScopedJoinError::Protocol("this device's authorization is not in its account's governance"),
     )?;
-    Ok(sign_join_link_request(device, statement, authorization)?)
+    // A paired device (schema 2) carries its own activation: without it, it is pending.
+    let activation = if authorization.unsigned.id_body.action_schema_version == 2 {
+        Some(
+            own_device_activation(authority.governance_envelopes(), device, &authorization).ok_or(
+                ScopedJoinError::Protocol(
+                    "this device's activation is not in its account's governance",
+                ),
+            )?,
+        )
+    } else {
+        None
+    };
+    Ok(sign_join_link_request(
+        device,
+        statement,
+        authorization,
+        activation,
+    )?)
+}
+
+/// The device's own `DEVICE_ACTIVATED` of `authorization` among `governance`.
+fn own_device_activation(
+    governance: &[GovernanceEnvelope],
+    device: &DeviceKeyBundle,
+    authorization: &GovernanceEnvelope,
+) -> Option<GovernanceEnvelope> {
+    governance
+        .iter()
+        .find(|operation| {
+            operation.unsigned.id_body.action_kind == GovernanceActionKind::DEVICE_ACTIVATED
+                && decode_canonical_body::<DeviceActivatedPayload>(
+                    operation.unsigned.id_body.action_payload.as_slice(),
+                )
+                .is_ok_and(|payload| {
+                    payload.device_id == device.device_id()
+                        && payload.device_generation == device.generation()
+                        && payload.authorization_op_id == authorization.unsigned.governance_op_id
+                })
+        })
+        .cloned()
 }
 
 /// The root-signed `AUTHORIZE` of `device` among `governance`: the one that

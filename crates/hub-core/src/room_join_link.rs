@@ -22,9 +22,11 @@
 //! TH-36: the requester's device signs its request -- the Space, its account and device, the
 //! link, the time and the name and note it shows ([`RoomJoinLinkRequestStatement`]) -- and
 //! carries the root-signed authorization of that device with it
-//! ([`SignedRoomJoinLinkRequest`]). The link device keeps it verbatim and every device holding
-//! `invite` relays it verbatim, so whoever decides checks the requester's own words against the
-//! requester's own root, never a relaying member's.
+//! ([`SignedRoomJoinLinkRequest`]). A paired device's authorization (schema 2) leaves it pending
+//! until the device activates itself, so its request carries that `DEVICE_ACTIVATED` too. The
+//! link device keeps it verbatim and every device holding `invite` relays it verbatim, so
+//! whoever decides checks the requester's own words against the requester's own root, never a
+//! relaying member's.
 //!
 //! 6e E2: a link device may ask a join for proof of work first
 //! ([`RoomJoinLinkWorkAsk`], a join-link answer): the difficulty, and a seed
@@ -36,14 +38,17 @@
 use crate::{
     codec::{
         CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions,
-        decode_canonical_body, private,
+        decode_canonical_body, extensions, private,
     },
-    governance::{DeviceAuthorizedPayload, GovernanceEnvelope},
+    governance::{
+        DeviceActivatedPayload, DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceSigner,
+    },
     ids::{AccountId, DeviceId, RoomId, RoomOperationId},
     limits::{
-        ROOM_JOIN_LINK_CREATED_ACTION_BYTES, ROOM_JOIN_LINK_MAX_USES,
-        ROOM_JOIN_LINK_POSSESSION_BYTES, ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES,
-        ROOM_JOIN_LINK_REQUEST_BYTES, ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES,
+        MAX_EXTENSION_ENTRIES, ROOM_JOIN_LINK_CREATED_ACTION_BYTES, ROOM_JOIN_LINK_MAX_USES,
+        ROOM_JOIN_LINK_POSSESSION_BYTES, ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES,
+        ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES, ROOM_JOIN_LINK_REQUEST_BYTES,
+        ROOM_JOIN_LINK_REQUEST_EXTENSION_BYTES, ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES,
         ROOM_JOIN_LINK_REVOKED_ACTION_BYTES, SMALL_EXTENSION_BYTES,
     },
     request_work::{RequestWork, is_published_work_bits},
@@ -207,20 +212,34 @@ impl RoomJoinLinkRequestStatement {
     }
 }
 
+extensions! {
+    /// TH-36: a signed join-link request's extension region.
+    pub struct SignedRoomJoinLinkRequestExt {
+        /// The device's own `DEVICE_ACTIVATED` of `device_authorization`: a pairing
+        /// authorization (schema 2) leaves its device pending, never a member of its account,
+        /// until the device activates itself. Ignorable by a build that does not know it.
+        2 => device_activation: GovernanceEnvelope,
+    }
+}
+
 /// TH-36: a join-link request as its requester's device signed it, with the root-signed
 /// `AUTHORIZE` of that device, which binds the device's key to the requester's account (the
-/// account id is the root key). Carried verbatim by every device that keeps or relays it.
+/// account id is the root key), and for a paired device its own `DEVICE_ACTIVATED` of that
+/// authorization. Carried verbatim by every device that keeps or relays it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedRoomJoinLinkRequest {
     pub statement: RoomJoinLinkRequestStatement,
     pub device_signature: Ed25519Signature,
     pub device_authorization: GovernanceEnvelope,
+    pub ext: SignedRoomJoinLinkRequestExt,
 }
 
 impl SignedRoomJoinLinkRequest {
     /// The statement's shape, a nonzero signature, and an authorization of at most
     /// [`ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES`] that authorizes the statement's own
-    /// device of its own account. The signatures are `hub_crypto`'s to check.
+    /// device of its own account; for a pairing authorization (schema 2), and only then, that
+    /// device's `DEVICE_ACTIVATED` of it, of at most [`ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES`].
+    /// The signatures are `hub_crypto`'s to check.
     pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.statement.validate_shape()?;
         if self.device_signature.as_bytes() == &[0; 64] {
@@ -247,7 +266,44 @@ impl SignedRoomJoinLinkRequest {
                 "join link request does not carry its device's authorization",
             ));
         }
+        if self.ext.unknown_critical().is_some()
+            || self.ext.entries() > MAX_EXTENSION_ENTRIES
+            || self.ext.encoded_len() > ROOM_JOIN_LINK_REQUEST_EXTENSION_BYTES
+        {
+            return Err(CanonicalShapeError::new(
+                "join link request extension region is malformed",
+            ));
+        }
+        let pairing = authorization.action_schema_version == 2;
+        let activated = match &self.ext.device_activation {
+            None => !pairing,
+            Some(activation) => pairing && self.binds_activation(activation),
+        };
+        if !activated {
+            return Err(CanonicalShapeError::new(
+                "join link request does not carry its paired device's own activation",
+            ));
+        }
         Ok(())
+    }
+
+    /// Whether `activation` is a device-signed `DEVICE_ACTIVATED` of the carried authorization,
+    /// for the statement's own device of its own account, within its bound.
+    fn binds_activation(&self, activation: &GovernanceEnvelope) -> bool {
+        let body = &activation.unsigned.id_body;
+        matches!(activation.signer, GovernanceSigner::Device { .. })
+            && body.action_kind == GovernanceActionKind::DEVICE_ACTIVATED
+            && body.account_id == self.statement.requester_account_id
+            && decode_canonical_body::<DeviceActivatedPayload>(body.action_payload.as_slice())
+                .is_ok_and(|payload| {
+                    payload.account_id == self.statement.requester_account_id
+                        && payload.device_id == self.statement.device_id
+                        && payload.device_generation == self.statement.device_generation
+                        && payload.authorization_op_id
+                            == self.device_authorization.unsigned.governance_op_id
+                })
+            && postcard::to_allocvec(activation)
+                .is_ok_and(|bytes| bytes.len() <= ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES)
     }
 }
 
@@ -264,6 +320,10 @@ impl private::Sealed for SignedRoomJoinLinkRequest {}
 impl CanonicalBody for SignedRoomJoinLinkRequest {
     const BODY_NAME: &'static str = "room-join-link-request-v1";
     const MAX_BODY_BYTES: usize = ROOM_JOIN_LINK_REQUEST_BYTES;
+    const MAX_EXTENSION_BYTES: usize = ROOM_JOIN_LINK_REQUEST_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         SignedRoomJoinLinkRequest::validate_shape(self)
     }

@@ -1165,6 +1165,7 @@ mod tests {
                 },
                 signature: Ed25519Signature::from_bytes([16; 64]),
             },
+            ext: Default::default(),
         }
     }
 

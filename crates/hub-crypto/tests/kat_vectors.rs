@@ -1,7 +1,7 @@
 use hub_core::{
     bounded::BoundedString,
     codec::{decode_canonical_body, encode_canonical_body},
-    governance::GovernanceRefs,
+    governance::{DeviceActivatedPayload, GovernanceEnvelope, GovernanceRefs, GovernanceSigner},
     ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, ManifestId},
     limits::RELAY_URL_BYTES,
     manifest::{
@@ -10,11 +10,13 @@ use hub_core::{
         DirectRouteAddress, ManifestIdBody, RelayUrls, derive_manifest_id,
     },
     packet::PacketEnvelope,
-    wire::{ContentType, PacketKind, PayloadClass, WireVersion},
+    pairing_bootstrap::PairingBootstrapHash,
+    wire::{ContentType, GovernanceActionKind, PacketKind, PayloadClass, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, RootSigningKey,
-    decrypt_packet, encrypt_packet, verify_device_route_signature, verify_packet_signature,
+    decrypt_packet, encrypt_packet, verify_device_route_signature,
+    verify_governance_operation_crypto, verify_packet_signature,
 };
 
 const HUB_VECTOR: &str = include_str!("../../../testdata/crypto-v1/hub-protocol-crypto-v1.txt");
@@ -93,6 +95,52 @@ fn hub_binding_governance_manifest_and_current_packet_vectors_are_exact() {
     )
     .unwrap();
     assert_eq!(plaintext.as_slice(), b"hub-kat-payload");
+
+    // The pending authorization is root-signed and the activation is the new device's own.
+    let account_id = fixture.sender_manifest.id_body.account_id;
+    verify_governance_operation_crypto(account_id, &fixture.pending_authorization).unwrap();
+    assert_eq!(
+        fixture
+            .pending_authorization
+            .unsigned
+            .id_body
+            .action_schema_version,
+        2
+    );
+    verify_governance_operation_crypto(account_id, &fixture.activation).unwrap();
+    assert_eq!(
+        fixture.activation.signer,
+        GovernanceSigner::Device {
+            signing_public_key: fixture.activated.signing_key().public_key()
+        }
+    );
+    assert_eq!(
+        fixture.activation.unsigned.id_body.action_kind,
+        GovernanceActionKind::DEVICE_ACTIVATED
+    );
+    let payload = decode_canonical_body::<DeviceActivatedPayload>(
+        fixture
+            .activation
+            .unsigned
+            .id_body
+            .action_payload
+            .as_slice(),
+    )
+    .unwrap();
+    assert_eq!(
+        payload.authorization_op_id,
+        fixture.pending_authorization.unsigned.governance_op_id
+    );
+    assert_eq!(
+        fixture.activation.unsigned.id_body.parents.as_slice(),
+        &[fixture.pending_authorization.unsigned.governance_op_id]
+    );
+    // Another key's signature over the same activation never verifies.
+    let mut forged = fixture.activation.clone();
+    forged.signer = GovernanceSigner::Device {
+        signing_public_key: fixture.sender.signing_key().public_key(),
+    };
+    assert!(verify_governance_operation_crypto(account_id, &forged).is_err());
 }
 
 #[test]
@@ -163,6 +211,9 @@ struct HubVectorFixture {
     sender_manifest: DeviceManifest,
     recipient_manifest: DeviceManifest,
     current_packet: PacketEnvelope,
+    activated: DeviceKeyBundle,
+    pending_authorization: GovernanceEnvelope,
+    activation: GovernanceEnvelope,
 }
 
 fn build_vectors() -> HubVectorFixture {
@@ -229,11 +280,46 @@ fn build_vectors() -> HubVectorFixture {
     )
     .unwrap();
 
+    // A paired device: root-authorized pending (schema 2), then activated by its own key.
+    let device_c = DeviceKeyBundle::generate(1, &mut PatternEntropy(0x50)).unwrap();
+    let pending_c = root_a
+        .authorize_pending_device(
+            &device_c,
+            IrohEndpointId::from_bytes([0x51; 32]),
+            mailbox_a,
+            GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
+            1,
+        )
+        .unwrap();
+    let activate_c = device_c
+        .signing_key()
+        .activate_device(
+            DeviceActivatedPayload {
+                version: WireVersion::new(),
+                account_id: root_a.account_id(),
+                device_id: device_c.device_id(),
+                device_generation: device_c.generation(),
+                authorization_op_id: pending_c.unsigned.governance_op_id,
+                bootstrap_hash: PairingBootstrapHash::from_bytes([0x52; 32]),
+            },
+            GovernanceRefs::new(vec![pending_c.unsigned.governance_op_id]).unwrap(),
+            2,
+        )
+        .unwrap();
+
     let vectors = vec![
         ("DEVICE_ROUTE", encode_canonical_body(&route_a).unwrap()),
         (
             "GOVERNANCE_AUTHORIZE",
             encode_canonical_body(&authorize_a).unwrap(),
+        ),
+        (
+            "GOVERNANCE_AUTHORIZE_PENDING",
+            encode_canonical_body(&pending_c).unwrap(),
+        ),
+        (
+            "GOVERNANCE_DEVICE_ACTIVATED",
+            encode_canonical_body(&activate_c).unwrap(),
         ),
         (
             "DEVICE_MANIFEST",
@@ -255,6 +341,9 @@ fn build_vectors() -> HubVectorFixture {
         sender_manifest: manifest_a,
         recipient_manifest: manifest_b,
         current_packet: packet,
+        activated: device_c,
+        pending_authorization: pending_c,
+        activation: activate_c,
     }
 }
 

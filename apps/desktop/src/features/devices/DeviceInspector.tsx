@@ -13,7 +13,7 @@ import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
-import { DeviceNeverConnectedCue, DeviceStateCue } from "./DeviceStateCue";
+import { DeviceStateCue } from "./DeviceStateCue";
 import { deviceRevokeRequest } from "./deviceRevoke";
 import {
   deviceLabel,
@@ -56,19 +56,19 @@ export function DeviceInspector({
   const name = device === null ? text.inspectorTitle : text.deviceName(deviceLabel(device.deviceId));
 
   async function revoke() {
-    const neverConnected = device?.status === "pending" || device?.neverConnected === true;
+    const pending = device?.status === "pending";
     const answer = await confirm(
       deviceRevokeRequest({
         accountId: projection.accountId,
         target,
         name,
         text,
-        neverConnected,
+        pending,
         onSnapshot: (snapshot) => canonicalStore.getState().acceptSnapshot(snapshot),
       }),
     );
     if (answer.status === "confirmed") {
-      toast.show({ tone: "positive", title: neverConnected ? text.removeDone : text.revoked });
+      toast.show({ tone: "positive", title: pending ? text.removeDone : text.revoked });
     }
   }
 
@@ -109,7 +109,6 @@ export function DeviceInspector({
               <dt data-type="section-label">{text.statusLabel}</dt>
               <dd className="device-status-facts">
                 <DeviceStateCue status={device.status} />
-                <DeviceNeverConnectedCue device={device} />
                 <DeviceConnectionCue accountId={projection.accountId} device={device} />
               </dd>
             </div>

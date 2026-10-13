@@ -658,7 +658,7 @@ pub const ROOM_SCOPED_JOIN_LINK_NOTE_BYTES: usize = 1_024;
 /// known fields, a join-link request's note -- field (1), value length (2), the note's own
 /// length prefix (2) and `ROOM_SCOPED_JOIN_LINK_NOTE_BYTES` -- and its signed request (TH-36)
 /// -- field (1), value length (2) and `ROOM_JOIN_LINK_REQUEST_BYTES` -- so a full request
-/// still leaves a newer build the frame cap = 1,024 + 1,029 + 3,352 = 5,405.
+/// still leaves a newer build the frame cap = 1,024 + 1,029 + 5,405 = 7,458.
 pub const ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES
     + 1
     + 2
@@ -1651,10 +1651,20 @@ pub const ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES: usize = 1
 /// TH-36: the requester device's root-signed authorization a join-link request carries, at
 /// its largest. A real one, with a full list of 32 parents, is about 1.3 KiB.
 pub const ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES: usize = 2_048;
+/// TH-36: the requester device's own `DEVICE_ACTIVATED` a join-link request carries beside a
+/// pairing authorization, at its largest. A real one, with a full list of 32 parents, is about
+/// 1.3 KiB.
+pub const ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES: usize = 2_048;
+/// TH-36: a signed join-link request's extension region at its largest: its length (2) and the
+/// activation's entry -- field (1), value length (2) and the activation.
+pub const ROOM_JOIN_LINK_REQUEST_EXTENSION_BYTES: usize =
+    2 + 1 + 2 + ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES;
 /// TH-36: a signed join-link request at its largest: its statement, the device's signature
-/// (64) and the device's authorization.
-pub const ROOM_JOIN_LINK_REQUEST_BYTES: usize =
-    ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES + 64 + ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES;
+/// (64), the device's authorization and the extension region with the device's activation.
+pub const ROOM_JOIN_LINK_REQUEST_BYTES: usize = ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES
+    + 64
+    + ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES
+    + ROOM_JOIN_LINK_REQUEST_EXTENSION_BYTES;
 pub const DEFAULT_MAILBOX_COPY_TTL_MS: u64 = 604_800_000;
 pub const PAIRING_SESSION_CONTROL_TTL_MS: u64 = 300_000;
 // Applies only after an authenticated authorization proposal durably stages identity;
