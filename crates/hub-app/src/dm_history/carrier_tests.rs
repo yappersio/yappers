@@ -38,7 +38,7 @@ use hub_store::{
     CopiedArchiveMessage, DM_SIBLING_CARRIER_MAX_INTENTS, DmSiblingCarrierIntent, InitialIdentity,
     MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveInsertOutcome,
 };
-use hub_viewbase::{ExternalContactEvidenceCatalog, ManifestCatalog, validate_complete_governance};
+use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use tokio::{sync::oneshot, task::JoinHandle, time::Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -200,12 +200,8 @@ fn device(seed: u8) -> DeviceKeyBundle {
 /// Rebuilds the account and its view after a governance change, and trusts its manifest.
 fn refresh(app: &HubApp, account: AccountId) {
     let descriptor = AccountDocumentDescriptor::account_core(account).unwrap();
-    app.rebuild_account(
-        account,
-        std::slice::from_ref(&descriptor.body),
-        &ExternalContactEvidenceCatalog::empty(),
-    )
-    .unwrap();
+    app.rebuild_account(account, std::slice::from_ref(&descriptor.body))
+        .unwrap();
     app.rebuild_account_view(account).unwrap();
     let authority = app.current_manifest_authority(account).unwrap();
     let mut catalog = ManifestCatalog::new();
