@@ -930,14 +930,26 @@ async fn thirty_real_rooms_complete_bidirectional_visits_with_actual_budget_and_
     assert_eq!(snapshot.catalog_pending_sessions, 0);
     assert!(snapshot.completed_visits >= 10);
     assert_eq!(snapshot.on_screen_live, 0);
-    let mut actual = 0;
-    for room in rooms {
-        actual += runtime.installed_session_count(room).await;
+    // The runtime keeps visiting while the handles are counted: compare the diagnostics with
+    // them at a moment no visit opened or closed one in between, not across such a change.
+    let consistent_deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    loop {
+        let reported = runtime.session_budget_snapshot(None).await.off_screen_live;
+        let mut actual = 0;
+        for room in &rooms {
+            actual += runtime.installed_session_count(*room).await;
+        }
+        let after = runtime.session_budget_snapshot(None).await.off_screen_live;
+        if reported == after && actual == reported {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < consistent_deadline,
+            "diagnostics report actual session handles instead of the requested allocation: \
+             reported={reported}, actual={actual}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(
-        actual, snapshot.off_screen_live,
-        "diagnostics report actual session handles instead of the requested allocation"
-    );
     runtime.shutdown().await.unwrap();
     acceptor.abort();
 }
