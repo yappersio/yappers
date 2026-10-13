@@ -2896,3 +2896,41 @@ async fn parked_history_committed_change_notifies_even_when_source_changes_befor
         fixture.router.shutdown().await.unwrap();
     }
 }
+
+/// LOW-5 (TH-32): an inbound session's authority checks run within the protocol's work permits.
+/// While other answers hold them all, the sibling's dial waits; once one is free its session runs
+/// and converges.
+#[tokio::test]
+async fn an_inbound_session_waits_for_the_work_permits() {
+    let fixture = Fixture::new().await;
+    let sent = fixture.message(0, 111, LocalMessageDirection::Outgoing);
+    let held = fixture.apps[1]
+        .responder_work
+        .hold_all_for_test(crate::responder_work::ResponderProtocol::DmHistory);
+    let report = {
+        let sync = fixture.try_sync();
+        tokio::pin!(sync);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(500), &mut sync)
+                .await
+                .is_err(),
+            "the session waits for a work permit"
+        );
+        drop(held);
+        tokio::time::timeout(std::time::Duration::from_secs(10), sync)
+            .await
+            .expect("the session runs once a permit is free")
+            .unwrap()
+    };
+    assert!(report.converged);
+    assert!(
+        fixture.apps[1]
+            .message_history()
+            .page(&fixture.devices[1], fixture.account, fixture.peer, None, 10)
+            .unwrap()
+            .messages
+            .iter()
+            .any(|message| message.delivery_id == sent)
+    );
+    fixture.router.shutdown().await.unwrap();
+}
