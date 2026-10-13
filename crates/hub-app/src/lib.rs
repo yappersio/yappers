@@ -216,6 +216,7 @@ pub use account_sync_runtime::{
 };
 pub use account_view_publication::{
     AccountViewPublicationError, PrepareAcceptedArtifactIngressError, RebuildAccountViewError,
+    with_stored_account_view,
 };
 pub use activity::{
     ActivityQueryCursor, ActivityQueryError, ActivityQueryPage, LocalDeliveryDetails,
@@ -312,7 +313,9 @@ pub use friend_code_resolution::{
     FriendCodeResolutionError, ResolvedFriendCode, resolve_friend_code,
 };
 pub use friend_ingress::{FriendIngressError, FriendRequestIngress};
-pub use friend_packet_authoring::{FriendPacketAuthoring, FriendPacketAuthoringError};
+pub use friend_packet_authoring::{
+    ACCOUNT_VIEW_WAIT, FriendPacketAuthoring, FriendPacketAuthoringError,
+};
 pub use friend_packet_ingress::{FriendPacketIngress, FriendPacketIngressError};
 pub use friend_packet_outbound::{
     FriendPacketDelivery, FriendPacketOutboundError, enqueue_friend_packet_completing_send,
@@ -658,7 +661,9 @@ pub struct HubApp {
     /// Plan slice S47: per account, the gate its stale account view is
     /// rebuilt behind, so concurrent readers share one rebuild
     /// ([`Self::current_account_view`]).
-    account_view_refreshes: Mutex<BTreeMap<hub_core::ids::AccountId, Arc<Mutex<()>>>>,
+    account_view_refreshes: Mutex<
+        BTreeMap<hub_core::ids::AccountId, Arc<account_view_publication::AccountViewRefresh>>,
+    >,
     /// P-ACCOUNT-LOG AL6: per account, the evidence revision at which the last checkpoint
     /// maintenance pass found nothing to do; a pass at the same revision returns at once.
     account_maintenance_idle: Mutex<BTreeMap<hub_core::ids::AccountId, u64>>,
@@ -690,6 +695,10 @@ pub struct HubApp {
     /// Test-only: how many rebuilds [`Self::current_account_view`] ran.
     #[cfg(test)]
     account_view_refresh_count: std::sync::atomic::AtomicU64,
+    /// Test-only: how many times a reader that found another's account-view rebuild in flight
+    /// read the stored view again ([`Self::current_account_view_within`]).
+    #[cfg(test)]
+    account_view_wait_reads: std::sync::atomic::AtomicU64,
 }
 
 struct AccountAuthorityState {
@@ -810,6 +819,8 @@ impl HubApp {
             store_audits: store_audits::DeferredStoreAudits::default(),
             #[cfg(test)]
             account_view_refresh_count: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            account_view_wait_reads: std::sync::atomic::AtomicU64::new(0),
         }
     }
 

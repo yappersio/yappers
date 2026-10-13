@@ -121,6 +121,53 @@ async fn a_space_send_for_a_kept_request_commits_once_and_drops_its_row() {
     assert_eq!(page["messages"].as_array().unwrap().len(), 1, "{page}");
 }
 
+/// LOW-2: a retry of a Space request that committed answers with its message
+/// even when its writer lane could no longer be opened -- here the channel was
+/// deleted since -- since the receipt is read before the lane is touched.
+#[tokio::test]
+async fn a_committed_space_request_answers_its_retry_before_its_lane_is_opened() {
+    let (_directory, state) = ready_state().await;
+    let created =
+        serde_json::to_value(state.scoped_create_space("Sends".to_owned()).await.unwrap()).unwrap();
+    let space_id = created["spaceId"].as_str().unwrap().to_owned();
+    let channel = serde_json::to_value(
+        state
+            .scoped_create_channel(
+                space_id.clone(),
+                "general".to_owned(),
+                crate::state::ScopedChannelAccessChoice::Open,
+                None,
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let channel_id = channel["channelId"].as_str().unwrap().to_owned();
+    state
+        .pending_sends_put(request('f'), "{\"text\":\"kept\"}".to_owned())
+        .await
+        .unwrap();
+    let send = || {
+        state.scoped_send_text_for_request(
+            space_id.clone(),
+            channel_id.clone(),
+            "kept".to_owned(),
+            None,
+            Vec::new(),
+            Some(request('f')),
+        )
+    };
+    let sent = serde_json::to_value(send().await.unwrap()).unwrap();
+    state
+        .scoped_delete_channel(space_id.clone(), channel_id.clone())
+        .await
+        .unwrap();
+
+    let again = send().await;
+    assert!(again.is_ok(), "{again:?}");
+    assert_eq!(serde_json::to_value(again.unwrap()).unwrap(), sent);
+}
+
 /// A malformed request id or an empty or oversized intent is refused, and
 /// nothing is kept.
 #[tokio::test]

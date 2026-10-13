@@ -459,6 +459,26 @@ pub enum FriendPacketOutboundError {
     SendRequestMismatch,
 }
 
+impl FriendPacketOutboundError {
+    /// MEDIUM-1: whether the send failed only because the account's current
+    /// view was unavailable -- at its contact check or in its final write --
+    /// which committed nothing. Under `with_stored_account_view` its caller
+    /// makes the view current with its lock released and sends again.
+    #[must_use]
+    pub fn is_account_view_unavailable(&self) -> bool {
+        matches!(
+            self,
+            Self::Authoring(error) if matches!(
+                error.as_ref(),
+                FriendPacketAuthoringError::AccountViewUnavailable
+                    | FriendPacketAuthoringError::Outbox(
+                        hub_store::OutboxStoreError::AccountViewUnavailable
+                    )
+            )
+        )
+    }
+}
+
 impl From<FriendPacketAuthoringError> for FriendPacketOutboundError {
     fn from(error: FriendPacketAuthoringError) -> Self {
         Self::Authoring(Box::new(error))

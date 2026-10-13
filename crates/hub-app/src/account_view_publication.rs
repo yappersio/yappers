@@ -1,6 +1,8 @@
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet, HashSet},
-    sync::{Arc, PoisonError},
+    sync::{Arc, Condvar, Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 use hub_core::{
@@ -50,9 +52,111 @@ use hub_viewbase::{checkpoint::RotatingCheckpointDocument, reducer::reduce_accou
 use crate::HubApp;
 use crate::sync::{AccountDocumentDescriptor, DocumentError, DocumentLimits, SignedOpDocument};
 
-/// SW-19: how often a reader waiting for another's account view rebuild
-/// looks whether it published ([`HubApp::current_account_view_within`]).
-const ACCOUNT_VIEW_REBUILD_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+/// Plan slice S47, SW-19: one account's view rebuild, run by at most one
+/// reader at a time. A reader that finds another's rebuild in flight waits on
+/// `finished`, which that rebuild signals as it ends -- a panic included --
+/// and reads the stored view again then: it is told, it never polls.
+#[derive(Default)]
+pub(crate) struct AccountViewRefresh {
+    rebuilding: Mutex<bool>,
+    finished: Condvar,
+}
+
+impl AccountViewRefresh {
+    /// Claims the rebuild unless another reader runs one.
+    fn try_claim(&self) -> Option<AccountViewRebuildClaim<'_>> {
+        let mut rebuilding = self
+            .rebuilding
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *rebuilding {
+            return None;
+        }
+        *rebuilding = true;
+        Some(AccountViewRebuildClaim(self))
+    }
+
+    /// Waits until no reader rebuilds.
+    fn wait_idle(&self) {
+        let mut rebuilding = self
+            .rebuilding
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while *rebuilding {
+            rebuilding = self
+                .finished
+                .wait(rebuilding)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// [`Self::wait_idle`] until `deadline` at most: whether no reader
+    /// rebuilds by then.
+    fn wait_idle_until(&self, deadline: Instant) -> bool {
+        let mut rebuilding = self
+            .rebuilding
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while *rebuilding {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            rebuilding = self
+                .finished
+                .wait_timeout(rebuilding, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        true
+    }
+}
+
+/// A claimed rebuild: dropping it -- the rebuild ended, or unwound -- tells
+/// every waiting reader.
+struct AccountViewRebuildClaim<'refresh>(&'refresh AccountViewRefresh);
+
+impl Drop for AccountViewRebuildClaim<'_> {
+    fn drop(&mut self) {
+        *self
+            .0
+            .rebuilding
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = false;
+        self.0.finished.notify_all();
+    }
+}
+
+thread_local! {
+    /// MEDIUM-1: set while [`with_stored_account_view`] runs.
+    static STORED_ACCOUNT_VIEW_ONLY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// MEDIUM-1: runs `authoring` -- a send by a caller holding a lock other work
+/// waits on, such as the desktop's `operations` -- with every contact check in
+/// it reading the account's stored current view only: none waits for the
+/// view's rebuild or runs one, and an enqueue the view's absence refuses in
+/// its write (SW-21) is not tried again. Either way the send fails at once
+/// as unavailable (`FriendPacketOutboundError::is_account_view_unavailable`);
+/// its caller makes the view current with that lock released
+/// ([`HubApp::await_current_account_view`]) and sends again, all within one
+/// deadline. Best-effort work that must never wait -- typing -- checks its
+/// contact under it too.
+pub fn with_stored_account_view<T>(authoring: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STORED_ACCOUNT_VIEW_ONLY.set(self.0);
+        }
+    }
+    let _restore = Restore(STORED_ACCOUNT_VIEW_ONLY.replace(true));
+    authoring()
+}
+
+/// Whether the work running now is under [`with_stored_account_view`].
+pub(crate) fn stored_account_view_only() -> bool {
+    STORED_ACCOUNT_VIEW_ONLY.get()
+}
 
 pub(crate) struct PreparedAccountViewPublication {
     pub(crate) evidence: UntrustedAccountViewEvidence,
@@ -177,87 +281,129 @@ impl HubApp {
         // R-DESK-1: waiting for another reader's rebuild, and rebuilding, block
         // on the store; from async code they run without holding a worker.
         crate::run_store_work(|| -> Result<_, RebuildAccountViewError> {
-            let gate = Arc::clone(
-                self.account_view_refreshes
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .entry(account_id)
-                    .or_default(),
-            );
-            let _refreshing = gate.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(checkpoint) = self
-                .store()
-                .account_views()
-                .load_current_checkpoint(account_id)?
-            {
-                return Ok(checkpoint);
+            let refresh = self.account_view_refresh(account_id);
+            loop {
+                if let Some(_claim) = refresh.try_claim() {
+                    // A rebuild that ended just now may have published it.
+                    if let Some(checkpoint) = self.stored_current_view(account_id)? {
+                        return Ok(checkpoint);
+                    }
+                    #[cfg(test)]
+                    self.account_view_refresh_count
+                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    return self.rebuild_account_view(account_id);
+                }
+                refresh.wait_idle();
+                if let Some(checkpoint) = self.stored_current_view_after_wait(account_id)? {
+                    return Ok(checkpoint);
+                }
             }
-            #[cfg(test)]
-            self.account_view_refresh_count
-                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            self.rebuild_account_view(account_id)
         })
     }
 
     /// SW-19: [`Self::current_account_view`] with bounded waiting to join
     /// another reader's rebuild: the stored view while it is current, else the
     /// one rebuild it joins or runs. It waits at most `bound` for another
-    /// reader's rebuild (checking every [`ACCOUNT_VIEW_REBUILD_POLL`]
-    /// whether that one published), and answers `None` when the view is
-    /// still not current then or its rebuild failed. Its own synchronous
-    /// rebuild may exceed `bound`. Never the stale view:
-    /// the evidence that made it stale may be a block or an unfriend.
+    /// reader's rebuild, told when that one ends, and answers `None` when the
+    /// view is still not current then or its rebuild failed. Its own
+    /// synchronous rebuild may exceed `bound`. Never the stale view: the
+    /// evidence that made it stale may be a block or an unfriend.
     pub(crate) fn current_account_view_within(
         &self,
         account_id: AccountId,
-        bound: std::time::Duration,
+        bound: Duration,
     ) -> Result<
         Option<hub_core::account_view::AccountViewCheckpoint>,
         AccountViewCheckpointStoreError,
     > {
-        let current = || {
-            self.store()
-                .account_views()
-                .load_current_checkpoint(account_id)
-        };
-        if let Some(checkpoint) = current()? {
+        self.current_account_view_until(account_id, Instant::now() + bound)
+    }
+
+    /// [`Self::current_account_view_within`] waiting until `deadline`.
+    fn current_account_view_until(
+        &self,
+        account_id: AccountId,
+        deadline: Instant,
+    ) -> Result<
+        Option<hub_core::account_view::AccountViewCheckpoint>,
+        AccountViewCheckpointStoreError,
+    > {
+        if let Some(checkpoint) = self.stored_current_view(account_id)? {
             return Ok(Some(checkpoint));
         }
         crate::run_store_work(|| {
-            let gate = Arc::clone(
-                self.account_view_refreshes
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .entry(account_id)
-                    .or_default(),
-            );
-            let deadline = std::time::Instant::now() + bound;
-            let _refreshing = loop {
-                match gate.try_lock() {
-                    Ok(guard) => break guard,
-                    Err(std::sync::TryLockError::Poisoned(poisoned)) => {
-                        break poisoned.into_inner();
+            let refresh = self.account_view_refresh(account_id);
+            loop {
+                if let Some(_claim) = refresh.try_claim() {
+                    if let Some(checkpoint) = self.stored_current_view(account_id)? {
+                        return Ok(Some(checkpoint));
                     }
-                    Err(std::sync::TryLockError::WouldBlock) => {
-                        // Another reader rebuilds; it may have published.
-                        if let Some(checkpoint) = current()? {
-                            return Ok(Some(checkpoint));
-                        }
-                        if std::time::Instant::now() >= deadline {
-                            return Ok(None);
-                        }
-                        std::thread::sleep(ACCOUNT_VIEW_REBUILD_POLL);
-                    }
+                    #[cfg(test)]
+                    self.account_view_refresh_count
+                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    return Ok(self.rebuild_account_view(account_id).ok());
                 }
-            };
-            if let Some(checkpoint) = current()? {
-                return Ok(Some(checkpoint));
+                let idle = refresh.wait_idle_until(deadline);
+                if let Some(checkpoint) = self.stored_current_view_after_wait(account_id)? {
+                    return Ok(Some(checkpoint));
+                }
+                if !idle {
+                    return Ok(None);
+                }
             }
-            #[cfg(test)]
-            self.account_view_refresh_count
-                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            Ok(self.rebuild_account_view(account_id).ok())
         })
+    }
+
+    /// MEDIUM-1: makes `account_id`'s view current for a send that then
+    /// authors holding a lock other work waits on -- the desktop's
+    /// `operations` -- under [`with_stored_account_view`]: the stored view
+    /// while it is current, else the one rebuild it joins, told when that
+    /// ends and waiting until `deadline` at most, or runs. Whether the view is
+    /// current. Call it with that lock released.
+    pub fn await_current_account_view(&self, account_id: AccountId, deadline: Instant) -> bool {
+        matches!(
+            self.current_account_view_until(account_id, deadline),
+            Ok(Some(_))
+        )
+    }
+
+    /// The account's view gate ([`AccountViewRefresh`]).
+    fn account_view_refresh(&self, account_id: AccountId) -> Arc<AccountViewRefresh> {
+        Arc::clone(
+            self.account_view_refreshes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(account_id)
+                .or_default(),
+        )
+    }
+
+    /// The stored view while it is current.
+    fn stored_current_view(
+        &self,
+        account_id: AccountId,
+    ) -> Result<
+        Option<hub_core::account_view::AccountViewCheckpoint>,
+        AccountViewCheckpointStoreError,
+    > {
+        self.store()
+            .account_views()
+            .load_current_checkpoint(account_id)
+    }
+
+    /// [`Self::stored_current_view`], read again after another reader's
+    /// rebuild ended.
+    fn stored_current_view_after_wait(
+        &self,
+        account_id: AccountId,
+    ) -> Result<
+        Option<hub_core::account_view::AccountViewCheckpoint>,
+        AccountViewCheckpointStoreError,
+    > {
+        #[cfg(test)]
+        self.account_view_wait_reads
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.stored_current_view(account_id)
     }
 
     /// P-NO-CAPS D2: the block of `peer_account` standing for `account_id`, from the block
@@ -277,6 +423,13 @@ impl HubApp {
     #[cfg(test)]
     pub(crate) fn account_view_refreshes_for_test(&self) -> u64 {
         self.account_view_refresh_count
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Test-only: how many times a reader waiting on another's rebuild read the stored view.
+    #[cfg(test)]
+    pub(crate) fn account_view_wait_reads_for_test(&self) -> u64 {
+        self.account_view_wait_reads
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
@@ -481,8 +634,37 @@ pub(crate) fn set_rebuilt_view_pre_publish_hook(
         .insert(account_id, hook);
 }
 
+/// Test-only: hooks keyed by the app they run in, for tests whose fixed test account other tests
+/// running at the same time share.
+#[cfg(test)]
+static REBUILT_VIEW_PRE_PUBLISH_APP_HOOKS: std::sync::OnceLock<
+    std::sync::Mutex<BTreeMap<usize, RebuiltViewPrePublishHook>>,
+> = std::sync::OnceLock::new();
+
+/// Test-only: runs `hook` in the next account-view rebuild `app` publishes, just before it
+/// publishes.
+#[cfg(test)]
+pub(crate) fn set_rebuilt_view_pre_publish_hook_for_app(
+    app: &HubApp,
+    hook: RebuiltViewPrePublishHook,
+) {
+    REBUILT_VIEW_PRE_PUBLISH_APP_HOOKS
+        .get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
+        .lock()
+        .expect("rebuilt view test hook lock")
+        .insert(std::ptr::from_ref(app) as usize, hook);
+}
+
 #[cfg(test)]
 fn run_rebuilt_view_pre_publish_hook(app: &HubApp, account_id: AccountId) {
+    let hook = REBUILT_VIEW_PRE_PUBLISH_APP_HOOKS
+        .get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
+        .lock()
+        .expect("rebuilt view test hook lock")
+        .remove(&(std::ptr::from_ref(app) as usize));
+    if let Some(hook) = hook {
+        hook(app);
+    }
     let hook = REBUILT_VIEW_PRE_PUBLISH_HOOKS
         .get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
         .lock()

@@ -1498,19 +1498,23 @@ impl DesktopState {
         let result = (|| {
             let scoped = self.app.scoped_rooms();
             let signing = device.signing_device();
-            scoped.ensure_writer_lane(signing, room_id, channel_id, now)?;
             // A request's send tells its mentions itself, and only when it
             // authored the message: a receipt's answer tells nobody again.
-            match (request_id, reply_to) {
-                (Some(request_id), reply_to) => scoped
+            // LOW-2: it reads its receipt before it opens the writer lane, so
+            // a retry of one that committed answers with its message.
+            if let Some(request_id) = request_id {
+                return scoped
                     .send_text_completing_send(
                         signing, room_id, channel_id, &text, reply_to, &mentions, request_id, now,
                     )
-                    .map(|done| (done.sent, true)),
-                (None, Some(target)) => scoped
+                    .map(|done| (done.sent, true));
+            }
+            scoped.ensure_writer_lane(signing, room_id, channel_id, now)?;
+            match reply_to {
+                Some(target) => scoped
                     .send_reply(signing, room_id, channel_id, &text, target, now)
                     .map(|sent| (sent, false)),
-                (None, None) => scoped
+                None => scoped
                     .send_text(signing, room_id, channel_id, &text, now)
                     .map(|sent| (sent, false)),
             }

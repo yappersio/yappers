@@ -570,6 +570,20 @@ impl LocalTypingBinding {
         }
     }
 }
+/// MEDIUM-2: a typing notice's contact check. Typing is best effort and its
+/// authority work runs in the shared document CPU lane, so it reads the
+/// stored current account view only: a stale view is no contact at once,
+/// never a wait for the view's rebuild or a rebuild run here.
+fn require_typing_contact(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<(), DmTypingError> {
+    crate::with_stored_account_view(|| {
+        crate::friend_packet_authoring::require_accepted_contact(app, local_account, peer_account)
+    })
+    .map_err(|_| DmTypingError::Authority)
+}
 fn validate_local(
     app: &HubApp,
     epoch: u64,
@@ -690,7 +704,7 @@ impl HubApp {
         if identity.account_id() != account {
             return false;
         }
-        if crate::friend_packet_authoring::require_accepted_contact(self, account, peer).is_err() {
+        if require_typing_contact(self, account, peer).is_err() {
             return false;
         }
         let state = self
@@ -726,12 +740,7 @@ impl HubApp {
             return Err(DmTypingError::Authority);
         }
         validate_local(self, epoch, device, identity)?;
-        crate::friend_packet_authoring::require_accepted_contact(
-            self,
-            identity.account_id(),
-            body.from_account,
-        )
-        .map_err(|_| DmTypingError::Authority)?;
+        require_typing_contact(self, identity.account_id(), body.from_account)?;
         let authority = self
             .store()
             .peer_destinations()
@@ -765,12 +774,7 @@ impl HubApp {
             .revalidate(&authority)
             .map_err(|_| DmTypingError::Authority)?;
         validate_local(self, epoch, device, identity)?;
-        crate::friend_packet_authoring::require_accepted_contact(
-            self,
-            identity.account_id(),
-            body.from_account,
-        )
-        .map_err(|_| DmTypingError::Authority)?;
+        require_typing_contact(self, identity.account_id(), body.from_account)?;
         let roster = authority
             .manifest()
             .id_body
@@ -818,12 +822,7 @@ pub(crate) async fn send(
                 return Err(DmTypingError::Closed);
             }
             validate_local(&app_job, epoch, binding, identity)?;
-            crate::friend_packet_authoring::require_accepted_contact(
-                &app_job,
-                identity.account_id(),
-                peer,
-            )
-            .map_err(|_| DmTypingError::Authority)?;
+            require_typing_contact(&app_job, identity.account_id(), peer)?;
             // A typing notice never dials or learns a route. Delivery routing's
             // failover resolver writes recency metadata even without a connection;
             // freeze only the current authenticated stable endpoint read-only.
@@ -839,12 +838,7 @@ pub(crate) async fn send(
                 .revalidate(&authority)
                 .map_err(|_| DmTypingError::Authority)?;
             validate_local(&app_job, epoch, binding, identity)?;
-            crate::friend_packet_authoring::require_accepted_contact(
-                &app_job,
-                identity.account_id(),
-                peer,
-            )
-            .map_err(|_| DmTypingError::Authority)?;
+            require_typing_contact(&app_job, identity.account_id(), peer)?;
             let at = Instant::now();
             if std::time::Instant::now() >= deadline {
                 return Err(DmTypingError::Closed);

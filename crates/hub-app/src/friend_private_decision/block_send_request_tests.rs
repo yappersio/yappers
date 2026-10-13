@@ -388,6 +388,115 @@ async fn a_send_request_racing_view_invalidation_rebuilds_and_commits_once() {
     assert_eq!(text_deliveries_to(&alice, bob.account_id), 1);
 }
 
+/// Holds `app`'s next account-view rebuild just before it publishes: the first receiver answers
+/// once a rebuild got there, and sending on the second lets it publish.
+fn hold_next_rebuild(app: &HubApp) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (entered, rebuilding) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    crate::account_view_publication::set_rebuilt_view_pre_publish_hook_for_app(
+        app,
+        Box::new(move |_| {
+            entered.send(()).unwrap();
+            released.recv().unwrap();
+        }),
+    );
+    (rebuilding, release)
+}
+
+/// MEDIUM-1: the desktop queues a DM holding its `operations` lock, which every other command
+/// (keeping the next unsent message among them) waits for. With the account view stale and
+/// another reader rebuilding it, that enqueue neither waits for the rebuild nor runs one: it
+/// fails at once as unavailable, keeping the request's row, and the send resolves the view with
+/// the lock released, then commits.
+#[tokio::test]
+async fn a_send_holding_the_desktop_lock_never_waits_for_the_account_view() {
+    let Friends { alice, bob } = friends_with_account_core().await;
+    let owner = PendingSendOwner {
+        account_id: alice.account_id,
+        device_id: alice.device.device_id(),
+        device_generation: alice.device.generation(),
+    };
+    let request_id = SendRequestId::from_bytes([0x5F; 16]);
+    alice
+        .app
+        .store()
+        .put_pending_send(owner, request_id, 2_000, b"sealed intent")
+        .unwrap();
+    // As the desktop queues it under `operations`.
+    let enqueue = |at_ms: u64| {
+        crate::with_stored_account_view(|| {
+            enqueue_friend_packet_completing_send(
+                &alice.app,
+                &alice.device,
+                alice.account_id,
+                bob.account_id,
+                ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+                b"under the lock",
+                at_ms,
+                request_id,
+            )
+        })
+    };
+    invalidate_view(&alice.app, alice.account_id);
+    let (rebuilding, release) = hold_next_rebuild(&alice.app);
+    std::thread::scope(|scope| {
+        let rebuilder = scope.spawn(|| alice.app.current_account_view(alice.account_id).unwrap());
+        rebuilding.recv().unwrap();
+        let started = std::time::Instant::now();
+        let result = enqueue(2_100);
+        let waited = started.elapsed();
+        release.send(()).unwrap();
+        rebuilder.join().unwrap();
+        assert!(
+            waited < std::time::Duration::from_secs(1),
+            "the send waited {waited:?} under the lock for another reader's rebuild"
+        );
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(FriendPacketOutboundError::is_account_view_unavailable),
+            "{result:?}"
+        );
+    });
+    assert_eq!(text_deliveries_to(&alice, bob.account_id), 0);
+    assert_eq!(alice.app.store().pending_sends(owner).unwrap().len(), 1);
+
+    // Nobody rebuilding: the send under the lock runs no rebuild either.
+    invalidate_view(&alice.app, alice.account_id);
+    let refreshes = alice.app.account_view_refreshes_for_test();
+    let result = enqueue(2_200);
+    assert!(
+        result
+            .as_ref()
+            .is_err_and(FriendPacketOutboundError::is_account_view_unavailable),
+        "{result:?}"
+    );
+    assert_eq!(alice.app.account_view_refreshes_for_test(), refreshes);
+    assert_eq!(alice.app.store().pending_sends(owner).unwrap().len(), 1);
+
+    // With the lock released the send makes the view current, then commits.
+    assert!(alice.app.await_current_account_view(
+        alice.account_id,
+        std::time::Instant::now() + crate::ACCOUNT_VIEW_WAIT
+    ));
+    let delivery = enqueue(2_300).unwrap();
+    assert_eq!(text_deliveries_to(&alice, bob.account_id), 1);
+    assert!(alice.app.store().pending_sends(owner).unwrap().is_empty());
+    assert_eq!(
+        alice
+            .app
+            .store()
+            .send_receipt(owner, request_id)
+            .unwrap()
+            .unwrap(),
+        hub_store::SendReceipt::Direct {
+            peer_account_id: bob.account_id,
+            delivery_id: delivery.delivery_id,
+            packet_id: delivery.packet_id,
+        }
+    );
+}
+
 #[tokio::test]
 async fn a_send_request_racing_a_block_or_unfriend_never_uses_stale_authorization() {
     for block in [true, false] {
