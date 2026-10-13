@@ -95,7 +95,7 @@ use hub_core::{
 };
 use profile::{
     ProfileBufferReason, ProfileLimits, ProfileReduceError, ProfileReduction,
-    ProfileRejectionReason, reduce_profile, reduce_profile_with_external_causal_and_limits,
+    ProfileRejectionReason, reduce_profile, reduce_profile_with_causal_and_limits,
 };
 
 #[test]
@@ -113,16 +113,8 @@ fn full_profile_reducer_enforces_injected_input_graph_and_traversal_limits() {
         max_graph_edges: 3,
         max_traversal_steps: 1,
     };
-    let reduce = |limits| {
-        reduce_profile_with_external_causal_and_limits(
-            account(),
-            &operations,
-            &[],
-            &nodes,
-            &[],
-            limits,
-        )
-    };
+    let reduce =
+        |limits| reduce_profile_with_causal_and_limits(account(), &operations, &nodes, limits);
 
     assert!(reduce(exact).is_ok());
     assert_eq!(

@@ -422,10 +422,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::{
-        AccountReducerInput, CompleteGovernance, DocumentCatalog, ExternalContactEvidenceCatalog,
-        reduce_account,
-    };
+    use crate::{AccountReducerInput, CompleteGovernance, DocumentCatalog, reduce_account};
 
     #[test]
     fn empty_relationship_aggregate_preserves_trusted_base_fields() {
@@ -445,13 +442,11 @@ mod tests {
         };
         let governance = CompleteGovernance::from_test_manifest(account_id, manifest.clone());
         let documents = DocumentCatalog::new(account_id, &[]).unwrap();
-        let external = ExternalContactEvidenceCatalog::empty();
         let base = reduce_account(AccountReducerInput {
             account_id,
             governance: &governance,
             sources: &[],
             documents: &documents,
-            external_contacts: &external,
         })
         .unwrap();
         let snapshot = build_account_view(&base, &[], [0; 32]).unwrap();

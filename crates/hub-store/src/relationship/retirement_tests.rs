@@ -48,15 +48,15 @@ use hub_crypto::{
     encrypt_packet_with_nonce, verify_receipt_for_manifest,
 };
 use hub_viewbase::{
-    AccountReducerInput, CompleteGovernance, DocumentCatalog, ExternalContactEvidenceCatalog,
-    ManifestCatalog, PrivateRelationshipPolicyInput, RelationshipDirectionInput,
-    RelationshipDirectionQuarantine, RelationshipDocumentBaseline, RelationshipLaneInput,
-    RelationshipLaneQuarantine, RelationshipLaneReduction, RelationshipLaneSelector,
-    RelationshipPairInput, ValidatedAccountViewCheckpoint,
-    ValidatedRelationshipDocumentPublication, build_account_view, prepare_account_view_checkpoint,
-    prepare_relationship_document_publication, project_account_relationship, reduce_account,
-    reduce_private_relationship_policies, reduce_relationship_direction, reduce_relationship_lane,
-    reduce_relationship_pair, validate_complete_governance,
+    AccountReducerInput, CompleteGovernance, DocumentCatalog, ManifestCatalog,
+    PrivateRelationshipPolicyInput, RelationshipDirectionInput, RelationshipDirectionQuarantine,
+    RelationshipDocumentBaseline, RelationshipLaneInput, RelationshipLaneQuarantine,
+    RelationshipLaneReduction, RelationshipLaneSelector, RelationshipPairInput,
+    ValidatedAccountViewCheckpoint, ValidatedRelationshipDocumentPublication, build_account_view,
+    prepare_account_view_checkpoint, prepare_relationship_document_publication,
+    project_account_relationship, reduce_account, reduce_private_relationship_policies,
+    reduce_relationship_direction, reduce_relationship_lane, reduce_relationship_pair,
+    validate_complete_governance,
 };
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
@@ -204,13 +204,11 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
             })
             .collect::<Vec<_>>();
         let catalog = DocumentCatalog::new(candidate.account_id(), &[]).unwrap();
-        let external = ExternalContactEvidenceCatalog::empty();
         let base = reduce_account(AccountReducerInput {
             account_id: candidate.account_id(),
             governance: &governance,
             sources: &sources,
             documents: &catalog,
-            external_contacts: &external,
         })
         .unwrap();
         let local = reduce_relationship_direction(RelationshipDirectionInput {

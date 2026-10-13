@@ -37,9 +37,8 @@ use hub_store::{
     RelationshipStoreError, Store, StoreError,
 };
 use hub_viewbase::{
-    ExternalContactEvidenceCatalog, ManifestCatalog, RelationshipLaneInput,
-    RelationshipLaneQuarantine, RelationshipLaneReduction, RelationshipLaneSelector,
-    prepare_relationship_document_publication, reduce_relationship_lane,
+    ManifestCatalog, RelationshipLaneInput, RelationshipLaneQuarantine, RelationshipLaneReduction,
+    RelationshipLaneSelector, prepare_relationship_document_publication, reduce_relationship_lane,
     validate_complete_governance,
 };
 
@@ -185,12 +184,7 @@ impl TestPair {
             .unwrap();
         app.persist_validated_manifest(&catalog, self.local.manifest.manifest_id)
             .unwrap();
-        app.rebuild_account(
-            self.local.account_id(),
-            &[],
-            &ExternalContactEvidenceCatalog::empty(),
-        )
-        .unwrap();
+        app.rebuild_account(self.local.account_id(), &[]).unwrap();
         app.rebuild_account_view(self.local.account_id()).unwrap();
     }
 
@@ -219,12 +213,7 @@ impl TestPair {
             .unwrap();
         app.persist_validated_manifest(&catalog, self.local.manifest.manifest_id)
             .unwrap();
-        app.rebuild_account(
-            self.local.account_id(),
-            &[],
-            &ExternalContactEvidenceCatalog::empty(),
-        )
-        .unwrap();
+        app.rebuild_account(self.local.account_id(), &[]).unwrap();
         app.rebuild_account_view(self.local.account_id()).unwrap();
     }
 

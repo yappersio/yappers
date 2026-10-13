@@ -27,7 +27,7 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, OsEntropy, RootVaultSession, VaultPassword, VaultRecordKind};
 use hub_room::ScopedRejectReason;
 use hub_store::{LocalIdentity, RoomScopedAdmissionObject, VaultKey};
-use hub_viewbase::{ExternalContactEvidenceCatalog, ManifestCatalog, validate_complete_governance};
+use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
 use crate::{
     HubApp, InitialVaultProtector, UnlockedLocalDevice,
@@ -144,7 +144,7 @@ fn authorize_device(account: &TestAccount, device: &DeviceKeyBundle) {
         .expect("append authorization");
     account
         .app
-        .rebuild_account(account_id, &[], &ExternalContactEvidenceCatalog::empty())
+        .rebuild_account(account_id, &[])
         .expect("rebuild account");
     account
         .app

@@ -39,9 +39,7 @@ use hub_store::{
     InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveStoreError, OutboxState,
     ParkedUnknownCategory, SourceSelector, VaultKey,
 };
-use hub_viewbase::{
-    ExternalContactEvidenceCatalog, HistoricalPacketAuthorError, validate_complete_governance,
-};
+use hub_viewbase::{HistoricalPacketAuthorError, validate_complete_governance};
 use iroh::SecretKey;
 
 const MNEMONIC: &str =
@@ -1091,8 +1089,7 @@ async fn later_retry_proof_failure_preserves_queued_text_across_revoke_and_resta
     let peer_account_id = peer.root.account_id();
     let device_d2 = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(181)).unwrap());
     let authority = large_governance::authorize_retained_device(&app, &local.root, &device_d2);
-    app.rebuild_account(account_id, &[], &ExternalContactEvidenceCatalog::empty())
-        .unwrap();
+    app.rebuild_account(account_id, &[]).unwrap();
     app.rebuild_account_view(account_id).unwrap();
     let sender_manifest = authority.manifest().clone();
     let d2_source = SourceSelector {

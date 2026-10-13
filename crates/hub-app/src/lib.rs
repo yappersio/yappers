@@ -1442,14 +1442,8 @@ impl HubApp {
         &self,
         account_id: hub_core::ids::AccountId,
         document_descriptors: &[hub_core::governance::DocumentIdBody],
-        external_contacts: &hub_viewbase::ExternalContactEvidenceCatalog,
     ) -> Result<PersistedAccountRebuild, HubAccountRebuildError> {
-        let rebuilt = rebuild_account_from_store(
-            &self.store,
-            account_id,
-            document_descriptors,
-            external_contacts,
-        )?;
+        let rebuilt = rebuild_account_from_store(&self.store, account_id, document_descriptors)?;
         let before = self
             .store
             .governance()

@@ -13,8 +13,8 @@ use hub_store::{
 use crate::sync::{AccountDocumentDescriptor, DocumentError, DocumentLimits, SignedOpDocument};
 use hub_viewbase::{
     AccountReduceError, AccountReducerInput, AccountReduction, AccountSourceReductions,
-    CompleteGovernance, CompleteGovernanceError, DocumentCatalog, ExternalContactEvidenceCatalog,
-    ManifestCatalog, ManifestCatalogError, SourceReduceError, SourceReduction, SourceSelectorKey,
+    CompleteGovernance, CompleteGovernanceError, DocumentCatalog, ManifestCatalog,
+    ManifestCatalogError, SourceReduceError, SourceReduction, SourceSelectorKey,
     VerifiedSignatures,
     checkpoint::{RotatingCheckpointDocument, reduce_account_sources_with_rotation},
     reduce_account,
@@ -111,7 +111,6 @@ pub fn rebuild_account_from_store(
     store: &Store,
     account_id: AccountId,
     document_descriptors: &[DocumentIdBody],
-    external_contacts: &ExternalContactEvidenceCatalog,
 ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
     let (replicated_operations, rotations) =
         load_document_evidence(store, account_id, document_descriptors)?;
@@ -119,7 +118,6 @@ pub fn rebuild_account_from_store(
         store,
         account_id,
         document_descriptors,
-        external_contacts,
         &replicated_operations,
         &rotations,
         RebuildLimits::PRODUCTION,
@@ -136,7 +134,6 @@ pub fn rebuild_account_from_store_with_evidence(
     store: &Store,
     account_id: AccountId,
     document_descriptors: &[DocumentIdBody],
-    external_contacts: &ExternalContactEvidenceCatalog,
     replicated_operations: &[SignedOp],
 ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
     let (mut all_replicated, rotations) =
@@ -146,7 +143,6 @@ pub fn rebuild_account_from_store_with_evidence(
         store,
         account_id,
         document_descriptors,
-        external_contacts,
         &all_replicated,
         &rotations,
         RebuildLimits::PRODUCTION,
@@ -166,7 +162,6 @@ fn rebuild_account_from_store_with_checkpoint(
     store: &Store,
     account_id: AccountId,
     document_descriptors: &[DocumentIdBody],
-    external_contacts: &ExternalContactEvidenceCatalog,
     replicated_operations: &[SignedOp],
     rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
     limits: RebuildLimits,
@@ -341,7 +336,6 @@ fn rebuild_account_from_store_with_checkpoint(
         governance: &governance,
         sources: &sources,
         documents: &documents,
-        external_contacts,
     };
     let account = match applied.as_ref() {
         Some(checkpoint) if checkpoint.core_generation() >= 2 => {

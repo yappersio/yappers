@@ -184,81 +184,52 @@ pub fn reduce_profile(
 
 // Path-local integration fixtures compile this module without the account reducer.
 #[allow(dead_code)]
-pub(crate) fn reduce_profile_with_external_causal(
+pub(crate) fn reduce_profile_with_causal(
     account_id: AccountId,
-    owner_operations: &[DecodedDomainOperation],
-    external_operations: &[DecodedDomainOperation],
-    owner_nodes: &[CausalDomainNode],
-    external_nodes: &[CausalDomainNode],
+    operations: &[DecodedDomainOperation],
+    nodes: &[CausalDomainNode],
 ) -> Result<ProfileReduction, ProfileReduceError> {
-    reduce_profile_with_external_causal_and_limits(
-        account_id,
-        owner_operations,
-        external_operations,
-        owner_nodes,
-        external_nodes,
-        ProfileLimits::PRODUCTION,
-    )
+    reduce_profile_with_causal_and_limits(account_id, operations, nodes, ProfileLimits::PRODUCTION)
 }
 
-pub(crate) fn reduce_profile_with_external_causal_and_limits(
+pub(crate) fn reduce_profile_with_causal_and_limits(
     account_id: AccountId,
-    owner_operations: &[DecodedDomainOperation],
-    external_operations: &[DecodedDomainOperation],
-    owner_nodes: &[CausalDomainNode],
-    external_nodes: &[CausalDomainNode],
+    operations: &[DecodedDomainOperation],
+    nodes: &[CausalDomainNode],
     limits: ProfileLimits,
 ) -> Result<ProfileReduction, ProfileReduceError> {
-    reduce_profile_external_inner(
-        account_id,
-        owner_operations,
-        external_operations,
-        owner_nodes,
-        external_nodes,
-        limits,
-        None,
-    )
+    reduce_profile_causal_inner(account_id, operations, nodes, limits, None)
 }
 
 // Path-local integration fixtures compile this module without the account reducer.
 #[allow(dead_code)]
 pub(crate) fn reduce_profile_with_rotation(
     account_id: AccountId,
-    owner_operations: &[DecodedDomainOperation],
-    external_operations: &[DecodedDomainOperation],
-    owner_nodes: &[CausalDomainNode],
-    external_nodes: &[CausalDomainNode],
+    operations: &[DecodedDomainOperation],
+    nodes: &[CausalDomainNode],
     rotation: &ProfileRotation,
 ) -> Result<ProfileReduction, ProfileReduceError> {
-    reduce_profile_external_inner(
+    reduce_profile_causal_inner(
         account_id,
-        owner_operations,
-        external_operations,
-        owner_nodes,
-        external_nodes,
+        operations,
+        nodes,
         ProfileLimits::PRODUCTION,
         Some(rotation),
     )
 }
 
-fn reduce_profile_external_inner(
+fn reduce_profile_causal_inner(
     account_id: AccountId,
-    owner_operations: &[DecodedDomainOperation],
-    external_operations: &[DecodedDomainOperation],
-    owner_nodes: &[CausalDomainNode],
-    external_nodes: &[CausalDomainNode],
+    operations: &[DecodedDomainOperation],
+    nodes: &[CausalDomainNode],
     limits: ProfileLimits,
     rotation: Option<&ProfileRotation>,
 ) -> Result<ProfileReduction, ProfileReduceError> {
-    let operation_count = owner_operations
-        .len()
-        .max(owner_nodes.len())
-        .saturating_add(external_operations.len().max(external_nodes.len()));
     reduce_profile_iter(
         account_id,
-        owner_operations.iter().chain(external_operations),
-        owner_nodes.iter().chain(external_nodes),
-        operation_count,
+        operations.iter(),
+        nodes.iter(),
+        operations.len().max(nodes.len()),
         limits,
         rotation,
     )

@@ -103,7 +103,7 @@ pub(super) fn grow_governance(account: &TestAccount, pairs: usize) {
     root.lock();
     account
         .app
-        .rebuild_account(account_id, &[], &ExternalContactEvidenceCatalog::empty())
+        .rebuild_account(account_id, &[])
         .expect("rebuild account");
     account
         .app

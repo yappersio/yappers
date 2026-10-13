@@ -13,8 +13,8 @@ use hub_core::{
     bounded::{BoundedString, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
     domain::{
-        AccountCheckpoint, AccountContactBlocked, AccountOperationBody, AccountOperationPayload,
-        OperationCausalParents, ProfileSet, SpaceDirectoryJoined, SpaceDirectoryLeft,
+        AccountCheckpoint, AccountOperationBody, AccountOperationPayload, OperationCausalParents,
+        ProfileSet, SpaceDirectoryJoined, SpaceDirectoryLeft,
     },
     governance::{
         DomainOperationPayload, GovernanceEnvelope, GovernanceRefs, OperationIdBody, SignedOp,
@@ -26,8 +26,7 @@ use hub_core::{
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_viewbase::{
     AccountReducerInput, AccountReduction, AppliedAccountCheckpoint, CompleteGovernance,
-    DocumentCatalog, ExternalContactEvidenceCatalog, ExtractedDocument, ManifestCatalog,
-    SourceReduction, VerifiedSignatures,
+    DocumentCatalog, ExtractedDocument, ManifestCatalog, SourceReduction, VerifiedSignatures,
     account_document::AccountDocumentDescriptor,
     checkpoint::{
         RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
@@ -259,7 +258,6 @@ fn fold(world: &World, documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>
         governance: &world.governance,
         sources: &sources,
         documents: &catalog,
-        external_contacts: &ExternalContactEvidenceCatalog::empty(),
     };
     let reduction = match applied
         .as_ref()
@@ -373,18 +371,16 @@ impl Device {
         )
     }
 
-    fn block(&mut self, world: &World, peer: AccountId) -> SignedOp {
-        self.author(
+    /// A record that carries state but no profile: the end of an incarnation `marker` names,
+    /// which no device joined.
+    fn leave_unjoined(&mut self, world: &World, marker: AccountId) -> SignedOp {
+        let bytes = *marker.as_bytes();
+        self.leave(
             world,
-            AccountOperationKind::CONTACT_BLOCKED,
-            &[],
-            encode_canonical_body(&AccountContactBlocked {
-                version: WireVersion::new(),
-                peer_account: peer,
-                request_id: None,
-                ext: Default::default(),
-            })
-            .unwrap(),
+            (
+                RoomId::from_bytes(bytes),
+                RoomOperationId::from_bytes(bytes),
+            ),
         )
     }
 
@@ -810,10 +806,10 @@ fn three_devices_converge_with_late_events_across_two_rotations_in_every_sync_or
         settle(&world, &mut devices, &order);
 
         // B rotates, covering A's Left; meanwhile C, unaware, joins the ended incarnation again
-        // and blocks a peer, and A edits the profile.
+        // and ends one it never joined, and A edits the profile.
         devices[1].rotate(&world);
         let late_join = devices[2].join(&world, ended);
-        let late_block = devices[2].block(&world, peer);
+        let late_block = devices[2].leave_unjoined(&world, peer);
         devices[0].edit_profile(&world, "late profile");
         let first = settle(&world, &mut devices, &order);
         assert_eq!(first.rotating().unwrap().core_generation(), 2);
@@ -828,10 +824,7 @@ fn three_devices_converge_with_late_events_across_two_rotations_in_every_sync_or
         assert!(
             first
                 .reduction
-                .contacts()
-                .accepted
-                .iter()
-                .any(|accepted| accepted.operation_id == late_block.unsigned.operation_id)
+                .accepts_source_operation(late_block.unsigned.operation_id)
         );
         assert_eq!(first.profile_name(), "late profile");
         assert_eq!(
@@ -872,10 +865,7 @@ fn three_devices_converge_with_late_events_across_two_rotations_in_every_sync_or
         assert!(
             second
                 .reduction
-                .contacts()
-                .accepted
-                .iter()
-                .any(|accepted| accepted.operation_id == late_block.unsigned.operation_id)
+                .accepts_source_operation(late_block.unsigned.operation_id)
         );
         // A device paired now syncs only the two newest generations and folds the same.
         let mut fresh = Device::new(2);
@@ -981,7 +971,7 @@ fn a_stale_revocation_of_the_author_of_two_rotations_keeps_every_device_converge
     // would leave a gap in its chain.
     devices[1].edit_profile(&world, "draft");
     devices[1].edit_profile(&world, "sibling");
-    let first_block = devices[0].block(&world, peer);
+    let first_block = devices[0].leave_unjoined(&world, peer);
     let frozen = devices[0].join(&world, room);
     settle(&world, &mut devices, &pairs(3));
 
@@ -1001,7 +991,7 @@ fn a_stale_revocation_of_the_author_of_two_rotations_keeps_every_device_converge
         "the author detaches behind its own rotations"
     );
     let written = devices[1].edit_profile(&world, "written into three");
-    let blocked = devices[1].block(&world, later_peer);
+    let blocked = devices[1].leave_unjoined(&world, later_peer);
     assert_eq!(
         world.core(3).document_id,
         written.unsigned.id_body.document_id
@@ -1013,13 +1003,10 @@ fn a_stale_revocation_of_the_author_of_two_rotations_keeps_every_device_converge
     let view = settle(&world, remaining, &[(0, 1)]);
     assert!(view.rotating().is_none(), "both rotations are frozen out");
     assert_eq!(view.profile_name(), "written into three");
-    let contacts = view.reduction.contacts();
     for operation in [&first_block, &blocked] {
         assert!(
-            contacts
-                .accepted
-                .iter()
-                .any(|accepted| accepted.operation_id == operation.unsigned.operation_id)
+            view.reduction
+                .accepts_source_operation(operation.unsigned.operation_id)
         );
     }
     assert_eq!(view.reduction.space_directory().entries().len(), 1);

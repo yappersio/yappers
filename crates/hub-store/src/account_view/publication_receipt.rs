@@ -79,9 +79,8 @@ mod tests {
     };
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
     use hub_viewbase::{
-        AccountReducerInput, DocumentCatalog, ExternalContactEvidenceCatalog, ManifestCatalog,
-        build_account_view, prepare_account_view_checkpoint, reduce_account,
-        validate_complete_governance,
+        AccountReducerInput, DocumentCatalog, ManifestCatalog, build_account_view,
+        prepare_account_view_checkpoint, reduce_account, validate_complete_governance,
     };
 
     struct Entropy(u8);
@@ -135,13 +134,11 @@ mod tests {
             .load_checkpoint_candidate(account)
             .unwrap();
         let documents = DocumentCatalog::new(account, &[]).unwrap();
-        let external = ExternalContactEvidenceCatalog::empty();
         let base = reduce_account(AccountReducerInput {
             account_id: account,
             governance: &governance,
             sources: &[],
             documents: &documents,
-            external_contacts: &external,
         })
         .unwrap();
         let built = build_account_view(&base, &[], candidate.evidence_token()).unwrap();

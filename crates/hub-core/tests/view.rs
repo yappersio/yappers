@@ -10,9 +10,9 @@ use hub_core::{
     limits::{SPACE_DIRECTORY_ROOMS, SPACE_DIRECTORY_VIEW_BYTES},
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     view::{
-        AccountReductionIdBody, AccountReductionSnapshot, ContactView, ReducedContactView,
-        RelationshipEventProvenance, SpaceDirectoryView, SpaceDirectoryViews,
-        TrustedRelationshipLaneHead, derive_account_view_id,
+        AccountReductionIdBody, AccountReductionSnapshot, ContactView, RelationshipEventProvenance,
+        SpaceDirectoryView, SpaceDirectoryViews, TrustedRelationshipLaneHead,
+        derive_account_view_id,
     },
     wire::{ContactState, ReducedContactState, WireVersion},
 };
@@ -41,7 +41,6 @@ fn body() -> AccountReductionIdBody {
         manifest: empty_manifest(account_id),
         source_heads: BoundedVec::new(Vec::new()).expect("heads"),
         profile: None,
-        contacts: BoundedVec::new(Vec::new()).expect("contacts"),
         space_directory: BoundedVec::new(Vec::new()).expect("space directory"),
     }
 }
@@ -146,21 +145,6 @@ fn space_directory_view_shape_and_order_are_canonical() {
     let mut over_limit = at_limit;
     over_limit.push(directory_entry(u8::MAX, 1, 0));
     assert!(SpaceDirectoryViews::new(over_limit).is_err());
-}
-
-#[test]
-fn contact_state_evidence_invariants_fail_closed() {
-    let mut id_body = body();
-    id_body.contacts = BoundedVec::new(vec![ReducedContactView {
-        peer_account: AccountId::from_bytes([3; 32]),
-        state: ReducedContactState::PENDING,
-        request_id: None,
-        requested_operation_id: None,
-        accepted_operation_id: None,
-        decision_operation_id: None,
-    }])
-    .expect("contacts");
-    assert!(encode_canonical_body(&id_body).is_err());
 }
 
 #[test]

@@ -4,8 +4,7 @@ use hub_core::{
     bounded::{BoundedString, BoundedVec},
     codec::encode_canonical_body,
     domain::{
-        AccountCheckpoint, AccountContactBlocked, AccountContactUnblocked, AccountOperationBody,
-        AccountOperationPayload, ContactAccepted, ContactRequested, OperationCausalParents,
+        AccountCheckpoint, AccountOperationBody, AccountOperationPayload, OperationCausalParents,
         ProfileSet, SpaceDirectoryJoined, SpaceDirectoryLeft,
     },
     governance::{
@@ -14,20 +13,19 @@ use hub_core::{
         derive_operation_id, derive_scope_id,
     },
     ids::{
-        AccountId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId, OperationId,
-        RoomId, RoomOperationId,
+        AccountId, GovernanceOpId, IrohEndpointId, MailboxInboxId, OperationId, RoomId,
+        RoomOperationId,
     },
     view::derive_account_view_id,
     wire::{
-        AccountOperationKind, DeviceOperationKind, DocumentKind, ReducedContactState,
-        SpaceDirectoryLeftReason, WireVersion,
+        AccountOperationKind, DeviceOperationKind, DocumentKind, SpaceDirectoryLeftReason,
+        WireVersion,
     },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_viewbase::{
     AccountReduceError, AccountReducerInput, AccountReduction, AccountSourceReductions,
-    CompleteGovernance, DocumentCatalog, DomainOperationRejectionReason,
-    ExternalContactEvidenceCatalog, ManifestCatalog, SourceReduction, SourceRejectionReason,
+    CompleteGovernance, DocumentCatalog, ManifestCatalog, SourceReduction, SourceRejectionReason,
     SourceSelectorKey, VerifiedSignatures, reduce_account, reduce_account_sources,
     reduce_source_generation, validate_complete_governance,
 };
@@ -36,19 +34,6 @@ const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const PEER_MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
-const OBSERVER_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
-
-fn for_each_permutation<T>(values: &mut [T], index: usize, callback: &mut impl FnMut(&[T])) {
-    if index == values.len() {
-        callback(values);
-        return;
-    }
-    for swap_index in index..values.len() {
-        values.swap(index, swap_index);
-        for_each_permutation(values, index + 1, callback);
-        values.swap(index, swap_index);
-    }
-}
 
 #[test]
 fn real_signed_inputs_produce_canonical_snapshot() {
@@ -133,7 +118,6 @@ fn account_and_document_boundaries_fail_closed() {
             governance: &fixture.governance,
             sources: &sources,
             documents: &other_documents,
-            external_contacts: &ExternalContactEvidenceCatalog::empty(),
         }),
         Err(AccountReduceError::GovernanceAccountMismatch)
     );
@@ -253,7 +237,6 @@ fn rotation_gate_requires_latest_accepted_feature_of_every_current_device() {
         governance: &revoked,
         sources: &[source_a],
         documents: &fixture.documents,
-        external_contacts: &ExternalContactEvidenceCatalog::empty(),
     })
     .unwrap();
     assert_eq!(
@@ -292,7 +275,6 @@ fn stale_pre_revoke_source_reduction_is_rejected() {
     post_revoke_operations.push(revoke);
     let post_revoke =
         validate_complete_governance(fixture.account_id, &post_revoke_operations).unwrap();
-    let external_contacts = ExternalContactEvidenceCatalog::empty();
 
     assert_eq!(
         reduce_account(AccountReducerInput {
@@ -300,22 +282,8 @@ fn stale_pre_revoke_source_reduction_is_rejected() {
             governance: &post_revoke,
             sources: &stale_sources,
             documents: &fixture.documents,
-            external_contacts: &external_contacts,
         }),
         Err(AccountReduceError::StaleSourceReduction)
-    );
-}
-
-#[test]
-fn external_evidence_catalog_requires_one_validated_view_per_account() {
-    let fixture = Fixture::new();
-    let operations = fixture.profile_operations();
-    let sources = fixture.sources(&operations, false);
-    let reduction = fixture.reduce(&sources, &fixture.documents).unwrap();
-
-    assert!(ExternalContactEvidenceCatalog::from_account_reductions(&[&reduction]).is_ok());
-    assert!(
-        ExternalContactEvidenceCatalog::from_account_reductions(&[&reduction, &reduction]).is_err()
     );
 }
 
@@ -389,13 +357,11 @@ fn rejected_governance_does_not_change_hash_and_buffered_governance_blocks_snaps
     noisy_governance.push(foreign.governance_operations[0].clone());
     let governance = validate_complete_governance(fixture.account_id, &noisy_governance).unwrap();
     assert_eq!(governance.reduction().rejected.len(), 1);
-    let external_contacts = ExternalContactEvidenceCatalog::empty();
     let noisy = reduce_account(AccountReducerInput {
         account_id: fixture.account_id,
         governance: &governance,
         sources: &sources,
         documents: &fixture.documents,
-        external_contacts: &external_contacts,
     })
     .unwrap();
 
@@ -406,316 +372,6 @@ fn rejected_governance_does_not_change_hash_and_buffered_governance_blocks_snaps
         validate_complete_governance(fixture.account_id, &noisy_governance),
         Err(hub_viewbase::CompleteGovernanceError::Buffered)
     ));
-}
-
-#[test]
-fn signed_contacts_retired_activity_and_external_provenance_converge() {
-    let local = Fixture::new();
-    let peer = Fixture::with_mnemonic(PEER_MNEMONIC, 21);
-    let observer = Fixture::with_mnemonic(OBSERVER_MNEMONIC, 41);
-    let request_id = FriendRequestId::from_bytes([7; 16]);
-    let observer_request_id = FriendRequestId::from_bytes([8; 16]);
-    let profiles = local.profile_operations();
-    let requested = local.contact_requested_operation(
-        &local.device_a,
-        3,
-        Some(operation_id(&profiles.device_a_second)),
-        request_id,
-        peer.account_id,
-    );
-    let activity =
-        local.retired_activity_operation(&local.device_a, 4, Some(operation_id(&requested)));
-    let activity_descriptor = local.document_descriptor(DocumentKind::ACTIVITY, 202_607);
-    let local_documents = DocumentCatalog::new(local.account_id, &[activity_descriptor]).unwrap();
-
-    let mut local_a_operations = [
-        profiles.device_a_first.clone(),
-        profiles.device_a_second.clone(),
-        requested.clone(),
-        activity.clone(),
-    ];
-    let canonical_sources = vec![
-        local.source(&local.device_a, &local_a_operations),
-        local.source(&local.device_b, std::slice::from_ref(&profiles.device_b)),
-    ];
-
-    let accepted = peer.contact_accepted_operation(
-        &peer.device_a,
-        1,
-        None,
-        request_id,
-        local.account_id,
-        operation_id(&requested),
-    );
-    let peer_sources = [peer.source(&peer.device_a, std::slice::from_ref(&accepted))];
-    let peer_reduction = peer.reduce(&peer_sources, &peer.documents).unwrap();
-
-    let observer_requested = observer.contact_requested_operation(
-        &observer.device_a,
-        1,
-        None,
-        observer_request_id,
-        local.account_id,
-    );
-    let observer_sources = [observer.source(
-        &observer.device_a,
-        std::slice::from_ref(&observer_requested),
-    )];
-    let observer_reduction = observer
-        .reduce(&observer_sources, &observer.documents)
-        .unwrap();
-
-    let external_forward = ExternalContactEvidenceCatalog::from_account_reductions(&[
-        &peer_reduction,
-        &observer_reduction,
-    ])
-    .unwrap();
-    let external_reverse = ExternalContactEvidenceCatalog::from_account_reductions(&[
-        &observer_reduction,
-        &peer_reduction,
-    ])
-    .unwrap();
-    assert_eq!(external_reverse, external_forward);
-    assert!(
-        external_forward
-            .provenance()
-            .windows(2)
-            .all(|pair| pair[0].account_id < pair[1].account_id)
-    );
-    for (fixture, reduction) in [(&peer, &peer_reduction), (&observer, &observer_reduction)] {
-        let provenance = external_forward
-            .provenance()
-            .iter()
-            .find(|entry| entry.account_id == fixture.account_id)
-            .unwrap();
-        assert_eq!(provenance.account_view_id, reduction.snapshot().view_id);
-        assert_eq!(
-            provenance.manifest_id,
-            reduction.snapshot().id_body.manifest.manifest_id
-        );
-        assert_eq!(provenance.operation_count, 1);
-    }
-
-    let canonical = local
-        .reduce_with_external(&canonical_sources, &local_documents, &external_forward)
-        .unwrap();
-    let external_catalogs = [&external_forward, &external_reverse];
-    let mut permutation_count = 0;
-    for_each_permutation(&mut local_a_operations, 0, &mut |operation_order| {
-        let device_a_source = local.source(&local.device_a, operation_order);
-        let device_b_source =
-            local.source(&local.device_b, std::slice::from_ref(&profiles.device_b));
-        for reverse_sources in [false, true] {
-            let mut sources = vec![device_a_source.clone(), device_b_source.clone()];
-            if reverse_sources {
-                sources.reverse();
-            }
-            for external_contacts in external_catalogs {
-                let candidate = local
-                    .reduce_with_external(&sources, &local_documents, external_contacts)
-                    .unwrap();
-                assert_eq!(candidate.snapshot(), canonical.snapshot());
-                assert_eq!(candidate.snapshot().view_id, canonical.snapshot().view_id);
-                assert_eq!(candidate.domain(), canonical.domain());
-                assert_eq!(candidate, canonical);
-                permutation_count += 1;
-            }
-        }
-    });
-    assert_eq!(permutation_count, 96);
-    assert_eq!(
-        canonical.snapshot().view_id,
-        derive_account_view_id(&canonical.snapshot().id_body).unwrap()
-    );
-
-    let contacts = &canonical.snapshot().id_body.contacts;
-    let peer_contact = contacts
-        .as_slice()
-        .iter()
-        .find(|contact| contact.peer_account == peer.account_id)
-        .unwrap();
-    assert_eq!(peer_contact.state, ReducedContactState::ACCEPTED);
-    assert_eq!(peer_contact.request_id, Some(request_id));
-    assert_eq!(
-        peer_contact.requested_operation_id,
-        Some(operation_id(&requested))
-    );
-    assert_eq!(
-        peer_contact.accepted_operation_id,
-        Some(operation_id(&accepted))
-    );
-    let observer_contact = contacts
-        .as_slice()
-        .iter()
-        .find(|contact| contact.peer_account == observer.account_id)
-        .unwrap();
-    assert_eq!(observer_contact.state, ReducedContactState::PENDING);
-    assert_eq!(observer_contact.request_id, Some(observer_request_id));
-    assert_eq!(
-        observer_contact.requested_operation_id,
-        Some(operation_id(&observer_requested))
-    );
-
-    // The retired activity operation keeps its place in the chain and folds into nothing.
-    assert!(canonical.domain().rejected.iter().any(|rejected| {
-        rejected.operation_id == operation_id(&activity)
-            && rejected.reason == DomainOperationRejectionReason::InvalidPayload
-    }));
-    assert!(canonical.domain().decoded.iter().all(|operation| {
-        operation.operation().unsigned.operation_id != operation_id(&activity)
-    }));
-    canonical.snapshot().validate_integrity().unwrap();
-}
-
-#[test]
-fn external_contact_closure_preserves_non_contact_causal_intermediaries() {
-    let local = Fixture::new();
-    let peer = Fixture::with_mnemonic(PEER_MNEMONIC, 21);
-    let request_id = FriendRequestId::from_bytes([31; 16]);
-    let requested =
-        peer.contact_requested_operation(&peer.device_a, 1, None, request_id, local.account_id);
-    let old_block = peer.contact_blocked_operation(
-        &peer.device_a,
-        2,
-        Some(operation_id(&requested)),
-        local.account_id,
-        Some(request_id),
-    );
-    let profile = peer.profile_operation(
-        &peer.device_a,
-        3,
-        Some(operation_id(&old_block)),
-        1,
-        &[],
-        "peer-profile",
-    );
-    let activity = peer.retired_activity_operation(&peer.device_a, 4, Some(operation_id(&profile)));
-    let new_block = (0_u8..=u8::MAX)
-        .map(|candidate| {
-            peer.contact_blocked_operation(
-                &peer.device_a,
-                5,
-                Some(operation_id(&activity)),
-                local.account_id,
-                Some(FriendRequestId::from_bytes([candidate; 16])),
-            )
-        })
-        .find(|candidate| operation_id(candidate) < operation_id(&old_block))
-        .expect("a deterministic lower descendant operation id");
-    assert!(operation_id(&old_block) > operation_id(&new_block));
-
-    let operations = [
-        requested,
-        old_block.clone(),
-        profile.clone(),
-        activity.clone(),
-        new_block.clone(),
-    ];
-    let unrelated_profile =
-        peer.profile_operation(&peer.device_b, 1, None, 1, &[], "not-contact-ancestry");
-    let mut permuted_operations = operations.clone();
-    permuted_operations.reverse();
-    let activity_descriptor = peer.document_descriptor(DocumentKind::ACTIVITY, 202_607);
-    let peer_documents = DocumentCatalog::new(peer.account_id, &[activity_descriptor]).unwrap();
-    let canonical_sources = [
-        peer.source(&peer.device_a, &operations),
-        peer.source(&peer.device_b, std::slice::from_ref(&unrelated_profile)),
-    ];
-    let permuted_sources = [
-        peer.source(&peer.device_b, std::slice::from_ref(&unrelated_profile)),
-        peer.source(&peer.device_a, &permuted_operations),
-    ];
-    let canonical_peer = peer.reduce(&canonical_sources, &peer_documents).unwrap();
-    let permuted_peer = peer.reduce(&permuted_sources, &peer_documents).unwrap();
-    assert_eq!(permuted_peer, canonical_peer);
-
-    let canonical_catalog =
-        ExternalContactEvidenceCatalog::from_account_reductions(&[&canonical_peer]).unwrap();
-    let permuted_catalog =
-        ExternalContactEvidenceCatalog::from_account_reductions(&[&permuted_peer]).unwrap();
-    assert_eq!(permuted_catalog, canonical_catalog);
-    assert_eq!(canonical_catalog.provenance()[0].operation_count, 5);
-    let exported_ids: Vec<_> = canonical_catalog
-        .operations()
-        .iter()
-        .map(|operation| operation.operation().unsigned.operation_id)
-        .collect();
-    assert!(exported_ids.contains(&operation_id(&profile)));
-    assert!(!exported_ids.contains(&operation_id(&activity)));
-    assert!(
-        canonical_catalog
-            .causal_nodes()
-            .iter()
-            .any(|node| node.operation_id() == operation_id(&activity))
-    );
-    assert!(!exported_ids.contains(&operation_id(&unrelated_profile)));
-
-    let canonical = local
-        .reduce_with_external(&[], &local.documents, &canonical_catalog)
-        .unwrap();
-    let permuted = local
-        .reduce_with_external(&[], &local.documents, &permuted_catalog)
-        .unwrap();
-    assert_eq!(permuted, canonical);
-    assert_eq!(canonical.contacts().accepted.len(), 3);
-    assert_eq!(canonical.snapshot().id_body.contacts.as_slice().len(), 1);
-    assert_eq!(
-        canonical.snapshot().id_body.contacts.as_slice()[0].state,
-        ReducedContactState::BLOCKED
-    );
-    assert_eq!(
-        canonical.snapshot().id_body.contacts.as_slice()[0].decision_operation_id,
-        Some(operation_id(&new_block))
-    );
-    assert!(canonical.snapshot().id_body.profile.is_none());
-}
-
-#[test]
-fn domain_invalid_intermediary_preserves_external_contact_causality() {
-    let local = Fixture::new();
-    let peer = Fixture::with_mnemonic(PEER_MNEMONIC, 21);
-    let old_block = peer.contact_blocked_operation(&peer.device_a, 1, None, local.account_id, None);
-    let invalid = peer.invalid_domain_operation(&peer.device_a, 2, Some(operation_id(&old_block)));
-    let new_block = (0_u8..=u8::MAX)
-        .map(|marker| {
-            peer.contact_blocked_operation(
-                &peer.device_a,
-                3,
-                Some(operation_id(&invalid)),
-                local.account_id,
-                Some(FriendRequestId::from_bytes([marker; 16])),
-            )
-        })
-        .find(|candidate| operation_id(candidate) < operation_id(&old_block))
-        .expect("deterministic lower descendant block id");
-    let unblocked = peer.contact_unblocked_operation(
-        &peer.device_a,
-        4,
-        Some(operation_id(&new_block)),
-        local.account_id,
-        operation_id(&new_block),
-    );
-    let operations = [old_block, invalid.clone(), new_block, unblocked];
-    let peer_reduction = peer
-        .reduce(&[peer.source(&peer.device_a, &operations)], &peer.documents)
-        .unwrap();
-    assert!(
-        peer_reduction
-            .domain()
-            .rejected
-            .iter()
-            .any(|item| item.operation_id == operation_id(&invalid))
-    );
-
-    let external =
-        ExternalContactEvidenceCatalog::from_account_reductions(&[&peer_reduction]).unwrap();
-    assert_eq!(external.causal_nodes().len(), 4);
-    assert_eq!(external.operations().len(), 3);
-    let local_reduction = local
-        .reduce_with_external(&[], &local.documents, &external)
-        .unwrap();
-
-    assert!(local_reduction.snapshot().id_body.contacts.is_empty());
 }
 
 #[test]
@@ -1025,7 +681,6 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
         let mut full = oracle_history;
         full.push(checkpoint_op);
         carried.push(late.clone());
-        let external = ExternalContactEvidenceCatalog::empty();
         for reverse in [false, true] {
             let fold = |ops: &[SignedOp]| {
                 let mut ops = ops.to_vec();
@@ -1062,7 +717,6 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
                         governance: &fixture.governance,
                         sources: &ok_sources(&reduced),
                         documents: &documents,
-                        external_contacts: &external,
                     },
                     reduced.checkpoint().expect("complete carry applies"),
                 )
@@ -1258,7 +912,6 @@ fn generation_three_derives_carried_origins_and_refuses_other_documents() {
             governance: &fixture.governance,
             sources: &ok_sources(&reduced),
             documents: &catalog,
-            external_contacts: &ExternalContactEvidenceCatalog::empty(),
         },
         reduced
             .checkpoint()
@@ -1481,12 +1134,16 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
         feature_body(0),
         container.body.clone(),
     );
-    let block = fixture.contact_blocked_operation(
+    let late_room = (
+        RoomId::from_bytes([77; 32]),
+        RoomOperationId::from_bytes([78; 32]),
+    );
+    let block = fixture.space_directory_joined_operation(
         &fixture.device_b,
         4,
         Some(operation_id(&newest_feature)),
-        AccountId::from_bytes([77; 32]),
-        None,
+        late_room,
+        &[],
     );
     let new_profile_body = ProfileSet {
         version: WireVersion::new(),
@@ -1526,7 +1183,6 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
     full.extend(later.clone());
     let mut pruned = carried.clone();
     pruned.extend(later);
-    let external = ExternalContactEvidenceCatalog::empty();
     let fold = |ops: &[SignedOp]| {
         let sources = rotation_sources(ops, provenance.clone());
         let reductions = ok_sources(&sources);
@@ -1536,7 +1192,6 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
                 governance: &fixture.governance,
                 sources: &reductions,
                 documents: &documents,
-                external_contacts: &external,
             },
             sources
                 .checkpoint()
@@ -1562,11 +1217,11 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
     );
     assert!(
         compacted
-            .contacts()
-            .accepted
+            .space_directory()
+            .entries()
             .iter()
-            .any(|op| op.operation_id == operation_id(&block)),
-        "late non-profile policy still applies"
+            .any(|entry| (entry.room_id, entry.membership_operation_id) == late_room),
+        "a late non-profile record still applies"
     );
     assert_eq!(
         compacted.device_features()[&(fixture.device_b.device_id(), fixture.device_b.generation())]
@@ -1628,7 +1283,6 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
                 governance: &revoked,
                 sources: &ok_sources(&sources),
                 documents: &documents,
-                external_contacts: &external,
             },
             &checkpoint,
         )
@@ -1645,13 +1299,7 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
         "the frozen-out continuation leaves; the carried head stays current"
     );
     assert!(!compacted.accepts_source_operation(operation_id(&new_profile)));
-    assert!(
-        compacted
-            .contacts()
-            .accepted
-            .iter()
-            .any(|op| op.operation_id == operation_id(&block))
-    );
+    assert!(compacted.accepts_source_operation(operation_id(&block)));
     // D6: a freeze below a covered head drops only that device's operations past the freeze.
     // B's carried declaration lies past B's freeze, so it leaves the current set while the
     // checkpoint and B's carried profile head stay.
@@ -1669,12 +1317,8 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
         "every declaration of B lies past its freeze"
     );
     assert!(
-        !compacted
-            .contacts()
-            .accepted
-            .iter()
-            .any(|op| op.operation_id == operation_id(&block)),
-        "B's block past its freeze leaves"
+        !compacted.accepts_source_operation(operation_id(&block)),
+        "B's record past its freeze leaves"
     );
 }
 
@@ -1805,113 +1449,7 @@ impl Fixture {
         )
     }
 
-    fn contact_requested_operation(
-        &self,
-        device: &DeviceKeyBundle,
-        source_seq: u64,
-        previous_operation_id: Option<OperationId>,
-        request_id: FriendRequestId,
-        peer_account: AccountId,
-    ) -> SignedOp {
-        let body = ContactRequested {
-            version: WireVersion::new(),
-            request_id,
-            peer_account,
-            ext: Default::default(),
-        };
-        self.domain_operation(
-            device,
-            source_seq,
-            previous_operation_id,
-            AccountOperationKind::CONTACT_REQUESTED,
-            &[],
-            encode_canonical_body(&body).unwrap(),
-            DocumentKind::ACCOUNT_CORE,
-            0,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
-    fn contact_accepted_operation(
-        &self,
-        device: &DeviceKeyBundle,
-        source_seq: u64,
-        previous_operation_id: Option<OperationId>,
-        request_id: FriendRequestId,
-        peer_account: AccountId,
-        requested_operation_id: OperationId,
-    ) -> SignedOp {
-        let body = ContactAccepted {
-            version: WireVersion::new(),
-            request_id,
-            peer_account,
-            requested_operation_id,
-            ext: Default::default(),
-        };
-        self.domain_operation(
-            device,
-            source_seq,
-            previous_operation_id,
-            AccountOperationKind::CONTACT_ACCEPTED,
-            &[requested_operation_id],
-            encode_canonical_body(&body).unwrap(),
-            DocumentKind::ACCOUNT_CORE,
-            0,
-        )
-    }
-
-    fn contact_blocked_operation(
-        &self,
-        device: &DeviceKeyBundle,
-        source_seq: u64,
-        previous_operation_id: Option<OperationId>,
-        peer_account: AccountId,
-        request_id: Option<FriendRequestId>,
-    ) -> SignedOp {
-        let body = AccountContactBlocked {
-            version: WireVersion::new(),
-            peer_account,
-            request_id,
-            ext: Default::default(),
-        };
-        self.domain_operation(
-            device,
-            source_seq,
-            previous_operation_id,
-            AccountOperationKind::CONTACT_BLOCKED,
-            &[],
-            encode_canonical_body(&body).unwrap(),
-            DocumentKind::ACCOUNT_CORE,
-            0,
-        )
-    }
-
-    fn contact_unblocked_operation(
-        &self,
-        device: &DeviceKeyBundle,
-        source_seq: u64,
-        previous_operation_id: Option<OperationId>,
-        peer_account: AccountId,
-        blocked_operation_id: OperationId,
-    ) -> SignedOp {
-        let body = AccountContactUnblocked {
-            version: WireVersion::new(),
-            peer_account,
-            blocked_operation_id,
-            ext: Default::default(),
-        };
-        self.domain_operation(
-            device,
-            source_seq,
-            previous_operation_id,
-            AccountOperationKind::CONTACT_UNBLOCKED,
-            &[blocked_operation_id],
-            encode_canonical_body(&body).unwrap(),
-            DocumentKind::ACCOUNT_CORE,
-            0,
-        )
-    }
-
     fn space_directory_joined_operation(
         &self,
         device: &DeviceKeyBundle,
@@ -1962,71 +1500,6 @@ impl Fixture {
             encode_canonical_body(&body).unwrap(),
             DocumentKind::ACCOUNT_CORE,
             0,
-        )
-    }
-
-    fn invalid_domain_operation(
-        &self,
-        device: &DeviceKeyBundle,
-        source_seq: u64,
-        previous_operation_id: Option<OperationId>,
-    ) -> SignedOp {
-        let scope_id = derive_scope_id(&ScopeIdBody::account(self.account_id)).unwrap();
-        let document_id =
-            derive_document_id(&self.document_descriptor(DocumentKind::ACCOUNT_CORE, 0)).unwrap();
-        let id_body = OperationIdBody {
-            version: WireVersion::new(),
-            account_id: self.account_id,
-            scope_id,
-            document_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: self.manifest_id,
-            source_seq,
-            previous_operation_id,
-            created_at_ms: source_seq * 1_000,
-            carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
-            schema_version: 1,
-            payload: DomainOperationPayload::new(vec![0xff]).unwrap(),
-        };
-        device
-            .sign_operation(SignedOpUnsigned {
-                version: WireVersion::new(),
-                operation_id: derive_operation_id(&id_body).unwrap(),
-                id_body,
-            })
-            .unwrap()
-    }
-
-    /// An operation of retired kind 10, the former signed packet activity, in an activity
-    /// document: stores still hold such operations in their chains.
-    fn retired_activity_operation(
-        &self,
-        device: &DeviceKeyBundle,
-        source_seq: u64,
-        previous_operation_id: Option<OperationId>,
-    ) -> SignedOp {
-        let body = ContactRequested {
-            version: WireVersion::new(),
-            request_id: FriendRequestId::from_bytes([4; 16]),
-            peer_account: AccountId::from_bytes([5; 32]),
-            ext: Default::default(),
-        };
-        let mut payload = encode_canonical_body(&AccountOperationPayload {
-            version: WireVersion::new(),
-            operation_kind: AccountOperationKind::CONTACT_REQUESTED,
-            causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
-            operation_body: AccountOperationBody::new(encode_canonical_body(&body).unwrap())
-                .unwrap(),
-        })
-        .unwrap();
-        payload[1] = 10;
-        self.signed_operation(
-            device,
-            source_seq,
-            previous_operation_id,
-            payload,
-            self.document_descriptor(DocumentKind::ACTIVITY, 202_607),
         )
     }
 
@@ -2166,22 +1639,11 @@ impl Fixture {
         sources: &[SourceReduction],
         documents: &DocumentCatalog,
     ) -> Result<AccountReduction, AccountReduceError> {
-        let external_contacts = ExternalContactEvidenceCatalog::empty();
-        self.reduce_with_external(sources, documents, &external_contacts)
-    }
-
-    fn reduce_with_external(
-        &self,
-        sources: &[SourceReduction],
-        documents: &DocumentCatalog,
-        external_contacts: &ExternalContactEvidenceCatalog,
-    ) -> Result<AccountReduction, AccountReduceError> {
         reduce_account(AccountReducerInput {
             account_id: self.account_id,
             governance: &self.governance,
             sources,
             documents,
-            external_contacts,
         })
     }
 }

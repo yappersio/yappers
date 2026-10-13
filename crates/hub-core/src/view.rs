@@ -12,17 +12,16 @@ use crate::{
         OperationId, RelationshipEventId, RoomId, RoomOperationId,
     },
     limits::{
-        ABOUT_STATUS_BYTES, ACCOUNT_VIEW_SNAPSHOT_BYTES, CONTACT_VIEW_BYTES, CONTACT_VIEWS,
-        DISPLAY_NAME_BYTES, GOVERNANCE_HEADS_PARENTS, PROFILE_SMALL_AVATAR_BYTES,
-        RELATIONSHIP_EVENT_PROVENANCE_BYTES, RELATIONSHIP_FREEZE_OPENINGS, SPACE_DIRECTORY_ROOMS,
-        SPACE_DIRECTORY_VIEW_BYTES, TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES, TRUSTED_SOURCE_HEADS,
+        ABOUT_STATUS_BYTES, ACCOUNT_VIEW_SNAPSHOT_BYTES, CONTACT_VIEW_BYTES, DISPLAY_NAME_BYTES,
+        GOVERNANCE_HEADS_PARENTS, PROFILE_SMALL_AVATAR_BYTES, RELATIONSHIP_EVENT_PROVENANCE_BYTES,
+        RELATIONSHIP_FREEZE_OPENINGS, SPACE_DIRECTORY_ROOMS, SPACE_DIRECTORY_VIEW_BYTES,
+        TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES, TRUSTED_SOURCE_HEADS,
     },
     manifest::DeviceManifest,
-    wire::{ContactState, ReducedContactState, WireVersion},
+    wire::{ContactState, WireVersion},
 };
 
 pub type TrustedSourceHeads = BoundedVec<TrustedSourceHead, TRUSTED_SOURCE_HEADS>;
-pub type ReducedContactViews = BoundedVec<ReducedContactView, CONTACT_VIEWS>;
 pub type SpaceDirectoryViews = BoundedVec<SpaceDirectoryView, SPACE_DIRECTORY_ROOMS>;
 pub type RelationshipGovernanceHeads = BoundedVec<GovernanceOpId, GOVERNANCE_HEADS_PARENTS>;
 pub type RelationshipFreezeGovernanceIds = BoundedVec<GovernanceOpId, RELATIONSHIP_FREEZE_OPENINGS>;
@@ -43,16 +42,6 @@ pub struct ProfileView {
     pub about: Option<BoundedString<ABOUT_STATUS_BYTES>>,
     pub status: Option<BoundedString<ABOUT_STATUS_BYTES>>,
     pub small_avatar: Option<BoundedBytes<PROFILE_SMALL_AVATAR_BYTES>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReducedContactView {
-    pub peer_account: AccountId,
-    pub state: ReducedContactState,
-    pub request_id: Option<FriendRequestId>,
-    pub requested_operation_id: Option<OperationId>,
-    pub accepted_operation_id: Option<OperationId>,
-    pub decision_operation_id: Option<OperationId>,
 }
 
 /// One live incarnation of the account's Space directory (ADR 0055 plan
@@ -107,7 +96,6 @@ pub struct AccountReductionIdBody {
     pub manifest: DeviceManifest,
     pub source_heads: TrustedSourceHeads,
     pub profile: Option<ProfileView>,
-    pub contacts: ReducedContactViews,
     pub space_directory: SpaceDirectoryViews,
 }
 
@@ -133,32 +121,6 @@ impl ProfileView {
             return Err(ViewShapeError::InvalidProfileRevision);
         }
         Ok(())
-    }
-}
-
-impl ReducedContactView {
-    fn validate_shape(&self) -> Result<(), ViewShapeError> {
-        let valid = if self.state == ReducedContactState::PENDING {
-            self.request_id.is_some()
-                && self.requested_operation_id.is_some()
-                && self.accepted_operation_id.is_none()
-                && self.decision_operation_id.is_none()
-        } else if self.state == ReducedContactState::IGNORED {
-            self.request_id.is_some()
-                && self.requested_operation_id.is_some()
-                && self.accepted_operation_id.is_none()
-                && self.decision_operation_id.is_some()
-        } else if self.state == ReducedContactState::ACCEPTED {
-            self.request_id.is_some()
-                && self.requested_operation_id.is_some()
-                && self.accepted_operation_id.is_some()
-                && self.decision_operation_id.is_none()
-        } else {
-            self.requested_operation_id.is_none()
-                && self.accepted_operation_id.is_none()
-                && self.decision_operation_id.is_some()
-        };
-        valid.then_some(()).ok_or(ViewShapeError::InvalidContact)
     }
 }
 
@@ -253,20 +215,6 @@ impl AccountReductionIdBody {
         if let Some(profile) = &self.profile {
             profile.validate_shape()?;
         }
-        if !self
-            .contacts
-            .as_slice()
-            .windows(2)
-            .all(|pair| pair[0].peer_account < pair[1].peer_account)
-        {
-            return Err(ViewShapeError::ContactsNotSortedUnique);
-        }
-        for contact in self.contacts.as_slice() {
-            if contact.peer_account == self.account_id {
-                return Err(ViewShapeError::SelfContact);
-            }
-            contact.validate_shape()?;
-        }
         validate_space_directory_views(&self.space_directory)
     }
 }
@@ -306,18 +254,12 @@ pub enum ViewShapeError {
     InvalidSourceHead,
     #[error("profile revision must be nonzero")]
     InvalidProfileRevision,
-    #[error("contact evidence does not match its state")]
-    InvalidContact,
     #[error("device manifest is invalid")]
     InvalidManifest,
     #[error("device manifest belongs to another account")]
     ManifestAccountMismatch,
     #[error("source heads are not sorted and unique by selector")]
     SourceHeadsNotSortedUnique,
-    #[error("contacts are not sorted and unique by peer account")]
-    ContactsNotSortedUnique,
-    #[error("account cannot contain itself as a contact")]
-    SelfContact,
     #[error("space directory entry is invalid")]
     InvalidSpaceDirectory,
     #[error("space directory is not sorted and unique by room and incarnation")]

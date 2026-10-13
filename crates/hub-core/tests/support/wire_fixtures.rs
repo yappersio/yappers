@@ -1,16 +1,12 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{CanonicalBody, WireBody, encode_canonical_body, encode_wire_frame},
-    domain::{
-        AccountContactBlocked, AccountContactUnblocked, AccountOperationPayload,
-        AccountRequestExpired, AccountRequestIgnored, ContactAccepted, ContactRemoved,
-        ContactRequested, ProfileSet, RequestWithdrawn, SpaceDirectoryJoined, SpaceDirectoryLeft,
-    },
+    domain::{AccountOperationPayload, ProfileSet, SpaceDirectoryJoined, SpaceDirectoryLeft},
     domains::{AadDomain, SignatureDomain, aad_transcript, signature_preimage},
     governance::{
         derive_document_id, derive_governance_op_id, derive_operation_id, derive_scope_id,
     },
-    ids::{AccountId, FriendRequestId, IrohEndpointId, OperationId, RoomId, RoomOperationId},
+    ids::{AccountId, IrohEndpointId, OperationId, RoomId, RoomOperationId},
     manifest::derive_manifest_id,
     packet::derive_packet_id,
     view::SpaceDirectoryView,
@@ -23,7 +19,7 @@ use hub_core::{
 use super::wire_fixture_graph::FixtureGraph;
 pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     let graph = FixtureGraph::new();
-    let mut vectors = Vec::with_capacity(87);
+    let mut vectors = Vec::with_capacity(71);
 
     account_domain_vectors(&mut vectors);
 
@@ -268,7 +264,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     ]);
 
     vectors.sort_unstable_by_key(|(name, _)| *name);
-    assert_eq!(vectors.len(), 87, "golden fixture vector count changed");
+    assert_eq!(vectors.len(), 71, "golden fixture vector count changed");
     assert!(
         vectors.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "golden fixture names must be unique"
@@ -278,10 +274,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
 
 fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
     let version = WireVersion::new();
-    let peer_account = AccountId::from_bytes([31; 32]);
-    let request_id = FriendRequestId::from_bytes([32; 16]);
     let requested_operation_id = OperationId::from_bytes([33; 32]);
-    let decision_operation_id = OperationId::from_bytes([34; 32]);
 
     let profile = ProfileSet {
         version,
@@ -304,132 +297,6 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         AccountOperationKind::PROFILE_SET,
         operation_parents([requested_operation_id]),
         &profile,
-    );
-
-    let requested = ContactRequested {
-        version,
-        request_id,
-        peer_account,
-        ext: Default::default(),
-    };
-    domain_body_and_payload(
-        vectors,
-        "BODY_CONTACT_REQUESTED",
-        "BODY_ACCOUNT_OPERATION_PAYLOAD_CONTACT_REQUESTED",
-        AccountOperationKind::CONTACT_REQUESTED,
-        empty_operation_parents(),
-        &requested,
-    );
-
-    let accepted = ContactAccepted {
-        version,
-        request_id,
-        peer_account,
-        requested_operation_id,
-        ext: Default::default(),
-    };
-    domain_body_and_payload(
-        vectors,
-        "BODY_CONTACT_ACCEPTED",
-        "BODY_ACCOUNT_OPERATION_PAYLOAD_CONTACT_ACCEPTED",
-        AccountOperationKind::CONTACT_ACCEPTED,
-        operation_parents([requested_operation_id]),
-        &accepted,
-    );
-
-    let ignored = AccountRequestIgnored {
-        version,
-        request_id,
-        peer_account,
-        requested_operation_id,
-        ext: Default::default(),
-    };
-    domain_body_and_payload(
-        vectors,
-        "BODY_REQUEST_IGNORED",
-        "BODY_ACCOUNT_OPERATION_PAYLOAD_REQUEST_IGNORED",
-        AccountOperationKind::REQUEST_IGNORED,
-        operation_parents([requested_operation_id]),
-        &ignored,
-    );
-
-    let blocked = AccountContactBlocked {
-        version,
-        peer_account,
-        request_id: Some(request_id),
-        ext: Default::default(),
-    };
-    domain_body_and_payload(
-        vectors,
-        "BODY_CONTACT_BLOCKED",
-        "BODY_ACCOUNT_OPERATION_PAYLOAD_CONTACT_BLOCKED",
-        AccountOperationKind::CONTACT_BLOCKED,
-        empty_operation_parents(),
-        &blocked,
-    );
-
-    let unblocked = AccountContactUnblocked {
-        version,
-        peer_account,
-        blocked_operation_id: decision_operation_id,
-        ext: Default::default(),
-    };
-    domain_body_and_payload(
-        vectors,
-        "BODY_CONTACT_UNBLOCKED",
-        "BODY_ACCOUNT_OPERATION_PAYLOAD_CONTACT_UNBLOCKED",
-        AccountOperationKind::CONTACT_UNBLOCKED,
-        operation_parents([decision_operation_id]),
-        &unblocked,
-    );
-
-    let withdrawn = RequestWithdrawn {
-        version,
-        request_id,
-        peer_account,
-        requested_operation_id,
-        ext: Default::default(),
-    };
-    domain_body_and_payload(
-        vectors,
-        "BODY_REQUEST_WITHDRAWN",
-        "BODY_ACCOUNT_OPERATION_PAYLOAD_REQUEST_WITHDRAWN",
-        AccountOperationKind::REQUEST_WITHDRAWN,
-        operation_parents([requested_operation_id]),
-        &withdrawn,
-    );
-
-    let expired = AccountRequestExpired {
-        version,
-        request_id,
-        peer_account,
-        requested_operation_id,
-        ignored_operation_id: Some(decision_operation_id),
-        ext: Default::default(),
-    };
-    domain_body_and_payload(
-        vectors,
-        "BODY_REQUEST_EXPIRED",
-        "BODY_ACCOUNT_OPERATION_PAYLOAD_REQUEST_EXPIRED",
-        AccountOperationKind::REQUEST_EXPIRED,
-        operation_parents([requested_operation_id, decision_operation_id]),
-        &expired,
-    );
-
-    let removed = ContactRemoved {
-        version,
-        request_id,
-        peer_account,
-        accepted_operation_id: decision_operation_id,
-        ext: Default::default(),
-    };
-    domain_body_and_payload(
-        vectors,
-        "BODY_CONTACT_REMOVED",
-        "BODY_ACCOUNT_OPERATION_PAYLOAD_CONTACT_REMOVED",
-        AccountOperationKind::CONTACT_REMOVED,
-        operation_parents([decision_operation_id]),
-        &removed,
     );
 
     let hint_endpoint = IrohEndpointId::from_bytes([43; 32]);

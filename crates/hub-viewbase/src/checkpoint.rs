@@ -733,12 +733,10 @@ fn reduce_account_sources_inner(
                         accepted.iter().copied(),
                         documents,
                     );
-                    if let Ok(profile) = crate::profile::reduce_profile_with_external_causal(
+                    if let Ok(profile) = crate::profile::reduce_profile_with_causal(
                         account_id,
                         &decoded.decoded,
-                        &[],
                         &decoded.causal_nodes,
-                        &[],
                     ) {
                         let recomputed = rotating_current_set_from_operations(
                             accepted.iter().map(|accepted| accepted.operation()),

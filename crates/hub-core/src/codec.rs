@@ -815,7 +815,6 @@ mod tests {
             },
             source_heads: BoundedVec::new(Vec::new()).unwrap(),
             profile: None,
-            contacts: BoundedVec::new(Vec::new()).unwrap(),
             space_directory: BoundedVec::new(Vec::new()).unwrap(),
         };
         let snapshot = AccountReductionSnapshot {

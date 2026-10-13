@@ -27,7 +27,7 @@ use hub_crypto::{
 };
 use hub_net::{EndpointConfig, EndpointMode, FilesystemBlobStore, HubRouterBuilder, IrohEndpoint};
 use hub_store::{ContentPinReason, CopiedArchiveMessage, InitialIdentity};
-use hub_viewbase::{ExternalContactEvidenceCatalog, validate_complete_governance};
+use hub_viewbase::validate_complete_governance;
 
 use super::*;
 use crate::{
@@ -202,12 +202,7 @@ async fn account(words: &str, markers: &[u8]) -> Vec<Device> {
             .merge_closure(&operations, &frontier)
             .unwrap();
         let descriptor = AccountDocumentDescriptor::account_core(account).unwrap();
-        app.rebuild_account(
-            account,
-            &[descriptor.body],
-            &ExternalContactEvidenceCatalog::empty(),
-        )
-        .unwrap();
+        app.rebuild_account(account, &[descriptor.body]).unwrap();
         app.rebuild_account_view(account).unwrap();
         // The whole account's manifest, as its own devices hold it once synced.
         let current = app.current_manifest_authority(account).unwrap();

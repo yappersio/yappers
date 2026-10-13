@@ -3,10 +3,8 @@
 pub mod account;
 pub mod account_document;
 pub mod checkpoint;
-pub mod contacts;
 pub mod domain;
 pub mod error;
-pub mod external_evidence;
 pub mod governance;
 pub mod governance_cas;
 pub mod hub_card_governance_bootstrap;
@@ -44,11 +42,6 @@ pub use account_document::{
 pub use checkpoint::{
     AccountSourceReductions, AppliedAccountCheckpoint, SourceSelectorKey, reduce_account_sources,
 };
-pub use contacts::{
-    AcceptedContactEvidence, BufferedContactEvidence, ContactBufferReason, ContactEvidenceKind,
-    ContactProjection, ContactProjectionError, ContactRejectionReason, MAX_CONTACT_OPERATIONS,
-    MAX_CONTACT_VIEWS, RejectedContactEvidence, project_contacts,
-};
 pub use domain::{
     CausalDomainNode, DecodedDomainBody, DecodedDomainOperation, DocumentCatalog,
     DocumentCatalogError, DomainDecodeResult, DomainOperationRejectionReason,
@@ -56,10 +49,6 @@ pub use domain::{
 };
 pub use error::{
     GovernanceBufferReason, GovernanceReduceError, GovernanceRejectionReason, ManifestError,
-};
-pub use external_evidence::{
-    ExternalContactEvidenceCatalog, ExternalEvidenceCatalogError, ExternalEvidenceProvenance,
-    MAX_EXTERNAL_CONTACT_OPERATIONS, MAX_EXTERNAL_EVIDENCE_ACCOUNTS,
 };
 pub use governance::{
     AcceptedGovernanceNode, BufferedGovernanceNode, CompleteGovernance, CompleteGovernanceError,

@@ -26,9 +26,7 @@ use hub_core::{
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::PeerSyncKey;
-use hub_viewbase::{
-    DomainOperationRejectionReason, ExternalContactEvidenceCatalog, validate_complete_governance,
-};
+use hub_viewbase::{DomainOperationRejectionReason, validate_complete_governance};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -178,12 +176,8 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                             .append(operation, &frontier)
                             .unwrap();
                     }
-                    app.rebuild_account(
-                        account,
-                        std::slice::from_ref(&descriptor.body),
-                        &ExternalContactEvidenceCatalog::empty(),
-                    )
-                    .unwrap();
+                    app.rebuild_account(account, std::slice::from_ref(&descriptor.body))
+                        .unwrap();
                     app.set_document_schema_cache_measurement_mode(cached);
                 }
                 let signed = r03_signed_history_operation(&devices[0], &descriptor, manifest_id);
@@ -549,12 +543,8 @@ async fn r03_actual_account_worker_wall_and_scheduler_measurement_audio_unmeasur
                 for operation in &governance {
                     heads = app.store().governance().append(operation, &heads).unwrap();
                 }
-                app.rebuild_account(
-                    account,
-                    std::slice::from_ref(&descriptor.body),
-                    &ExternalContactEvidenceCatalog::empty(),
-                )
-                .unwrap();
+                app.rebuild_account(account, std::slice::from_ref(&descriptor.body))
+                    .unwrap();
             }
             let signed = r03_signed_history_operation(&devices[0], &descriptor, manifest);
             devices[0].prove_locally_authored(&signed).unwrap();
@@ -782,13 +772,14 @@ fn r03_signed_history_operation(
     body.payload = BoundedBytes::new(
         encode_canonical_body(&hub_core::domain::AccountOperationPayload {
             version: WireVersion::new(),
-            operation_kind: hub_core::wire::AccountOperationKind::CONTACT_REQUESTED,
+            operation_kind: hub_core::wire::AccountOperationKind::SPACE_DIRECTORY_LEFT,
             causal_parents: hub_core::domain::OperationCausalParents::new(Vec::new()).unwrap(),
             operation_body: hub_core::domain::AccountOperationBody::new(
-                encode_canonical_body(&hub_core::domain::ContactRequested {
+                encode_canonical_body(&hub_core::domain::SpaceDirectoryLeft {
                     version: WireVersion::new(),
-                    request_id: hub_core::ids::FriendRequestId::from_bytes([45; 16]),
-                    peer_account: AccountId::from_bytes([44; 32]),
+                    room_id: hub_core::ids::RoomId::from_bytes([44; 32]),
+                    membership_operation_id: hub_core::ids::RoomOperationId::from_bytes([45; 32]),
+                    reason: hub_core::wire::SpaceDirectoryLeftReason::LEFT,
                     ext: Default::default(),
                 })
                 .unwrap(),
@@ -860,12 +851,8 @@ fn fixture(path_a: &std::path::Path, path_b: &std::path::Path) -> Fixture {
             .governance()
             .append(&authorize_b, &first)
             .unwrap();
-        app.rebuild_account(
-            account_id,
-            std::slice::from_ref(&descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
-        )
-        .unwrap();
+        app.rebuild_account(account_id, std::slice::from_ref(&descriptor.body))
+            .unwrap();
         app.rebuild_account_view(account_id).unwrap();
     }
     Fixture {
@@ -934,7 +921,6 @@ fn automerge_unsigned_op_has_no_effect() {
         .rebuild_account(
             fixture.descriptor.account_id,
             std::slice::from_ref(&fixture.descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
         )
         .unwrap();
 
@@ -1003,7 +989,6 @@ fn automerge_unsigned_op_has_no_effect() {
         .rebuild_account(
             fixture.descriptor.account_id,
             std::slice::from_ref(&fixture.descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
         )
         .unwrap();
     assert_eq!(
@@ -1049,12 +1034,8 @@ fn automerge_unsigned_op_has_no_effect() {
     let reopened_a = HubApp::open(Some(dir_a.path())).unwrap();
     let reopened_b = HubApp::open(Some(dir_b.path())).unwrap();
     for app in [&reopened_a, &reopened_b] {
-        app.rebuild_account(
-            account_id,
-            std::slice::from_ref(&descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
-        )
-        .unwrap();
+        app.rebuild_account(account_id, std::slice::from_ref(&descriptor.body))
+            .unwrap();
     }
     let context_a = reopened_a
         .authorize_sync_peer(
@@ -1123,7 +1104,6 @@ fn automerge_unsigned_op_has_no_effect() {
         .rebuild_account(
             descriptor.account_id,
             std::slice::from_ref(&descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
         )
         .unwrap();
     assert_eq!(
@@ -1174,7 +1154,6 @@ fn automerge_sync_limits_history_growth() {
         app.rebuild_account(
             fixture.descriptor.account_id,
             std::slice::from_ref(&fixture.descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
         )
         .unwrap();
     }
@@ -1311,7 +1290,6 @@ fn note_partition_evidence_rebuilds_one_cross_document_source_chain() {
                 note.body.clone(),
                 activity.body.clone(),
             ],
-            &ExternalContactEvidenceCatalog::empty(),
         )
         .unwrap();
     let source_b = rebuilt
@@ -1823,7 +1801,6 @@ fn r03_warmed_schema_cache_never_reauthorizes_a_revoked_sync_peer() {
         .rebuild_account(
             fixture.descriptor.account_id,
             std::slice::from_ref(&fixture.descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
         )
         .unwrap();
     let work_before_rejection = fixture.app_a.document_schema_cache_work();
@@ -1970,7 +1947,6 @@ fn out_of_order_sync_change_persists_orphan_across_restart() {
         .rebuild_account(
             descriptor.account_id,
             std::slice::from_ref(&descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
         )
         .unwrap();
     let context = reopened

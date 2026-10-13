@@ -10,7 +10,6 @@ use hub_crypto::{
     VaultError, VaultPassword, VaultRecord,
 };
 use hub_store::{AccountViewCheckpointStoreError, InitialIdentity, LocalIdentity, StoreError};
-use hub_viewbase::ExternalContactEvidenceCatalog;
 use zeroize::Zeroizing;
 
 use crate::{AccountCoreRecoveryError, HubAccountRebuildError, HubApp, RebuildAccountViewError};
@@ -551,7 +550,7 @@ impl HubApp {
         self.ensure_no_pending_relationship_publications_for_activation(account_id)?;
         self.rebuild_account_view_with_candidate_retry(account_id)?;
         self.ensure_no_pending_relationship_publications_for_activation(account_id)?;
-        self.rebuild_account(account_id, &[], &ExternalContactEvidenceCatalog::empty())?;
+        self.rebuild_account(account_id, &[])?;
         self.ensure_no_pending_relationship_publications_for_activation(account_id)?;
         self.clear_pending_relationship_publication_error(account_id)
             .map_err(|_| crate::RelationshipPublicationActivationRecoveryError::OwnerUnavailable)?;

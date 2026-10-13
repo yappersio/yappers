@@ -16,7 +16,7 @@ use hub_net::{
 use hub_store::{
     CopiedArchiveMessage, InitialIdentity, LocalIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE,
 };
-use hub_viewbase::{ExternalContactEvidenceCatalog, validate_complete_governance};
+use hub_viewbase::validate_complete_governance;
 
 use super::*;
 use crate::{HubApp, sync::AccountDocumentDescriptor};
@@ -110,11 +110,7 @@ impl Fixture {
                 .unwrap();
             let descriptor = AccountDocumentDescriptor::account_core(account).unwrap();
             apps[i]
-                .rebuild_account(
-                    account,
-                    &[descriptor.body],
-                    &ExternalContactEvidenceCatalog::empty(),
-                )
+                .rebuild_account(account, &[descriptor.body])
                 .unwrap();
             apps[i].rebuild_account_view(account).unwrap();
         }
@@ -630,12 +626,8 @@ async fn revoked_sibling_is_refused_mid_backfill_without_advancing_second_page()
                     .unwrap();
                 let descriptor =
                     AccountDocumentDescriptor::account_core(root.account_id()).unwrap();
-                app.rebuild_account(
-                    root.account_id(),
-                    &[descriptor.body],
-                    &ExternalContactEvidenceCatalog::empty(),
-                )
-                .unwrap();
+                app.rebuild_account(root.account_id(), &[descriptor.body])
+                    .unwrap();
             }),
         );
     assert!(matches!(
@@ -757,11 +749,7 @@ async fn runtime_startup_pulls_offline_history_and_resumes_after_restart() {
             receiver = Arc::new(HubApp::open(Some(dirs[0].path())).unwrap());
             let descriptor = AccountDocumentDescriptor::account_core(account).unwrap();
             receiver
-                .rebuild_account(
-                    account,
-                    &[descriptor.body],
-                    &ExternalContactEvidenceCatalog::empty(),
-                )
+                .rebuild_account(account, &[descriptor.body])
                 .unwrap();
             receiver.rebuild_account_view(account).unwrap();
         }
@@ -1888,11 +1876,7 @@ async fn real_unknown_history_page_parks_exact_sealed_bytes_then_restart_replays
     let receiver = Arc::new(HubApp::open(Some(dirs[0].path())).unwrap());
     let descriptor = AccountDocumentDescriptor::account_core(account).unwrap();
     receiver
-        .rebuild_account(
-            account,
-            &[descriptor.body],
-            &ExternalContactEvidenceCatalog::empty(),
-        )
+        .rebuild_account(account, &[descriptor.body])
         .unwrap();
     receiver.rebuild_account_view(account).unwrap();
     super::parked::replay_parked_history(&receiver, identities[0], &devices[0])
@@ -2396,11 +2380,7 @@ async fn parked_history_revoked_or_corrupt_oldest_does_not_block_current_sibling
             .unwrap();
         let descriptor = AccountDocumentDescriptor::account_core(fixture.account).unwrap();
         fixture.apps[0]
-            .rebuild_account(
-                fixture.account,
-                &[descriptor.body],
-                &ExternalContactEvidenceCatalog::empty(),
-            )
+            .rebuild_account(fixture.account, &[descriptor.body])
             .unwrap();
         fixture.apps[0]
             .rebuild_account_view(fixture.account)
@@ -2532,12 +2512,7 @@ async fn parked_history_revoked_or_corrupt_oldest_does_not_block_current_sibling
         for _restart in 0..2 {
             let app = Arc::new(HubApp::open(Some(dirs[0].path())).unwrap());
             let descriptor = AccountDocumentDescriptor::account_core(account).unwrap();
-            app.rebuild_account(
-                account,
-                &[descriptor.body],
-                &ExternalContactEvidenceCatalog::empty(),
-            )
-            .unwrap();
+            app.rebuild_account(account, &[descriptor.body]).unwrap();
             app.rebuild_account_view(account).unwrap();
             super::parked::replay_parked_history(&app, identities[0], &devices[0])
                 .await

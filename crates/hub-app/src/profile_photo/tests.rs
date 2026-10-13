@@ -403,11 +403,7 @@ impl NetworkAccount {
             let descriptor = crate::sync::AccountDocumentDescriptor::account_core(account).unwrap();
             apps[i]
                 .app
-                .rebuild_account(
-                    account,
-                    &[descriptor.body],
-                    &hub_viewbase::ExternalContactEvidenceCatalog::empty(),
-                )
+                .rebuild_account(account, &[descriptor.body])
                 .unwrap();
             apps[i].app.rebuild_account_view(account).unwrap();
         }
