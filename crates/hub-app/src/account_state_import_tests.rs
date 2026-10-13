@@ -481,8 +481,8 @@ fn concurrent_restore_offers_keep_the_newest_backup_whatever_order_they_commit_i
 
 /// BE-08: a served copy replaces only an older one: the same copy again, a copy of the same
 /// version under another ciphertext and an older copy are each kept out, and another account's
-/// copy is refused. A file the person picks replaces whatever is held (the explicit
-/// manual-import contract); a newer served copy then replaces the pick.
+/// copy is refused. An older file the person picks and confirms past the warning stands for
+/// the restore: a newer served copy no longer replaces it.
 #[test]
 fn restore_offers_keep_equal_conflicting_older_and_foreign_copies_out() {
     let password = VaultPassword::new("restore-offer-cases");
@@ -581,13 +581,13 @@ fn restore_offers_keep_equal_conflicting_older_and_foreign_copies_out() {
         Some(offers.older.clone())
     );
     assert!(
-        restoring
+        !restoring
             .offer_retrieved_backup_for_restore(&offers.newer)
             .unwrap()
     );
     assert_eq!(
-        held_restore_backup(restoring, owner).as_deref(),
-        Some(offers.newer.as_slice())
+        held_restore_backup(restoring, owner),
+        Some(offers.older.clone())
     );
 }
 
@@ -636,15 +636,61 @@ fn older_restore_confirmation_is_exact_and_keeps_the_newest_settings_floor() {
         Some(floor)
     );
 
-    // A changed current selection invalidates a warning; it never overwrites an unseen offer.
-    restoring
-        .offer_retrieved_backup_for_restore(&offers.newer)
-        .unwrap();
+    // The confirmed choice stands for this restore: friends serving the newest copy again, or
+    // a still newer one, never replace it, after a reopen too.
+    let latest = next_backup_version(&offers, &newest);
+    for served in [&offers.newer, &latest] {
+        assert!(
+            !restoring
+                .offer_retrieved_backup_for_restore(served)
+                .unwrap()
+        );
+    }
+    assert_eq!(
+        held_restore_backup(restoring, offers.owner),
+        Some(offers.older.clone())
+    );
+    let latest_floor = restoring
+        .store()
+        .own_account_backup_versions()
+        .state(offers.owner)
+        .unwrap()
+        .signed_floor;
+    let RestoreOffers {
+        restoring,
+        restore_dir,
+        owner,
+        older,
+        _dirs,
+        ..
+    } = offers;
+    drop(restoring);
+    let reopened = HubApp::open(Some(&restore_dir)).unwrap();
+    assert_eq!(held_restore_backup(&reopened, owner), Some(older.clone()));
+    assert!(
+        !reopened
+            .offer_retrieved_backup_for_restore(&latest)
+            .unwrap()
+    );
+    assert_eq!(held_restore_backup(&reopened, owner), Some(older));
+    assert_eq!(
+        reopened
+            .store()
+            .own_account_backup_versions()
+            .state(owner)
+            .unwrap()
+            .signed_floor,
+        latest_floor
+    );
+}
+
+/// A copy one version above `newest`, sealed by the source account's root.
+fn next_backup_version(offers: &RestoreOffers, newest: &PendingAccountBackupAdoption) -> Vec<u8> {
     let plaintext = offers
         .source_root
         .open_account_backup(&offers.newer)
         .unwrap();
-    let latest = offers
+    offers
         .source_root
         .seal_account_backup(
             hub_core::account_backup::AccountBackupVersion {
@@ -655,10 +701,29 @@ fn older_restore_confirmation_is_exact_and_keeps_the_newest_settings_floor() {
             &plaintext,
             &mut OsEntropy,
         )
+        .unwrap()
+}
+
+/// A newer copy served while the older-file warning is shown invalidates that warning: the
+/// confirmation names the copy it was shown against, and never overwrites an unseen offer.
+#[test]
+fn a_newer_arrival_invalidates_an_unconfirmed_older_warning() {
+    let password = VaultPassword::new("restore-choice-warning");
+    let offers = restore_offers(&password);
+    let restoring = &offers.restoring;
+    let newest = restoring
+        .stage_account_backup_for_restore(&offers.newer)
         .unwrap();
-    restoring
-        .offer_retrieved_backup_for_restore(&latest)
+    let picked = restoring
+        .stage_account_backup_for_restore(&offers.older)
         .unwrap();
+    assert_eq!(picked, newest);
+    let latest = next_backup_version(&offers, &newest);
+    assert!(
+        restoring
+            .offer_retrieved_backup_for_restore(&latest)
+            .unwrap()
+    );
     assert!(matches!(
         restoring.confirm_older_account_backup_for_restore(&offers.older, newest.ciphertext_hash),
         Err(AccountBackupImportError::Changed)

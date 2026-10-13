@@ -5,10 +5,12 @@
 //! Every adoption step is an idempotent merge of original signed records, so resuming repeats
 //! finished steps harmlessly. A row grants nothing: adoption verifies the file again.
 //!
-//! An adoption into the open account journals its exact file through `begin`. Restore file
-//! picks and friend offers use `offer` by default, keeping the newest verified copy in one
-//! transaction. An explicitly confirmed older restore file uses `confirm_older_selection`,
-//! bound to the exact newer row shown in its warning. No operation affects a remote copy.
+//! An adoption into the open account journals its exact file through `begin`. Friend offers
+//! use `offer` and the person's own restore file picks use `pick`, each keeping the newest
+//! verified copy in one transaction. An explicitly confirmed older restore file uses
+//! `confirm_older_selection`, bound to the exact newer row shown in its warning; that choice
+//! then stands for the restore: no friend's offer replaces it, only the person's own next pick
+//! does. No operation affects a remote copy.
 use hub_core::{account_backup::AccountBackupVersion, ids::AccountId};
 use hub_crypto::account_backup::verify_account_backup;
 use redb::{ReadableDatabase, ReadableTable};
@@ -17,6 +19,10 @@ use crate::{Store, StoreError, schema};
 
 /// u16 format, u64 counter, device id, ciphertext hash, then the exact file bytes.
 const HEADER_BYTES: usize = 2 + 8 + 32 + 32;
+/// The row format of a copy the journal holds by the default newest-copy rule.
+const NEWEST_ROW_FORMAT: u16 = 1;
+/// The row format of an older copy the person chose explicitly, past the warning.
+const CHOSEN_ROW_FORMAT: u16 = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountBackupAdoptionError {
@@ -32,11 +38,19 @@ pub struct PendingAccountBackupAdoption {
     pub backup_version: AccountBackupVersion,
     pub ciphertext_hash: [u8; 32],
     blob: Vec<u8>,
+    chosen: bool,
 }
 
 impl PendingAccountBackupAdoption {
     pub fn blob(&self) -> &[u8] {
         &self.blob
+    }
+
+    /// Whether the person chose this older copy explicitly, past the warning: it stands for the
+    /// restore against any newer copy a friend serves.
+    #[must_use]
+    pub const fn chosen(&self) -> bool {
+        self.chosen
     }
 }
 
@@ -53,6 +67,8 @@ pub enum AccountBackupOffer {
     HeldNewer,
     /// A copy of the same version under another ciphertext is held, and stays.
     HeldConflicting,
+    /// An older copy the person chose explicitly is held, and stays for the restore.
+    HeldChosen,
 }
 
 impl AccountBackupOffer {
@@ -106,7 +122,7 @@ impl AccountBackupAdoptionRepository<'_> {
         owner: AccountId,
         blob: &[u8],
     ) -> Result<PendingAccountBackupAdoption, AccountBackupAdoptionError> {
-        let (pending, value) = prepare(owner, blob)?;
+        let (pending, value) = prepare(owner, blob, NEWEST_ROW_FORMAT)?;
         let mut write = self
             .store
             .database()
@@ -124,14 +140,16 @@ impl AccountBackupAdoptionRepository<'_> {
 
     /// An explicitly confirmed older local file replaces only the exact copy shown in the
     /// warning. A concurrent newer offer, completed adoption or conflicting copy invalidates
-    /// that confirmation. This changes only the local pending journal, never a friend's copy.
+    /// that confirmation. The chosen copy then stands for the restore: `offer` keeps it against
+    /// newer copies, and only the person's own next `pick` replaces it. This changes only the
+    /// local pending journal, never a friend's copy.
     pub fn confirm_older_selection(
         &self,
         owner: AccountId,
         expected_ciphertext_hash: [u8; 32],
         blob: &[u8],
     ) -> Result<Option<PendingAccountBackupAdoption>, AccountBackupAdoptionError> {
-        let (selected, value) = prepare(owner, blob)?;
+        let (selected, value) = prepare(owner, blob, CHOSEN_ROW_FORMAT)?;
         let mut write = self
             .store
             .database()
@@ -167,16 +185,38 @@ impl AccountBackupAdoptionRepository<'_> {
     }
 
     /// A copy of `owner`'s backup a friend served during a restore: journaled only over no
-    /// readable row or an older one, as the newest valid copy wins. The held row is read and
-    /// replaced in one write transaction, so concurrent offers keep the newest copy whatever
-    /// order they commit in. The same version under another ciphertext never replaces the held
-    /// copy. The file must verify as `owner`'s root-signed backup.
+    /// readable row or an older one, as the newest valid copy wins, and never over an older copy
+    /// the person chose explicitly. The held row is read and replaced in one write transaction,
+    /// so concurrent offers keep the newest copy whatever order they commit in. The same version
+    /// under another ciphertext never replaces the held copy. The file must verify as `owner`'s
+    /// root-signed backup.
     pub fn offer(
         &self,
         owner: AccountId,
         blob: &[u8],
     ) -> Result<AccountBackupOffer, AccountBackupAdoptionError> {
-        let (offered, value) = prepare(owner, blob)?;
+        self.journal_newest(owner, blob, true)
+    }
+
+    /// A restore file the person picked: the newest valid copy wins as with [`Self::offer`],
+    /// and a newer pick also replaces an older copy the person chose earlier -- the pick is the
+    /// person's new choice. An older pick keeps the held copy; its warning then offers
+    /// [`Self::confirm_older_selection`].
+    pub fn pick(
+        &self,
+        owner: AccountId,
+        blob: &[u8],
+    ) -> Result<AccountBackupOffer, AccountBackupAdoptionError> {
+        self.journal_newest(owner, blob, false)
+    }
+
+    fn journal_newest(
+        &self,
+        owner: AccountId,
+        blob: &[u8],
+        keep_chosen: bool,
+    ) -> Result<AccountBackupOffer, AccountBackupAdoptionError> {
+        let (offered, value) = prepare(owner, blob, NEWEST_ROW_FORMAT)?;
         let mut write = self
             .store
             .database()
@@ -193,6 +233,13 @@ impl AccountBackupAdoptionRepository<'_> {
                 .and_then(|row| decode(owner, row.value()));
             let outcome = match held {
                 None => AccountBackupOffer::Started,
+                Some(held) if held.chosen && keep_chosen => {
+                    if held.ciphertext_hash == offered.ciphertext_hash {
+                        AccountBackupOffer::AlreadyHeld
+                    } else {
+                        AccountBackupOffer::HeldChosen
+                    }
+                }
                 Some(held) if held.backup_version < offered.backup_version => {
                     AccountBackupOffer::Replaced
                 }
@@ -257,10 +304,12 @@ impl AccountBackupAdoptionRepository<'_> {
     }
 }
 
-/// Verifies `blob` as `owner`'s backup and encodes its journal row, before any transaction.
+/// Verifies `blob` as `owner`'s backup and encodes its journal row in `format`, before any
+/// transaction.
 fn prepare(
     owner: AccountId,
     blob: &[u8],
+    format: u16,
 ) -> Result<(PendingAccountBackupAdoption, Vec<u8>), AccountBackupAdoptionError> {
     let verified =
         verify_account_backup(blob, owner).map_err(|_| AccountBackupAdoptionError::Unverified)?;
@@ -269,9 +318,10 @@ fn prepare(
         backup_version: unsigned.metadata.backup_version,
         ciphertext_hash: unsigned.ciphertext_hash,
         blob: blob.to_vec(),
+        chosen: format == CHOSEN_ROW_FORMAT,
     };
     let mut value = Vec::with_capacity(HEADER_BYTES + blob.len());
-    value.extend_from_slice(&1u16.to_be_bytes());
+    value.extend_from_slice(&format.to_be_bytes());
     value.extend_from_slice(&pending.backup_version.counter.to_be_bytes());
     value.extend_from_slice(pending.backup_version.author_device_id.as_bytes());
     value.extend_from_slice(&pending.ciphertext_hash);
@@ -289,9 +339,14 @@ fn durable(write: &mut redb::WriteTransaction) -> Result<(), AccountBackupAdopti
 }
 
 fn decode(owner: AccountId, bytes: &[u8]) -> Option<PendingAccountBackupAdoption> {
-    if bytes.len() <= HEADER_BYTES || bytes[..2] != 1u16.to_be_bytes() {
+    if bytes.len() <= HEADER_BYTES {
         return None;
     }
+    let chosen = match u16::from_be_bytes([bytes[0], bytes[1]]) {
+        NEWEST_ROW_FORMAT => false,
+        CHOSEN_ROW_FORMAT => true,
+        _ => return None,
+    };
     let blob = &bytes[HEADER_BYTES..];
     let verified = verify_account_backup(blob, owner).ok()?;
     let unsigned = &verified.envelope().unsigned;
@@ -308,6 +363,7 @@ fn decode(owner: AccountId, bytes: &[u8]) -> Option<PendingAccountBackupAdoption
         backup_version: unsigned.metadata.backup_version,
         ciphertext_hash: hash,
         blob: blob.to_vec(),
+        chosen,
     })
 }
 
@@ -433,6 +489,58 @@ mod tests {
             AccountBackupOffer::Replaced
         );
         assert_eq!(held(&store), Some(tie));
+    }
+
+    /// A warned, confirmed older choice stands for its restore: a newer or a still newer copy a
+    /// friend serves is kept out, after a reopen too. The person's own newer pick replaces the
+    /// choice, and friends' newer copies replace that pick again.
+    #[test]
+    fn a_confirmed_older_choice_stands_against_offers_until_the_person_picks_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, tie, next) = (hex_blob(BASE), hex_blob(TIE), hex_blob(NEXT));
+        {
+            let store = Store::open(Some(dir.path())).unwrap();
+            let adoptions = store.account_backup_adoptions();
+            assert_eq!(
+                adoptions.offer(owner(), &tie).unwrap(),
+                AccountBackupOffer::Started
+            );
+            let shown = adoptions.pending(owner()).unwrap().unwrap();
+            assert!(!shown.chosen());
+            let chosen = adoptions
+                .confirm_older_selection(owner(), shown.ciphertext_hash, &base)
+                .unwrap()
+                .unwrap();
+            assert!(chosen.chosen());
+            for newer in [&tie, &next] {
+                assert_eq!(
+                    adoptions.offer(owner(), newer).unwrap(),
+                    AccountBackupOffer::HeldChosen
+                );
+            }
+            assert_eq!(
+                adoptions.offer(owner(), &base).unwrap(),
+                AccountBackupOffer::AlreadyHeld
+            );
+            assert_eq!(held(&store), Some(base.clone()));
+        }
+        let store = Store::open(Some(dir.path())).unwrap();
+        let adoptions = store.account_backup_adoptions();
+        assert!(adoptions.pending(owner()).unwrap().unwrap().chosen());
+        assert_eq!(
+            adoptions.offer(owner(), &next).unwrap(),
+            AccountBackupOffer::HeldChosen
+        );
+        assert_eq!(
+            adoptions.pick(owner(), &tie).unwrap(),
+            AccountBackupOffer::Replaced
+        );
+        assert!(!adoptions.pending(owner()).unwrap().unwrap().chosen());
+        assert_eq!(
+            adoptions.offer(owner(), &next).unwrap(),
+            AccountBackupOffer::Replaced
+        );
+        assert_eq!(held(&store), Some(next));
     }
 
     #[test]

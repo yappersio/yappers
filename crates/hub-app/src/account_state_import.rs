@@ -144,7 +144,7 @@ impl HubApp {
         let offered = self
             .store()
             .account_backup_adoptions()
-            .offer(account, blob)?;
+            .pick(account, blob)?;
         if offered == hub_store::AccountBackupOffer::HeldConflicting {
             return Err(AccountBackupImportError::Conflict);
         }
@@ -160,8 +160,9 @@ impl HubApp {
     }
 
     /// Confirms an older file against the exact newer local copy presented in the warning.
-    /// A newer arrival invalidates the warning instead of being silently replaced. Future
-    /// friend offers still follow the default newest-valid selection rule.
+    /// A newer arrival invalidates the warning instead of being silently replaced. Once
+    /// confirmed, the choice stands for this restore: a newer copy a friend serves later is kept
+    /// out, and only the person's own next file pick replaces it.
     pub fn confirm_older_account_backup_for_restore(
         &self,
         blob: &[u8],
@@ -203,7 +204,8 @@ impl HubApp {
     }
 
     /// A copy a friend served while this device restores: kept for adoption unless the journal
-    /// already holds the same or a higher version, as the newest valid copy wins. Several
+    /// already holds the same or a higher version, as the newest valid copy wins, or an older
+    /// copy the person chose explicitly (`confirm_older_account_backup_for_restore`). Several
     /// friends answer at once: the Store compares and replaces in one write transaction, so the
     /// order the offers commit in never matters. Returns whether it was kept.
     pub(crate) fn offer_retrieved_backup_for_restore(
