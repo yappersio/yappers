@@ -82,7 +82,11 @@ macro_rules! open_kind {
     ($name:ident, $($variant:ident = $code:literal),+ $(,)?) => {
         open_kind!($name, reserved [], $($variant = $code),+);
     };
-    ($name:ident, reserved [$($reserved:literal),* $(,)?], $($variant:ident = $code:literal),+ $(,)?) => {
+    (
+        $name:ident,
+        reserved [$($reserved:literal),* $(,)?],
+        $($variant:ident = $code:literal),+ $(,)?
+    ) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub struct $name(u16);
         impl $name {
@@ -122,7 +126,11 @@ macro_rules! open_kind {
             fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
                 let code = u16::deserialize(deserializer)?;
                 if Self::is_reserved(code) {
-                    return Err(serde::de::Error::custom(concat!("reserved ", stringify!($name), " code")));
+                    return Err(serde::de::Error::custom(concat!(
+                        "reserved ",
+                        stringify!($name),
+                        " code"
+                    )));
                 }
                 Ok(Self(code))
             }

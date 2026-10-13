@@ -337,8 +337,8 @@ fn encode_canonical_body_with_limit<T: CanonicalBody>(
     Ok(encoded)
 }
 
-/// Serializes `value` with an empty extension region left off the end. A body longer than `max_body_bytes` even without the region is refused before it is
-/// written.
+/// Serializes `value` with an empty extension region left off the end. A body longer than
+/// `max_body_bytes` even without the region is refused before it is written.
 fn serialize_canonical<T: CanonicalBody>(
     value: &T,
     max_body_bytes: usize,
