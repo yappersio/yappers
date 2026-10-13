@@ -2110,15 +2110,13 @@ fn original_stub_body_sizes_preserve_scope_due_totals_and_reseed_once() {
             .unwrap();
         assert_eq!(
             stub.body_bytes,
-            Some(
-                original
-                    .operation
-                    .unsigned
-                    .id_body
-                    .operation_body
-                    .as_slice()
-                    .len() as u32
-            )
+            original
+                .operation
+                .unsigned
+                .id_body
+                .operation_body
+                .as_slice()
+                .len() as u32
         );
         assert_eq!(
             crate::GovernanceStub::from_bytes(&stub.to_bytes()),
@@ -2247,7 +2245,7 @@ fn stub_totals_do_not_follow_effective_to_held_verdict_changes() {
 }
 
 #[test]
-fn legacy_stub_measurement_is_unknown_without_changing_kept_state() {
+fn stub_measurement_is_required_and_bounded() {
     let cast = cast();
     let mut story = Story::new(&cast, 91, member_bits());
     let (channel, creation) = story.create_channel(0);
@@ -2260,18 +2258,15 @@ fn legacy_stub_measurement_is_unknown_without_changing_kept_state() {
     let full = evaluate(&inputs);
     assert_eq!(full.checkpoint_due(Some(channel)), Some(None));
     let measured = full.stub(renamed).unwrap();
-    let mut legacy = measured.clone();
-    legacy.body_bytes = None;
-    let bytes = legacy.to_bytes();
-    assert_ne!(bytes.first(), Some(&0xFF));
+    let bytes = measured.to_bytes();
     assert_eq!(
         crate::GovernanceStub::from_bytes(&bytes),
-        Some(legacy.clone())
+        Some(measured.clone())
     );
-    assert!(crate::GovernanceStub::from_bytes(&[0xFF, 2]).is_none());
-    assert!(crate::GovernanceStub::from_bytes(&[0xFF, 1]).is_none());
+    // A stub without its four-byte measurement is not one.
+    assert!(crate::GovernanceStub::from_bytes(&bytes[..bytes.len() - 4]).is_none());
     let mut zero = measured.clone();
-    zero.body_bytes = Some(0);
+    zero.body_bytes = 0;
     assert!(crate::GovernanceStub::from_bytes(&zero.to_bytes()).is_none());
     let mut foreign = measured.clone();
     foreign.scope.room_id = RoomId::from_bytes([201; 32]);
@@ -2282,10 +2277,10 @@ fn legacy_stub_measurement_is_unknown_without_changing_kept_state() {
         "foreign-room metadata is not a local cadence proof"
     );
     let mut oversized = measured.clone();
-    oversized.body_bytes = Some(u32::MAX);
+    oversized.body_bytes = u32::MAX;
     assert!(crate::GovernanceStub::from_bytes(&oversized.to_bytes()).is_none());
     let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
-    pruned.seed_stubs(BTreeMap::from([(renamed, legacy)]));
+    pruned.seed_stubs(BTreeMap::from([(renamed, measured.clone())]));
     pruned.insert(
         inputs
             .into_iter()
@@ -2293,19 +2288,8 @@ fn legacy_stub_measurement_is_unknown_without_changing_kept_state() {
             .collect(),
     );
     assert_pruned_current_rows_and_kept_evidence(&full, &pruned, &[Some(channel)]);
-    assert_eq!(
-        pruned.checkpoint_due(Some(channel)),
-        Some(None),
-        "known original record count is a cadence proof without inventing legacy bytes"
-    );
-    assert!(
-        pruned.cadence_totals_snapshot()[&Some(channel)].1
-            < full.cadence_totals_snapshot()[&Some(channel)].1
-    );
-    // Explicit metadata refinement adjusts its measurement, never its record count.
-    let records = pruned.cadence_totals_snapshot()[&Some(channel)].0;
+    // Seeding the same stub again changes neither count.
     pruned.seed_stubs(BTreeMap::from([(renamed, measured)]));
-    assert_eq!(pruned.cadence_totals_snapshot()[&Some(channel)].0, records);
     assert_eq!(
         pruned.cadence_totals_snapshot(),
         full.cadence_totals_snapshot()
@@ -5536,13 +5520,13 @@ fn a_stored_checkpoint_digest_reads_back_and_is_taken() {
 }
 
 #[test]
-fn a_digest_stored_without_a_member_count_still_loads() {
+fn a_stored_digest_carries_its_member_count() {
     let cast = cast();
     let story = Story::new(&cast, 74, member_bits());
     let digest = evaluate(&story.inputs())
         .checkpoint_digest_at(story.space(), &[story.genesis])
         .unwrap();
-    assert_eq!(digest.members, Some(1));
+    assert_eq!(digest.members, 1);
     let encoded = digest.to_bytes();
     assert_eq!(encoded.len(), 128);
     assert_eq!(&encoded[124..], &1_u32.to_be_bytes());
@@ -5550,13 +5534,11 @@ fn a_digest_stored_without_a_member_count_still_loads() {
         crate::CheckpointDigest::from_bytes(&encoded),
         Some(digest.clone())
     );
-    let legacy = crate::CheckpointDigest::from_bytes(&encoded[..124]).unwrap();
-    assert_eq!(legacy.members, None);
-    assert_eq!(legacy.to_bytes(), encoded[..124]);
+    assert_eq!(crate::CheckpointDigest::from_bytes(&encoded[..124]), None);
     assert_eq!(crate::CheckpointDigest::from_bytes(&encoded[..116]), None);
     assert_eq!(crate::CheckpointDigest::from_bytes(&encoded[..127]), None);
-    let mut counted = legacy.clone();
-    counted.members = Some(3_001);
+    let mut counted = digest.clone();
+    counted.members = 3_001;
     let action = hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
         version: WireVersion::new(),
         previous: None,
@@ -5568,7 +5550,7 @@ fn a_digest_stored_without_a_member_count_still_loads() {
         stub_root: digest.stub_root,
         ext: Default::default(),
     };
-    assert!(legacy.matches(&action));
+    assert!(digest.matches(&action));
     assert!(
         counted.matches(&action),
         "member metadata is not a wire commitment"
@@ -5586,19 +5568,15 @@ fn checkpoint_member_count_tracks_effective_join_and_leave() {
             .unwrap()
             .members
     };
-    assert_eq!(count_at(&story, story.genesis), Some(1));
+    assert_eq!(count_at(&story, story.genesis), 1);
     let invite = story.invite(0, MEMBER, vec![story.genesis]);
-    assert_eq!(
-        count_at(&story, invite),
-        Some(1),
-        "an invite is not a member"
-    );
+    assert_eq!(count_at(&story, invite), 1, "an invite is not a member");
     let member = story.accept(2, invite, vec![invite]);
     assert_eq!(
         verdict(&evaluate(&story.inputs()), member),
         GovernanceVerdict::Effective
     );
-    assert_eq!(count_at(&story, member), Some(2));
+    assert_eq!(count_at(&story, member), 2);
     let leave = story.deny(
         2,
         RoomScopedDenialKind::MEMBER_LEFT,
@@ -5610,7 +5588,7 @@ fn checkpoint_member_count_tracks_effective_join_and_leave() {
         verdict(&evaluate(&story.inputs()), leave),
         GovernanceVerdict::Effective
     );
-    assert_eq!(count_at(&story, leave), Some(1));
+    assert_eq!(count_at(&story, leave), 1);
 }
 
 fn member_cap_cast() -> Vec<Author> {
@@ -5657,7 +5635,7 @@ fn checkpoint_member_delta_does_not_walk_the_covered_prefix() {
 }
 
 #[test]
-fn a_legacy_checkpoint_frontier_is_derived_on_first_need_not_on_load() {
+fn a_stored_checkpoint_frontier_is_derived_on_first_need_not_on_load() {
     let cast = cast();
     let mut story = Story::new(&cast, 84, member_bits());
     let mut last = story.genesis;
@@ -5666,12 +5644,12 @@ fn a_legacy_checkpoint_frontier_is_derived_on_first_need_not_on_load() {
         target[0] = 0xa1;
         last = story.invite(0, AccountId::from_bytes(target), vec![]);
     }
-    let mut digest = evaluate(&story.inputs())
+    let digest = evaluate(&story.inputs())
         .checkpoint_digest_at(story.space(), &[last])
         .unwrap();
     story.tick();
     let checkpoint = story.space_record(0, &checkpoint_control(&digest, None), vec![last]);
-    digest.members = None;
+    let members = digest.members;
     let mut loaded = GovernanceEvaluator::new(story.room(), NOW_MS);
     loaded.seed(BTreeMap::new(), BTreeMap::from([(checkpoint, digest)]));
     loaded.insert(story.inputs());
@@ -5680,7 +5658,10 @@ fn a_legacy_checkpoint_frontier_is_derived_on_first_need_not_on_load() {
         !loaded.member_count_frontier_is_cached(checkpoint),
         "a stored digest load must not walk its covered past"
     );
-    assert_eq!(loaded.checkpoint_digest(checkpoint).unwrap().members, None);
+    assert_eq!(
+        loaded.checkpoint_digest(checkpoint).unwrap().members,
+        members
+    );
     assert!(loaded.ensure_member_count_frontier(checkpoint));
     assert!(loaded.member_count_frontier_is_cached(checkpoint));
 }
@@ -5705,7 +5686,7 @@ fn unsigned_checkpoint_member_metadata_cannot_poison_a_join() {
     let checkpoint = story.space_record(0, &checkpoint_control(&digest, None), vec![last]);
     let next_invite = story.invite(0, THIRD, vec![checkpoint]);
     let next = story.accept(4, next_invite, vec![next_invite]);
-    digest.members = Some(u32::MAX);
+    digest.members = u32::MAX;
     assert_eq!(digest.validated_space_members(), None);
     let mut loaded = GovernanceEvaluator::new(story.room(), NOW_MS).with_member_cap(3);
     loaded.seed(BTreeMap::new(), BTreeMap::from([(checkpoint, digest)]));
@@ -6458,10 +6439,11 @@ fn a_signed_same_sequence_fork_cannot_fill_a_stub_checkpoint_past() {
     }
 }
 
-/// Approved Q-6a-2(a): the ORIGINAL action selects the commitment codec;
-/// a v2 checkpoint cannot authenticate a legacy stub root by relabeling it.
+/// A checkpoint's stub entries bind each pruned record's depth and original
+/// body length, and a verified digest is no substitute for missing ORIGINAL
+/// links.
 #[test]
-fn checkpoint_stub_v2_selection_is_bound_to_the_original_signed_action() {
+fn checkpoint_stub_commitments_are_bound_to_the_original_records() {
     let cast = cast();
     let mut story = Story::new(&cast, 188, member_bits());
     // Both eligible versions must be in the checkpoint's SPACE_SCOPE;
@@ -6487,35 +6469,20 @@ fn checkpoint_stub_v2_selection_is_bound_to_the_original_signed_action() {
         head = story.invite(0, AccountId::from_bytes(target), vec![]);
     }
     let evaluator = evaluate(&story.inputs());
-    let legacy = evaluator
+    let digest = evaluator
         .checkpoint_digest_at(story.space(), &[head])
         .unwrap();
-    let v2 = evaluator
-        .checkpoint_digest_at_version(story.space(), &[head], 2)
-        .unwrap();
-    assert_eq!(v2.covered_root, legacy.covered_root);
-    assert_eq!(v2.state_root, legacy.state_root);
-    assert_eq!(v2.stub_count, legacy.stub_count);
-    assert!(v2.stub_count > 0);
-    assert_ne!(v2.stub_root, legacy.stub_root);
-    assert!(
-        evaluator
-            .checkpoint_digest_at_version(story.space(), &[head], 3)
-            .is_none()
-    );
+    assert!(digest.stub_count > 0);
     let original = hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
         version: WireVersion::new(),
         previous: None,
-        covered_chains: v2.covered_chains,
-        covered_root: v2.covered_root,
-        state_rows: v2.state_rows,
-        state_root: v2.state_root,
-        stub_count: v2.stub_count,
-        stub_root: v2.stub_root,
-        ext: hub_core::room_scoped_control::RoomGovernanceCheckpointExtensions {
-            stub_entry_version: Some(2),
-            ..Default::default()
-        },
+        covered_chains: digest.covered_chains,
+        covered_root: digest.covered_root,
+        state_rows: digest.state_rows,
+        state_root: digest.state_root,
+        stub_count: digest.stub_count,
+        stub_root: digest.stub_root,
+        ext: Default::default(),
     };
     let control = RoomScopedControlAction::governance_checkpoint(&original).unwrap();
     let checkpoint = story.space_record(0, &control, vec![head]);
@@ -6524,11 +6491,14 @@ fn checkpoint_stub_v2_selection_is_bound_to_the_original_signed_action() {
         verdict(&evaluator, checkpoint),
         GovernanceVerdict::Effective
     );
-    assert_eq!(evaluator.checkpoint_digest(checkpoint), Some(&v2));
+    assert_eq!(evaluator.checkpoint_digest(checkpoint), Some(&digest));
     // A cached verified digest is no substitute for missing ORIGINAL links.
-    // The v2 stub binds depth/bytes, but does not bind those causal links.
+    // The stub binds depth/bytes, but does not bind those causal links.
     let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
-    pruned.seed(BTreeMap::new(), BTreeMap::from([(checkpoint, v2.clone())]));
+    pruned.seed(
+        BTreeMap::new(),
+        BTreeMap::from([(checkpoint, digest.clone())]),
+    );
     pruned.seed_stubs(BTreeMap::from([(
         renamed,
         evaluator.stub(renamed).unwrap(),
@@ -6543,28 +6513,6 @@ fn checkpoint_stub_v2_selection_is_bound_to_the_original_signed_action() {
     assert_eq!(
         verdict(&pruned, checkpoint),
         GovernanceVerdict::Pending(GovernanceWait::Missing(vec![renamed]))
-    );
-    // A second, separately signed action relabels the legacy commitment.
-    // Its actual causal past contains the good checkpoint; recompute that
-    // exact legacy frontier first, so only the codec selection is forged.
-    let digest = evaluator
-        .checkpoint_digest_at(story.space(), &[checkpoint])
-        .unwrap();
-    let relabeled = hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
-        covered_chains: digest.covered_chains,
-        covered_root: digest.covered_root,
-        state_rows: digest.state_rows,
-        state_root: digest.state_root,
-        stub_count: digest.stub_count,
-        stub_root: digest.stub_root,
-        ..original
-    };
-    let control = RoomScopedControlAction::governance_checkpoint(&relabeled).unwrap();
-    let invalid = story.space_record(0, &control, vec![checkpoint]);
-    let evaluator = assert_order_independent(&story, 189);
-    assert_eq!(
-        verdict(&evaluator, invalid),
-        no_effect(ScopedRejectReason::CheckpointMismatch)
     );
 }
 

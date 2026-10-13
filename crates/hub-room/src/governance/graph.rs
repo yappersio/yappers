@@ -839,7 +839,7 @@ impl Graph {
     }
 
     /// A stub replaces one original record in exactly one scope's cadence.
-    pub(super) fn count_stub(&mut self, chain: usize, body_bytes: Option<u32>, add: bool) {
+    pub(super) fn count_stub(&mut self, chain: usize, body_bytes: u32, add: bool) {
         let channel = self.chains[chain].scope.channel_id;
         let stub_count = self.stub_counts.entry(channel).or_default();
         *stub_count = if add {
@@ -851,9 +851,7 @@ impl Graph {
             self.stub_counts.remove(&channel);
         }
         let totals = self.totals.entry(channel).or_default();
-        // A legacy None contributes no measured bytes to this lower bound.
-        // Record count is exact; no byte threshold can be falsely proven by it.
-        let measured = u64::from(body_bytes.unwrap_or(0));
+        let measured = u64::from(body_bytes);
         if add {
             totals.0 = totals.0.saturating_add(1);
             totals.1 = totals.1.saturating_add(measured);

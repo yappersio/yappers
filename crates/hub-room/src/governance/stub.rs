@@ -40,27 +40,20 @@ pub struct GovernanceStub {
     pub seq: u64,
     pub depth: u32,
     /// Original canonical operation-body length, not sealed/container length.
-    /// Legacy local rows have no measurement; never invent zero for them.
-    pub body_bytes: Option<u32>,
+    pub body_bytes: u32,
     pub newest_losses: Vec<RoomOperationId>,
 }
 
 impl GovernanceStub {
     /// The stub's stored form: the scope's canonical encoding behind its
     /// length (2 bytes, big-endian), the account and device (32 each), the
-    /// generation (4), the sequence (8), the depth (4), then the newest
-    /// losses (32 each). Measured originals prepend marker 0xFF, version 1,
-    /// then body_bytes (4 bytes); unknown legacy originals retain the old form.
+    /// generation (4), the sequence (8), the depth (4), the original body
+    /// length (4), then the newest losses (32 each).
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let scope = encode_canonical_body(&self.scope).unwrap_or_default();
         let length = u16::try_from(scope.len()).unwrap_or(u16::MAX);
-        let mut bytes = Vec::with_capacity(2 + scope.len() + 80 + 32 * self.newest_losses.len());
-        if let Some(body_bytes) = self.body_bytes {
-            // Legacy scope lengths are below 0xFF00. The additive form is explicit.
-            bytes.extend_from_slice(&[0xFF, 1]);
-            bytes.extend_from_slice(&body_bytes.to_be_bytes());
-        }
+        let mut bytes = Vec::with_capacity(2 + scope.len() + 84 + 32 * self.newest_losses.len());
         bytes.extend_from_slice(&length.to_be_bytes());
         bytes.extend_from_slice(&scope);
         bytes.extend_from_slice(self.account.as_bytes());
@@ -68,6 +61,7 @@ impl GovernanceStub {
         bytes.extend_from_slice(&self.generation.to_be_bytes());
         bytes.extend_from_slice(&self.seq.to_be_bytes());
         bytes.extend_from_slice(&self.depth.to_be_bytes());
+        bytes.extend_from_slice(&self.body_bytes.to_be_bytes());
         for loss in &self.newest_losses {
             bytes.extend_from_slice(loss.as_bytes());
         }
@@ -77,25 +71,17 @@ impl GovernanceStub {
     /// A stored stub; `None` for bytes that are not one.
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        let (body_bytes, bytes) = if bytes.first() == Some(&0xFF) {
-            if bytes.get(1) != Some(&1) {
-                return None;
-            }
-            let measured = u32::from_be_bytes(bytes.get(2..6)?.try_into().ok()?);
-            if measured == 0
-                || u64::from(measured) > hub_core::limits::ROOM_OPERATION_BODY_BYTES as u64
-            {
-                return None;
-            }
-            (Some(measured), bytes.get(6..)?)
-        } else {
-            (None, bytes)
-        };
         let length = usize::from(u16::from_be_bytes(bytes.get(..2)?.try_into().ok()?));
         let scope = decode_canonical_body(bytes.get(2..2 + length)?).ok()?;
         let rest = bytes.get(2 + length..)?;
         let id_at = |at: usize| -> Option<[u8; 32]> { rest.get(at..at + 32)?.try_into().ok() };
-        let losses = rest.get(80..)?;
+        let body_bytes = u32::from_be_bytes(rest.get(80..84)?.try_into().ok()?);
+        if body_bytes == 0
+            || u64::from(body_bytes) > hub_core::limits::ROOM_OPERATION_BODY_BYTES as u64
+        {
+            return None;
+        }
+        let losses = rest.get(84..)?;
         if losses.len() % 32 != 0 {
             return None;
         }
@@ -120,7 +106,7 @@ pub(super) struct Stub {
     pub(super) chain: usize,
     pub(super) seq: u64,
     pub(super) depth: u32,
-    pub(super) body_bytes: Option<u32>,
+    pub(super) body_bytes: u32,
     pub(super) newest_losses: Vec<RoomOperationId>,
 }
 
@@ -270,7 +256,8 @@ impl Graph {
             generation: chain.generation,
             seq: record.seq(),
             depth: record.depth,
-            body_bytes: u32::try_from(record.body().operation_body.as_slice().len()).ok(),
+            body_bytes: u32::try_from(record.body().operation_body.as_slice().len())
+                .unwrap_or(u32::MAX),
             newest_losses: self.newest_loss_ids(node),
         }
     }

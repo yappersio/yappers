@@ -63,14 +63,13 @@ pub struct CheckpointDigest {
     pub stub_count: u32,
     pub stub_root: [u8; 32],
     /// Live members in the recomputed state, local metadata outside the commitments.
-    /// Legacy stored digests have no count. A future causal-count consumer must enrich
-    /// those lazily; loading a seeded digest does not recompute its covered history.
-    pub members: Option<u32>,
+    /// Loading a seeded digest does not recompute its covered history.
+    pub members: u32,
 }
 
-/// A digest's stored length: two counters, then three commitments.
-const DIGEST_BYTES: usize = 8 + 8 + 3 * (4 + 32);
-const COUNTED_DIGEST_BYTES: usize = DIGEST_BYTES + 4;
+/// A digest's stored length: two counters, three commitments, then the
+/// member count.
+const DIGEST_BYTES: usize = 8 + 8 + 3 * (4 + 32) + 4;
 
 impl CheckpointDigest {
     /// A Space's live members require a founding record on their own chain and a state row.
@@ -78,7 +77,7 @@ impl CheckpointDigest {
     /// Channel digests must not use this Space-only check.
     #[must_use]
     pub fn validated_space_members(&self) -> Option<u32> {
-        self.members.filter(|members| {
+        Some(self.members).filter(|members| {
             *members > 0
                 && *members <= self.covered_chains
                 && *members <= self.state_rows
@@ -88,7 +87,7 @@ impl CheckpointDigest {
     /// The digest as the governance checkpoints table stores it.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(COUNTED_DIGEST_BYTES);
+        let mut bytes = Vec::with_capacity(DIGEST_BYTES);
         bytes.extend_from_slice(&self.covered_records.to_be_bytes());
         bytes.extend_from_slice(&self.covered_bytes.to_be_bytes());
         for (count, root) in [
@@ -99,16 +98,14 @@ impl CheckpointDigest {
             bytes.extend_from_slice(&count.to_be_bytes());
             bytes.extend_from_slice(root);
         }
-        if let Some(members) = self.members {
-            bytes.extend_from_slice(&members.to_be_bytes());
-        }
+        bytes.extend_from_slice(&self.members.to_be_bytes());
         bytes
     }
 
     /// A stored digest; `None` for bytes that are not one.
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != DIGEST_BYTES && bytes.len() != COUNTED_DIGEST_BYTES {
+        if bytes.len() != DIGEST_BYTES {
             return None;
         }
         let u64_at = |at: usize| Some(u64::from_be_bytes(bytes.get(at..at + 8)?.try_into().ok()?));
@@ -123,11 +120,7 @@ impl CheckpointDigest {
             state_root: root_at(56)?,
             stub_count: u32_at(88)?,
             stub_root: root_at(92)?,
-            members: if bytes.len() == COUNTED_DIGEST_BYTES {
-                Some(u32_at(DIGEST_BYTES)?)
-            } else {
-                None
-            },
+            members: u32_at(DIGEST_BYTES - 4)?,
         })
     }
 
@@ -249,34 +242,20 @@ pub(super) fn of_record(graph: &Graph, node: NodeId) -> &CheckpointDigest {
         graph.checkpoint_frontier(node);
         let record = &graph.nodes[node];
         let (covered, stub_ids) = covered_with_stubs(graph, &[node], false);
-        let Action::GovernanceCheckpoint(checkpoint) = &record.action else {
-            unreachable!();
-        };
-        digest(
-            graph,
-            record.body().scope,
-            &covered,
-            &stub_ids,
-            checkpoint.stub_entry_version(),
-        )
+        digest(graph, record.body().scope, &covered, &stub_ids)
     })
 }
 
 /// The digest of a checkpoint written in `scope` with `heads`, the stored
 /// records it would name as parents: what an author commits to.
-fn at_heads(
-    graph: &Graph,
-    scope: RoomScopeIdBody,
-    heads: &[NodeId],
-    version: u8,
-) -> CheckpointDigest {
+fn at_heads(graph: &Graph, scope: RoomScopeIdBody, heads: &[NodeId]) -> CheckpointDigest {
     let roots: Vec<NodeId> = heads
         .iter()
         .copied()
         .filter(|head| graph.nodes[*head].body().scope == scope)
         .collect();
     let (covered, stub_ids) = covered_with_stubs(graph, &roots, true);
-    digest(graph, scope, &covered, &stub_ids, version)
+    digest(graph, scope, &covered, &stub_ids)
 }
 
 /// `covered` and every record they rest on in any scope, however
@@ -317,7 +296,6 @@ fn digest(
     scope: RoomScopeIdBody,
     covered: &BTreeSet<NodeId>,
     covered_stubs: &BTreeSet<RoomOperationId>,
-    version: u8,
 ) -> CheckpointDigest {
     let mut tops: BTreeMap<usize, u64> = BTreeMap::new();
     let mut covered_bytes = 0_u64;
@@ -332,7 +310,7 @@ fn digest(
         let stub = &graph.stubs[id];
         let top = tops.entry(stub.chain).or_default();
         *top = (*top).max(stub.seq);
-        covered_bytes = covered_bytes.saturating_add(u64::from(stub.body_bytes.unwrap_or(0)));
+        covered_bytes = covered_bytes.saturating_add(u64::from(stub.body_bytes));
     }
     let covered_entries: Vec<Vec<u8>> = tops
         .iter()
@@ -380,12 +358,12 @@ fn digest(
             .collect(),
     );
     let state = evaluator.state();
-    let members = Some(u32::try_from(state.members().count()).unwrap_or(u32::MAX));
+    let members = u32::try_from(state.members().count()).unwrap_or(u32::MAX);
     let state_entries = match scope.channel_id {
         Some(channel_id) => state.channel_checkpoint_entries(channel_id),
         None => state.space_checkpoint_entries(),
     };
-    let stub_entries = stubs(&evaluator.graph, &evaluator, scope, version);
+    let stub_entries = stubs(&evaluator.graph, &evaluator, scope);
 
     let (covered_chains, covered_root) = commit(CheckpointList::Covered, covered_entries);
     let (state_rows, state_root) = commit(CheckpointList::State, state_entries);
@@ -456,16 +434,11 @@ fn replaceable(action: &Action) -> bool {
 /// it rests on, that a device may prune: replaceable and, in every subject
 /// it writes, seen by another record of that subject. Each keeps its id,
 /// chain, sequence and the newest losses in its causal past.
-fn stubs(
-    graph: &Graph,
-    evaluator: &GovernanceEvaluator,
-    scope: RoomScopeIdBody,
-    version: u8,
-) -> Vec<Vec<u8>> {
+fn stubs(graph: &Graph, evaluator: &GovernanceEvaluator, scope: RoomScopeIdBody) -> Vec<Vec<u8>> {
     let ctx = Ctx::new(graph, &evaluator.cuts, u64::MAX);
     let mut entries = Vec::new();
-    // A subsequent v1 checkpoint commits the same eligible stub entries
-    // whether their ORIGINAL signed bodies are still held or already absent.
+    // A subsequent checkpoint commits the same eligible stub entries whether
+    // their ORIGINAL signed bodies are still held or already absent.
     for (id, stub) in &graph.stubs {
         if graph.chains[stub.chain].scope == scope {
             let committed = CheckpointStubCommitment {
@@ -473,12 +446,10 @@ fn stubs(
                 chain: *graph.chains[stub.chain].chain_ref.as_bytes(),
                 seq: stub.seq,
                 newest_losses: stub.newest_losses.clone(),
-                depth: Some(stub.depth),
+                depth: stub.depth,
                 body_bytes: stub.body_bytes,
             };
-            if let Some(entry) = committed.to_entry(version) {
-                entries.push(entry);
-            }
+            entries.push(committed.to_entry());
         }
     }
     for (node, record) in graph.nodes.iter().enumerate() {
@@ -494,18 +465,18 @@ fn stubs(
         if !superseded {
             continue;
         }
-        let newest = graph.newest_loss_ids(node);
+        let Ok(body_bytes) = u32::try_from(record.body().operation_body.as_slice().len()) else {
+            continue;
+        };
         let committed = CheckpointStubCommitment {
             operation: record.id(),
             chain: *graph.chains[record.chain].chain_ref.as_bytes(),
             seq: record.seq(),
-            newest_losses: newest,
-            depth: Some(record.depth),
-            body_bytes: u32::try_from(record.body().operation_body.as_slice().len()).ok(),
+            newest_losses: graph.newest_loss_ids(node),
+            depth: record.depth,
+            body_bytes,
         };
-        if let Some(entry) = committed.to_entry(version) {
-            entries.push(entry);
-        }
+        entries.push(committed.to_entry());
     }
     entries
 }
@@ -513,28 +484,14 @@ fn stubs(
 impl GovernanceEvaluator {
     /// What a checkpoint written now in `scope`, naming `heads` -- the scope's
     /// current heads -- as its parents, commits to (P-SPACE-CHECKPOINTS
-    /// section 3): `None` when a head is not stored here.
+    /// section 3): `None` when a head is not stored here. Missing exact
+    /// ORIGINAL ancestry fails closed before a checkpoint can be authored.
     #[must_use]
     pub fn checkpoint_digest_at(
         &self,
         scope: RoomScopeIdBody,
         heads: &[RoomOperationId],
     ) -> Option<CheckpointDigest> {
-        self.checkpoint_digest_at_version(scope, heads, 1)
-    }
-
-    /// Explicit commitment version; unknown formats and missing exact
-    /// ORIGINAL ancestry fail closed before a checkpoint can be authored.
-    #[must_use]
-    pub fn checkpoint_digest_at_version(
-        &self,
-        scope: RoomScopeIdBody,
-        heads: &[RoomOperationId],
-        version: u8,
-    ) -> Option<CheckpointDigest> {
-        if !matches!(version, 1 | 2) {
-            return None;
-        }
         let nodes: Vec<NodeId> = heads
             .iter()
             .map(|head| self.graph.get(*head))
@@ -544,7 +501,7 @@ impl GovernanceEvaluator {
         if !judged_ids.is_empty() {
             return None;
         }
-        Some(at_heads(&self.graph, scope, &nodes, version))
+        Some(at_heads(&self.graph, scope, &nodes))
     }
 
     /// Temporary implementation readiness, not a trust decision: cadence can
@@ -576,9 +533,8 @@ impl GovernanceEvaluator {
         &self,
         channel: Option<RoomChannelId>,
     ) -> Option<Option<RoomOperationId>> {
-        // Seeded originals remain part of the record count. Legacy unmeasured
-        // stub bytes form a lower bound: they cannot falsely prove byte cadence,
-        // and they do not block an exact record-count cadence proof.
+        // Seeded originals remain part of the record and byte counts: a stub
+        // keeps its original's measured body length.
         let (records, bytes) = self.graph.totals.get(&channel).copied().unwrap_or_default();
         let newest = self.newest_checkpoint(channel);
         let (base_records, base_bytes) = newest
