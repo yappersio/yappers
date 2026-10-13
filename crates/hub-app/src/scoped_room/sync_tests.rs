@@ -4619,6 +4619,118 @@ async fn a_store_reopen_drops_the_evidence_for_what_it_lost_and_resyncs() {
     let _ = owner_handle.stop().await;
 }
 
+/// SW-16 for governance: as above, the member admits a record of the owner's
+/// -- the Space's new name -- and a reopen loses it with the relayed commit.
+/// The member's governance is loaded again from its store, as at a restart,
+/// so it no longer holds the lost record, and the owner's next record, which
+/// rests on it, is judged against what the store holds: the next session
+/// brings the lost record back with it, and both are stored.
+#[tokio::test(start_paused = true)]
+async fn a_store_reopen_resyncs_the_governance_records_it_lost() {
+    let owner = TestAccount::create("sw16-gov-owner-1").await;
+    let member = TestAccount::create("sw16-gov-member-1").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+    let parked: hub_store::RelayedFlushWaker = Arc::new(|| {});
+    member
+        .app
+        .store()
+        .set_relayed_flush_waker(Arc::clone(&parked));
+    let named = |account: &TestAccount, name: &str| {
+        governance::state(&account.app, room_id)
+            .ok()
+            .and_then(|state| state.name().map(|held| held.as_str() == name))
+            .unwrap_or(false)
+    };
+    let space = derive_room_scope_id(&authoring::space_scope(room_id)).unwrap();
+    let holds = |account: &TestAccount, operation_id| {
+        account
+            .app
+            .store()
+            .room_scoped_durable_operation(space, operation_id)
+            .is_ok_and(|held| held.is_some())
+    };
+
+    let (owner_handle, member_handle) = connect(&owner, &member, room_id, 2_000).await;
+    tokio::time::timeout(
+        DELIVERY_BOUND,
+        wait_for(|| {
+            member
+                .app
+                .scoped_rooms()
+                .channels(room_id)
+                .is_ok_and(|channels| {
+                    channels
+                        .iter()
+                        .any(|summary| summary.channel_id == channel_id)
+                })
+        }),
+    )
+    .await
+    .expect("the member syncs the channel");
+    member.app.store().flush_relayed_admissions().unwrap();
+    super::relayed_flush::publish_durable(&member.app);
+    settle().await;
+
+    let lost = owner
+        .app
+        .scoped_rooms()
+        .rename_space(owner.device(), room_id, "Lost in the reopen", 2_500)
+        .expect("the owner renames the Space");
+    tokio::time::timeout(
+        DELIVERY_BOUND,
+        wait_for(|| named(&member, "Lost in the reopen")),
+    )
+    .await
+    .expect("the member admits the new name");
+    let store = member.app.store();
+    store.set_disk_full_for_test(true);
+    assert!(
+        store.flush_relayed_admissions().is_err(),
+        "the disk is full"
+    );
+    store.set_disk_full_for_test(false);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while let Err(error) = store.flush_relayed_admissions() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the database never opened again: {error:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!holds(&member, lost), "the reopen lost the relayed record");
+    super::relayed_flush::publish_durable(&member.app);
+    assert!(
+        !named(&member, "Lost in the reopen"),
+        "the member's governance still holds the record its store lost"
+    );
+    tokio::time::timeout(DELIVERY_BOUND, wait_for(|| member_handle.is_finished()))
+        .await
+        .expect("the member's session ends for the reopen");
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+    settle().await;
+
+    let resting = owner
+        .app
+        .scoped_rooms()
+        .rename_space(owner.device(), room_id, "After the reopen", 3_000)
+        .expect("the owner renames the Space again");
+    let (owner_handle, member_handle) = connect(&owner, &member, room_id, 3_000).await;
+    tokio::time::timeout(
+        DELIVERY_BOUND,
+        wait_for(|| holds(&member, lost) && holds(&member, resting)),
+    )
+    .await
+    .expect("the next session brings the lost record back with the one resting on it");
+    assert!(named(&member, "After the reopen"));
+    let state = governance::state(&member.app, room_id).expect("the member's governance");
+    assert!(state.is_effective(resting));
+    assert!(state.is_admitted(lost));
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
+
 // DUR-3: modeled permitted watermark loss after a None commit; no OS crash claim.
 #[tokio::test(start_paused = true)]
 async fn lost_delivery_hint_falls_back_to_sent_and_next_session_recovers() {

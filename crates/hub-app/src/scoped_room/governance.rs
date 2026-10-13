@@ -101,6 +101,9 @@ use crate::HubApp;
 /// One room's evaluator, and what its readers and writers share.
 pub(super) struct RoomGovernance {
     evaluator: GovernanceEvaluator,
+    /// The generation of the store's database it was loaded from (SW-16):
+    /// one the store opened again since may have lost records it holds.
+    generation: u64,
     // Only exact cold-load equality or a matching Store writer outcome advances this.
     mirror_stamp: Option<hub_store::MirrorGovernanceStamp>,
     /// The clock the evaluator judges future dates against, which only
@@ -472,7 +475,10 @@ pub(super) fn mirror_actor_read_held(
     let Some(actor) = slot.as_mut() else {
         return Ok(None);
     };
-    if actor.uncommitted.is_some() || actor.mirror_stamp != Some(source.governance_stamp()) {
+    if actor.uncommitted.is_some()
+        || actor.mirror_stamp != Some(source.governance_stamp())
+        || actor.generation != app.store().database_generation()
+    {
         return Ok(None);
     }
     Ok(Some(MirrorActorRead {
@@ -779,6 +785,9 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         .loads
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let store = app.store();
+    // SW-16: read before anything else, so an evaluator read across a
+    // reopen of the database is loaded again on its next use.
+    let generation = store.database_generation();
     let mirror_before = store.mirror_governance_stamp(room_id).ok();
     let mut mirror_complete = true;
     let rows = store.room_scoped_index_range(
@@ -936,6 +945,7 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
     Ok(RoomGovernance {
         mirror_stamp: mirror_before.filter(|stamp| mirror_complete && Some(*stamp) == mirror_after),
         evaluator,
+        generation,
         now_ms,
         #[cfg(test)]
         builds: Arc::clone(&app.scoped_room_runtime.governances().builds),
@@ -954,11 +964,35 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
 }
 
 /// The evaluator in `slot`, `room_id`'s, loaded when it is not in memory.
+///
+/// SW-16: the store may have opened its database again in place since the
+/// evaluator was loaded, from the disk, losing the relayed records not on
+/// it yet; the evaluator may hold some of them, and nothing may be judged
+/// against what the store no longer has. It is loaded again from the store,
+/// as at a restart, and sync brings the lost records back like any missing
+/// one. Changes of this thread's that did not land rest on what it held:
+/// they are refused, every later use of this writer's with them, and the
+/// evaluator goes once it lets go of the room's lock ([`with`],
+/// [`RoomLock`]). While another thread's writer holds the room's lock, its
+/// evaluator stays for the readers as it is until that commit lands or
+/// fails; the next use after that loads the room again.
 fn current<'slot>(
     app: &HubApp,
     room_id: RoomId,
     slot: &'slot mut Option<RoomGovernance>,
 ) -> Result<&'slot mut RoomGovernance, ScopedRoomError> {
+    if let Some(governance) = slot.as_ref() {
+        let generation = app.store().database_generation();
+        if governance.generation != generation {
+            if governance.foreign() {
+                return Ok(slot.as_mut().expect("the evaluator checked above"));
+            }
+            if governance.uncommitted.is_some() {
+                return Err(ScopedRoomError::StoreReopened);
+            }
+            *slot = None;
+        }
+    }
     if slot.is_none() {
         *slot = Some(load(app, room_id)?);
     }
@@ -998,7 +1032,11 @@ pub(super) fn committed_state(
 }
 
 /// Runs `f` on `room_id`'s evaluator, loading it first when it is not in
-/// memory. An error drops it, so the next use reloads it from the store.
+/// memory. An error drops it, so the next use reloads it from the store --
+/// save a reopen of the store under this thread's changes that did not land
+/// ([`current`]): they stay, so every later use of this writer's is refused
+/// too, until it lets go of the room's lock ([`RoomLock`]), never loaded
+/// afresh without them part way through.
 fn with<T>(
     app: &HubApp,
     room_id: RoomId,
@@ -1007,7 +1045,10 @@ fn with<T>(
     let slot = app.scoped_room_runtime.governances().slot(room_id);
     let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
     let result = current(app, room_id, &mut guard).and_then(f);
-    if result.is_err() {
+    if result
+        .as_ref()
+        .is_err_and(|error| !matches!(error, ScopedRoomError::StoreReopened))
+    {
         *guard = None;
     }
     result

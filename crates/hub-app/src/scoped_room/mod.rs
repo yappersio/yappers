@@ -791,6 +791,11 @@ pub enum ScopedRoomError {
     ClockUnavailable,
     #[error("scoped room lock registry is unavailable")]
     RoomLockUnavailable,
+    /// SW-16: the store opened its database again in place after an I/O
+    /// error while this change of the room's governance had not landed; it
+    /// rested on records the reopen may have lost, so nothing of it lands.
+    #[error("the store reopened its database before this change landed")]
+    StoreReopened,
     #[error("device author sequence is exhausted for this scope")]
     AuthorSequenceExhausted,
     #[error("key grant sequence is exhausted for this grantor/target device pair")]
