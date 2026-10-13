@@ -2,8 +2,8 @@ use std::{collections::BTreeSet, sync::Arc};
 
 #[path = "support/content_friend.rs"]
 mod content_friend;
-#[path = "support/large_governance.rs"]
-mod large_governance;
+#[path = "support/device_authorization.rs"]
+mod device_authorization;
 mod support;
 
 use hub_app::{
@@ -1088,7 +1088,7 @@ async fn later_retry_proof_failure_preserves_queued_text_across_revoke_and_resta
     let account_id = local.root.account_id();
     let peer_account_id = peer.root.account_id();
     let device_d2 = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(181)).unwrap());
-    let authority = large_governance::authorize_retained_device(&app, &local.root, &device_d2);
+    let authority = device_authorization::authorize_retained_device(&app, &local.root, &device_d2);
     app.rebuild_account(account_id, &[]).unwrap();
     app.rebuild_account_view(account_id).unwrap();
     let sender_manifest = authority.manifest().clone();
