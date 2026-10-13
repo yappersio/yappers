@@ -35,7 +35,7 @@ pub(super) use snapshot::{JoinerPairingSnapshot, PairingFailureSnapshot};
 /// driving that resolution is ever dropped mid-start (its owning task
 /// aborted, its command connection torn down, ...), `done` would otherwise
 /// never fire and shutdown would hang forever. A real resolution is bounded
-/// by `start()`'s own internal timeouts (`PUBLIC_ENDPOINT_ONLINE_WAIT` is the
+/// by `start()`'s own internal timeouts (`ENDPOINT_ONLINE_WAIT` is the
 /// largest, at 10s), so this is set safely above that.
 const JOINER_PAIRING_START_DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -312,7 +312,8 @@ impl DesktopState {
                     },
                 )
             }
-            Err(_) => {
+            Err(error) => {
+                tracing::warn!(?error, "device pairing: the pairing did not start");
                 self.restore_after_start_failure(attempt_id).await;
                 Err(DesktopStateError::PairingStart)
             }

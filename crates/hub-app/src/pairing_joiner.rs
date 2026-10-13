@@ -48,7 +48,7 @@ pub use recovery::{
     PairingRecoveryError, PairingRecoveryKind, PairingRecoveryStatus, PendingPairingRecovery,
 };
 
-const PUBLIC_ENDPOINT_ONLINE_WAIT: Duration = Duration::from_secs(10);
+const ENDPOINT_ONLINE_WAIT: Duration = Duration::from_secs(10);
 /// SW-17: an authorized joiner waits this long for the approver's bootstrap, then asks for it
 /// itself through pairing recovery -- the approver may have crashed after it authorized this
 /// device and before it sent the bootstrap. The approver's recovery admission takes two asks a
@@ -127,8 +127,11 @@ impl PendingDevicePairing {
         let endpoint = hub_net::EndpointConfig::new(IrohSecretKey::from_bytes(&secret_bytes), mode)
             .bind()
             .await?;
-        if mode == EndpointMode::Public {
-            let _ = tokio::time::timeout(PUBLIC_ENDPOINT_ONLINE_WAIT, endpoint.online()).await;
+        // The pairing code names the endpoint's addresses; a relay-only endpoint (privacy mode)
+        // has none until its home relay connects (chaos run 2026-10-13: every relay-only
+        // joiner failed to start pairing).
+        if mode != EndpointMode::LocalOnly {
+            let _ = tokio::time::timeout(ENDPOINT_ONLINE_WAIT, endpoint.online()).await;
         }
 
         let payload = pairing_payload(&endpoint, &device, &mut entropy)?;
