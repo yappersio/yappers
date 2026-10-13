@@ -348,6 +348,58 @@ async fn incompatible_schema_preserves_vault_files_and_never_opens_embedded_mail
     }
 }
 
+/// A store an earlier build of the same schema version wrote, without the tables this build
+/// added (MEDIUM-4's account-view contact record), is refused by its table set as a store another
+/// schema wrote is: the start offers to start fresh, and the vault files stay as they were.
+#[tokio::test]
+async fn a_store_with_an_earlier_table_set_offers_a_fresh_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = hub_store::Store::open(Some(directory.path())).unwrap();
+    let database_path = store.database_path();
+    drop(store);
+    let database = redb::Database::open(database_path).unwrap();
+    let write = database.begin_write().unwrap();
+    for name in [
+        "account_view_accepted_contacts",
+        "account_view_touched_pairs",
+    ] {
+        assert!(
+            write
+                .delete_table(redb::TableDefinition::<&[u8], &[u8]>::new(name))
+                .unwrap()
+        );
+    }
+    write.commit().unwrap();
+    drop(database);
+    let vault = directory.path().join("vault");
+    std::fs::create_dir(&vault).unwrap();
+    let identity = vault.join("preserved-fixture");
+    std::fs::write(&identity, b"opaque fixture; not a real secret").unwrap();
+
+    let error = DesktopState::open_embedded_with_options(
+        Some(directory.path()),
+        false,
+        EndpointMode::LocalOnly,
+        None,
+    )
+    .await
+    .err()
+    .expect("an earlier table set must not create desktop state");
+    assert!(matches!(
+        error,
+        DesktopOpenError::Store(StoreError::TableSetMismatch)
+    ));
+    let failure = DesktopStartupFailure::from_open_error(&error);
+    assert_eq!(failure, DesktopStartupFailure::SchemaResetRequired);
+    assert_eq!(failure.code(), "store_schema_reset_required");
+    assert!(failure.allows_fresh_start());
+    assert_eq!(
+        std::fs::read(&identity).unwrap(),
+        b"opaque fixture; not a real secret"
+    );
+    assert!(!directory.path().join(EMBEDDED_MAILBOX_DIRECTORY).exists());
+}
+
 /// R-DESK-3: every open error has a startup failure, so setup never fails and the window always
 /// opens on the startup error screen with a stable code.
 #[test]
@@ -360,6 +412,17 @@ fn every_open_error_maps_to_a_startup_failure() {
     let cases = [
         (
             DesktopOpenError::Store(StoreError::MissingSchema),
+            DesktopStartupFailure::SchemaResetRequired,
+        ),
+        (
+            DesktopOpenError::Store(StoreError::UnsupportedSchema {
+                found: 126,
+                supported: hub_store::CURRENT_SCHEMA_VERSION,
+            }),
+            DesktopStartupFailure::SchemaResetRequired,
+        ),
+        (
+            DesktopOpenError::Store(StoreError::TableSetMismatch),
             DesktopStartupFailure::SchemaResetRequired,
         ),
         (
