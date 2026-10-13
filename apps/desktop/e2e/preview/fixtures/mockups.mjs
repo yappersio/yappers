@@ -38,13 +38,11 @@ import { LOCAL_KEY } from "./people.mjs";
 
 const open = { kind: "open" };
 
-// The two device-local artwork places (state/appearance/spaceArtStore.ts's
-// `PlaceRef`, design-system 11.2): every mockup grades the same two owner
-// photographs (tokyo-last-frame.png, istanbul-first-frame.png) per look, so a
-// Space named for one of those two cities always points at the matching id,
-// never a generated scene, in every experience below.
-const ART_TOKYO = { kind: "artwork", id: "tokyo" };
-const ART_ISTANBUL = { kind: "artwork", id: "istanbul" };
+// The device-local places of the two city Spaces (state/appearance/spaceArtStore.ts's
+// `PlaceRef`, design-system 11.2) in every experience below: Istanbul shows its
+// catalog image; Tokyo has none, so its Space keeps the look's default place.
+const ART_TOKYO = null;
+const ART_ISTANBUL = { kind: "catalog", id: "city-istanbul" };
 
 /** A `previewContacts()`-shaped contact record, built directly (bypassing `fixtures/people.mjs`'s own roster, which this module must not collide with or mutate). */
 function contact(personKey, displayName, about, status) {

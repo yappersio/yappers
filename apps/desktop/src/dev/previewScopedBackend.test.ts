@@ -1389,8 +1389,8 @@ describe("preview mockup experiences", () => {
       // (its own generated posters, not the owner photographs), on top of
       // the pair every experience gives its Tokyo/Istanbul Space.
       expect(experience.places).toMatchObject({
-        [tokyoKey]: { kind: "artwork", id: "tokyo" },
-        [istanbulKey]: { kind: "artwork", id: "istanbul" },
+        [tokyoKey]: null,
+        [istanbulKey]: { kind: "catalog", id: "city-istanbul" },
       });
     }
   });
