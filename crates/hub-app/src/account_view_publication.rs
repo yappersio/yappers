@@ -1572,7 +1572,7 @@ pub enum AccountViewPublicationError {
     SyncedRelationshipDescriptorMismatch,
     #[error("synced relationship evidence governance frontier changed during validation")]
     SyncedRelationshipGovernanceMismatch,
-    #[error("synced relationship evidence has no authority for a peer-authored lane")]
+    #[error("synced relationship lane is by a contact whose authority this device lacks yet")]
     SyncedRelationshipPeerAuthorityMissing,
 }
 

@@ -202,7 +202,8 @@ impl DeviceSyncHandler {
 }
 
 /// Whether a pushed relationship document failed for want of this device's own relationship
-/// evidence, which its own pull from the sibling prepares.
+/// evidence, which its own pull from the sibling prepares: the authority of the contact who
+/// wrote one of its lanes, or the reservation and publication state of that contact.
 fn relationship_needs_local_pull(error: &DeviceSyncNetworkError) -> bool {
     let registry = match error {
         DeviceSyncNetworkError::RelationshipSession(error) => match error.as_ref() {
@@ -212,10 +213,14 @@ fn relationship_needs_local_pull(error: &DeviceSyncNetworkError) -> bool {
         DeviceSyncNetworkError::RelationshipRegistry(error) => error.as_ref(),
         _ => return false,
     };
-    matches!(
-        registry,
-        super::RelationshipDocumentRegistryError::RelationshipStore(_)
-    )
+    match registry {
+        super::RelationshipDocumentRegistryError::RelationshipStore(_) => true,
+        super::RelationshipDocumentRegistryError::Publication(error) => matches!(
+            error.as_ref(),
+            crate::AccountViewPublicationError::SyncedRelationshipPeerAuthorityMissing
+        ),
+        _ => false,
+    }
 }
 
 impl std::fmt::Debug for DeviceSyncHandler {
@@ -1464,6 +1469,24 @@ pub enum DeviceSyncNetworkError {
     ConnectionTimeout,
 }
 
+impl DeviceSyncNetworkError {
+    /// Whether the sibling refused a pushed relationship document only because it holds no
+    /// authority yet for the contact who wrote one of its lanes. That refusal makes the
+    /// sibling pull the document itself, which refreshes the authority first (P-SIBLING-SYNC).
+    #[must_use]
+    pub const fn sibling_pulls_refused_relationship(&self) -> bool {
+        matches!(
+            self,
+            Self::RemoteError {
+                detail: DeviceSyncErrorDetail::Publication(
+                    AccountViewPublicationErrorDetail::SyncedRelationshipPeerAuthorityMissing
+                ),
+                ..
+            }
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceSyncErrorDetail {
     InvalidOpen,
@@ -1795,6 +1818,38 @@ mod tests {
                 ProtocolResourceError::AuthorityTransferByteLimit
             ),)),
             LocalDiagnosticOutcome::TransportError
+        );
+    }
+
+    #[test]
+    fn a_push_this_device_lacks_contact_authority_for_wakes_its_pull() {
+        let refused = |error: super::super::RelationshipDocumentRegistryError| {
+            DeviceSyncNetworkError::from(RelationshipSyncSessionError::from(error))
+        };
+        let missing_authority = refused(
+            crate::AccountViewPublicationError::SyncedRelationshipPeerAuthorityMissing.into(),
+        );
+        assert!(relationship_needs_local_pull(&missing_authority));
+        assert!(relationship_needs_local_pull(&refused(
+            hub_store::RelationshipStoreError::PublicationCasConflict.into()
+        )));
+        assert!(!relationship_needs_local_pull(&refused(
+            crate::AccountViewPublicationError::EvidenceMismatch.into()
+        )));
+
+        // The opener reads that refusal as the sibling's own pull to come.
+        let (code, detail) = session_error_for(&missing_authority).unwrap();
+        let remote = DeviceSyncNetworkError::RemoteError {
+            code,
+            detail: DeviceSyncErrorDetail::from_wire(detail),
+        };
+        assert!(remote.sibling_pulls_refused_relationship());
+        assert!(
+            !DeviceSyncNetworkError::RemoteError {
+                code,
+                detail: DeviceSyncErrorDetail::RegistryRelationshipStoreRejected,
+            }
+            .sibling_pulls_refused_relationship()
         );
     }
 
