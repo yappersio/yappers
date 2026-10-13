@@ -457,9 +457,10 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .iter()
             .find_map(|entry| select(entry.peer_account));
         if oldest.is_none() && page.next_sequence.is_none() {
-            // Pre-migration rows have no authentic arrival sequence. The
-            // explicitly separate compatibility page uses reservation order;
-            // it never fabricates a historical local timestamp or sequence.
+            // A request learned only from a sibling's synced relationship
+            // document has no local arrival row. The separate page lists
+            // such reservations in reservation order; it never fabricates a
+            // local arrival time or sequence.
             let legacy = self.app.store().relationships().legacy_inbound_order(
                 account,
                 self.app.action_slots.legacy_eviction_cursor(account),
