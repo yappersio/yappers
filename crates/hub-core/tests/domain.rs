@@ -405,22 +405,20 @@ fn minimal_profile(banner: Option<&str>) -> ProfileSet {
     }
 }
 
-/// P-FORWARD-COMPAT D5: the banner is a frozen tail field, always encoded in
-/// full; a profile stored before it, without the byte, still reads as "no
-/// banner"; and the empty extension region written out is a second encoding,
-/// refused.
+/// The banner is always encoded, its absence as one byte: a profile without that
+/// byte is cut short and refused, and the empty extension region written out is a
+/// second encoding, refused.
 #[test]
-fn profile_banner_is_a_frozen_tail_field_encoded_in_full() {
+fn profile_banner_is_encoded_in_full() {
     let core_only = minimal_profile(None);
     let mut full = minimal_profile_bytes();
     full.push(0);
     assert_eq!(encode_canonical_body(&core_only).unwrap(), full);
-    for stored in [minimal_profile_bytes(), full.clone()] {
-        assert_eq!(
-            decode_canonical_body::<ProfileSet>(&stored).unwrap(),
-            core_only
-        );
-    }
+    assert_eq!(
+        decode_canonical_body::<ProfileSet>(&full).unwrap(),
+        core_only
+    );
+    assert!(decode_canonical_body::<ProfileSet>(&minimal_profile_bytes()).is_err());
 
     let with_banner = minimal_profile(Some("region-anatolia"));
     let mut expected = minimal_profile_bytes();

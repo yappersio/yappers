@@ -736,8 +736,7 @@ impl RoomSpaceCreatedAction {
 /// channel-authority scope carrying no existing channel proof. Its
 /// `channel_type` is the channel's for good: no other operation carries one.
 /// `icon`, `None` for none, is the icon shown before its name, which a
-/// [`RoomChannelUpdatedAction`] may change or clear; it is a frozen tail field
-/// (P-FORWARD-COMPAT D5).
+/// [`RoomChannelUpdatedAction`] may change or clear.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomChannelCreatedAction {
     pub version: WireVersion,
@@ -1166,8 +1165,7 @@ impl RoomSpaceHistoryPolicySetAction {
 }
 
 /// Renames a channel and/or sets its topic and/or its icon (ADR 0055 plan
-/// slice S41a; `icon` is a frozen tail field, P-FORWARD-COMPAT D5), in the
-/// channel's own
+/// slice S41a), in the channel's own
 /// `CHANNEL_AUTHORITY` scope, so only its readers ever learn any of them. At
 /// least one field is present. A present name is a display name bounded like
 /// the channel's own; a present empty topic clears the topic, and a nonempty
@@ -2981,17 +2979,14 @@ fn control_shape_error(
     }
 }
 
-/// A governance action: its own core, then its extension region. `frozen`
-/// counts D5's shipped tail fields, which a body stored before them reads as
-/// empty.
+/// A governance action: its own core, then its extension region.
 macro_rules! canonical {
-    ($body:ty, $name:literal, $limit:ident, frozen $frozen:literal, $reason:literal) => {
+    ($body:ty, $name:literal, $limit:ident, $reason:literal) => {
         impl private::Sealed for $body {}
         impl CanonicalBody for $body {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = $limit + SMALL_EXTENSION_BYTES;
             const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
-            const FROZEN_TAIL_FIELDS: usize = $frozen;
             fn extensions(&self) -> Option<&dyn ExtensionRegion> {
                 Some(&self.ext)
             }
@@ -3000,11 +2995,8 @@ macro_rules! canonical {
             }
         }
     };
-    ($body:ty, $name:literal, $limit:ident, $reason:literal) => {
-        canonical!($body, $name, $limit, frozen 0, $reason);
-    };
     ($body:ty, $name:literal, $limit:ident) => {
-        canonical!($body, $name, $limit, frozen 0, "invalid scoped control body");
+        canonical!($body, $name, $limit, "invalid scoped control body");
     };
 }
 
@@ -3066,7 +3058,6 @@ canonical!(
     RoomChannelCreatedAction,
     "room-channel-created-action-v1",
     ROOM_CHANNEL_CREATED_ACTION_BYTES,
-    frozen 1,
     "invalid channel created action"
 );
 canonical!(
@@ -3120,7 +3111,6 @@ canonical!(
     RoomChannelUpdatedAction,
     "room-channel-updated-action-v1",
     ROOM_CHANNEL_UPDATED_ACTION_BYTES,
-    frozen 1,
     "invalid scoped control body"
 );
 canonical!(
@@ -3172,14 +3162,12 @@ canonical!(
     RoomRoleDefinedAction,
     "room-role-defined-action-v1",
     ROOM_ROLE_DEFINED_ACTION_BYTES,
-    frozen 3,
     "invalid scoped control body"
 );
 canonical!(
     RoomRoleUpdatedAction,
     "room-role-updated-action-v1",
     ROOM_ROLE_UPDATED_ACTION_BYTES,
-    frozen 3,
     "invalid scoped control body"
 );
 canonical!(

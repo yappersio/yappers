@@ -2159,9 +2159,9 @@ fn role_and_admin_controls_reject_malformed_shapes() {
     let mut trailing = defined.clone();
     trailing.push(0);
     assert!(decode_canonical_body::<RoomRoleDefinedAction>(&trailing).is_err());
-    // Cut before its frozen look ends, a body reads the missing fields as empty
-    // (P-FORWARD-COMPAT D5); cut into its core fields -- here inside the name -- it still
+    // Cut before its look ends, or into its core fields -- here inside the name -- a body
     // fails.
+    assert!(decode_canonical_body::<RoomRoleDefinedAction>(&defined[..defined.len() - 1]).is_err());
     let inside_the_name = 1 + 1 + "Moderators".len() - 1;
     let truncated = &defined[..inside_the_name];
     assert!(decode_canonical_body::<RoomRoleDefinedAction>(truncated).is_err());
@@ -3040,11 +3040,9 @@ fn channel_and_space_settings_reject_empty_updates_malformed_names_topics_and_ze
             "{body:?}"
         );
     }
-    // Without its frozen icon field, a body is one an older build signed before the icon
-    // existed: it reads as "no icon change".
-    assert_eq!(
-        decode_canonical_body::<RoomChannelUpdatedAction>(&[0x01, 0x01, 0x01, b'a', 0x00]).unwrap(),
-        channel_updated(Some("a"), None)
+    // Without its icon field, a body is cut short and refused.
+    assert!(
+        decode_canonical_body::<RoomChannelUpdatedAction>(&[0x01, 0x01, 0x01, b'a', 0x00]).is_err()
     );
     for name in ["", " lobby", "lobby ", "lob\u{7}by", "lob\nby"] {
         assert_eq!(
@@ -3930,25 +3928,18 @@ fn word_filter_kind_codes_are_thirty_six_to_thirty_eight() {
     }
 }
 
-/// P-FORWARD-COMPAT D5: bodies signed and stored before their frozen tail fields -- the channel
-/// icon and the role look -- decode with those fields empty, so an update never makes what an
-/// older build signed unreadable; a body cut short of every shape fails.
+/// A body cut short of its trailing fields -- the channel icon, the role look -- is refused,
+/// never read with them empty.
 #[test]
-fn bodies_from_before_their_appended_fields_decode_with_them_empty() {
+fn bodies_cut_before_their_trailing_fields_are_refused() {
     let created = channel_created(RoomChannelType::TEXT, "general");
     let bytes = encode_canonical_body(&created).unwrap();
     assert_eq!(bytes.last(), Some(&0));
-    assert_eq!(
-        decode_canonical_body::<RoomChannelCreatedAction>(&bytes[..bytes.len() - 1]).unwrap(),
-        created
-    );
+    assert!(decode_canonical_body::<RoomChannelCreatedAction>(&bytes[..bytes.len() - 1]).is_err());
 
     let renamed = channel_updated(Some("lounge"), None);
     let bytes = encode_canonical_body(&renamed).unwrap();
-    assert_eq!(
-        decode_canonical_body::<RoomChannelUpdatedAction>(&bytes[..bytes.len() - 1]).unwrap(),
-        renamed
-    );
+    assert!(decode_canonical_body::<RoomChannelUpdatedAction>(&bytes[..bytes.len() - 1]).is_err());
 
     let defined = RoomRoleDefinedAction {
         color: None,
@@ -3958,18 +3949,15 @@ fn bodies_from_before_their_appended_fields_decode_with_them_empty() {
     };
     let bytes = encode_canonical_body(&defined).unwrap();
     assert_eq!(&bytes[bytes.len() - 3..], &[0, 0, 0]);
-    assert_eq!(
-        decode_canonical_body::<RoomRoleDefinedAction>(&bytes[..bytes.len() - 3]).unwrap(),
-        defined
-    );
-    assert!(decode_canonical_body::<RoomRoleDefinedAction>(&bytes[..bytes.len() - 5]).is_err());
+    for cut in 1..=3 {
+        assert!(
+            decode_canonical_body::<RoomRoleDefinedAction>(&bytes[..bytes.len() - cut]).is_err()
+        );
+    }
 
     let updated = role_updated();
     let bytes = encode_canonical_body(&updated).unwrap();
-    assert_eq!(
-        decode_canonical_body::<RoomRoleUpdatedAction>(&bytes[..bytes.len() - 3]).unwrap(),
-        updated
-    );
+    assert!(decode_canonical_body::<RoomRoleUpdatedAction>(&bytes[..bytes.len() - 3]).is_err());
 }
 
 fn governance_checkpoint() -> RoomGovernanceCheckpointAction {

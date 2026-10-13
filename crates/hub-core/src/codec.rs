@@ -51,11 +51,6 @@ pub trait CanonicalBody: private::Sealed + Serialize + DeserializeOwned {
     /// The most bytes this body's extension region may encode to, its length prefix included;
     /// 0 for a body that has no region.
     const MAX_EXTENSION_BYTES: usize = 0;
-    /// D5: how many optional fields shipped at this body's end before the extension region
-    /// existed. They are always encoded in full, and a stored body that ends before them reads
-    /// them as empty, so what an older build signed stays readable. Only the six shipped fields
-    /// count here, and nothing ever raises them.
-    const FROZEN_TAIL_FIELDS: usize = 0;
 
     /// This value's extension region, the last element of its encoding; `None` for a shape that
     /// carries none.
@@ -342,8 +337,7 @@ fn encode_canonical_body_with_limit<T: CanonicalBody>(
     Ok(encoded)
 }
 
-/// Serializes `value` with its frozen tail in full and an empty extension region left off the
-/// end. A body longer than `max_body_bytes` even without the region is refused before it is
+/// Serializes `value` with an empty extension region left off the end. A body longer than `max_body_bytes` even without the region is refused before it is
 /// written.
 fn serialize_canonical<T: CanonicalBody>(
     value: &T,
@@ -398,9 +392,9 @@ pub fn decode_canonical_body<T: CanonicalBody>(bytes: &[u8]) -> Result<T, Canoni
             value
         }
         Err(CanonicalWireError::Decode(postcard::Error::DeserializeUnexpectedEnd))
-            if restorable_tail::<T>() > 0 =>
+            if T::MAX_EXTENSION_BYTES > 0 =>
         {
-            restore_tail::<T>(bytes)?
+            restore_region::<T>(bytes)?
         }
         Err(error) => return Err(error),
     };
@@ -421,43 +415,25 @@ pub fn decode_canonical_body<T: CanonicalBody>(bytes: &[u8]) -> Result<T, Canoni
     Ok(value)
 }
 
-/// How many zero bytes a body that ends early may be read with: one per frozen tail field, then
-/// one for an absent extension region.
-const fn restorable_tail<T: CanonicalBody>() -> usize {
-    T::FROZEN_TAIL_FIELDS + if T::MAX_EXTENSION_BYTES > 0 { 1 } else { 0 }
-}
-
-/// Reads a body that ends before its frozen tail fields, its extension region, or both, with each
-/// missing part empty. The region read must be empty, and the bytes exactly the canonical encoding
-/// of the value read, or (D5) that encoding cut short at a frozen field boundary: a body stored
-/// before its frozen fields. Anything else is the truncated body it looks like.
-fn restore_tail<T: CanonicalBody>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
+/// Reads a body that ends where its extension region would begin: the canonical encoding of an
+/// empty region, which the region read must be, and the bytes exactly the canonical encoding of the
+/// value read. Anything else is the truncated body it looks like.
+fn restore_region<T: CanonicalBody>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
     let truncated = || CanonicalWireError::Decode(postcard::Error::DeserializeUnexpectedEnd);
     let mut restored = bytes.to_vec();
-    for missing in 1..=restorable_tail::<T>() {
-        restored.resize(bytes.len() + missing, 0);
-        match parse_canonical_body::<T>(&restored) {
-            Ok(value) => {
-                if value.extensions().is_some_and(|region| !region.is_empty()) {
-                    return Err(truncated());
-                }
-                let canonical = serialize_canonical(&value, usize::MAX)?;
-                return match canonical.strip_prefix(bytes) {
-                    Some(tail)
-                        if tail.len() <= T::FROZEN_TAIL_FIELDS
-                            && tail.iter().all(|byte| *byte == 0) =>
-                    {
-                        Ok(value)
-                    }
-                    _ => Err(truncated()),
-                };
+    restored.push(0);
+    match parse_canonical_body::<T>(&restored) {
+        Ok(value) => {
+            if value.extensions().is_some_and(|region| !region.is_empty())
+                || serialize_canonical(&value, usize::MAX)? != bytes
+            {
+                return Err(truncated());
             }
-            Err(CanonicalWireError::Decode(postcard::Error::DeserializeUnexpectedEnd)) => {}
-            Err(error @ CanonicalWireError::Unknown(_)) => return Err(error),
-            Err(_) => return Err(truncated()),
+            Ok(value)
         }
+        Err(error @ CanonicalWireError::Unknown(_)) => Err(error),
+        Err(_) => Err(truncated()),
     }
-    Err(truncated())
 }
 
 /// Parses `bytes` as a whole body. A value naming a kind this build does not know parses, for the
@@ -857,14 +833,13 @@ mod tests {
     }
 
     macro_rules! test_body {
-        ($body:ident, $ext:ty, $max_ext:expr, $frozen:expr, $known_kinds:expr) => {
+        ($body:ident, $ext:ty, $max_ext:expr, $known_kinds:expr) => {
             impl private::Sealed for $body {}
 
             impl CanonicalBody for $body {
                 const BODY_NAME: &'static str = stringify!($body);
-                const MAX_BODY_BYTES: usize = 3 + $frozen * 2 + $max_ext;
+                const MAX_BODY_BYTES: usize = 3 + $max_ext;
                 const MAX_EXTENSION_BYTES: usize = $max_ext;
-                const FROZEN_TAIL_FIELDS: usize = $frozen;
 
                 fn extensions(&self) -> Option<&dyn ExtensionRegion> {
                     Some(&self.ext)
@@ -887,14 +862,14 @@ mod tests {
         core: u16,
         ext: ExtV1,
     }
-    test_body!(TestV1, ExtV1, 32, 0, [1, 2, 5, 6, 7]);
+    test_body!(TestV1, ExtV1, 32, [1, 2, 5, 6, 7]);
 
     #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
     struct TestV2 {
         core: u16,
         ext: ExtV2,
     }
-    test_body!(TestV2, ExtV2, 32, 0, [1, 2, 3, 4, 5, 6, 7]);
+    test_body!(TestV2, ExtV2, 32, [1, 2, 3, 4, 5, 6, 7]);
 
     /// A body with room for 33 unit fields, to reach the entry cap before the byte cap.
     #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -902,17 +877,7 @@ mod tests {
         core: u16,
         ext: ExtV1,
     }
-    test_body!(TestWide, ExtV1, 128, 0, [7]);
-
-    /// Two frozen tail fields, shipped before the region, then the region.
-    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-    struct TestFrozen {
-        core: u16,
-        first: Option<u8>,
-        second: bool,
-        ext: ExtV1,
-    }
-    test_body!(TestFrozen, ExtV1, 32, 2, [7]);
+    test_body!(TestWide, ExtV1, 128, [7]);
 
     /// Stand-ins for an id and a signature over a body's bytes.
     fn id(bytes: &[u8]) -> [u8; 32] {
@@ -1095,42 +1060,21 @@ mod tests {
     }
 
     #[test]
-    fn a_body_stored_before_its_frozen_fields_reads_them_as_empty() {
-        let frozen = |first, second| TestFrozen {
+    fn a_body_that_ends_before_its_region_reads_it_as_empty() {
+        let value = TestV1 {
             core: 7,
-            first,
-            second,
             ext: ExtV1::default(),
         };
-        // Encoded in full, the region left off when empty.
-        assert_eq!(
-            encode_canonical_body(&frozen(None, false)).unwrap(),
-            [7, 0, 0]
-        );
-        for (stored, value) in [
-            ([7].as_slice(), frozen(None, false)),
-            (&[7, 0], frozen(None, false)),
-            (&[7, 1, 5], frozen(Some(5), false)),
-            (&[7, 1, 5, 1], frozen(Some(5), true)),
-        ] {
-            assert_eq!(
-                decode_canonical_body::<TestFrozen>(stored).unwrap(),
-                value,
-                "{stored:?}"
-            );
-        }
-        // The frozen fields and a region together.
-        let with_region = [7, 0, 1, 2, 2, 0];
-        let read = decode_canonical_body::<TestFrozen>(&with_region).unwrap();
-        assert!(read.second);
-        assert_eq!(encode_canonical_body(&read).unwrap(), with_region);
+        // The empty region is left off the encoding, and read back as empty.
+        assert_eq!(encode_canonical_body(&value).unwrap(), [7]);
+        assert_eq!(decode_canonical_body::<TestV1>(&[7]).unwrap(), value);
         // An empty region written out, and a body cut inside its core, are refused.
         assert!(matches!(
-            decode_canonical_body::<TestFrozen>(&[7, 0, 0, 0]),
+            decode_canonical_body::<TestV1>(&[7, 0]),
             Err(CanonicalWireError::NonCanonical)
         ));
         assert!(matches!(
-            decode_canonical_body::<TestFrozen>(&[]),
+            decode_canonical_body::<TestV1>(&[]),
             Err(CanonicalWireError::Decode(_))
         ));
     }

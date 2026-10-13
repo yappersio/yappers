@@ -102,8 +102,7 @@ pub struct ProfileSet {
     pub display_name: ProfileDisplayName,
     pub about: Option<ProfileText>,
     pub status: Option<ProfileText>,
-    /// `None` shows the default banner. A frozen tail field (P-FORWARD-COMPAT D5): always
-    /// encoded, and read as `None` from a body stored before it.
+    /// `None` shows the default banner.
     pub banner: Option<ProfileBannerKey>,
     pub ext: ProfileSetExt,
 }
@@ -258,8 +257,6 @@ impl CanonicalBody for ProfileSet {
     const BODY_NAME: &'static str = "profile-set-v1";
     const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
     const MAX_EXTENSION_BYTES: usize = PROFILE_EXTENSION_BYTES;
-    // `banner`.
-    const FROZEN_TAIL_FIELDS: usize = 1;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
