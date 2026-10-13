@@ -74,6 +74,16 @@ impl MaintenanceRounds {
     pub(super) fn clear_proposals(&mut self) {
         self.proposed.clear();
     }
+    #[cfg(any(test, feature = "scale-lab"))]
+    pub(super) fn round_count(&self) -> usize {
+        self.rooms.len()
+    }
+    #[cfg(any(test, feature = "scale-lab"))]
+    pub(super) fn attempts(&self, room: RoomId) -> usize {
+        self.rooms
+            .get(&room)
+            .map_or(0, |round| round.attempted.len())
+    }
     pub(super) fn contains(&self, room: RoomId) -> bool {
         self.rooms.contains_key(&room)
     }
