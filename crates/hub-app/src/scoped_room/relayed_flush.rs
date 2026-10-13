@@ -107,11 +107,16 @@ async fn flush(app: &Arc<HubApp>) {
 
 /// SP-4: publishes how many of `app`'s relayed commits are on disk now --
 /// after the store opened its database again (SW-16), once the runtime let
-/// go of what it kept of the lost commits.
+/// go of what it kept of the lost commits and the presence books stored
+/// again what they hold.
 pub(super) fn publish_durable(app: &HubApp) {
     let counts = app.store().relayed_commit_counts();
-    app.scoped_room_runtime
-        .forget_what_a_store_reopen_lost(counts.epoch);
+    if app
+        .scoped_room_runtime
+        .forget_what_a_store_reopen_lost(counts.epoch)
+    {
+        super::space_presence::store_reopened(app);
+    }
     app.scoped_room_runtime
         .publish_relayed_durable(counts.durable);
 }

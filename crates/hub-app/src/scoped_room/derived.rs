@@ -1238,6 +1238,15 @@ impl EpochKeyFailures {
         })
     }
 
+    /// SW-16: the store opened its database again in place, from the disk;
+    /// every epoch is tried again against what the store holds now.
+    pub(super) fn forget_what_the_store_lost(&self) {
+        self.failed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
     /// Records that `grants`, the key-grant rows of `epoch` that count under
     /// `state`, all failed.
     fn record(&self, epoch: ChannelKeyEpochId, state: &Arc<GovernanceState>, grants: Vec<Vec<u8>>) {

@@ -970,6 +970,78 @@ async fn a_restarted_device_keeps_a_tombstone_and_refuses_older_evidence() {
     from_other.stop().await;
 }
 
+/// SW-16: has `account`'s store open its database again in place, as after a
+/// disk that was full for a moment: a write that waits for the disk fails,
+/// and the next store use opens the file again as the last durable commit
+/// left it.
+fn reopen_after_a_full_disk(account: &TestAccount, room_id: RoomId) {
+    let store = account.app.store();
+    let reopens = store.database_reopens();
+    store.set_disk_full_for_test(true);
+    assert!(
+        store.sync_room_scoped_last_seen().is_err(),
+        "the disk is full"
+    );
+    store.set_disk_full_for_test(false);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while store.database_reopens() == reopens {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the database never opened again: {:?}",
+            store.database_reopen_error()
+        );
+        let _ = store.room_scoped_last_seen(room_id);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// SW-16: a reopen of the store's database after an I/O error loses the
+/// last seen and tombstones not on disk yet -- modeled here by erasing a
+/// member's tombstone and putting that on disk before the reopen. The
+/// Space's book still holds the tombstone, and stores it again once the
+/// reopen is handled, waiting for the disk, so the hiding outlives the
+/// reopen and a restart after it.
+#[tokio::test(start_paused = true)]
+async fn a_store_reopen_has_the_book_store_its_tombstones_again() {
+    let owner = TestAccount::create("sw16-tombstone-owner").await;
+    let hider = TestAccount::create("sw16-tombstone-hider").await;
+    let room_id = space_with_members(&owner, &[&hider], 1_000);
+    let hider_id = hider.account_id();
+
+    let network = MemoryNetwork::new();
+    let mut from_hider = ManualPeer::connect(&network, &hider, &owner, room_id, (94, 95)).await;
+    let created_at_ms = presence_now_ms() - 5;
+    let online = signed_state(&hider, room_id, 1, PresenceFlags::NONE, created_at_ms);
+    from_hider
+        .start(presence_states(room_id, vec![online]))
+        .await;
+    let flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
+    let hidden = signed_state(&hider, room_id, 2, flags, created_at_ms + 1);
+    from_hider
+        .write(presence_states(room_id, vec![hidden.clone()]))
+        .await;
+    let tombstone = || stored_row(&owner, room_id, hider_id).is_some_and(|row| row.state == hidden);
+    assert!(
+        eventually(LIVE_BOUND, tombstone).await,
+        "the tombstone was never stored"
+    );
+    from_hider.stop().await;
+
+    let store = owner.app.store();
+    store
+        .delete_room_scoped_last_seen(room_id, hider_id)
+        .expect("erase the tombstone");
+    store
+        .sync_room_scoped_last_seen()
+        .expect("put the erasure on disk");
+    reopen_after_a_full_disk(&owner, room_id);
+    assert!(!tombstone(), "the store lost the tombstone");
+    super::relayed_flush::publish_durable(&owner.app);
+    assert!(tombstone(), "the book stores its tombstone again");
+    reopen_after_a_full_disk(&owner, room_id);
+    assert!(tombstone(), "the tombstone stored again is on disk");
+}
+
 /// Review findings P-3 and D-3: going offline holds until the session
 /// runtime starts again. A session starting meanwhile announces nothing of
 /// this device, whose own row stays offline; the first session after the
