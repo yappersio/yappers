@@ -3014,7 +3014,10 @@ impl ScopedRoomUseCases {
     /// already answers with that message and commits nothing, so a retry --
     /// after a crash between the commit and the answer, or after an answer
     /// that was lost -- never sends a second message. A receipt for a
-    /// message elsewhere is [`ScopedRoomError::SendRequestMismatch`].
+    /// message elsewhere is [`ScopedRoomError::SendRequestMismatch`]. LOW-2:
+    /// only a request no receipt answers opens this device's writer lane
+    /// ([`Self::ensure_writer_lane`]), so a retry of one that committed
+    /// answers even where the lane could no longer be opened.
     ///
     /// `mentions`, the accounts the mention picker picked, are told of the
     /// message ([`Self::notify_mentions`], best effort) only when this call
@@ -3048,6 +3051,7 @@ impl ScopedRoomUseCases {
         if let Some(receipt) = self.app.store().send_receipt(request.owner, request_id)? {
             return answered(receipt);
         }
+        self.ensure_writer_lane(device, room_id, channel_id, now_ms)?;
         let sent = match self.author_text(
             device,
             room_id,
