@@ -15,6 +15,8 @@ val tauriProperties = Properties().apply {
 
 // Opt-in inspector for emulator measurements; the normal release keeps it disabled.
 val releaseBenchmark = providers.gradleProperty("hubReleaseBenchmark").orNull == "true"
+val hubDistribution = providers.gradleProperty("hubDistribution").orNull ?: "play"
+require(hubDistribution in listOf("direct", "play")) { "hubDistribution must be direct or play" }
 
 // The release key never lives in the repo. YAPPERS_ANDROID_SIGNING names a properties file
 // (storeFile, storePassword, keyAlias, keyPassword), by default
@@ -57,15 +59,19 @@ if (!hasReleaseSigning) {
 android {
     compileSdk = 35
     namespace = "io.yappers.app"
+    sourceSets.getByName("main").java.srcDir("src/$hubDistribution/java")
+    sourceSets.getByName("debug").manifest.srcFile("src/$hubDistribution/AndroidManifest.xml")
+    sourceSets.getByName("release").manifest.srcFile("src/$hubDistribution/AndroidManifest.xml")
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "io.yappers.app"
+        applicationId = providers.gradleProperty("hubUpdaterTestApplicationId").orNull ?: "io.yappers.app"
         minSdk = 26
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 35
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
         buildConfigField("boolean", "HUB_RELEASE_BENCHMARK", releaseBenchmark.toString())
+        buildConfigField("String", "HUB_DISTRIBUTION", "\"$hubDistribution\"")
     }
     signingConfigs {
         if (hasReleaseSigning) {
