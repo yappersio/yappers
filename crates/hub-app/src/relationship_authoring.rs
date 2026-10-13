@@ -260,7 +260,11 @@ impl<'app> FriendRequestAuthoring<'app> {
         let _ = self
             .app
             .publish_state_invalidation(local_account, [crate::StateInvalidationScope::Activity]);
-        let checkpoint = self.app.rebuild_account_view(local_account)?;
+        let checkpoint = self
+            .app
+            .account_view_after_write(local_account)?
+            .checkpoint()
+            .clone();
         require_contact_state(
             &checkpoint,
             peer_account,
@@ -337,7 +341,11 @@ impl<'app> FriendRequestAuthoring<'app> {
             created_at_ms,
             entropy,
         )?;
-        let checkpoint = self.app.rebuild_account_view(local_account)?;
+        let checkpoint = self
+            .app
+            .account_view_after_write(local_account)?
+            .checkpoint()
+            .clone();
         require_contact_state(
             &checkpoint,
             peer_account,
@@ -436,7 +444,7 @@ impl<'app> FriendRequestAuthoring<'app> {
                 delivery,
             });
         }
-        self.app.rebuild_account_view(local_account)?;
+        self.app.account_view_after_write(local_account)?;
         self.app
             .notify_peer_account_state_changed(local_account, peer_account);
         Ok(ended)
@@ -586,7 +594,9 @@ impl<'app> FriendRequestAuthoring<'app> {
         peer: AccountId,
         events: &[SignedRelationshipEvent],
     ) -> Result<Option<AuthoredFriendRequest>, AcceptFriendRequestError> {
-        let checkpoint = self.app.rebuild_account_view(local)?;
+        let checkpoint = self
+            .app
+            .behind_relationship_publications(local, || self.app.rebuild_account_view(local))?;
         let Some(contact) = checkpoint
             .snapshot
             .id_body
@@ -753,7 +763,9 @@ impl<'app> FriendRequestAuthoring<'app> {
         now_ms: u64,
     ) -> Result<hub_store::PreparedRelationshipGrowthAdmission, AcceptFriendRequestError> {
         for attempt in 0..2 {
-            let (view, receipt) = self.app.action_projection(local)?;
+            let (view, receipt) = self
+                .app
+                .behind_relationship_publications(local, || self.app.action_projection(local))?;
             match self
                 .app
                 .store()

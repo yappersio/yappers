@@ -274,7 +274,7 @@ impl<'app> RelationshipPublicationRecovery<'app> {
                 self.reconcile_staged(candidate)
             }
             Some(RelationshipPublicationState::PUBLISHED) => {
-                let published = finalize_account_view(store, local_account, packet_id)?;
+                let published = finalize_account_view(self.app, local_account, packet_id)?;
                 self.app
                     .remember_network_route_projection(published.projection, published.receipt);
                 reconcile_peer_retirement(self.app, local_account, published.peer)?;
@@ -351,7 +351,7 @@ impl<'app> RelationshipPublicationRecovery<'app> {
             ) {
             Ok(_) => {
                 let published = finalize_account_view(
-                    store,
+                    self.app,
                     candidate.marker.local_account,
                     candidate.marker.packet_id,
                 )?;
@@ -404,7 +404,7 @@ pub(crate) fn publish_staged_relationship(
         else {
             return Ok(None);
         };
-        let projection = finalize_account_view(store, local_account, packet_id)?;
+        let projection = finalize_account_view(app, local_account, packet_id)?;
         app.remember_network_route_projection(projection.projection, projection.receipt);
         reconcile_peer_retirement(
             app,
@@ -451,7 +451,7 @@ pub(crate) fn publish_staged_relationship(
             &growth,
         )
         .map_err(RelationshipPublicationError::from)?;
-    let projection = finalize_account_view(store, local_account, packet_id)?;
+    let projection = finalize_account_view(app, local_account, packet_id)?;
     app.remember_network_route_projection(projection.projection, projection.receipt);
     reconcile_peer_retirement(
         app,
@@ -622,6 +622,8 @@ fn terminate_with_hold(
         .relationships()
         .terminate_publication_with_hold(marker, RelationshipPeerHoldReason::AUTHORITY_CHANGED)?
     {
+        // The hold closed the publication's gate.
+        app.relationship_publication_settlement.notify();
         let projection = reconcile_rebuilt_checkpoint(store, marker.local_account)?;
         app.remember_network_route_projection(projection.0, projection.1);
         app.notify_peer_account_state_changed(marker.local_account, peer);
@@ -656,11 +658,15 @@ struct PublishedRouteProjection {
     receipt: hub_store::PublishedAccountViewReceipt,
 }
 
+/// Publishes the account view of `packet_id`'s publication, which closes its gate; a friend
+/// operation waiting on that gate reads the view again
+/// (`crate::relationship_publication_settlement`).
 fn finalize_account_view(
-    store: &Store,
+    app: &crate::HubApp,
     local_account: AccountId,
     packet_id: PacketId,
 ) -> Result<PublishedRouteProjection, RelationshipPublicationError> {
+    let store = app.store();
     let published = store
         .relationships()
         .load_published_publication(local_account, packet_id)?
@@ -673,6 +679,7 @@ fn finalize_account_view(
     let receipt = store
         .account_views()
         .publish_validated_checkpoint_with_receipt(&prepared.evidence, &prepared.checkpoint)?;
+    app.relationship_publication_settlement.notify();
     Ok(PublishedRouteProjection {
         receipt,
         projection: prepared.checkpoint,
