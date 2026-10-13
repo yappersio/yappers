@@ -1866,6 +1866,10 @@ enum LoopStep {
     /// Plan slice S44e: topics the peer may read now and could not before
     /// (`gossip::PeerTopicsWatch`).
     TopicsGained(BTreeSet<RoomScopeId>),
+    /// SR-A1: the room gave a topic pull's claim back
+    /// ([`RepairSession::claims_returned`]); `false` once the room's sender
+    /// is gone.
+    ClaimsReturned(bool),
 }
 
 /// Runs the ordinary sync loop to completion over an already-established
@@ -2081,6 +2085,11 @@ async fn run_scoped_sync_loop_body(
     // session starts -- a device joining a Space starts this session before
     // it holds the Space's state, so its peer reads nothing there yet.
     let mut peer_topics = gossip.watch_peer_topics();
+    // SR-A1: the claims the room gives back, at which the heads this session
+    // parked behind another session's pull go ahead -- a pull cut short by
+    // its session's end included, which no frame of this one tells of.
+    let mut claims_returned = repair.claims_returned();
+    let mut claims_open = true;
     // Plan slice V4: the states of every voice channel both sides read.
     voice.request_channels(queue)?;
     // Plan slice S44e: this device's presence state, and a request for the
@@ -2212,6 +2221,11 @@ async fn run_scoped_sync_loop_body(
                 // Never ready once its watch's sender is gone, which the
                 // watch itself keeps alive, so this arm cannot spin.
                 gained = peer_topics.gained() => LoopStep::TopicsGained(gained),
+                // Disabled once its sender is gone, so a closed watch cannot
+                // spin the loop.
+                returned = claims_returned.changed(), if claims_open => {
+                    LoopStep::ClaimsReturned(returned.is_ok())
+                }
                 // Fair work selection: continuously ready peer frames cannot
                 // starve topic access gains or caller permit commands. Terminal
                 // cancellation/link/writer failures retain outer priority.
@@ -2438,6 +2452,11 @@ async fn run_scoped_sync_loop_body(
                 // holds nothing of them.
                 open_gained_topics(app, room_id, queue, gossip, &mut peer, &gained)?;
                 advance_pulls(app, room_id, queue, &repair, &mut peer)?;
+            }
+            LoopStep::ClaimsReturned(open) => {
+                claims_open = open;
+                advance_pulls(app, room_id, queue, &repair, &mut peer)?;
+                release_parked_heads(app, gossip, &repair, &mut peer)?;
             }
         }
         let before = peer.opening.status();

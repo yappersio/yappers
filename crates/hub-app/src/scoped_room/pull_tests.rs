@@ -1041,6 +1041,199 @@ async fn a_newcomer_pulls_its_channel_in_windows_over_the_join_session() {
     }
 }
 
+/// Every writer lane of `channels` that `holder` holds, with its tip there.
+fn lane_tips(
+    holder: &TestAccount,
+    room_id: RoomId,
+    channels: &[RoomChannelId],
+    authors: &[AccountId],
+) -> Vec<(RoomScopeId, (u64, RoomOperationId))> {
+    let mut tips = Vec::new();
+    for channel_id in channels {
+        for author in authors {
+            let lane = derive_room_scope_id(&lane_scope(holder, room_id, *channel_id, *author))
+                .expect("the lane's scope id");
+            tips.push((lane, lane_tip(holder, lane).expect("the lane has a tip")));
+        }
+    }
+    tips
+}
+
+/// Joiner visibility (chaos swarm 2026-10-13, s7): a newcomer's join session
+/// ends while its topic pulls run -- a double dial resolved against it -- and
+/// the sessions it opened with two other members meanwhile, which left the
+/// channels to that pull and parked the heads they were shown behind it, ask
+/// for the rest the moment the pull's claim comes back: well within one
+/// anti-entropy interval, though no frame reaches them in the meantime.
+#[tokio::test(start_paused = true)]
+async fn the_other_sessions_finish_what_a_cut_join_session_pulled() {
+    const MESSAGES: u64 = 200;
+    let owner = TestAccount::create("joinvis-owner").await;
+    let first_member = TestAccount::create("joinvis-first").await;
+    let second_member = TestAccount::create("joinvis-second").await;
+    let newcomer = TestAccount::create("joinvis-newcomer").await;
+    let members = [&first_member, &second_member];
+    let (room_id, first) = join_space_with_members(&owner, &members, 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let second = rooms
+        .create_channel(&owner.device, room_id, "second", 1_500)
+        .expect("create the second channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, second, 1_510)
+        .expect("open the owner's second lane");
+    for (index, member) in members.iter().enumerate() {
+        rooms
+            .grant_channel_access(
+                &owner.device,
+                room_id,
+                second,
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: membership(&owner, room_id, member.account_id()),
+                },
+                RoomChannelAccessMode::READ_WRITE,
+                1_520 + index as u64,
+            )
+            .expect("grant the second channel");
+    }
+    let channels = [first, second];
+    // The members take the Space, the channels and the owner's lanes, which
+    // seal them the channels' epoch keys.
+    for member in members {
+        import_scope(&owner, member, room_id, authoring::space_scope(room_id));
+        for channel_id in channels {
+            import_scope(
+                &owner,
+                member,
+                room_id,
+                authoring::channel_scope(room_id, channel_id),
+            );
+            import_scope(
+                &owner,
+                member,
+                room_id,
+                lane_scope(&owner, room_id, channel_id, owner.account_id()),
+            );
+        }
+    }
+    let everyone = [&owner, &first_member, &second_member];
+    for (index, author) in everyone.iter().enumerate() {
+        let author_rooms = author.app.scoped_rooms();
+        for channel_id in channels {
+            author_rooms
+                .ensure_writer_lane(&author.device, room_id, channel_id, 1_600 + index as u64)
+                .expect("open the author's lane");
+            for message in 0..MESSAGES {
+                author_rooms
+                    .send_text(
+                        &author.device,
+                        room_id,
+                        channel_id,
+                        &format!("{index} {message}"),
+                        3_000 + message * 10_000 + index as u64,
+                    )
+                    .expect("the author sends");
+            }
+        }
+    }
+    let ticket = rooms
+        .invite(&owner.device, room_id, newcomer.account_id(), 1_900)
+        .expect("invite the newcomer");
+    // Every member holds every lane: what the join session leaves out, the
+    // newcomer's other sessions can bring.
+    let share_lanes = || {
+        for author in everyone {
+            for holder in everyone {
+                if author.account_id() == holder.account_id() {
+                    continue;
+                }
+                for channel_id in channels {
+                    import_scope(
+                        author,
+                        holder,
+                        room_id,
+                        lane_scope(author, room_id, channel_id, author.account_id()),
+                    );
+                }
+            }
+        }
+    };
+    share_lanes();
+
+    // A slow reader, so the join session's pulls run for seconds.
+    let network = MemoryNetwork::new().with_link_delay(Duration::from_millis(40));
+    network.throttle_reads(newcomer.endpoint_id(), 200_000);
+    let (join_session, owner_join_session) =
+        join_over_session(&network, &newcomer, &owner, room_id, &ticket, (50, 51)).await;
+    // The members learn of the join, and of the epoch keys the owner sealed
+    // the newcomer with it, as gossip would bring them.
+    for member in members {
+        import_scope(&owner, member, room_id, authoring::space_scope(room_id));
+    }
+    share_lanes();
+    let ((first_session, first_member_session), (second_session, second_member_session)) = tokio::join!(
+        session_with_owner(&network, &newcomer, &first_member, room_id, (52, 53)),
+        session_with_owner(&network, &newcomer, &second_member, room_id, (54, 55)),
+    );
+    let authors: Vec<AccountId> = everyone
+        .iter()
+        .map(|account| account.account_id())
+        .collect();
+    let tips = lane_tips(&owner, room_id, &channels, &authors);
+    let positions = |account: &TestAccount| {
+        tips.iter()
+            .map(|(lane, _)| lane_tip(account, *lane).map_or(0, |tip| tip.0))
+            .sum::<u64>()
+    };
+    let all: u64 = tips.iter().map(|(_, tip)| tip.0).sum();
+    // The cut: three quarters of the channels' positions arrived.
+    assert!(
+        until(
+            || positions(&newcomer) * 4 >= all * 3,
+            &[&join_session, &owner_join_session]
+        )
+        .await,
+        "the join session never brought most of the channels"
+    );
+    assert!(
+        positions(&newcomer) < all,
+        "the join session was cut before it brought every lane"
+    );
+    let _ = join_session.stop().await;
+    let _ = owner_join_session.stop().await;
+    let cut_at = tokio::time::Instant::now();
+
+    let sessions = [
+        &first_session,
+        &first_member_session,
+        &second_session,
+        &second_member_session,
+    ];
+    assert!(
+        until(
+            || tips
+                .iter()
+                .all(|(lane, tip)| holds(&newcomer, *lane, tip.1)),
+            &sessions
+        )
+        .await,
+        "the newcomer never held every lane"
+    );
+    let took = cut_at.elapsed();
+    assert!(
+        took < sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL / 3,
+        "the other sessions finished the cut pulls only after {took:?}"
+    );
+    for session in [
+        first_session,
+        first_member_session,
+        second_session,
+        second_member_session,
+    ] {
+        let _ = session.stop().await;
+    }
+}
+
 /// Design test 10 (ADR 0055 plan slice S46g): `owner` sends `messages`
 /// messages in a channel a member reads and holds nothing of; one session
 /// later the member holds every one, pulled in windows of at most 256

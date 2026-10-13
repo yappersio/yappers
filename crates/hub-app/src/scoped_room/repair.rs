@@ -74,7 +74,12 @@
 //! topic go ahead, and another session may pull it instead. How much a
 //! window brings does not matter, so a slow pull of large operations keeps
 //! its claim, and while the room's pending buffer takes nothing no claim
-//! ages ([`RepairSession::pull_paused`]).
+//! ages ([`RepairSession::pull_paused`]). Every claim given back -- a pull
+//! that ended, or one whose session ended with it running, as a double
+//! dial's losing link does -- tells the room's sessions at once
+//! ([`RepairSession::claims_returned`]): the heads they parked behind it go
+//! ahead then, not at their next frame or anti-entropy round, which a quiet
+//! session sees only an interval later.
 //!
 //! ## Bounds
 //!
@@ -112,7 +117,10 @@ use hub_core::{
     room_scoped_session::{RoomScopedNotHeld, derive_room_scoped_gossip_topic},
 };
 use hub_store::{LANE_CHAIN_KEY_BYTES, Store, lane_chain_key};
-use tokio::{sync::Notify, time::Instant};
+use tokio::{
+    sync::{Notify, watch},
+    time::Instant,
+};
 
 use super::{
     ScopedRoomError,
@@ -260,6 +268,29 @@ fn reorder_grace(srtt: Option<Duration>) -> Duration {
 enum RepairKey {
     Lane([u8; LANE_CHAIN_KEY_BYTES]),
     Operation(RoomOperationId),
+}
+
+impl RepairKey {
+    /// What it repairs, as the log lines name it.
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Lane(_) => "lane",
+            Self::Operation(_) => "operation",
+        }
+    }
+}
+
+/// An id as the log lines name it: its first four bytes in hexadecimal, as
+/// `crate::latency_trace::Short` writes them, or `-` for none.
+struct ShortId<'a>(Option<&'a [u8; 32]>);
+
+impl std::fmt::Display for ShortId<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(id) => crate::latency_trace::Short(id).fmt(formatter),
+            None => formatter.write_str("-"),
+        }
+    }
 }
 
 /// One writer-lane chain: its lane's scope id, the author's device and that
@@ -689,11 +720,12 @@ impl RepairPeer {
     }
 }
 
-/// One repair given up: when, and the peers whose sessions its requests
-/// made no progress on.
+/// One repair given up: when, the peers whose sessions its requests made no
+/// progress on, and how many wants its hold has kept shut since.
 struct Abandoned {
     since: Instant,
     failed: BTreeSet<AccountId>,
+    refused: u32,
 }
 
 /// One topic pull's claim: the session pulling, how many of its windows are
@@ -770,6 +802,9 @@ pub(super) enum PullClaim {
 struct RepairState {
     #[cfg(feature = "scale-lab")]
     lab_reported: std::cell::RefCell<BTreeSet<(SessionKey, RoomOperationId)>>,
+    /// The room, which its log lines name; `None` for a state a unit test
+    /// builds alone.
+    room_id: Option<RoomId>,
     sessions: BTreeMap<SessionKey, RepairPeer>,
     next_session: SessionKey,
     repairs: BTreeMap<RepairKey, Repair>,
@@ -790,6 +825,9 @@ struct RepairState {
     operations: u64,
     /// The topics pulled, each by one session.
     pulls: BTreeMap<RoomScopeId, PullHold>,
+    /// A claim of `pulls` was given back since the state was last changed:
+    /// the room's sessions must hear of it.
+    returned: bool,
     /// A driver task runs.
     driver: bool,
     /// The deadline the driver sleeps until, as it last looked.
@@ -806,6 +844,11 @@ fn queue_place(repair: &Repair) -> (bool, u64) {
 }
 
 impl RepairState {
+    /// The room, as the log lines name it.
+    fn room_label(&self) -> ShortId<'_> {
+        ShortId(self.room_id.as_ref().map(RoomId::as_bytes))
+    }
+
     /// Notes a deadline at `at`, waking the driver when it sleeps longer.
     fn arm(&mut self, at: Instant) {
         if self.armed.is_none_or(|armed| at < armed) {
@@ -868,10 +911,30 @@ impl RepairState {
             }
         }
         if self.holds(key, now, advertisers) {
+            if let Some(abandoned) = self.abandoned.get_mut(key) {
+                abandoned.refused = abandoned.refused.saturating_add(1);
+            }
             return true;
         }
-        self.abandoned.remove(key);
+        self.lift(key, now, "advertised");
         false
+    }
+
+    /// Forgets that `key` was given up, `why` it may open again, logging how
+    /// long its hold lasted and how many wants it kept shut: joiner
+    /// visibility (2026-10-13) showed history held back for minutes where
+    /// nothing told whether a hold did it.
+    fn lift(&mut self, key: &RepairKey, now: Instant, why: &'static str) {
+        if let Some(abandoned) = self.abandoned.remove(key) {
+            tracing::info!(
+                room = %self.room_label(),
+                kind = key.kind(),
+                why,
+                held_ms = now.saturating_duration_since(abandoned.since).as_millis(),
+                refused = abandoned.refused,
+                "scoped repair: a repair given up may open again"
+            );
+        }
     }
 
     /// The sessions whose peer is `origin`.
@@ -968,26 +1031,35 @@ impl RepairState {
     /// Gives `key`'s repair up, holding it back from opening again with the
     /// peers that failed it ([`Self::holds`]).
     fn abandon(&mut self, key: RepairKey, now: Instant) {
-        match key {
-            RepairKey::Lane(chain) => tracing::debug!(
-                ?chain,
-                "scoped repair: giving a chain's range up, no peer brought it"
-            ),
-            RepairKey::Operation(operation) => tracing::debug!(
-                ?operation,
-                "scoped repair: giving an operation up, no peer brought it"
-            ),
-        }
         let Some(repair) = self.remove(&key) else {
             return;
         };
-        let failed = repair
+        let failed: BTreeSet<AccountId> = repair
             .failed
             .iter()
             .filter_map(|session| self.sessions.get(session))
             .map(|session| session.peer)
             .collect();
-        self.abandoned.insert(key, Abandoned { since: now, failed });
+        // Joiner visibility (2026-10-13): a repair given up holds its gap shut
+        // against the peers that failed it (`Self::holds`), which nothing at
+        // info level told before.
+        tracing::info!(
+            room = %self.room_label(),
+            kind = key.kind(),
+            topic = %ShortId(repair.topic.as_ref().map(RoomScopeId::as_bytes)),
+            attempts = repair.attempts,
+            failed_peers = failed.len(),
+            sessions = self.sessions.len(),
+            "scoped repair: giving a repair up, no peer brought it"
+        );
+        self.abandoned.insert(
+            key,
+            Abandoned {
+                since: now,
+                failed,
+                refused: 0,
+            },
+        );
         #[cfg(feature = "swarm-hooks")]
         if crate::swarm_hooks::sync_trace_enabled() {
             let context = self
@@ -1334,9 +1406,11 @@ impl RepairState {
         let mut closed = Vec::new();
         let mut moved = BTreeSet::new();
         for (chain, seq, operation_id) in positions {
-            self.abandoned.remove(&RepairKey::Operation(*operation_id));
-            if let Some(chain) = chain {
-                self.abandoned.remove(&RepairKey::Lane(*chain));
+            if !self.abandoned.is_empty() {
+                self.lift(&RepairKey::Operation(*operation_id), now, "admitted");
+                if let Some(chain) = chain {
+                    self.lift(&RepairKey::Lane(*chain), now, "progressed");
+                }
             }
             if let Some(key @ RepairKey::Operation(_)) = self.named.get(operation_id).copied() {
                 closed.push(key);
@@ -1533,7 +1607,21 @@ impl RepairState {
     /// `session` ended: its requests in flight wait for another session,
     /// nothing counted against them, and its pulls end.
     fn leave(&mut self, now: Instant, session: SessionKey) {
+        let claims = self.pulls.len();
         self.pulls.retain(|_, hold| hold.session != session);
+        if self.pulls.len() < claims {
+            self.returned = true;
+            // Joiner visibility (2026-10-13): a pull cut short by its
+            // session's end -- a double dial's losing link, say -- is what the
+            // room's other sessions then take on.
+            tracing::info!(
+                room = %self.room_label(),
+                pulls = claims - self.pulls.len(),
+                sessions = self.sessions.len().saturating_sub(1),
+                "scoped repair: a session ended with topic pulls running; the room's other \
+                 sessions take their topics on"
+            );
+        }
         let flying: Vec<RepairKey> = self
             .repairs
             .iter()
@@ -2058,8 +2146,10 @@ impl RepairState {
     /// room runs its most pulls; stale claims ([`PullHold::is_stale`]) go
     /// first.
     fn claim_pull(&mut self, session: SessionKey, topic: RoomScopeId, now: Instant) -> PullClaim {
+        let claims = self.pulls.len();
         self.pulls
             .retain(|_, hold| !hold.is_stale(now, &self.sessions));
+        self.returned |= self.pulls.len() < claims;
         match self.pulls.get(&topic) {
             Some(hold) if hold.session == session => PullClaim::Granted,
             Some(_) => PullClaim::Elsewhere,
@@ -2096,29 +2186,51 @@ struct WantFrame {
     keys: Vec<(RepairKey, (u64, u64))>,
 }
 
-/// One room's [`RepairState`], and the notification its driver waits on.
-#[derive(Default)]
+/// One room's [`RepairState`], the notification its driver waits on, and how
+/// many topic pull claims were given back, which the room's sessions follow
+/// ([`RepairSession::claims_returned`]).
 struct RoomRepairs {
     state: Mutex<RepairState>,
     wake: Notify,
+    returned: watch::Sender<u64>,
 }
 
 impl RoomRepairs {
+    fn new(room_id: RoomId) -> Self {
+        Self {
+            state: Mutex::new(RepairState {
+                room_id: Some(room_id),
+                ..RepairState::default()
+            }),
+            wake: Notify::new(),
+            returned: watch::Sender::new(0),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, RepairState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Runs `change` over the state now, then wakes the driver when the
-    /// change set a deadline earlier than it sleeps until.
+    /// change set a deadline earlier than it sleeps until, and the room's
+    /// sessions when it gave a pull's claim back.
     fn change<R>(&self, change: impl FnOnce(&mut RepairState, Instant) -> R) -> R {
         let now = Instant::now();
-        let (result, wake) = {
+        let (result, wake, returned) = {
             let mut state = self.lock();
             let result = change(&mut state, now);
-            (result, std::mem::take(&mut state.wake))
+            (
+                result,
+                std::mem::take(&mut state.wake),
+                std::mem::take(&mut state.returned),
+            )
         };
         if wake {
             self.wake.notify_one();
+        }
+        if returned {
+            self.returned
+                .send_modify(|count| *count = count.wrapping_add(1));
         }
         result
     }
@@ -2167,7 +2279,11 @@ impl Repairs {
     }
 
     fn room(&self, room_id: RoomId) -> Arc<RoomRepairs> {
-        Arc::clone(self.rooms().entry(room_id).or_default())
+        Arc::clone(
+            self.rooms()
+                .entry(room_id)
+                .or_insert_with(|| Arc::new(RoomRepairs::new(room_id))),
+        )
     }
 
     fn existing(&self, room_id: RoomId) -> Option<Arc<RoomRepairs>> {
@@ -2753,6 +2869,7 @@ impl RepairSession {
             }
             if hold.is_stale(now, &state.sessions) {
                 state.pulls.remove(topic);
+                state.returned = true;
                 return false;
             }
             true
@@ -2810,8 +2927,18 @@ impl RepairSession {
                 .is_some_and(|hold| hold.session == session)
             {
                 state.pulls.remove(topic);
+                state.returned = true;
             }
         });
+    }
+
+    /// Follows the topic pull claims the room gives back from now on -- a
+    /// pull that ended, or one whose session ended with it -- which changes
+    /// at each: the heads this session parked behind another session's pull
+    /// go ahead then ([`Self::pulls_elsewhere`]). Never closes while this
+    /// session lives, which holds the room's sender.
+    pub(super) fn claims_returned(&self) -> watch::Receiver<u64> {
+        self.room.returned.subscribe()
     }
 
     /// The topics other sessions of the room pull now; a stale claim
