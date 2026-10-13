@@ -171,3 +171,24 @@ fn run_before_publication_wait_hook() {
         hook();
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    static BETWEEN_READS_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test-only: runs `hook` once, on this thread, when a friend operation next passes between
+/// two of its reads of the view: an acceptance between its reservation and its read of the
+/// request, a removal between its check for friendships and the removal's own read of them.
+#[cfg(test)]
+pub(crate) fn set_between_reads_hook(hook: Box<dyn FnOnce()>) {
+    BETWEEN_READS_HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(test)]
+pub(crate) fn run_between_reads_hook() {
+    if let Some(hook) = BETWEEN_READS_HOOK.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
+}

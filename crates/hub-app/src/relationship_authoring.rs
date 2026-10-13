@@ -312,6 +312,8 @@ impl<'app> FriendRequestAuthoring<'app> {
         let _slot = self
             .app
             .reserve_friend_action(local_account, peer_account)?;
+        #[cfg(test)]
+        crate::relationship_publication_settlement::run_between_reads_hook();
         let requested_event = self.pending_request(local_account, peer_account, request_id)?;
         let peer_route = self
             .app
@@ -697,12 +699,14 @@ impl<'app> FriendRequestAuthoring<'app> {
         peer_account: AccountId,
         request_id: FriendRequestId,
     ) -> Result<SignedRelationshipEvent, AcceptFriendRequestError> {
-        let checkpoint = self
+        // A relationship publication that began after the reservation leaves the current view
+        // unpublished until it completes, so the request is read once it settles.
+        let (view, _) = self
             .app
-            .store()
-            .account_views()
-            .load_current_checkpoint(local_account)?
-            .ok_or(AcceptFriendRequestError::AccountViewUnavailable)?;
+            .behind_relationship_publications(local_account, || {
+                self.app.action_projection(local_account)
+            })?;
+        let checkpoint = view.checkpoint();
         let contact = checkpoint
             .snapshot
             .id_body
@@ -821,17 +825,17 @@ struct DecisionDraft {
 /// of the pair, in either direction, that no removal on any lane of the pair
 /// names -- read from every lane this device holds that the account view
 /// trusts. A block hides the contact from the local account alone; each of
-/// these the peer still shows as a friendship until a removal ends it.
+/// these the peer still shows as a friendship until a removal ends it. A
+/// relationship publication in flight leaves the current view unpublished
+/// until it completes, so the view is read once it settles.
 pub(crate) fn standing_friendships(
     app: &HubApp,
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<Vec<(RelationshipEventId, FriendRequestId)>, AcceptFriendRequestError> {
-    let checkpoint = app
-        .store()
-        .account_views()
-        .load_current_checkpoint(local_account)?
-        .ok_or(AcceptFriendRequestError::AccountViewUnavailable)?;
+    let (view, _) = app
+        .behind_relationship_publications(local_account, || app.action_projection(local_account))?;
+    let checkpoint = view.checkpoint();
     let mut accepted = BTreeMap::new();
     let mut removed = BTreeSet::new();
     for head in checkpoint.snapshot.id_body.relationship_heads.as_slice() {

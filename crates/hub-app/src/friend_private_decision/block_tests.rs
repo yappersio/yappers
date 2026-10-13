@@ -1138,10 +1138,23 @@ type Finisher = Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>;
 /// When `local`'s next friend operation starts waiting for a publication in flight, the
 /// publication runtime's work finishes `packet`'s publication on another thread.
 fn finish_while_waiting(local: &LocalAccount, packet: hub_core::ids::PacketId) -> Finisher {
-    let app = Arc::clone(&local.app);
-    let account = local.account_id;
     let finisher = Finisher::default();
-    let slot = Arc::clone(&finisher);
+    finish_on_wait(
+        Arc::clone(&local.app),
+        local.account_id,
+        packet,
+        Arc::clone(&finisher),
+    );
+    finisher
+}
+
+/// [`finish_while_waiting`] for `account` on `app`, recording the finishing thread in `slot`.
+fn finish_on_wait(
+    app: Arc<HubApp>,
+    account: AccountId,
+    packet: hub_core::ids::PacketId,
+    slot: Finisher,
+) {
     crate::relationship_publication_settlement::set_before_publication_wait_hook(Box::new(
         move || {
             let thread = std::thread::spawn(move || {
@@ -1155,6 +1168,40 @@ fn finish_while_waiting(local: &LocalAccount, packet: hub_core::ids::PacketId) -
             *slot.lock().unwrap() = Some(thread);
         },
     ));
+}
+
+/// When `local`'s next friend operation passes between two of its reads of the view, `body`
+/// reaches `local` and its publication stays in flight, as [`receive_held`] leaves it; once the
+/// operation waits for it, the publication runtime's work finishes it on another thread.
+fn held_between_reads(
+    local: &LocalAccount,
+    body: FriendControlBody,
+    authority: hub_core::sender_authority::FinalizedArtifactAuthorityEvidence,
+) -> Finisher {
+    let app = Arc::clone(&local.app);
+    let device = Arc::clone(&local.device);
+    let manifest_authority = local.authority.clone();
+    let account = local.account_id;
+    let finisher = Finisher::default();
+    let slot = Arc::clone(&finisher);
+    crate::relationship_publication_settlement::set_between_reads_hook(Box::new(move || {
+        let packet = match &body {
+            FriendControlBody::Request(body) => body.packet.packet_id,
+            FriendControlBody::Decision(body) => body.packet.packet_id,
+        };
+        crate::friend_ingress::fail_next_live_publication(packet);
+        FriendRequestIngress::new_with_authority(Arc::clone(&app), device, manifest_authority)
+            .unwrap()
+            .receive_from_mailbox_with_finalized_authority(body, &authority)
+            .unwrap();
+        assert!(
+            app.rebuild_account_view(account)
+                .unwrap_err()
+                .publication_in_flight(),
+            "the publication holds its gate"
+        );
+        finish_on_wait(app, account, packet, slot);
+    }));
     finisher
 }
 
@@ -1383,6 +1430,109 @@ async fn removing_a_friend_waits_for_another_publication_in_flight() {
     let bob = local_account(BOB_WORDS, "settle-remove-bob", 55).await;
     let carol = local_account(CAROL_WORDS, "settle-remove-carol", 85).await;
     let finisher = friend_while_a_removal_is_in_flight(&alice, &bob, &carol);
+
+    let ended = alice
+        .app
+        .friend_private_decisions()
+        .remove_friend(&alice.device, carol.account_id, 3_100)
+        .unwrap();
+
+    assert_waited(&finisher);
+    assert_eq!(ended.len(), 1, "the friendship with Carol ended");
+    assert_eq!(contact_state(&alice, carol.account_id), None);
+    assert_eq!(contact_state(&alice, bob.account_id), None);
+}
+
+/// Carol's request waits on Alice's device. Alice's acceptance of it reserves its friend slot,
+/// and only then does Bob's acceptance of Alice's own request reach her, its publication still
+/// in flight when the acceptance reads Carol's request: that read waits for the publication
+/// instead of failing on the view it leaves unpublished, and both friendships stand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accepting_waits_for_a_publication_staged_after_its_reservation() {
+    let alice = local_account(ALICE_WORDS, "settle-accept-late-alice", 27).await;
+    let bob = local_account(BOB_WORDS, "settle-accept-late-bob", 57).await;
+    let carol = local_account(CAROL_WORDS, "settle-accept-late-carol", 87).await;
+    let carols = request(&carol, &alice, 1_100, 61);
+    let carol_authority = finalized_authority(&carols.request.authority, &carols.authority_plan);
+    receive_decision(
+        &alice,
+        FriendControlBody::Request(carols.request),
+        &carol_authority,
+    );
+    trust_peer_authority(&alice.app, alice.account_id, &carol.authority);
+
+    let requested = request(&alice, &bob, 1_200, 93);
+    let request_authority =
+        finalized_authority(&requested.request.authority, &requested.authority_plan);
+    receive_decision(
+        &bob,
+        FriendControlBody::Request(requested.request),
+        &request_authority,
+    );
+    trust_peer_authority(&bob.app, bob.account_id, &alice.authority);
+    let accepted = bob
+        .app
+        .friend_authoring()
+        .accept(
+            bob.device.as_ref(),
+            bob.authority.clone(),
+            &bob.card,
+            alice.account_id,
+            requested.request_id,
+            1_500,
+            &mut PatternEntropy(113),
+        )
+        .unwrap();
+    bob.app.rebuild_account_view(bob.account_id).unwrap();
+    trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
+    alice.app.rebuild_account_view(alice.account_id).unwrap();
+    let decision = FriendControlBody::Decision(accepted.decision);
+    let decision_authority = finalized_authority(decision.authority(), &accepted.authority_plan);
+    let finisher = held_between_reads(&alice, decision, decision_authority);
+
+    alice
+        .app
+        .friend_authoring()
+        .accept(
+            alice.device.as_ref(),
+            alice.authority.clone(),
+            &alice.card,
+            carol.account_id,
+            carols.request_id,
+            1_600,
+            &mut PatternEntropy(133),
+        )
+        .unwrap();
+
+    assert_waited(&finisher);
+    for peer in [bob.account_id, carol.account_id] {
+        assert_eq!(
+            contact_state(&alice, peer),
+            Some(AccountContactState::Accepted)
+        );
+    }
+}
+
+/// Alice is friends with Bob and Carol. Her removal of Carol finds that friendship standing,
+/// and only then does Bob's removal of his friendship with her reach her device, its
+/// publication still in flight when the removal reads the friendships it ends: that read
+/// waits for the publication instead of failing on the view it leaves unpublished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_a_friend_waits_for_a_publication_staged_after_its_check() {
+    let alice = local_account(ALICE_WORDS, "settle-remove-late-alice", 29).await;
+    let bob = local_account(BOB_WORDS, "settle-remove-late-bob", 59).await;
+    let carol = local_account(CAROL_WORDS, "settle-remove-late-carol", 89).await;
+    befriend(&alice, &bob, 1_200, 90);
+    befriend(&alice, &carol, 1_600, 120);
+    let removal = bob
+        .app
+        .friend_private_decisions()
+        .remove_friend(&bob.device, alice.account_id, 3_000)
+        .unwrap()
+        .remove(0);
+    let decision = FriendControlBody::Decision(removal.decision);
+    let authority = finalized_authority(decision.authority(), &removal.authority_plan);
+    let finisher = held_between_reads(&alice, decision, authority);
 
     let ended = alice
         .app
