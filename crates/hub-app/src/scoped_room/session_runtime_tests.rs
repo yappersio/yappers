@@ -2758,6 +2758,88 @@ async fn a_full_room_never_takes_the_place_of_a_session_busy_with_content() {
     );
 }
 
+/// SW-18: granted permits keep a session in use for one bounded run. A peer
+/// asking a permit every thirty seconds cannot hold its session out of the
+/// budget and eviction forever: past the run's ceiling its grants keep the
+/// session in use no longer, until it has been out of use for a whole hold.
+#[tokio::test(start_paused = true)]
+async fn repeated_permits_cannot_keep_a_session_in_use_forever() {
+    use super::sync::{SCOPED_SYNC_SERVING_HOLD, SCOPED_SYNC_SERVING_RUN, ServingWindow};
+
+    let serving = ServingWindow::default();
+    let start = tokio::time::Instant::now();
+    let ceiling = start + SCOPED_SYNC_SERVING_RUN;
+    let mut now = start;
+    while now < ceiling {
+        serving.note_grant(now);
+        assert!(serving.in_use(now), "a running transfer keeps its session");
+        now += Duration::from_secs(30);
+    }
+    serving.note_grant(ceiling);
+    assert!(
+        !serving.in_use(ceiling),
+        "a grant past the run's ceiling keeps the session in use no longer"
+    );
+    let rested = ceiling + SCOPED_SYNC_SERVING_HOLD;
+    serving.note_grant(rested - Duration::from_millis(1));
+    assert!(!serving.in_use(rested - Duration::from_millis(1)));
+    serving.note_grant(rested);
+    assert!(
+        serving.in_use(rested),
+        "after a whole hold out of use a new run starts"
+    );
+}
+
+/// SW-18: a session established less than the eviction grace ago keeps its
+/// place in a full room. Any inbound member device -- a short-lived visitor
+/// too -- may claim an extra device's place; without the grace the extra
+/// device that reconnected once one visitor left would give way to the next
+/// at once, one session churned per visit. An older extra device gives way
+/// instead, or the newcomer waits.
+#[tokio::test(start_paused = true)]
+async fn a_full_room_never_takes_the_place_of_a_session_just_established() {
+    use session_runtime::{InboundSlot, Refusal, RoomSessionSlots, SessionPeer};
+
+    let room_id = RoomId::from_bytes([0x81; 32]);
+    let crowded = SessionPeer::Member(AccountId::from_bytes([0x82; 32]));
+    let slots = Arc::new(Mutex::new(RoomSessionSlots::default()));
+    let limit = 2;
+    let start = tokio::time::Instant::now();
+    {
+        let mut guard = slots.lock().unwrap();
+        for marker in 1..=4 {
+            let slot = (room_id, crowded, slot_device(marker));
+            guard.track_for_test(slot, Default::default());
+            guard.note_established_for_test(slot, start);
+        }
+    }
+    let newcomer = (
+        room_id,
+        SessionPeer::Member(AccountId::from_bytes([0x83; 32])),
+    );
+    assert_eq!(
+        InboundSlot::admit(&slots, newcomer, slot_device(0x83), limit, |_| false).err(),
+        Some(Refusal::InUse),
+        "no extra device that has only just connected gives way"
+    );
+
+    slots.lock().unwrap().note_established_for_test(
+        (room_id, crowded, slot_device(2)),
+        start - Duration::from_secs(60),
+    );
+    let (admitted, evict) =
+        InboundSlot::admit(&slots, newcomer, slot_device(0x83), limit, |_| false)
+            .expect("an extra device connected for long enough gives way");
+    assert_eq!(evict, Some((room_id, crowded, slot_device(2))));
+    drop(admitted);
+
+    tokio::time::advance(Duration::from_secs(30)).await;
+    let (_admitted, evict) =
+        InboundSlot::admit(&slots, newcomer, slot_device(0x83), limit, |_| false)
+            .expect("past the grace every extra device may give way");
+    assert_eq!(evict, Some((room_id, crowded, slot_device(4))));
+}
+
 /// Polls until `runtime` reports no live session with `peer` in `room_id`,
 /// the mirror image of [`wait_for_connected_peer`].
 async fn wait_for_no_session_with(

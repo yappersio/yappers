@@ -724,22 +724,51 @@ pub(super) const SCOPED_SYNC_SERVING_HOLD: Duration =
     Duration::from_millis(hub_net::SCOPED_ATTACHMENT_PERMIT_TTL_MS)
         .saturating_add(SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT);
 
+/// SW-18: the longest one run of granted permits keeps a session in use. A
+/// member asking a permit every few seconds would otherwise hold its session
+/// out of the budget, rotation and a full room's eviction forever. A run
+/// ends once the session has been out of use for a whole
+/// [`SCOPED_SYNC_SERVING_HOLD`]; past this ceiling no grant keeps it in use
+/// until then, so the budget may end it. Ten minutes covers a long transfer
+/// at a relay's per-client rate.
+pub(super) const SCOPED_SYNC_SERVING_RUN: Duration = Duration::from_secs(600);
+
 /// SW-18: until when a session serves its peer content -- the end of the
 /// latest [`SCOPED_SYNC_SERVING_HOLD`] after an attachment permit it
-/// granted. The session's own loop marks it; the session runtime reads it
-/// and never ends a session for another one's sake while it is in use.
+/// granted, within its run's [`SCOPED_SYNC_SERVING_RUN`]. The session's own
+/// loop marks it; the session runtime reads it and never ends a session for
+/// another one's sake while it is in use.
 #[derive(Clone, Debug, Default)]
-pub(super) struct ServingWindow(Arc<std::sync::Mutex<Option<tokio::time::Instant>>>);
+pub(super) struct ServingWindow(Arc<std::sync::Mutex<Option<ServingRun>>>);
+
+/// One run of granted permits: when it began and until when it holds.
+#[derive(Clone, Copy, Debug)]
+struct ServingRun {
+    since: tokio::time::Instant,
+    until: tokio::time::Instant,
+}
 
 impl ServingWindow {
     /// Marks the session in use for one more granted permit, from `now`.
     pub(super) fn note_grant(&self, now: tokio::time::Instant) {
-        let until = now + SCOPED_SYNC_SERVING_HOLD;
         let mut held = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *held = Some(held.map_or(until, |held| held.max(until)));
+        let fresh = ServingRun {
+            since: now,
+            until: now + SCOPED_SYNC_SERVING_HOLD,
+        };
+        *held = Some(match *held {
+            // Out of use for a whole hold: a new run begins.
+            Some(run) if now < run.until + SCOPED_SYNC_SERVING_HOLD => ServingRun {
+                since: run.since,
+                until: run
+                    .until
+                    .max(fresh.until.min(run.since + SCOPED_SYNC_SERVING_RUN)),
+            },
+            _ => fresh,
+        });
     }
 
     /// Whether the session still serves content at `now`.
@@ -747,7 +776,7 @@ impl ServingWindow {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some_and(|until| until > now)
+            .is_some_and(|run| run.until > now)
     }
 }
 /// ADR 0055 plan slice S23c2a: hard ceiling on how many attachment-permit
