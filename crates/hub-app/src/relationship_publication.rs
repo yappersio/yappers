@@ -1007,9 +1007,11 @@ enum RecoveryHookPoint {
     AfterGrowthAdmission,
 }
 
+/// One entry per armed (packet, point): tests run in parallel, each with its own packets, so an
+/// arming never replaces another test's hook.
 #[cfg(test)]
 static RECOVERY_BEFORE_PUBLISH_HOOK: std::sync::OnceLock<
-    std::sync::Mutex<Option<(PacketId, RecoveryHookPoint, RecoveryBeforePublishHook)>>,
+    std::sync::Mutex<Vec<(PacketId, RecoveryHookPoint, RecoveryBeforePublishHook)>>,
 > = std::sync::OnceLock::new();
 
 #[cfg(test)]
@@ -1023,29 +1025,29 @@ fn set_recovery_hook(
     point: RecoveryHookPoint,
     hook: RecoveryBeforePublishHook,
 ) {
-    *RECOVERY_BEFORE_PUBLISH_HOOK
-        .get_or_init(|| std::sync::Mutex::new(None))
+    let mut hooks = RECOVERY_BEFORE_PUBLISH_HOOK
+        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
         .lock()
-        .expect("recovery test hook lock") = Some((packet_id, point, hook));
+        .expect("recovery test hook lock");
+    hooks.retain(|(target_packet_id, target_point, _)| {
+        *target_packet_id != packet_id || *target_point != point
+    });
+    hooks.push((packet_id, point, hook));
 }
 
 #[cfg(test)]
 fn run_recovery_hook(packet_id: PacketId, point: RecoveryHookPoint) {
     let hook = {
-        let mut slot = RECOVERY_BEFORE_PUBLISH_HOOK
-            .get_or_init(|| std::sync::Mutex::new(None))
+        let mut hooks = RECOVERY_BEFORE_PUBLISH_HOOK
+            .get_or_init(|| std::sync::Mutex::new(Vec::new()))
             .lock()
             .expect("recovery test hook lock");
-        if slot
-            .as_ref()
-            .is_some_and(|(target_packet_id, target_point, _)| {
+        hooks
+            .iter()
+            .position(|(target_packet_id, target_point, _)| {
                 *target_packet_id == packet_id && *target_point == point
             })
-        {
-            slot.take().map(|(_, _, hook)| hook)
-        } else {
-            None
-        }
+            .map(|index| hooks.swap_remove(index).2)
     };
     if let Some(hook) = hook {
         hook();
