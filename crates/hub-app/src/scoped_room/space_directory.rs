@@ -106,8 +106,8 @@ use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance};
 const MAX_SOURCE_HEAD_RETRIES: usize = 4;
 
 /// The directory fold [`ScopedRoomUseCases::space_directory`] caches, with
-/// the id of the account view current when it was folded, `None` before the
-/// account has one.
+/// the evidence revision it folded and the id of the account view current
+/// then, `None` while the account has none current.
 pub(super) struct CachedSpaceDirectory {
     view_id: Option<AccountViewCheckpointId>,
     evidence_revision: u64,
@@ -240,6 +240,18 @@ pub(crate) fn local_space_directory(
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The directory folds this thread ran, for the cost tests.
+    static DIRECTORY_FOLDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread folded the Space directory from evidence.
+#[cfg(test)]
+pub(super) fn directory_folds_for_test() -> u64 {
+    DIRECTORY_FOLDS.get()
+}
+
 /// The reclaimer is per invocation, so tests can model an ancillary CAS miss
 /// or store error without a global fault hook or affecting another app instance.
 pub(super) fn read_directory_with_reclaimer(
@@ -261,13 +273,14 @@ pub(super) fn read_directory_with_reclaimer(
     {
         let cached = cache.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(cached) = cached.as_ref()
-            && view_id.is_some()
             && cached.view_id == view_id
             && cached.evidence_revision == evidence_revision
         {
             return Ok(Arc::clone(&cached.directory));
         }
     }
+    #[cfg(test)]
+    DIRECTORY_FOLDS.set(DIRECTORY_FOLDS.get() + 1);
     // The account's cached authority, when its governance is the stored
     // one, spares the fold validating it again. SW-23: a read, so a
     // relationship publication in flight never refuses it.
@@ -303,18 +316,18 @@ pub(super) fn read_directory_with_reclaimer(
         );
     }
     let mut cached = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    // No current checkpoint means no stable cache identity: evidence can
-    // change again while a publication gate holds, with view_id still None.
-    // Deferred cleanup also remains uncached so a later read retries it.
-    *cached = if reclaimed {
-        view_id.map(|view_id| CachedSpaceDirectory {
-            view_id: Some(view_id),
-            evidence_revision,
-            directory: Arc::clone(&directory),
-        })
-    } else {
-        None
-    };
+    // The evidence revision moves with every write the fold reads (a
+    // publication gate's included), so with or without a current checkpoint
+    // it names the evidence folded here: a stale view folds once per
+    // revision, not once per read. The checkpoint id stays in the key only
+    // because LEFT cleanup needs one: the first read after a checkpoint is
+    // published misses this entry and runs it. Deferred cleanup remains
+    // uncached so a later read retries it.
+    *cached = (reclaimed || view_id.is_none()).then(|| CachedSpaceDirectory {
+        view_id,
+        evidence_revision,
+        directory: Arc::clone(&directory),
+    });
     Ok(directory)
 }
 
@@ -377,10 +390,10 @@ pub(super) fn read_hint_admission(app: &HubApp, room_id: RoomId) -> ReadHintAdmi
 impl ScopedRoomUseCases {
     /// The local account's Space directory fold (ADR 0055 plan slice S37c):
     /// its live incarnations, and which ones a `LEFT` ended. Folded from the
-    /// account core's evidence, and cached only while a current account
-    /// checkpoint has the same ID. Evidence writes invalidate that
-    /// checkpoint; folds while no checkpoint is current are never cached.
-    /// Refused with
+    /// account core's evidence, and cached while the account's evidence
+    /// revision and current checkpoint ID (or the lack of one) stay the same.
+    /// Every evidence write moves the revision, so a stale view folds once
+    /// per write, not once per read. Refused with
     /// [`ScopedRoomError::SpaceDirectoryUnavailable`] when the account view
     /// cannot be read or folded. `pub(crate)` for account sync, which tells
     /// the Space list when a synced record changed the directory.
