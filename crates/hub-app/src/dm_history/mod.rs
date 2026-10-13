@@ -152,8 +152,9 @@ pub enum DmHistoryError {
     Budget,
     #[error("DM history session budget exhausted after durable progress")]
     BudgetExhausted(DmHistorySyncReport),
-    #[error("invalid DM history response or request")]
-    InvalidPage,
+    /// Peer input an honest sibling never sends; the detail names the failed check, no peer data.
+    #[error("invalid DM history response or request: {0}")]
+    InvalidPage(&'static str),
     #[error("DM history log changed during the session")]
     LogChanged,
     #[error("DM history writer stopped")]

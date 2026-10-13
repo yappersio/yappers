@@ -142,7 +142,7 @@ pub(super) async fn run(
         remote.log_id,
     )?;
     if cursor > remote.head_seq {
-        return Err(DmHistoryError::InvalidPage);
+        return Err(DmHistoryError::InvalidPage("hello head behind this cursor"));
     }
     let mut report = DmHistorySyncReport {
         cursor,
@@ -200,11 +200,14 @@ pub(super) async fn run(
                 if want.log_id != log_id {
                     return Err(DmHistoryError::LogChanged);
                 }
-                if want.after_seq > head_seq
-                    || served_final
-                    || served_through.is_some_and(|through| want.after_seq != through)
-                {
-                    return Err(DmHistoryError::InvalidPage);
+                if want.after_seq > head_seq {
+                    return Err(DmHistoryError::InvalidPage("want past the hello head"));
+                }
+                if served_final {
+                    return Err(DmHistoryError::InvalidPage("want after the final page"));
+                }
+                if served_through.is_some_and(|through| want.after_seq != through) {
+                    return Err(DmHistoryError::InvalidPage("want off the served cursor"));
                 }
                 // This next Want confirms that the previous response was admitted remotely.
                 if served_after.is_some_and(|after| want.after_seq > after) {
@@ -243,7 +246,9 @@ pub(super) async fn run(
                 #[cfg(test)]
                 super::tests::before_admit_page(app, report.pages_received);
                 authorization::revalidate(app, identity, device, &context)?;
-                let want = outstanding.take().ok_or(DmHistoryError::InvalidPage)?;
+                let want = outstanding
+                    .take()
+                    .ok_or(DmHistoryError::InvalidPage("page without a want"))?;
                 if report.pages_received >= config.max_pages {
                     return finish_budget(
                         app,
@@ -264,14 +269,14 @@ pub(super) async fn run(
                 // Validate the entire page before any side effect; partial store failures replay.
                 for entry in page.entries.as_slice() {
                     if entry.peer == identity.account_id() {
-                        return Err(DmHistoryError::InvalidPage);
+                        return Err(DmHistoryError::InvalidPage("entry about the own account"));
                     }
                     match entry.decode() {
                         Ok(DecodedDmHistoryEntry::Reaction(reaction)) => {
                             if reaction.reactor != identity.account_id()
                                 && reaction.reactor != entry.peer
                             {
-                                return Err(DmHistoryError::InvalidPage);
+                                return Err(DmHistoryError::InvalidPage("reaction by an outsider"));
                             }
                             // Archive admission authenticates and seals outside
                             // the writer; its atomic pending/group settlement
@@ -364,7 +369,7 @@ pub(super) async fn run(
                     outstanding = Some(next);
                 }
             }
-            _ => return Err(DmHistoryError::InvalidPage),
+            _ => return Err(DmHistoryError::InvalidPage("unexpected frame")),
         }
     }
     drop(writer);
@@ -372,7 +377,7 @@ pub(super) async fn run(
     recv.recv_mut()
         .read_to_end(0)
         .await
-        .map_err(|_| DmHistoryError::InvalidPage)?;
+        .map_err(|_| DmHistoryError::InvalidPage("no stream end after the final pages"))?;
     (&mut task.0).await.map_err(|_| DmHistoryError::Writer)??;
     report.converged = true;
     // The peer finishes its stream after its final page's cursor is durable: it holds this side's
@@ -480,7 +485,7 @@ fn serve_page(
             page.next_seq = entries
                 .last()
                 .map(|entry| entry.seq)
-                .ok_or(DmHistoryError::InvalidPage)?;
+                .ok_or(DmHistoryError::InvalidPage("entry larger than a page"))?;
             break;
         }
         encoded_bytes += row_bytes;
@@ -498,21 +503,29 @@ fn validate_page(
     bytes: usize,
 ) -> Result<(), DmHistoryError> {
     page.validate_shape()?;
-    if bytes > DM_HISTORY_PAGE_BODY_BYTES
-        || page.log_id != want.log_id
-        || page.head_seq != head
-        || page.next_seq < want.after_seq
-        || page.entries.as_slice().len() > usize::from(want.max_entries)
-        || page
-            .entries
-            .as_slice()
-            .iter()
-            .any(|entry| entry.seq <= want.after_seq)
-        || (page.next_seq == want.after_seq && page.next_seq != head)
+    let failed = if bytes > DM_HISTORY_PAGE_BODY_BYTES {
+        "page over the body limit"
+    } else if page.log_id != want.log_id {
+        "page of another log"
+    } else if page.head_seq != head {
+        "page head off the hello head"
+    } else if page.next_seq < want.after_seq {
+        "page cursor behind the want"
+    } else if page.entries.as_slice().len() > usize::from(want.max_entries) {
+        "page over the wanted entries"
+    } else if page
+        .entries
+        .as_slice()
+        .iter()
+        .any(|entry| entry.seq <= want.after_seq)
     {
-        return Err(DmHistoryError::InvalidPage);
-    }
-    Ok(())
+        "page entry at or before the want"
+    } else if page.next_seq == want.after_seq && page.next_seq != head {
+        "empty page short of the head"
+    } else {
+        return Ok(());
+    };
+    Err(DmHistoryError::InvalidPage(failed))
 }
 
 #[cfg(test)]
@@ -593,16 +606,23 @@ mod bounds_tests {
     #[test]
     fn rejects_wrong_log_nonadvancing_cursor_and_oversized_page() {
         let want = want();
+        let failed = |page: &DmHistoryPage, bytes| match validate_page(page, &want, 6, bytes) {
+            Err(DmHistoryError::InvalidPage(check)) => check,
+            result => panic!("expected an invalid page, got {result:?}"),
+        };
         let mut bad = page();
         bad.log_id = [2; 16];
-        assert!(validate_page(&bad, &want, 6, 30).is_err());
+        assert_eq!(failed(&bad, 30), "page of another log");
         let mut bad = page();
         bad.next_seq = 4;
-        assert!(validate_page(&bad, &want, 6, 30).is_err());
+        assert_eq!(failed(&bad, 30), "empty page short of the head");
         let mut bad = page();
         bad.head_seq = 7;
-        assert!(validate_page(&bad, &want, 6, 30).is_err());
-        assert!(validate_page(&page(), &want, 6, DM_HISTORY_PAGE_BODY_BYTES + 1).is_err());
+        assert_eq!(failed(&bad, 30), "page head off the hello head");
+        assert_eq!(
+            failed(&page(), DM_HISTORY_PAGE_BODY_BYTES + 1),
+            "page over the body limit"
+        );
         assert!(validate_page(&page(), &want, 6, 30).is_ok());
     }
 }

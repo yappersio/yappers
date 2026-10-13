@@ -1541,7 +1541,7 @@ async fn reaction_winner_reaches_real_sibling_with_local_sealing_and_durable_cur
             None
         )
         .await,
-        Err(DmHistoryError::InvalidPage)
+        Err(DmHistoryError::InvalidPage(_))
     ));
     assert_eq!(
         fixture.apps[0]
