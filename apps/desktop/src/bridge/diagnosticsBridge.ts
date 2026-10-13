@@ -26,7 +26,7 @@ import {
   U32_MAX,
 } from "./scopedValidation";
 
-export const WORKTREE_STATES = ["clean", "dirty"] as const;
+export const WORKTREE_STATES = ["clean", "dirty", "exported"] as const;
 
 export type WorktreeState = (typeof WORKTREE_STATES)[number];
 

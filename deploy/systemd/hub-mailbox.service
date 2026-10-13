@@ -1,5 +1,5 @@
 [Unit]
-Description=Iroh Hub default mailbox
+Description=Yappers mailbox
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=60s
@@ -7,12 +7,12 @@ StartLimitBurst=3
 
 [Service]
 Type=simple
-User=hub-mailbox
-Group=hub-mailbox
+User=yappers-mailbox
+Group=yappers-mailbox
 UMask=0077
-StateDirectory=iroh-hub-mailbox
+StateDirectory=yappers-mailbox
 StateDirectoryMode=0700
-ExecStart=/opt/iroh-hub/current/hub-mailbox --data-dir /var/lib/iroh-hub-mailbox --health-bind 127.0.0.1:9464 --write-client-config /var/lib/iroh-hub-mailbox/mailbox-client.json --first-contact-work
+ExecStart=/opt/yappers/current/hub-mailbox --data-dir /var/lib/yappers-mailbox --health-bind 127.0.0.1:9464 --write-client-config /var/lib/yappers-mailbox/mailbox-client.json --first-contact-work
 Restart=on-failure
 RestartSec=5s
 KillSignal=SIGINT

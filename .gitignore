@@ -1,5 +1,6 @@
 # Rust build output
 /target/
+/public/THIRD-PARTY-NOTICES.md
 /fuzz/target/
 /fuzz/artifacts/
 /fuzz/coverage/
