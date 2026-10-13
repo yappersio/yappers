@@ -672,13 +672,11 @@ impl AccountNetworkSupervisor {
         let Some(runtime) = self.runtime.as_ref() else {
             return;
         };
-        let refresh_due = (self.refresh_failures > 0)
-            .then(|| Instant::now() + optional_retry_delay(self.refresh_failures));
-        let Some(due) = [refresh_due, runtime.next_optional_retry()]
-            .into_iter()
-            .flatten()
-            .min()
-        else {
+        let Some(due) = next_refresh_due(
+            self.refresh_failures,
+            Instant::now(),
+            runtime.next_optional_retry(),
+        ) else {
             return;
         };
         let account_id = runtime.identity().account_id();
@@ -1480,10 +1478,48 @@ impl AccountNetworkSupervisorError {
     }
 }
 
+/// When the supervisor asks for its next refresh by itself, at `now`: after
+/// a failed refresh, its backoff alone -- a retried optional subsystem is
+/// retried inside that refresh, and asking sooner would only fail again (a
+/// ready restore asks at once, so `min` made a refresh failing before it
+/// could finish the restore retry in a zero-delay loop); otherwise when the
+/// next optional subsystem is due.
+fn next_refresh_due(
+    refresh_failures: u32,
+    now: Instant,
+    optional_retry: Option<Instant>,
+) -> Option<Instant> {
+    if refresh_failures > 0 {
+        Some(now + optional_retry_delay(refresh_failures))
+    } else {
+        optional_retry
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::AccountNetworkChildRuntime;
+
+    /// R-NET-4: a ready restore asks for a refresh at once, but a refresh
+    /// failing before it can finish the restore must back off like any
+    /// failed refresh, never retry in a zero-delay loop.
+    #[test]
+    fn a_failing_refresh_keeps_its_backoff_while_a_restore_is_ready() {
+        let now = Instant::now();
+        for failures in 1..=8 {
+            let due = next_refresh_due(failures, now, Some(now)).unwrap();
+            assert!(
+                due >= now + optional_retry_delay(failures) / 2,
+                "failure {failures} asked for the next refresh after {:?}",
+                due.duration_since(now)
+            );
+        }
+        assert_eq!(next_refresh_due(0, now, Some(now)), Some(now));
+        let later = now + std::time::Duration::from_secs(3_600);
+        assert!(next_refresh_due(1, now, Some(later)).unwrap() < later);
+        assert_eq!(next_refresh_due(0, now, None), None);
+    }
 
     #[test]
     fn a_deferred_refresh_is_proven_clean() {

@@ -202,6 +202,47 @@ async fn components_deliver_after_links_heal(rings: &[usize]) {
             runtime.session_budget_snapshot().await,
         );
     }
+    // The Space is idle once the operations are delivered: every temporary
+    // visit closes and each runtime returns to its persistent degree of two.
+    let converged = tokio::time::timeout(DELIVERY_BOUND, async {
+        loop {
+            let mut closed = true;
+            for runtime in &runtimes {
+                let budget = runtime.session_budget_snapshot().await;
+                closed &=
+                    budget.visits_live == 0 && budget.in_flight == 0 && budget.off_screen_live == 2;
+            }
+            if closed {
+                break;
+            }
+            tokio::time::sleep(DELIVERY_POLL).await;
+        }
+    })
+    .await;
+    // And it stays idle: three more floors without traffic start no visit.
+    let mut idle_visits = Vec::new();
+    if converged.is_ok() {
+        let mut before = Vec::new();
+        for runtime in &runtimes {
+            let budget = runtime.session_budget_snapshot().await;
+            before.push(budget.completed_visits + budget.failed_visits);
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        for (index, runtime) in runtimes.iter().enumerate() {
+            let budget = runtime.session_budget_snapshot().await;
+            let ended = budget.completed_visits + budget.failed_visits - before[index];
+            if ended > 0 || budget.visits_live > 0 {
+                idle_visits.push((index, ended, budget.visits_live));
+            }
+        }
+    }
+    for (index, runtime) in runtimes.iter().enumerate() {
+        eprintln!(
+            "idle offscreen graph: node={index}, peers={:?}, budget={:?}",
+            runtime.connected_peers(spaces[0].room_id).await,
+            runtime.session_budget_snapshot().await,
+        );
+    }
     // Shutdown is outside the immutable measurement, including the red case.
     for runtime in runtimes {
         assert!(runtime.shutdown().await);
@@ -226,4 +267,13 @@ async fn components_deliver_after_links_heal(rings: &[usize]) {
              the unchanged {ANY_SPACE_GATE:?} bound after being authored within the source's old completion floor; missing={missing:?}"
         );
     }
+    assert!(
+        converged.is_ok(),
+        "temporary sessions must close and every runtime return to its persistent degree \
+         within {DELIVERY_BOUND:?} once the Space is idle"
+    );
+    assert!(
+        idle_visits.is_empty(),
+        "an idle Space must start no visit (node, visits ended, visits live): {idle_visits:?}"
+    );
 }

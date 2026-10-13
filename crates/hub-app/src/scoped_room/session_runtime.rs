@@ -2161,6 +2161,14 @@ struct InboundEstablished {
 /// never shuts another member out.
 const MAX_MEMBER_DEVICE_SESSIONS: usize = 2;
 
+/// SW-18: how long a newly established session keeps its place in a full
+/// room. Any inbound member device may claim an extra device's place, even a
+/// short-lived visitor; without this grace the extra device that reconnected
+/// once the visitor left would give its place to the next visitor at once,
+/// churning one session per visit. The same thirty seconds the budget gives a
+/// new session before it may be reaped.
+const EVICTION_GRACE: Duration = Duration::from_secs(30);
+
 /// Per-room session accounting behind owner decision 24's inbound cap
 /// ([`ScopedSessionFanout::inbound_limit_per_room`]), shared between `run`
 /// and every [`run_inbound_accept`] task it spawns (ADR 0055 plan slices S27
@@ -2184,8 +2192,9 @@ const MAX_MEMBER_DEVICE_SESSIONS: usize = 2;
 /// extra device is refused. A session in use for content -- serving its peer
 /// a transfer ([`sync::ServingWindow`]) or fetching one from it (the run
 /// loop's service demand) -- never gives its place away until that transfer
-/// ends or passes its own deadline: another extra device gives way, or the
-/// newcomer is refused. Each place given away is claimed by one admission
+/// ends or passes its own deadline, nor does one established less than
+/// [`EVICTION_GRACE`] ago: another extra device gives way, or the newcomer
+/// is refused. Each place given away is claimed by one admission
 /// alone, so two can never count the same departing session. A sibling device of the local account is never refused, and
 /// takes no member place. The admission counts from that very moment
 /// ([`InboundSlot`]); a reconcile pass dials a member only into a place it
@@ -2220,6 +2229,9 @@ struct Places {
     /// Of `tracked` only: each live session's [`sync::ServingWindow`], by
     /// its device.
     serving: BTreeMap<DeviceId, sync::ServingWindow>,
+    /// Of `tracked` only: when each live session was established, by its
+    /// device ([`EVICTION_GRACE`]).
+    established: BTreeMap<DeviceId, Instant>,
 }
 
 impl Places {
@@ -2272,7 +2284,8 @@ pub(super) enum Refusal {
     /// already given to another admission.
     Places,
     /// Every member place is taken, and each extra device's session that
-    /// could give way serves or fetches content.
+    /// could give way serves or fetches content, or was established less
+    /// than [`EVICTION_GRACE`] ago.
     InUse,
 }
 
@@ -2295,7 +2308,7 @@ impl Refusal {
             Self::Places => "every member place in the room is taken and none can give way",
             Self::InUse => {
                 "every member place in the room is taken and each that could give way serves or \
-                 fetches content"
+                 fetches content, or has only just connected"
             }
         }
     }
@@ -2347,9 +2360,20 @@ impl RoomSessionSlots {
             .is_some_and(|window| window.in_use(now))
     }
 
+    /// Whether `slot`'s live session was established less than
+    /// [`EVICTION_GRACE`] before `now`.
+    fn settling(&self, slot: SessionSlot, now: Instant) -> bool {
+        self.tracked
+            .get(&slot.0)
+            .and_then(|peers| peers.get(&slot.1))
+            .and_then(|held| held.established.get(&slot.2))
+            .is_some_and(|at| now.saturating_duration_since(*at) < EVICTION_GRACE)
+    }
+
     /// Whether one more session toward `key`'s peer -- its `device` when
     /// known -- fits under `limit`; see this type's own doc. `in_use` tells
-    /// a live session busy with content, which never gives its place away.
+    /// a live session busy with content or only just established, which
+    /// never gives its place away.
     fn fits(
         &self,
         key: SessionKey,
@@ -2425,6 +2449,19 @@ impl RoomSessionSlots {
         held.serving.insert(slot.2, serving);
     }
 
+    /// Records when `slot`'s tracked session was established, as
+    /// [`refresh_session_slots_for_rooms`] does for every live session.
+    #[cfg(test)]
+    pub(super) fn note_established_for_test(&mut self, slot: SessionSlot, at: Instant) {
+        self.tracked
+            .entry(slot.0)
+            .or_default()
+            .entry(slot.1)
+            .or_default()
+            .established
+            .insert(slot.2, at);
+    }
+
     /// ADR 0055 plan slice M11d: keeps of `targets`, a reconcile pass's
     /// dials in each room's preference order, each one while it fits
     /// ([`Self::fits`]; a dial never ends another's session), counting it in
@@ -2474,8 +2511,8 @@ impl InboundSlot {
     /// when the room is full, claimed at once; or why it does not fit.
     /// `fetching` tells a live session this device fetches content over
     /// (the run loop's service demand, by device or for the whole account);
-    /// it, and a session serving content ([`RoomSessionSlots::serves`]),
-    /// keeps its place.
+    /// it, a session serving content ([`RoomSessionSlots::serves`]) and one
+    /// established less than [`EVICTION_GRACE`] ago keep their places.
     pub(super) fn admit(
         slots: &Arc<Mutex<RoomSessionSlots>>,
         key: SessionKey,
@@ -2486,7 +2523,7 @@ impl InboundSlot {
         let now = Instant::now();
         let mut guard = slots.lock().unwrap_or_else(PoisonError::into_inner);
         let fit = guard.fits(key, Some(device), limit, |slot| {
-            guard.serves(slot, now) || fetching(slot)
+            guard.serves(slot, now) || guard.settling(slot, now) || fetching(slot)
         });
         let evict = match fit {
             Fit::Yes => None,
@@ -3419,7 +3456,7 @@ async fn run(
                         Err(join_error) => (join_error.id(), None),
                     };
                     let mut completed_room = in_flight.get(&task_id).map(|key| key.0);
-                    dial_started.remove(&task_id);
+                    let dial_started_at = dial_started.remove(&task_id);
                     let visit_attempt = visit_attempts.remove(&task_id);
                     let hidden_directory = directory
                         .lock()
@@ -3520,6 +3557,7 @@ async fn run(
                                     );
                                     let _ = handle.stop().await;
                                 } else {
+                                    let reached = handle.peer_device_id();
                                     install_session(
                                         &mut sessions,
                                         &mut recent,
@@ -3530,7 +3568,9 @@ async fn run(
                                         true,
                                     )
                                     .await;
-                                    if visit_attempt && !adopt_canonical_visit(&mut sessions, key) {
+                                    if visit_attempt
+                                        && !adopt_canonical_visit(&mut sessions, key, Some(reached), dial_started_at)
+                                    {
                                         priorities.note_visit_end(key, false, Instant::now());
                                     }
                                     retries.note_connected(key);
@@ -3542,7 +3582,7 @@ async fn run(
                                 | OutboundAttemptOutcome::OrdinaryPeerLacksProtocol(_)
                                 | OutboundAttemptOutcome::OrdinaryBusy(_)),
                             ) => {
-                                if visit_attempt && !adopt_canonical_visit(&mut sessions, key) { priorities.note_visit_end(key, false, Instant::now()); }
+                                if visit_attempt && !adopt_canonical_visit(&mut sessions, key, None, dial_started_at) { priorities.note_visit_end(key, false, Instant::now()); }
                                 #[cfg(any(test, feature = "scale-lab"))]
                                 super::metrics::record_session_event(
                                     super::metrics::SessionEvent::DialFailed,
@@ -3620,7 +3660,7 @@ async fn run(
                             // and its `redemption_reply`, taken above, has
                             // already simply dropped by now.
                             None => {
-                                if visit_attempt && !adopt_canonical_visit(&mut sessions, key) { priorities.note_visit_end(key, false, Instant::now()); }
+                                if visit_attempt && !adopt_canonical_visit(&mut sessions, key, None, dial_started_at) { priorities.note_visit_end(key, false, Instant::now()); }
                                 if redemption_reply.is_none() && device_waiters.is_none() {
                                     schedule_retry(&mut retries, key, Instant::now(), None);
                                 }
@@ -4193,6 +4233,7 @@ fn refresh_session_slots_for_rooms(
             held.add(Some(slot.2));
             held.serving
                 .insert(slot.2, entry.handle.serving_window().clone());
+            held.established.insert(slot.2, entry.established);
         }
         for key in in_flight.values().filter(|key| key.0 == *room) {
             tracked
@@ -5462,15 +5503,26 @@ fn bootstrap_hint_dials(
 /// A simultaneous authenticated inbound opening can win the double-dial.
 /// The temporary visit follows that real canonical handle, retaining the
 /// current opening-completion guard rather than crediting the failed dial.
+/// Only that handle: a dial that installed (`reached`) adopts the session
+/// with the device it reached -- its own, or the inbound one that won in
+/// its place; a lost dial names no device, so it adopts only an inbound
+/// session the peer opened since it started. Another device's persistent
+/// session, or this device's own targeted dial, never becomes the visit.
 fn adopt_canonical_visit(
     sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
     key: SessionKey,
+    reached: Option<DeviceId>,
+    dial_started: Option<Instant>,
 ) -> bool {
     let (first, last) = room_session_bounds(key.0);
-    let Some((_, entry)) = sessions
-        .range_mut(first..=last)
-        .find(|(slot, entry)| slot_key(slot) == key && !entry.handle.is_finished())
-    else {
+    let Some((_, entry)) = sessions.range_mut(first..=last).find(|(slot, entry)| {
+        slot_key(slot) == key
+            && !entry.handle.is_finished()
+            && match reached {
+                Some(device) => slot.2 == device,
+                None => !entry.outbound && dial_started.is_some_and(|at| entry.established >= at),
+            }
+    }) else {
         return false;
     };
     entry.visit = true;
@@ -6828,5 +6880,83 @@ mod bounded_cover_tests {
             seen.extend(sampled);
         }
         assert_eq!(seen.len(), 300);
+    }
+}
+
+#[cfg(test)]
+mod canonical_visit_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_visit_adopts_only_its_own_dial_or_its_double_dial_winner() {
+        crate::scoped_room::session_runtime_tests::with_private_reader_sessions(
+            |_app, room, handles| async move {
+                let peer = SessionPeer::Member(AccountId::from_bytes([0x5a; 32]));
+                let key = (room, peer);
+                let device = |value| DeviceId::from_bytes([value; 32]);
+                let started = Instant::now();
+                let mut sessions = BTreeMap::new();
+                // Real live handles stand in for three of the peer's devices:
+                // an inbound session older than the dial, an outbound
+                // device-targeted dial opened meanwhile, and the peer's own
+                // inbound dial that won the double dial meanwhile.
+                for ((_, handle), (value, outbound, established)) in handles.into_iter().zip([
+                    (1, false, started - Duration::from_secs(5)),
+                    (2, true, started + Duration::from_secs(1)),
+                    (3, false, started + Duration::from_secs(2)),
+                ]) {
+                    sessions.insert(
+                        (room, peer, device(value)),
+                        SessionEntry {
+                            handle,
+                            outbound,
+                            established,
+                            visit: false,
+                        },
+                    );
+                }
+                let visits = |sessions: &BTreeMap<SessionSlot, SessionEntry>| {
+                    let adopted: Vec<_> = sessions
+                        .iter()
+                        .filter(|(_, entry)| entry.visit)
+                        .map(|(slot, _)| slot.2)
+                        .collect();
+                    adopted
+                };
+                // A lost dial names no device: only an inbound session the
+                // peer opened while it ran is its double-dial winner.
+                assert!(adopt_canonical_visit(
+                    &mut sessions,
+                    key,
+                    None,
+                    Some(started)
+                ));
+                assert_eq!(visits(&sessions), vec![device(3)]);
+                sessions.get_mut(&(room, peer, device(3))).unwrap().visit = false;
+                // An installed dial adopts exactly the device it reached.
+                assert!(adopt_canonical_visit(
+                    &mut sessions,
+                    key,
+                    Some(device(2)),
+                    Some(started)
+                ));
+                assert_eq!(visits(&sessions), vec![device(2)]);
+                sessions.get_mut(&(room, peer, device(2))).unwrap().visit = false;
+                // Without a session opened meanwhile, a lost dial adopts none.
+                let winner = sessions.remove(&(room, peer, device(3))).unwrap();
+                winner.handle.stop().await.unwrap();
+                assert!(!adopt_canonical_visit(
+                    &mut sessions,
+                    key,
+                    None,
+                    Some(started)
+                ));
+                assert!(visits(&sessions).is_empty());
+                for (_, entry) in sessions {
+                    entry.handle.stop().await.unwrap();
+                }
+            },
+        )
+        .await;
     }
 }

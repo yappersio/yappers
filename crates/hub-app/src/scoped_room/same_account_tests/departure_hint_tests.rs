@@ -393,6 +393,44 @@ async fn manual_marker_rechecks_once_after_unrelated_evidence_changes() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_stale_account_view_folds_the_space_directory_once_per_evidence_revision() {
+    let owner = Device::create("directory-cache-owner").await;
+    let member = Device::create("directory-cache-member").await;
+    let (room, _, _) = room_with_members(&owner, &[&member], test_now_ms());
+    assert!(record_directory(&member) > 0);
+    // No current checkpoint: the view stays stale until something publishes.
+    rewrite_core_without_publishing(&member);
+    let folds = super::super::space_directory::directory_folds_for_test;
+    let read = || member.app.scoped_rooms().space_directory().unwrap();
+    let start = folds();
+    let first = read();
+    let repeated: Vec<_> = (0..8).map(|_| read()).collect();
+    assert_eq!(
+        folds() - start,
+        1,
+        "every read of a stale view refolded the whole account evidence"
+    );
+    assert!(super::super::space_directory::directory_lists(&first, room));
+    assert!(repeated.iter().all(|again| Arc::ptr_eq(&first, again)));
+    // A write while still stale moves the evidence revision: one refold.
+    rewrite_core_without_publishing(&member);
+    let second = read();
+    assert!(Arc::ptr_eq(&second, &read()));
+    assert!(!Arc::ptr_eq(&first, &second));
+    assert_eq!(folds() - start, 2);
+    // Publishing the checkpoint keeps the revision but changes the identity:
+    // one refold, which may run the LEFT cleanup a stale view cannot.
+    member
+        .app
+        .rebuild_account_view(member.account_id())
+        .unwrap();
+    let third = read();
+    assert!(Arc::ptr_eq(&third, &read()));
+    assert_eq!(folds() - start, 3);
+    assert!(super::super::space_directory::directory_lists(&third, room));
+}
+
+#[tokio::test(start_paused = true)]
 async fn committed_departure_without_prior_joined_record_still_reclaims_local_hints() {
     let owner = Device::create("lm18-unlisted-owner").await;
     let member = Device::create("lm18-unlisted-member").await;
