@@ -728,6 +728,8 @@ fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Re
 pub enum DeviceCatalogServiceError {
     #[error("device catalog application rejected the request")]
     Rejected,
+    #[error("device catalog requester's account manifest is not this device's current one")]
+    ManifestNotCurrent,
     #[error("device catalog initiator EndpointId does not match the connection")]
     EndpointMismatch,
     #[error("device catalog service produced invalid pagination")]

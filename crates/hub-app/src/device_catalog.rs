@@ -127,10 +127,14 @@ impl DeviceCatalogIngress {
             current_manifest_summaries_and_contacts(&self.app, unsigned.account_id)?;
         if unsigned.account_id != self.local_manifest.id_body.account_id
             || unsigned.account_id != current_manifest.id_body.account_id
-            || unsigned.requester_manifest_id != current_manifest.manifest_id
             || unsigned.initiator_endpoint_id != peer.endpoint_id()
         {
             return Err(DeviceCatalogError::Unauthorized);
+        }
+        // A sibling one pairing or revocation ahead of this device or behind it
+        // (`wake_if_sibling_ahead`).
+        if unsigned.requester_manifest_id != current_manifest.manifest_id {
+            return Err(DeviceCatalogError::RequesterManifestNotCurrent);
         }
         // Pairing may activate after this ingress was constructed. Its account
         // binding stays fixed; fresh complete governance must still authorize the
@@ -353,9 +357,14 @@ impl DeviceCatalogService for DeviceCatalogIngress {
     ) -> Result<Vec<CatalogPage>, DeviceCatalogServiceError> {
         let pages = self
             .pages(peer, &request, &manifest_authority, &authority_pages)
-            .map_err(|_| {
+            .map_err(|error| {
                 self.wake_if_sibling_ahead(&request);
-                DeviceCatalogServiceError::Rejected
+                match error {
+                    DeviceCatalogError::RequesterManifestNotCurrent => {
+                        DeviceCatalogServiceError::ManifestNotCurrent
+                    }
+                    _ => DeviceCatalogServiceError::Rejected,
+                }
             })?;
         // SW-17: the requester signed with its device key: it holds its credentials.
         self.app.note_sibling_contact(
@@ -1446,6 +1455,8 @@ pub enum DeviceCatalogError {
     AuthorityChanged,
     #[error("device catalog peer is not authorized by the current account manifest")]
     Unauthorized,
+    #[error("device catalog requester's account manifest is not this device's current one")]
+    RequesterManifestNotCurrent,
     #[error("device catalog pagination or final snapshot is invalid")]
     InvalidPagination,
     #[error("device catalog peer-governance target is unavailable or stale")]

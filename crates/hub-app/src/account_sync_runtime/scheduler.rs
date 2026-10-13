@@ -1006,6 +1006,7 @@ fn classify_catalog_failure(error: &crate::DeviceCatalogError) -> &'static str {
         }
         DeviceCatalogError::AuthorityChanged => "authority_changed",
         DeviceCatalogError::Unauthorized => "unauthorized",
+        DeviceCatalogError::RequesterManifestNotCurrent => "manifest_not_current",
         DeviceCatalogError::InvalidPagination => "invalid_pagination",
         DeviceCatalogError::InvalidPeerGovernanceTarget => "invalid_peer_governance_target",
         DeviceCatalogError::InvalidAccountCore => "invalid_account_core",
