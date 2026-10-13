@@ -26,6 +26,7 @@ MVP HPKE exception is accepted, while its production audit blocker remains.
 - `hub-account-zero-entropy-24.txt`: official 24-word BIP39 vector plus the
   independently recomputed empty-passphrase Hub account derivation.
 - `hub-protocol-crypto-v1.txt`: deterministic device binding, root authorize,
+  pending (schema 2) root authorize and the new device's own `DEVICE_ACTIVATED`,
   manifest, root checkpoint, and encrypted packet canonical bytes.
 - `vault-password-legacy-v1.hex`: deterministic legacy password-vault record
   consumed by the KDF migration test.
