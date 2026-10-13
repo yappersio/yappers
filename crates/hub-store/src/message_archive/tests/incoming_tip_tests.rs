@@ -325,7 +325,7 @@ fn legacy_descending_imports_remain_ungrounded_until_an_exact_prefix_scan() {
     import_one(&store, &device, account, peer, 4, 1_500);
     store
         .message_archive()
-        .mark_read_through_with_outcome_at(account, peer, 4, 25_000)
+        .mark_read_through_with_outcome_at(account, peer, 4, 25_000, false)
         .unwrap();
     assert_eq!(
         store
@@ -357,7 +357,7 @@ fn legacy_descending_imports_remain_ungrounded_until_an_exact_prefix_scan() {
         .unwrap();
     store
         .message_archive()
-        .mark_read_through_with_outcome_at(account, peer, 4, 25_000)
+        .mark_read_through_with_outcome_at(account, peer, 4, 25_000, false)
         .unwrap();
     assert_eq!(tip_row(&store, account, peer), Some((4, 3_000)));
     assert_eq!(
@@ -396,7 +396,7 @@ fn deleting_highest_incoming_tip_rebuilds_exactly_once() {
     let (_, first) = decoded_rows_of(|| {
         store
             .message_archive()
-            .mark_read_through_with_outcome_at(account, peer, 1, 25_000)
+            .mark_read_through_with_outcome_at(account, peer, 1, 25_000, false)
             .unwrap()
     });
     assert_eq!(
@@ -411,7 +411,7 @@ fn deleting_highest_incoming_tip_rebuilds_exactly_once() {
     let (_, second) = decoded_rows_of(|| {
         store
             .message_archive()
-            .mark_read_through_with_outcome_at(account, peer, 1, 25_000)
+            .mark_read_through_with_outcome_at(account, peer, 1, 25_000, false)
             .unwrap()
     });
     assert!(first > second);
@@ -457,7 +457,7 @@ fn undecodable_tip_row_is_never_replaced_by_a_grounded_tip() {
     // The mark takes the exact scan, which sees message 1 and grounds the tip.
     store
         .message_archive()
-        .mark_read_through_with_outcome_at(account, peer, newest, 25_000)
+        .mark_read_through_with_outcome_at(account, peer, newest, 25_000, false)
         .unwrap();
     assert_eq!(
         store

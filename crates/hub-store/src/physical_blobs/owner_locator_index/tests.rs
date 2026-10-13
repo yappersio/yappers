@@ -345,7 +345,7 @@ fn schema_118_drops_the_old_index_unread_and_the_deferred_pass_builds_the_new_on
     write.commit().unwrap();
     drop(store);
     let store = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 125);
+    assert_eq!(store.schema_version().unwrap(), 126);
     let read = store.database().begin_read().unwrap();
     assert!(
         !read

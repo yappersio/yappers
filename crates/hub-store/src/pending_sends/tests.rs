@@ -307,7 +307,7 @@ fn schema_124_upgrades_to_125_and_keeps_unsent_messages_across_a_restart() {
     assert!(Store::open(Some(directory.path())).is_err());
 
     let store = Store::open(Some(directory.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 125);
+    assert_eq!(store.schema_version().unwrap(), 126);
     let mine = owner(1, 2, 1);
     assert!(store.pending_sends(mine).unwrap().is_empty());
     assert!(

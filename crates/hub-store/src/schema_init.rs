@@ -82,7 +82,9 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// the rows it concerns.
 /// Schema 125 (FE-02): this device's unsent messages, their request index and the newest send
 /// receipts, all empty. The step reads no existing row.
-pub const CURRENT_SCHEMA_VERSION: u64 = 125;
+/// Schema 126 (P-SIBLING-MAILBOX-CARRIER): the sibling mailbox carrier's intents by history log
+/// subject and by history log sequence, both empty. The step reads no existing row.
+pub const CURRENT_SCHEMA_VERSION: u64 = 126;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -104,7 +106,7 @@ const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
 const PHYSICAL_OWNER_LOCATORS: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("physical_owner_locators");
 
-static MIGRATIONS: [Migration; 50] = [
+static MIGRATIONS: [Migration; 51] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -653,6 +655,18 @@ static MIGRATIONS: [Migration; 50] = [
             Ok(())
         },
     },
+    // 126: the sibling mailbox carrier's intents, empty; nothing existing is read. The carrier
+    // key and revision counter are created by the first intent.
+    Migration {
+        from: 125,
+        added_tables: &["dm_sibling_carrier", "dm_sibling_carrier_order"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::DM_SIBLING_CARRIER)?;
+            write.open_table(schema::DM_SIBLING_CARRIER_ORDER)?;
+            Ok(())
+        },
+    },
 ];
 
 #[cfg(test)]
@@ -776,6 +790,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::PENDING_SENDS)?;
     write.open_table(schema::PENDING_SEND_REQUESTS)?;
     write.open_table(schema::PENDING_SEND_RECEIPTS)?;
+    write.open_table(schema::DM_SIBLING_CARRIER)?;
+    write.open_table(schema::DM_SIBLING_CARRIER_ORDER)?;
     Ok(())
 }
 
@@ -1270,7 +1286,7 @@ mod schema_114_cleanup_repair_tests {
         );
         initialize(&database).unwrap();
         let after = snapshot(&database);
-        assert_eq!(after.0.len(), 219);
+        assert_eq!(after.0.len(), 221);
         assert_eq!(
             after.1,
             vec![(
@@ -1307,7 +1323,7 @@ mod schema_114_cleanup_repair_tests {
         assert_eq!(snapshot(&database), before);
         initialize(&database).unwrap();
         let after = snapshot(&database);
-        assert_eq!(after.0.len(), 219);
+        assert_eq!(after.0.len(), 221);
         assert_eq!(
             after.1,
             vec![(

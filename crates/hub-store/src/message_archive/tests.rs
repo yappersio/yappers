@@ -902,6 +902,7 @@ impl EntropySource for TestEntropy {
     }
 }
 
+mod carrier_tests;
 mod changes_tests;
 mod history_tests;
 mod incoming_tip_tests;

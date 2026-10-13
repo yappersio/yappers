@@ -1044,6 +1044,8 @@ fn log_rows(
             .open_table(schema::MESSAGE_ARCHIVE_LOG)
             .map_err(StoreError::from)?;
         initialize_log_in_write(write, &mut OsEntropy)?;
+        // The new log renumbers every subject, so no carrier intent names a row of it.
+        super::carrier::drop_all_in_write(write)?;
         return Ok(LogStep::Rekeyed);
     };
     let first = log_row_key(1);

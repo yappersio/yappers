@@ -206,6 +206,15 @@ fn group(account: AccountId, peer: AccountId, target: DeliveryId, reactor: Accou
     .concat()
 }
 
+impl PreparedReaction {
+    /// The history log subject the reaction's row is appended under.
+    pub(super) fn log_subject(
+        &self,
+    ) -> Result<super::history::LogSubject, MessageArchiveStoreError> {
+        log_subject(&key(self))
+    }
+}
+
 fn key(row: &PreparedReaction) -> Vec<u8> {
     let mut key = group(row.account, row.peer, row.target, row.reactor);
     key.extend_from_slice(row.index.as_bytes());

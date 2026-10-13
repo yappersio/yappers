@@ -127,6 +127,7 @@ impl<'store> OutboxRepository<'store> {
             plaintext,
             admitted_at_ms,
             None,
+            false,
             entropy,
             build,
         )
@@ -137,6 +138,11 @@ impl<'store> OutboxRepository<'store> {
     /// write drops its unsent row and keeps the delivery as its receipt. A
     /// request that committed already is refused with
     /// [`crate::PendingSendError::AlreadySent`] and nothing is written.
+    ///
+    /// With `carry_to_siblings` (P-SIBLING-MAILBOX-CARRIER), the same write
+    /// also notes the sibling carrier intent of the history log row the DM
+    /// change appended, if it appended one: outbox, archive and intent commit
+    /// together or not at all.
     #[allow(clippy::too_many_arguments)]
     pub fn enqueue_new_text_message_completing_send<E, F>(
         &self,
@@ -147,6 +153,7 @@ impl<'store> OutboxRepository<'store> {
         plaintext: &[u8],
         admitted_at_ms: u64,
         completes: Option<crate::PendingSendRequest>,
+        carry_to_siblings: bool,
         entropy: &mut E,
         mut build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
@@ -170,6 +177,7 @@ impl<'store> OutboxRepository<'store> {
                 plaintext,
                 admitted_at_ms,
                 completes,
+                carry_to_siblings,
             }),
         )
     }
@@ -721,12 +729,25 @@ impl<'store> OutboxRepository<'store> {
             };
         }
         // This device's own edit or delete must change one of its own DMs (P-MULTI-DEVICE-DM,
-        // D4); nothing waits for a DM it wrote.
-        if let Some(prepared) = prepared_message_archive.as_ref() {
+        // D4); nothing waits for a DM it wrote. The sibling carrier intent of the row the change
+        // appended commits with it (P-SIBLING-MAILBOX-CARRIER).
+        if let (Some(prepared), Some(hook)) = (prepared_message_archive.as_ref(), message_archive) {
+            let carrier = hook
+                .carry_to_siblings
+                .then(|| crate::message_archive::carrier_mark_in_write(&write))
+                .transpose()?;
             let outcome =
                 crate::message_archive::apply_prepared_direct_message_in_write(&write, prepared)?;
             if outcome != crate::message_archive::ChangeOutcome::Applied {
                 return Err(crate::MessageArchiveStoreError::ChangeRefused.into());
+            }
+            if let Some(mark) = carrier {
+                crate::message_archive::note_carrier_in_write(
+                    &write,
+                    mark,
+                    prepared,
+                    hook.admitted_at_ms,
+                )?;
             }
         }
         crate::local_packet_activity::insert_in_write(

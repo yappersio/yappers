@@ -7,6 +7,7 @@ use crate::{StoreError, schema};
 use super::{
     changes::decode_edit,
     codec::decode_record,
+    history::LogSubject,
     keys::{
         conversation_key, decode_delivery_marker, decode_sequence, decode_timeline_key,
         delivery_index_key, record_key, timeline_key, timeline_range, validate_conversation,
@@ -380,15 +381,20 @@ impl MessageArchiveRepository<'_> {
             peer_account_id,
             archive_seq,
             super::sibling_changes::local_now_ms()?,
+            false,
         )
     }
 
+    /// Marks the conversation read through the incoming DM at `archive_seq`. With
+    /// `carry_to_siblings` (P-SIBLING-MAILBOX-CARRIER), a read marker this moves notes its
+    /// sibling carrier intent in the same write.
     pub fn mark_read_through_with_outcome_at(
         &self,
         account_id: AccountId,
         peer_account_id: AccountId,
         archive_seq: u64,
         now_ms: u64,
+        carry_to_siblings: bool,
     ) -> Result<(u64, bool), MessageArchiveStoreError> {
         validate_conversation(account_id, peer_account_id)?;
         if archive_seq == 0 {
@@ -426,6 +432,9 @@ impl MessageArchiveRepository<'_> {
             .map(|value| value.value())
             .unwrap_or(0);
         let next = current.max(archive_seq);
+        let carrier = carry_to_siblings
+            .then(|| super::carrier::carrier_mark_in_write(&write))
+            .transpose()?;
         let previous_time = write
             .open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)
             .map_err(StoreError::from)?
@@ -478,6 +487,17 @@ impl MessageArchiveRepository<'_> {
             through,
             max_allowed,
         )?;
+        if let Some(mark) = carrier {
+            super::carrier::note_subject_in_write(
+                &write,
+                mark,
+                LogSubject::Read {
+                    account_id,
+                    peer_account_id,
+                },
+                now_ms,
+            )?;
+        }
         write.commit().map_err(StoreError::from)?;
         Ok((next, next != current || shared_changed))
     }
@@ -500,14 +520,19 @@ impl MessageArchiveRepository<'_> {
             account_id,
             peer_account_id,
             super::sibling_changes::local_now_ms()?,
+            false,
         )
     }
 
+    /// Clears the conversation through its newest message. With `carry_to_siblings`
+    /// (P-SIBLING-MAILBOX-CARRIER), a clear that changed something notes its sibling carrier
+    /// intent in the same write.
     pub fn clear_conversation_with_outcome_at(
         &self,
         account_id: AccountId,
         peer_account_id: AccountId,
         now_ms: u64,
+        carry_to_siblings: bool,
     ) -> Result<(u64, bool), MessageArchiveStoreError> {
         super::copied_tombstones::ensure_ready(self.store)?;
         validate_conversation(account_id, peer_account_id)?;
@@ -517,6 +542,9 @@ impl MessageArchiveRepository<'_> {
             .begin_write()
             .map_err(StoreError::from)?;
         durable_write(&mut write)?;
+        let carrier = carry_to_siblings
+            .then(|| super::carrier::carrier_mark_in_write(&write))
+            .transpose()?;
         let records = conversation_records_in_write(&write, account_id, peer_account_id)?;
         let (removed, changed) =
             if let Some(through) = records.iter().map(|record| record.created_at_ms).max() {
@@ -535,6 +563,17 @@ impl MessageArchiveRepository<'_> {
             } else {
                 (0, false)
             };
+        if let Some(mark) = carrier {
+            super::carrier::note_subject_in_write(
+                &write,
+                mark,
+                LogSubject::Clear {
+                    account_id,
+                    peer_account_id,
+                },
+                now_ms,
+            )?;
+        }
         write.commit().map_err(StoreError::from)?;
         Ok((removed, changed))
     }

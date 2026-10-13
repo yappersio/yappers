@@ -183,6 +183,34 @@ pub(crate) enum PreparedDirectMessage {
     Delete(DeleteChange),
 }
 
+impl PreparedDirectMessage {
+    /// The history log subject whose row the change appends: the DM, its edit, its delete or
+    /// the reaction.
+    pub(super) fn log_subject(&self) -> Result<LogSubject, MessageArchiveStoreError> {
+        match self {
+            Self::Reaction(row) => row.log_subject(),
+            Self::Message(prepared) => {
+                let message = prepared
+                    .existing_record()
+                    .map(|(message, _)| message)
+                    .or_else(|| prepared.insert_record().map(|record| record.message))
+                    .ok_or(MessageArchiveStoreError::PreparedStateChanged)?;
+                Ok(LogSubject::Message {
+                    account_id: message.account_id,
+                    peer_account_id: message.peer_account_id,
+                    delivery_id: message.delivery_id,
+                })
+            }
+            Self::Edit(prepared) => Ok(prepared.log_subject()),
+            Self::Delete(change) => Ok(LogSubject::Delete {
+                account_id: change.account_id,
+                peer_account_id: change.peer_account_id,
+                target: change.target,
+            }),
+        }
+    }
+}
+
 /// Validates `envelope` as packet admission does and prepares what its `plaintext` does to the
 /// archive: an edit is sealed here, a message as [`prepare_insert`] seals it.
 #[allow(clippy::too_many_arguments)]

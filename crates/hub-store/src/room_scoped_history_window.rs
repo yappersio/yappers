@@ -270,6 +270,9 @@ mod tests {
             schema::PENDING_SENDS,
             schema::PENDING_SEND_REQUESTS,
             schema::PENDING_SEND_RECEIPTS,
+            // Schema 126 added the sibling mailbox carrier.
+            schema::DM_SIBLING_CARRIER,
+            schema::DM_SIBLING_CARRIER_ORDER,
         ] {
             write.delete_table(table).unwrap();
         }

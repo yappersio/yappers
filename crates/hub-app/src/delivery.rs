@@ -143,6 +143,8 @@ impl<'store> DeliveryUseCases<'store> {
                 plaintext,
                 admitted_at_ms,
                 completes,
+                // P-SIBLING-MAILBOX-CARRIER SC4 passes the current-sibling flag here.
+                false,
                 entropy,
                 build,
             )

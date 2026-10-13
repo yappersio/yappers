@@ -95,6 +95,17 @@ pub(crate) struct PreparedEdit {
     edit: ArchivedEdit,
 }
 
+impl PreparedEdit {
+    /// The history log subject the edit's row is appended under: its DM's newest edit.
+    pub(super) const fn log_subject(&self) -> LogSubject {
+        LogSubject::Edit {
+            account_id: self.edit.account_id,
+            peer_account_id: self.edit.peer_account_id,
+            target: self.edit.target,
+        }
+    }
+}
+
 /// A delete for everyone of the DM delivered as `target`, delivered itself as
 /// `delete_delivery_id`, written by `author_account_id` at `deleted_at_ms`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

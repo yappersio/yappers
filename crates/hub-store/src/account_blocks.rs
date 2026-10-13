@@ -519,7 +519,7 @@ mod tests {
         assert!(Store::open(Some(directory.path())).is_err());
 
         let store = Store::open(Some(directory.path())).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 125);
+        assert_eq!(store.schema_version().unwrap(), 126);
         assert_eq!(store.account_block(local, peer).unwrap(), Some(block));
         assert!(
             store

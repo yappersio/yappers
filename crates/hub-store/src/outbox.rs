@@ -169,6 +169,9 @@ struct MessageArchiveHook<'message> {
     admitted_at_ms: u64,
     /// FE-02: the send request this DM completes, in the same write.
     completes: Option<crate::PendingSendRequest>,
+    /// P-SIBLING-MAILBOX-CARRIER: the change's sibling carrier intent is noted in the same
+    /// write; true while the current own manifest lists another active device.
+    carry_to_siblings: bool,
 }
 
 pub struct OutboxRepository<'store> {
