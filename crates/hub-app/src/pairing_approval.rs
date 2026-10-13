@@ -267,18 +267,7 @@ impl<'app> PairingApprovalUseCases<'app> {
         prepared: &PreparedPairingBootstrapDelivery,
         entropy: &mut E,
     ) -> Result<PairingBootstrapReport, PairingApprovalError> {
-        require_before_deadline(
-            prepared.clock.now().monotonic_ms(),
-            prepared.bootstrap_deadline_ms,
-        )?;
         let source = &prepared.source;
-        source.ensure_current_governance(self.app.store())?;
-        let provider = CurrentPairingGovernanceProvider {
-            source,
-            store: self.app.store(),
-            app: self.app,
-            observed_now_ms: prepared.clock.now().wall_ms(),
-        };
         let bundle = source.bundle();
         let report = PairingBootstrapReport {
             account_id: bundle.manifest.id_body.account_id,
@@ -287,7 +276,24 @@ impl<'app> PairingApprovalUseCases<'app> {
             device_generation: source.transcript().offer.proposed_device_generation,
             authorization_operation_id: bundle.authorization_operation_id,
         };
-        self.client
+        // A target that activated itself under this authorization holds its credentials: a
+        // retry after a lost final close, or after a recovery elsewhere, is a delivered device.
+        if source.target_activated(self.app.store())? {
+            return Ok(report);
+        }
+        require_before_deadline(
+            prepared.clock.now().monotonic_ms(),
+            prepared.bootstrap_deadline_ms,
+        )?;
+        source.ensure_current_governance(self.app.store())?;
+        let provider = CurrentPairingGovernanceProvider {
+            source,
+            store: self.app.store(),
+            app: self.app,
+            observed_now_ms: prepared.clock.now().wall_ms(),
+        };
+        let delivered = self
+            .client
             .bootstrap(
                 endpoint,
                 destination,
@@ -298,8 +304,13 @@ impl<'app> PairingApprovalUseCases<'app> {
                 entropy,
                 &provider,
             )
-            .await?;
-        Ok(report)
+            .await;
+        match delivered {
+            Ok(()) => Ok(report),
+            // The transport failed after this approver accepted the target's activation.
+            Err(_) if source.target_activated(self.app.store())? => Ok(report),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 
@@ -422,9 +433,7 @@ pub enum PairingApprovalError {
 #[cfg(test)]
 mod tests;
 
-/// Opt-in local diagnostics; never sent to the peer and never includes secret bootstrap bytes.
+/// Local debug diagnostics; never sent to the peer and never includes secret bootstrap bytes.
 pub(crate) fn trace_pairing_activation(stage: &str, detail: impl std::fmt::Debug) {
-    if std::env::var_os("HUB_TRACE_PAIRING_ACTIVATION").is_some() {
-        eprintln!("pairing activation: {stage}: {detail:?}");
-    }
+    tracing::debug!(stage, ?detail, "pairing activation");
 }

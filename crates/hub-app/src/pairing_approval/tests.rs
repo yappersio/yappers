@@ -800,6 +800,236 @@ async fn bootstrap_stage_starts_after_exact_bundle_freezes() {
     endpoint.close().await;
 }
 
+/// A delivery whose activation the approver already accepted -- the joiner installed, signed
+/// it and the approver appended it, then the transport failed at the final close -- reports the
+/// delivered device on retry instead of a changed governance; a revoked target is refused.
+#[tokio::test]
+async fn a_delivery_retry_after_the_target_activated_reports_the_delivered_device() {
+    let fixture = Fixture::new();
+    let approver_directory = tempfile::tempdir().unwrap();
+    let approver_app = HubApp::open(Some(approver_directory.path())).unwrap();
+    install_initial_governance(&approver_app, &fixture);
+    let proposal =
+        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, None)
+            .unwrap();
+    let verified = verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
+    let clock = FixedClock::new(PairingNow::new(2, 0));
+    let approval = PairingApprovalUseCases::with_clock(&approver_app, clock.clone());
+    let received = ReceivedPairingAuthorization {
+        transcript: fixture.transcript.clone(),
+        proposal: verified,
+        clock: Arc::new(clock),
+    };
+    let prepared = approval.prepare_root_authorization(received).unwrap();
+    let authorized = approval
+        .authorize_with_root(unlock_root_session(), prepared)
+        .unwrap();
+    let delivery =
+        activate_installed_target_and_admit_route(&approver_app, &fixture, &approval, &authorized)
+            .await;
+    let endpoint = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    // The joiner is gone: there is nothing left to deliver to it.
+    let gone = EndpointAddr::new(SecretKey::from_bytes(&[99; 32]).public());
+    let report = approval
+        .send_bootstrap(
+            &endpoint,
+            gone.clone(),
+            &fixture.session_secret(),
+            &delivery,
+            &mut PatternEntropy(150),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.account_id, fixture.root.account_id());
+    assert_eq!(report.device_id, fixture.initiator.device_id());
+    assert_eq!(report.device_generation, fixture.initiator.generation());
+    assert_eq!(
+        report.authorization_operation_id,
+        authorized
+            .authorization
+            .operation()
+            .unsigned
+            .governance_op_id
+    );
+
+    append_target_revoke(&approver_app, &fixture);
+    assert!(matches!(
+        approval
+            .send_bootstrap(
+                &endpoint,
+                gone,
+                &fixture.session_secret(),
+                &delivery,
+                &mut PatternEntropy(151),
+            )
+            .await,
+        Err(PairingApprovalError::Bootstrap(
+            PairingBootstrapSourceError::GovernanceChanged
+        ))
+    ));
+    endpoint.close().await;
+}
+
+/// Another governance operation -- a second pairing's authorization here -- landing while the
+/// frozen bootstrap waits for delivery leaves this target's authorization as it was: the exact
+/// frozen bundle is still delivered and the joiner activates.
+#[tokio::test]
+async fn an_unrelated_governance_advance_does_not_fail_the_frozen_delivery() {
+    let fixture = Fixture::new();
+    let approver_directory = tempfile::tempdir().unwrap();
+    let approver_app = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
+    install_initial_governance(&approver_app, &fixture);
+    let new_device_directory = tempfile::tempdir().unwrap();
+    let new_device_app = Arc::new(HubApp::open(Some(new_device_directory.path())).unwrap());
+    let new_device_store = new_device_app.shared_store();
+    let service = PairingConfirmationService::with_bootstrap_store(
+        Arc::clone(&fixture.initiator),
+        IrohEndpointSecret::from_bytes(fixture.initiator_transport.to_bytes()),
+        PatternEntropy(170),
+        FixedClock::new(PairingNow::new(1, 0)),
+        Arc::clone(&new_device_store),
+    );
+    service.create_local(fixture.qr_payload()).unwrap();
+    let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::Pairing, PairingHandler::new(service))
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let endpoint = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let destination = router.endpoint().addr();
+    PairingClient::new()
+        .confirm(
+            &endpoint,
+            destination.clone(),
+            &fixture.transcript,
+            &fixture.session_secret(),
+            fixture.approver.encryption_key(),
+            &mut PatternEntropy(171),
+        )
+        .await
+        .unwrap();
+    let approval = approver_app.pairing_approval();
+    let received = approval
+        .request_authorization(&endpoint, destination.clone(), fixture.transcript.clone())
+        .await
+        .unwrap();
+    let prepared = approval.prepare_root_authorization(received).unwrap();
+    let authorized = approval
+        .authorize_with_root(unlock_root_session(), prepared)
+        .unwrap();
+    let delivery = approval
+        .prepare_bootstrap(Arc::clone(&fixture.approver), &authorized)
+        .unwrap();
+
+    let unrelated = append_unrelated_pending_authorization(&approver_app, &fixture);
+    let report = approval
+        .send_bootstrap(
+            &endpoint,
+            destination.clone(),
+            &fixture.session_secret(),
+            &delivery,
+            &mut PatternEntropy(172),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        report.manifest_id,
+        delivery.source.bundle().manifest.manifest_id
+    );
+    assert_eq!(
+        new_device_store
+            .pairing_bootstraps()
+            .get(authorized.account_id())
+            .unwrap()
+            .unwrap()
+            .bundle,
+        *delivery.source.bundle()
+    );
+    let authority = approver_app
+        .current_manifest_authority(authorized.account_id())
+        .unwrap();
+    let generation = authority
+        .governance()
+        .reduction()
+        .devices
+        .iter()
+        .find(|device| device.device_id == fixture.initiator.device_id())
+        .unwrap()
+        .generations
+        .last()
+        .unwrap();
+    assert!(generation.active);
+    assert!(
+        authority
+            .operations()
+            .iter()
+            .any(|operation| operation == &unrelated)
+    );
+
+    // Its retry reports the delivered device without reaching the joiner again.
+    router.shutdown().await.unwrap();
+    assert_eq!(
+        approval
+            .send_bootstrap(
+                &endpoint,
+                destination,
+                &fixture.session_secret(),
+                &delivery,
+                &mut PatternEntropy(173),
+            )
+            .await
+            .unwrap(),
+        report
+    );
+    endpoint.close().await;
+}
+
+/// The root authorizes one more pending device, unrelated to the fixture's pairing.
+fn append_unrelated_pending_authorization(
+    app: &HubApp,
+    fixture: &Fixture,
+) -> hub_core::governance::GovernanceEnvelope {
+    let operations = governance_operations(app, fixture.root.account_id());
+    let complete = validate_complete_governance(fixture.root.account_id(), &operations).unwrap();
+    let snapshot = complete.authority_snapshot().unwrap();
+    let manifest = snapshot.manifest();
+    let height = complete
+        .reduction()
+        .accepted
+        .iter()
+        .map(|node| node.logical_height)
+        .max()
+        .unwrap()
+        .checked_add(1)
+        .unwrap();
+    let other = hub_crypto::DeviceKeyBundle::generate(1, &mut PatternEntropy(160)).unwrap();
+    let authorization = fixture
+        .root
+        .authorize_pending_device(
+            &other,
+            hub_core::ids::IrohEndpointId::from_bytes([161; 32]),
+            complete.reduction().mailbox_inbox_id.unwrap(),
+            GovernanceRefs::new(manifest.id_body.governance_heads.clone().into_inner()).unwrap(),
+            height,
+        )
+        .unwrap();
+    app.store()
+        .governance()
+        .append(&authorization, manifest.id_body.governance_heads.as_slice())
+        .unwrap();
+    authorization
+}
+
 fn install_initial_governance(app: &HubApp, fixture: &Fixture) {
     let proof = decode_canonical_body::<ManifestGovernanceProof>(
         fixture
@@ -1003,7 +1233,7 @@ async fn activate_installed_target_and_admit_route(
     fixture: &Fixture,
     approval: &PairingApprovalUseCases<'_>,
     authorized: &super::AuthorizedPairingDevice,
-) {
+) -> super::PreparedPairingBootstrapDelivery {
     let prepared = approval
         .prepare_bootstrap(Arc::clone(&fixture.approver), authorized)
         .unwrap();
@@ -1120,6 +1350,7 @@ async fn activate_installed_target_and_admit_route(
             .any(|device| device.device_id == fixture.initiator.device_id()
                 && device.device_generation == fixture.initiator.generation())
     );
+    prepared
 }
 
 fn append_target_revoke(app: &HubApp, fixture: &Fixture) {
