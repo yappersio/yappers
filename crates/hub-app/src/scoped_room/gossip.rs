@@ -536,11 +536,6 @@ impl RecentOperations {
 /// What one room's driver and sessions share.
 struct GossipShared {
     #[cfg(feature = "scale-lab")]
-    lab_probe_pruned: Mutex<Option<(AccountId, RoomScopeId)>>,
-    /// Per-room fixture only: emulate a peer built before F1.
-    #[cfg(any(test, feature = "scale-lab"))]
-    disable_new_lane_refresh: Mutex<bool>,
-    #[cfg(feature = "scale-lab")]
     lab_context: Mutex<Option<(AccountId, RoomId)>>,
     #[cfg(feature = "scale-lab")]
     lab_grafts: Mutex<BTreeMap<(RoomOperationId, AccountId), Instant>>,
@@ -643,10 +638,6 @@ impl GossipStateSize {
 impl GossipShared {
     fn new() -> Self {
         Self {
-            #[cfg(any(test, feature = "scale-lab"))]
-            disable_new_lane_refresh: Mutex::new(false),
-            #[cfg(feature = "scale-lab")]
-            lab_probe_pruned: Mutex::default(),
             #[cfg(feature = "scale-lab")]
             lab_context: Mutex::default(),
             #[cfg(feature = "scale-lab")]
@@ -827,8 +818,6 @@ enum GossipEvent {
     /// `from` asked for announcements only on `topic`.
     Prune { from: AccountId, topic: RoomScopeId },
     #[cfg(feature = "scale-lab")]
-    LabPruneProbe { from: AccountId, topic: RoomScopeId },
-    #[cfg(feature = "scale-lab")]
     LabGraftProbe {
         from: AccountId,
         topic: RoomScopeId,
@@ -846,9 +835,7 @@ impl GossipEvent {
             | Self::Graft { from, topic, .. }
             | Self::Prune { from, topic } => (*from, *topic),
             #[cfg(feature = "scale-lab")]
-            Self::LabGraftProbe { from, topic, .. } | Self::LabPruneProbe { from, topic } => {
-                (*from, *topic)
-            }
+            Self::LabGraftProbe { from, topic, .. } => (*from, *topic),
         }
     }
 }
@@ -919,15 +906,6 @@ impl ScopedGossipRoom {
     #[cfg(test)]
     pub(super) fn seen(&self, operation: RoomOperationId) -> Option<SeenState> {
         self.shared.seen().peek(&operation)
-    }
-
-    #[cfg(any(test, feature = "scale-lab"))]
-    pub(super) fn disable_new_lane_refresh_for_test(&self) {
-        *self
-            .shared
-            .disable_new_lane_refresh
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = true;
     }
 
     /// Test-only: the heads digest the room caches for `topic`, if any.
@@ -2312,12 +2290,6 @@ impl GossipDriver {
         let mut in_hand = InHand::new();
         match event {
             #[cfg(feature = "scale-lab")]
-            GossipEvent::LabPruneProbe { from, topic } => {
-                let mut ended = BTreeSet::new();
-                self.send_control(from, RoomScopedFrameKind::GossipPrune { topic }, &mut ended);
-                return;
-            }
-            #[cfg(feature = "scale-lab")]
             GossipEvent::LabGraftProbe {
                 from,
                 topic,
@@ -2457,19 +2429,6 @@ impl GossipDriver {
             }
             GossipEvent::Prune { from, topic } => {
                 actions.extend(self.core.prune(topic, from, now));
-                #[cfg(feature = "scale-lab")]
-                if *self
-                    .shared
-                    .disable_new_lane_refresh
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                {
-                    *self
-                        .shared
-                        .lab_probe_pruned
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner) = Some((from, topic));
-                }
             }
         }
         self.perform(actions, &in_hand, requested);
@@ -2606,15 +2565,6 @@ impl GossipDriver {
     /// cache must not mask an older peer's missing lane. Recompute permissions
     /// through the ordinary visibility path, never append a scope directly.
     fn new_writer_lane_changes_readers(&self, operation: &SignedRoomScopedOperation) -> bool {
-        #[cfg(any(test, feature = "scale-lab"))]
-        if *self
-            .shared
-            .disable_new_lane_refresh
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-        {
-            return false;
-        }
         let scope = &operation.unsigned.id_body.scope;
         if scope.kind != RoomScopeKind::WRITER_LANE {
             return false;
@@ -3640,50 +3590,6 @@ mod lab_verdict_tests {
 
 #[cfg(feature = "scale-lab")]
 impl super::ScopedRoomUseCases {
-    pub(crate) fn lab_configure_old_cache_probe(
-        &self,
-        room_id: RoomId,
-    ) -> Result<(), ScopedRoomError> {
-        let room = self
-            .app
-            .scoped_room_runtime
-            .gossip_room(&self.app, room_id)?;
-        room.disable_new_lane_refresh_for_test();
-        Ok(())
-    }
-    pub(crate) fn lab_request_prune_probe(
-        &self,
-        room_id: RoomId,
-        topic: RoomScopeId,
-        peer: AccountId,
-    ) -> Result<bool, ScopedRoomError> {
-        let room = self
-            .app
-            .scoped_room_runtime
-            .gossip_room(&self.app, room_id)?;
-        Ok(room
-            .events
-            .try_send(GossipEvent::LabPruneProbe { from: peer, topic })
-            .is_ok())
-    }
-    pub(crate) fn lab_probe_received_prune(
-        &self,
-        room_id: RoomId,
-        topic: RoomScopeId,
-        peer: AccountId,
-    ) -> Result<bool, ScopedRoomError> {
-        let room = self
-            .app
-            .scoped_room_runtime
-            .gossip_room(&self.app, room_id)?;
-        let received = *room
-            .shared
-            .lab_probe_pruned
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        Ok(received == Some((peer, topic)))
-    }
-
     pub(crate) fn lab_graft_probe_peers(
         &self,
         room_id: RoomId,

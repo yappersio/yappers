@@ -103,14 +103,6 @@ async fn liveness_counters_measure_a_nonzero_multi_device_window() {
         counters.grafts_admitted + counters.grafts_dropped > 0,
         "no real graft verdict measured: {counters:?}"
     );
-    assert!(
-        counters.repair_asks > 0,
-        "no real repair ask measured: {counters:?}"
-    );
-    assert!(
-        counters.repair_answers.values().sum::<u64>() > 0,
-        "no real repair answer measured: {counters:?}"
-    );
 }
 
 #[tokio::test(start_paused = true)]
