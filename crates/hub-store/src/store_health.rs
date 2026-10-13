@@ -122,52 +122,52 @@ const fn degraded(table: &'static str, check: fn(&Store) -> Result<(), String>) 
 /// Run during the open, after the identity checks. None decodes history.
 const OPEN_CHECKS: &[StoreCheck] = &[
     degraded("device_route_state", |store| {
-        crate::device_route::bootstrap_device_route_state(store.database()).map_err(reason)
+        crate::device_route::bootstrap_device_route_state(&store.database()).map_err(reason)
     }),
     degraded("hub_card_local_routes", |store| {
-        crate::hub_card::local_route::recover_stale_transport_routes(store.database())
+        crate::hub_card::local_route::recover_stale_transport_routes(&store.database())
             .map(drop)
             .map_err(reason)
     }),
     // Bounded by the staging quota; holds a write transaction, so it never runs beside the app.
     degraded("room_support_staging", |store| {
-        crate::room_support_staging::audit(store.database()).map_err(reason)
+        crate::room_support_staging::audit(&store.database()).map_err(reason)
     }),
     // Bounded, and also checked inside a write transaction.
     degraded("mailbox_receipt_obligations", |store| {
-        crate::mailbox_receipt_obligation::audit(store.database()).map_err(reason)
+        crate::mailbox_receipt_obligation::audit(&store.database()).map_err(reason)
     }),
 ];
 
 /// Run once after the open. The peer-authority tables come last.
 const DEFERRED_AUDITS: &[StoreCheck] = &[
     degraded("content_pins", |store| {
-        crate::pins::persistence::audit(store.database()).map_err(reason)
+        crate::pins::persistence::audit(&store.database()).map_err(reason)
     }),
     // The pin rows' byte total and the lease indexes are derived from the rows and rebuilt from
     // them when they disagree.
     StoreCheck {
         table: "content_pin_usage",
         check: |store| {
-            crate::pins::persistence::audit_derived_rows(store.database()).map_err(reason)
+            crate::pins::persistence::audit_derived_rows(&store.database()).map_err(reason)
         },
         repair: Some(crate::pins::persistence::rebuild_derived_rows),
     },
     degraded("physical_blob_records", |store| {
-        crate::physical_blobs::gc::audit(store.database()).map_err(reason)
+        crate::physical_blobs::gc::audit(&store.database()).map_err(reason)
     }),
     // BE-02: the records by collection time are derived from the records and rebuilt from them
     // when they disagree.
     StoreCheck {
         table: "physical_blob_eligible",
         check: |store| {
-            crate::physical_blobs::gc::audit_eligible_rows(store.database()).map_err(reason)
+            crate::physical_blobs::gc::audit_eligible_rows(&store.database()).map_err(reason)
         },
         repair: Some(crate::physical_blobs::gc::rebuild_eligible_rows),
     },
     StoreCheck {
         table: "content_resource_policy",
-        check: |store| crate::content_resource_policy::audit(store.database()).map_err(reason),
+        check: |store| crate::content_resource_policy::audit(&store.database()).map_err(reason),
         repair: Some(|store| {
             clear_tables(store, |write| {
                 write.delete_table(schema::CONTENT_RESOURCE_POLICY)?;
@@ -177,26 +177,26 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
         }),
     },
     degraded("content_provider_books", |store| {
-        crate::content_provider_store::audit(store.database()).map_err(reason)
+        crate::content_provider_store::audit(&store.database()).map_err(reason)
     }),
     degraded("stream_sessions", |store| {
-        crate::stream_session::audit(store.database()).map_err(reason)
+        crate::stream_session::audit(&store.database()).map_err(reason)
     }),
     degraded("audio_sessions", |store| {
-        crate::audio_session::audit(store.database()).map_err(reason)
+        crate::audio_session::audit(&store.database()).map_err(reason)
     }),
     degraded("stream_resumes", |store| {
-        crate::stream_resume::audit(store.database()).map_err(reason)
+        crate::stream_resume::audit(&store.database()).map_err(reason)
     }),
     degraded("stream_resume_tickets", |store| {
-        crate::stream_resume_ticket::audit(store.database()).map_err(reason)
+        crate::stream_resume_ticket::audit(&store.database()).map_err(reason)
     }),
     // R-STORE-3, R-STORE-7: the repair fixes every table derived from the message records in
     // resumable batches and keeps the records that do not decode aside, reported Degraded on
     // their own; a repair that did not fix a failure is not run again for it.
     StoreCheck {
         table: "message_archive",
-        check: |store| crate::message_archive::audit(store.database()).map_err(reason),
+        check: |store| crate::message_archive::audit(&store.database()).map_err(reason),
         repair: Some(crate::message_archive::repair),
     },
     StoreCheck {
@@ -206,7 +206,7 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     },
     StoreCheck {
         table: "local_diagnostics",
-        check: |store| crate::local_diagnostics::audit(store.database()).map_err(reason),
+        check: |store| crate::local_diagnostics::audit(&store.database()).map_err(reason),
         repair: Some(|store| {
             clear_tables(store, |write| {
                 write.delete_table(schema::LOCAL_DIAGNOSTICS)?;
@@ -219,7 +219,7 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     },
     StoreCheck {
         table: "room_scoped_member_profiles",
-        check: |store| crate::room_scoped_member_profile::audit(store.database()).map_err(reason),
+        check: |store| crate::room_scoped_member_profile::audit(&store.database()).map_err(reason),
         repair: Some(|store| {
             clear_tables(store, |write| {
                 write.delete_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
@@ -231,20 +231,20 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
         }),
     },
     degraded("outbox_packet_evidence", |store| {
-        crate::outbox::audit_packet_evidence(store.database()).map_err(reason)
+        crate::outbox::audit_packet_evidence(&store.database()).map_err(reason)
     }),
     degraded("outbox_delivery_history", |store| {
-        crate::outbox::audit_delivery_history(store.database()).map_err(reason)
+        crate::outbox::audit_delivery_history(&store.database()).map_err(reason)
     }),
     // Derived from the outbox rows: a bad index is rebuilt from them.
     StoreCheck {
         table: "outbox_terminal_index",
-        check: |store| crate::outbox::audit_terminal_index(store.database()).map_err(reason),
+        check: |store| crate::outbox::audit_terminal_index(&store.database()).map_err(reason),
         repair: Some(crate::outbox::rebuild_terminal_index),
     },
     StoreCheck {
         table: "outbox_pending_routes",
-        check: |store| crate::outbox::audit_pending_index(store.database()).map_err(reason),
+        check: |store| crate::outbox::audit_pending_index(&store.database()).map_err(reason),
         repair: Some(crate::outbox::rebuild_pending_index),
     },
     // The records are authoritative; the usage rows and the processing and compaction indexes are
@@ -253,7 +253,7 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     // table stays Degraded.
     StoreCheck {
         table: "inbox",
-        check: |store| crate::inbox::audit_inbox(store.database()).map_err(reason),
+        check: |store| crate::inbox::audit_inbox(&store.database()).map_err(reason),
         repair: Some(|store| {
             let mut write = store.database().begin_write()?;
             write.set_durability(redb::Durability::Immediate)?;
@@ -266,9 +266,9 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     // that does not check out fails the rebuild, and the table stays Degraded.
     StoreCheck {
         table: "local_source_usage",
-        check: |store| crate::source_log::audit_local_usage(store.database()).map_err(reason),
+        check: |store| crate::source_log::audit_local_usage(&store.database()).map_err(reason),
         repair: Some(|store| {
-            crate::source_log::rebuild_local_usage(store.database()).map_err(|error| match error {
+            crate::source_log::rebuild_local_usage(&store.database()).map_err(|error| match error {
                 crate::SourceStoreError::Store(error) => error,
                 _ => StoreError::Corrupt("source usage rebuild failed"),
             })
@@ -278,90 +278,90 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     // is dropped (P-ACCOUNT-LOG AL2).
     StoreCheck {
         table: "local_packet_activity",
-        check: |store| crate::local_packet_activity::audit(store.database()).map_err(reason),
-        repair: Some(|store| crate::local_packet_activity::rebuild_counts(store.database())),
+        check: |store| crate::local_packet_activity::audit(&store.database()).map_err(reason),
+        repair: Some(|store| crate::local_packet_activity::rebuild_counts(&store.database())),
     },
     degraded("mailbox_terminal", |store| {
-        crate::mailbox_terminal::audit(store.database()).map_err(reason)
+        crate::mailbox_terminal::audit(&store.database()).map_err(reason)
     }),
     degraded("hub_cards", |store| {
-        crate::hub_card::audit_hub_cards(store.database()).map_err(reason)
+        crate::hub_card::audit_hub_cards(&store.database()).map_err(reason)
     }),
     degraded("device_routes", |store| {
-        crate::device_route::audit_device_routes(store.database()).map_err(reason)
+        crate::device_route::audit_device_routes(&store.database()).map_err(reason)
     }),
     degraded("hub_card_local_routes", |store| {
-        crate::hub_card::local_route::audit(store.database()).map_err(reason)
+        crate::hub_card::local_route::audit(&store.database()).map_err(reason)
     }),
     degraded("pairing_catch_up", |store| {
-        crate::pairing_catch_up::audit_pairing_catch_up(store.database()).map_err(reason)
+        crate::pairing_catch_up::audit_pairing_catch_up(&store.database()).map_err(reason)
     }),
     degraded("room_scoped_read_markers", |store| {
-        crate::room_scoped_read_marker::audit(store.database()).map_err(reason)
+        crate::room_scoped_read_marker::audit(&store.database()).map_err(reason)
     }),
     degraded("room_scoped_last_seen", |store| {
-        crate::room_scoped_last_seen::audit(store.database()).map_err(reason)
+        crate::room_scoped_last_seen::audit(&store.database()).map_err(reason)
     }),
     degraded("room_scoped_room_origins", |store| {
-        crate::room_scoped_room_origin::audit(store.database()).map_err(reason)
+        crate::room_scoped_room_origin::audit(&store.database()).map_err(reason)
     }),
     degraded("profile_card_publications", |store| {
-        crate::profile_card_publication::audit(store.database()).map_err(reason)
+        crate::profile_card_publication::audit(&store.database()).map_err(reason)
     }),
     degraded("room_scoped_deliveries", |store| {
-        crate::room_scoped_delivery::audit(store.database()).map_err(reason)
+        crate::room_scoped_delivery::audit(&store.database()).map_err(reason)
     }),
     degraded("room_scoped_join_requests", |store| {
-        crate::room_scoped_join_request::audit(store.database()).map_err(reason)
+        crate::room_scoped_join_request::audit(&store.database()).map_err(reason)
     }),
     degraded("own_room_link_keys", |store| {
-        crate::own_room_link_keys::audit(store.database()).map_err(reason)
+        crate::own_room_link_keys::audit(&store.database()).map_err(reason)
     }),
     degraded("pending_sends", |store| {
-        crate::pending_sends::audit(store.database()).map_err(reason)
+        crate::pending_sends::audit(&store.database()).map_err(reason)
     }),
     degraded("governance", |store| {
-        crate::governance::audit(store.database()).map_err(reason)
+        crate::governance::audit(&store.database()).map_err(reason)
     }),
     degraded("documents", |store| {
-        crate::documents::audit_documents(store.database()).map_err(reason)
+        crate::documents::audit_documents(&store.database()).map_err(reason)
     }),
     degraded("document_recovery", |store| {
-        crate::document_recovery::audit(store.database()).map_err(reason)
+        crate::document_recovery::audit(&store.database()).map_err(reason)
     }),
     // Peers' manifests and every count or quota bound; the own manifest the identity needs is
     // checked by the identity marker during the open.
     degraded("trusted_manifests", |store| {
-        crate::manifest::audit_trusted(store.database()).map_err(reason)
+        crate::manifest::audit_trusted(&store.database()).map_err(reason)
     }),
     degraded("manifest_candidates", |store| {
-        crate::manifest::audit_candidates(store.database()).map_err(reason)
+        crate::manifest::audit_candidates(&store.database()).map_err(reason)
     }),
     degraded("relationships", |store| {
-        crate::relationship::audit(store.database()).map_err(reason)
+        crate::relationship::audit(&store.database()).map_err(reason)
     }),
     degraded("peer_governance", |store| {
-        crate::peer_governance::audit(store.database()).map_err(reason)
+        crate::peer_governance::audit(&store.database()).map_err(reason)
     }),
     // Not repaired: a refresh marker is tied one to one to its peer frontier's fail-closed flag.
     // Dropping an unreadable marker would either clear that flag over unverified evidence or
     // leave the contact fail-closed with nothing left to clear it, so the rows stay for a fix.
     degraded("peer_governance_refresh", |store| {
-        crate::peer_governance_refresh::audit(store.database()).map_err(reason)
+        crate::peer_governance_refresh::audit(&store.database()).map_err(reason)
     }),
     // Not repaired: dropping a row of the block index would lift a block.
     degraded("account_blocks", |store| {
-        crate::account_blocks::audit(store.database()).map_err(reason)
+        crate::account_blocks::audit(&store.database()).map_err(reason)
     }),
     // Not repaired: dropping an interval would show what its peer wrote during that block.
     degraded("account_block_intervals", |store| {
-        crate::account_blocks::audit_intervals(store.database()).map_err(reason)
+        crate::account_blocks::audit_intervals(&store.database()).map_err(reason)
     }),
     // Checkpoints are derived: a bad one is dropped and the next read of the view rebuilds it.
     StoreCheck {
         table: "account_views",
-        check: |store| crate::account_view::audit(store.database()).map_err(reason),
-        repair: Some(|store| crate::account_view::drop_invalid_checkpoints(store.database())),
+        check: |store| crate::account_view::audit(&store.database()).map_err(reason),
+        repair: Some(|store| crate::account_view::drop_invalid_checkpoints(&store.database())),
     },
 ];
 

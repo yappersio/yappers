@@ -524,7 +524,7 @@ mod tests {
     fn terminal_history_prunes_oldest_at_exact_bound() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
-        let write = durable_write(store.database()).unwrap();
+        let write = durable_write(&store.database()).unwrap();
         let delivered_id = DeliveryId::from_bytes(1_u128.to_be_bytes());
         let sender = SenderSelector {
             account_id: AccountId::from_bytes([1; 32]),
@@ -634,7 +634,7 @@ mod tests {
             );
         }
         write.commit().unwrap();
-        audit_terminal_index(store.database()).unwrap();
+        audit_terminal_index(&store.database()).unwrap();
     }
 
     /// Adds `terminal_rows` cancelled deliveries older than any the test makes, and
@@ -646,7 +646,7 @@ mod tests {
         terminal_rows: u64,
         evidence_rows: u64,
     ) {
-        let write = durable_write(store.database()).unwrap();
+        let write = durable_write(&store.database()).unwrap();
         {
             let mut outbox = write.open_table(schema::OUTBOX).unwrap();
             let mut terminal_index = write.open_table(schema::OUTBOX_TERMINAL_INDEX).unwrap();
@@ -793,9 +793,9 @@ mod tests {
         assert_eq!(cycle(160, 1_000_003), (large_enqueue, large_cancel));
         assert_eq!(terminal_count(&store), MAX_TERMINAL_DELIVERIES as u64);
 
-        audit_terminal_index(store.database()).unwrap();
-        audit_delivery_history(store.database()).unwrap();
-        audit_packet_evidence(store.database()).unwrap();
+        audit_terminal_index(&store.database()).unwrap();
+        audit_delivery_history(&store.database()).unwrap();
+        audit_packet_evidence(&store.database()).unwrap();
     }
 
     #[test]
@@ -892,7 +892,7 @@ mod tests {
             } else {
                 (1, MAX_PENDING_BYTES)
             };
-            let write = durable_write(store.database()).unwrap();
+            let write = durable_write(&store.database()).unwrap();
             {
                 let mut usage = write.open_table(schema::OUTBOX_USAGE).unwrap();
                 usage
@@ -1042,8 +1042,8 @@ mod tests {
                 .is_empty()
         );
         store.outbox().audit(sender).unwrap();
-        audit_terminal_index(store.database()).unwrap();
-        audit_pending_index(store.database()).unwrap();
+        audit_terminal_index(&store.database()).unwrap();
+        audit_pending_index(&store.database()).unwrap();
         drop(store);
         let store = Store::open(Some(temp.path())).unwrap();
         let status = store.outbox().status(target).unwrap().unwrap();
@@ -1128,7 +1128,7 @@ mod tests {
             0,
         );
         let other_account = AccountId::from_bytes([7; 32]);
-        let write = durable_write(store.database()).unwrap();
+        let write = durable_write(&store.database()).unwrap();
         {
             let mut outbox = write.open_table(schema::OUTBOX).unwrap();
             for row in 0..1_000_u128 {
@@ -1150,7 +1150,7 @@ mod tests {
         }
         write.commit().unwrap();
         assert_eq!(sweeps(&store), small);
-        audit_pending_index(store.database()).unwrap();
+        audit_pending_index(&store.database()).unwrap();
 
         let path = store.database_path();
         drop(store);
@@ -1164,7 +1164,7 @@ mod tests {
             store.schema_version().unwrap(),
             crate::CURRENT_SCHEMA_VERSION
         );
-        audit_pending_index(store.database()).unwrap();
+        audit_pending_index(&store.database()).unwrap();
         assert_eq!(sweeps(&store), small);
         let read = store.database().begin_read().unwrap();
         let index = read.open_table(schema::OUTBOX_PENDING_ROUTES).unwrap();
@@ -1177,7 +1177,7 @@ mod tests {
             device_id: DeviceId::from_bytes([2; 32]),
             device_generation: 1,
         };
-        let write = durable_write(store.database()).unwrap();
+        let write = durable_write(&store.database()).unwrap();
         {
             let mut outbox = write.open_table(schema::OUTBOX).unwrap();
             for &(id, terminal_at_ms) in rows {
@@ -1231,7 +1231,7 @@ mod tests {
         let store = Store::open(Some(temp.path())).unwrap();
         let rows = [(1, 30), (2, 10), (3, 20)];
         insert_terminal_rows(&store, &rows, &[]);
-        let write = durable_write(store.database()).unwrap();
+        let write = durable_write(&store.database()).unwrap();
         write
             .open_table(schema::OUTBOX)
             .unwrap()
@@ -1271,7 +1271,7 @@ mod tests {
         let store = Store::open(Some(temp.path())).unwrap();
         let rows = [(1, 10), (2, 20)];
         insert_terminal_rows(&store, &rows, &[(1, 10), (7, 5)]);
-        assert!(audit_terminal_index(store.database()).is_err());
+        assert!(audit_terminal_index(&store.database()).is_err());
 
         store.run_deferred_audits();
         assert_eq!(
@@ -1280,7 +1280,7 @@ mod tests {
         );
         assert_eq!(store.table_state("outbox_delivery_history"), None);
         assert_eq!(terminal_index_keys(&store), expected_index_keys(&rows));
-        audit_terminal_index(store.database()).unwrap();
+        audit_terminal_index(&store.database()).unwrap();
     }
 
     #[test]

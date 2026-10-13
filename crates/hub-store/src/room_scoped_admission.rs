@@ -49,7 +49,10 @@
 //! only ever move forward, a cached closure is always a valid, growable
 //! prefix of the current one: the cache only ever extends an entry with the
 //! newly reachable operations a fresh head set adds, so it needs no
-//! invalidation hook anywhere in this module's own commit path above.
+//! invalidation hook anywhere in this module's own commit path above. The
+//! one exception is outside it: SW-16's reopen of the database in place
+//! after an I/O error loses the relayed commits not on disk yet, so the
+//! store empties the cache then (`RoomScopedClosureCache::reopened`).
 //!
 //! ADR 0055 plan slice P1 adds [`Store::commit_room_scoped_relayed_admission`]
 //! for operations a device received from peers: B1 at fifty members found
@@ -462,12 +465,32 @@ pub(crate) struct RelayedDurability {
 
 #[derive(Default)]
 struct RelayedState {
+    /// The database generation the counts below speak for (SW-16): see
+    /// [`RelayedCommitCounts::epoch`].
+    epoch: u64,
     /// Every relayed commit this store made since it opened.
     committed: u64,
     /// How many of those an immediately durable commit put on disk.
     durable: u64,
     /// When the oldest relayed commit not on disk yet was made.
     dirty_since: Option<Instant>,
+}
+
+/// SP-4: a store's relayed commits, as [`Store::relayed_commit_counts`]
+/// reads them at one instant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelayedCommitCounts {
+    /// The database generation the counts speak for. It moves on when the
+    /// store opens its database again in place after an I/O error (SW-16,
+    /// `crate::database_handle`), which reads the file as the last durable
+    /// commit left it: every relayed commit not on disk then is gone, so a
+    /// count taken in an earlier epoch never reaches the disk, whatever
+    /// `durable` says later.
+    pub epoch: u64,
+    /// Every relayed commit the store made since it opened.
+    pub committed: u64,
+    /// How many of those an immediately durable commit put on disk.
+    pub durable: u64,
 }
 
 impl RelayedDurability {
@@ -502,6 +525,18 @@ impl RelayedDurability {
         if let Some(waker) = waker {
             waker();
         }
+    }
+
+    /// SW-16: the store opened its database again as generation `epoch`,
+    /// losing every relayed commit not on disk yet: the counts speak for the
+    /// new epoch from now on. Returns the flusher's waker, to call once the
+    /// store's own handling of the reopen is done.
+    pub(crate) fn reopened(&self, epoch: u64) -> Option<RelayedFlushWaker> {
+        self.state().epoch = epoch;
+        self.waker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// An immediately durable commit landed, carrying the first `covered`
@@ -714,6 +749,12 @@ pub(crate) struct RoomScopedClosureCache {
     /// module's own tests, so eviction can be exercised without actually
     /// admitting hundreds of thousands of operations.
     capacity: usize,
+    /// SW-16 (review HIGH-1): the database generation the entries were read
+    /// from. A reopen loses the operations relayed commits had not put on
+    /// disk, which breaks the "never removed" argument the module doc makes,
+    /// so it empties the cache ([`Self::reopened`]), and a closure read
+    /// across it is not stored ([`Store::room_scoped_admission_operations`]).
+    epoch: u64,
 }
 
 impl Default for RoomScopedClosureCache {
@@ -729,7 +770,16 @@ impl RoomScopedClosureCache {
             total_operations: 0,
             next_tick: 0,
             capacity,
+            epoch: 0,
         }
+    }
+
+    /// SW-16: the store opened its database again as generation `epoch`;
+    /// every entry may hold operations it lost.
+    pub(crate) fn reopened(&mut self, epoch: u64) {
+        self.entries.clear();
+        self.total_operations = 0;
+        self.epoch = epoch;
     }
 
     fn bump_tick(&mut self) -> u64 {
@@ -1223,11 +1273,15 @@ impl Store {
 
     /// SP-4: how many relayed commits this store made since it opened, and
     /// how many of them an immediately durable commit put on disk. Whatever a
-    /// read now sees of relayed commits is on disk once the second reaches
-    /// the first as it is now.
-    pub fn relayed_commit_counts(&self) -> (u64, u64) {
+    /// read now sees of relayed commits is on disk once `durable` reaches
+    /// `committed` as it is now, in the same epoch.
+    pub fn relayed_commit_counts(&self) -> RelayedCommitCounts {
         let state = self.relayed_durability.state();
-        (state.committed, state.durable)
+        RelayedCommitCounts {
+            epoch: state.epoch,
+            committed: state.committed,
+            durable: state.durable,
+        }
     }
 
     /// SP-4: whether a flusher registered its waker
@@ -1512,6 +1566,9 @@ impl Store {
         generation_id: RoomScopeGenerationId,
         work_limit: u64,
     ) -> Result<Vec<SignedRoomScopedOperation>, RoomScopedAdmissionError> {
+        // SW-16: read before anything else, so a closure read across a
+        // reopen of the database is not stored (`RoomScopedClosureCache::epoch`).
+        let epoch = self.lock_closure_cache().epoch;
         let heads = self.room_scoped_heads(scope_id, generation_id)?;
         if heads.is_empty() {
             return Ok(Vec::new());
@@ -1528,7 +1585,7 @@ impl Store {
                 let mut merged = base;
                 merged.extend(delta);
                 let operations: Vec<SignedRoomScopedOperation> = merged.values().cloned().collect();
-                self.lock_closure_cache().store(key, heads, merged);
+                self.store_closure(epoch, key, heads, merged);
                 Ok(operations)
             }
             Err(room_scoped_durable::RoomScopedDurableStoreError::MissingOperation { .. }) => {
@@ -1537,10 +1594,26 @@ impl Store {
                     self.room_scoped_durable_closure(scope_id, &heads, &[], work_limit)?;
                 let operations: Vec<SignedRoomScopedOperation> =
                     closure.values().cloned().collect();
-                self.lock_closure_cache().store(key, heads, closure);
+                self.store_closure(epoch, key, heads, closure);
                 Ok(operations)
             }
             Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Caches `operations` as the closure of `heads`, unless the database was
+    /// opened again since `epoch`, when what was read may hold operations
+    /// the reopen lost.
+    fn store_closure(
+        &self,
+        epoch: u64,
+        key: (RoomScopeId, RoomScopeGenerationId),
+        heads: Vec<RoomOperationId>,
+        operations: BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
+    ) {
+        let mut cache = self.lock_closure_cache();
+        if cache.epoch == epoch {
+            cache.store(key, heads, operations);
         }
     }
 
@@ -2532,6 +2605,121 @@ mod tests {
                 ScopedCommitDurability::Deferred,
                 ScopedCommitDurability::Immediate,
             ]
+        );
+    }
+
+    /// What [`a_reopen_loses_one_relayed_commit`] leaves: the store, its
+    /// durable first operation, the relayed one the reopen lost, and the
+    /// relayed counts a session stamped delivery evidence naming the relayed
+    /// one with.
+    struct LostRelayedCommit {
+        _dir: tempfile::TempDir,
+        store: Store,
+        scope_id: RoomScopeId,
+        generation_id: RoomScopeGenerationId,
+        first: SignedRoomScopedOperation,
+        stamped: RelayedCommitCounts,
+    }
+
+    /// SW-16 (review HIGH-1): admits one operation durably and a relayed one
+    /// after it, reads the scope's closure (caching it) and the relayed
+    /// counts, then fills the disk so the next write fails and poisons the
+    /// database, and frees it again: the flusher's next flush opens the
+    /// database again in place, from what is on disk, which the relayed
+    /// commit never reached.
+    fn a_reopen_loses_one_relayed_commit() -> LostRelayedCommit {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let full = Arc::new(AtomicBool::new(false));
+        let store = Store::open_with_write_fault(dir.path(), Arc::clone(&full)).unwrap();
+        let account = Account::new(FIRST_MNEMONIC, 1, 1);
+        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
+        let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
+        let first = commit_message(&store, &account, 1, None, 1);
+        let relayed = account.message(ROOM, 2, Some(first.unsigned.operation_id), 2);
+        let relayed_id = relayed.unsigned.operation_id;
+        store
+            .commit_room_scoped_relayed_admission(&batch_of(&account, ROOM, vec![relayed]), 64)
+            .unwrap();
+        assert_eq!(
+            store
+                .room_scoped_admission_operations(scope_id, generation_id, 64)
+                .unwrap()
+                .len(),
+            2
+        );
+        let stamped = store.relayed_commit_counts();
+        assert!(stamped.committed > stamped.durable, "{stamped:?}");
+
+        full.store(true, Ordering::Release);
+        let third = account.message(ROOM, 3, Some(relayed_id), 3);
+        assert!(
+            store
+                .commit_room_scoped_admission(&batch_of(&account, ROOM, vec![third]), 64)
+                .is_err()
+        );
+        full.store(false, Ordering::Release);
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while let Err(error) = store.flush_relayed_admissions() {
+            assert!(
+                Instant::now() < deadline,
+                "the database never opened again: {error:?}; {:?}",
+                store.database_reopen_error()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(store.database_reopens() >= 1);
+        assert_eq!(
+            store
+                .room_scoped_durable_operation(scope_id, relayed_id)
+                .unwrap(),
+            None,
+            "the relayed commit was not on disk, so the reopen lost it"
+        );
+        assert_eq!(
+            store.room_scoped_heads(scope_id, generation_id).unwrap(),
+            vec![first.unsigned.operation_id]
+        );
+        LostRelayedCommit {
+            _dir: dir,
+            store,
+            scope_id,
+            generation_id,
+            first,
+            stamped,
+        }
+    }
+
+    /// SW-16 (review HIGH-1, SP-4): delivery evidence stamped before a reopen
+    /// that lost the relayed commits it waits for never counts as on disk,
+    /// although the flush after the reopen put everything the new
+    /// generation holds there.
+    #[test]
+    fn evidence_stamped_before_a_reopen_never_counts_on_disk() {
+        let lost = a_reopen_loses_one_relayed_commit();
+        let now = lost.store.relayed_commit_counts();
+        assert!(
+            now.epoch != lost.stamped.epoch || now.durable < lost.stamped.committed,
+            "a relayed commit the reopen lost counts as on disk: stamped {:?}, now {now:?}",
+            lost.stamped
+        );
+        assert_eq!(lost.store.relayed_dirty_since(), None);
+    }
+
+    /// SW-16 (review HIGH-1): the closure cache never serves an operation a
+    /// reopen lost; the closure is what the database holds.
+    #[test]
+    fn the_closure_cache_forgets_what_a_reopen_lost() {
+        let lost = a_reopen_loses_one_relayed_commit();
+        assert_eq!(
+            lost.store
+                .room_scoped_admission_operations(lost.scope_id, lost.generation_id, 64)
+                .unwrap()
+                .iter()
+                .map(|operation| operation.unsigned.operation_id)
+                .collect::<Vec<_>>(),
+            vec![lost.first.unsigned.operation_id]
         );
     }
 

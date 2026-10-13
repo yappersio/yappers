@@ -1276,7 +1276,7 @@ mod tests {
         assert!(snapshot(peers[0].0).is_some());
         assert!(snapshot(peers[1].0).is_none());
         assert!(snapshot(peers[2].0).is_some());
-        audit(store.database()).unwrap();
+        audit(&store.database()).unwrap();
     }
 
     #[test]

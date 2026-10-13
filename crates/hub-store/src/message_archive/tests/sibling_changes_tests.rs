@@ -142,7 +142,7 @@ fn copied_tombstones_stay_bounded_per_conversation() {
         newest = DeliveryId::from_bytes(delivery);
         copied_delete(&store, account, peer, newest, 1_000 + index);
     }
-    super::super::audit::audit(store.database()).unwrap();
+    super::super::audit::audit(&store.database()).unwrap();
     let remaining = copied_tombstones(&store, account);
     assert_eq!(remaining.len(), COPIED_TOMBSTONE_WINDOW);
     assert!(
@@ -180,7 +180,7 @@ fn schema_98_copied_index_backfills_in_durable_bounded_retry_batches() {
     super::super::codec::take_records_decoded();
     let store = Store::open(Some(directory.path())).unwrap();
     assert_eq!(super::super::codec::take_records_decoded(), 0);
-    assert!(super::super::copied_tombstones::pending(store.database()).unwrap());
+    assert!(super::super::copied_tombstones::pending(&store.database()).unwrap());
     let target = DeliveryId::from_bytes([99; 16]);
     let body = DmHistoryDelete {
         target,
@@ -218,8 +218,8 @@ fn schema_98_copied_index_backfills_in_durable_bounded_retry_batches() {
         }
     }
     assert_eq!(retries, 3);
-    assert!(!super::super::copied_tombstones::pending(store.database()).unwrap());
-    super::super::audit::audit(store.database()).unwrap();
+    assert!(!super::super::copied_tombstones::pending(&store.database()).unwrap());
+    super::super::audit::audit(&store.database()).unwrap();
     drop(store);
     let store = Store::open(Some(directory.path())).unwrap();
     assert_eq!(copied_tombstones(&store, account).len(), 1_801);
@@ -255,12 +255,12 @@ fn healthy_legacy_index_is_completed_by_the_existing_deferred_repair_owner() {
     write.commit().unwrap();
     drop(database);
     let store = Store::open(Some(directory.path())).unwrap();
-    assert!(super::super::copied_tombstones::pending(store.database()).unwrap());
+    assert!(super::super::copied_tombstones::pending(&store.database()).unwrap());
     // The primary records and log are healthy. Only the legitimate upgrade marker owns work.
     super::super::repair::repair(&store).unwrap();
-    assert!(!super::super::copied_tombstones::pending(store.database()).unwrap());
+    assert!(!super::super::copied_tombstones::pending(&store.database()).unwrap());
     assert_eq!(copied_tombstones(&store, account).len(), 600);
-    super::super::audit::audit(store.database()).unwrap();
+    super::super::audit::audit(&store.database()).unwrap();
 }
 
 #[test]
@@ -291,7 +291,7 @@ fn pruned_store_behaves_like_unpruned_on_reimport() {
                 "the floor-covered tombstone was pruned"
             );
         }
-        super::super::audit::audit(store.database()).unwrap();
+        super::super::audit::audit(&store.database()).unwrap();
         // The sibling's page carries the delete and its target message. The message is newer
         // than the clear floor, so only the tombstone suppresses it.
         assert_eq!(
@@ -443,7 +443,7 @@ fn copied_read_and_clear_are_monotonic_and_apply_to_late_backfill_after_restart(
             .count(),
         1
     );
-    super::super::audit::audit(reopened.database()).unwrap();
+    super::super::audit::audit(&reopened.database()).unwrap();
 }
 
 #[test]
@@ -528,7 +528,7 @@ fn local_read_watermark_covers_the_actual_incoming_prefix_and_clear_keeps_a_floo
         ),
         MessageArchiveInsertOutcome::Inserted { .. }
     ));
-    super::super::audit::audit(store.database()).unwrap();
+    super::super::audit::audit(&store.database()).unwrap();
 }
 
 #[test]
@@ -570,7 +570,7 @@ fn copied_pending_edit_keeps_known_direction_and_replays_without_log_or_order_ec
             .unwrap()
     );
     assert_eq!(archive.history_log().unwrap(), head);
-    super::super::audit::audit(store.database()).unwrap();
+    super::super::audit::audit(&store.database()).unwrap();
     drop(store);
     let reopened = Store::open(Some(directory.path())).unwrap();
     copied(
@@ -619,7 +619,7 @@ fn copied_pending_edit_keeps_known_direction_and_replays_without_log_or_order_ec
         ),
         Err(MessageArchiveStoreError::DeliveryConflict)
     ));
-    super::super::audit::audit(reopened.database()).unwrap();
+    super::super::audit::audit(&reopened.database()).unwrap();
 }
 
 #[test]
@@ -653,7 +653,7 @@ fn copied_delete_before_original_is_bound_to_its_peer_and_survives_replay_and_re
             .admit_copied_delete(account, wrong_peer, &body, 4_000),
         Err(MessageArchiveStoreError::DeliveryConflict)
     ));
-    super::super::audit::audit(store.database()).unwrap();
+    super::super::audit::audit(&store.database()).unwrap();
     drop(store);
     let reopened = Store::open(Some(directory.path())).unwrap();
     assert_eq!(
@@ -696,7 +696,7 @@ fn copied_delete_before_original_is_bound_to_its_peer_and_survives_replay_and_re
     assert!(
         matches!(&page.entries[..], [MessageArchiveHistoryEntry::Delete { peer_account_id, target, .. }] if *peer_account_id == peer && *target == body.target)
     );
-    super::super::audit::audit(reopened.database()).unwrap();
+    super::super::audit::audit(&reopened.database()).unwrap();
 }
 
 #[test]
@@ -790,7 +790,7 @@ fn schema_96_upgrade_preserves_archive_bytes_and_derives_the_read_watermark_lazi
             ..
         })
     ));
-    super::super::audit::audit(reopened.database()).unwrap();
+    super::super::audit::audit(&reopened.database()).unwrap();
 }
 
 #[test]
@@ -846,9 +846,9 @@ fn bounded_repair_restores_sibling_subject_indexes_without_losing_watermarks_or_
         }
         write.commit().unwrap();
     }
-    assert!(super::super::audit::audit(store.database()).is_err());
+    assert!(super::super::audit::audit(&store.database()).is_err());
     super::super::repair::repair(&store).unwrap();
-    super::super::audit::audit(store.database()).unwrap();
+    super::super::audit::audit(&store.database()).unwrap();
     assert_eq!(store.message_archive().history_log().unwrap().0, log_id);
     let entries = store
         .message_archive()
@@ -944,7 +944,7 @@ fn deleting_an_unrelated_archived_dm_keeps_the_read_cursor() {
         ));
         assert_eq!(read_through(&store).read_through_seq, Some(cursor));
     }
-    super::super::audit::audit(store.database()).unwrap();
+    super::super::audit::audit(&store.database()).unwrap();
     drop(store);
     let reopened = Store::open(Some(directory.path())).unwrap();
     assert_eq!(read_through(&reopened).read_through_seq, Some(cursor));
@@ -959,7 +959,7 @@ fn deleting_an_unrelated_archived_dm_keeps_the_read_cursor() {
         5_000,
     ));
     assert_eq!(read_through(&reopened).read_through_seq, None);
-    super::super::audit::audit(reopened.database()).unwrap();
+    super::super::audit::audit(&reopened.database()).unwrap();
 }
 
 /// PM-16: what the peer wrote while this account blocked it -- its signed time in

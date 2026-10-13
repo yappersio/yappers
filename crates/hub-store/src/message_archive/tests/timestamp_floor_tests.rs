@@ -186,7 +186,7 @@ fn imported_clock_bounds_and_legacy_poisoned_markers_are_tolerant() {
             .unwrap();
         write.commit().unwrap();
     }
-    super::super::audit::audit(store.database()).unwrap();
+    super::super::audit::audit(&store.database()).unwrap();
     assert_eq!(
         archive
             .page_at(account, peer, None, 10, 1_000)
@@ -234,5 +234,5 @@ fn imported_clock_bounds_and_legacy_poisoned_markers_are_tolerant() {
         .unwrap()
         .map(|value| value.value());
     assert_eq!(floor, None);
-    super::super::audit::audit(store.database()).unwrap();
+    super::super::audit::audit(&store.database()).unwrap();
 }

@@ -93,7 +93,7 @@ fn public_add_swap_remove_state_visits_ignore_4096_unrelated_blob_owners() {
                 .serve_class,
             Some(PhysicalBlobServeClass::Space)
         );
-        gc::audit(store.database()).unwrap();
+        gc::audit(&store.database()).unwrap();
     }
     // Independently counted target rows: add folds1; transfer folds2+3+3;
     // removing Own folds2+2. The unrelated table population changes none.
@@ -146,7 +146,7 @@ fn malformed_matching_prefix_keys_and_owner_value_binding_never_get_skipped() {
                 .value(),
             value
         );
-        assert!(gc::audit(store.database()).is_err());
+        assert!(gc::audit(&store.database()).is_err());
     }
 }
 
@@ -228,7 +228,7 @@ fn global_audit_still_reports_corruption_outside_a_queried_blob_prefix() {
         .remove_owner(blob(), 100, &copy(), 11)
         .unwrap();
     assert!(matches!(
-        gc::audit(store.database()),
+        gc::audit(&store.database()),
         Err(PhysicalBlobStoreError::InvalidRecord)
     ));
     let read = store.database().begin_read().unwrap();

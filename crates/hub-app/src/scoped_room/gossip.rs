@@ -915,6 +915,15 @@ impl ScopedGossipRoom {
         self.shared.is_leaf()
     }
 
+    /// SW-16: the store opened its database again in place, losing the
+    /// relayed commits not on disk then: the duplicate table's verdicts and
+    /// the cached heads digests may name what it lost, so both go, and the
+    /// next push, pull or digest round reads the store again.
+    pub(super) fn forget_what_the_store_lost(&self) {
+        *self.shared.seen() = GossipSeen::default();
+        self.shared.digests().clear();
+    }
+
     /// Test-only: what the room's duplicate table holds for `operation`.
     #[cfg(test)]
     pub(super) fn seen(&self, operation: RoomOperationId) -> Option<SeenState> {

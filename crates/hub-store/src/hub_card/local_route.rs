@@ -1866,7 +1866,7 @@ mod tests {
         let store = crate::Store::open(Some(temp.path())).unwrap();
         install_authority(&store, &fixture);
         commit(&store, &prepare(&store, &fixture, &fixture.first, 10));
-        audit(store.database()).unwrap();
+        audit(&store.database()).unwrap();
 
         let root = AccountMnemonic::import(MNEMONIC)
             .unwrap()
@@ -1904,6 +1904,6 @@ mod tests {
             .put_trusted(&catalog.validated_manifest(manifest.manifest_id).unwrap())
             .unwrap();
 
-        audit(store.database()).expect("a stale card is not a corrupt table");
+        audit(&store.database()).expect("a stale card is not a corrupt table");
     }
 }

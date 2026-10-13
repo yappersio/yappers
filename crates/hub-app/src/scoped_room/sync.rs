@@ -934,6 +934,13 @@ pub enum ScopedSyncError {
     /// [`SCOPED_SYNC_STOP_TIMEOUT`] of asking it to.
     #[error("scoped sync session did not stop within its bound after being asked to")]
     StopTimedOut,
+    /// SW-16: this device's store opened its database again in place after
+    /// an I/O error since the session started, losing the relayed commits
+    /// not on disk then. The writer cut the session's queue, its delivery
+    /// evidence with it, and wrote the `DONE` close (`super::writer`); the
+    /// next session states afresh what the database holds.
+    #[error("the store opened its database again since the scoped sync session started")]
+    StoreReopened,
 }
 
 impl ScopedSyncError {
@@ -8736,7 +8743,8 @@ fn close_code_for(error: &ScopedSyncError) -> Option<RoomScopedCloseCode> {
         | ScopedSyncError::ClosedByPeer { .. }
         | ScopedSyncError::LinkClosed(_)
         | ScopedSyncError::TaskPanicked
-        | ScopedSyncError::StopTimedOut => None,
+        | ScopedSyncError::StopTimedOut
+        | ScopedSyncError::StoreReopened => None,
     }
 }
 

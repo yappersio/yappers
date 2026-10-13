@@ -435,7 +435,7 @@ fn own_content_past_the_budget_is_kept_and_storage_is_full() {
             lease_bytes.as_slice()
         );
     }
-    crate::physical_blobs::gc::audit(store.database()).unwrap();
+    crate::physical_blobs::gc::audit(&store.database()).unwrap();
     drop(store);
     let store = Store::open(Some(directory.path())).unwrap();
     store.set_storage_budget(StorageBudget::Fixed(100));
@@ -467,7 +467,7 @@ fn own_content_past_the_budget_is_kept_and_storage_is_full() {
     assert!(!store.physical_blobs().is_held(mirror).unwrap());
     assert!(store.physical_blobs().is_held(shared).unwrap());
     assert!(store.physical_blobs().is_held(own).unwrap());
-    crate::physical_blobs::gc::audit(store.database()).unwrap();
+    crate::physical_blobs::gc::audit(&store.database()).unwrap();
 }
 
 /// A DM file pinned through the content pins grows the content as much as a

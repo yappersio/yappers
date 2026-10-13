@@ -6,36 +6,52 @@
 //! disk that was full for a moment would otherwise leave the running app
 //! unable to write anything until it restarts. Every database here opens on
 //! [`WatchedBackend`], redb's own file backend that also notes that it
-//! failed; the next [`DatabaseHandle::get`] after a failure opens the file
-//! again as a new generation, and every later caller gets that one.
+//! failed; the next [`DatabaseHandle::get`] after a failure starts opening
+//! the file again as a new generation, and every caller once it is open gets
+//! that one.
 //!
-//! - **The poisoned generation stays alive** for whoever still holds a
-//!   reference to it (callers borrow `&redb::Database` for as long as the
-//!   store lives), but it can do nothing more: redb refuses its reads,
-//!   writes and commits once it failed, and its close writes nothing.
-//!   [`MAX_GENERATIONS`] bounds them; past the last one a restart is
-//!   needed, as before.
+//! - **Never blocking** (review MEDIUM-3): the reopen -- redb's repair of the
+//!   file and the schema check, as at a start -- runs on a thread of its own,
+//!   one at a time, never on a caller's, which may be an async runtime's
+//!   worker. Callers meanwhile get the poisoned generation: its transactions
+//!   fail at once (an `Io` failure kind), though what its cache holds still
+//!   reads.
+//! - **The poisoned generation goes once unused** (review LOW-4): callers
+//!   hold a generation through a [`DatabaseRef`], and the handle lets the
+//!   poisoned one go as it publishes the next, so its redb database and cache
+//!   are freed with the last caller's reference; any number of reopens
+//!   follow one another. Its close writes nothing: redb refuses every
+//!   transaction of a poisoned database.
 //! - **The file lock**: redb's file backend holds an exclusive lock on its
 //!   handle, which the new backend's handle could not take. The poisoned
 //!   generation's lock is released first ([`BackendControl::release`]); the
-//!   store's own instance lock (`.hub.lock`) still keeps other processes out.
+//!   store's own instance lock (`.hub.lock`) still keeps other processes out,
+//!   and the handle waits for a reopen still running before the store lets
+//!   it go.
+//! - **What it loses**: the new generation reads the file as the last
+//!   durable commit left it. redb's `Durability::None` commits only move the
+//!   failed generation's in-memory header, so every one since that commit is
+//!   gone, as after a crash -- but the process runs on. A [`DatabaseRef`]
+//!   names its generation, and the store forgets what it keeps in memory of
+//!   such commits before anyone uses a new one (`Store::database`, review
+//!   HIGH-1).
 //! - **What it costs**: as at a restart, redb repairs the file when the
 //!   failed commit left it marked unclean. While the disk is still full the
-//!   reopen fails as well; it is tried again after a backoff
-//!   ([`FIRST_RETRY`] doubling to [`LAST_RETRY`]), and callers meanwhile get
-//!   the poisoned generation's error at once (an `Io` failure kind).
-//! - **Never blocking**: one caller reopens at a time; one that finds a
-//!   reopen in progress gets the current generation instead of waiting.
+//!   reopen fails as well; the next one starts at the first call after a
+//!   backoff ([`FIRST_RETRY`] doubling to [`LAST_RETRY`]).
 
 use std::{
     fmt,
     fs::OpenOptions,
     io,
+    marker::PhantomData,
+    ops::Deref,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock, RwLock,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError, RwLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -43,28 +59,65 @@ use redb::{StorageBackend, backends::FileBackend};
 
 use crate::{StoreError, StoreResult, schema_init};
 
-/// The most generations one store opens: the first and up to seven reopens.
-const MAX_GENERATIONS: usize = 8;
 /// The first wait before another reopen when one failed.
 const FIRST_RETRY: Duration = Duration::from_millis(250);
 /// The longest wait between reopens that keep failing.
 const LAST_RETRY: Duration = Duration::from_secs(15);
 
 pub(crate) struct DatabaseHandle {
+    shared: Arc<Shared>,
+    /// The thread opening the database again: while it runs, and once it
+    /// ended until the next one starts.
+    reopener: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// What the handle shares with its reopen thread.
+struct Shared {
     path: PathBuf,
-    generations: [OnceLock<Generation>; MAX_GENERATIONS],
-    current: AtomicUsize,
+    current: RwLock<Arc<Generation>>,
     retry: Mutex<Retry>,
     reopens: AtomicU64,
-    /// Test-only: the switch that makes every write of every generation fail
-    /// as on a full disk.
+    /// Test support: the switch that makes every write of every generation
+    /// fail as on a full disk.
+    #[cfg(any(test, feature = "test-support"))]
+    write_fault: Arc<AtomicBool>,
+    /// Test-only: every generation opened, to tell which are still alive.
     #[cfg(test)]
-    write_fault: Option<Arc<AtomicBool>>,
+    opened: Mutex<Vec<std::sync::Weak<Generation>>>,
+    /// Test-only: the thread each reopen ran on.
+    #[cfg(test)]
+    reopened_on: Mutex<Vec<std::thread::ThreadId>>,
 }
 
 struct Generation {
+    /// 0 for the first, one more for each reopen.
+    number: u64,
     database: redb::Database,
     control: Arc<BackendControl>,
+}
+
+/// One generation of the database, as a caller uses it: derefs to its
+/// `redb::Database` and names it ([`Self::generation`]). It keeps the
+/// generation alive -- a poisoned one goes with the last reference -- and
+/// never outlives the store.
+pub(crate) struct DatabaseRef<'a> {
+    generation: Arc<Generation>,
+    _handle: PhantomData<&'a DatabaseHandle>,
+}
+
+impl DatabaseRef<'_> {
+    /// Which generation this is: 0 for the first, one more for each reopen.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.number
+    }
+}
+
+impl Deref for DatabaseRef<'_> {
+    type Target = redb::Database;
+
+    fn deref(&self) -> &redb::Database {
+        &self.generation.database
+    }
 }
 
 #[derive(Default)]
@@ -78,8 +131,8 @@ impl DatabaseHandle {
     pub(crate) fn open(path: PathBuf) -> StoreResult<Self> {
         Self::open_inner(
             path,
-            #[cfg(test)]
-            None,
+            #[cfg(any(test, feature = "test-support"))]
+            Arc::new(AtomicBool::new(false)),
         )
     }
 
@@ -90,112 +143,223 @@ impl DatabaseHandle {
         path: PathBuf,
         write_fault: Arc<AtomicBool>,
     ) -> StoreResult<Self> {
-        Self::open_inner(path, Some(write_fault))
+        Self::open_inner(path, write_fault)
     }
 
     fn open_inner(
         path: PathBuf,
-        #[cfg(test)] write_fault: Option<Arc<AtomicBool>>,
+        #[cfg(any(test, feature = "test-support"))] write_fault: Arc<AtomicBool>,
     ) -> StoreResult<Self> {
-        let first = open_generation(
+        let first = Arc::new(open_generation(
             &path,
-            #[cfg(test)]
-            write_fault.clone(),
-        )?;
-        let handle = Self {
-            path,
-            generations: Default::default(),
-            current: AtomicUsize::new(0),
-            retry: Mutex::new(Retry::default()),
-            reopens: AtomicU64::new(0),
-            #[cfg(test)]
-            write_fault,
-        };
-        let _ = handle.generations[0].set(first);
-        Ok(handle)
+            0,
+            #[cfg(any(test, feature = "test-support"))]
+            Arc::clone(&write_fault),
+        )?);
+        Ok(Self {
+            shared: Arc::new(Shared {
+                path,
+                #[cfg(test)]
+                opened: Mutex::new(vec![Arc::downgrade(&first)]),
+                #[cfg(test)]
+                reopened_on: Mutex::new(Vec::new()),
+                current: RwLock::new(first),
+                retry: Mutex::new(Retry::default()),
+                reopens: AtomicU64::new(0),
+                #[cfg(any(test, feature = "test-support"))]
+                write_fault,
+            }),
+            reopener: Mutex::new(None),
+        })
     }
 
-    /// The database to use now: the current generation, or a new one when
-    /// the current one failed and the file opens again.
-    pub(crate) fn get(&self) -> &redb::Database {
-        let index = self.current.load(Ordering::Acquire);
-        let generation = self.generation(index);
-        if generation.control.failed()
-            && let Some(reopened) = self.reopen(index)
-        {
-            return reopened;
+    /// The database to use now: the current generation. When it failed, a
+    /// reopen starts on its own thread -- unless one runs, or the backoff
+    /// after a failed one has not passed -- and this call does not wait for
+    /// it.
+    pub(crate) fn get(&self) -> DatabaseRef<'_> {
+        let generation = Arc::clone(
+            &self
+                .shared
+                .current
+                .read()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        if generation.control.failed() {
+            self.start_reopen(generation.number);
         }
-        &generation.database
+        DatabaseRef {
+            generation,
+            _handle: PhantomData,
+        }
     }
 
     /// How many times the database was opened again after an I/O error.
     pub(crate) fn reopens(&self) -> u64 {
-        self.reopens.load(Ordering::Acquire)
+        self.shared.reopens.load(Ordering::Acquire)
+    }
+
+    /// Test support: every write of every generation fails as on a full disk
+    /// while `full`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_write_fault(&self, full: bool) {
+        self.shared.write_fault.store(full, Ordering::Release);
     }
 
     /// Why the last reopen failed, while none succeeded since.
     pub(crate) fn last_reopen_error(&self) -> Option<String> {
-        self.retry
+        self.shared.retry().last_error.clone()
+    }
+
+    /// Starts opening the database again in place of generation `failed` on
+    /// a thread of its own, unless a reopen runs or the backoff after a
+    /// failed one has not passed. Never waits: a caller that finds another
+    /// one starting it leaves it to that one.
+    fn start_reopen(&self, failed: u64) {
+        let Ok(mut reopener) = self.reopener.try_lock() else {
+            return;
+        };
+        if reopener
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+        {
+            return;
+        }
+        if let Some(finished) = reopener.take() {
+            let _ = finished.join();
+        }
+        if self
+            .shared
+            .retry()
+            .not_before
+            .is_some_and(|at| Instant::now() < at)
+        {
+            return;
+        }
+        let shared = Arc::clone(&self.shared);
+        match std::thread::Builder::new()
+            .name("hub-store-reopen".to_owned())
+            .spawn(move || shared.reopen(failed))
+        {
+            Ok(thread) => *reopener = Some(thread),
+            Err(error) => self
+                .shared
+                .reopen_failed(format!("starting the reopen thread failed: {error}")),
+        }
+    }
+
+    /// Test-only: how many generations are still alive, the current one
+    /// included.
+    #[cfg(test)]
+    fn live_generations(&self) -> usize {
+        self.shared
+            .opened
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .last_error
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|generation| generation.strong_count() > 0)
+            .count()
+    }
+
+    /// Test-only: the thread each reopen ran on.
+    #[cfg(test)]
+    fn reopened_on(&self) -> Vec<std::thread::ThreadId> {
+        self.shared
+            .reopened_on
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    fn generation(&self, index: usize) -> &Generation {
-        self.generations[index]
-            .get()
-            .unwrap_or_else(|| unreachable!("generation {index} is published before it is current"))
+    /// Test-only: waits for the reopen thread, if one runs.
+    #[cfg(test)]
+    fn join_reopen(&self) {
+        let thread = self
+            .reopener
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for DatabaseHandle {
+    /// A reopen still running ends first, so the database is closed before
+    /// the store lets its instance lock go.
+    fn drop(&mut self) {
+        let thread = self
+            .reopener
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Shared {
+    fn retry(&self) -> MutexGuard<'_, Retry> {
+        self.retry.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn reopen(&self, failed: usize) -> Option<&redb::Database> {
-        let Ok(mut retry) = self.retry.try_lock() else {
-            // Another caller is reopening: this one uses what is current.
-            return None;
-        };
-        let current = self.current.load(Ordering::Acquire);
-        if current != failed {
-            return Some(&self.generation(current).database);
+    /// The reopen thread: opens the database again in place of generation
+    /// `failed`, still current, and publishes it; a failure starts the
+    /// backoff.
+    fn reopen(&self, failed: u64) {
+        #[cfg(test)]
+        self.reopened_on
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(std::thread::current().id());
+        let old = Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner));
+        if old.number != failed {
+            return;
         }
-        let next = failed + 1;
-        let now = Instant::now();
-        if next >= MAX_GENERATIONS || retry.not_before.is_some_and(|at| now < at) {
-            return None;
-        }
-        // The failed generation is poisoned (redb answers everything with
-        // `PreviousIo` from its first error on), so it never touches the
+        // The failed generation is poisoned (redb answers every transaction
+        // with `PreviousIo` from its first error on), so it never writes the
         // file again: its lock can go to the new handle. Should the unlock
-        // fail, the new backend cannot lock the file and the open fails,
-        // to be tried again.
-        let _ = self.generation(failed).control.release();
+        // fail, the new backend cannot lock the file and the open fails, to
+        // be tried again.
+        let _ = old.control.release();
         match open_generation(
             &self.path,
-            #[cfg(test)]
-            self.write_fault.clone(),
+            failed + 1,
+            #[cfg(any(test, feature = "test-support"))]
+            Arc::clone(&self.write_fault),
         ) {
             Ok(generation) => {
-                let _ = self.generations[next].set(generation);
-                self.current.store(next, Ordering::Release);
+                let generation = Arc::new(generation);
+                #[cfg(test)]
+                self.opened
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(Arc::downgrade(&generation));
+                *self.current.write().unwrap_or_else(PoisonError::into_inner) = generation;
                 self.reopens.fetch_add(1, Ordering::AcqRel);
-                *retry = Retry::default();
-                Some(&self.generation(next).database)
+                *self.retry() = Retry::default();
             }
-            Err(error) => {
-                retry.last_error = Some(format!("{error:?}"));
-                let delay = retry
-                    .delay
-                    .map_or(FIRST_RETRY, |delay| (delay * 2).min(LAST_RETRY));
-                retry.delay = Some(delay);
-                retry.not_before = Some(now + delay);
-                None
-            }
+            Err(error) => self.reopen_failed(format!("{error:?}")),
         }
+    }
+
+    fn reopen_failed(&self, error: String) {
+        let mut retry = self.retry();
+        retry.last_error = Some(error);
+        let delay = retry
+            .delay
+            .map_or(FIRST_RETRY, |delay| (delay * 2).min(LAST_RETRY));
+        retry.delay = Some(delay);
+        retry.not_before = Some(Instant::now() + delay);
     }
 }
 
 fn open_generation(
     path: &Path,
-    #[cfg(test)] write_fault: Option<Arc<AtomicBool>>,
+    number: u64,
+    #[cfg(any(test, feature = "test-support"))] write_fault: Arc<AtomicBool>,
 ) -> StoreResult<Generation> {
     let open_error = |source: redb::DatabaseError| StoreError::DatabaseOpen {
         path: path.to_path_buf(),
@@ -217,14 +381,18 @@ fn open_generation(
     });
     let backend = WatchedBackend {
         control: Arc::clone(&control),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         write_fault,
     };
     let database = redb::Builder::new()
         .create_with_backend(backend)
         .map_err(open_error)?;
     schema_init::initialize(&database)?;
-    Ok(Generation { database, control })
+    Ok(Generation {
+        number,
+        database,
+        control,
+    })
 }
 
 /// A generation's file backend, shared between redb (through
@@ -262,8 +430,8 @@ impl BackendControl {
 /// database) and doing nothing once its lock went to a new generation.
 pub(crate) struct WatchedBackend {
     control: Arc<BackendControl>,
-    #[cfg(test)]
-    write_fault: Option<Arc<AtomicBool>>,
+    #[cfg(any(test, feature = "test-support"))]
+    write_fault: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for WatchedBackend {
@@ -302,12 +470,8 @@ impl WatchedBackend {
 
     /// The test and bot-swarm full disk.
     fn refuse_write(&self) -> io::Result<()> {
-        #[cfg(test)]
-        if self
-            .write_fault
-            .as_ref()
-            .is_some_and(|fault| fault.load(Ordering::Acquire))
-        {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.write_fault.load(Ordering::Acquire) {
             return Err(io::Error::new(
                 io::ErrorKind::StorageFull,
                 "test fault: the disk is full",
@@ -357,7 +521,10 @@ impl StorageBackend for WatchedBackend {
 #[cfg(test)]
 mod tests {
     use std::{
-        sync::{Arc, atomic::AtomicBool},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
         time::{Duration, Instant},
     };
 
@@ -396,7 +563,7 @@ mod tests {
         });
         let backend = Arc::new(WatchedBackend {
             control: Arc::clone(&control),
-            write_fault: None,
+            write_fault: Arc::new(AtomicBool::new(false)),
         });
         let (entered, entered_rx) = std::sync::mpsc::channel();
         let (resume, resume_rx) = std::sync::mpsc::channel();
@@ -537,6 +704,62 @@ mod tests {
         let store = Store::open(Some(directory.path())).unwrap();
         assert_eq!(keys(&store), vec![1, 6, 7]);
         assert_eq!(store.database_reopens(), 0);
+    }
+
+    /// Fills the disk until a write fails, frees it, and waits (bounded) until
+    /// writes work again, the database opened again in place.
+    fn fail_and_reopen(store: &Store, full: &AtomicBool, key: u64) {
+        full.store(true, Ordering::Release);
+        assert!(write(store, key).is_err());
+        full.store(false, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Err(error) = write(store, key) {
+            assert!(
+                Instant::now() < deadline,
+                "writes never worked again after reopen {}: {error:?}; last reopen error {:?}",
+                store.database_reopens(),
+                store.database_reopen_error()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Review MEDIUM-3: the reopen -- redb's repair and the schema check --
+    /// never runs on a caller's thread, which may be an async runtime's
+    /// worker.
+    #[test]
+    fn the_reopen_never_runs_on_a_callers_thread() {
+        let directory = tempfile::tempdir().unwrap();
+        let full = Arc::new(AtomicBool::new(false));
+        let store = Store::open_with_write_fault(directory.path(), Arc::clone(&full)).unwrap();
+        write(&store, 1).unwrap();
+        fail_and_reopen(&store, &full, 2);
+        let reopened_on = store.database_handle().reopened_on();
+        assert!(!reopened_on.is_empty());
+        assert!(
+            !reopened_on.contains(&std::thread::current().id()),
+            "a caller ran the reopen"
+        );
+    }
+
+    /// Review LOW-4: a poisoned generation goes once nothing uses it, and
+    /// reopens go on for as long as the disk keeps failing and recovering.
+    #[test]
+    fn poisoned_generations_go_once_unused_however_many_reopens_follow() {
+        let directory = tempfile::tempdir().unwrap();
+        let full = Arc::new(AtomicBool::new(false));
+        let store = Store::open_with_write_fault(directory.path(), Arc::clone(&full)).unwrap();
+        for round in 0..10 {
+            fail_and_reopen(&store, &full, round);
+            store.database_handle().join_reopen();
+            assert_eq!(
+                store.database_handle().live_generations(),
+                1,
+                "after reopen {round}"
+            );
+        }
+        assert_eq!(store.database_reopens(), 10);
+        assert_eq!(keys(&store), (0..10).collect::<Vec<_>>());
     }
 
     /// A store whose disk never fills never opens its database again.

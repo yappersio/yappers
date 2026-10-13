@@ -391,7 +391,7 @@ fn install_accepted_contact(store: &Store, fixture: &Fixture) {
     };
     checkpoint.validate_integrity().unwrap();
     crate::account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
-    crate::account_view::audit(store.database()).unwrap();
+    crate::account_view::audit(&store.database()).unwrap();
 }
 
 fn provenance(
@@ -2011,7 +2011,7 @@ fn replay_lifecycle_21000_compacted_packets_keep_full_live_capacity_window_recei
             );
         }
         if batch_end == 3_000 {
-            super::audit_inbox(store.database()).unwrap();
+            super::audit_inbox(&store.database()).unwrap();
             drop(store);
             store = Store::open(Some(temp.path())).unwrap();
         }
@@ -2032,7 +2032,7 @@ fn replay_lifecycle_21000_compacted_packets_keep_full_live_capacity_window_recei
             .unwrap();
         assert!(marked.into_iter().all(|updated| updated));
         if batch_end == 6_000 {
-            super::audit_inbox(store.database()).unwrap();
+            super::audit_inbox(&store.database()).unwrap();
             drop(store);
             store = Store::open(Some(temp.path())).unwrap();
         }
@@ -2070,7 +2070,7 @@ fn replay_lifecycle_21000_compacted_packets_keep_full_live_capacity_window_recei
             );
         }
         if batch_end == 9_000 {
-            super::audit_inbox(store.database()).unwrap();
+            super::audit_inbox(&store.database()).unwrap();
             drop(store);
             store = Store::open(Some(temp.path())).unwrap();
         }
@@ -2080,7 +2080,7 @@ fn replay_lifecycle_21000_compacted_packets_keep_full_live_capacity_window_recei
         typed_effects.load(Ordering::SeqCst),
         (TOTAL_PACKETS / TYPED_INTERVAL) as usize
     );
-    super::audit_inbox(store.database()).unwrap();
+    super::audit_inbox(&store.database()).unwrap();
     drop(store);
 
     let store = Store::open(Some(temp.path())).unwrap();
@@ -2366,7 +2366,7 @@ fn replay_lifecycle_21000_compacted_packets_keep_full_live_capacity_window_recei
             .is_none(),
         "generic receipt leaves with the compacted out-of-window binding; it has no class3 source pin"
     );
-    super::audit_inbox(store.database()).unwrap();
+    super::audit_inbox(&store.database()).unwrap();
 }
 
 fn replay_authoritative_bytes(read: &redb::ReadTransaction) -> u64 {
@@ -2473,7 +2473,7 @@ fn replay_usage_audit_rejects_validly_encoded_counter_mismatch() {
     write.commit().unwrap();
 
     assert!(matches!(
-        super::audit_inbox(store.database()),
+        super::audit_inbox(&store.database()),
         Err(StoreError::Corrupt(
             "replay usage disagrees with authoritative rows"
         ))
@@ -2550,7 +2550,7 @@ fn a_refused_delivery_keeps_no_packet_binding_receipt_or_activity_and_can_be_dec
         .unwrap();
     assert_eq!(repeat.kind, InboxReceiveKind::NewDelivery);
     assert!(repeat.receipt.unsigned.receipt_seq > receipt.unsigned.receipt_seq);
-    super::audit_inbox(store.database()).unwrap();
+    super::audit_inbox(&store.database()).unwrap();
 }
 
 /// P-ACCOUNT-LOG AL2: a new delivery writes its activity row in the receipt's transaction, at
@@ -2653,7 +2653,7 @@ fn migration_backfills_activity_from_outbox_and_inbox() {
         written
     );
     assert_eq!(store.packet_activity().count(account).unwrap(), 3);
-    crate::local_packet_activity::audit(store.database()).unwrap();
+    crate::local_packet_activity::audit(&store.database()).unwrap();
 }
 
 #[test]
@@ -2955,7 +2955,7 @@ fn schema_101_retention_upgrade_rolls_back_then_backfills_orphans_and_retries_on
         .unwrap();
     assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
     assert_eq!(duplicate.receipt, accepted.receipt);
-    super::audit_inbox(store.database()).unwrap();
+    super::audit_inbox(&store.database()).unwrap();
     // A corrupt derived header resets only cache indexes, boundedly. Signed
     // receipt/payload/replay evidence remains available throughout and across open.
     let write = store.database().begin_write().unwrap();
@@ -2986,7 +2986,7 @@ fn schema_101_retention_upgrade_rolls_back_then_backfills_orphans_and_retries_on
     let read = reopened.database().begin_read().unwrap();
     assert!(!super::retention::pending_in_read(&read).unwrap());
     drop(read);
-    super::audit_inbox(reopened.database()).unwrap();
+    super::audit_inbox(&reopened.database()).unwrap();
 }
 
 fn retention_cursor(store: &Store) -> Vec<u8> {
@@ -3072,7 +3072,7 @@ fn delivery_sweep_reads_replay_bindings_before_dropping_and_resumes_across_turns
     }
     drop(inbox);
     drop(read);
-    super::audit_inbox(store.database()).unwrap();
+    super::audit_inbox(&store.database()).unwrap();
 }
 
 #[test]
@@ -3186,7 +3186,7 @@ fn many_senders_past_the_global_replay_bound_evict_the_oldest_and_keep_the_newes
         assert_eq!(usage.total_bytes, replay_authoritative_bytes(&read));
         assert_eq!(read.open_table(REPLAY_BINDINGS).unwrap().len().unwrap(), 4);
         drop(read);
-        super::audit_inbox(store.database()).unwrap();
+        super::audit_inbox(&store.database()).unwrap();
     };
     check(&store);
     drop(store);

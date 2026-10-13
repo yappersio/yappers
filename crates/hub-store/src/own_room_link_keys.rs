@@ -309,7 +309,7 @@ mod tests {
             store.own_room_link_key(other_room, first).unwrap(),
             Some(key(5))
         );
-        audit(store.database()).unwrap();
+        audit(&store.database()).unwrap();
         // The seal never shows in a log line.
         assert!(!format!("{:?}", key(6)).contains("ciphertext"));
     }
@@ -377,6 +377,6 @@ mod tests {
 
         let store = Store::open(Some(directory.path())).unwrap();
         assert_eq!(store.own_room_link_key(room, link).unwrap(), Some(key(3)));
-        audit(store.database()).unwrap();
+        audit(&store.database()).unwrap();
     }
 }

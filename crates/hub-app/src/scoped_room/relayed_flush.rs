@@ -22,6 +22,12 @@
 //! publishes that the relayed commits made before they were queued are on
 //! disk. Flushes stay batched: evidence waits for the next one, at most
 //! [`RELAYED_FLUSH_INTERVAL`]. Anti-entropy brings back what a crash lost.
+//! The store's reopen of its database in place after an I/O error (SW-16)
+//! loses them as a crash would while the app runs on: a session that ran
+//! across it ends without its evidence ([`DurabilityGate::durable`]), and
+//! the store wakes this task, whose publication first has the runtime let go
+//! of what it kept of the lost commits ([`publish_durable`]), so the next
+//! sessions sync them back.
 //! The decrypt worker's deferred index commits count as relayed commits too.
 
 use std::{
@@ -99,24 +105,39 @@ async fn flush(app: &Arc<HubApp>) {
     publish_durable(app);
 }
 
-/// SP-4: publishes how many of `app`'s relayed commits are on disk now.
+/// SP-4: publishes how many of `app`'s relayed commits are on disk now --
+/// after the store opened its database again (SW-16), once the runtime let
+/// go of what it kept of the lost commits.
 pub(super) fn publish_durable(app: &HubApp) {
-    let (_, durable) = app.store().relayed_commit_counts();
-    app.scoped_room_runtime.publish_relayed_durable(durable);
+    let counts = app.store().relayed_commit_counts();
+    app.scoped_room_runtime
+        .forget_what_a_store_reopen_lost(counts.epoch);
+    app.scoped_room_runtime
+        .publish_relayed_durable(counts.durable);
 }
 
 /// SP-4: what a session's writer queue asks before delivery evidence leaves
 /// (`super::writer`): how many relayed commits the store made, how many are
 /// on disk, and a wait for more of them to be. Holds the app weakly, so a
 /// writer task never keeps it alive.
+///
+/// SW-16: the store may open its database again in place after an I/O error,
+/// from what is on disk; every relayed commit not flushed then is gone, the
+/// counts' epoch moves on (`hub_store::RelayedCommitCounts::epoch`), and no
+/// later flush puts the lost ones on disk. What the session holds or stated
+/// before may name them, so a gate from an earlier epoch reports nothing on
+/// disk any more ([`Self::durable`]), and its session ends.
 pub(super) struct DurabilityGate {
     app: Weak<HubApp>,
+    /// The store's relayed epoch when the session started.
+    epoch: u64,
 }
 
 impl DurabilityGate {
     pub(super) fn new(app: &Arc<HubApp>) -> Self {
         Self {
             app: Arc::downgrade(app),
+            epoch: app.store().relayed_commit_counts().epoch,
         }
     }
 
@@ -124,16 +145,20 @@ impl DurabilityGate {
     /// far -- or `None` while every one is on disk, or the app is gone.
     pub(super) fn mark(&self) -> Option<u64> {
         let app = self.app.upgrade()?;
-        let (committed, durable) = app.store().relayed_commit_counts();
-        (committed > durable).then_some(committed)
+        let counts = app.store().relayed_commit_counts();
+        (counts.committed > counts.durable).then_some(counts.committed)
     }
 
     /// How many relayed commits are on disk; with the app gone, every one
-    /// there will ever be.
-    pub(super) fn durable(&self) -> u64 {
-        self.app
-            .upgrade()
-            .map_or(u64::MAX, |app| app.store().relayed_commit_counts().1)
+    /// there will ever be. `None` once the store opened its database again
+    /// since the gate was made: none of the session's evidence counts on disk
+    /// from then on.
+    pub(super) fn durable(&self) -> Option<u64> {
+        let Some(app) = self.app.upgrade() else {
+            return Some(u64::MAX);
+        };
+        let counts = app.store().relayed_commit_counts();
+        (counts.epoch == self.epoch).then_some(counts.durable)
     }
 
     /// Waits until `mark` relayed commits are on disk: the flusher's next
