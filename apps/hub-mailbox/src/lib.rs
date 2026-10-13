@@ -26,10 +26,12 @@ pub use observability::{
     DEFAULT_MAILBOX_OBSERVABILITY_ADDR, MailboxObservabilityError, MailboxObservabilityServer,
 };
 pub use policy::{
-    AdaptiveProofOfWorkPolicy, MAX_INACTIVE_INBOX_DAYS, MAX_INBOX_BYTES, MAX_INBOX_ITEMS,
+    AdaptiveProofOfWorkPolicy, MAX_ACTIVE_LEASES, MAX_INACTIVE_INBOX_DAYS, MAX_INBOX_BYTES,
+    MAX_INBOX_ITEMS, MAX_RECOVERY_BUDGET_BYTES, MAX_RESOLVER_BUDGET_BYTES, MAX_RESOLVER_RECORDS,
     MAX_SENDER_INBOX_BYTES, MAX_SENDER_INBOX_ITEMS, MAX_STORE_BUDGET_BYTES, MAX_STORE_BUDGET_ITEMS,
-    MIN_INACTIVE_INBOX_DAYS, MailboxAbusePolicy, MailboxPolicy, MailboxPolicyError,
-    MailboxProofOfWorkRequirement, MailboxStorageLimits, MailboxStoragePolicy, MailboxSubmitSource,
+    MIN_INACTIVE_INBOX_DAYS, MIN_RECOVERY_BUDGET_BYTES, MIN_RESOLVER_BUDGET_BYTES,
+    MailboxAbusePolicy, MailboxPolicy, MailboxPolicyError, MailboxProofOfWorkRequirement,
+    MailboxStorageLimits, MailboxStoragePolicy, MailboxSubmitSource,
 };
 pub use policy_file::{
     MAX_MAILBOX_POLICY_FILE_BYTES, MailboxPolicyFileError, MailboxPolicySettings,
