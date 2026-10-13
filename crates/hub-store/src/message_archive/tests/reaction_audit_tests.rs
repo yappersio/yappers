@@ -81,7 +81,7 @@ fn reaction_audit_and_repair_quarantine_original_corrupt_and_orphan_sources() {
             }
         }
         replace_raw(&store, &old, &key, &value);
-        assert!(audit(store.database()).is_err());
+        assert!(audit(&store.database()).is_err());
         repair::repair(&store).unwrap();
         assert_eq!(quarantined_reactions(&store), vec![(key, value)]);
         assert_eq!(
@@ -95,7 +95,7 @@ fn reaction_audit_and_repair_quarantine_original_corrupt_and_orphan_sources() {
                 .unwrap(),
             0
         );
-        assert!(audit(store.database()).is_ok());
+        assert!(audit(&store.database()).is_ok());
         assert_eq!(
             store
                 .database()
@@ -133,7 +133,7 @@ fn reaction_repair_rebuilds_delivery_targets_then_preserves_associated_originals
     };
     write.commit().unwrap();
     repair::repair(&store).unwrap();
-    assert!(audit(store.database()).is_ok());
+    assert!(audit(&store.database()).is_ok());
     assert_eq!(quarantined_reactions(&store), vec![original]);
     let read = store.database().begin_read().unwrap();
     let quarantine = read.open_table(schema::MESSAGE_ARCHIVE_QUARANTINE).unwrap();
@@ -189,7 +189,7 @@ fn reaction_repair_resumes_whole_overfull_group_even_after_partial_audit_looks_h
         }
     }
     write.commit().unwrap();
-    assert!(audit(store.database()).is_err());
+    assert!(audit(&store.database()).is_err());
     set_test_batches(
         1,
         Box::new(|store| {
@@ -202,7 +202,7 @@ fn reaction_repair_resumes_whole_overfull_group_even_after_partial_audit_looks_h
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| repair::repair(&store),)).is_err()
     );
     assert!(
-        audit(store.database()).is_ok(),
+        audit(&store.database()).is_ok(),
         "remaining20 structurally fit, but repair must finish"
     );
     set_test_batches(1, Box::new(|_| {}));
@@ -224,7 +224,7 @@ fn reaction_repair_resumes_whole_overfull_group_even_after_partial_audit_looks_h
             .unwrap(),
         0
     );
-    assert!(audit(reopened.database()).is_ok());
+    assert!(audit(&reopened.database()).is_ok());
 }
 
 #[test]
@@ -257,7 +257,7 @@ fn reaction_structural_audit_is_not_a_crypto_or_emoji_index_authority_claim() {
     )
     .unwrap();
     write.commit().unwrap();
-    assert!(audit(store.database()).is_ok());
+    assert!(audit(&store.database()).is_ok());
     let body = DirectMessageReaction {
         version: WireVersion::new(),
         target,

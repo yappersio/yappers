@@ -165,7 +165,7 @@ fn batched_repair_releases_the_writer_between_batches() {
         drop(timeline);
         write.commit().unwrap();
     }
-    assert!(super::super::audit(store.database()).is_err());
+    assert!(super::super::audit(&store.database()).is_err());
     let between = Rc::new(Cell::new(0_u32));
     let seen = Rc::clone(&between);
     set_test_batches(
@@ -197,7 +197,7 @@ fn batched_repair_releases_the_writer_between_batches() {
     );
     repair(&store).unwrap();
     assert!(between.get() > 2, "the repair ran in several transactions");
-    super::super::audit(store.database()).unwrap();
+    super::super::audit(&store.database()).unwrap();
     let page = store
         .message_archive()
         .page(account, peer, None, 10)
@@ -225,6 +225,6 @@ fn audit_holds_one_conversation_at_a_time() {
         account,
         &[test_account(216), test_account(217), test_account(218)],
     );
-    super::super::audit(store.database()).unwrap();
+    super::super::audit(&store.database()).unwrap();
     assert_eq!(peak_held_entries(), 1);
 }

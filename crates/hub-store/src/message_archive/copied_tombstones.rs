@@ -73,11 +73,11 @@ pub(super) fn pending(database: &redb::Database) -> Result<bool, MessageArchiveS
 /// A retry advances a bounded batch in its own durable transaction, so returning Pending
 /// cannot roll that progress back together with the caller's unadmitted deletion/clear.
 pub(super) fn ensure_ready(store: &Store) -> Result<(), MessageArchiveStoreError> {
-    if !pending(store.database())? {
+    if !pending(&store.database())? {
         return Ok(());
     }
     progress_backfill(store)?;
-    if pending(store.database())? {
+    if pending(&store.database())? {
         return Err(MessageArchiveStoreError::CopiedTombstoneIndexPending);
     }
     Ok(())

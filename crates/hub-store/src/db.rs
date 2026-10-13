@@ -125,8 +125,8 @@ impl Store {
         crate::account_restore::recover_pending(&store)?;
         crate::identity_init::marker::audit(&store)?;
         crate::account_backup::reconcile(&store)?;
-        crate::pairing_bootstrap::state::audit(store.database())?;
-        crate::pairing_bootstrap::audit_pairing_bootstraps(store.database())?;
+        crate::pairing_bootstrap::state::audit(&store.database())?;
+        crate::pairing_bootstrap::audit_pairing_bootstraps(&store.database())?;
         store.run_open_checks();
         store.recover_process_leases();
         Ok(store)
@@ -143,7 +143,7 @@ impl Store {
     }
 
     pub fn schema_version(&self) -> StoreResult<u64> {
-        schema_init::read_version(self.database())
+        schema_init::read_version(&self.database())
     }
 
     #[must_use]
@@ -311,12 +311,15 @@ impl Store {
         crate::StreamResumeTicketRepository::new(self)
     }
 
-    /// The database to use now. The first call that gets a generation opened
-    /// again after an I/O error handles the reopen before any caller uses it
-    /// ([`Self::forget_what_a_reopen_lost`]); callers that come meanwhile
-    /// wait for that.
-    pub(crate) fn database(&self) -> &redb::Database {
-        let (generation, database) = self.database.get();
+    /// The database to use now, never waiting for a reopen (see
+    /// [`crate::database_handle`]); a caller holds its generation for as long
+    /// as it keeps the reference. The first call that gets a generation
+    /// opened again after an I/O error handles the reopen before any caller
+    /// uses it ([`Self::forget_what_a_reopen_lost`]); callers that come
+    /// meanwhile wait for that.
+    pub(crate) fn database(&self) -> crate::database_handle::DatabaseRef<'_> {
+        let database = self.database.get();
+        let generation = database.generation();
         if generation > self.handled_generation.load(Ordering::Acquire) {
             self.forget_what_a_reopen_lost(generation);
         }
@@ -354,6 +357,12 @@ impl Store {
         if let Some(waker) = waker {
             waker();
         }
+    }
+
+    /// Test-only: the database handle itself.
+    #[cfg(test)]
+    pub(crate) fn database_handle(&self) -> &crate::database_handle::DatabaseHandle {
+        &self.database
     }
 
     /// How many times the database was opened again in place after an I/O
@@ -399,9 +408,9 @@ impl Store {
     /// is reported degraded, never fatal.
     fn recover_process_leases(&self) {
         let now_ms = hub_core::time::unix_now_ms_saturating();
-        let content = crate::pins::persistence::recover_process_leases(self.database(), now_ms)
+        let content = crate::pins::persistence::recover_process_leases(&self.database(), now_ms)
             .map_err(|error| error.to_string());
-        let physical = crate::physical_blobs::gc::recover_process_leases(self.database(), now_ms)
+        let physical = crate::physical_blobs::gc::recover_process_leases(&self.database(), now_ms)
             .map_err(|error| error.to_string());
         let recoveries = [
             ("content_leases", content),

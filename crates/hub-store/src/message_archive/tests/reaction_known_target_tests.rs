@@ -1200,7 +1200,7 @@ fn prepared_target_settles_matching_pending_lww_and_publishes_only_sealed_winner
     assert_eq!(reactions.len(), 1);
     assert_eq!(reactions[0].target(), packet.delivery_id);
     assert!(!reactions[0].open(&device).unwrap().present);
-    assert!(super::super::audit::audit(store.database()).is_ok());
+    assert!(super::super::audit::audit(&store.database()).is_ok());
 }
 #[test]
 fn settlement_never_opens_wrong_conversation_ciphertext_and_discards_its_twins() {
@@ -1425,12 +1425,12 @@ fn copied_target_settlement_and_reaction_history_log_survive_restart_and_repair(
         }
     }
     write.commit().unwrap();
-    assert!(super::super::audit::audit(store.database()).is_err());
+    assert!(super::super::audit::audit(&store.database()).is_err());
     drop(store);
     let store = Store::open(Some(dir.path())).unwrap();
     super::super::repair::repair(&store).unwrap();
     assert_eq!(store.message_archive().history_log().unwrap().0, log_id);
-    assert!(super::super::audit::audit(store.database()).is_ok());
+    assert!(super::super::audit::audit(&store.database()).is_ok());
     assert!(
         store
             .message_archive()
@@ -1583,7 +1583,7 @@ fn pending_settlement_twenty_cap_folds_removal_and_keeps_other_reactor_independe
             .count(),
         21
     );
-    assert!(super::super::audit::audit(store.database()).is_ok());
+    assert!(super::super::audit::audit(&store.database()).is_ok());
 }
 #[test]
 fn reaction_history_subjects_are_removed_with_target_delete_in_one_writer() {
@@ -1607,7 +1607,7 @@ fn reaction_history_subjects_are_removed_with_target_delete_in_one_writer() {
     )
     .unwrap();
     write.commit().unwrap();
-    assert!(super::super::audit::audit(store.database()).is_ok());
+    assert!(super::super::audit::audit(&store.database()).is_ok());
     assert!(
         !store
             .message_archive()
@@ -1675,7 +1675,7 @@ fn author_delete_added_after_reaction_prepare_wins_atomic_settlement() {
             .iter()
             .any(|entry| matches!(entry, MessageArchiveHistoryEntry::Reaction { .. }))
     );
-    assert!(super::super::audit::audit(store.database()).is_ok());
+    assert!(super::super::audit::audit(&store.database()).is_ok());
 }
 
 fn corrupt_pending_reaction_aead(store: &Store) {
@@ -1774,7 +1774,7 @@ fn valid_pending_author_delete_suppresses_before_bad_reaction_aead_is_opened() {
             .iter()
             .any(|entry| matches!(entry, MessageArchiveHistoryEntry::Reaction { .. }))
     );
-    assert!(super::super::audit::audit(store.database()).is_ok());
+    assert!(super::super::audit::audit(&store.database()).is_ok());
 }
 #[test]
 fn removed_pending_author_delete_proof_retries_without_opening_or_exposing_target() {
@@ -2027,7 +2027,7 @@ fn decoded_native_and_copied_suppression_skip_bad_reaction_aead_and_revalidate_e
                 .unwrap()
                 .is_none()
         );
-        assert!(super::super::audit::audit(store.database()).is_ok());
+        assert!(super::super::audit::audit(&store.database()).is_ok());
     }
 }
 #[test]
@@ -2302,7 +2302,7 @@ fn valid_target_is_admitted_without_cross_peer_prefix_scan_and_cleanup_resumes_s
             .unwrap()
             .is_some()
     );
-    assert!(super::super::audit::audit(store.database()).is_ok());
+    assert!(super::super::audit::audit(&store.database()).is_ok());
 }
 #[test]
 fn cleanup_authority_disappearing_preserves_all_original_pending_twins() {

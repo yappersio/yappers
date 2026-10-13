@@ -212,7 +212,7 @@ fn map_error(error: MessageArchiveStoreError) -> StoreError {
 pub(crate) fn repair(store: &Store) -> Result<(), StoreError> {
     // Metadata backfill is a repair owner even for a structurally healthy archive. Each batch
     // commits independently and releases the writer; opening schema 99 itself never scans.
-    while super::copied_tombstones::pending(store.database()).map_err(map_error)? {
+    while super::copied_tombstones::pending(&store.database()).map_err(map_error)? {
         super::copied_tombstones::progress_backfill(store).map_err(map_error)?;
     }
     // After one quarantine in a21-row group, structural audit may already
@@ -224,7 +224,7 @@ pub(crate) fn repair(store: &Store) -> Result<(), StoreError> {
     let mut state = if let Some(state) = reaction_resume {
         state
     } else {
-        let failure = match super::audit::audit(store.database()) {
+        let failure = match super::audit::audit(&store.database()) {
             Ok(()) => return Ok(()),
             Err(failure) => failure.to_string(),
         };
@@ -269,7 +269,7 @@ pub(crate) fn repair(store: &Store) -> Result<(), StoreError> {
 }
 
 fn load_state(store: &Store) -> Result<Option<RepairState>, MessageArchiveStoreError> {
-    let read = redb::ReadableDatabase::begin_read(store.database()).map_err(StoreError::from)?;
+    let read = redb::ReadableDatabase::begin_read(&*store.database()).map_err(StoreError::from)?;
     let table = read
         .open_table(schema::MESSAGE_ARCHIVE_USAGE)
         .map_err(StoreError::from)?;

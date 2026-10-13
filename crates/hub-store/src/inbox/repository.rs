@@ -554,7 +554,7 @@ impl<'store> InboxRepository<'store> {
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        let write = durable_write(self.store.database())?;
+        let write = durable_write(&self.store.database())?;
         let outcome = self.receive_with_kind_hook_in_write_with_disposition(
             &write,
             verified,
@@ -579,7 +579,7 @@ impl<'store> InboxRepository<'store> {
         if items.is_empty() || items.len() > 100 {
             return Err(InboxStoreError::InvalidQueryLimit);
         }
-        let write = durable_write(self.store.database())?;
+        let write = durable_write(&self.store.database())?;
         let mut outcomes = Vec::with_capacity(items.len());
         for item in items {
             let TestPreverifiedInboxItem {
@@ -661,7 +661,7 @@ impl<'store> InboxRepository<'store> {
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
         validate_prepared_sender_authority(prepared.authority(), verified.envelope())?;
-        let write = durable_write(self.store.database())?;
+        let write = durable_write(&self.store.database())?;
         crate::account_view::check_prepared_accepted_artifact_ingress_in_write(
             &write,
             prepared,
@@ -1412,7 +1412,7 @@ impl<'store> InboxRepository<'store> {
         H: FnOnce(&WriteTransaction, InboxReceiveKind) -> Result<(), InboxStoreError>,
     {
         validate_prepared_sender_authority(prepared_authority.authority(), verified.envelope())?;
-        let write = durable_write(self.store.database())?;
+        let write = durable_write(&self.store.database())?;
         crate::account_view::check_prepared_accepted_artifact_ingress_in_write(
             &write,
             prepared_authority,
@@ -1467,7 +1467,7 @@ impl<'store> InboxRepository<'store> {
         let envelope = verified.envelope();
         validate_receiver(envelope, receiver)?;
         let packet_key = packet_key(envelope.packet_id);
-        let write = durable_write(self.store.database())?;
+        let write = durable_write(&self.store.database())?;
         precondition(&write)?;
         let existing = {
             let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
@@ -1532,7 +1532,7 @@ impl<'store> InboxRepository<'store> {
         P: FnOnce(&WriteTransaction) -> Result<(), InboxStoreError>,
         H: FnOnce(&WriteTransaction, InboxReceiveKind) -> Result<(), InboxStoreError>,
     {
-        let write = durable_write(self.store.database())?;
+        let write = durable_write(&self.store.database())?;
         precondition(&write)?;
         let outcome =
             self.receive_with_kind_hook_in_write(&write, verified, build_receipt, hook)?;
@@ -2014,10 +2014,10 @@ impl<'store> InboxRepository<'store> {
             return Err(InboxStoreError::InvalidProcessingLease);
         }
         // An idle pass reads, and commits nothing (A-4).
-        if !processing_work_due(self.store.database(), now_ms)? {
+        if !processing_work_due(&self.store.database(), now_ms)? {
             return Ok(Vec::new());
         }
-        let write = durable_write(self.store.database())?;
+        let write = durable_write(&self.store.database())?;
         let cursor = load_processing_cursor_in_write(&write)?;
         let (pending_candidates, expired_candidates) = {
             let index = write
@@ -2245,7 +2245,7 @@ impl<'store> InboxRepository<'store> {
         packet_id: PacketId,
         claim_generation: u64,
     ) -> Result<bool, InboxStoreError> {
-        let write = durable_write(self.store.database())?;
+        let write = durable_write(&self.store.database())?;
         let updated = self.mark_processed_in_write(&write, packet_id, claim_generation)?;
         write.commit().map_err(StoreError::from)?;
         Ok(updated)
@@ -2259,7 +2259,7 @@ impl<'store> InboxRepository<'store> {
         if claims.is_empty() || claims.len() > 100 {
             return Err(InboxStoreError::InvalidQueryLimit);
         }
-        let write = durable_write(self.store.database())?;
+        let write = durable_write(&self.store.database())?;
         let mut updated = Vec::with_capacity(claims.len());
         for &(packet_id, claim_generation) in claims {
             updated.push(self.mark_processed_in_write(&write, packet_id, claim_generation)?);
@@ -2381,7 +2381,7 @@ impl<'store> InboxRepository<'store> {
         {
             return Ok(0);
         }
-        let write = durable_write(self.store.database())?;
+        let write = durable_write(&self.store.database())?;
         super::retention::maintain_in_write(&write, super::retention::TURN_ROWS)?;
         let indexed = {
             let index = write

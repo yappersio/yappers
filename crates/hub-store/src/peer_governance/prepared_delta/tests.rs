@@ -618,7 +618,7 @@ fn startup_audit_requires_exact_governance_manifest_row() {
         write.commit().unwrap();
 
         assert!(
-            super::super::audit(store.database()).is_err(),
+            super::super::audit(&store.database()).is_err(),
             "{corruption}"
         );
     }

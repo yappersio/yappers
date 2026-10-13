@@ -622,8 +622,8 @@ mod tests {
             0,
             "nothing due, nothing read"
         );
-        crate::pins::persistence::audit_derived_rows(store.database()).unwrap();
-        crate::physical_blobs::gc::audit_eligible_rows(store.database()).unwrap();
+        crate::pins::persistence::audit_derived_rows(&store.database()).unwrap();
+        crate::physical_blobs::gc::audit_eligible_rows(&store.database()).unwrap();
     }
 
     /// BE-02: schema 124 derives the pin refresh and hash indexes and the physical eligibility
@@ -658,8 +658,8 @@ mod tests {
             store.schema_version().unwrap(),
             crate::CURRENT_SCHEMA_VERSION
         );
-        crate::pins::persistence::audit_derived_rows(store.database()).unwrap();
-        crate::physical_blobs::gc::audit_eligible_rows(store.database()).unwrap();
+        crate::pins::persistence::audit_derived_rows(&store.database()).unwrap();
+        crate::physical_blobs::gc::audit_eligible_rows(&store.database()).unwrap();
         let candidates = store.physical_blobs().candidates(now_ms, 8).unwrap();
         assert_eq!(
             candidates

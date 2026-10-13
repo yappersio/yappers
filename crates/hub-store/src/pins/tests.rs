@@ -203,7 +203,7 @@ fn pin_metadata_quota_reads_the_byte_total_not_the_rows() {
     repository
         .add_reference(content(1), hash(2), 1_024, owner(1, None), 20)
         .unwrap();
-    audit_derived_rows(store.database()).unwrap();
+    audit_derived_rows(&store.database()).unwrap();
 
     let write = store.database().begin_write().unwrap();
     write
@@ -216,14 +216,14 @@ fn pin_metadata_quota_reads_the_byte_total_not_the_rows() {
         repository.add_reference(content(3), hash(4), 1_024, owner(1, None), 20),
         Err(ContentPinStoreError::MetadataQuota)
     ));
-    assert!(audit_derived_rows(store.database()).is_err());
+    assert!(audit_derived_rows(&store.database()).is_err());
 
     rebuild_derived_rows(&store).unwrap();
-    audit_derived_rows(store.database()).unwrap();
+    audit_derived_rows(&store.database()).unwrap();
     repository
         .add_reference(content(3), hash(4), 1_024, owner(1, None), 20)
         .unwrap();
-    audit_derived_rows(store.database()).unwrap();
+    audit_derived_rows(&store.database()).unwrap();
 }
 
 /// A-6: taking, listing and releasing a lease read the same pin and lease rows with no other
@@ -269,7 +269,7 @@ fn lease_operations_read_rows_independent_of_other_leases() {
             .unwrap(),
         200
     );
-    audit_derived_rows(store.database()).unwrap();
+    audit_derived_rows(&store.database()).unwrap();
 }
 
 /// Schema 87 derives the pin rows' byte total from the rows of a schema-86 store.
@@ -292,7 +292,7 @@ fn schema_87_migration_derives_the_pin_byte_total() {
         store.schema_version().unwrap(),
         crate::CURRENT_SCHEMA_VERSION
     );
-    audit_derived_rows(store.database()).unwrap();
+    audit_derived_rows(&store.database()).unwrap();
     let read = store.database().begin_read().unwrap();
     let usage = read.open_table(schema::CONTENT_PIN_USAGE).unwrap();
     assert!(usage.get(PIN_USAGE_KEY).unwrap().unwrap().value() > 0);

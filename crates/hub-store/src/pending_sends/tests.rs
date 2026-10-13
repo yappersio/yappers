@@ -114,7 +114,7 @@ fn unsent_messages_survive_a_reopen_with_their_text_order_and_retry_state() {
     assert_eq!(requests(&rows), vec![request(10), request(12)]);
     assert_eq!(rows[0].state, PendingSendState::Queued);
     assert_eq!(rows[0].error_code, None);
-    audit(store.database()).unwrap();
+    audit(&store.database()).unwrap();
     // The sealed intent never shows in a log line, only its size.
     let logged = format!("{:?}", rows[1]);
     assert!(logged.contains("sealed_bytes: 40") && !logged.contains("sealed: "));
@@ -168,7 +168,7 @@ fn a_completed_request_answers_with_its_receipt_and_never_completes_again() {
             .mark_pending_send(mine, request(22), PendingSendState::Failed, None)
             .unwrap()
     );
-    audit(store.database()).unwrap();
+    audit(&store.database()).unwrap();
 }
 
 /// The row's removal and the receipt are written by the commit's own
@@ -201,7 +201,7 @@ fn a_completion_lands_or_drops_with_the_commit_that_carries_it() {
     assert_eq!(store.send_receipt(mine, request(30)).unwrap(), None);
     complete(&store, mine, request(30), space_receipt(1)).unwrap();
     assert!(store.pending_sends(mine).unwrap().is_empty());
-    audit(store.database()).unwrap();
+    audit(&store.database()).unwrap();
 }
 
 /// Another account, another device or another generation of the same device
@@ -241,7 +241,7 @@ fn another_owner_neither_sees_nor_completes_the_rows() {
         store.send_receipt(owner(3, 2, 1), request(40)).unwrap(),
         Some(space_receipt(2))
     );
-    audit(store.database()).unwrap();
+    audit(&store.database()).unwrap();
 }
 
 /// An owner keeps at most its bound of unsent messages, and of receipts the
@@ -282,7 +282,7 @@ fn unsent_messages_and_receipts_stay_within_their_bounds() {
         store.send_receipt(mine, id(2)).unwrap(),
         Some(space_receipt(2))
     );
-    audit(store.database()).unwrap();
+    audit(&store.database()).unwrap();
 }
 
 /// Schema 124 to 125 adds the three empty tables in one step: a failed step
@@ -326,7 +326,7 @@ fn schema_124_upgrades_to_125_and_keeps_unsent_messages_across_a_restart() {
         requests(&store.pending_sends(mine).unwrap()),
         vec![request(60)]
     );
-    audit(store.database()).unwrap();
+    audit(&store.database()).unwrap();
 }
 
 /// Rows sealed under another generation of this device, or another device
@@ -382,5 +382,5 @@ fn rows_of_another_device_generation_are_dropped_and_the_current_ones_stay() {
         store.drop_pending_sends_of_other_devices(current).unwrap(),
         0
     );
-    audit(store.database()).unwrap();
+    audit(&store.database()).unwrap();
 }

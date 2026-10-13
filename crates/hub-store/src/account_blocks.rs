@@ -494,7 +494,7 @@ mod tests {
         );
         record(&[(peer, interval(9, 1_000_000, Some(1_600_000)))]);
         assert_eq!(store.account_block_intervals(local, peer).unwrap(), kept);
-        super::audit_intervals(store.database()).unwrap();
+        super::audit_intervals(&store.database()).unwrap();
     }
 
     /// Schema 123 adds the interval table empty to a 122 store and keeps its block index; a
@@ -579,6 +579,6 @@ mod tests {
             store.account_block(other, stranger).unwrap(),
             Some(OperationId::from_bytes([7; 32]))
         );
-        super::audit(store.database()).unwrap();
+        super::audit(&store.database()).unwrap();
     }
 }

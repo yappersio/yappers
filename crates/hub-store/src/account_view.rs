@@ -2435,7 +2435,7 @@ mod audit_tests {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
         let fixture = Fixture::install(&store);
-        audit(store.database()).unwrap();
+        audit(&store.database()).unwrap();
 
         let other = AccountId::from_bytes([77; 32]);
         let write = store.database().begin_write().unwrap();
@@ -2450,10 +2450,10 @@ mod audit_tests {
             .insert([7_u8; 3].as_slice(), 1)
             .unwrap();
         write.commit().unwrap();
-        assert!(audit(store.database()).is_err());
+        assert!(audit(&store.database()).is_err());
 
-        drop_invalid_checkpoints(store.database()).unwrap();
-        audit(store.database()).unwrap();
+        drop_invalid_checkpoints(&store.database()).unwrap();
+        audit(&store.database()).unwrap();
         assert_eq!(
             store
                 .account_views()

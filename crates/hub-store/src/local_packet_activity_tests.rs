@@ -63,7 +63,7 @@ fn activity_index_drops_its_oldest_row_past_the_bound() {
         .unwrap();
     assert_eq!(last.records, vec![records[1].clone()]);
     assert!(!last.has_more);
-    audit(store.database()).unwrap();
+    audit(&store.database()).unwrap();
 }
 
 #[test]
@@ -127,9 +127,9 @@ fn a_damaged_count_is_rebuilt_from_the_rows() {
             .unwrap();
     }
     write.commit().unwrap();
-    assert!(audit(store.database()).is_err());
+    assert!(audit(&store.database()).is_err());
 
-    rebuild_counts(store.database()).unwrap();
-    audit(store.database()).unwrap();
+    rebuild_counts(&store.database()).unwrap();
+    audit(&store.database()).unwrap();
     assert_eq!(store.packet_activity().count(account).unwrap(), 2);
 }

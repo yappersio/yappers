@@ -117,7 +117,7 @@ fn first_mark_after_sibling_import_decodes_constant_rows() {
         small_rows < 10,
         "a first mark decodes a constant number of rows, not one per history entry: {small_rows}"
     );
-    super::super::audit::audit(store.database()).unwrap();
+    super::super::audit::audit(&store.database()).unwrap();
 }
 
 #[test]
@@ -181,7 +181,7 @@ fn mark_old_message_computes_the_exact_watermark() {
             .read_through_created_at_ms,
         Some(created.iter().map(|(_, time)| *time).max().unwrap())
     );
-    super::super::audit::audit(store.database()).unwrap();
+    super::super::audit::audit(&store.database()).unwrap();
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn clear_resets_the_tip_and_the_next_mark_rebuilds_incrementally() {
         Some(950),
         "the watermark stays monotone across the clear"
     );
-    super::super::audit::audit(store.database()).unwrap();
+    super::super::audit::audit(&store.database()).unwrap();
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn schema_upgrade_does_no_record_work_at_open() {
     });
     assert_eq!(marked, above);
     assert_eq!(second_rows, 1);
-    super::super::audit::audit(reopened.database()).unwrap();
+    super::super::audit::audit(&reopened.database()).unwrap();
 }
 
 #[test]
@@ -469,5 +469,5 @@ fn undecodable_tip_row_is_never_replaced_by_a_grounded_tip() {
     );
     assert_eq!(tip_row(&store, account, peer), Some((newest, 9_000)));
     assert_eq!(tip_grounded(&store, account, peer), Some(true));
-    super::super::audit::audit(store.database()).unwrap();
+    super::super::audit::audit(&store.database()).unwrap();
 }

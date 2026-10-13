@@ -227,7 +227,7 @@ fn edit_newest_wins_with_delivery_tie_break() {
         .unwrap();
     assert_eq!(kept.edited_at_ms(), 30_005);
     assert_eq!(kept.edit_delivery_id(), DeliveryId::from_bytes([43; 16]));
-    crate::message_archive::audit(store.database()).unwrap();
+    crate::message_archive::audit(&store.database()).unwrap();
 }
 
 #[test]
@@ -243,7 +243,7 @@ fn edit_before_original_applies_on_arrival() {
     };
     assert_eq!(edit([50; 16], 30_000, "older"), ChangeOutcome::Pending);
     assert_eq!(edit([51; 16], 30_010, "newest"), ChangeOutcome::Pending);
-    crate::message_archive::audit(store.database()).unwrap();
+    crate::message_archive::audit(&store.database()).unwrap();
 
     let (outcome, delivered) = receive(&store, &device, account, peer, 2, "original");
     assert!(matches!(
@@ -252,7 +252,7 @@ fn edit_before_original_applies_on_arrival() {
     ));
     assert_eq!(delivered, target);
     assert_eq!(shown(&store, &device, account, peer), ["newest"]);
-    crate::message_archive::audit(store.database()).unwrap();
+    crate::message_archive::audit(&store.database()).unwrap();
 }
 
 #[test]
@@ -305,7 +305,7 @@ fn edit_by_other_account_is_dropped() {
     .unwrap();
     assert_eq!(shown(&store, &device, account, peer), ["mine too", "mine"]);
     assert_eq!(store.message_archive().edit(account, later).unwrap(), None);
-    crate::message_archive::audit(store.database()).unwrap();
+    crate::message_archive::audit(&store.database()).unwrap();
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn tombstone_blocks_late_original_and_edit() {
         .filter(|entry| matches!(entry, MessageArchiveHistoryEntry::Delete { .. }))
         .count();
     assert_eq!(deletes, 1);
-    crate::message_archive::audit(store.database()).unwrap();
+    crate::message_archive::audit(&store.database()).unwrap();
 }
 
 #[test]
@@ -451,7 +451,7 @@ fn delete_removes_the_dm_and_its_edit() {
         .filter(|entry| matches!(entry, MessageArchiveHistoryEntry::Edit { .. }))
         .count();
     assert_eq!(edits, 0);
-    crate::message_archive::audit(store.database()).unwrap();
+    crate::message_archive::audit(&store.database()).unwrap();
 }
 
 #[test]
@@ -482,7 +482,7 @@ fn pending_changes_keep_the_newest_per_conversation() {
             ChangeOutcome::Pending
         );
     }
-    crate::message_archive::audit(store.database()).unwrap();
+    crate::message_archive::audit(&store.database()).unwrap();
     let arrive = |index: usize| {
         let mut packet = envelope(&device, account, peer, LocalMessageDirection::Incoming, 9);
         packet.delivery_id = target(index);
@@ -598,7 +598,7 @@ fn a_malformed_pending_row_is_quarantined_instead_of_blocking_its_dm() {
             .any(|window| window == damaged.as_slice())
     }));
     assert!(table_rows(&store, schema::MESSAGE_ARCHIVE_PENDING).is_empty());
-    crate::message_archive::audit(store.database()).unwrap();
+    crate::message_archive::audit(&store.database()).unwrap();
 }
 
 #[test]
