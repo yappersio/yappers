@@ -270,6 +270,32 @@ async fn offline_sibling_backfills_multiple_pages_with_its_own_sealing_key() {
     fixture.router.shutdown().await.unwrap();
 }
 
+#[test]
+fn tie_break_refusals_end_inbound_sessions_quietly_with_their_close_reason() {
+    assert!(inbound_outcome(Ok(DmHistorySyncReport::default())).is_ok());
+    assert!(inbound_outcome(Err(DmHistoryError::Busy)).is_ok());
+    assert!(inbound_outcome(Err(DmHistoryError::Cancelled)).is_ok());
+    assert_eq!(
+        DmHistoryError::Busy.tie_break_close(),
+        Some(&b"dm history busy"[..])
+    );
+    assert_eq!(
+        DmHistoryError::Cancelled.tie_break_close(),
+        Some(&b"dm history superseded"[..])
+    );
+    // Every other end stays an error the router logs.
+    for error in [
+        DmHistoryError::InvalidPage("page of another log"),
+        DmHistoryError::Timeout,
+        DmHistoryError::Identity,
+        DmHistoryError::Budget,
+        DmHistoryError::Writer,
+    ] {
+        assert!(error.tie_break_close().is_none());
+        assert!(inbound_outcome(Err(error)).is_err());
+    }
+}
+
 /// The sibling's DM history handler, reporting the outcome of each session it served.
 #[derive(Debug)]
 struct ReportingHandler {

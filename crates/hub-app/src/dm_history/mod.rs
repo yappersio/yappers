@@ -110,10 +110,23 @@ impl std::fmt::Debug for DmHistoryHandler {
 
 impl HubProtocolHandler for DmHistoryHandler {
     async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
-        self.serve(connection)
-            .await
-            .map(|_| ())
-            .map_err(ProtocolAcceptError::from_err)
+        inbound_outcome(self.serve(connection).await).map_err(ProtocolAcceptError::from_err)
+    }
+}
+
+/// An inbound session's outcome for the router, which logs every error as a warning. The
+/// double-dial tie-break refusing or superseding a sibling's dial is expected, not a failure:
+/// `serve` closed the connection with its reason, which the dialer reads as its own error.
+fn inbound_outcome(
+    served: Result<DmHistorySyncReport, DmHistoryError>,
+) -> Result<(), DmHistoryError> {
+    match served {
+        Ok(_) => Ok(()),
+        Err(error) if error.tie_break_close().is_some() => {
+            tracing::debug!(%error, "dm history: inbound session ended by the double-dial tie-break");
+            Ok(())
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -123,7 +136,7 @@ impl DmHistoryHandler {
         &self,
         connection: HubConnection,
     ) -> Result<DmHistorySyncReport, DmHistoryError> {
-        timeout(self.config.session_timeout, async {
+        let served = timeout(self.config.session_timeout, async {
             self.config.validate()?;
             let peer = hub_net::AuthenticatedTransportPeer::from_connection(&connection);
             let context = authorization::authorize(&self.app, self.identity, &self.device,
@@ -133,16 +146,33 @@ impl DmHistoryHandler {
                 context.peer_device_id())?;
             reservation.activate().await?;
             tokio::select! {
-                _ = reservation.cancel.cancelled() => {
-                    connection.close(0u8.into(), b"dm history superseded");
-                    Err(DmHistoryError::Cancelled)
-                }
+                _ = reservation.cancel.cancelled() => Err(DmHistoryError::Cancelled),
                 result = async {
                     let stream = connection.accept_bi().await?;
                     session::run(&self.app, self.identity, &self.device, context, stream, self.config, self.endpoint.as_ref()).await
                 } => result,
             }
-        }).await.map_err(|_| DmHistoryError::Timeout).and_then(|result| result)
+        }).await.map_err(|_| DmHistoryError::Timeout).and_then(|result| result);
+        if let Some(reason) = served
+            .as_ref()
+            .err()
+            .and_then(DmHistoryError::tie_break_close)
+        {
+            connection.close(0u8.into(), reason);
+        }
+        served
+    }
+}
+
+impl DmHistoryError {
+    /// The close reason of a session the double-dial tie-break refused (another session with the
+    /// sibling holds its reservation, or no permit) or superseded (the preferred dial took over).
+    fn tie_break_close(&self) -> Option<&'static [u8]> {
+        match self {
+            Self::Busy => Some(b"dm history busy"),
+            Self::Cancelled => Some(b"dm history superseded"),
+            _ => None,
+        }
     }
 }
 
