@@ -141,12 +141,14 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
         crash(approver);
 
         let approver = reopen(approver_directory.path()).await;
-        // The root approval survived, but no machine installed and activated it.
-        // Pending devices are not members of the active-but-unseen projection.
+        // The root approval survived, but no machine installed and activated it: the device
+        // list shows it pending.
         let projection = approver
             .project_ready_account(account_id, wall_ms())
             .unwrap();
-        assert!(projection.unseen_devices.is_empty());
+        assert!(projection.devices.devices.iter().any(|device| {
+            device.device_id == joined_device && device.status == DeviceAuthorityStatus::Pending
+        }));
         let authority = approver.current_manifest_authority(account_id).unwrap();
         let device = authority
             .governance()
@@ -224,13 +226,18 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
             .expect("the joiner holds the device the approver added");
         assert_eq!(joined.identity.account_id(), account_id);
         assert_eq!(joined.identity.device_id(), joined_device);
-        // Its catch-up synced the account's documents with the approver: it has been seen.
+        // It activated itself: the device list shows it active.
         assert!(
             approver
                 .project_ready_account(account_id, wall_ms())
                 .unwrap()
-                .unseen_devices
-                .is_empty()
+                .devices
+                .devices
+                .iter()
+                .any(|device| {
+                    device.device_id == joined_device
+                        && device.status == DeviceAuthorityStatus::Active
+                })
         );
 
         let authority = approver.current_manifest_authority(account_id).unwrap();

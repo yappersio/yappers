@@ -118,7 +118,6 @@ export const deviceMessages: MessageCatalog["devices"] = {
   revokeConfirmDescription:
     "Hesabındaki oturumu kapatılır; yeni mesajları okuyamaz ve senin adına işlem yapamaz. Zaten sahip olduğu her şey onda kalır.",
   revoked: "Cihaz kaldırıldı",
-  neverConnected: "Hiç bağlanmadı",
   neverConnectedNote: "Bu cihaz eşleşmeyi hiç tamamlamadı.",
   removeDevice: "Kaldır",
   removeConfirmTitle: (name: string) => `${name} kaldırılsın mı?`,

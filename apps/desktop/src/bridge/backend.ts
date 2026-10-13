@@ -144,11 +144,6 @@ export interface DeviceSnapshot {
   addedAtMs: number | null;
   /** The last time the device was seen active: now, for this device. */
   lastActiveAtMs: number | null;
-  /**
-   * SW-17: this machine approved the device over a pairing wait ago and has no sign of it since:
-   * it never finished pairing. Absent reads as `false`.
-   */
-  neverConnected?: boolean;
 }
 
 export interface AppSnapshot {
