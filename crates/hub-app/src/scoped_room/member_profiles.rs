@@ -302,6 +302,19 @@ impl ScopedMemberProfiles {
         }
     }
 
+    /// SW-16: the store opened its database again in place, from the disk,
+    /// losing the cards not on it yet: what [`Self::with_held`] kept of
+    /// every Space goes, so each reads the store again and asks its peers
+    /// for cards newer than the ones it holds, the accounts asked for
+    /// lately included.
+    pub(super) fn forget_what_the_store_lost(&self) {
+        self.held().clear();
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
     /// Drops what [`Self::with_held`] kept of `room_id`.
     fn forget_room(&self, room_id: RoomId) {
         self.held().remove(&room_id);

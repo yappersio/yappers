@@ -552,7 +552,7 @@ impl PriorityRuntime {
                 if session_busy(serving, *slot, Some(entry), now) {
                     continue;
                 }
-                let status = entry.handle.opening_status_at(app, slot.0);
+                let status = entry.handle.exchange_status();
                 if status == sync::OpeningStatus::Complete
                     || status == sync::OpeningStatus::Invalid
                     || (matches!(
@@ -582,7 +582,7 @@ impl PriorityRuntime {
                 if entry.visit {
                     self.note_visit_end(
                         slot_key(&slot),
-                        clean && completion.complete_at(app, slot.0),
+                        clean && completion.exchanged(),
                         Instant::now(),
                     );
                 }

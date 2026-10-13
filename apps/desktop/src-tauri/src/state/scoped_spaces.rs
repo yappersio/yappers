@@ -930,6 +930,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::AttachmentPermit(_)
         | E::ContentStaging(_)
         | E::SpaceDirectoryUnavailable
+        | E::StoreReopened
         | E::RoomOrigin(_) => ScopedErrorKind::StorageUnavailable,
         E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,

@@ -1241,21 +1241,27 @@ impl ScopedRoomRuntime {
 
     /// SW-16: the store opened its database again in place after an I/O
     /// error, as relayed epoch `epoch`, losing every relayed commit not on
-    /// disk then -- operations, index rows, key bundles. What this runtime
-    /// keeps of what the database held goes with them, once per epoch, so
-    /// the next push, pull and digest round read the store again: each
-    /// room's gossip duplicate table and cached digests, which would drop
-    /// the lost operations as already admitted and state heads the store no
-    /// longer holds; the topics found caught up, which a device loss waits
-    /// for; and the channels whose keys were found complete.
-    pub(super) fn forget_what_a_store_reopen_lost(&self, epoch: u64) {
+    /// disk then -- operations, index rows, key bundles, member profile
+    /// cards, last seen. What this runtime keeps of what the database held
+    /// goes with them, once per epoch, so the next push, pull and digest
+    /// round read the store again: each room's gossip duplicate table and
+    /// cached digests, which would drop the lost operations as already
+    /// admitted and state heads the store no longer holds; the topics found
+    /// caught up, which a device loss waits for, and those whose first
+    /// catch-up settled; the channels whose keys were found complete; the
+    /// epochs whose grants failed to open; the accepted authorities; and
+    /// each Space's member profile names, so the cards the store lost are
+    /// asked for again. Each room's governance evaluator is loaded again at
+    /// its first use after the reopen (`super::governance`). Returns whether
+    /// `epoch` was new.
+    pub(super) fn forget_what_a_store_reopen_lost(&self, epoch: u64) -> bool {
         {
             let mut handled = self
                 .store_epoch
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if *handled >= epoch {
-                return;
+                return false;
             }
             *handled = epoch;
         }
@@ -1273,10 +1279,18 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        self.caught_up_topics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.complete_channels
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        self.epoch_key_failures.forget_what_the_store_lost();
+        self.authority_cache.forget_what_the_store_lost();
+        self.member_profiles.forget_what_the_store_lost();
+        true
     }
 
     /// SP-4: how many of the store's relayed commits are on disk, as last

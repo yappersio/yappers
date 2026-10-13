@@ -1315,7 +1315,6 @@ impl Drop for ScopedCompletion {
 #[derive(Debug)]
 pub struct ScopedSyncHandle {
     opening: Opening,
-    opening_peer: AccountId,
     cancel: CancellationToken,
     task: tokio::task::JoinHandle<Result<(), ScopedSyncError>>,
     /// Test round 1, N2: this session's writer queue, to cut should its peer
@@ -1344,39 +1343,25 @@ pub struct ScopedSyncHandle {
 /// Local close accounting only; this does not grant transport authority.
 pub(super) struct OpeningCompletionGuard {
     opening: Opening,
-    peer: AccountId,
 }
 impl OpeningCompletionGuard {
-    pub(super) fn complete_at(&self, app: &Arc<HubApp>, room: RoomId) -> bool {
-        current_opening_status(&self.opening, self.peer, app, room) == OpeningStatus::Complete
+    pub(super) fn exchanged(&self) -> bool {
+        exchange_status(&self.opening) == OpeningStatus::Complete
     }
 }
 
-fn current_opening_status(
-    opening: &Opening,
-    peer: AccountId,
-    app: &Arc<HubApp>,
-    room: RoomId,
-) -> OpeningStatus {
-    let status = opening.status();
-    if status != OpeningStatus::Complete {
-        return status;
-    }
-    let snapshot = opening.local_snapshot();
-    let current = visible_scopes_for_peer(app, room, peer)
-        .map_err(ScopedSyncError::from)
-        .and_then(|scopes| scope_topics(&scopes));
-    let valid = current.is_ok_and(|topics| {
-        topics.len() == snapshot.len()
-            && topics.iter().all(|topic| {
-                topic_heads_digest(app.store(), room, *topic).ok() == snapshot.get(topic).copied()
-            })
-    });
-    if !valid {
-        opening.request_refresh();
-        OpeningStatus::Advertised
+/// A visit's view of its opening: complete once the session exchanged what
+/// its opening set out to ([`Opening::exchanged`]) -- or its current round
+/// did -- however the heads moved since. What was authored or admitted after
+/// a round is the live path's -- this session's own gossip and the room's
+/// persistent sessions -- and an activity revision the next maintenance
+/// round covers, never a reason to hold a visit open until a round matches
+/// heads that keep moving.
+fn exchange_status(opening: &Opening) -> OpeningStatus {
+    if opening.exchanged() {
+        OpeningStatus::Complete
     } else {
-        status
+        opening.status()
     }
 }
 
@@ -1384,15 +1369,15 @@ impl ScopedSyncHandle {
     pub(crate) fn opening_status(&self) -> OpeningStatus {
         self.opening.status()
     }
-    pub(crate) fn opening_status_at(&self, app: &Arc<HubApp>, room: RoomId) -> OpeningStatus {
-        current_opening_status(&self.opening, self.opening_peer, app, room)
+    /// The opening as a visit counts it ([`exchange_status`]).
+    pub(crate) fn exchange_status(&self) -> OpeningStatus {
+        exchange_status(&self.opening)
     }
 
     /// Retains the live opening state across the consuming `stop` await.
     pub(super) fn opening_completion_guard(&self) -> OpeningCompletionGuard {
         OpeningCompletionGuard {
             opening: self.opening.clone(),
-            peer: self.opening_peer,
         }
     }
     #[cfg(test)]
@@ -1524,7 +1509,6 @@ pub fn spawn_scoped_sync(
     session: EstablishedScopedSession,
     device: Arc<DeviceKeyBundle>,
 ) -> ScopedSyncHandle {
-    let peer_account_id = session.peer_account_id;
     let opening = Opening::default();
     let task_opening = opening.clone();
     let cancel = CancellationToken::new();
@@ -1561,7 +1545,6 @@ pub fn spawn_scoped_sync(
     });
     ScopedSyncHandle {
         opening,
-        opening_peer: peer_account_id,
         cancel,
         task,
         writer,
@@ -1674,7 +1657,6 @@ pub(super) fn spawn_from_established_stream(
     });
     ScopedSyncHandle {
         opening,
-        opening_peer: peer_account_id,
         cancel,
         task,
         writer,

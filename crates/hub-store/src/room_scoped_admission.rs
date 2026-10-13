@@ -2707,6 +2707,16 @@ mod tests {
         assert_eq!(lost.store.relayed_dirty_since(), None);
     }
 
+    /// SW-16: the store names the generation a reopen opened, the relayed
+    /// epoch with it, so a caller keeping what it read can tell it is stale.
+    #[test]
+    fn the_store_names_the_generation_a_reopen_opened() {
+        let lost = a_reopen_loses_one_relayed_commit();
+        let generation = lost.store.database_generation();
+        assert!(generation >= 1, "{generation}");
+        assert_eq!(generation, lost.store.relayed_commit_counts().epoch);
+    }
+
     /// SW-16 (review HIGH-1): the closure cache never serves an operation a
     /// reopen lost; the closure is what the database holds.
     #[test]

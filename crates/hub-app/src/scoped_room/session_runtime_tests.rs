@@ -1165,9 +1165,9 @@ where
         remote.push(accepting.await.unwrap());
     }
     wait_for(|| {
-        local.iter().all(|(_, handle)| {
-            handle.opening_status_at(&owner.app, room) == sync::OpeningStatus::Complete
-        })
+        local
+            .iter()
+            .all(|(_, handle)| handle.exchange_status() == sync::OpeningStatus::Complete)
     })
     .await;
     check(Arc::clone(&owner.app), room, local).await;

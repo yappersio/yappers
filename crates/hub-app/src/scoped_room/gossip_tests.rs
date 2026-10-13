@@ -468,18 +468,15 @@ async fn settle() {
 
 /// These two gossip-specific cases must not mistake new opening refresh
 /// repairs for nudge fan-out. Startup still completes over the actual link;
-/// only later refresh emission is paused, never ACK/snapshot validation.
+/// only later refresh emission is paused, never ACK validation.
 async fn isolate_completed_opening_refresh(
-    left: &TestAccount,
     left_session: &sync::ScopedSyncHandle,
-    right: &TestAccount,
     right_session: &sync::ScopedSyncHandle,
-    room_id: RoomId,
 ) {
     let deadline = tokio::time::Instant::now() + LIVE_BOUND;
     loop {
-        if left_session.opening_status_at(&left.app, room_id) == sync::OpeningStatus::Complete
-            && right_session.opening_status_at(&right.app, room_id) == sync::OpeningStatus::Complete
+        if left_session.exchange_status() == sync::OpeningStatus::Complete
+            && right_session.exchange_status() == sync::OpeningStatus::Complete
         {
             let left_round = left_session
                 .pause_opening_refresh_emission_for_test()
@@ -2360,8 +2357,7 @@ async fn missed_operation_converges_through_a_digest_mismatch() {
     );
     settle().await;
 
-    isolate_completed_opening_refresh(&member, &member_session, &owner, &owner_session, room_id)
-        .await;
+    isolate_completed_opening_refresh(&member_session, &owner_session).await;
 
     let objects = objects
         .into_iter()
@@ -2376,10 +2372,10 @@ async fn missed_operation_converges_through_a_digest_mismatch() {
         .admit_batch_from_peer(room_id, vec![message], objects, member.account_id())
         .expect("the owner admits the message as pulled from the member");
     assert_eq!(report.admitted, vec![message_id], "{report:?}");
-    assert_ne!(
-        owner_session.opening_status_at(&owner.app, room_id),
+    assert_eq!(
+        owner_session.exchange_status(),
         sync::OpeningStatus::Complete,
-        "paused emission never lets the old opening ACK cover a changed snapshot"
+        "a changed snapshot does not undo what the opening exchanged"
     );
     let _ = sync::take_written_frames();
 
@@ -2692,8 +2688,7 @@ async fn operation_pulled_on_a_nudge_nudges_nobody() {
     );
     settle().await;
 
-    isolate_completed_opening_refresh(&third, &third_session, &owner, &owner_session, room_id)
-        .await;
+    isolate_completed_opening_refresh(&third_session, &owner_session).await;
 
     let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (112, 113)).await;
     // The member's first heads of its lane start the owner's session, as its
@@ -2735,10 +2730,10 @@ async fn operation_pulled_on_a_nudge_nudges_nobody() {
         arrives(&owner, member_lane, message_id, LIVE_BOUND, &sessions).await,
         "the owner never admitted the message it pulled"
     );
-    assert_ne!(
-        owner_session.opening_status_at(&owner.app, room_id),
+    assert_eq!(
+        owner_session.exchange_status(),
         sync::OpeningStatus::Complete,
-        "paused emission never lets the old opening ACK cover a changed snapshot"
+        "a changed snapshot does not undo what the opening exchanged"
     );
     let before_round = first_round
         .saturating_duration_since(tokio::time::Instant::now())
