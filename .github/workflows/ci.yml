@@ -310,8 +310,8 @@ jobs:
         id: package-subjects
         shell: pwsh
         run: |
-          $installer = Join-Path $env:GITHUB_WORKSPACE "target\release\bundle\nsis\Hub_0.1.0_x64-setup.exe"
-          $executable = Join-Path $env:GITHUB_WORKSPACE "target\release\hub-desktop.exe"
+          $installer = Join-Path $env:GITHUB_WORKSPACE "target\release\bundle\nsis\Yappers_0.1.0_x64-setup.exe"
+          $executable = Join-Path $env:GITHUB_WORKSPACE "target\release\yappers.exe"
           if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
             throw "expected NSIS installer is missing: $installer"
           }
@@ -321,8 +321,8 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP "hub-provenance-subjects"
           New-Item -ItemType Directory -Path (Join-Path $stage "installer") -Force | Out-Null
           New-Item -ItemType Directory -Path (Join-Path $stage "executable") -Force | Out-Null
-          Copy-Item -LiteralPath $installer -Destination (Join-Path $stage "installer\Hub_0.1.0_x64-setup.exe")
-          Copy-Item -LiteralPath $executable -Destination (Join-Path $stage "executable\hub-desktop.exe")
+          Copy-Item -LiteralPath $installer -Destination (Join-Path $stage "installer\Yappers_0.1.0_x64-setup.exe")
+          Copy-Item -LiteralPath $executable -Destination (Join-Path $stage "executable\yappers.exe")
           "directory=$stage" >> $env:GITHUB_OUTPUT
 
       - name: Upload exact unsigned package subjects
@@ -356,8 +356,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          installer="$GITHUB_WORKSPACE/provenance-subjects/installer/Hub_0.1.0_x64-setup.exe"
-          executable="$GITHUB_WORKSPACE/provenance-subjects/executable/hub-desktop.exe"
+          installer="$GITHUB_WORKSPACE/provenance-subjects/installer/Yappers_0.1.0_x64-setup.exe"
+          executable="$GITHUB_WORKSPACE/provenance-subjects/executable/yappers.exe"
           test -f "$installer"
           test -f "$executable"
           test "$(find "$GITHUB_WORKSPACE/provenance-subjects" -type f | wc -l)" -eq 2
