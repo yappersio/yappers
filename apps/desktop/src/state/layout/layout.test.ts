@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
 import { createDefaultAppearance } from "./appearanceSchema";
-import { migrateUiLayout } from "./migrations";
 import { dropDockEntity } from "./dockDrop";
 import {
   commitMessagesCanvas,
@@ -59,126 +58,21 @@ describe("UI layout schema", () => {
     ).toBeNull();
   });
 
-  it("migrates the bounded v0 dock shape into schema v4", () => {
-    const migrated = migrateUiLayout(
-      {
-        schemaVersion: 0,
-        accountId: "account-a",
-        dock: {
-          pinned: [ayse],
-          order: [device],
-          folders: {},
-          preferences: { placement: "left", density: "comfortable" },
-        },
-      },
-      "account-a",
-    );
-    expect(migrated).toMatchObject({
-      migrated: true,
-      document: {
-        schemaVersion: 4,
-        accountId: "account-a",
-        layoutRevision: 1,
-        messages: {
-          lastDestination: { type: "classic" },
-          canvasOrder: [],
-          canvases: {},
-        },
-      },
-    });
-  });
-
-  it("preserves schema v1 Dock semantics and writes one v4 replacement", async () => {
-    const v1 = {
-      schemaVersion: 1,
-      accountId: "account-a",
-      layoutRevision: 18,
-      dock: {
-        pinned: [ayse],
-        order: [{ kind: "folder", folderId: "close" }, device],
-        folders: {
-          close: { label: "Close circle", children: [deniz] },
-        },
-        preferences: { placement: "left", density: "compact" },
-      },
-    } as const;
-    const storage = createMemoryStorage();
-    storage.values.set("account-a", JSON.stringify(v1));
-    const store = createUiLayoutStore(storage);
-    await store.getState().hydrate("account-a");
-    expect(store.getState().document).toMatchObject({
-      schemaVersion: 4,
-      layoutRevision: 19,
-      dock: v1.dock,
-      messages: {
-        lastDestination: { type: "classic" },
-        classic: { lastAccountId: null },
-        canvasOrder: [],
-        canvases: {},
-      },
-    });
-    expect(storage.replacements).toBe(1);
-    expect(JSON.parse(storage.values.get("account-a")!)).toEqual(
-      store.getState().document,
-    );
-    expect(
-      migrateUiLayout(store.getState().document, "account-a"),
-    ).toMatchObject({ migrated: false });
-  });
-
-  it("preserves schema v2 Messages semantics and writes one v4 replacement", async () => {
+  it("replaces an older schema version with the default layout", async () => {
     const current = createDefaultUiLayout("account-a");
-    const v2 = {
-      schemaVersion: 2,
-      accountId: "account-a",
-      layoutRevision: 7,
-      dock: current.dock,
-      messages: {
-        ...current.messages,
-        classic: {
-          ...current.messages.classic,
-          lastAccountId: "ayse",
-        },
-      },
-    } as const;
-    const storage = createMemoryStorage();
-    storage.values.set("account-a", JSON.stringify(v2));
-    const store = createUiLayoutStore(storage);
-
-    await store.getState().hydrate("account-a");
-
-    expect(store.getState().document).toMatchObject({
-      schemaVersion: 4,
-      layoutRevision: 8,
-      dock: v2.dock,
-      messages: v2.messages,
-    });
-    expect(storage.replacements).toBe(1);
-  });
-
-  it("preserves schema v3 layout semantics and writes one v4 replacement", async () => {
-    const current = createDefaultUiLayout("account-a");
-    const v3 = {
-      ...current,
-      schemaVersion: 3,
-      layoutRevision: 11,
-    } as const;
+    const v3 = { ...current, schemaVersion: 3, layoutRevision: 11 } as const;
     const storage = createMemoryStorage();
     storage.values.set("account-a", JSON.stringify(v3));
     const store = createUiLayoutStore(storage);
 
     await store.getState().hydrate("account-a");
 
-    expect(store.getState().document).toEqual({
-      ...current,
-      schemaVersion: 4,
-      layoutRevision: 12,
-    });
+    expect(store.getState().document).toEqual(current);
     expect(storage.replacements).toBe(1);
   });
 
   it("rejects invalid and oversized persisted data", async () => {
-    expect(migrateUiLayout({ schemaVersion: 99 }, "account-a")).toBeNull();
+    expect(parseUiLayoutDocument({ schemaVersion: 99 }, "account-a")).toBeNull();
     const storage = createMemoryStorage();
     storage.values.set("account-a", "{invalid");
     const store = createUiLayoutStore(storage);

@@ -88,21 +88,6 @@ export function parseMessagesLayout(
   input: unknown,
   isStableId: (input: unknown) => input is string,
 ): MessagesLayout | null {
-  return parseMessagesLayoutVersion(input, isStableId);
-}
-
-/** Alias kept for the older document schema versions' own migration parse (`schema.ts`'s `parseUiLayoutDocumentV2`/`V3`): the Messages sub-schema shape has been identical since those versions, so this is the same parser as `parseMessagesLayout` under its own historical name. */
-export function parseMessagesLayoutV3(
-  input: unknown,
-  isStableId: (input: unknown) => input is string,
-): MessagesLayout | null {
-  return parseMessagesLayoutVersion(input, isStableId);
-}
-
-function parseMessagesLayoutVersion(
-  input: unknown,
-  isStableId: (input: unknown) => input is string,
-): MessagesLayout | null {
   if (!hasOnlyKeys(input, ["defaults", "lastDestination", "classic", "canvasOrder", "canvases"])) {
     return null;
   }

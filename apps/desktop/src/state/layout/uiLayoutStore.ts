@@ -14,7 +14,6 @@ import {
 } from "./dockMutations";
 import { dropDockEntity, type DockDragSource, type DockDrop } from "./dockDrop";
 import { dropHomeSpace } from "./homeDockDrop";
-import { migrateUiLayout } from "./migrations";
 import {
   commitMessagesAppearance,
   createMessagesCanvas,
@@ -37,6 +36,7 @@ import { collectManagedBackgroundAssetIds } from "./managedAssetRefs";
 import { reconcileLayoutEligibility } from "./reconcileLayout";
 import {
   createDefaultUiLayout,
+  parseUiLayoutDocument,
   type UiLayoutDocument,
 } from "./schema";
 import {
@@ -255,22 +255,17 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
           ) {
             return;
           }
+          // Anything but a current document (an older schema included) is replaced by the default.
           let parsed: UiLayoutDocument | null = null;
-          let migrated = false;
           if (serialized !== null) {
             try {
-              const result = migrateUiLayout(
-                JSON.parse(serialized) as unknown,
-                accountId,
-              );
-              parsed = result?.document ?? null;
-              migrated = result?.migrated ?? false;
+              parsed = parseUiLayoutDocument(JSON.parse(serialized) as unknown, accountId);
             } catch {
               parsed = null;
             }
           }
           const document = parsed ?? createDefaultUiLayout(accountId);
-          if (parsed === null || migrated) {
+          if (parsed === null) {
             await storage.replace(accountId, JSON.stringify(document));
           }
           if (
