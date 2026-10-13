@@ -396,6 +396,9 @@ pub struct DmHistoryRuntime {
     cancel: CancellationToken,
     join: JoinHandle<()>,
     parked: JoinHandle<()>,
+    /// P-SIBLING-MAILBOX-CARRIER: carries this device's own DM changes to the siblings live sync
+    /// did not reach, through the account's mailbox.
+    carrier: JoinHandle<()>,
     snapshots: watch::Receiver<DmHistoryRuntimeSnapshot>,
 }
 
@@ -416,6 +419,13 @@ impl DmHistoryRuntime {
             Arc::clone(&device),
             cancel.clone(),
         ));
+        let carrier = super::carrier::spawn(
+            Arc::clone(&app),
+            endpoint.clone(),
+            identity,
+            Arc::clone(&device),
+            cancel.clone(),
+        );
         let join = tokio::spawn(run(
             app,
             endpoint,
@@ -429,6 +439,7 @@ impl DmHistoryRuntime {
             cancel,
             join,
             parked,
+            carrier,
             snapshots: receiver,
         }
     }
@@ -439,12 +450,16 @@ impl DmHistoryRuntime {
     pub fn snapshot(&self) -> DmHistoryRuntimeSnapshot {
         self.snapshots.borrow().clone()
     }
+    /// Stops the runtime; the carrier first spends at most its shutdown flush
+    /// (`carrier::SHUTDOWN_FLUSH`) submitting what it still owes the siblings.
     pub async fn shutdown(self) -> Result<(), tokio::task::JoinError> {
         self.cancel.cancel();
         let history = self.join.await;
         let parked = self.parked.await;
+        let carrier = self.carrier.await;
         history?;
-        parked
+        parked?;
+        carrier
     }
 }
 

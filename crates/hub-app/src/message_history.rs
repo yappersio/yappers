@@ -784,8 +784,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 peer,
                 archive_seq,
                 message_history_now_ms()?,
-                // P-SIBLING-MAILBOX-CARRIER SC4 passes the current-sibling flag here.
-                false,
+                crate::dm_history::carries_to_siblings(self.app, local_account),
             )?;
         if changed {
             self.app.notify_dm_history_changed(local_account);
@@ -812,8 +811,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 local_account,
                 peer,
                 message_history_now_ms()?,
-                // P-SIBLING-MAILBOX-CARRIER SC4 passes the current-sibling flag here.
-                false,
+                crate::dm_history::carries_to_siblings(self.app, local_account),
             )?;
         self.app
             .dm_pin_cleanup_requested

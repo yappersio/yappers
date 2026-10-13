@@ -210,6 +210,12 @@ pub(super) async fn run(
                 if served_after.is_some_and(|after| want.after_seq > after) {
                     report.acknowledged_sent_pages += 1;
                 }
+                // P-SIBLING-MAILBOX-CARRIER: a Want names the sibling's durable cursor in this log.
+                app.dm_sibling_confirmations.record(
+                    log_id,
+                    (context.peer_device_id(), context.peer_device_generation()),
+                    want.after_seq,
+                );
                 if report.pages_sent >= config.max_pages {
                     return finish_budget(
                         app,
@@ -360,6 +366,14 @@ pub(super) async fn run(
         .map_err(|_| DmHistoryError::InvalidPage)?;
     (&mut task.0).await.map_err(|_| DmHistoryError::Writer)??;
     report.converged = true;
+    // The peer finishes its stream after its final page's cursor is durable: it holds this side's
+    // log through the Hello head (P-SIBLING-MAILBOX-CARRIER; its own page budget ending the session
+    // also finishes the stream, the limit the design's SC4 notes record).
+    app.dm_sibling_confirmations.record(
+        log_id,
+        (context.peer_device_id(), context.peer_device_generation()),
+        head_seq,
+    );
     Ok(report)
 }
 

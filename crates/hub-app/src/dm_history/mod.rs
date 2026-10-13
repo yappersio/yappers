@@ -8,8 +8,10 @@ use tokio::time::timeout;
 use crate::HubApp;
 
 mod admission;
+mod carrier;
 mod gate;
 mod parked;
+pub(crate) use carrier::{SiblingConfirmations, carries_to_siblings, has_other_active_device};
 pub(crate) use gate::SessionAdmission;
 mod authorization;
 mod runtime;
@@ -174,5 +176,7 @@ pub enum DmHistoryError {
     Authority(#[from] crate::SyncAuthorityStateError),
 }
 
+#[cfg(test)]
+mod carrier_tests;
 #[cfg(test)]
 mod tests;
