@@ -31,7 +31,6 @@ mod account_view;
 mod audio_session;
 mod authority_commit;
 mod content_gc;
-mod content_provider_store;
 mod content_resource_policy;
 mod content_staging;
 mod data_dir;
@@ -183,7 +182,6 @@ mod profile_card_publication;
 mod relationship;
 mod repository_usage;
 mod room_account_authority_stamp;
-mod room_authority_guard;
 mod schema;
 mod schema_init;
 mod source_log;
@@ -208,20 +206,13 @@ pub use authority_commit::{
     GovernanceManifestCommitError, RelationshipFreezePublication,
 };
 pub use content_gc::{ContentGcRepository, PhysicalBlobGcCompletion};
-pub use content_provider_store::{
-    ContentProviderApply, ContentProviderBook, ContentProviderBookKey, ContentProviderBookPage,
-    ContentProviderBookSnapshot, ContentProviderKey, ContentProviderRecord,
-    ContentProviderRepository, ContentProviderStoreError, MAX_CONTENT_PROVIDER_BOOK_BYTES_TOTAL,
-    MAX_CONTENT_PROVIDER_BOOK_PAGE, MAX_CONTENT_PROVIDER_BOOK_RECORD_BYTES,
-    MAX_CONTENT_PROVIDER_CANDIDATES, MAX_CONTENT_PROVIDER_HIGH_WATER, PersistedContentProviderBook,
-};
 pub use content_resource_policy::{
     ContentResourceConditionPolicy, ContentResourcePolicy, ContentResourcePolicyRecord,
     ContentResourcePolicyRepository, ContentResourcePolicyStoreError,
     MAX_CONTENT_RESOURCE_COPY_COUNT, MAX_CONTENT_RESOURCE_DISK_BYTES,
 };
 pub use content_staging::{ContentSourceFile, ContentStagingError};
-pub use data_dir::{DataDir, DataDirNotice, DataDirResolution, HUB_DATA_DIR_ENV};
+pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
 pub use db::Store;
 pub use device_route::{
     DeviceRouteCommitToken, DeviceRouteInstallOutcome, DeviceRouteRepository, DeviceRouteSelector,
@@ -291,6 +282,7 @@ pub use manifest_adoption::{
 pub use message_archive::{
     ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit, ArchivedMessage,
     ArchivedMessageBody, ArchivedReaction, AttachmentIndexBackfill, CopiedArchiveMessage,
+    DM_SIBLING_CARRIER_MAX_INTENTS, DmSiblingCarrierIntent, DmSiblingCarrierSubject,
     MAX_MESSAGE_ARCHIVE_PAGE, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor,
     MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveInsertOutcome,
     MessageArchivePage, MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
@@ -394,7 +386,6 @@ pub use relationship::{
 };
 pub use restore_rendezvous_grants::MAX_RESTORE_RENDEZVOUS_GRANTS;
 pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
-pub use room_authority_guard::{RoomAccountAuthorityGuard, RoomAuthorityGuardError};
 pub use schema_init::CURRENT_SCHEMA_VERSION;
 pub use scoped_attachment_reference_page::{
     MAX_SCOPED_ATTACHMENT_REFERENCE_PAGE, ScopedAttachmentReferenceCandidate,

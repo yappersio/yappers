@@ -279,53 +279,6 @@ fn malformed_durable_row_is_never_reset_to_zero() {
 }
 
 #[test]
-fn additive_migration_preserves_existing_rows_and_retries_an_uncommitted_step() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(dir.path())).unwrap();
-    {
-        let write = store.database().begin_write().unwrap();
-        crate::schema_init::rewind_in_write(&write, 104);
-        write
-            .open_table(schema::LOCAL_DIAGNOSTICS)
-            .unwrap()
-            .insert(
-                b"own-backup-migration-sentinel".as_slice(),
-                b"preserved source bytes".as_slice(),
-            )
-            .unwrap();
-        write.commit().unwrap();
-    }
-    drop(store);
-    crate::schema_init::fail_next_migration();
-    assert!(Store::open(Some(dir.path())).is_err());
-    let store = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(crate::CURRENT_SCHEMA_VERSION, 125);
-    assert_eq!(
-        store.own_account_backup_versions().state(owner()).unwrap(),
-        OwnAccountBackupVersionState::default()
-    );
-    let read = store.database().begin_read().unwrap();
-    assert_eq!(
-        read.open_table(schema::LOCAL_DIAGNOSTICS)
-            .unwrap()
-            .get(b"own-backup-migration-sentinel".as_slice())
-            .unwrap()
-            .unwrap()
-            .value(),
-        b"preserved source bytes".as_slice()
-    );
-    assert_eq!(
-        read.open_table(schema::META)
-            .unwrap()
-            .get(schema::SCHEMA_VERSION_KEY)
-            .unwrap()
-            .unwrap()
-            .value(),
-        crate::CURRENT_SCHEMA_VERSION
-    );
-}
-
-#[test]
 fn stale_snapshot_never_advances_floor_or_calls_file_promoter() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(Some(dir.path())).unwrap();

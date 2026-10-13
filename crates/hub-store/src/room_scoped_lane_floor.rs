@@ -277,32 +277,4 @@ mod tests {
             "a chain held from its start again has no floor"
         );
     }
-
-    /// Schema 96 adds the table empty: every chain stored before is held
-    /// from its start.
-    #[test]
-    fn migration_leaves_every_lane_unfloored() {
-        let temp = tempfile::tempdir().unwrap();
-        {
-            Store::open(Some(temp.path())).unwrap();
-        }
-        let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
-        let write = database.begin_write().unwrap();
-        crate::schema_init::rewind_in_write(&write, 95);
-        write.commit().unwrap();
-        drop(database);
-
-        let store = Store::open(Some(temp.path())).unwrap();
-        assert_eq!(
-            store.schema_version().unwrap(),
-            crate::CURRENT_SCHEMA_VERSION
-        );
-        let (scope, device, generation) = chain();
-        assert_eq!(
-            store
-                .room_scoped_lane_floor(scope, device, generation)
-                .unwrap(),
-            None
-        );
-    }
 }

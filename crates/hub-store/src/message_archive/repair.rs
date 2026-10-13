@@ -210,11 +210,6 @@ fn map_error(error: MessageArchiveStoreError) -> StoreError {
 
 /// Repairs what the deferred archive audit finds wrong; see the module documentation.
 pub(crate) fn repair(store: &Store) -> Result<(), StoreError> {
-    // Metadata backfill is a repair owner even for a structurally healthy archive. Each batch
-    // commits independently and releases the writer; opening schema 99 itself never scans.
-    while super::copied_tombstones::pending(&store.database()).map_err(map_error)? {
-        super::copied_tombstones::progress_backfill(store).map_err(map_error)?;
-    }
     // After one quarantine in a21-row group, structural audit may already
     // look healthy. Finish the persisted whole-group repair instead of
     // abandoning its remaining original ciphertext records on restart.
@@ -1044,6 +1039,8 @@ fn log_rows(
             .open_table(schema::MESSAGE_ARCHIVE_LOG)
             .map_err(StoreError::from)?;
         initialize_log_in_write(write, &mut OsEntropy)?;
+        // The new log renumbers every subject, so no carrier intent names a row of it.
+        super::carrier::drop_all_in_write(write)?;
         return Ok(LogStep::Rekeyed);
     };
     let first = log_row_key(1);

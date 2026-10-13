@@ -784,6 +784,8 @@ impl<'app> MessageHistoryUseCases<'app> {
                 peer,
                 archive_seq,
                 message_history_now_ms()?,
+                // P-SIBLING-MAILBOX-CARRIER SC4 passes the current-sibling flag here.
+                false,
             )?;
         if changed {
             self.app.notify_dm_history_changed(local_account);
@@ -806,7 +808,13 @@ impl<'app> MessageHistoryUseCases<'app> {
             .app
             .store()
             .message_archive()
-            .clear_conversation_with_outcome_at(local_account, peer, message_history_now_ms()?)?;
+            .clear_conversation_with_outcome_at(
+                local_account,
+                peer,
+                message_history_now_ms()?,
+                // P-SIBLING-MAILBOX-CARRIER SC4 passes the current-sibling flag here.
+                false,
+            )?;
         self.app
             .dm_pin_cleanup_requested
             .store(true, std::sync::atomic::Ordering::Release);

@@ -57,9 +57,6 @@ struct Conversation {
 }
 
 pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStoreError> {
-    if super::copied_tombstones::pending(database)? {
-        return Err(MessageArchiveStoreError::CopiedTombstoneIndexPending);
-    }
     #[cfg(test)]
     if FAIL_AUDIT.with(std::cell::Cell::get) {
         return Err(corrupt("injected archive audit failure"));

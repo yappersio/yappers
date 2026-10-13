@@ -21,8 +21,7 @@
 //! takes an entry -- a request or a denial -- only once that checks out
 //! ([`requester_signed`]), so a member holding `invite` can neither add a
 //! request its requester never made nor deny one that was never asked. A
-//! request stored before requests were signed is not relayed. A denial is
-//! kept (`hub_store::RoomScopedJoinDenial`): a signed request of the same
+//! denial is kept (`hub_store::RoomScopedJoinDenial`): a signed request of the same
 //! account and link no later than it is refused, by its signed time alone,
 //! however often a member relays it again.
 
@@ -47,19 +46,15 @@ use super::{
 };
 
 /// `request`, as a relay carries it: its requester's signed request
-/// verbatim (TH-36). `None` for a request stored before requests were
-/// signed, which is never relayed.
+/// verbatim (TH-36).
 pub(super) fn relayed(
     request: &RoomScopedJoinRequest,
     denied: bool,
-) -> Option<RoomScopedRelayedJoinRequest> {
-    request
-        .signed
-        .as_deref()
-        .map(|signed| RoomScopedRelayedJoinRequest {
-            request: signed.clone(),
-            denied,
-        })
+) -> RoomScopedRelayedJoinRequest {
+    RoomScopedRelayedJoinRequest {
+        request: (*request.signed).clone(),
+        denied,
+    }
 }
 
 /// Relays `entries` of `room_id` to every live session whose peer holds
@@ -104,7 +99,7 @@ pub(super) fn session_started(app: &HubApp, room_id: RoomId, peer: AccountId, qu
     };
     let entries = requests
         .iter()
-        .filter_map(|request| relayed(request, false))
+        .map(|request| relayed(request, false))
         .collect();
     let Ok(frames) = relay_frames(room_id, entries) else {
         return;

@@ -229,8 +229,12 @@ impl RelationshipRepository<'_> {
         write.commit().map_err(StoreError::from)?;
         Ok(outcomes)
     }
-    /// Old rows have no arrival timestamp. The App rechecks these bounded
-    /// reservation-order candidates against the trusted pending contact.
+    /// The live reservations with no inbound arrival row, in reservation
+    /// order. Only an inbound admission on this device records arrival
+    /// order; a pending request this device learned from a sibling's synced
+    /// relationship document has none, and this page is its eviction path.
+    /// The App rechecks these bounded candidates against the trusted pending
+    /// contact.
     pub fn legacy_inbound_order(
         &self,
         account: AccountId,

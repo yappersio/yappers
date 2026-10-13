@@ -2635,43 +2635,6 @@ mod tests {
     }
 
     #[test]
-    fn schema107_upgrade_preserves_existing_document_without_startup_backfill() {
-        let temp = tempfile::tempdir().unwrap();
-        let account = AccountId::from_bytes([73; 32]);
-        let descriptor;
-        {
-            let store = Store::open(Some(temp.path())).unwrap();
-            descriptor = account_descriptor(account, DocumentKind::ACCOUNT_CORE);
-            store
-                .documents()
-                .compare_and_replace(&descriptor, None, &[], b"legacy kept")
-                .unwrap();
-            let write = store.database().begin_write().unwrap();
-            crate::schema_init::rewind_in_write(&write, 106);
-            write.commit().unwrap();
-        }
-        let upgraded = Store::open(Some(temp.path())).expect("schema106 must migrate in place");
-        let evidence = upgraded
-            .account_views()
-            .load_checkpoint_candidate(account)
-            .unwrap();
-        assert!(
-            evidence.origin_descriptors().is_empty(),
-            "migration must not walk history"
-        );
-        assert_eq!(evidence.documents().len(), 1);
-        assert_eq!(
-            upgraded
-                .documents()
-                .get(account, descriptor.document_id)
-                .unwrap()
-                .unwrap()
-                .bytes,
-            b"legacy kept"
-        );
-    }
-
-    #[test]
     fn origin_guard_refuses_preparation_without_limiting_legacy_writes() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();

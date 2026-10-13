@@ -279,10 +279,10 @@ fn aborted_bidirectional_interest_write_leaves_no_row() {
         let key = pair(room(1).as_bytes(), value.content_id.as_bytes());
         let reverse = pair(value.content_id.as_bytes(), room(1).as_bytes());
         let row = InterestRow {
-            version: 1,
+            version: INTEREST_ROW_VERSION,
             epoch,
             binding: value,
-            provenance: None,
+            provenance: test_interest_provenance(value.content_id),
         };
         write
             .open_table(schema::MIRROR_ROOM_INTERESTS)
@@ -385,75 +385,26 @@ fn renewed_same_binding_interest_rejects_cleanup_using_an_older_observation() {
 }
 
 #[test]
-fn additive_108_migration_starts_empty_without_resetting_existing_state() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(dir.path())).unwrap();
-    {
-        let write = store.database().begin_write().unwrap();
-        crate::schema_init::rewind_in_write(&write, 107);
-        // Same opaque diagnostic preservation pattern as schema baseline tests.
-        write
-            .open_table(schema::LOCAL_DIAGNOSTICS)
-            .unwrap()
-            .insert(&[251][..], &[9, 8, 7][..])
-            .unwrap();
-        write.commit().unwrap();
-    }
-    drop(store);
-    crate::schema_init::fail_next_migration();
-    assert!(Store::open(Some(dir.path())).is_err());
-    let store = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(crate::CURRENT_SCHEMA_VERSION, 125);
-    assert_eq!(
-        store.mirror_room_progress(room(1)).unwrap(),
-        MirrorRoomProgress::default()
-    );
-    let read = store.database().begin_read().unwrap();
-    assert_eq!(
-        read.open_table(schema::LOCAL_DIAGNOSTICS)
-            .unwrap()
-            .get(&[251][..])
-            .unwrap()
-            .unwrap()
-            .value(),
-        &[9, 8, 7]
-    );
-}
-
-#[test]
-fn local_interest_v1_fixed_bytes_and_v2_worst_case_fit_the_existing_row_bound() {
+fn local_interest_worst_case_fits_the_row_bound_and_other_shapes_fail_closed() {
     let binding = MirrorContentBinding {
         content_id: ContentId::from_bytes([3; 32]),
         blob: PhysicalBlobKey::from_bytes([4; 32]),
         exact_bytes: 100,
     };
-    let old = InterestRow {
-        version: 1,
-        epoch: 7,
-        binding,
-        provenance: None,
-    };
-    let mut fixed = vec![1, 7];
-    fixed.extend_from_slice(&[3; 32]);
-    fixed.extend_from_slice(&[4; 32]);
-    fixed.push(100);
-    assert_eq!(postcard::to_allocvec(&old).unwrap(), fixed);
-    let parsed: InterestRow = postcard::from_bytes(&fixed).unwrap();
-    assert_eq!(parsed, old);
     let maximal = InterestRow {
-        version: 2,
+        version: INTEREST_ROW_VERSION,
         epoch: u64::MAX,
         binding: MirrorContentBinding {
             content_id: ContentId::from_bytes([255; 32]),
             blob: PhysicalBlobKey::from_bytes([255; 32]),
             exact_bytes: u64::MAX,
         },
-        provenance: Some(MirrorInterestProvenance {
+        provenance: MirrorInterestProvenance {
             account_id: hub_core::ids::AccountId::from_bytes([255; 32]),
             channel_id: hub_core::ids::RoomChannelId::from_bytes([255; 32]),
             create_operation_id: hub_core::ids::RoomOperationId::from_bytes([255; 32]),
             origin_operation_id: hub_core::ids::RoomOperationId::from_bytes([255; 32]),
-        }),
+        },
     };
     let key = pair(
         RoomId::from_bytes([8; 32]).as_bytes(),
@@ -463,80 +414,17 @@ fn local_interest_v1_fixed_bytes_and_v2_worst_case_fit_the_existing_row_bound() 
     assert_eq!(encoded.len(), 245);
     assert!(encoded.len() <= MAX_ROW_BYTES);
     assert_eq!(decode::<InterestRow>(&key, &encoded).unwrap(), maximal);
-    let mut unsupported = postcard::to_allocvec(&old).unwrap();
-    unsupported[0] = 3;
-    assert!(postcard::from_bytes::<InterestRow>(&unsupported).is_err());
+    // Another row version decodes but never validates; a row without its provenance, or cut
+    // short, does not decode.
+    let mut other = maximal.clone();
+    other.version = 1;
+    assert!(validate_interest(&other).is_err());
+    let mut without_provenance = vec![2, 7];
+    without_provenance.extend_from_slice(&[3; 32]);
+    without_provenance.extend_from_slice(&[4; 32]);
+    without_provenance.push(100);
+    assert!(postcard::from_bytes::<InterestRow>(&without_provenance).is_err());
     let mut truncated = postcard::to_allocvec(&maximal).unwrap();
     truncated.pop();
     assert!(postcard::from_bytes::<InterestRow>(&truncated).is_err());
-}
-
-#[test]
-fn provenance_marker_upgrade_preserves_old_interest_progress_and_unknown_control() {
-    for malformed in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(dir.path())).unwrap();
-        let room = RoomId::from_bytes([141; 32]);
-        let binding = MirrorContentBinding {
-            content_id: ContentId::from_bytes([142; 32]),
-            blob: PhysicalBlobKey::from_bytes([143; 32]),
-            exact_bytes: 100,
-        };
-        let epoch = store.begin_mirror_epoch(room, 0, true).unwrap().epoch;
-        store
-            .put_mirror_interest(room, epoch, None, binding)
-            .unwrap();
-        let progress = store.mirror_room_progress(room).unwrap();
-        let interest = store
-            .mirror_interest_observation(room, binding.content_id)
-            .unwrap()
-            .unwrap();
-        let write = store.database().begin_write().unwrap();
-        {
-            let mut table = write.open_table(schema::MIRROR_ROOM_PROGRESS).unwrap();
-            if malformed {
-                table
-                    .insert(
-                        INTEREST_PROVENANCE_FORMAT,
-                        b"unrecognized-control".as_slice(),
-                    )
-                    .unwrap();
-            } else {
-                table.remove(INTEREST_PROVENANCE_FORMAT).unwrap();
-            }
-        }
-        crate::schema_init::rewind_in_write(&write, 115);
-        write.commit().unwrap();
-        drop(store);
-        let reopened = Store::open(Some(dir.path())).unwrap();
-        assert_eq!(reopened.schema_version().unwrap(), 125);
-        assert_eq!(reopened.mirror_room_progress(room).unwrap(), progress);
-        assert_eq!(
-            reopened
-                .mirror_interest_observation(room, binding.content_id)
-                .unwrap(),
-            Some(interest)
-        );
-        let input = reopened
-            .mirror_interest_reproof_input(room, binding.content_id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            input.target(),
-            None,
-            "V1 absence is data, never negative permission"
-        );
-        let read = reopened.database().begin_read().unwrap();
-        let table = read.open_table(schema::MIRROR_ROOM_PROGRESS).unwrap();
-        let bytes = table.get(INTEREST_PROVENANCE_FORMAT).unwrap().unwrap();
-        if malformed {
-            assert_eq!(bytes.value(), b"unrecognized-control");
-            assert!(decode::<u16>(INTEREST_PROVENANCE_FORMAT, bytes.value()).is_err());
-        } else {
-            assert_eq!(
-                decode::<u16>(INTEREST_PROVENANCE_FORMAT, bytes.value()).unwrap(),
-                2
-            );
-        }
-    }
 }

@@ -4,6 +4,7 @@
 mod admission;
 mod attachments;
 mod audit;
+mod carrier;
 mod changes;
 mod codec;
 mod copied_tombstones;
@@ -12,7 +13,6 @@ pub(crate) use history::record_cursor_in_write;
 mod keys;
 mod model;
 mod pending_cleanup;
-mod rebuild;
 // Inactive until complete pending/history and audit/repair wiring is reviewed.
 #[allow(dead_code)]
 mod reactions;
@@ -21,6 +21,9 @@ mod repository;
 mod sibling_changes;
 mod usage;
 
+pub use carrier::{
+    DM_SIBLING_CARRIER_MAX_INTENTS, DmSiblingCarrierIntent, DmSiblingCarrierSubject,
+};
 pub use pending_cleanup::PendingArchiveCleanupProgress;
 pub use reactions::ArchivedReaction;
 
@@ -37,12 +40,9 @@ pub(crate) use admission::insert_in_write;
 pub(crate) use admission::{apply_prepared_direct_message_in_write, prepare_direct_message};
 pub(crate) use attachments::dm_source_revision;
 pub(crate) use audit::audit;
+pub(crate) use carrier::{carrier_mark_in_write, note_carrier_in_write};
 pub(crate) use changes::ChangeOutcome;
-pub(crate) use copied_tombstones::migrate_to_99_in_write;
-pub(crate) use history::migrate_to_76_in_write;
-pub(crate) use rebuild::migrate_to_77_in_write;
 pub(crate) use repair::repair;
-pub(crate) use sibling_changes::{mark_legacy_incoming_tips_in_write, migrate_to_97_in_write};
 pub(crate) use usage::initialize_in_write;
 
 #[cfg(test)]

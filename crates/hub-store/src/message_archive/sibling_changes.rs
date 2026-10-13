@@ -7,9 +7,9 @@ use hub_core::{
     wire::ActivityDirection,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, LocalMessageDirection};
-use redb::{ReadableTable, ReadableTableMetadata};
+use redb::ReadableTable;
 
-use crate::{StoreError, StoreResult, schema};
+use crate::{StoreError, schema};
 
 use super::{
     changes::{
@@ -32,20 +32,16 @@ use super::{
 
 const COPIED_TOMBSTONE_CONTEXT: &str = "hub.message-archive-copied-tombstone.v1";
 const COPIED_TOMBSTONE_BYTES: usize = 2 + AccountId::BYTE_LEN + 8 + CHECKSUM_BYTES;
-/// The incoming tip table's marker row: this store held records before schema 98, so a missing
-/// tip proves nothing about a conversation's older incoming messages. Its key cannot collide
-/// with a conversation key, which is `CONVERSATION_KEY_BYTES` wide.
-const LEGACY_INCOMING_TIPS_KEY: &[u8] = b"legacy";
 const INCOMING_TIP_BYTES: usize = 17;
 /// The copied-tombstone retention window (ADR 0056 rule 3): each conversation keeps at most
 /// this many rows, the oldest dropped. A sibling page that carries a target message carries
 /// its delete too, so a re-import restores a dropped row identically.
 pub(super) const COPIED_TOMBSTONE_WINDOW: usize = 1_024;
 
-/// A conversation's incoming tip (schema 98): the highest admitted incoming sequence, and the
-/// bounded creation time over the incoming the tip covers. `grounded` proves that the cache
-/// summarizes all currently held incoming records; merges preserve that proof, never create it.
-/// Legacy rows and invalidated caches are grounded by one exact conversation scan.
+/// A conversation's incoming tip: the highest admitted incoming sequence, and the bounded
+/// creation time over the incoming the tip covers. `grounded` proves that the cache summarizes
+/// all currently held incoming records; merges preserve that proof, never create it. An
+/// invalidated cache is grounded again by one exact conversation scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct IncomingTip {
     pub seq: u64,
@@ -62,16 +58,15 @@ fn encode_incoming_tip(tip: IncomingTip) -> [u8; INCOMING_TIP_BYTES] {
 }
 
 fn decode_incoming_tip(encoded: &[u8]) -> Result<IncomingTip, MessageArchiveStoreError> {
-    if encoded.len() != INCOMING_TIP_BYTES && encoded.len() != 16 {
+    if encoded.len() != INCOMING_TIP_BYTES {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     let tip = IncomingTip {
         seq: u64::from_le_bytes(encoded[..8].try_into().expect("split at 8")),
         prefix_max_created_ms: u64::from_le_bytes(encoded[8..16].try_into().expect("split at 8")),
-        // A legacy cache cannot prove that all pre-98 records contributed. Reground it once.
-        grounded: match encoded.get(16) {
-            Some(0) | None => false,
-            Some(1) => true,
+        grounded: match encoded[16] {
+            0 => false,
+            1 => true,
             _ => return Err(MessageArchiveStoreError::InvalidRecord),
         },
     };
@@ -154,8 +149,8 @@ pub(super) fn bounded_record_time(created_at_ms: u64, admitted_at_ms: u64) -> u6
 }
 
 /// Merges one admitted incoming record into the conversation's tip: O(1), in the admission's own
-/// write. A conversation that may hold older incoming (a legacy tip row is marked, or no tip
-/// exists while older records are unproven) starts ungrounded; the first read marker grounds it.
+/// write. A conversation's first tip is grounded by this record; an ungrounded tip stays so until
+/// the first read marker grounds it.
 pub(super) fn touch_incoming_tip_in_write(
     write: &redb::WriteTransaction,
     account: AccountId,
@@ -170,11 +165,6 @@ pub(super) fn touch_incoming_tip_in_write(
             prefix_max_created_ms: tip.prefix_max_created_ms.max(created_at_ms),
             grounded: tip.grounded,
         },
-        None if legacy_incoming_tips_in_write(write)? => IncomingTip {
-            seq: archive_seq,
-            prefix_max_created_ms: 0,
-            grounded: false,
-        },
         None => IncomingTip {
             seq: archive_seq,
             prefix_max_created_ms: created_at_ms,
@@ -182,17 +172,6 @@ pub(super) fn touch_incoming_tip_in_write(
         },
     };
     write_incoming_tip_in_write(write, conversation, Some(tip))
-}
-
-fn legacy_incoming_tips_in_write(
-    write: &redb::WriteTransaction,
-) -> Result<bool, MessageArchiveStoreError> {
-    Ok(write
-        .open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)
-        .map_err(StoreError::from)?
-        .get(LEGACY_INCOMING_TIPS_KEY)
-        .map_err(StoreError::from)?
-        .is_some())
 }
 
 /// Grounds the tip with the actual highest incoming sequence and the exact bounded maximum
@@ -694,7 +673,6 @@ impl MessageArchiveRepository<'_> {
         if admitted_at_ms == 0 {
             return Err(MessageArchiveStoreError::InvalidEnvelope);
         }
-        super::copied_tombstones::ensure_ready(self.store)?;
         let mut write = self
             .store
             .database()
@@ -721,7 +699,6 @@ impl MessageArchiveRepository<'_> {
         if admitted_at_ms == 0 {
             return Err(MessageArchiveStoreError::InvalidEnvelope);
         }
-        super::copied_tombstones::ensure_ready(self.store)?;
         let mut write = self
             .store
             .database()
@@ -902,7 +879,6 @@ impl MessageArchiveRepository<'_> {
         through: u64,
         now_ms: u64,
     ) -> Result<bool, MessageArchiveStoreError> {
-        super::copied_tombstones::ensure_ready(self.store)?;
         let mut write = self
             .store
             .database()
@@ -915,33 +891,6 @@ impl MessageArchiveRepository<'_> {
         write.commit().map_err(StoreError::from)?;
         Ok(changed)
     }
-}
-
-/// Opens schema 97's watermark and copied-tombstone tables, empty. The legacy read watermark a
-/// read cursor implies is derived lazily at the first mark instead: no store work at open
-/// (ADR 0056 rule 6).
-pub(crate) fn migrate_to_97_in_write(write: &redb::WriteTransaction) -> StoreResult<()> {
-    write.open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?;
-    write.open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)?;
-    write.open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?;
-    Ok(())
-}
-
-/// Opens schema 98's incoming tip table, empty. A store that already holds records takes the
-/// table's legacy marker: its conversations' tips are built lazily -- an admission notes the
-/// highest incoming sequence, the first mark grounds the prefix maximum with one exact scan --
-/// never by scanning records at open.
-pub(crate) fn mark_legacy_incoming_tips_in_write(
-    write: &redb::WriteTransaction,
-) -> StoreResult<()> {
-    let mut tips = write.open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)?;
-    let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
-    let held = records.len()?;
-    drop(records);
-    if held > 0 {
-        tips.insert(LEGACY_INCOMING_TIPS_KEY, &[1_u8][..])?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -960,6 +909,7 @@ mod incoming_tip_encoding {
         assert_eq!(&encoded[..8], &tip.seq.to_le_bytes());
         assert_eq!(decode_incoming_tip(&encoded).unwrap(), tip);
         assert!(decode_incoming_tip(&encoded[..15]).is_err());
+        assert!(decode_incoming_tip(&encoded[..16]).is_err());
         assert!(decode_incoming_tip(&[0; INCOMING_TIP_BYTES]).is_err());
         // A tip that knows its sequence but not the prefix maximum is a valid row.
         let ungrounded = IncomingTip {

@@ -428,41 +428,6 @@ mod tests {
             Some(2)
         );
     }
-
-    /// Schema 92 adds the table empty and keeps every other row.
-    #[test]
-    fn schema_91_store_gains_an_empty_parked_table() {
-        let temp = tempfile::tempdir().unwrap();
-        let other_key = [7_u8; 8];
-        {
-            Store::open(Some(temp.path())).unwrap();
-        }
-        let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
-        let write = database.begin_write().unwrap();
-        crate::schema_init::rewind_in_write(&write, 91);
-        write
-            .open_table(schema::ROOM_SCOPED_READ_MARKERS)
-            .unwrap()
-            .insert(other_key.as_slice(), [3_u8; 4].as_slice())
-            .unwrap();
-        write.commit().unwrap();
-        drop(database);
-
-        let store = Store::open(Some(temp.path())).unwrap();
-        assert_eq!(
-            store.schema_version().unwrap(),
-            crate::CURRENT_SCHEMA_VERSION
-        );
-        assert_eq!(store.parked_unknown_below(1).unwrap(), Some(Vec::new()));
-        let read = store.database().begin_read().unwrap();
-        assert!(
-            read.open_table(schema::ROOM_SCOPED_READ_MARKERS)
-                .unwrap()
-                .get(other_key.as_slice())
-                .unwrap()
-                .is_some()
-        );
-    }
 }
 
 #[cfg(test)]

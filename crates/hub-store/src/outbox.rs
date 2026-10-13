@@ -169,6 +169,9 @@ struct MessageArchiveHook<'message> {
     admitted_at_ms: u64,
     /// FE-02: the send request this DM completes, in the same write.
     completes: Option<crate::PendingSendRequest>,
+    /// P-SIBLING-MAILBOX-CARRIER: the change's sibling carrier intent is noted in the same
+    /// write; true while the current own manifest lists another active device.
+    carry_to_siblings: bool,
 }
 
 pub struct OutboxRepository<'store> {
@@ -186,42 +189,12 @@ pub(crate) use audit::{audit_delivery_history, audit_packet_evidence};
 use codec::*;
 pub use pending_index::{PendingRouteCursor, PendingRoutePeerPage};
 pub(crate) use pending_index::{
-    audit_pending_index, migrate_to_87_in_write, rebuild_pending_index, retirement_blocked_in_write,
+    audit_pending_index, rebuild_pending_index, retirement_blocked_in_write,
 };
 use pending_index::{decode_pending_index_key, pending_route_bounds, reindex_pending_in_write};
 use support::*;
-pub(crate) use terminal::{audit_terminal_index, migrate_to_78_in_write, rebuild_terminal_index};
+pub(crate) use terminal::{audit_terminal_index, rebuild_terminal_index};
 use terminal::{decode_terminal_index_row, insert_terminal_index, terminal_index_key};
-
-/// Schema 81 (P-ACCOUNT-LOG AL2): the packet-activity row of every stored delivery, at its
-/// active revision. A delivery that does not decode is left out.
-pub(crate) fn packet_activity_backfill_in_write(
-    write: &redb::WriteTransaction,
-) -> crate::StoreResult<Vec<crate::PacketActivityRecord>> {
-    let outbox = write.open_table(schema::OUTBOX)?;
-    let revisions = write.open_table(schema::OUTBOX_REVISIONS)?;
-    let mut records = Vec::new();
-    for entry in outbox.iter()? {
-        let (key, value) = entry?;
-        let Ok(delivery_id) = <[u8; DeliveryId::BYTE_LEN]>::try_from(key.value()) else {
-            continue;
-        };
-        let Ok(meta) = decode_meta(value.value()) else {
-            continue;
-        };
-        let active = revision_key(DeliveryId::from_bytes(delivery_id), meta.active_revision);
-        let Some(revision) = revisions.get(active.as_slice())? else {
-            continue;
-        };
-        if let Ok(record) = decode_revision(revision.value())
-            .map_err(|_| StoreError::Corrupt("outbox revision does not decode"))
-            .and_then(|envelope| crate::PacketActivityRecord::sent(&envelope))
-        {
-            records.push(record);
-        }
-    }
-    Ok(records)
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum OutboxStoreError {
@@ -242,8 +215,6 @@ pub enum OutboxStoreError {
     #[error(transparent)]
     PeerGovernance(#[from] crate::PeerGovernanceStoreError),
 
-    #[error(transparent)]
-    ContentProvider(#[from] crate::ContentProviderStoreError),
     #[error(transparent)]
     StreamSession(#[from] crate::StreamSessionStoreError),
     #[error(transparent)]
@@ -1054,7 +1025,7 @@ mod tests {
 
     /// A-9: a route's and a peer's retry sweeps read the same history rows with one delivery
     /// behind them as with ten thousand terminal deliveries and a thousand due deliveries on
-    /// another route; and schema 87 indexes the pending deliveries of a schema-86 store.
+    /// another route.
     #[test]
     fn retry_sweeps_read_rows_independent_of_other_routes_and_history() {
         let temp = tempfile::tempdir().unwrap();
@@ -1150,22 +1121,7 @@ mod tests {
         }
         write.commit().unwrap();
         assert_eq!(sweeps(&store), small);
-        audit_pending_index(&store.database()).unwrap();
-
-        let path = store.database_path();
-        drop(store);
-        let database = redb::Database::open(&path).unwrap();
-        let write = database.begin_write().unwrap();
-        crate::schema_init::rewind_in_write(&write, 86);
-        write.commit().unwrap();
-        drop(database);
-        let store = Store::open(Some(temp.path())).unwrap();
-        assert_eq!(
-            store.schema_version().unwrap(),
-            crate::CURRENT_SCHEMA_VERSION
-        );
-        audit_pending_index(&store.database()).unwrap();
-        assert_eq!(sweeps(&store), small);
+        audit_pending_index(store.database()).unwrap();
         let read = store.database().begin_read().unwrap();
         let index = read.open_table(schema::OUTBOX_PENDING_ROUTES).unwrap();
         assert_eq!(index.len().unwrap(), 1_001);
@@ -1220,47 +1176,6 @@ mod tests {
             keys.push(terminal::terminal_index_key(terminal_at_ms, delivery_id).to_vec());
         }
         keys
-    }
-
-    /// Schema 78 builds the terminal index from the terminal rows of a schema-77 store; an
-    /// outbox row that does not decode is skipped, the open succeeds, and the delivery-history
-    /// audit reports the row.
-    #[test]
-    fn schema_78_migration_indexes_terminal_rows_and_skips_unreadable_ones() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(temp.path())).unwrap();
-        let rows = [(1, 30), (2, 10), (3, 20)];
-        insert_terminal_rows(&store, &rows, &[]);
-        let write = durable_write(&store.database()).unwrap();
-        write
-            .open_table(schema::OUTBOX)
-            .unwrap()
-            .insert([0xaa_u8; 16].as_slice(), [0xff_u8; 3].as_slice())
-            .unwrap();
-        write.commit().unwrap();
-        let path = store.database_path();
-        drop(store);
-        let database = redb::Database::open(&path).unwrap();
-        let write = database.begin_write().unwrap();
-        crate::schema_init::rewind_in_write(&write, 77);
-        write.commit().unwrap();
-        drop(database);
-
-        let store = Store::open(Some(temp.path())).unwrap();
-        assert_eq!(
-            store.schema_version().unwrap(),
-            crate::CURRENT_SCHEMA_VERSION
-        );
-        assert_eq!(
-            terminal_index_keys(&store),
-            expected_index_keys(&[(2, 10), (3, 20), (1, 30)])
-        );
-        store.run_deferred_audits();
-        assert_eq!(
-            store.table_state("outbox_delivery_history"),
-            Some(crate::StoreTableState::Degraded)
-        );
-        assert_eq!(store.table_state("outbox_terminal_index"), None);
     }
 
     /// A terminal index that misses a terminal delivery or holds a row of none is rebuilt from

@@ -380,12 +380,12 @@ impl Store {
             epoch,
             expected,
             binding,
-            Some(MirrorInterestProvenance {
+            MirrorInterestProvenance {
                 account_id: source.target.local_account_id,
                 channel_id: source.target.channel_id,
                 create_operation_id: source.target.create_operation_id,
                 origin_operation_id: source.target.origin_operation_id,
-            }),
+            },
         )?;
         require_existing_custody(&write, binding, physical_revision, now_ms)?;
         let own = PhysicalBlobOwner {
@@ -563,38 +563,14 @@ fn require_existing_custody(
     Ok(())
 }
 
-/// Schema109 only: old108 had no guarded producer, so an absent fence may
-/// initialize once. Existing valid counters are preserved byte-for-byte.
-/// Malformed/exhausted existing bytes are never reset to zero; malformed bytes
-/// become sticky poison without stopping ordinary Store open.
-pub(crate) fn initialize_fence_upgrade_in_write(
-    write: &redb::WriteTransaction,
-) -> Result<(), StoreError> {
-    enum Action {
-        Initialize,
-        Preserve,
-        Poison,
-    }
-    let mut table = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
-    let action = {
-        let existing = table.get(INDEX_FENCE)?;
-        match existing {
-            None => Action::Initialize,
-            Some(bytes) if decode::<u64>(INDEX_FENCE, bytes.value()).is_ok() => Action::Preserve,
-            Some(_) => Action::Poison,
-        }
-    };
-    match action {
-        Action::Initialize => {
-            let zero = encode(INDEX_FENCE, &0u64)
-                .map_err(|_| StoreError::Corrupt("mirror fence initialization failed"))?;
-            table.insert(INDEX_FENCE, zero.as_slice())?;
-        }
-        Action::Preserve => {}
-        Action::Poison => {
-            table.insert(INDEX_FENCE, POISON)?;
-        }
-    }
+/// A fresh store's unknown-room fence, zero. Only the fresh-store initialization calls this,
+/// on an empty progress table.
+pub(crate) fn initialize_fence_in_write(write: &redb::WriteTransaction) -> Result<(), StoreError> {
+    let zero = encode(INDEX_FENCE, &0u64)
+        .map_err(|_| StoreError::Corrupt("mirror fence initialization failed"))?;
+    write
+        .open_table(schema::MIRROR_ROOM_PROGRESS)?
+        .insert(INDEX_FENCE, zero.as_slice())?;
     Ok(())
 }
 
@@ -630,7 +606,7 @@ fn bump_fence(
     Ok(())
 }
 
-/// Schema112 marker only: no legacy room scan or counter repair.
+/// A fresh store's room fence format marker.
 pub(crate) fn initialize_room_fence_format_in_write(
     write: &redb::WriteTransaction,
 ) -> Result<(), StoreError> {
@@ -664,30 +640,6 @@ pub(super) fn bootstrap_room_fence(
                 .map_err(StoreError::from)?;
             Ok(true)
         }
-    }
-}
-
-impl Store {
-    /// Bounded legacy bootstrap with exact observed epoch/progress CAS.
-    /// Preserves cursor, interests, pending count and physical owners.
-    pub fn bootstrap_mirror_room_fence(
-        &self,
-        room: RoomId,
-        expected: &MirrorRoomProgress,
-    ) -> Result<(), MirrorBookkeepingError> {
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
-        {
-            let mut states = write
-                .open_table(schema::MIRROR_ROOM_PROGRESS)
-                .map_err(StoreError::from)?;
-            if expected.epoch == 0 || state(&states, room)? != *expected {
-                return Err(MirrorBookkeepingError::Conflict);
-            }
-            bootstrap_room_fence(&mut states, room)?;
-        }
-        write.commit().map_err(StoreError::from)?;
-        Ok(())
     }
 }
 

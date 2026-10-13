@@ -7,8 +7,7 @@
 //! replaces the account's rows with the view's blocks in the same transaction
 //! ([`replace_in_write`]), so the index never disagrees with a stored checkpoint. A checkpoint
 //! that goes stale and is dropped leaves the rows as they were -- a stale view never lifts a
-//! block -- until the rebuilt view replaces them. Schema 95 filled the index once from the
-//! blocked contacts of the checkpoints stored then.
+//! block -- until the rebuilt view replaces them.
 //!
 //! # Block intervals
 //!
@@ -30,17 +29,11 @@
 //! delete for everyone -- however it arrives: straight from the peer, from a mailbox, or
 //! copied from a sibling's DM history ([`sent_while_blocked_in_write`], PM-16).
 //!
-//! Schema 123 added the table empty: the signed times live in the policies, and each account's
-//! next view publication fills its intervals.
+//! The signed times live in the policies; each account's view publication fills its intervals.
 
 use std::collections::BTreeMap;
 
-use hub_core::{
-    account_view::AccountViewCheckpoint,
-    codec::decode_canonical_body,
-    ids::{AccountId, OperationId},
-    wire::ContactState,
-};
+use hub_core::ids::{AccountId, OperationId};
 use hub_viewbase::BlockInterval;
 use redb::{ReadableDatabase, ReadableTable};
 
@@ -325,35 +318,6 @@ pub(crate) fn replace_in_write(
     Ok(())
 }
 
-/// Schema 95: the index as the stored checkpoints have it, every blocked contact with its
-/// block. A checkpoint row that does not decode is skipped; its rebuilt view fills its rows.
-pub(crate) fn fill_from_checkpoints_in_write(
-    write: &redb::WriteTransaction,
-) -> Result<(), StoreError> {
-    let mut filled = Vec::new();
-    for row in write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?.iter()? {
-        let (_, value) = row?;
-        let Ok(checkpoint) = decode_canonical_body::<AccountViewCheckpoint>(value.value()) else {
-            continue;
-        };
-        for contact in checkpoint.snapshot.id_body.contacts.as_slice() {
-            if contact.state == ContactState::BLOCKED
-                && let Some(block) = contact.private_policy_operation_id
-            {
-                filled.push((
-                    encode_key(checkpoint.account_id, contact.peer_account),
-                    block,
-                ));
-            }
-        }
-    }
-    let mut table = write.open_table(schema::ACCOUNT_BLOCKS)?;
-    for (key, block) in filled {
-        table.insert(key.as_slice(), block.as_bytes().as_slice())?;
-    }
-    Ok(())
-}
-
 fn read_account(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     account_id: AccountId,
@@ -495,47 +459,6 @@ mod tests {
         record(&[(peer, interval(9, 1_000_000, Some(1_600_000)))]);
         assert_eq!(store.account_block_intervals(local, peer).unwrap(), kept);
         super::audit_intervals(&store.database()).unwrap();
-    }
-
-    /// Schema 123 adds the interval table empty to a 122 store and keeps its block index; a
-    /// failed step leaves the store at 122, opened again later.
-    #[test]
-    fn schema_123_adds_empty_block_intervals_and_keeps_the_index() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(directory.path())).unwrap();
-        let (local, peer) = (
-            AccountId::from_bytes([1; 32]),
-            AccountId::from_bytes([2; 32]),
-        );
-        let block = OperationId::from_bytes([9; 32]);
-        {
-            let write = store.database().begin_write().unwrap();
-            replace_in_write(&write, local, &BTreeMap::from([(peer, block)])).unwrap();
-            crate::schema_init::rewind_in_write(&write, 122);
-            write.commit().unwrap();
-        }
-        drop(store);
-        crate::schema_init::fail_next_migration();
-        assert!(Store::open(Some(directory.path())).is_err());
-
-        let store = Store::open(Some(directory.path())).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 125);
-        assert_eq!(store.account_block(local, peer).unwrap(), Some(block));
-        assert!(
-            store
-                .account_block_intervals(local, peer)
-                .unwrap()
-                .is_empty()
-        );
-        let write = store.database().begin_write().unwrap();
-        record_intervals_in_write(
-            &write,
-            local,
-            &BTreeMap::from([(peer, vec![interval(9, 10, None)])]),
-        )
-        .unwrap();
-        write.commit().unwrap();
-        assert!(store.sent_while_blocked(local, peer, 20).unwrap());
     }
 
     #[test]

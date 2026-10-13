@@ -145,9 +145,8 @@ fn bump(
     Ok(())
 }
 
-/// Bounded schema113 initialization. Old112 had no governance witness.
-/// Present bytes, valid or corrupt, are never reset; corrupt metadata disables
-/// Mirror proof only. No epoch, interest, owner or legacy room row is scanned.
+/// A fresh store's governance fence format and unknown counter. Present bytes, valid or
+/// corrupt, are never reset; corrupt metadata disables Mirror proof only.
 pub(crate) fn initialize_in_write(write: &redb::WriteTransaction) -> Result<(), StoreError> {
     let mut table = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
     for (key, value) in [(FORMAT, 1u64), (UNKNOWN, 0u64)] {

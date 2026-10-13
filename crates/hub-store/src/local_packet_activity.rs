@@ -290,34 +290,6 @@ fn remove_in_write(
     write_count(&mut table, account_id, count)
 }
 
-/// Schema 81 (P-ACCOUNT-LOG AL2): fills the index from the stored outbox deliveries and inbox
-/// receipts, each account's newest [`MAX_PACKET_ACTIVITY_ROWS`]. A stored row that does not
-/// decode is left out rather than failing the open.
-pub(crate) fn backfill_in_write(write: &WriteTransaction) -> crate::StoreResult<()> {
-    let mut records = crate::outbox::packet_activity_backfill_in_write(write)?;
-    records.extend(crate::inbox::packet_activity_backfill_in_write(write)?);
-    // By key: by account, then newest first.
-    records.sort_by_key(PacketActivityRecord::key);
-    let mut kept = BTreeMap::<AccountId, u64>::new();
-    let mut table = write.open_table(schema::LOCAL_PACKET_ACTIVITY)?;
-    for record in &records {
-        let count = kept.entry(record.account_id).or_default();
-        if *count == MAX_PACKET_ACTIVITY_ROWS {
-            continue;
-        }
-        if table
-            .insert(record.key().as_slice(), encode_value(record)?.as_slice())?
-            .is_none()
-        {
-            *count += 1;
-        }
-    }
-    for (account_id, count) in kept {
-        write_count(&mut table, account_id, count)?;
-    }
-    Ok(())
-}
-
 /// The deferred audit: every account's count row matches its rows, and every row decodes.
 pub(crate) fn audit(database: &redb::Database) -> Result<(), PacketActivityStoreError> {
     let read = database.begin_read().map_err(StoreError::from)?;

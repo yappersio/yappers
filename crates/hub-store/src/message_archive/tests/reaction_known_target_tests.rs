@@ -491,58 +491,6 @@ fn known_reaction_sealed_ciphertext_tamper_and_wrong_device_cannot_be_promoted()
 }
 
 #[test]
-fn reaction_schema106_migration_is_empty_rollback_safe_and_preserves_existing_archive() {
-    let (dir, store, _, _, _, _) = fixture();
-    let write = store.database().begin_write().unwrap();
-    crate::schema_init::rewind_in_write(&write, 105);
-    write.commit().unwrap();
-    drop(store);
-    crate::schema_init::fail_next_migration();
-    assert!(Store::open(Some(dir.path())).is_err());
-    {
-        let database = redb::Database::open(dir.path().join("hub.redb")).unwrap();
-        let read = database.begin_read().unwrap();
-        assert_eq!(
-            read.open_table(schema::META)
-                .unwrap()
-                .get(schema::SCHEMA_VERSION_KEY)
-                .unwrap()
-                .unwrap()
-                .value(),
-            105
-        );
-        assert!(read.open_table(schema::MESSAGE_ARCHIVE_REACTIONS).is_err());
-        assert_eq!(
-            read.open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-                .unwrap()
-                .len()
-                .unwrap(),
-            1
-        );
-    }
-    let reopened = Store::open(Some(dir.path())).unwrap();
-    assert_eq!(
-        reopened.schema_version().unwrap(),
-        crate::CURRENT_SCHEMA_VERSION
-    );
-    let read = reopened.database().begin_read().unwrap();
-    assert_eq!(
-        read.open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
-            .unwrap()
-            .len()
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        read.open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-            .unwrap()
-            .len()
-            .unwrap(),
-        1
-    );
-}
-
-#[test]
 fn known_reaction_keys_hold_only_fixed_opaque_device_indexes() {
     let (_dir, store, device, account, peer, target) = fixture();
     let row = prepared(
@@ -968,57 +916,6 @@ fn malformed_reaction_pending_stays_byte_exact_and_its_target_admits() {
         pending_bytes(&store)
             .iter()
             .any(|(retained, bytes)| *retained == key && *bytes == value)
-    );
-}
-
-#[test]
-fn legacy_v1_reaction_remains_readable_and_next_winner_is_local_v2() {
-    let (_dir, store, device, account, peer, target) = fixture();
-    let row = prepared(
-        &store, &device, account, peer, target, peer, "👍", true, 100, 9,
-    );
-    assert_eq!(apply(&store, &row), ReactionOutcome::Applied);
-    let read_tx = store.database().begin_read().unwrap();
-    let table = read_tx
-        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
-        .unwrap();
-    let key = {
-        let (key, _) = table.iter().unwrap().next().unwrap().unwrap();
-        key.value().to_vec()
-    };
-    drop(table);
-    drop(read_tx);
-    let legacy = super::super::reactions::legacy_v1_test_row(&device, &row, &mut TestEntropy(91));
-    assert_eq!(&legacy[..2], &1_u16.to_be_bytes());
-    let write = store.database().begin_write().unwrap();
-    write
-        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
-        .unwrap()
-        .insert(key.as_slice(), legacy.as_slice())
-        .unwrap();
-    write.commit().unwrap();
-    assert!(
-        open_reaction(
-            &device,
-            &read(&store, &device, account, peer, target, peer, "👍").unwrap()
-        )
-        .unwrap()
-        .present
-    );
-    let next = prepared(
-        &store, &device, account, peer, target, peer, "👍", false, 101, 10,
-    );
-    assert_eq!(apply(&store, &next), ReactionOutcome::Applied);
-    let read_tx = store.database().begin_read().unwrap();
-    assert_eq!(
-        &read_tx
-            .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
-            .unwrap()
-            .get(key.as_slice())
-            .unwrap()
-            .unwrap()
-            .value()[..2],
-        &2_u16.to_be_bytes()
     );
 }
 

@@ -2,8 +2,8 @@
 //! delivery, keyed by its route and delivery id and holding its next retry
 //! time. A route's retry sweep ranges over its own rows instead of reading the
 //! whole outbox. A delivery's route never changes, so its meta alone names its
-//! row. The index is derived from the outbox rows: the migration and the
-//! deferred audit's repair rebuild it from them.
+//! row. The index is derived from the outbox rows: the deferred audit's repair
+//! rebuilds it from them.
 
 use super::*;
 use redb::ReadableTableMetadata;
@@ -292,13 +292,6 @@ pub(super) fn reindex_pending_in_write(
         index.remove(key.as_slice()).map_err(StoreError::from)?;
     }
     Ok(())
-}
-
-/// Schema 87: builds the pending-route index from the outbox rows. A row that
-/// does not decode is skipped rather than failing the open; the
-/// delivery-history audit reports it after the open.
-pub(crate) fn migrate_to_87_in_write(write: &redb::WriteTransaction) -> crate::StoreResult<()> {
-    fill_pending_index(write)
 }
 
 /// Repair of the deferred pending-index audit: drops the index and rebuilds it

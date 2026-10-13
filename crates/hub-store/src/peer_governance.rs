@@ -393,37 +393,6 @@ impl<'store> PeerGovernanceRepository<'store> {
             .map_err(map_delta_apply_error)?;
         Ok(frontier)
     }
-
-    pub fn room_authority_guard(
-        &self,
-        local_account: AccountId,
-        peer_account: AccountId,
-        operations: &[GovernanceEnvelope],
-        expected_frontier: &PeerGovernanceFrontier,
-    ) -> Result<crate::RoomAccountAuthorityGuard, PeerGovernanceStoreError> {
-        let current = self
-            .snapshot(local_account, peer_account)?
-            .ok_or(PeerGovernanceStoreError::InvalidEvidence)?;
-        if current.frontier != *expected_frontier
-            || current.operations != operations
-            || !frontier_matches_evidence(
-                expected_frontier,
-                local_account,
-                peer_account,
-                operations,
-            )?
-        {
-            return Err(PeerGovernanceStoreError::InvalidEvidence);
-        }
-        let complete = validate_complete_governance(peer_account, operations)
-            .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
-        Ok(crate::RoomAccountAuthorityGuard::peer(
-            local_account,
-            peer_account,
-            complete.reduction().governance_heads.clone(),
-            expected_frontier.clone(),
-        ))
-    }
 }
 
 pub(crate) fn snapshot_with_guard_in_read(

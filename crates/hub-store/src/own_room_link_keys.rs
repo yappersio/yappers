@@ -339,44 +339,4 @@ mod tests {
             .put_own_room_link_key(room, RoomOperationId::from_bytes(link), &key(2))
             .unwrap();
     }
-
-    /// Schema 120 to 121 adds the empty table in one step: a failed step
-    /// leaves the store at 120 with every row it held, the next open
-    /// retries, and a key kept afterwards survives a restart.
-    #[test]
-    fn schema_120_upgrades_to_121_and_keeps_link_keys_across_a_restart() {
-        let directory = tempfile::tempdir().unwrap();
-        let room = RoomId::from_bytes([9; 32]);
-        let requester = AccountId::from_bytes([4; 32]);
-        let store = Store::open(Some(directory.path())).unwrap();
-        store
-            .put_room_scoped_join_request(room, requester, Some("Ada"), None, None, 1_000)
-            .unwrap();
-        {
-            let write = store.database().begin_write().unwrap();
-            crate::schema_init::rewind_in_write(&write, 120);
-            write.commit().unwrap();
-        }
-        drop(store);
-        crate::schema_init::fail_next_migration();
-        assert!(Store::open(Some(directory.path())).is_err());
-
-        let store = Store::open(Some(directory.path())).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 125);
-        assert_eq!(crate::CURRENT_SCHEMA_VERSION, 125);
-        assert!(store.own_room_link_keys(room).unwrap().is_empty());
-        assert!(
-            store
-                .room_scoped_join_request(room, requester)
-                .unwrap()
-                .is_some()
-        );
-        let link = RoomOperationId::from_bytes([5; 32]);
-        store.put_own_room_link_key(room, link, &key(3)).unwrap();
-        drop(store);
-
-        let store = Store::open(Some(directory.path())).unwrap();
-        assert_eq!(store.own_room_link_key(room, link).unwrap(), Some(key(3)));
-        audit(&store.database()).unwrap();
-    }
 }

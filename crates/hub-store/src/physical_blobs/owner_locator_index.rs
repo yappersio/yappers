@@ -1,9 +1,10 @@
-//! Schema 118: the exact reverse index of physical blob owners, keyed by owner
-//! locator then blob, with empty values. It is derived from OWNERS and is never
-//! custody or authority. Every owner insert, removal and budget eviction keeps
-//! it in the same writer. A store that predates it fills it in bounded,
-//! resumable chunks after the open ([`Store::run_deferred_audits`]); until that
-//! build ends, a uniqueness check also scans the owner rows it has not reached.
+//! The exact reverse index of physical blob owners, keyed by owner locator then
+//! blob, with empty values. It is derived from OWNERS and is never custody or
+//! authority. Every owner insert, removal and budget eviction keeps it in the
+//! same writer. An index found to disagree with the owner rows is built again in
+//! bounded, resumable chunks after the open ([`Store::run_deferred_audits`]);
+//! until that build ends, a uniqueness check also scans the owner rows it has
+//! not reached.
 use super::{OWNERS, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobStoreError, codec::*};
 use crate::{Store, StoreError, StoreResult, StoreTableState, schema};
 use redb::{ReadableTable, ReadableTableMetadata};
@@ -63,7 +64,7 @@ fn fallback_visited_rows() -> usize {
     FALLBACK_VISITED_ROWS.with(std::cell::Cell::get)
 }
 
-/// A fresh store, or the schema 118 step: no owner row means nothing to build.
+/// A fresh store: no owner row means nothing to build.
 pub(crate) fn initialize_in_write(write: &redb::WriteTransaction) -> StoreResult<()> {
     let empty = write.open_table(OWNERS)?.is_empty()?;
     let state = if empty {

@@ -409,55 +409,6 @@ mod tests {
         assert_eq!(store.restore_rendezvous_grants_held_count().unwrap(), 0);
     }
 
-    /// Schema 121 to 122 adds the two empty tables in one step: a failed step leaves the store
-    /// at 121 with every row it held, the next open retries, and a grant kept afterwards
-    /// survives a restart.
-    #[test]
-    fn schema_121_upgrades_to_122_and_keeps_grants_across_a_restart() {
-        let directory = tempfile::tempdir().unwrap();
-        let peer = AccountId::from_bytes([4; 32]);
-        let store = Store::open(Some(directory.path())).unwrap();
-        store
-            .record_profile_card_publication(
-                peer,
-                crate::ProfileCardPublication {
-                    profile_revision: 1,
-                    manifest_id: hub_core::ids::ManifestId::from_bytes([5; 32]),
-                },
-            )
-            .unwrap();
-        {
-            let write = store.database().begin_write().unwrap();
-            crate::schema_init::rewind_in_write(&write, 121);
-            write.commit().unwrap();
-        }
-        drop(store);
-        crate::schema_init::fail_next_migration();
-        assert!(Store::open(Some(directory.path())).is_err());
-
-        let store = Store::open(Some(directory.path())).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 125);
-        assert!(store.restore_rendezvous_grants_sent().unwrap().is_empty());
-        assert_eq!(store.profile_card_publications().unwrap().len(), 1);
-        let device = device();
-        assert!(
-            store
-                .keep_restore_rendezvous_grant(&sealed(&device, &grant(1, 2, 7)))
-                .unwrap()
-        );
-        drop(store);
-        let store = Store::open(Some(directory.path())).unwrap();
-        assert!(
-            store
-                .restore_rendezvous_grant(
-                    AccountId::from_bytes([2; 32]),
-                    AccountId::from_bytes([1; 32])
-                )
-                .unwrap()
-                .is_some()
-        );
-    }
-
     #[test]
     fn sent_grants_are_recorded_and_forgotten() {
         let temp = tempfile::tempdir().unwrap();

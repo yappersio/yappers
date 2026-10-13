@@ -705,8 +705,6 @@ pub enum MessageArchiveStoreError {
     Clock,
     #[error("message archive local clock does not fit milliseconds")]
     ClockOutOfRange,
-    #[error("copied tombstone indexes are being rebuilt; retry this mutation")]
-    CopiedTombstoneIndexPending,
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]

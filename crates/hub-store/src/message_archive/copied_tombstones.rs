@@ -1,4 +1,4 @@
-//! Bounded copied-deletion metadata: conversation/time index, count, and resumable backfill.
+//! Bounded copied-deletion metadata: conversation/time index and count.
 
 use super::{
     changes::{decode_change_key, tombstone_in_write},
@@ -6,16 +6,15 @@ use super::{
     keys::{CONVERSATION_KEY_BYTES, conversation_key, decode_conversation_key, delivery_index_key},
     model::MessageArchiveStoreError,
     sibling_changes::{COPIED_TOMBSTONE_WINDOW, CopiedTombstone, decode_copied_tombstone},
-    usage::durable_write,
 };
-use crate::{Store, StoreError, StoreResult, schema};
+use crate::{StoreError, schema};
 use hub_core::ids::{AccountId, DeliveryId};
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
+use redb::{ReadableTable, ReadableTableMetadata};
 use std::ops::Bound;
 
-const BACKFILL_KEY: &[u8] = b"backfill";
 const ORDER_BYTES: usize = CONVERSATION_KEY_BYTES + 8 + DeliveryId::BYTE_LEN;
-pub(super) const BACKFILL_BATCH: usize = 512;
+/// The copied tombstone rows one repair batch visits.
+const REPAIR_BATCH: usize = 512;
 
 fn order_key(
     account: AccountId,
@@ -44,94 +43,6 @@ fn decode_order(
     );
     let target = DeliveryId::from_bytes(key[CONVERSATION_KEY_BYTES + 8..].try_into().unwrap());
     Ok((account, peer, deleted, target))
-}
-
-pub(crate) fn migrate_to_99_in_write(write: &redb::WriteTransaction) -> StoreResult<()> {
-    write.open_table(schema::MESSAGE_ARCHIVE_COPIED_COUNTS)?;
-    let mut order = write.open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)?;
-    if write
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?
-        .len()?
-        > 0
-    {
-        order.insert(BACKFILL_KEY, &[][..])?;
-    }
-    Ok(())
-}
-
-pub(super) fn pending(database: &redb::Database) -> Result<bool, MessageArchiveStoreError> {
-    Ok(database
-        .begin_read()
-        .map_err(StoreError::from)?
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)
-        .map_err(StoreError::from)?
-        .get(BACKFILL_KEY)
-        .map_err(StoreError::from)?
-        .is_some())
-}
-
-/// A retry advances a bounded batch in its own durable transaction, so returning Pending
-/// cannot roll that progress back together with the caller's unadmitted deletion/clear.
-pub(super) fn ensure_ready(store: &Store) -> Result<(), MessageArchiveStoreError> {
-    if !pending(&store.database())? {
-        return Ok(());
-    }
-    progress_backfill(store)?;
-    if pending(&store.database())? {
-        return Err(MessageArchiveStoreError::CopiedTombstoneIndexPending);
-    }
-    Ok(())
-}
-
-pub(super) fn progress_backfill(store: &Store) -> Result<(), MessageArchiveStoreError> {
-    let mut write = store.database().begin_write().map_err(StoreError::from)?;
-    durable_write(&mut write)?;
-    let cursor = write
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)
-        .map_err(StoreError::from)?
-        .get(BACKFILL_KEY)
-        .map_err(StoreError::from)?
-        .map(|value| value.value().to_vec());
-    let Some(cursor) = cursor else {
-        return Ok(());
-    };
-    let rows = {
-        let table = write
-            .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
-            .map_err(StoreError::from)?;
-        let lower = if cursor.is_empty() {
-            Bound::Unbounded
-        } else {
-            Bound::Excluded(cursor.as_slice())
-        };
-        table
-            .range::<&[u8]>((lower, Bound::Unbounded))
-            .map_err(StoreError::from)?
-            .take(BACKFILL_BATCH)
-            .map(|row| {
-                row.map(|(key, value)| (key.value().to_vec(), value.value().to_vec()))
-                    .map_err(StoreError::from)
-            })
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    for (key, value) in &rows {
-        let (account, target) = decode_change_key(key)?;
-        let tombstone = decode_copied_tombstone(value)?;
-        index_in_write(&write, account, target, None, tombstone)?;
-    }
-    let mut order = write
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)
-        .map_err(StoreError::from)?;
-    if rows.len() < BACKFILL_BATCH {
-        order.remove(BACKFILL_KEY).map_err(StoreError::from)?;
-    } else {
-        order
-            .insert(BACKFILL_KEY, rows.last().unwrap().0.as_slice())
-            .map_err(StoreError::from)?;
-    }
-    drop(order);
-    write.commit().map_err(StoreError::from)?;
-    Ok(())
 }
 
 pub(super) fn index_in_write(
@@ -332,7 +243,7 @@ pub(super) fn repair_batch(
         table
             .range::<&[u8]>((lower, Bound::Unbounded))
             .map_err(StoreError::from)?
-            .take(BACKFILL_BATCH)
+            .take(REPAIR_BATCH)
             .map(|row| {
                 row.map(|(key, value)| (key.value().to_vec(), value.value().to_vec()))
                     .map_err(StoreError::from)
@@ -354,16 +265,13 @@ pub(super) fn repair_batch(
             index_in_write(write, account, target, None, tombstone)?;
         }
     }
-    Ok((rows.len() == BACKFILL_BATCH).then(|| rows.last().unwrap().0.clone()))
+    Ok((rows.len() == REPAIR_BATCH).then(|| rows.last().unwrap().0.clone()))
 }
 
 pub(super) fn audit_index(read: &redb::ReadTransaction) -> Result<(), MessageArchiveStoreError> {
     let order = read
         .open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)
         .map_err(StoreError::from)?;
-    if order.get(BACKFILL_KEY).map_err(StoreError::from)?.is_some() {
-        return Err(MessageArchiveStoreError::CopiedTombstoneIndexPending);
-    }
     let copied = read
         .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
         .map_err(StoreError::from)?;

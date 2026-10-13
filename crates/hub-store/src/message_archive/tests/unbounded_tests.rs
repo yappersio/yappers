@@ -1,5 +1,5 @@
 //! R-STORE-1, R-FRIEND-3 and R-STORE-3: the archive keeps every DM, counts it, indexes who may
-//! fetch its files, migrates to schema 77 and repairs itself after open.
+//! fetch its files and repairs itself after open.
 
 use super::super::{
     ArchivedAttachmentAudience, ArchivedAttachmentRef, AttachmentIndexBackfill,
@@ -11,13 +11,6 @@ use super::super::{
 };
 use super::*;
 use crate::StoreTableState;
-
-fn rewind_to_schema_76(path: &std::path::Path) {
-    let database = redb::Database::open(path).unwrap();
-    let write = database.begin_write().unwrap();
-    crate::schema_init::rewind_in_write(&write, 76);
-    write.commit().unwrap();
-}
 
 /// The one file `attachments_body(_, _, marker)` carries.
 fn file_of(marker: u8) -> ArchivedAttachmentRef {
@@ -292,8 +285,10 @@ fn audience_index_covers_sent_received_and_copied_files() {
     assert_eq!(reopened.table_state("message_archive"), None);
 }
 
+/// A file index the deferred archive repair finds damaged is rebuilt by the paged backfill:
+/// a page at a time, a stale step writes nothing, and it resumes after a restart.
 #[test]
-fn schema_76_store_migrates_to_77_and_backfill_resumes() {
+fn repaired_file_index_backfill_pages_and_resumes_after_a_restart() {
     let directory = tempfile::tempdir().unwrap();
     let device = test_device(185);
     let account = test_account(185);
@@ -330,22 +325,29 @@ fn schema_76_store_migrates_to_77_and_backfill_resumes() {
         .message_archive()
         .page(account, peer, None, 10)
         .unwrap();
-    let path = store.database_path();
-    drop(store);
-    rewind_to_schema_76(&path);
-
-    let store = Store::open(Some(directory.path())).unwrap();
+    // The file index loses its rows and holds one that does not decode.
+    {
+        let write = store.database().begin_write().unwrap();
+        write
+            .delete_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
+            .unwrap();
+        write
+            .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
+            .unwrap()
+            .insert([1_u8, 0xEE].as_slice(), [0_u8].as_slice())
+            .unwrap();
+        write.commit().unwrap();
+    }
+    store.run_deferred_audits();
     assert_eq!(
-        store.schema_version().unwrap(),
-        crate::CURRENT_SCHEMA_VERSION
+        store.table_state("message_archive"),
+        Some(StoreTableState::Repaired)
     );
-    // The own-message floor came back from the records: the outgoing DM at sequence 1.
     let page_after = store
         .message_archive()
         .page(account, peer, None, 10)
         .unwrap();
     assert_eq!(page_after, page_before);
-    assert_eq!(page_after.read_through_seq, Some(1));
     let archive = store.message_archive();
     let pending = AttachmentIndexBackfill {
         after_seq: 0,

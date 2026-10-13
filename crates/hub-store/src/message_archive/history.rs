@@ -12,10 +12,10 @@ use hub_core::{
     ids::{AccountId, DeliveryId, DeviceId},
     limits::DM_HISTORY_PAGE_ENTRIES,
 };
-use hub_crypto::{EntropySource, OsEntropy};
+use hub_crypto::EntropySource;
 use redb::{ReadableDatabase, ReadableTable};
 
-use crate::{StoreError, StoreResult, schema};
+use crate::{StoreError, schema};
 
 use super::{
     changes::{decode_edit, decode_tombstone},
@@ -24,9 +24,8 @@ use super::{
         encode_history_cursor, encode_log_meta,
     },
     keys::{
-        ACCOUNT_BYTES, DELIVERY_BYTES, decode_log_row_key, decode_record_key, decode_sequence,
-        delivery_index_key, history_cursor_key, log_row_key, log_subject_key, record_key,
-        timeline_key,
+        ACCOUNT_BYTES, DELIVERY_BYTES, decode_log_row_key, decode_sequence, delivery_index_key,
+        history_cursor_key, log_row_key, log_subject_key, record_key,
     },
     model::{
         LogMeta, MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveRepository,
@@ -231,7 +230,7 @@ impl LogSubject {
     }
 }
 
-/// Creates the history log of a fresh or migrated archive: a random id and no row.
+/// Creates the history log of a fresh or repaired archive: a random id and no row.
 pub(super) fn initialize_log_in_write(
     write: &redb::WriteTransaction,
     entropy: &mut impl EntropySource,
@@ -343,79 +342,237 @@ fn remove_row(
     Ok(())
 }
 
-/// Schema 76 (P-MULTI-DEVICE-DM, MD2a): a new history log, and the timeline and log filled from
-/// every archived record in archive sequence order, in the migration's one write. The timeline
-/// and log hold one small row per record, built in one pass; no sealed body is opened.
-pub(crate) fn migrate_to_76_in_write(write: &redb::WriteTransaction) -> StoreResult<()> {
-    rebuild_timeline_and_log_in_write(write, &mut OsEntropy).map_err(|error| match error {
-        MessageArchiveStoreError::Store(error) => error,
-        _ => StoreError::Corrupt("message archive migration to schema 76 failed"),
-    })
+/// The archive tables one history log row's entry is read from, opened in one read: the page a
+/// live session serves and the sibling carrier's single entry read the same rows the same way.
+pub(super) struct HistoryEntryTables {
+    deliveries: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+    records: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+    edits: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+    tombstones: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+    copied_tombstones: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+    reactions: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+    read_watermarks: redb::ReadOnlyTable<&'static [u8], u64>,
+    clear_watermarks: redb::ReadOnlyTable<&'static [u8], u64>,
 }
 
-/// Builds the timeline and a new history log, under a new id, from every record that decodes:
-/// schema 76's fill, and the archive repair's rebuild.
-pub(super) fn rebuild_timeline_and_log_in_write(
-    write: &redb::WriteTransaction,
-    entropy: &mut impl EntropySource,
-) -> Result<(), MessageArchiveStoreError> {
-    for table in [
-        schema::MESSAGE_ARCHIVE_TIMELINE,
-        schema::MESSAGE_ARCHIVE_LOG,
-        schema::MESSAGE_ARCHIVE_LOG_META,
-        schema::MESSAGE_ARCHIVE_CURSORS,
-        schema::MESSAGE_ARCHIVE_EDITS,
-        schema::MESSAGE_ARCHIVE_TOMBSTONES,
-        schema::MESSAGE_ARCHIVE_PENDING,
-    ] {
-        write.open_table(table).map_err(StoreError::from)?;
+impl HistoryEntryTables {
+    pub(super) fn open(read: &redb::ReadTransaction) -> Result<Self, MessageArchiveStoreError> {
+        let open = |table| read.open_table(table).map_err(StoreError::from);
+        let open_u64 = |table| read.open_table(table).map_err(StoreError::from);
+        Ok(Self {
+            deliveries: open(schema::MESSAGE_ARCHIVE_DELIVERIES)?,
+            records: open(schema::MESSAGE_ARCHIVE_RECORDS)?,
+            edits: open(schema::MESSAGE_ARCHIVE_EDITS)?,
+            tombstones: open(schema::MESSAGE_ARCHIVE_TOMBSTONES)?,
+            copied_tombstones: open(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?,
+            reactions: open(schema::MESSAGE_ARCHIVE_REACTIONS)?,
+            read_watermarks: open_u64(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?,
+            clear_watermarks: open_u64(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)?,
+        })
     }
-    initialize_log_in_write(write, entropy)?;
-    let mut records = Vec::new();
-    {
-        let table = write
-            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-            .map_err(StoreError::from)?;
-        // A record that does not decode is left for the deferred archive audit, which keeps it
-        // aside and rebuilds what derives from the rest; it never fails the migration.
-        for row in table.iter().map_err(StoreError::from)? {
-            let (key, value) = row.map_err(StoreError::from)?;
-            let Ok((account_id, archive_seq)) = decode_record_key(key.value()) else {
-                continue;
-            };
-            let Ok(message) = decode_record(account_id, archive_seq, value.value()) else {
-                continue;
-            };
-            records.push((
-                archive_seq,
+
+    /// What the log row at `history_seq` records about `subject`, with the stored bytes it
+    /// reads; `None` for a read or clear marker past `now_ms` and the allowed skew, which is
+    /// never served. A row whose subject the archive does not hold is corrupt.
+    pub(super) fn entry(
+        &self,
+        history_seq: u64,
+        subject: LogSubject,
+        now_ms: u64,
+    ) -> Result<Option<(MessageArchiveHistoryEntry, usize)>, MessageArchiveStoreError> {
+        Ok(Some(match subject {
+            LogSubject::Reaction {
                 account_id,
-                message.peer_account_id(),
-                message.created_at_ms(),
-                message.delivery_id(),
-            ));
-        }
-    }
-    records.sort_unstable_by_key(|record| record.0);
-    let mut timeline = write
-        .open_table(schema::MESSAGE_ARCHIVE_TIMELINE)
-        .map_err(StoreError::from)?;
-    for (archive_seq, account_id, peer_account_id, created_at_ms, delivery_id) in records {
-        timeline
-            .insert(
-                timeline_key(account_id, peer_account_id, created_at_ms, archive_seq).as_slice(),
-                delivery_id.as_bytes().as_slice(),
-            )
-            .map_err(StoreError::from)?;
-        append_log_in_write(
-            write,
+                peer_account_id,
+                target,
+                reactor,
+                index,
+            } => {
+                let key = super::reactions::log_subject_key(
+                    account_id,
+                    peer_account_id,
+                    target,
+                    reactor,
+                    index,
+                );
+                let value = self
+                    .reactions
+                    .get(key.as_slice())
+                    .map_err(StoreError::from)?
+                    .ok_or(MessageArchiveStoreError::Corrupt(
+                        "history log names a missing reaction",
+                    ))?;
+                let subject = super::reactions::structural_subject(&key, value.value())?;
+                if !super::reactions::subject_matches_target(
+                    subject,
+                    &self.records,
+                    &self.deliveries,
+                    &self.tombstones,
+                )? {
+                    return Err(MessageArchiveStoreError::Corrupt(
+                        "history reaction target is not live",
+                    ));
+                }
+                (
+                    MessageArchiveHistoryEntry::Reaction {
+                        history_seq,
+                        reaction: super::reactions::archived_reaction(&key, value.value())?,
+                    },
+                    value.value().len(),
+                )
+            }
             LogSubject::Message {
                 account_id,
                 peer_account_id,
                 delivery_id,
-            },
-        )?;
+            } => {
+                let sequence = self
+                    .deliveries
+                    .get(delivery_index_key(account_id, delivery_id).as_slice())
+                    .map_err(StoreError::from)?
+                    .ok_or(MessageArchiveStoreError::Corrupt(
+                        "history log names a DM the archive does not hold",
+                    ))?;
+                let archive_seq = decode_sequence(sequence.value())?;
+                let record = self
+                    .records
+                    .get(record_key(account_id, archive_seq).as_slice())
+                    .map_err(StoreError::from)?
+                    .ok_or(MessageArchiveStoreError::Corrupt(
+                        "delivery index record is missing",
+                    ))?;
+                let message = decode_record(account_id, archive_seq, record.value())?;
+                if message.peer_account_id() != peer_account_id
+                    || message.delivery_id() != delivery_id
+                {
+                    return Err(MessageArchiveStoreError::Corrupt(
+                        "history log row does not match its record",
+                    ));
+                }
+                (
+                    MessageArchiveHistoryEntry::Message {
+                        history_seq,
+                        message,
+                    },
+                    record.value().len(),
+                )
+            }
+            LogSubject::Edit {
+                account_id,
+                peer_account_id,
+                target,
+            } => {
+                let value = self
+                    .edits
+                    .get(delivery_index_key(account_id, target).as_slice())
+                    .map_err(StoreError::from)?
+                    .ok_or(MessageArchiveStoreError::Corrupt(
+                        "history log names an edit the archive does not hold",
+                    ))?;
+                let edit = decode_edit(account_id, target, value.value())?;
+                if edit.peer_account_id() != peer_account_id {
+                    return Err(MessageArchiveStoreError::Corrupt(
+                        "history log row does not match its edit",
+                    ));
+                }
+                (
+                    MessageArchiveHistoryEntry::Edit { history_seq, edit },
+                    value.value().len(),
+                )
+            }
+            LogSubject::Delete {
+                account_id,
+                peer_account_id,
+                target,
+            } => {
+                let legacy = self
+                    .tombstones
+                    .get(delivery_index_key(account_id, target).as_slice())
+                    .map_err(StoreError::from)?;
+                let (stored_peer, deleted_at_ms, entry_bytes) = if let Some(value) = legacy {
+                    let tombstone = decode_tombstone(value.value())?;
+                    (
+                        tombstone.peer_account_id,
+                        tombstone.deleted_at_ms,
+                        value.value().len(),
+                    )
+                } else {
+                    let value = self
+                        .copied_tombstones
+                        .get(delivery_index_key(account_id, target).as_slice())
+                        .map_err(StoreError::from)?
+                        .ok_or(MessageArchiveStoreError::Corrupt(
+                            "history log names a delete the archive does not hold",
+                        ))?;
+                    let tombstone = super::sibling_changes::decode_copied_tombstone(value.value())?;
+                    (
+                        tombstone.peer_account_id,
+                        tombstone.deleted_at_ms,
+                        value.value().len(),
+                    )
+                };
+                if stored_peer != peer_account_id {
+                    return Err(MessageArchiveStoreError::Corrupt(
+                        "history log row does not match its tombstone",
+                    ));
+                }
+                (
+                    MessageArchiveHistoryEntry::Delete {
+                        history_seq,
+                        peer_account_id,
+                        target,
+                        deleted_at_ms,
+                    },
+                    entry_bytes,
+                )
+            }
+            LogSubject::Read {
+                account_id,
+                peer_account_id,
+            }
+            | LogSubject::Clear {
+                account_id,
+                peer_account_id,
+            } => {
+                let is_read = matches!(subject, LogSubject::Read { .. });
+                let table = if is_read {
+                    &self.read_watermarks
+                } else {
+                    &self.clear_watermarks
+                };
+                let through_created_at_ms = table
+                    .get(super::keys::conversation_key(account_id, peer_account_id).as_slice())
+                    .map_err(StoreError::from)?
+                    .map(|value| value.value())
+                    .filter(|through| *through > 0)
+                    .ok_or(MessageArchiveStoreError::Corrupt(
+                        "history log names no conversation watermark",
+                    ))?;
+                if through_created_at_ms
+                    > now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
+                {
+                    // Invalid old derived markers must not export poisoned floors to siblings.
+                    return Ok(None);
+                }
+                (
+                    if is_read {
+                        MessageArchiveHistoryEntry::Read {
+                            history_seq,
+                            peer_account_id,
+                            through_created_at_ms,
+                        }
+                    } else {
+                        MessageArchiveHistoryEntry::Clear {
+                            history_seq,
+                            peer_account_id,
+                            through_created_at_ms,
+                        }
+                    },
+                    8,
+                )
+            }
+        }))
     }
-    Ok(())
 }
 
 impl MessageArchiveRepository<'_> {
@@ -491,30 +648,7 @@ impl MessageArchiveRepository<'_> {
         let log = read
             .open_table(schema::MESSAGE_ARCHIVE_LOG)
             .map_err(StoreError::from)?;
-        let deliveries = read
-            .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
-            .map_err(StoreError::from)?;
-        let records = read
-            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-            .map_err(StoreError::from)?;
-        let edits = read
-            .open_table(schema::MESSAGE_ARCHIVE_EDITS)
-            .map_err(StoreError::from)?;
-        let tombstones = read
-            .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
-            .map_err(StoreError::from)?;
-        let copied_tombstones = read
-            .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
-            .map_err(StoreError::from)?;
-        let read_watermarks = read
-            .open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)
-            .map_err(StoreError::from)?;
-        let clear_watermarks = read
-            .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
-            .map_err(StoreError::from)?;
-        let reactions = read
-            .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
-            .map_err(StoreError::from)?;
+        let tables = HistoryEntryTables::open(&read)?;
         let start = log_row_key(after_seq + 1);
         let end = log_row_key(u64::MAX);
         let mut consumed = after_seq;
@@ -535,193 +669,9 @@ impl MessageArchiveRepository<'_> {
                 consumed = history_seq;
                 continue;
             }
-            let (entry, entry_bytes) = match subject {
-                LogSubject::Reaction {
-                    account_id,
-                    peer_account_id,
-                    target,
-                    reactor,
-                    index,
-                } => {
-                    let key = super::reactions::log_subject_key(
-                        account_id,
-                        peer_account_id,
-                        target,
-                        reactor,
-                        index,
-                    );
-                    let value = reactions
-                        .get(key.as_slice())
-                        .map_err(StoreError::from)?
-                        .ok_or(MessageArchiveStoreError::Corrupt(
-                            "history log names a missing reaction",
-                        ))?;
-                    let subject = super::reactions::structural_subject(&key, value.value())?;
-                    if !super::reactions::subject_matches_target(
-                        subject,
-                        &records,
-                        &deliveries,
-                        &tombstones,
-                    )? {
-                        return Err(MessageArchiveStoreError::Corrupt(
-                            "history reaction target is not live",
-                        ));
-                    }
-                    (
-                        MessageArchiveHistoryEntry::Reaction {
-                            history_seq,
-                            reaction: super::reactions::archived_reaction(&key, value.value())?,
-                        },
-                        value.value().len(),
-                    )
-                }
-                LogSubject::Message {
-                    account_id,
-                    peer_account_id,
-                    delivery_id,
-                } => {
-                    let sequence = deliveries
-                        .get(delivery_index_key(account_id, delivery_id).as_slice())
-                        .map_err(StoreError::from)?
-                        .ok_or(MessageArchiveStoreError::Corrupt(
-                            "history log names a DM the archive does not hold",
-                        ))?;
-                    let archive_seq = decode_sequence(sequence.value())?;
-                    let record = records
-                        .get(record_key(account_id, archive_seq).as_slice())
-                        .map_err(StoreError::from)?
-                        .ok_or(MessageArchiveStoreError::Corrupt(
-                            "delivery index record is missing",
-                        ))?;
-                    let message = decode_record(account_id, archive_seq, record.value())?;
-                    if message.peer_account_id() != peer_account_id
-                        || message.delivery_id() != delivery_id
-                    {
-                        return Err(MessageArchiveStoreError::Corrupt(
-                            "history log row does not match its record",
-                        ));
-                    }
-                    (
-                        MessageArchiveHistoryEntry::Message {
-                            history_seq,
-                            message,
-                        },
-                        record.value().len(),
-                    )
-                }
-                LogSubject::Edit {
-                    account_id,
-                    peer_account_id,
-                    target,
-                } => {
-                    let value = edits
-                        .get(delivery_index_key(account_id, target).as_slice())
-                        .map_err(StoreError::from)?
-                        .ok_or(MessageArchiveStoreError::Corrupt(
-                            "history log names an edit the archive does not hold",
-                        ))?;
-                    let edit = decode_edit(account_id, target, value.value())?;
-                    if edit.peer_account_id() != peer_account_id {
-                        return Err(MessageArchiveStoreError::Corrupt(
-                            "history log row does not match its edit",
-                        ));
-                    }
-                    (
-                        MessageArchiveHistoryEntry::Edit { history_seq, edit },
-                        value.value().len(),
-                    )
-                }
-                LogSubject::Delete {
-                    account_id,
-                    peer_account_id,
-                    target,
-                } => {
-                    let legacy = tombstones
-                        .get(delivery_index_key(account_id, target).as_slice())
-                        .map_err(StoreError::from)?;
-                    let (stored_peer, deleted_at_ms, entry_bytes) = if let Some(value) = legacy {
-                        let tombstone = decode_tombstone(value.value())?;
-                        (
-                            tombstone.peer_account_id,
-                            tombstone.deleted_at_ms,
-                            value.value().len(),
-                        )
-                    } else {
-                        let value = copied_tombstones
-                            .get(delivery_index_key(account_id, target).as_slice())
-                            .map_err(StoreError::from)?
-                            .ok_or(MessageArchiveStoreError::Corrupt(
-                                "history log names a delete the archive does not hold",
-                            ))?;
-                        let tombstone =
-                            super::sibling_changes::decode_copied_tombstone(value.value())?;
-                        (
-                            tombstone.peer_account_id,
-                            tombstone.deleted_at_ms,
-                            value.value().len(),
-                        )
-                    };
-                    if stored_peer != peer_account_id {
-                        return Err(MessageArchiveStoreError::Corrupt(
-                            "history log row does not match its tombstone",
-                        ));
-                    }
-                    (
-                        MessageArchiveHistoryEntry::Delete {
-                            history_seq,
-                            peer_account_id,
-                            target,
-                            deleted_at_ms,
-                        },
-                        entry_bytes,
-                    )
-                }
-                LogSubject::Read {
-                    account_id,
-                    peer_account_id,
-                }
-                | LogSubject::Clear {
-                    account_id,
-                    peer_account_id,
-                } => {
-                    let is_read = matches!(subject, LogSubject::Read { .. });
-                    let table = if is_read {
-                        &read_watermarks
-                    } else {
-                        &clear_watermarks
-                    };
-                    let through_created_at_ms = table
-                        .get(super::keys::conversation_key(account_id, peer_account_id).as_slice())
-                        .map_err(StoreError::from)?
-                        .map(|value| value.value())
-                        .filter(|through| *through > 0)
-                        .ok_or(MessageArchiveStoreError::Corrupt(
-                            "history log names no conversation watermark",
-                        ))?;
-                    if through_created_at_ms
-                        > now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
-                    {
-                        // Invalid old derived markers must not export poisoned floors to siblings.
-                        consumed = history_seq;
-                        continue;
-                    }
-                    (
-                        if is_read {
-                            MessageArchiveHistoryEntry::Read {
-                                history_seq,
-                                peer_account_id,
-                                through_created_at_ms,
-                            }
-                        } else {
-                            MessageArchiveHistoryEntry::Clear {
-                                history_seq,
-                                peer_account_id,
-                                through_created_at_ms,
-                            }
-                        },
-                        8,
-                    )
-                }
+            let Some((entry, entry_bytes)) = tables.entry(history_seq, subject, now_ms)? else {
+                consumed = history_seq;
+                continue;
             };
             if page.entries.len() == max_entries
                 || (!page.entries.is_empty() && bytes.saturating_add(entry_bytes) > max_bytes)

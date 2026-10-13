@@ -52,7 +52,7 @@ fn future_message_cannot_poison_local_clear_or_drop_fresh_own_sends() {
     );
     store
         .message_archive()
-        .mark_read_through_with_outcome_at(account, peer, 1, 1_000)
+        .mark_read_through_with_outcome_at(account, peer, 1, 1_000, false)
         .unwrap();
     assert_eq!(
         store
@@ -65,7 +65,7 @@ fn future_message_cannot_poison_local_clear_or_drop_fresh_own_sends() {
     assert_eq!(
         store
             .message_archive()
-            .clear_conversation_with_outcome_at(account, peer, 1_000)
+            .clear_conversation_with_outcome_at(account, peer, 1_000, false)
             .unwrap(),
         (1, true)
     );

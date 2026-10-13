@@ -31,7 +31,7 @@ use hub_crypto::{
 };
 use redb::{ReadableDatabase, ReadableTable};
 
-use crate::{Store, StoreError, schema};
+use crate::{Store, schema};
 
 use super::{
     insert_in_write,
@@ -902,6 +902,7 @@ impl EntropySource for TestEntropy {
     }
 }
 
+mod carrier_tests;
 mod changes_tests;
 mod history_tests;
 mod incoming_tip_tests;

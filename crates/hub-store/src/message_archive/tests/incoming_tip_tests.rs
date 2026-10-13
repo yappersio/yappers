@@ -230,147 +230,6 @@ fn clear_resets_the_tip_and_the_next_mark_rebuilds_incrementally() {
 }
 
 #[test]
-fn schema_upgrade_does_no_record_work_at_open() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    let device = test_device(175);
-    let (account, peer) = (test_account(175), test_account(176));
-    let mut newest_created = 0;
-    for index in 1..=25_u64 {
-        let (_, created_at_ms) = import_one(
-            &store,
-            &device,
-            account,
-            peer,
-            index,
-            4_000 + (index * 11) % 25,
-        );
-        newest_created = newest_created.max(created_at_ms);
-    }
-    let path = store.database_path();
-    drop(store);
-    let database = redb::Database::open(&path).unwrap();
-    let write = database.begin_write().unwrap();
-    crate::schema_init::rewind_in_write(&write, 96);
-    write.commit().unwrap();
-    drop(database);
-
-    let (_, open_rows) = decoded_rows_of(|| Store::open(Some(directory.path())).unwrap());
-    assert_eq!(
-        open_rows, 0,
-        "an upgrade to schema 98 decodes no record at open"
-    );
-    let reopened = Store::open(Some(directory.path())).unwrap();
-    // The conversation predates the tip table, so the first admission notes only the highest
-    // incoming sequence: the first mark grounds the prefix maximum with one exact scan.
-    let (grounded, _) = import_one(&reopened, &device, account, peer, 26, 5_000);
-    assert_eq!(grounded, 26);
-    let (_, first_rows) = decoded_rows_of(|| {
-        reopened
-            .message_archive()
-            .mark_read_through(account, peer, grounded)
-            .unwrap()
-    });
-    assert!(
-        first_rows > 2,
-        "the first mark after the upgrade scans the prefix once: {first_rows}"
-    );
-    assert_eq!(
-        reopened
-            .message_archive()
-            .page(account, peer, None, 10)
-            .unwrap()
-            .read_through_created_at_ms,
-        Some(newest_created.max(5_000))
-    );
-    // The second mark is O(1): the scan grounded the tip.
-    let (above, _) = import_one(&reopened, &device, account, peer, 27, 5_100);
-    let (marked, second_rows) = decoded_rows_of(|| {
-        reopened
-            .message_archive()
-            .mark_read_through(account, peer, above)
-            .unwrap()
-    });
-    assert_eq!(marked, above);
-    assert_eq!(second_rows, 1);
-    super::super::audit::audit(&reopened.database()).unwrap();
-}
-
-#[test]
-fn legacy_descending_imports_remain_ungrounded_until_an_exact_prefix_scan() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    let device = test_device(177);
-    let (account, peer) = (test_account(177), test_account(178));
-    import_one(&store, &device, account, peer, 1, 3_000);
-    import_one(&store, &device, account, peer, 2, 1_000);
-    let path = store.database_path();
-    drop(store);
-    let database = redb::Database::open(&path).unwrap();
-    let write = database.begin_write().unwrap();
-    crate::schema_init::rewind_in_write(&write, 96);
-    write
-        .open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)
-        .unwrap()
-        .insert(conversation_key(account, peer).as_slice(), 2)
-        .unwrap();
-    write.commit().unwrap();
-    drop(database);
-    let store = Store::open(Some(directory.path())).unwrap();
-    store
-        .message_archive()
-        .apply_copied_read_at(account, peer, 700, 25_000)
-        .unwrap();
-    import_one(&store, &device, account, peer, 3, 2_000);
-    import_one(&store, &device, account, peer, 4, 1_500);
-    store
-        .message_archive()
-        .mark_read_through_with_outcome_at(account, peer, 4, 25_000)
-        .unwrap();
-    assert_eq!(
-        store
-            .message_archive()
-            .page_at(account, peer, None, 10, 25_000)
-            .unwrap()
-            .read_through_created_at_ms,
-        Some(3_000)
-    );
-    assert_eq!(tip_row(&store, account, peer), Some((4, 3_000)));
-    // Old schema-98 tip bytes are readable but never prove grounding. An imported watermark
-    // above the real prefix must not become the derived cache's prefix maximum.
-    let mut legacy = Vec::new();
-    legacy.extend_from_slice(&4_u64.to_le_bytes());
-    legacy.extend_from_slice(&1_500_u64.to_le_bytes());
-    let write = store.database().begin_write().unwrap();
-    write
-        .open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)
-        .unwrap()
-        .insert(
-            conversation_key(account, peer).as_slice(),
-            legacy.as_slice(),
-        )
-        .unwrap();
-    write.commit().unwrap();
-    store
-        .message_archive()
-        .apply_copied_read_at(account, peer, 5_000, 25_000)
-        .unwrap();
-    store
-        .message_archive()
-        .mark_read_through_with_outcome_at(account, peer, 4, 25_000)
-        .unwrap();
-    assert_eq!(tip_row(&store, account, peer), Some((4, 3_000)));
-    assert_eq!(
-        store
-            .message_archive()
-            .page_at(account, peer, None, 10, 25_000)
-            .unwrap()
-            .read_through_created_at_ms,
-        Some(5_000)
-    );
-}
-
-#[test]
 fn deleting_highest_incoming_tip_rebuilds_exactly_once() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
@@ -396,7 +255,7 @@ fn deleting_highest_incoming_tip_rebuilds_exactly_once() {
     let (_, first) = decoded_rows_of(|| {
         store
             .message_archive()
-            .mark_read_through_with_outcome_at(account, peer, 1, 25_000)
+            .mark_read_through_with_outcome_at(account, peer, 1, 25_000, false)
             .unwrap()
     });
     assert_eq!(
@@ -411,7 +270,7 @@ fn deleting_highest_incoming_tip_rebuilds_exactly_once() {
     let (_, second) = decoded_rows_of(|| {
         store
             .message_archive()
-            .mark_read_through_with_outcome_at(account, peer, 1, 25_000)
+            .mark_read_through_with_outcome_at(account, peer, 1, 25_000, false)
             .unwrap()
     });
     assert!(first > second);
@@ -457,7 +316,7 @@ fn undecodable_tip_row_is_never_replaced_by_a_grounded_tip() {
     // The mark takes the exact scan, which sees message 1 and grounds the tip.
     store
         .message_archive()
-        .mark_read_through_with_outcome_at(account, peer, newest, 25_000)
+        .mark_read_through_with_outcome_at(account, peer, newest, 25_000, false)
         .unwrap();
     assert_eq!(
         store
