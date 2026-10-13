@@ -2943,7 +2943,6 @@ async fn run(
                 inbound_endpoints.invalidate_authority(local_account_id);
             }
             reap_finished_sessions(
-                &app,
                 &mut priorities,
                 local_account_id,
                 device.device_id(),
@@ -4964,7 +4963,6 @@ fn lab_note_session_end(
 /// waits at least [`REDIAL_YIELD`] (see the module doc's "Reconnect
 /// discipline").
 async fn reap_finished_sessions(
-    app: &Arc<HubApp>,
     priorities: &mut PriorityRuntime,
     local_account_id: AccountId,
     local_device_id: DeviceId,
@@ -4989,7 +4987,7 @@ async fn reap_finished_sessions(
             if entry.visit {
                 priorities.note_visit_end(
                     key,
-                    result.is_ok() && completion.complete_at(app, slot.0),
+                    result.is_ok() && completion.exchanged(),
                     Instant::now(),
                 );
             }
