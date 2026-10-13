@@ -13,10 +13,11 @@ use std::fmt;
 use hub_core::{
     codec::decode_canonical_body,
     domains::SignatureDomain,
-    governance::{DeviceAuthorizedPayload, GovernanceEnvelope},
+    governance::{DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceSigner},
     ids::{AccountId, DeviceId, RoomId, RoomOperationId},
     room_join_link::{
         RoomJoinLinkPossession, RoomJoinLinkRequestStatement, SignedRoomJoinLinkRequest,
+        SignedRoomJoinLinkRequestExt,
     },
     wire::{Ed25519PublicKey, Ed25519Signature, GovernanceActionKind},
 };
@@ -118,18 +119,26 @@ pub fn verify_join_link_possession(
 }
 
 /// TH-36: signs `statement` -- a join-link request -- with `device`, which
-/// `device_authorization` authorizes, and carries that authorization with it.
-/// Refused when the statement names another device, or the authorization
-/// names another key, account or device.
+/// `device_authorization` authorizes, and carries that authorization with it, and
+/// `device_activation`, the device's own activation a pairing authorization needs.
+/// Refused when the statement names another device, the authorization names another
+/// key, account or device, or the activation is another key's.
 pub fn sign_join_link_request(
     device: &DeviceKeyBundle,
     statement: RoomJoinLinkRequestStatement,
     device_authorization: GovernanceEnvelope,
+    device_activation: Option<GovernanceEnvelope>,
 ) -> Result<SignedRoomJoinLinkRequest, CryptoError> {
     if statement.device_id != device.device_id()
         || statement.device_generation != device.generation()
         || authorized_device(&device_authorization)?.signing_public_key
             != device.signing_key().public_key()
+        || device_activation.as_ref().is_some_and(|activation| {
+            activation.signer
+                != GovernanceSigner::Device {
+                    signing_public_key: device.signing_key().public_key(),
+                }
+        })
     {
         return Err(CryptoError::SigningIdentityMismatch);
     }
@@ -140,6 +149,10 @@ pub fn sign_join_link_request(
         device_signature: device.sign_join_link_request_statement(&statement)?,
         statement,
         device_authorization,
+        ext: SignedRoomJoinLinkRequestExt {
+            device_activation,
+            ..SignedRoomJoinLinkRequestExt::default()
+        },
     };
     request
         .validate_shape()
@@ -149,20 +162,20 @@ pub fn sign_join_link_request(
 
 /// TH-36: checks a join-link request on its own, as any device holding
 /// `invite` may: its shape, the requester account's root signature on the
-/// device's authorization (the account id is the root key), and that
-/// device's signature over the statement. Returns the authorized device.
-/// Whether the device is still active, and the statement's room, link and
-/// time, are the caller's checks.
+/// device's authorization (the account id is the root key), that device's
+/// signature over the statement, and for a pairing authorization (schema 2)
+/// that device's own signature on its activation: a paired device is pending,
+/// no member of its account, until it activated itself. Any other schema is
+/// refused. Returns the authorized device. Whether the device is still active,
+/// and the statement's room, link and time, are the caller's checks.
 pub fn verify_join_link_request(
     request: &SignedRoomJoinLinkRequest,
 ) -> Result<DeviceAuthorizedPayload, CryptoError> {
     request
         .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    crate::signing::verify_root_governance(
-        request.statement.requester_account_id,
-        &request.device_authorization,
-    )?;
+    let account_id = request.statement.requester_account_id;
+    crate::signing::verify_root_governance(account_id, &request.device_authorization)?;
     let device = authorized_device(&request.device_authorization)?;
     crate::signing::verify_canonical(
         device.signing_public_key,
@@ -170,6 +183,31 @@ pub fn verify_join_link_request(
         &request.statement,
         request.device_signature,
     )?;
+    match request
+        .device_authorization
+        .unsigned
+        .id_body
+        .action_schema_version
+    {
+        1 => {}
+        2 => {
+            // The shape bound the activation to this authorization and device.
+            let activation = request
+                .ext
+                .device_activation
+                .as_ref()
+                .ok_or(CryptoError::InvalidProtocolBody)?;
+            if activation.signer
+                != (GovernanceSigner::Device {
+                    signing_public_key: device.signing_public_key,
+                })
+            {
+                return Err(CryptoError::SigningIdentityMismatch);
+            }
+            crate::signing::verify_device_activation_signature(account_id, activation)?;
+        }
+        _ => return Err(CryptoError::InvalidProtocolBody),
+    }
     Ok(device)
 }
 
@@ -364,6 +402,7 @@ mod tests {
             &signer,
             statement(account, &signer),
             authorization(&root, &signer),
+            None,
         )
         .unwrap();
         let verified = verify_join_link_request(&request).unwrap();
@@ -385,7 +424,8 @@ mod tests {
             sign_join_link_request(
                 &other,
                 statement(account, &signer),
-                authorization(&root, &signer)
+                authorization(&root, &signer),
+                None,
             ),
             Err(CryptoError::SigningIdentityMismatch)
         ));
@@ -393,10 +433,135 @@ mod tests {
             sign_join_link_request(
                 &signer,
                 statement(account, &signer),
-                authorization(&root, &other)
+                authorization(&root, &other),
+                None,
             ),
             Err(CryptoError::SigningIdentityMismatch)
         ));
+    }
+
+    /// TH-36: the root's pairing authorization (schema 2) of `device`: pending until the
+    /// device activates itself.
+    fn pending_authorization(
+        root: &crate::RootSigningKey,
+        device: &DeviceKeyBundle,
+    ) -> GovernanceEnvelope {
+        root.authorize_pending_device_payload(
+            DeviceAuthorizedPayload {
+                version: WireVersion::new(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                signing_public_key: device.signing_key().public_key(),
+                encryption_public_key: device.encryption_key().public_key(),
+                iroh_endpoint_id: hub_core::ids::IrohEndpointId::from_bytes([4; 32]),
+                mailbox_inbox_id: hub_core::ids::MailboxInboxId::from_bytes([5; 32]),
+            },
+            hub_core::governance::GovernanceRefs::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap()
+    }
+
+    /// The device's own activation of `authorization`, parented on it.
+    fn activation(
+        device: &DeviceKeyBundle,
+        account: AccountId,
+        authorization: &GovernanceEnvelope,
+    ) -> GovernanceEnvelope {
+        device
+            .signing_key()
+            .activate_device(
+                hub_core::governance::DeviceActivatedPayload {
+                    version: WireVersion::new(),
+                    account_id: account,
+                    device_id: device.device_id(),
+                    device_generation: device.generation(),
+                    authorization_op_id: authorization.unsigned.governance_op_id,
+                    bootstrap_hash: hub_core::pairing_bootstrap::PairingBootstrapHash::from_bytes(
+                        [6; 32],
+                    ),
+                },
+                hub_core::governance::GovernanceRefs::new(vec![
+                    authorization.unsigned.governance_op_id,
+                ])
+                .unwrap(),
+                1,
+            )
+            .unwrap()
+    }
+
+    /// TH-36: a paired device is pending until it activates itself: its root's pairing
+    /// authorization alone never makes its join-link request verify; with the device's own
+    /// activation of that authorization it does, and with any other activation it does not.
+    #[test]
+    fn a_pending_authorization_alone_never_verifies() {
+        let root = crate::RootSigningKey::from_seed(zeroize::Zeroizing::new([31; 32]));
+        let account = root.account_id();
+        let signer = device(43);
+        let pending = pending_authorization(&root, &signer);
+        assert!(matches!(
+            sign_join_link_request(&signer, statement(account, &signer), pending.clone(), None),
+            Err(CryptoError::InvalidProtocolBody)
+        ));
+
+        let activated = activation(&signer, account, &pending);
+        let request = sign_join_link_request(
+            &signer,
+            statement(account, &signer),
+            pending.clone(),
+            Some(activated.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            verify_join_link_request(&request).unwrap().device_id,
+            signer.device_id()
+        );
+
+        // Stripped of its activation, the same request is a pending device's.
+        let mut stripped = request.clone();
+        stripped.ext.device_activation = None;
+        assert!(verify_join_link_request(&stripped).is_err());
+
+        // Another device's key cannot activate this one.
+        let other = device(44);
+        assert!(matches!(
+            sign_join_link_request(
+                &signer,
+                statement(account, &signer),
+                pending.clone(),
+                Some(activation(&other, account, &pending)),
+            ),
+            Err(CryptoError::SigningIdentityMismatch)
+        ));
+        let mut forged = request.clone();
+        forged.ext.device_activation = Some(activation(&other, account, &pending));
+        assert!(verify_join_link_request(&forged).is_err());
+
+        // An activation of another authorization does not bind this one.
+        let mut elsewhere = request.clone();
+        elsewhere.ext.device_activation =
+            Some(activation(&signer, account, &authorization(&root, &signer)));
+        assert!(verify_join_link_request(&elsewhere).is_err());
+
+        // A tampered activation signature never verifies.
+        let mut tampered = request;
+        let mut activation = tampered.ext.device_activation.take().unwrap();
+        let mut signature = *activation.signature.as_bytes();
+        signature[0] ^= 1;
+        activation.signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
+        tampered.ext.device_activation = Some(activation);
+        assert!(verify_join_link_request(&tampered).is_err());
+
+        // A directly owned device (schema 1) carries no activation.
+        assert!(
+            sign_join_link_request(
+                &signer,
+                statement(account, &signer),
+                authorization(&root, &signer),
+                Some(activated),
+            )
+            .is_err()
+        );
     }
 
     #[test]
