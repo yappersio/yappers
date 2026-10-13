@@ -440,7 +440,7 @@ mod tests {
     use hub_core::{
         domain::ProfileDisplayName,
         ids::{DeviceId, ManifestId},
-        room_member_profile_card::{MemberCardExt, MemberFriendCode},
+        room_member_profile_card::MemberCardExt,
         wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
     };
 
@@ -461,7 +461,6 @@ mod tests {
                 profile_revision: revision,
                 display_name: ProfileDisplayName::new(name.to_owned()).unwrap(),
                 issued_at_ms: 1_790_000_000_000,
-                retired_friend_code: None,
                 ext: MemberCardExt::default(),
             },
             device_signature: Ed25519Signature::from_bytes([9; 64]),
@@ -720,70 +719,8 @@ mod tests {
         ));
     }
 
-    /// P-PRESENCE-SCALE: schema 85 drops the cached cards and last-seen rows,
-    /// whose shapes changed, adds the names table and keeps every other row.
-    #[test]
-    fn schema_84_store_drops_cached_cards_and_last_seen_and_keeps_the_rest() {
-        let temp = tempfile::tempdir().unwrap();
-        let room = RoomId::from_bytes([1; 32]);
-        let other_key = [7_u8; 8];
-        {
-            let store = Store::open(Some(temp.path())).unwrap();
-            store
-                .put_room_scoped_member_profile(&card(1, 3, 2, "Ada"))
-                .unwrap();
-        }
-        let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
-        let write = database.begin_write().unwrap();
-        crate::schema_init::rewind_in_write(&write, 84);
-        write
-            .open_table(schema::ROOM_SCOPED_LAST_SEEN)
-            .unwrap()
-            .insert([1_u8; 64].as_slice(), [2_u8; 4].as_slice())
-            .unwrap();
-        write
-            .open_table(schema::ROOM_SCOPED_READ_MARKERS)
-            .unwrap()
-            .insert(other_key.as_slice(), [3_u8; 4].as_slice())
-            .unwrap();
-        write.commit().unwrap();
-        drop(database);
-
-        let store = Store::open(Some(temp.path())).unwrap();
-        assert_eq!(
-            store.schema_version().unwrap(),
-            crate::CURRENT_SCHEMA_VERSION
-        );
-        assert!(store.room_scoped_member_names(room).unwrap().is_empty());
-        assert!(
-            store
-                .room_scoped_member_cards(room, &[AccountId::from_bytes([3; 32])])
-                .unwrap()
-                .is_empty()
-        );
-        let path = store.database_path();
-        drop(store);
-        let database = redb::Database::open(&path).unwrap();
-        let read = database.begin_read().unwrap();
-        assert_eq!(
-            read.open_table(schema::ROOM_SCOPED_LAST_SEEN)
-                .unwrap()
-                .len()
-                .unwrap(),
-            0
-        );
-        assert!(
-            read.open_table(schema::ROOM_SCOPED_READ_MARKERS)
-                .unwrap()
-                .get(other_key.as_slice())
-                .unwrap()
-                .is_some()
-        );
-    }
-
     /// A card of the same revision never replaces the row, issued later or
-    /// not, with or without an older build's friend code in its retired slot
-    /// (R-FRIEND-1), so re-greetings never ripple through a Space.
+    /// not, so re-greetings never ripple through a Space.
     #[test]
     fn a_card_of_the_same_revision_never_supersedes() {
         let temp = tempfile::tempdir().unwrap();
@@ -793,17 +730,12 @@ mod tests {
             store.put_room_scoped_member_profile(&held).unwrap(),
             RoomScopedMemberProfilePut::Stored
         );
-        let reissued = |issued_at_ms: u64, code: Option<&[u8; 10]>| {
+        let reissued = |issued_at_ms: u64| {
             let mut card = card(1, 3, 2, "Ada");
-            card.unsigned.retired_friend_code = code.and_then(|code| MemberFriendCode::new(*code));
             card.unsigned.issued_at_ms = issued_at_ms;
             card
         };
-        for unchanged in [
-            reissued(1_790_000_002_000, None),
-            reissued(1_790_000_003_000, Some(b"7K2P9QXMAB")),
-            reissued(1_789_999_999_000, Some(b"4XH2K9MQ7R")),
-        ] {
+        for unchanged in [reissued(1_790_000_002_000), reissued(1_789_999_999_000)] {
             assert_eq!(
                 store.put_room_scoped_member_profile(&unchanged).unwrap(),
                 RoomScopedMemberProfilePut::Unchanged

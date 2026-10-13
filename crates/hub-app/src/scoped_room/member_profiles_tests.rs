@@ -548,7 +548,6 @@ fn signed_photo_card(
             profile_revision: revision,
             display_name: ProfileDisplayName::new(name.to_owned()).expect("a name"),
             issued_at_ms: voice_presence::presence_now_ms().expect("the presence clock"),
-            retired_friend_code: None,
             ext: MemberCardExt {
                 photo,
                 ..MemberCardExt::default()

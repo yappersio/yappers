@@ -1146,7 +1146,6 @@ fn local_card(
         profile_revision: profile.revision,
         display_name: profile.display_name,
         issued_at_ms: now_ms,
-        retired_friend_code: None,
         ext: MemberCardExt {
             photo,
             ..MemberCardExt::default()

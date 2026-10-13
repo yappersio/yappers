@@ -51,8 +51,7 @@ use hub_core::{
         SignedPresenceState,
     },
     room_member_profile_card::{
-        MemberCardExt, MemberFriendCode, MemberPhoto, RoomMemberProfileCard,
-        RoomMemberProfileCardUnsigned,
+        MemberCardExt, MemberPhoto, RoomMemberProfileCard, RoomMemberProfileCardUnsigned,
     },
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
@@ -1118,7 +1117,6 @@ fn member_profile_unsigned(account: u8) -> RoomMemberProfileCardUnsigned {
         profile_revision: 1,
         display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
         issued_at_ms: 1_790_000_000_000,
-        retired_friend_code: None,
         ext: MemberCardExt::default(),
     }
 }
@@ -3099,7 +3097,6 @@ fn member_profile_frames_meet_their_exact_bounds() {
             profile_revision: u64::MAX,
             display_name: ProfileDisplayName::new("a".repeat(128)).unwrap(),
             issued_at_ms: u64::MAX,
-            retired_friend_code: MemberFriendCode::new(*b"7K2P9QXMAB"),
             ext: MemberCardExt {
                 photo: Some(MemberPhoto {
                     hash: CiphertextBlobHash::from_bytes([0x70; 32]),
@@ -3121,7 +3118,7 @@ fn member_profile_frames_meet_their_exact_bounds() {
             - ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS
                 * (ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES - 38)
     );
-    assert_eq!(ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES, 5_259);
+    assert_eq!(ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES, 5_171);
 
     // One card more fails at construction, and at decode: the length prefix
     // 8 becomes 9, followed by one more maximal card.
