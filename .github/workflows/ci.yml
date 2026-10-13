@@ -9,21 +9,9 @@ name: CI
 #   release.yml, which runs this whole workflow on the exact release commit for
 #   every v* tag and every manual release run, and packages only if it passes.
 # - This workflow has no tag trigger of its own; the tag run is the one Release calls.
+# Private repository: Actions minutes are paid, so CI runs only when the owner starts it (owner,
+# 2026-09-28 and 2026-10-14). The public repository carries its own CI.
 on:
-  push:
-    branches:
-      - master
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
-      - ".archive/**"
-  pull_request:
-    branches:
-      - master
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
-      - ".archive/**"
   workflow_dispatch:
     inputs:
       full:
