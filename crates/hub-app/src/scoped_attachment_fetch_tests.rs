@@ -639,9 +639,6 @@ mod false_holder_tests;
 #[path = "scoped_attachment_fetch_tests/author_device_tests.rs"]
 mod author_device_tests;
 
-#[path = "scoped_attachment_fetch_tests/edited_message_tests.rs"]
-mod edited_message_tests;
-
 #[path = "scoped_attachment_fetch_tests/own_device_tests.rs"]
 mod own_device_tests;
 

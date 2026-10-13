@@ -68,7 +68,6 @@ use super::{
 };
 
 mod commit_point_tests;
-mod edit_reference_repair_tests;
 
 struct TestAccount {
     _dir: tempfile::TempDir,

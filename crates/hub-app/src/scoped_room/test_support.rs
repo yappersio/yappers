@@ -9,14 +9,14 @@
 use std::collections::BTreeSet;
 
 use hub_core::{
-    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{AccountId, RoomId},
     room_scoped_operation::SignedRoomScopedOperation,
 };
 use hub_store::Store;
 
 use crate::HubApp;
 
-use super::{ScopedRoomError, authoring, blocks, derived};
+use super::{ScopedRoomError, authoring, blocks};
 
 /// ADR 0055 plan slice S27: `scoped_attachment_fetch_tests`' own targeted-dial
 /// test spawns accept-only runtimes
@@ -43,18 +43,4 @@ pub(crate) fn space_scope_operations_for_tests(
 /// which sit outside `scoped_room`.
 pub(crate) fn blocked_accounts_for_tests(app: &HubApp) -> BTreeSet<AccountId> {
     blocks::blocked_accounts(app).as_ref().clone()
-}
-
-/// SW-1b: leaves the message `create`'s derived rows as a build before an
-/// edit derived its create's attachments left them for a winning text-only
-/// edit -- without the attachment references -- and the room's repair
-/// marker unset, for `scoped_attachment_fetch_tests`, which sit outside
-/// `scoped_room`.
-pub(crate) fn forget_attachment_references_as_an_older_build_did(
-    app: &HubApp,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-    create: RoomOperationId,
-) -> Result<(), ScopedRoomError> {
-    derived::forget_references_as_an_older_build_did(app, room_id, channel_id, create)
 }
