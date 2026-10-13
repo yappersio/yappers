@@ -1,10 +1,8 @@
 import {describe, expect, it, vi} from "vitest";
 import {createStartupStoreNoticeSession} from "./StartupStoreNoticeOwner";
 import type {StartupStoreNotice} from "../../bridge/startupNoticeBridge";
-import {feedbackMessages as en} from "../../i18n/catalogs/en/feedback";
-import {feedbackMessages as tr} from "../../i18n/catalogs/tr/feedback";
 
-const notice:StartupStoreNotice={kind:"legacy_linux_store",chosenPath:"/new",legacyPath:"/old"};
+const notice:StartupStoreNotice={kind:"ios_backup_exclusion_failed"};
 describe("startup store notice delivery lifetime",()=>{
   it("Strict replay shares one read and only its live setup publishes/acknowledges",async()=>{
     let resolve!: (value:StartupStoreNotice)=>void;
@@ -41,11 +39,5 @@ describe("startup store notice delivery lifetime",()=>{
   it("a platform without notice neither displays nor acknowledges",async()=>{
     const ack=vi.fn(async()=>true),publish=vi.fn(),session=createStartupStoreNoticeSession(async()=>null,ack);
     await session.deliver(()=>true,publish);expect(publish).not.toHaveBeenCalled();expect(ack).not.toHaveBeenCalled();
-  });
-  it("EN/TR describe the actual selected and untouched locations without a merge/sync promise",()=>{
-    expect(en.startupStoreConflictTitle).toBe("Yappers data was found in two locations.");
-    expect(tr.startupStoreConflictTitle).toBe("Yappers verisi iki konumda bulundu.");
-    expect(en.startupStoreConflictDetail("/new","/old")).toBe("Using /new. /old was left unchanged.");
-    expect(tr.startupStoreConflictDetail("/new","/old")).toBe("/new kullanılıyor. /old değiştirilmedi.");
   });
 });
