@@ -106,65 +106,12 @@ fn accepted_copies() -> usize {
     ACCEPTED_COPIES.load(Ordering::SeqCst)
 }
 
-/// A stopped device's loopback port, taken as soon as its endpoint frees it and kept until the
-/// device starts again. A `LocalOnly` device rebinds the port its route names on restart
-/// (`local_device.rs`), and Windows hands a freed port to the next socket that asks.
-struct PortHold {
-    port: u16,
-    socket: Arc<std::sync::Mutex<Option<std::net::UdpSocket>>>,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl PortHold {
-    fn take(port: u16) -> Self {
-        let socket = Arc::new(std::sync::Mutex::new(None));
-        let task = tokio::spawn({
-            let socket = Arc::clone(&socket);
-            async move {
-                loop {
-                    if let Ok(bound) =
-                        std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, port))
-                    {
-                        *socket.lock().unwrap() = Some(bound);
-                        return;
-                    }
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            }
-        });
-        Self { port, socket, task }
-    }
-
-    /// Frees the port for the device's own endpoint. Until the hold took it, the stopped
-    /// endpoint still had it: the app keeps its pooled friend-packet connections up to their
-    /// 15 s idle close past the network's shutdown, and they hold the old endpoint's socket.
-    async fn release(self, name: &str) {
-        let started = Instant::now();
-        while self.socket.lock().unwrap().is_none() && started.elapsed() < Duration::from_secs(30) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        self.task.abort();
-        let held = self.socket.lock().unwrap().take();
-        if started.elapsed() >= Duration::from_secs(1) {
-            eprintln!(
-                "{name}: port {} was free again only after {} ms more (held: {})",
-                self.port,
-                started.elapsed().as_millis(),
-                held.is_some()
-            );
-        }
-        drop(held);
-    }
-}
-
 struct Device {
     name: &'static str,
     app: Arc<HubApp>,
     network: Option<AccountNetworkSupervisor>,
     events: Receiver<StateInvalidation>,
     unlocked: Option<UnlockedLocalDevice>,
-    /// While the device is away, its loopback port ([`PortHold`]).
-    port_hold: Option<PortHold>,
     _directory: tempfile::TempDir,
 }
 
@@ -179,15 +126,13 @@ impl Device {
             network: None,
             events,
             unlocked: None,
-            port_hold: None,
             _directory: directory,
         }
     }
 
+    /// Starts the network on the loopback port the device's route pins, free again as soon as a
+    /// stop returned.
     async fn start(&mut self, mailbox: &DefaultMailboxRoute) {
-        if let Some(hold) = self.port_hold.take() {
-            hold.release(self.name).await;
-        }
         self.network = Some(
             AccountNetworkSupervisor::start(
                 Arc::clone(&self.app),
@@ -204,19 +149,10 @@ impl Device {
         let Some(network) = self.network.take() else {
             return;
         };
-        let port = network.endpoint_addr().and_then(|address| {
-            address
-                .ip_addrs()
-                .find(|address| address.ip().is_loopback())
-                .map(|address| address.port())
-        });
         network
             .shutdown()
             .await
             .unwrap_or_else(|error| panic!("{}: network stop: {error:?}", self.name));
-        if let Some(port) = port {
-            self.port_hold = Some(PortHold::take(port));
-        }
     }
 
     fn network(&mut self) -> &mut AccountNetworkSupervisor {
