@@ -1,6 +1,6 @@
 //! Plan slice FF1 over two apps sharing one in-memory short-code registry
 //! (`hub_net::short_code_registry::MemoryShortCodeRegistry`, which keeps the
-//! same signed pkarr packets n0's relay would): one shares a code, the other
+//! same signed pkarr packets our pkarr relay would): one shares a code, the other
 //! resolves it and acts on it. The account fixture is a trimmed copy of
 //! `friend_private_decision::block_tests`' own, per the convention of
 //! copying rather than sharing across sibling test modules.

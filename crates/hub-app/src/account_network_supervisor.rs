@@ -339,8 +339,8 @@ impl AccountNetworkSupervisor {
 
     /// Plan slice FF1: the registry short codes go through -- the one the app
     /// chose ([`crate::ShortCodes::use_registry`]), else the operator's pkarr
-    /// relay and n0's, reached with the running endpoint's TLS and DNS --
-    /// starting its republisher the first time.
+    /// relay, reached with the running endpoint's TLS and DNS -- starting its
+    /// republisher the first time.
     pub(crate) fn short_code_registry(
         &mut self,
     ) -> Result<Arc<dyn ShortCodeRegistry>, AccountShortCodeError> {
