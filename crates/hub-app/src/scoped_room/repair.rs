@@ -89,14 +89,22 @@
 //! fails more than [`REPAIR_MAX_ATTEMPTS`] times is given up, remembering the
 //! peers that failed it ([`RepairState::holds`]). A peer outside them showing
 //! the gap, by a push or a heads round, opens it again at once, and so does
-//! any progress of its chain admitted, such as a digest's topic pull brings;
-//! else it stays shut for [`REPAIR_ABANDON_HOLD`], and past that only to the
-//! peers that failed it, for [`REPAIR_ABANDON_RECALL`]. While a chain's range
-//! stays shut, what lies far past its tip waits in the pending buffer rather
-//! than for the range. One driver task per room with a session fires the
-//! timeouts, sleeping until the earliest and woken when an earlier one is
-//! set; it ends with the room's last session. Nothing here ever closes a
-//! session.
+//! any progress of its chain admitted, such as a digest's topic pull brings,
+//! which also forgets that it was given up. Else it stays shut for a hold
+//! that doubles with each time it was given up while remembered:
+//! [`REPAIR_ABANDON_HOLD`], then twice, four times that, at most
+//! [`REPAIR_ABANDON_RECALL`] ([`abandon_hold`]). Past its hold, a want only the
+//! peers that failed it showed opens it again for one more round of
+//! requests: an honest peer that was slow -- a joiner's sessions under its
+//! cold join, say -- brings the gap an interval later, not minutes later,
+//! while a position nobody holds, a forged one's, costs one round per hold,
+//! rising to one per [`REPAIR_ABANDON_RECALL`]. A repair given up is forgotten
+//! [`REPAIR_ABANDON_RECALL`] after its hold ended without its being given up
+//! again. While a chain's range stays shut, what lies far past its tip waits
+//! in the pending buffer rather than for the range. One driver task per room
+//! with a session fires the timeouts, sleeping until the earliest and woken
+//! when an earlier one is set; it ends with the room's last session. Nothing
+//! here ever closes a session.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
@@ -182,17 +190,29 @@ const REPAIR_FAILED_MEMORY: usize = 8;
 /// up: every candidate once, and two more.
 const REPAIR_MAX_ATTEMPTS: u32 = REPAIR_MAX_CANDIDATES as u32 + 2;
 
-/// SR-A1: how long a repair given up stays shut to every want but one a
-/// peer that did not fail it showed: one anti-entropy interval
-/// (`super::sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`), after which the next
-/// heads round may open it again.
+/// SR-A1: how long a repair given up for the first time while remembered
+/// stays shut to every want but one a peer that did not fail it showed: one
+/// anti-entropy interval (`super::sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`),
+/// after which the next heads round may open it again. Each further give-up
+/// doubles it ([`abandon_hold`]).
 const REPAIR_ABANDON_HOLD: Duration = sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL;
 
-/// SR-A1: how long a repair given up remembers the peers that failed it,
-/// and stays shut to a want only they showed: ten anti-entropy intervals,
-/// so a position nobody holds -- a forged one's, say -- costs a few requests
-/// every five minutes rather than without end.
+/// SR-A1: the longest hold of a repair given up ([`abandon_hold`]), and how
+/// long past its hold one is remembered -- the peers that failed it, and how
+/// often it was given up -- without being given up again: ten anti-entropy
+/// intervals, so a position nobody holds -- a forged one's, say -- costs one
+/// round of requests every five minutes at most rather than without end.
 const REPAIR_ABANDON_RECALL: Duration = Duration::from_secs(300);
+
+/// SR-A1: how long a repair given up for the `given_up`-th time while
+/// remembered stays shut to the peers that failed it: [`REPAIR_ABANDON_HOLD`],
+/// doubled for each give-up before it, at most [`REPAIR_ABANDON_RECALL`] --
+/// 30, 60, 120, 240 and then 300 seconds.
+pub(super) fn abandon_hold(given_up: u32) -> Duration {
+    REPAIR_ABANDON_HOLD
+        .saturating_mul(1 << given_up.saturating_sub(1).min(16))
+        .min(REPAIR_ABANDON_RECALL)
+}
 
 /// SR-A1: a session's timeout before any of its round trips was timed.
 const REPAIR_TIMEOUT_INITIAL: Duration = Duration::from_secs(2);
@@ -720,12 +740,34 @@ impl RepairPeer {
     }
 }
 
-/// One repair given up: when, the peers whose sessions its requests made no
-/// progress on, and how many wants its hold has kept shut since.
+/// One repair given up: when last, the peers whose sessions the requests of
+/// its last round made no progress on, how many times it was given up while
+/// remembered, how many wants its hold has kept shut since, and whether a
+/// want opened it again past that hold.
 struct Abandoned {
     since: Instant,
     failed: BTreeSet<AccountId>,
+    given_up: u32,
     refused: u32,
+    reopened: bool,
+}
+
+impl Abandoned {
+    /// How long it stays shut to the peers that failed it ([`abandon_hold`]).
+    fn hold(&self) -> Duration {
+        abandon_hold(self.given_up)
+    }
+
+    /// Whether its hold still runs at `now`.
+    fn holding(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.since) < self.hold()
+    }
+
+    /// Whether it is forgotten at `now`: [`REPAIR_ABANDON_RECALL`] passed
+    /// since its hold ended, and it was not given up again meanwhile.
+    fn forgotten(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.since) >= self.hold() + REPAIR_ABANDON_RECALL
+    }
 }
 
 /// One topic pull's claim: the session pulling, how many of its windows are
@@ -816,8 +858,8 @@ struct RepairState {
     /// The repair each operation id names -- a range's bound, the position a
     /// request of it names, an operation -- so a want of it joins that one.
     named: HashMap<RoomOperationId, RepairKey>,
-    /// The repairs given up within [`REPAIR_ABANDON_RECALL`], and when, the
-    /// oldest first ([`Self::holds`]).
+    /// The repairs given up and not forgotten yet ([`Abandoned::forgotten`]),
+    /// and when each was last, the oldest first ([`Self::holds`]).
     abandoned: BTreeMap<RepairKey, Abandoned>,
     abandoned_order: VecDeque<(Instant, RepairKey)>,
     next_created: u64,
@@ -858,23 +900,18 @@ impl RepairState {
     }
 
     /// Whether a want of `key` that the sessions `advertisers` showed stays
-    /// shut at `now`: `key` was given up within [`REPAIR_ABANDON_RECALL`], no
-    /// advertiser's peer is outside those that failed it, and either
-    /// [`REPAIR_ABANDON_HOLD`] has not passed or only such peers showed it.
+    /// shut at `now`: `key` was given up and is not forgotten, its hold
+    /// ([`abandon_hold`]) still runs, and no advertiser's peer is outside
+    /// those that failed it.
     fn holds(&self, key: &RepairKey, now: Instant, advertisers: &[SessionKey]) -> bool {
         let Some(abandoned) = self.abandoned.get(key) else {
             return false;
         };
-        let age = now.saturating_duration_since(abandoned.since);
-        if age >= REPAIR_ABANDON_RECALL {
+        if abandoned.forgotten(now) {
             return false;
         }
-        let heard_anew = advertisers.iter().any(|advertiser| {
-            self.sessions
-                .get(advertiser)
-                .is_some_and(|session| !abandoned.failed.contains(&session.peer))
-        });
-        let held = !heard_anew && (age < REPAIR_ABANDON_HOLD || !advertisers.is_empty());
+        let heard_anew = self.heard_anew(abandoned, advertisers);
+        let held = !heard_anew && abandoned.holding(now);
         #[cfg(feature = "swarm-hooks")]
         if crate::swarm_hooks::sync_trace_enabled() {
             let context = self
@@ -887,7 +924,7 @@ impl RepairState {
                 "repair_hold_decision",
                 &(
                     key,
-                    age.as_millis(),
+                    now.saturating_duration_since(abandoned.since).as_millis(),
                     &abandoned.failed,
                     advertisers,
                     heard_anew,
@@ -898,17 +935,34 @@ impl RepairState {
         held
     }
 
+    /// Whether one of `advertisers` is a session whose peer did not fail
+    /// `abandoned`.
+    fn heard_anew(&self, abandoned: &Abandoned, advertisers: &[SessionKey]) -> bool {
+        advertisers.iter().any(|advertiser| {
+            self.sessions
+                .get(advertiser)
+                .is_some_and(|session| !abandoned.failed.contains(&session.peer))
+        })
+    }
+
     /// Whether a want of `key` that `advertisers` showed stays shut
-    /// ([`Self::holds`]); one that does not lifts `key`'s hold. Forgets what
-    /// was given up longer than [`REPAIR_ABANDON_RECALL`] ago.
+    /// ([`Self::holds`]). One that does not opens it again, remembering it
+    /// was given up, so a further give-up holds it for longer
+    /// ([`abandon_hold`]); one forgotten is dropped. Forgets, oldest first,
+    /// what [`Abandoned::forgotten`] says is.
     fn held_back(&mut self, key: &RepairKey, now: Instant, advertisers: &[SessionKey]) -> bool {
-        while let Some((since, oldest)) = self.abandoned_order.front().copied()
-            && now.saturating_duration_since(since) >= REPAIR_ABANDON_RECALL
-        {
-            self.abandoned_order.pop_front();
-            if self.abandoned.get(&oldest).map(|abandoned| abandoned.since) == Some(since) {
-                self.abandoned.remove(&oldest);
+        while let Some((since, oldest)) = self.abandoned_order.front().copied() {
+            match self.abandoned.get(&oldest) {
+                Some(abandoned) if abandoned.since == since => {
+                    if !abandoned.forgotten(now) {
+                        break;
+                    }
+                    self.abandoned.remove(&oldest);
+                }
+                // Given up again since, or opened by progress.
+                _ => {}
             }
+            self.abandoned_order.pop_front();
         }
         if self.holds(key, now, advertisers) {
             if let Some(abandoned) = self.abandoned.get_mut(key) {
@@ -916,23 +970,51 @@ impl RepairState {
             }
             return true;
         }
-        self.lift(key, now, "advertised");
+        let Some(abandoned) = self.abandoned.get(key) else {
+            return false;
+        };
+        if abandoned.forgotten(now) {
+            self.abandoned.remove(key);
+            return false;
+        }
+        if !abandoned.reopened {
+            let why = if self.heard_anew(abandoned, advertisers) {
+                "advertised_anew"
+            } else {
+                "hold_ended"
+            };
+            // Joiner visibility (2026-10-13): how long a hold kept a gap shut
+            // and how many wants it refused, which nothing told before.
+            tracing::info!(
+                room = %self.room_label(),
+                kind = key.kind(),
+                why,
+                given_up = abandoned.given_up,
+                held_ms = now.saturating_duration_since(abandoned.since).as_millis(),
+                refused = abandoned.refused,
+                "scoped repair: a repair given up opens again"
+            );
+        }
+        if let Some(abandoned) = self.abandoned.get_mut(key) {
+            abandoned.reopened = true;
+            abandoned.refused = 0;
+        }
         false
     }
 
-    /// Forgets that `key` was given up, `why` it may open again, logging how
-    /// long its hold lasted and how many wants it kept shut: joiner
-    /// visibility (2026-10-13) showed history held back for minutes where
-    /// nothing told whether a hold did it.
+    /// Forgets that `key` was given up, since its gap moved: `why` names the
+    /// progress, logged with how long its hold lasted and how many wants it
+    /// kept shut.
     fn lift(&mut self, key: &RepairKey, now: Instant, why: &'static str) {
         if let Some(abandoned) = self.abandoned.remove(key) {
             tracing::info!(
                 room = %self.room_label(),
                 kind = key.kind(),
                 why,
+                given_up = abandoned.given_up,
                 held_ms = now.saturating_duration_since(abandoned.since).as_millis(),
                 refused = abandoned.refused,
-                "scoped repair: a repair given up may open again"
+                "scoped repair: a repair given up is forgotten, its gap moved"
             );
         }
     }
@@ -1040,6 +1122,12 @@ impl RepairState {
             .filter_map(|session| self.sessions.get(session))
             .map(|session| session.peer)
             .collect();
+        // Given up again while remembered: its next hold doubles.
+        let given_up = self
+            .abandoned
+            .get(&key)
+            .filter(|abandoned| !abandoned.forgotten(now))
+            .map_or(1, |abandoned| abandoned.given_up.saturating_add(1));
         // Joiner visibility (2026-10-13): a repair given up holds its gap shut
         // against the peers that failed it (`Self::holds`), which nothing at
         // info level told before.
@@ -1048,6 +1136,8 @@ impl RepairState {
             kind = key.kind(),
             topic = %ShortId(repair.topic.as_ref().map(RoomScopeId::as_bytes)),
             attempts = repair.attempts,
+            given_up,
+            hold_ms = abandon_hold(given_up).as_millis(),
             failed_peers = failed.len(),
             sessions = self.sessions.len(),
             "scoped repair: giving a repair up, no peer brought it"
@@ -1057,7 +1147,9 @@ impl RepairState {
             Abandoned {
                 since: now,
                 failed,
+                given_up,
                 refused: 0,
+                reopened: false,
             },
         );
         #[cfg(feature = "swarm-hooks")]

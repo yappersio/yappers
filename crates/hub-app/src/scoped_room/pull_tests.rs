@@ -57,7 +57,7 @@ use super::{
     EstablishedScopedSession, ScopedInviteTicket, ScopedMessageContent, ScopedMessagePageRequest,
     admission::ScopedLaneGap,
     authoring, governance, index, join, objects,
-    repair::{PullClaim, RepairSession},
+    repair::{self, PullClaim, RepairSession},
     scoped_session_accept, scoped_session_initiate, sync,
 };
 
@@ -2645,8 +2645,12 @@ async fn a_range_is_requested_once_and_reassigned_after_a_timeout() {
 
 /// SR-A1: a range the one session of a room kept failing, given up.
 struct GivenUp {
+    owner: TestAccount,
     member: TestAccount,
     room_id: RoomId,
+    /// The owner's lane, and its chain in order.
+    lane_id: RoomScopeId,
+    chain: Vec<SignedRoomScopedOperation>,
     gap: ScopedLaneGap,
     /// The ids a request of the range names.
     named: Vec<RoomOperationId>,
@@ -2713,8 +2717,11 @@ async fn a_range_given_up_by_its_lone_candidate(name: &str) -> GivenUp {
     let stats = repairs.stats(room_id);
     assert_eq!((stats.timeouts, stats.given_up), (7, 1));
     GivenUp {
+        owner,
         member,
         room_id,
+        lane_id: derive_room_scope_id(&lane).expect("the lane's scope id"),
+        chain,
         gap,
         named,
         lone,
@@ -2724,28 +2731,133 @@ async fn a_range_given_up_by_its_lone_candidate(name: &str) -> GivenUp {
 }
 
 /// SR-A1: a range whose one candidate keeps failing is given up; wanted
-/// again by that same peer, within the hold and past it, it stays given up,
-/// asking nobody, while no peer that did not fail it shows the gap.
+/// again by that same peer within its hold, it stays given up, asking
+/// nobody, while no peer that did not fail it shows the gap. Past the hold,
+/// that same peer showing it again opens it for one more round, asked of it
+/// at once.
 #[tokio::test(start_paused = true)]
 async fn a_lone_failing_candidate_is_given_up_and_held_back() {
     let mut given_up = a_range_given_up_by_its_lone_candidate("sr-a1-lone").await;
     let repairs = given_up.member.app.scoped_room_runtime.repairs();
     let opened = repairs.stats(given_up.room_id).opened;
     let store = given_up.member.app.store();
-    // Within the hold, then past it: the peer that failed the range showing
-    // its gap again does not open it.
-    for _ in 0..2 {
+    // Given up 78 seconds into the helper's 100: 22 seconds of its 30 held.
+    given_up
+        .lone
+        .want_lanes(store, &[&given_up.gap], |_| true, |_| false)
+        .expect("want the range again");
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert!(
+        wants_written(&mut given_up.frames).is_empty(),
+        "a range given up lately is not asked for again within its hold"
+    );
+    assert_eq!(repairs.stats(given_up.room_id).opened, opened);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    given_up
+        .lone
+        .want_lanes(store, &[&given_up.gap], |_| true, |_| false)
+        .expect("want the range past the hold");
+    assert_eq!(
+        wants_written(&mut given_up.frames),
+        vec![given_up.named.clone()],
+        "past its hold the peer that failed the range is asked for it again"
+    );
+    assert_eq!(repairs.stats(given_up.room_id).opened, opened + 1);
+}
+
+/// Joiner visibility (chaos swarm 2026-10-13, s7): a range a joiner gave up
+/// while the peer that showed it was too slow to answer -- a cut, throttled
+/// cold join -- opens again to that same peer once its hold ends. The peer,
+/// slow no more, shows the gap at each anti-entropy round and answers what
+/// it is asked: the range arrives within about one hold after the hold
+/// ended, with no session of a new peer, rather than after
+/// `REPAIR_ABANDON_RECALL`.
+#[tokio::test(start_paused = true)]
+async fn a_range_given_up_by_a_slow_peer_opens_again_to_it_after_its_hold() {
+    let mut given_up = a_range_given_up_by_its_lone_candidate("joinvis-hold").await;
+    let store = given_up.member.app.store();
+    let wanted = given_up.chain[9].unsigned.operation_id;
+    let started = tokio::time::Instant::now();
+    let mut arrived = None;
+    while started.elapsed() <= Duration::from_secs(330) {
         given_up
             .lone
             .want_lanes(store, &[&given_up.gap], |_| true, |_| false)
-            .expect("want the range again");
-        tokio::time::sleep(Duration::from_secs(20)).await;
+            .expect("the peer's heads round shows the gap");
+        if !wants_written(&mut given_up.frames).is_empty() {
+            import_as_is(
+                &given_up.owner,
+                &given_up.member,
+                given_up.room_id,
+                given_up.chain[3..10].to_vec(),
+            );
+        }
+        if holds(&given_up.member, given_up.lane_id, wanted) {
+            arrived = Some(started.elapsed());
+            break;
+        }
+        tokio::time::sleep(sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL).await;
+    }
+    let took = arrived.expect("the range never arrived");
+    assert!(
+        took <= 2 * repair::abandon_hold(1),
+        "the range given up arrived only after {took:?}"
+    );
+}
+
+/// SR-A1: a position nobody holds -- a forged one's -- that its one peer
+/// shows every few seconds is asked for one round of requests past each
+/// hold, given up again and held twice as long as before: over ten minutes
+/// after its first give-up, rounds after holds of 30, 60 and 120 seconds,
+/// never more often.
+#[tokio::test(start_paused = true)]
+async fn a_forged_position_is_asked_for_again_only_as_its_hold_doubles() {
+    let mut given_up = a_range_given_up_by_its_lone_candidate("sr-a1-forged").await;
+    let store = given_up.member.app.store();
+    let started = tokio::time::Instant::now();
+    let mut asked: Vec<Duration> = Vec::new();
+    while started.elapsed() < Duration::from_secs(600) {
+        given_up
+            .lone
+            .want_lanes(store, &[&given_up.gap], |_| true, |_| false)
+            .expect("the peer shows the gap");
+        for _ in 0..5 {
+            for _ in wants_written(&mut given_up.frames) {
+                asked.push(started.elapsed());
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+    // A round's requests follow one another within a timeout (16 s); a hold
+    // parts two rounds.
+    let mut rounds: Vec<Vec<Duration>> = Vec::new();
+    for at in asked {
+        match rounds.last_mut() {
+            Some(round)
+                if at - *round.last().expect("a round has a request")
+                    <= Duration::from_secs(20) =>
+            {
+                round.push(at);
+            }
+            _ => rounds.push(vec![at]),
+        }
+    }
+    assert_eq!(
+        rounds.iter().map(Vec::len).collect::<Vec<_>>(),
+        vec![7, 7, 7],
+        "one round of requests past each of three holds: {rounds:?}"
+    );
+    // The helper's round was the first; the first seen here is the second,
+    // given up once more before each later one.
+    for (index, pair) in rounds.windows(2).enumerate() {
+        let quiet = pair[1][0] - *pair[0].last().expect("a round has a request");
+        let hold = repair::abandon_hold(u32::try_from(index).expect("a few rounds") + 2);
         assert!(
-            wants_written(&mut given_up.frames).is_empty(),
-            "a range given up lately is not asked for again"
+            quiet >= hold,
+            "round {} came {quiet:?} after the one before, within its hold of {hold:?}",
+            index + 3
         );
     }
-    assert_eq!(repairs.stats(given_up.room_id).opened, opened);
 }
 
 /// SR-A1: a range given up opens again the moment a peer that did not fail
