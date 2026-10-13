@@ -1,8 +1,10 @@
 //! The faults on dedicated bots, outside the main plan: a pairing killed
 //! midway (the joiner before and during the approval, the approver during
 //! it), a corrupted newest backup, a full disk, and files an unclean
-//! shutdown leaves half-written. Each checks what it needs itself: the main
-//! verification never reads these bots.
+//! shutdown leaves half-written. Each checks what it needs itself while it
+//! runs; at the end the fault bots are dumped and judged like main devices
+//! against their own ledger ([`Faults::verify_bots`]: account, devices,
+//! friends, every DM between them exactly once).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,9 +18,40 @@ use tokio::time::Instant;
 
 use super::{FaultRecord, Faults};
 use crate::{
+    config::Config,
     now_ms,
-    orch::{ledger, procs::CallError},
+    orch::{
+        ledger::{self, AccountRecord, DeviceRecord, FriendRecord, ItemRecord, Ledger},
+        plan::{Plan, PlanDevice},
+        procs::CallError,
+        verify,
+    },
 };
+
+/// The pairing fault's rounds, each a check of that name.
+pub(super) const PAIRING_ROUNDS: [&str; 3] = [
+    "joiner_killed_before_approval",
+    "joiner_killed_during_approval",
+    "approver_killed_during_approval",
+];
+
+/// The half-written fault's rounds, each a check of that name.
+pub(super) fn half_written_rounds() -> Vec<String> {
+    [
+        "leftover_temp_files",
+        "torn_unsynced_settings",
+        "half_written_vault_temp",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain(JOURNAL_TEMPS.into_iter().map(journal_round))
+    .collect()
+}
+
+/// The half-written round of one journal's temp file.
+fn journal_round(name: &str) -> String {
+    format!("empty_{}", name.replace(['.', '-'], "_"))
+}
 
 impl Faults {
     fn bot_account(&self, id: &str) -> Option<String> {
@@ -40,7 +73,9 @@ impl Faults {
 
     /// Starts every fault bot and creates the accounts (the first device of
     /// each; the pairing subject's others stay empty for the pairing fault),
-    /// and befriends the storage subject and its observer.
+    /// and befriends the storage subject and the pairing subject with the
+    /// observer (the pairing subject's paired devices must list it and read
+    /// its DMs).
     pub(super) async fn setup_bots(self: &Arc<Self>) {
         if self.plan.accounts.is_empty() {
             return;
@@ -78,6 +113,11 @@ impl Faults {
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .insert(account.id.clone(), id.to_owned());
                     }
+                    if let Some(id) = answer.result["deviceId"].as_str() {
+                        self.lock_bot_ledger()
+                            .device_ids
+                            .insert(first.clone(), id.to_owned());
+                    }
                 }
                 Err(error) => self.progress(&format!(
                     "{} did not create its account: {}",
@@ -86,11 +126,13 @@ impl Faults {
                 )),
             }
         }
-        if self.bot_account("fs").is_some()
-            && self.bot_account("fo").is_some()
-            && let Err(error) = self.befriend_bots("fs", "fo").await
-        {
-            self.progress(&format!("the storage subject has no friend: {error}"));
+        for (requester, role) in [("fs", "storage"), ("fp", "pairing")] {
+            if self.bot_account(requester).is_some()
+                && self.bot_account("fo").is_some()
+                && let Err(error) = self.befriend_bots(requester, "fo").await
+            {
+                self.progress(&format!("the {role} subject has no friend: {error}"));
+            }
         }
         self.progress("fault bots ready");
     }
@@ -150,11 +192,22 @@ impl Faults {
                 .await
                 .is_ok()
             {
+                self.lock_bot_ledger()
+                    .friends
+                    .push((requester.to_owned(), target.to_owned()));
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
         Err("request_never_accepted".to_owned())
+    }
+
+    /// Whether fault bots `a` and `b` became friends.
+    fn bot_friends(&self, a: &str, b: &str) -> bool {
+        self.lock_bot_ledger()
+            .friends
+            .iter()
+            .any(|(x, y)| (x == a && y == b) || (x == b && y == a))
     }
 
     /// The fault bots' faults: the pairing subject's beside the storage
@@ -190,21 +243,36 @@ impl Faults {
 
     // -- Bot DMs ----------------------------------------------------------------
 
-    /// A DM between fault bots; answers its nonce and whether the sender's
-    /// app took it.
+    /// A DM between fault bots (first devices); answers its nonce and
+    /// whether the sender's app took it. It lands in the fault bots' ledger,
+    /// which their end state is judged against.
     async fn bot_dm(&self, key: &str, from: &str, to: &str) -> (String, Result<(), String>) {
         let nonce = crate::nonce::item_nonce(self.config.seed, key);
         let text = format!("{} {key}", crate::nonce::item_marker(&nonce));
+        let device = format!("{from}-d1");
+        let mut item = ItemRecord {
+            key: key.to_owned(),
+            nonce: nonce.clone(),
+            kind: "dm".to_owned(),
+            from: from.to_owned(),
+            to: Some(to.to_owned()),
+            device: Some(device.clone()),
+            text: text.clone(),
+            outcome: "failed".to_owned(),
+            attempts: 1,
+            ..ItemRecord::default()
+        };
         let Some(peer) = self.bot_account(to) else {
+            item.error = Some("account_missing".to_owned());
+            self.lock_bot_ledger().items.insert(nonce.clone(), item);
             return (nonce, Err("account_missing".to_owned()));
         };
+        let started = now_ms();
         let sent = self
-            .call(
-                &format!("{from}-d1"),
-                "send_dm",
-                json!({ "peer": peer, "text": text }),
-            )
+            .call(&device, "send_dm", json!({ "peer": peer, "text": text }))
             .await;
+        super::fill_outcome(&mut item, sent.as_ref(), started);
+        self.lock_bot_ledger().items.insert(nonce.clone(), item);
         (
             nonce,
             sent.map(|_| ()).map_err(|error| {
@@ -216,10 +284,16 @@ impl Faults {
     /// How many times each nonce shows in `account`'s conversation with
     /// `peer` (fault bots, first devices).
     async fn shown(&self, account: &str, peer: &str) -> Option<BTreeMap<String, usize>> {
+        self.shown_on(&format!("{account}-d1"), peer).await
+    }
+
+    /// How many times each nonce shows on fault-bot `device` in its
+    /// conversation with fault bot `peer`.
+    async fn shown_on(&self, device: &str, peer: &str) -> Option<BTreeMap<String, usize>> {
         let peer_id = self.bot_account(peer)?;
         let answer = self
             .call(
-                &format!("{account}-d1"),
+                device,
                 "spam_conversation",
                 json!({ "peer": peer_id, "pages": 30 }),
             )
@@ -433,24 +507,30 @@ impl Faults {
 
     /// Three pairings of the pairing subject, each with a kill: the joiner
     /// before the approval, the joiner while the approval runs, the approver
-    /// while it approves. Every joiner must end ready, and the account's
-    /// device list must name exactly the devices that are.
+    /// while it approves. Every joiner must end ready, the account's device
+    /// list must name exactly the devices that are, and every ready device
+    /// must be usable: list the account's friend and read a DM from it.
     #[allow(clippy::too_many_lines)]
     async fn pairing(&self) -> FaultRecord {
         let devices = self.devices_of("fp");
         let mut record = FaultRecord::new("pairing", devices.clone(), vec!["fp".to_owned()]);
         let Some(approver) = devices.first().cloned() else {
+            record.not_exercised("the pairing subject has no device");
             return record;
         };
         let account = self.bot_account("fp").unwrap_or_default();
         let rounds = [
-            ("joiner_killed_before_approval", 1_usize, None),
-            ("joiner_killed_during_approval", 2, Some(300_u64)),
-            ("approver_killed_during_approval", 3, Some(200)),
+            (PAIRING_ROUNDS[0], 1_usize, None),
+            (PAIRING_ROUNDS[1], 2, Some(300_u64)),
+            (PAIRING_ROUNDS[2], 3, Some(200)),
         ];
         let wait = Duration::from_secs(self.config.timeouts.pairing_s);
         for (round, index, kill_after) in rounds {
             let Some(joiner) = devices.get(index).cloned() else {
+                record.not_exercised(format!(
+                    "{round}: the pairing subject has no device {} to join",
+                    index + 1
+                ));
                 continue;
             };
             let mut steps = Vec::new();
@@ -521,12 +601,18 @@ impl Faults {
         }
         // Exactly the ready devices are active in the account.
         let mut ready_ids = BTreeSet::new();
+        let mut ready_devices = Vec::new();
         for device in &devices {
             if let Some(info) = self.info(device).await
                 && info["accountReady"] == true
+                && info["accountId"].as_str() == Some(account.as_str())
                 && let Some(id) = info["deviceId"].as_str()
             {
                 ready_ids.insert(id.to_owned());
+                ready_devices.push(device.clone());
+                self.lock_bot_ledger()
+                    .device_ids
+                    .insert(device.clone(), id.to_owned());
             }
         }
         let deadline = Instant::now() + Duration::from_secs(120);
@@ -563,7 +649,94 @@ impl Faults {
                 listed.difference(&ready_ids).collect::<Vec<_>>()
             ),
         );
+        self.paired_devices_usable(&ready_devices, &mut record)
+            .await;
         record
+    }
+
+    /// Every ready device of the pairing subject is usable, not only
+    /// listed: it lists the account's friend (the observer, befriended
+    /// before the pairings) as an accepted contact and shows, exactly once,
+    /// a DM the friend sends now (waiting up to `settle_s`).
+    async fn paired_devices_usable(&self, ready: &[String], record: &mut FaultRecord) {
+        if ready.is_empty() {
+            record.not_exercised("no device of the pairing subject was ready to use");
+            return;
+        }
+        let Some(friend) = self
+            .bot_account("fo")
+            .filter(|_| self.bot_friends("fp", "fo"))
+        else {
+            record.not_exercised(
+                "the pairing subject never befriended the observer, so its paired devices' contacts and DMs could not be checked",
+            );
+            return;
+        };
+        let (nonce, sent) = self.bot_dm("pairing/after", "fo", "fp").await;
+        record.items.push(nonce.clone());
+        if let Err(error) = sent {
+            record.not_exercised(format!(
+                "the observer's DM to the paired devices was not taken: {error}"
+            ));
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(self.config.faults.settle_s);
+        let mut states: BTreeMap<String, String> = BTreeMap::new();
+        let mut usable: BTreeSet<String> = BTreeSet::new();
+        loop {
+            let pending: Vec<&String> = ready
+                .iter()
+                .filter(|device| !usable.contains(*device))
+                .collect();
+            for device in pending {
+                let contact = self
+                    .call(device, "contacts", json!({}))
+                    .await
+                    .ok()
+                    .and_then(|answer| {
+                        answer.result["contacts"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|contact| contact["accountId"] == friend.as_str())
+                            .map(|contact| contact["state"].as_str().unwrap_or("?").to_owned())
+                    });
+                let shown = self
+                    .shown_on(device, "fo")
+                    .await
+                    .and_then(|counts| counts.get(&nonce).copied())
+                    .unwrap_or(0);
+                let listed = contact.as_deref() == Some("accepted");
+                states.insert(
+                    device.clone(),
+                    format!(
+                        "contact {}, the DM shown {shown} times",
+                        contact.as_deref().unwrap_or("missing")
+                    ),
+                );
+                if listed && shown == 1 {
+                    usable.insert(device.clone());
+                }
+            }
+            if usable.len() == ready.len() || Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        record.check(
+            "paired_devices_usable",
+            usable.len() == ready.len(),
+            format!(
+                "{} of {} ready devices list the friend and show its DM once: {}",
+                usable.len(),
+                ready.len(),
+                states
+                    .iter()
+                    .map(|(device, state)| format!("{device} {state}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        );
     }
 
     // -- Backup -----------------------------------------------------------------
@@ -802,6 +975,17 @@ impl Faults {
             .map_or(Value::Null, |answer| answer.result["counters"].clone());
         record.data.insert("counters".to_owned(), counters.clone());
         record.data.insert("refused".to_owned(), json!(refused));
+        // The switch must have taken hold: without a refused store write the
+        // sends' errors are not the full disk's.
+        match counters["refusedWrites"].as_u64() {
+            Some(0) => record.not_exercised(
+                "the full disk refused no store write (refusedWrites 0), so the switch never took hold",
+            ),
+            None => record.not_exercised(format!(
+                "the refused store writes could not be read (counters {counters})"
+            )),
+            Some(_) => {}
+        }
         record.check(
             "errors_reported",
             taken.is_empty() && !refused.is_empty(),
@@ -931,17 +1115,49 @@ impl Faults {
             vec!["fs".to_owned()],
         );
         let Some(data) = self.data_dir(device) else {
+            record.not_exercised(format!("no data directory for {device}"));
             return record;
         };
         let account_before = self
             .info(device)
             .await
             .and_then(|info| info["accountId"].as_str().map(str::to_owned));
-        let history_before: BTreeSet<String> = self
-            .shown("fs", "fo")
-            .await
-            .map(|counts| counts.into_keys().collect())
-            .unwrap_or_default();
+        if account_before.is_none() {
+            record.not_exercised(
+                "the account id could not be read before the rounds, so keeping it is not checked",
+            );
+        }
+        // The history each round must keep. Without one (the disk-full fault
+        // off or failed early), a DM each way makes one first.
+        let mut history_before = self.shown("fs", "fo").await;
+        if history_before.as_ref().is_some_and(BTreeMap::is_empty) {
+            let mut wanted = Vec::new();
+            for (key, from, to) in [
+                ("half/baseline/out", "fs", "fo"),
+                ("half/baseline/in", "fo", "fs"),
+            ] {
+                let (nonce, sent) = self.bot_dm(key, from, to).await;
+                if sent.is_ok() {
+                    wanted.push(nonce);
+                }
+            }
+            history_before = Some(self.wait_shown("fs", "fo", &wanted).await);
+        }
+        let history_before: BTreeSet<String> = match history_before {
+            Some(counts) if !counts.is_empty() => counts.into_keys().collect(),
+            Some(_) => {
+                record.not_exercised(
+                    "the subject showed no earlier DM before the rounds, so keeping its history is not checked",
+                );
+                BTreeSet::new()
+            }
+            None => {
+                record.not_exercised(
+                    "the subject's history could not be read before the rounds, so keeping it is not checked",
+                );
+                BTreeSet::new()
+            }
+        };
         let mut rounds: Vec<(String, Planter)> = vec![
             ("leftover_temp_files".to_owned(), Box::new(plant_temp_files)),
             (
@@ -956,7 +1172,7 @@ impl Faults {
         // One round per journal, so a failure names its file.
         for name in JOURNAL_TEMPS {
             rounds.push((
-                format!("empty_{}", name.replace(['.', '-'], "_")),
+                journal_round(name),
                 Box::new(move |data: &Path| plant_journal_temp(data, name)),
             ));
         }
@@ -1064,6 +1280,112 @@ impl Faults {
                 "still does not start"
             }
         ));
+    }
+
+    // -- End state --------------------------------------------------------------
+
+    /// The fault bots' devices, and the account ids whose conversations
+    /// their dumps read (every fault bot's).
+    #[must_use]
+    pub fn bot_dump_targets(&self) -> (Vec<String>, Vec<String>) {
+        let peers = self
+            .accounts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        (self.plan.devices(), peers)
+    }
+
+    /// Judges the fault bots' end views (`dumps`, by device) like main
+    /// devices, against their own ledger ([`Self::bot_view`]): the account
+    /// ready, exactly its ready devices active, exactly the friendships
+    /// that formed, and every DM between the fault bots that was taken
+    /// shown exactly once, with its text, on every device of both accounts
+    /// (a refused one is not judged). Keeps the findings for the faults'
+    /// verdicts and answers how many are hard.
+    pub fn verify_bots(
+        &self,
+        config: &Config,
+        dumps: &BTreeMap<String, Result<Value, String>>,
+    ) -> usize {
+        let (ledger, plan) = self.bot_view();
+        let verification = verify::verify(config, &plan, &ledger, dumps, None);
+        let hard = verification.hard_count();
+        *self
+            .bot_findings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(verification.findings);
+        hard
+    }
+
+    /// The fault bots as a main plan and ledger, for [`verify::verify`].
+    fn bot_view(&self) -> (Ledger, Plan) {
+        let accounts = self
+            .accounts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let bot = self.lock_bot_ledger();
+        let mut ledger = Ledger::default();
+        let mut devices = Vec::new();
+        for account in &self.plan.accounts {
+            ledger.accounts.insert(
+                account.id.clone(),
+                AccountRecord {
+                    account_id: accounts.get(&account.id).cloned(),
+                    display_name: account.display_name.clone(),
+                    created_at: None,
+                },
+            );
+            for (index, device) in account.devices.iter().enumerate() {
+                ledger.devices.insert(
+                    device.clone(),
+                    DeviceRecord {
+                        account: account.id.clone(),
+                        device_id: bot.device_ids.get(device).cloned(),
+                        ..DeviceRecord::default()
+                    },
+                );
+                devices.push(PlanDevice {
+                    id: device.clone(),
+                    account: account.id.clone(),
+                    index: u32::try_from(index + 1).unwrap_or(u32::MAX),
+                    endpoint_mode: None,
+                });
+            }
+        }
+        ledger.friends = bot
+            .friends
+            .iter()
+            .map(|(requester, target)| FriendRecord {
+                plan_id: format!("{requester}-{target}"),
+                requester: requester.clone(),
+                target: target.clone(),
+                method: "invite".to_owned(),
+                purpose: "befriend".to_owned(),
+                outcome: "accepted".to_owned(),
+                ..FriendRecord::default()
+            })
+            .collect();
+        ledger.items = bot.items.clone();
+        let plan = Plan {
+            seed: self.config.seed,
+            activity_ms: 0,
+            persons: Vec::new(),
+            accounts: Vec::new(),
+            devices,
+            friendships: Vec::new(),
+            declines: Vec::new(),
+            block: None,
+            spaces: Vec::new(),
+            dms: Vec::new(),
+            space_msgs: Vec::new(),
+            churn: Vec::new(),
+            voice: Vec::new(),
+        };
+        (ledger, plan)
     }
 }
 

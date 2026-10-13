@@ -10,7 +10,7 @@
 //! fault's, not a failed action's. The storage and recovery faults run on
 //! dedicated bots outside the main plan.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
@@ -42,13 +42,18 @@ pub struct FaultAccount {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FaultPlan {
+    pub seed: u64,
     pub main: Vec<MainFault>,
     /// `fs` is the storage subject (disk full, half-written files, backup),
-    /// `fo` its friend, observer and backup holder, `fp` the pairing subject
-    /// (its first device approves, the other three join).
+    /// `fo` its friend (also the pairing subject's), observer and backup
+    /// holder, `fp` the pairing subject (its first device approves, the
+    /// other three join).
     pub accounts: Vec<FaultAccount>,
     pub disk_full_at_ms: Option<u64>,
     pub half_written_at_ms: Option<u64>,
+    /// Main faults turned on that no device or account of this seed's plan
+    /// could take, with why: each is the HARD `fault_not_exercised`.
+    pub unplaced: BTreeMap<String, String>,
 }
 
 impl FaultPlan {
@@ -96,6 +101,7 @@ pub fn generate(config: &Config, plan: &Plan) -> FaultPlan {
             .unwrap_or_default()
     };
     let mut main = Vec::new();
+    let mut unplaced = BTreeMap::new();
     // Long offline: a one-device account that owns no Space, so its whole
     // account is away and nothing the Spaces need waits on it.
     let mut candidates: Vec<String> = single_accounts
@@ -117,6 +123,11 @@ pub fn generate(config: &Config, plan: &Plan) -> FaultPlan {
             devices: device_of(account),
             accounts: vec![account.clone()],
         });
+    } else if faults.long_offline.enabled {
+        unplaced.insert(
+            "long_offline".to_owned(),
+            "no one-device account that owns no Space".to_owned(),
+        );
     }
     let others: Vec<String> = plan
         .accounts
@@ -139,16 +150,19 @@ pub fn generate(config: &Config, plan: &Plan) -> FaultPlan {
         let device = devices[rng.index(devices.len())].clone();
         Some((account, device))
     };
-    if faults.freeze.enabled
-        && let Some((account, device)) = pick_device(&mut rng, true)
-    {
-        main.push(MainFault {
-            kind: "freeze".to_owned(),
-            at_ms: share(window, faults.freeze.at_share),
-            duration_ms: faults.freeze.frozen_s * 1_000,
-            devices: vec![device],
-            accounts: vec![account],
-        });
+    let no_device = "no account besides the long-offline one".to_owned();
+    if faults.freeze.enabled {
+        if let Some((account, device)) = pick_device(&mut rng, true) {
+            main.push(MainFault {
+                kind: "freeze".to_owned(),
+                at_ms: share(window, faults.freeze.at_share),
+                duration_ms: faults.freeze.frozen_s * 1_000,
+                devices: vec![device],
+                accounts: vec![account],
+            });
+        } else {
+            unplaced.insert("freeze".to_owned(), no_device.clone());
+        }
     }
     if faults.kill_burst.enabled {
         // A one-device account, so its burst has no sibling to finish it.
@@ -166,9 +180,19 @@ pub fn generate(config: &Config, plan: &Plan) -> FaultPlan {
                 devices: device_of(account),
                 accounts: vec![account.clone()],
             });
+        } else {
+            unplaced.insert(
+                "kill_burst".to_owned(),
+                "no one-device account besides the long-offline one".to_owned(),
+            );
         }
     }
-    if faults.partition.enabled {
+    if faults.partition.enabled && others.len() < 2 {
+        unplaced.insert(
+            "partition".to_owned(),
+            "fewer than two accounts besides the long-offline one, so no two sides".to_owned(),
+        );
+    } else if faults.partition.enabled {
         // Whole accounts on the cut-off side, never a split account.
         let mut side: Vec<String> = others.clone();
         rng.shuffle(&mut side);
@@ -183,27 +207,31 @@ pub fn generate(config: &Config, plan: &Plan) -> FaultPlan {
             accounts: side,
         });
     }
-    if faults.dup_delay.enabled
-        && let Some((account, device)) = pick_device(&mut rng, false)
-    {
-        main.push(MainFault {
-            kind: "dup_delay".to_owned(),
-            at_ms: share(window, faults.dup_delay.at_share),
-            duration_ms: faults.dup_delay.duration_s * 1_000,
-            devices: vec![device],
-            accounts: vec![account],
-        });
+    if faults.dup_delay.enabled {
+        if let Some((account, device)) = pick_device(&mut rng, false) {
+            main.push(MainFault {
+                kind: "dup_delay".to_owned(),
+                at_ms: share(window, faults.dup_delay.at_share),
+                duration_ms: faults.dup_delay.duration_s * 1_000,
+                devices: vec![device],
+                accounts: vec![account],
+            });
+        } else {
+            unplaced.insert("dup_delay".to_owned(), no_device.clone());
+        }
     }
-    if faults.network_change.enabled
-        && let Some((account, device)) = pick_device(&mut rng, false)
-    {
-        main.push(MainFault {
-            kind: "network_change".to_owned(),
-            at_ms: share(window, faults.network_change.at_share),
-            duration_ms: 0,
-            devices: vec![device],
-            accounts: vec![account],
-        });
+    if faults.network_change.enabled {
+        if let Some((account, device)) = pick_device(&mut rng, false) {
+            main.push(MainFault {
+                kind: "network_change".to_owned(),
+                at_ms: share(window, faults.network_change.at_share),
+                duration_ms: 0,
+                devices: vec![device],
+                accounts: vec![account],
+            });
+        } else {
+            unplaced.insert("network_change".to_owned(), no_device);
+        }
     }
     let account = |id: &str, devices: u32, name: &str| FaultAccount {
         id: id.to_owned(),
@@ -221,6 +249,7 @@ pub fn generate(config: &Config, plan: &Plan) -> FaultPlan {
         accounts.push(account("fp", 4, "Pairing"));
     }
     FaultPlan {
+        seed: config.seed,
         main,
         accounts,
         disk_full_at_ms: faults
@@ -231,6 +260,7 @@ pub fn generate(config: &Config, plan: &Plan) -> FaultPlan {
             .half_written
             .enabled
             .then(|| share(window, faults.half_written.at_share)),
+        unplaced,
     }
 }
 

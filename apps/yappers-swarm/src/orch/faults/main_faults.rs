@@ -57,7 +57,7 @@ impl Faults {
             fault.accounts.clone(),
         );
         let Some(account) = fault.accounts.first().cloned() else {
-            record.check("planned", false, "no account");
+            record.not_exercised("the plan named no account");
             return record;
         };
         for device in &fault.devices {
@@ -70,14 +70,16 @@ impl Faults {
         let count = self.config.faults.long_offline.dms_to_it;
         let spacing =
             Duration::from_millis((fault.duration_ms / 2 / u64::from(count.max(1))).max(1_000));
+        if friends.is_empty() {
+            record.not_exercised("the account has no friend to write to it while it is away");
+        }
+        let mut no_device = 0;
         for index in 0..count {
             let Some(friend) = friends.get(index as usize % friends.len().max(1)).cloned() else {
-                record
-                    .notes
-                    .push("the account has no friend to write to it".to_owned());
                 break;
             };
             let Some(device) = self.online_device(&friend) else {
+                no_device += 1;
                 continue;
             };
             let nonce = self
@@ -91,6 +93,11 @@ impl Faults {
                 .await;
             record.items.push(nonce);
             tokio::time::sleep(spacing).await;
+        }
+        if no_device > 0 {
+            record.notes.push(format!(
+                "{no_device} of {count} DMs to it not written: the friend had no device online"
+            ));
         }
         let back_at = down_at + fault.duration_ms;
         tokio::time::sleep(Duration::from_millis(back_at.saturating_sub(now_ms()))).await;
@@ -119,11 +126,11 @@ impl Faults {
     pub(super) async fn freeze(self: &Arc<Self>, fault: &MainFault) -> FaultRecord {
         let mut record = FaultRecord::new("freeze", fault.devices.clone(), fault.accounts.clone());
         let (Some(device), Some(account)) = (fault.devices.first(), fault.accounts.first()) else {
-            record.check("planned", false, "no device");
+            record.not_exercised("the plan named no device");
             return record;
         };
         let Some(slot) = self.fleet.slot(device) else {
-            record.check("planned", false, "no slot");
+            record.not_exercised(format!("no process slot for {device}"));
             return record;
         };
         let pid = slot.pid();
@@ -180,6 +187,11 @@ impl Faults {
                 record.items.push(nonce);
             }
         }
+        if record.items.is_empty() {
+            record.not_exercised(
+                "nothing was written to it while it was frozen (no friend or Space owner of its account online)",
+            );
+        }
         let resume_at = frozen_at + fault.duration_ms;
         tokio::time::sleep(Duration::from_millis(resume_at.saturating_sub(now_ms()))).await;
         let resumed = os::resume(pid);
@@ -230,6 +242,8 @@ impl Faults {
                 )
                 .await;
             record.items.push(nonce);
+        } else {
+            record.not_exercised("the account has no friend to write to after the resume");
         }
         record
     }
@@ -245,14 +259,14 @@ impl Faults {
             fault.devices.first().cloned(),
             fault.accounts.first().cloned(),
         ) else {
-            record.check("planned", false, "no device");
+            record.not_exercised("the plan named no device");
             return record;
         };
         let config = self.config.faults.kill_burst.clone();
         let friends = self.main_friends(&account);
         let space = self.main_spaces(&account).into_iter().next();
         if friends.is_empty() && space.is_none() {
-            record.check("planned", false, "the account has no friend and no Space");
+            record.not_exercised("the account has no friend and no Space to write to");
             return record;
         }
         let started = Instant::now();
@@ -407,13 +421,34 @@ impl Faults {
         };
         let (a_ids, b_ids) = (ids(&side_a), ids(&side_b));
         if a_ids.is_empty() || b_ids.is_empty() {
-            record.check(
-                "planned",
-                false,
-                format!("sides {side_a:?} / {side_b:?} without endpoints"),
-            );
+            record.not_exercised(format!("sides {side_a:?} / {side_b:?} without endpoints"));
             return record;
         }
+        // A Space with members on both sides, and in it a side-A message
+        // both sides saw: the target of an edit (side A, its author) and a
+        // reaction (side B) made during the split.
+        let a_accounts: BTreeSet<String> = fault.accounts.iter().cloned().collect();
+        let shared = self.shared_space(&fault.accounts);
+        let target = match &shared {
+            Some((space, a, b)) => {
+                record.data.insert("space".to_owned(), json!(space.0));
+                match self.partition_target(space, a, b, &mut record).await {
+                    Ok(target) => Some(target),
+                    Err(reason) => {
+                        record.not_exercised(format!(
+                            "no edit or reaction was made during the split: {reason}"
+                        ));
+                        None
+                    }
+                }
+            }
+            None => {
+                record.not_exercised(
+                    "no Space has members on both sides, so no channel message tested the split",
+                );
+                None
+            }
+        };
         let mut cut = 0;
         for device in &side_a {
             cut += usize::from(
@@ -441,54 +476,8 @@ impl Faults {
                 side_a.len() + side_b.len()
             ),
         );
-        // A Space with members on both sides.
-        let a_accounts: BTreeSet<String> = fault.accounts.iter().cloned().collect();
-        let shared = fault.accounts.iter().find_map(|account| {
-            self.main_spaces(account).into_iter().find_map(|space| {
-                let ledger = ledger::lock(&self.ledger);
-                let record = ledger.spaces.get(&space.0)?;
-                let members: Vec<String> = std::iter::once(record.owner.clone())
-                    .chain(
-                        record
-                            .members
-                            .iter()
-                            .filter(|(_, member)| member.joined_at.is_some())
-                            .map(|(account, _)| account.clone()),
-                    )
-                    .filter(|account| !record.removed.contains_key(account))
-                    .collect();
-                let a = members
-                    .iter()
-                    .find(|member| a_accounts.contains(*member))?
-                    .clone();
-                let b = members
-                    .iter()
-                    .find(|member| !a_accounts.contains(*member))?
-                    .clone();
-                Some((space, a, b))
-            })
-        });
         let writes = self.config.faults.partition.writes_per_side;
         if let Some((space, a, b)) = &shared {
-            record.data.insert("space".to_owned(), json!(space.0));
-            // A message both sides saw before the split, the target of an
-            // edit (side A, its author) and a reaction (side B) made during it.
-            let target = {
-                let ledger = ledger::lock(&self.ledger);
-                ledger
-                    .items
-                    .values()
-                    .filter(|item| {
-                        item.kind == "space"
-                            && item.space.as_deref() == Some(space.0.as_str())
-                            && item.from == *a
-                            && item.outcome == "ok"
-                            && item.sent_at.is_some_and(|at| at + 20_000 < split_at)
-                            && item.changes.iter().all(|change| change.kind != "delete")
-                    })
-                    .max_by_key(|item| item.sent_at)
-                    .map(|item| (item.nonce.clone(), item.channel.clone(), item.text.clone()))
-            };
             for index in 0..writes {
                 for (side, author) in [("a", a), ("b", b)] {
                     if let Some(device) = self.online_device(author) {
@@ -508,7 +497,6 @@ impl Faults {
                 }
             }
             if let Some((nonce, channel, text)) = target {
-                record.items.push(nonce.clone());
                 let edit_nonce = crate::nonce::edit_nonce(
                     self.config.seed,
                     &format!("fault/partition/edit/{nonce}"),
@@ -563,13 +551,7 @@ impl Faults {
                         ),
                     );
                 }
-            } else {
-                record
-                    .notes
-                    .push("no message of side A in the shared Space to edit".to_owned());
             }
-        } else {
-            record.check("planned", false, "no Space has members on both sides");
         }
         // DMs across the split.
         for account in &fault.accounts {
@@ -602,11 +584,18 @@ impl Faults {
         let heal_at = split_at + fault.duration_ms;
         tokio::time::sleep(Duration::from_millis(heal_at.saturating_sub(now_ms()))).await;
         let mut refused = 0;
+        let mut not_healed = Vec::new();
         for device in side_a.iter().chain(side_b.iter()) {
             let counters = self.counters(device).await;
             refused += counters["refusedDials"].as_u64().unwrap_or(0)
                 + counters["refusedAccepts"].as_u64().unwrap_or(0);
-            let _ = self.switches(device, json!({ "deny": [] })).await;
+            if let Err(error) = self.switches(device, json!({ "deny": [] })).await {
+                not_healed.push(format!(
+                    "{device}: {} {}",
+                    error.code(),
+                    error.detail().unwrap_or_default()
+                ));
+            }
         }
         let healed_at = now_ms();
         record.data.insert("healedAt".to_owned(), json!(healed_at));
@@ -615,7 +604,169 @@ impl Faults {
             refused > 0,
             format!("{refused} dials and connections refused across the split"),
         );
+        // A device whose deny list stayed on keeps the split after the heal:
+        // what the convergence then shows would not be the heal's.
+        record.check(
+            "healed",
+            not_healed.is_empty(),
+            if not_healed.is_empty() {
+                format!(
+                    "all {} devices refuse no one again",
+                    side_a.len() + side_b.len()
+                )
+            } else {
+                format!(
+                    "{} devices did not take the heal: {}",
+                    not_healed.len(),
+                    not_healed.join("; ")
+                )
+            },
+        );
         record
+    }
+
+    /// A Space with members on both sides of a split whose side A is
+    /// `side_a` (accounts, looked through in that order): `(space, a side-A
+    /// member, a side-B member)`.
+    fn shared_space(
+        &self,
+        side_a: &[String],
+    ) -> Option<((String, String, Vec<String>), String, String)> {
+        let a_accounts: BTreeSet<&String> = side_a.iter().collect();
+        side_a.iter().find_map(|account| {
+            self.main_spaces(account).into_iter().find_map(|space| {
+                let ledger = ledger::lock(&self.ledger);
+                let record = ledger.spaces.get(&space.0)?;
+                let members: Vec<String> = std::iter::once(record.owner.clone())
+                    .chain(
+                        record
+                            .members
+                            .iter()
+                            .filter(|(_, member)| member.joined_at.is_some())
+                            .map(|(account, _)| account.clone()),
+                    )
+                    .filter(|account| !record.removed.contains_key(account))
+                    .collect();
+                let a = members
+                    .iter()
+                    .find(|member| a_accounts.contains(member))?
+                    .clone();
+                let b = members
+                    .iter()
+                    .find(|member| !a_accounts.contains(member))?
+                    .clone();
+                drop(ledger);
+                Some((space, a, b))
+            })
+        })
+    }
+
+    /// The target of the partition's edit and reaction: `a`'s newest
+    /// message in `space` from at least 20 s ago, which both sides saw.
+    /// Without one (`a` joined late or wrote nothing there yet), `a` writes
+    /// one now, and the split waits until every online device of `b` shows
+    /// it (60 s at most). Answers `(nonce, channel, text)`, or why there is
+    /// none; the target is one of the fault's items either way.
+    async fn partition_target(
+        &self,
+        space: &(String, String, Vec<String>),
+        a: &str,
+        b: &str,
+        record: &mut FaultRecord,
+    ) -> Result<(String, Option<String>, String), String> {
+        let existing = {
+            let ledger = ledger::lock(&self.ledger);
+            let before = now_ms().saturating_sub(20_000);
+            ledger
+                .items
+                .values()
+                .filter(|item| {
+                    item.kind == "space"
+                        && item.space.as_deref() == Some(space.0.as_str())
+                        && item.from == a
+                        && item.outcome == "ok"
+                        && item.sent_at.is_some_and(|at| at < before)
+                        && item.changes.iter().all(|change| change.kind != "delete")
+                })
+                .max_by_key(|item| item.sent_at)
+                .map(|item| (item.nonce.clone(), item.channel.clone(), item.text.clone()))
+        };
+        if let Some(target) = existing {
+            record.items.push(target.0.clone());
+            return Ok(target);
+        }
+        let Some(device) = self.online_device(a) else {
+            return Err(format!(
+                "{a} wrote nothing in {} before it and had no device online to write a target",
+                space.0
+            ));
+        };
+        let nonce = self
+            .main_space_message(
+                "fault/partition/target",
+                &device,
+                a,
+                space,
+                0,
+                "written before the split",
+                None,
+            )
+            .await;
+        record.items.push(nonce.clone());
+        record.notes.push(format!(
+            "{a} wrote nothing in {} before the split, so it wrote the edit's target first",
+            space.0
+        ));
+        let written = {
+            let ledger = ledger::lock(&self.ledger);
+            ledger.items.get(&nonce).map(|item| {
+                (
+                    item.outcome.clone(),
+                    item.channel.clone(),
+                    item.text.clone(),
+                )
+            })
+        };
+        let Some((outcome, channel, text)) = written else {
+            return Err("the target written before the split was not recorded".to_owned());
+        };
+        if outcome != "ok" {
+            return Err(format!(
+                "the target {a} wrote before the split was not taken ({outcome})"
+            ));
+        }
+        let watchers: Vec<String> = {
+            let ledger = ledger::lock(&self.ledger);
+            ledger
+                .devices
+                .iter()
+                .filter(|(_, record)| record.account == b)
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        let watchers: Vec<String> = watchers
+            .into_iter()
+            .filter(|device| self.fleet.slot(device).is_some_and(|slot| slot.is_online()))
+            .collect();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let seen = {
+                let ledger = ledger::lock(&self.ledger);
+                !watchers.is_empty()
+                    && watchers
+                        .iter()
+                        .all(|device| ledger.seen.contains_key(&(device.clone(), nonce.clone())))
+            };
+            if seen {
+                return Ok((nonce, channel, text));
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "the target {a} wrote before the split did not reach {b}'s devices {watchers:?} within 60 s"
+                ));
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 
     fn record_change(&self, nonce: &str, change: ChangeRecord) {
@@ -635,7 +786,7 @@ impl Faults {
             fault.devices.first().cloned(),
             fault.accounts.first().cloned(),
         ) else {
-            record.check("planned", false, "no device");
+            record.not_exercised("the plan named no device");
             return record;
         };
         let config = self.config.faults.dup_delay.clone();
@@ -685,7 +836,17 @@ impl Faults {
         let end = started + config.duration_s * 1_000;
         tokio::time::sleep(Duration::from_millis(end.saturating_sub(now_ms()))).await;
         let counters = self.counters(&device).await;
-        let _ = self.switches(&device, json!({})).await;
+        let off = self.switches(&device, json!({})).await;
+        // Left on, the device would duplicate and delay for the rest of the
+        // run, and the later faults and the convergence would judge that.
+        record.check(
+            "switched_off",
+            off.is_ok(),
+            off.as_ref().map_or_else(
+                |error| format!("{} {}", error.code(), error.detail().unwrap_or_default()),
+                |_| "off".to_owned(),
+            ),
+        );
         let duplicated = counters["duplicatedSends"].as_u64().unwrap_or(0);
         let delayed = counters["delayedSends"].as_u64().unwrap_or(0);
         record.data.insert("counters".to_owned(), counters);
@@ -705,6 +866,15 @@ impl Faults {
     /// The relay choice moves to a relay that does not answer (a network
     /// restart on a new endpoint, with the default relays as the fallback),
     /// then back (another restart); DMs to and from the device follow each.
+    ///
+    /// "A new endpoint" is a new iroh endpoint on new UDP sockets with the
+    /// same endpoint id: the id is the device's own key, which its signed
+    /// device list names, and the app refuses to bind under any other
+    /// (`hub-app` `local_device.rs`: `EndpointIdentityMismatch`). So each
+    /// step checks that the id stayed (`endpoint_id_kept_*`) and that the
+    /// bot's process closed a UDP socket it held and bound a new one
+    /// (`rebound_*`, from the OS socket table).
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn network_change(self: &Arc<Self>, fault: &MainFault) -> FaultRecord {
         let mut record = FaultRecord::new(
             "network_change",
@@ -715,43 +885,115 @@ impl Faults {
             fault.devices.first().cloned(),
             fault.accounts.first().cloned(),
         ) else {
-            record.check("planned", false, "no device");
+            record.not_exercised("the plan named no device");
             return record;
         };
         let writes = self.config.faults.network_change.writes;
         let friends = self.main_friends(&account);
-        for (step, setting) in [
+        if friends.is_empty() {
+            record.not_exercised("the account has no friend to write to after the changes");
+        }
+        for (step, choice, setting) in [
             (
                 "outage",
+                "custom",
                 json!({ "choice": "custom", "urls": ["http://127.0.0.1:9/"] }),
             ),
-            ("restored", json!({ "choice": "default" })),
+            ("restored", "default", json!({ "choice": "default" })),
         ] {
-            let before = self
-                .call(&device, "fault_endpoint_id", json!({}))
-                .await
-                .ok();
+            let before = self.endpoint_id(&device).await;
+            let pid = self.fleet.slot(&device).map_or(0, |slot| slot.pid());
+            let sockets_before = os::udp_sockets(pid).await;
             let started = now_ms();
             record.data.insert(format!("{step}At"), json!(started));
             let changed = self.call(&device, "fault_relays", setting).await;
+            // The answer names the choice now in force; `applies` is false
+            // on the local-only network, which uses no relays and so never
+            // restarts for a relay change.
+            let applied = changed.as_ref().ok().map(|answer| {
+                (
+                    answer.result["choice"].as_str() == Some(choice),
+                    answer.result["applies"] == true,
+                )
+            });
             record.check(
                 &format!("restart_{step}"),
-                changed.is_ok(),
+                applied == Some((true, true)),
                 match &changed {
                     Ok(answer) => format!(
-                        "network restarted in {} ms",
-                        answer.finished_ms.saturating_sub(started)
+                        "the {} relays took over in {} ms (choice {}, applies {}, status {})",
+                        choice,
+                        answer.finished_ms.saturating_sub(started),
+                        answer.result["choice"],
+                        answer.result["applies"],
+                        answer.result["status"]["kind"]
                     ),
                     Err(error) => {
                         format!("{} {}", error.code(), error.detail().unwrap_or_default())
                     }
                 },
             );
-            if before.is_none() {
-                record
-                    .notes
-                    .push("the endpoint id was not read before the change".to_owned());
+            if applied.is_some_and(|(_, applies)| !applies) {
+                record.not_exercised(format!(
+                    "{step}: the relay choice does not apply on this network (local-only), so the network never restarted"
+                ));
             }
+            // The device keeps its endpoint id through the restart.
+            let after = self.endpoint_id(&device).await;
+            match (&before, &after) {
+                (Ok(before), Ok(after)) => record.check(
+                    &format!("endpoint_id_kept_{step}"),
+                    before == after,
+                    format!("endpoint id {before} before, {after} after"),
+                ),
+                (before, after) => record.not_exercised(format!(
+                    "{step}: the endpoint id could not be read around the restart (before {:?}, after {:?})",
+                    before.as_ref().err(),
+                    after.as_ref().err()
+                )),
+            }
+            // And runs on new sockets: one it held is closed and a new one
+            // bound (the old endpoint's close may trail the answer a little).
+            match sockets_before {
+                Ok(sockets_before) => {
+                    let deadline = Instant::now() + Duration::from_secs(20);
+                    let sockets_after = loop {
+                        let now = os::udp_sockets(pid).await;
+                        let rebound = now.as_ref().is_ok_and(|now| {
+                            sockets_before.difference(now).next().is_some()
+                                && now.difference(&sockets_before).next().is_some()
+                        });
+                        if rebound || Instant::now() >= deadline {
+                            break now;
+                        }
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    };
+                    match sockets_after {
+                        Ok(sockets_after) => {
+                            let closed: Vec<&String> =
+                                sockets_before.difference(&sockets_after).collect();
+                            let bound: Vec<&String> =
+                                sockets_after.difference(&sockets_before).collect();
+                            record.check(
+                                &format!("rebound_{step}"),
+                                !closed.is_empty() && !bound.is_empty(),
+                                format!(
+                                    "process {pid}'s UDP sockets: closed {closed:?}, bound {bound:?} ({} before, {} after)",
+                                    sockets_before.len(),
+                                    sockets_after.len()
+                                ),
+                            );
+                        }
+                        Err(error) => record.not_exercised(format!(
+                            "{step}: the UDP sockets of process {pid} could not be read after the restart: {error}"
+                        )),
+                    }
+                }
+                Err(error) => record.not_exercised(format!(
+                    "{step}: the UDP sockets of process {pid} could not be read before the restart: {error}"
+                )),
+            }
+            let mut written = 0;
             for index in 0..writes {
                 let Some(friend) = friends.get(index as usize % friends.len().max(1)).cloned()
                 else {
@@ -776,13 +1018,31 @@ impl Faults {
                     )
                     .await;
                 record.items.push(nonce);
+                written += 1;
                 // Spread over the relay fallback's 20 s grace, so the
                 // record shows when sends work again.
                 tokio::time::sleep(Duration::from_secs(8)).await;
             }
+            if written == 0 && !friends.is_empty() {
+                record.not_exercised(format!(
+                    "{step}: no DM was written after the change (no device of a friend online)"
+                ));
+            }
             tokio::time::sleep(Duration::from_secs(20)).await;
         }
         record
+    }
+
+    /// `device`'s endpoint id, as its account's device list names it.
+    async fn endpoint_id(&self, device: &str) -> Result<String, String> {
+        let answer = self
+            .call(device, "fault_endpoint_id", json!({}))
+            .await
+            .map_err(|error| error.code())?;
+        answer.result["endpointId"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "no endpointId in the answer".to_owned())
     }
 }
 

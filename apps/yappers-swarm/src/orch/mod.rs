@@ -42,17 +42,22 @@ use crate::{config::Config, now_ms};
 )]
 pub struct SwarmArgs {
     /// The small preset: about 5 people on 8 processes, a few minutes.
-    #[arg(long)]
+    /// `--spam-smoke` and `--faults` start from it anyway; `--chaos` is a
+    /// preset of its own, so the two exclude each other.
+    #[arg(long, conflicts_with = "chaos")]
     pub smoke: bool,
     /// The small preset with the spammer bots on (P-SPAM-DEFENSE-2): the
-    /// smoke scenario, then the spam vectors in their own phase.
-    #[arg(long)]
+    /// smoke scenario, then the spam vectors in their own phase. One preset
+    /// at a time: beside `--faults` or `--chaos` one of the two would be
+    /// dropped without a word, so the combination is refused.
+    #[arg(long, conflicts_with_all = ["faults", "chaos"])]
     pub spam_smoke: bool,
     /// The small preset with the fault schedule on (audit assurance item
     /// AS-2): freeze, kill mid-write, partition, long offline, duplicated
     /// and delayed sends, network change, full disk, half-written files,
-    /// pairing and backup faults, each with its own verdict.
-    #[arg(long)]
+    /// pairing and backup faults, each with its own verdict. Refused beside
+    /// `--spam-smoke` or `--chaos`.
+    #[arg(long, conflicts_with = "chaos")]
     pub faults: bool,
     /// The chaos preset: 12 people on 24 devices make seeded random
     /// decisions for 35 minutes while scheduled offline/online episodes
@@ -652,19 +657,30 @@ fn all_account_ids(run: &Run) -> Vec<String> {
         .collect()
 }
 
-/// Every bot's view; `save` writes them to `dumps/`.
+/// Every bot's view (the plan's devices, and the fault bots, which read
+/// their conversations with each other); `save` writes them to `dumps/`.
 async fn dump_all(run: &Arc<Run>, save: bool) -> BTreeMap<String, Result<Value, String>> {
     let peers = all_account_ids(run);
+    let mut targets: Vec<(String, Vec<String>)> = run
+        .plan
+        .devices
+        .iter()
+        .map(|device| (device.id.clone(), peers.clone()))
+        .collect();
+    if let Some(faults) = &run.faults {
+        let (devices, peers) = faults.bot_dump_targets();
+        targets.extend(devices.into_iter().map(|device| (device, peers.clone())));
+    }
     let slots = Arc::new(tokio::sync::Semaphore::new(8));
     let mut tasks = tokio::task::JoinSet::new();
-    for device in &run.plan.devices {
+    for (id, peers) in targets {
         let run = Arc::clone(run);
-        let peers = peers.clone();
         let slots = Arc::clone(&slots);
-        let id = device.id.clone();
         tasks.spawn(async move {
             let _slot = slots.acquire_owned().await;
-            let slot = run.fleet.slot(&id).expect("plan device");
+            let Some(slot) = run.fleet.slot(&id) else {
+                return (id, Err("no such bot".to_owned()));
+            };
             let timeout = Duration::from_secs(run.config.timeouts.dump_s);
             let mut result = Err("not attempted".to_owned());
             for attempt in 0..2 {
@@ -734,13 +750,24 @@ async fn converge(run: &Arc<Run>, _exec: &Arc<Exec>) {
             verify::verify(&run.config, &run.plan, &ledger, &dumps, None)
         };
         let hard = verification.hard_count();
+        // The fault bots' end state, judged the same way against their own
+        // ledger; the run converges once they match too.
+        let bot_hard = run
+            .faults
+            .as_ref()
+            .map_or(0, |faults| faults.verify_bots(&run.config, &dumps));
         println!(
-            "[{}] convergence round {rounds}: {hard} hard findings ({} total) after {}s",
+            "[{}] convergence round {rounds}: {hard} hard findings ({} total){} after {}s",
             clock(),
             verification.findings.len(),
+            if run.faults.is_some() {
+                format!(", {bot_hard} hard on the fault bots")
+            } else {
+                String::new()
+            },
             started.elapsed().as_secs()
         );
-        if hard == 0 {
+        if hard == 0 && bot_hard == 0 {
             let mut outcome = run
                 .outcome
                 .lock()
@@ -1086,6 +1113,14 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
     if let Some(chaos_report) = &chaos_report {
         extra.extend(chaos_report.findings.iter().cloned());
     }
+    // So are the faults' (`fault_not_exercised`, the fault bots' end state).
+    let faults_report = run
+        .faults
+        .as_ref()
+        .map(|faults| faults::analysis::analyze(faults, &ledger, &outcome.verification));
+    if let Some(faults_report) = &faults_report {
+        extra.extend(faults_report.findings.iter().cloned());
+    }
     let (mut pass, mut json_report, mut markdown) = report::build(&report::ReportInput {
         config: &run.config,
         plan: &run.plan,
@@ -1117,9 +1152,8 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
         );
         write_json(&run.run_dir.join("spam-ledger.json"), &record);
     }
-    if let Some(faults) = &run.faults {
-        let faults_report = faults::analysis::analyze(faults, &ledger, &outcome.verification);
-        faults::analysis::attach(&faults_report, &mut pass, &mut json_report, &mut markdown);
+    if let (Some(faults), Some(faults_report)) = (&run.faults, &faults_report) {
+        faults::analysis::attach(faults_report, &mut pass, &mut json_report, &mut markdown);
         write_json(&run.run_dir.join("faults-ledger.json"), &faults.records());
         for fault in &faults_report.faults {
             println!("[{}] fault {}: {}", clock(), fault.kind, fault.verdict);
@@ -1172,5 +1206,45 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::SwarmArgs;
+
+    fn parse(flags: &[&str]) -> Result<SwarmArgs, clap::Error> {
+        SwarmArgs::try_parse_from(std::iter::once("yappers-swarm").chain(flags.iter().copied()))
+    }
+
+    #[test]
+    fn presets_that_would_drop_each_other_are_refused() {
+        for flags in [
+            &["--spam-smoke", "--faults"][..],
+            &["--faults", "--spam-smoke"],
+            &["--spam-smoke", "--chaos"],
+            &["--faults", "--chaos"],
+            &["--smoke", "--chaos"],
+        ] {
+            let error = parse(flags).expect_err("refused");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{flags:?}"
+            );
+        }
+        for flags in [
+            &["--faults"][..],
+            &["--spam-smoke"],
+            &["--chaos"],
+            &["--smoke"],
+            &["--smoke", "--faults"],
+            &["--smoke", "--spam-smoke"],
+            &[],
+        ] {
+            assert!(parse(flags).is_ok(), "{flags:?}");
+        }
     }
 }

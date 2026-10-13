@@ -14,8 +14,11 @@
 //!
 //! The main-population faults write their items into the main ledger, so
 //! the main verification judges them like any other (every item on every
-//! device exactly once, edits, reactions, files); `analysis.rs` adds each
-//! fault's own invariants and reads the main findings about its items. The
+//! device exactly once, edits, reactions, files); the fault bots keep their
+//! own ledger, and their end views are judged by the same rules
+//! ([`Faults::verify_bots`]). `analysis.rs` adds each fault's own
+//! invariants, reads the findings about its items and devices, and fails a
+//! fault that did not exercise what it is for (`fault_not_exercised`). The
 //! hooks are hub's test-only `swarm-hooks` switches
 //! (`hub_desktop_lib::swarm_hooks::faults`), off until a bot sets them.
 
@@ -64,6 +67,10 @@ pub struct FaultRecord {
     /// population; the fault bots' own otherwise).
     pub items: Vec<String>,
     pub checks: Vec<Check>,
+    /// Why it could not do what it is for (no friend to write to it, a
+    /// switch that never took hold, an evidence read that failed): each is
+    /// the HARD `fault_not_exercised` (see `analysis`).
+    pub not_exercised: Vec<String>,
     pub notes: Vec<String>,
     pub data: BTreeMap<String, Value>,
 }
@@ -86,6 +93,11 @@ impl FaultRecord {
             detail: detail.into(),
         });
     }
+
+    /// Records why the fault could not exercise (part of) what it is for.
+    fn not_exercised(&mut self, reason: impl Into<String>) {
+        self.not_exercised.push(reason.into());
+    }
 }
 
 /// The fault schedule's runner (see the module doc).
@@ -98,7 +110,22 @@ pub struct Faults {
     records: Mutex<Vec<FaultRecord>>,
     /// Fault-bot plan id -> account id.
     accounts: Mutex<BTreeMap<String, String>>,
+    /// The fault bots' own ledger, for their end state: their DMs (by
+    /// nonce), the friendships that formed (`(requester, target)` plan ids)
+    /// and the app device id of each device in its account.
+    bot_ledger: Mutex<BotLedger>,
+    /// The fault bots' end-state findings, from the last convergence round;
+    /// `None` until they were dumped.
+    bot_findings: Mutex<Option<Vec<super::verify::Finding>>>,
     t0: std::sync::OnceLock<Instant>,
+}
+
+/// What the fault bots did that their end state is judged against.
+#[derive(Default)]
+struct BotLedger {
+    items: BTreeMap<String, ItemRecord>,
+    friends: Vec<(String, String)>,
+    device_ids: BTreeMap<String, String>,
 }
 
 impl Faults {
@@ -117,6 +144,8 @@ impl Faults {
             log,
             records: Mutex::new(Vec::new()),
             accounts: Mutex::new(BTreeMap::new()),
+            bot_ledger: Mutex::new(BotLedger::default()),
+            bot_findings: Mutex::new(None),
             t0: std::sync::OnceLock::new(),
         })
     }
@@ -125,6 +154,22 @@ impl Faults {
     #[must_use]
     pub fn records(&self) -> Vec<FaultRecord> {
         self.lock_records().clone()
+    }
+
+    /// The fault bots' end-state findings (see [`Self::verify_bots`]);
+    /// `None` when they were never dumped.
+    #[must_use]
+    pub fn bot_findings(&self) -> Option<Vec<super::verify::Finding>> {
+        self.bot_findings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn lock_bot_ledger(&self) -> MutexGuard<'_, BotLedger> {
+        self.bot_ledger
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock_records(&self) -> MutexGuard<'_, Vec<FaultRecord>> {
@@ -460,7 +505,7 @@ impl Faults {
             "network_change" => self.network_change(fault).await,
             other => {
                 let mut record = FaultRecord::new(other, fault.devices.clone(), Vec::new());
-                record.notes.push("unknown fault".to_owned());
+                record.not_exercised("unknown fault");
                 record
             }
         };
