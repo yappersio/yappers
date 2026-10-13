@@ -972,15 +972,6 @@ mod tests {
         assert_eq!(note.body.document_kind, DocumentKind::NOTE);
         assert_eq!((note.body.partition, note.body.generation), (u32::MAX, 7));
 
-        // Retired activity documents (P-ACCOUNT-LOG AL2) are refused.
-        let mut activity = note.body.clone();
-        activity.document_kind = DocumentKind::ACTIVITY;
-        activity.partition = 202607;
-        activity.generation = 1;
-        assert!(matches!(
-            AccountDocumentDescriptor::new(account_id, activity),
-            Err(DocumentError::InvalidDescriptor)
-        ));
         assert!(matches!(
             AccountDocumentDescriptor::note(account_id, 1, 0),
             Err(DocumentError::InvalidDescriptor)

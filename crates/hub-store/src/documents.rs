@@ -2057,10 +2057,6 @@ fn validate_id_body(id_body: &DocumentIdBody) -> Result<(), DocumentStoreError> 
     if id_body.document_kind == DocumentKind::ACCOUNT_CORE && id_body.partition != 0 {
         return Err(DocumentStoreError::InvalidDescriptor);
     }
-    // Activity documents held only the retired packet activity (P-ACCOUNT-LOG AL2).
-    if id_body.document_kind == DocumentKind::ACTIVITY {
-        return Err(DocumentStoreError::InvalidDescriptor);
-    }
     Ok(())
 }
 

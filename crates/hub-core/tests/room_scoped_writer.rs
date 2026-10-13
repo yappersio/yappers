@@ -373,17 +373,14 @@ fn scoped_writer_bodies_reject_unknown_version_kind_trailing_noncanonical_and_ov
     })
     .unwrap();
     assert!(decode_canonical_body::<RoomScopedWriterOpenedAction>(&unknown).is_err());
-    // Both kinds are open: any code decodes, and only the known ones are
-    // known. 4 is the retired KEYS_SEALED (refused as malformed, see
-    // `retired_keys_sealed_kind_is_malformed_not_unknown`), 5 ANCHORED since
+    // Both kinds are open: any code but a reserved one decodes, and only the
+    // known ones are known. 4 is the retired KEYS_SEALED (reserved, see
+    // `retired_keys_sealed_kind_is_reserved_and_malformed`), 5 ANCHORED since
     // P-SPACE-AUTHZ slice AZ2 and 6 KEYS_SEALED_V2 since P-KEY-BUNDLE; 7 is
     // the first unassigned code.
     let writer_kind = |code: u8| postcard::from_bytes::<RoomScopedWriterActionKind>(&[code]);
     assert!(!writer_kind(0).unwrap().is_known());
-    assert_eq!(
-        writer_kind(4).unwrap(),
-        RoomScopedWriterActionKind::KEYS_SEALED
-    );
+    assert!(writer_kind(4).is_err());
     assert_eq!(
         writer_kind(5).unwrap(),
         RoomScopedWriterActionKind::ANCHORED
@@ -576,11 +573,17 @@ fn scoped_writer_open_matches_independent_golden_vectors() {
     assert_eq!(decode_room_scoped_writer_opened(&signed).unwrap(), action);
 }
 
-/// The retired `KEYS_SEALED` kind (ADR 0055 plan slice S46a's signed
-/// exact-device grants) fails closed: its action kind reads as a malformed
-/// header, never as an unknown future kind a lane would store.
+/// The retired `KEYS_SEALED` kind 4 (ADR 0055 plan slice S46a's signed
+/// exact-device grants) is reserved and fails closed: it never decodes, so
+/// its action reads as a malformed header, never as an unknown future kind a
+/// lane would store.
 #[test]
-fn retired_keys_sealed_kind_is_malformed_not_unknown() {
+fn retired_keys_sealed_kind_is_reserved_and_malformed() {
+    assert_eq!(RoomScopedWriterActionKind::RESERVED, &[4]);
+    assert!(RoomScopedWriterActionKind::is_reserved(4));
+    for code in [1, 2, 3, 5, 6, 7] {
+        assert!(!RoomScopedWriterActionKind::is_reserved(code));
+    }
     let mut body = encode_canonical_body(&keys_sealed_v2(1)).unwrap();
     assert_eq!(body[1], 6);
     body[1] = 4;
@@ -742,8 +745,6 @@ fn keys_sealed_v2_rejects_empty_unsorted_and_zero_groups() {
     assert!(unsorted_groups.validate_shape().is_err());
 
     let mut wrong_kind = keys_sealed_v2(1);
-    wrong_kind.kind = RoomScopedWriterActionKind::KEYS_SEALED;
-    assert!(wrong_kind.validate_shape().is_err());
     wrong_kind.kind = RoomScopedWriterActionKind::OPENED;
     assert!(wrong_kind.validate_shape().is_err());
     let mut zero_epoch = keys_sealed_v2(1);

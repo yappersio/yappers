@@ -623,12 +623,27 @@ impl UnknownWireCode {
     }
 }
 
+/// Whether `code` is one of `reserved`, a registry's retired codes.
+pub(crate) const fn reserved_contains(reserved: &[u16], code: u16) -> bool {
+    let mut index = 0;
+    while index < reserved.len() {
+        if reserved[index] == code {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+/// A registry's `reserved [..]` list holds its retired codes: they never decode, and no constant
+/// may take one again (checked when the crate compiles).
 macro_rules! closed_u16_registry {
     (
         $(#[$meta:meta])*
         $name:ident {
             $($constant:ident = $code:literal),+ $(,)?
         }
+        $(reserved [$($reserved:literal),+ $(,)?])?
     ) => {
         $(#[$meta])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -636,6 +651,10 @@ macro_rules! closed_u16_registry {
 
         impl $name {
             $(pub const $constant: Self = Self($code);)+
+
+            /// Retired codes: refused like any code this registry does not hold, and never
+            /// reused.
+            pub const RESERVED: &'static [u16] = &[$($($reserved),+)?];
 
             #[must_use]
             pub const fn code(self) -> u16 {
@@ -648,7 +667,24 @@ macro_rules! closed_u16_registry {
                     _ => Err(UnknownWireCode::new(stringify!($name), code)),
                 }
             }
+
+            /// Whether `code` is a retired code of this registry.
+            #[must_use]
+            pub const fn is_reserved(code: u16) -> bool {
+                reserved_contains(Self::RESERVED, code)
+            }
         }
+
+        const _: () = {
+            let mut index = 0;
+            while index < $name::RESERVED.len() {
+                assert!(
+                    $name::from_code($name::RESERVED[index]).is_err(),
+                    "a reserved code is reused"
+                );
+                index += 1;
+            }
+        };
 
         impl Serialize for $name {
             fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -714,20 +750,24 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
-    /// Device source-chain operation registry.
+    /// Device source-chain operation registry. Code 2, the retired unscoped room genesis, is
+    /// reserved.
     DeviceOperationKind {
         DOMAIN_OPERATION = 1,
-        ROOM_GENESIS = 2,
     }
+    reserved [2]
 );
-/// An open registry (P-FORWARD-COMPAT D3): any code decodes, and the body that names one this
-/// build does not know is unknown, never malformed.
+/// An open registry (P-FORWARD-COMPAT D3): any code but a reserved one decodes, and the body that
+/// names one this build does not know is unknown, never malformed. A reserved code is a retired
+/// kind: it fails to decode (fail closed), so it is never read as a newer build's kind, and no
+/// constant may take it again (checked when the crate compiles).
 macro_rules! open_u16_registry {
     (
         $(#[$meta:meta])*
         $name:ident {
             $($constant:ident = $code:literal),+ $(,)?
         }
+        $(reserved [$($reserved:literal),+ $(,)?])?
     ) => {
         $(#[$meta])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -735,6 +775,9 @@ macro_rules! open_u16_registry {
 
         impl $name {
             $(pub const $constant: Self = Self($code);)+
+
+            /// Retired codes: they never decode and are never reused.
+            pub const RESERVED: &'static [u16] = &[$($($reserved),+)?];
 
             #[must_use]
             pub const fn code(self) -> u16 {
@@ -746,7 +789,24 @@ macro_rules! open_u16_registry {
             pub const fn is_known(self) -> bool {
                 false $(|| self.0 == $code)+
             }
+
+            /// Whether `code` is a retired code of this registry.
+            #[must_use]
+            pub const fn is_reserved(code: u16) -> bool {
+                reserved_contains(Self::RESERVED, code)
+            }
         }
+
+        const _: () = {
+            let mut index = 0;
+            while index < $name::RESERVED.len() {
+                assert!(
+                    !$name($name::RESERVED[index]).is_known(),
+                    "a reserved code is reused"
+                );
+                index += 1;
+            }
+        };
 
         impl Serialize for $name {
             fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -762,7 +822,15 @@ macro_rules! open_u16_registry {
             where
                 D: Deserializer<'de>,
             {
-                u16::deserialize(deserializer).map(Self)
+                let code = u16::deserialize(deserializer)?;
+                if Self::is_reserved(code) {
+                    return Err(de::Error::custom(concat!(
+                        "reserved ",
+                        stringify!($name),
+                        " code"
+                    )));
+                }
+                Ok(Self(code))
             }
         }
     };
@@ -792,29 +860,21 @@ open_u16_registry!(
 );
 
 open_u16_registry!(
-    /// Account-domain operation registry. Codes 10-11, the retired signed
-    /// packet activity and its retention checkpoint (P-ACCOUNT-LOG AL2), and
-    /// codes 12-14, the retired legacy room-membership navigation records
-    /// (ADR 0055 plan slice S37a, owner decision 61), are reserved and never
-    /// reused. Stored operations of a retired kind decode as unknown and the
-    /// fold ignores them. `ACCOUNT_CHECKPOINT` (P-ACCOUNT-LOG AL4) folds the
-    /// account's operations through its covered heads. An operation from a
-    /// newer device of the account may name a kind this build does not know.
+    /// Account-domain operation registry. `ACCOUNT_CHECKPOINT` (P-ACCOUNT-LOG AL4) folds the
+    /// account's operations through its covered heads. An operation from a newer device of the
+    /// account may name a kind this build does not know. Reserved, never decoded and never
+    /// reused: codes 2-9, the retired account-log contact operations (relationship events replaced
+    /// them); 10-11, the retired signed packet activity and its retention checkpoint
+    /// (P-ACCOUNT-LOG AL2); and 12-14, the retired legacy room-membership navigation records
+    /// (ADR 0055 plan slice S37a, owner decision 61).
     AccountOperationKind {
         PROFILE_SET = 1,
-        CONTACT_REQUESTED = 2,
-        CONTACT_ACCEPTED = 3,
-        REQUEST_IGNORED = 4,
-        CONTACT_BLOCKED = 5,
-        CONTACT_UNBLOCKED = 6,
-        REQUEST_WITHDRAWN = 7,
-        REQUEST_EXPIRED = 8,
-        CONTACT_REMOVED = 9,
         SPACE_DIRECTORY_JOINED = 15,
         SPACE_DIRECTORY_LEFT = 16,
         ACCOUNT_CHECKPOINT = 17,
         DEVICE_FEATURES = 18,
     }
+    reserved [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
 );
 closed_u16_registry!(
     /// Why an account's Space directory entry ended (ADR 0055 plan slice
@@ -832,15 +892,6 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
-    /// Materialized contact-state registry.
-    ReducedContactState {
-        PENDING = 1,
-        IGNORED = 2,
-        ACCEPTED = 3,
-        BLOCKED = 4,
-    }
-);
-closed_u16_registry!(
     /// relationship-lane contact-state registry.
     ContactState {
         PENDING = 1,
@@ -854,12 +905,13 @@ closed_u16_registry!(
     ScopeKind { ACCOUNT = 1 }
 );
 closed_u16_registry!(
-    /// Account-document partition registry.
+    /// Account-document partition registry. Code 3, the retired activity documents
+    /// (P-ACCOUNT-LOG AL2), is reserved.
     DocumentKind {
         ACCOUNT_CORE = 1,
         NOTE = 2,
-        ACTIVITY = 3,
     }
+    reserved [3]
 );
 closed_u16_registry!(
     /// account and relationship document descriptor registry.
@@ -919,11 +971,12 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
-    /// Authorization scope for one live-audio session.
+    /// Authorization scope for one live-audio session. Code 2, the retired legacy room audio, is
+    /// reserved.
     AudioScopeKind {
         DIRECT = 1,
-        ROOM = 2,
     }
+    reserved [2]
 );
 closed_u16_registry!(
     /// The codec of one media frame: a live-audio session's negotiated

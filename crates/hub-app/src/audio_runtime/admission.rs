@@ -76,9 +76,6 @@ pub(super) enum AdmissionPhase {
 pub(super) enum AdmissionError {
     Changed,
     Unavailable,
-    /// Room-scoped live audio fails closed until scoped voice (M12) replaces
-    /// the legacy room authority it was admitted against.
-    RoomScopeUnsupported,
 }
 
 pub(super) fn load_snapshot(
@@ -189,7 +186,6 @@ fn require_scope_authority(
 ) -> Result<(), AdmissionError> {
     match record.context.scope.kind {
         AudioScopeKind::DIRECT => require_accepted_contact(local_checkpoint, peer_account_id),
-        AudioScopeKind::ROOM => Err(AdmissionError::RoomScopeUnsupported),
         _ => Err(AdmissionError::Changed),
     }
 }

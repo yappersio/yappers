@@ -1129,9 +1129,16 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     // OWNERSHIP_TRANSFERRED since plan slice S38; 36-38 are the word filter
     // and its approvals since test round 1, T34; 39 is the first unassigned
     // code.
-    for code in [0, 17, 39, u16::MAX] {
-        assert!(RoomScopedControlKind::from_code(code).is_err());
+    for code in [0, 39, u16::MAX] {
+        assert!(matches!(
+            RoomScopedControlKind::from_code(code),
+            Err(RoomScopedControlShapeError::UnknownKind(unknown)) if unknown == code
+        ));
     }
+    assert!(matches!(
+        RoomScopedControlKind::from_code(17),
+        Err(RoomScopedControlShapeError::ReservedKind(17))
+    ));
     // 3 is MEMBER_LEFT since ADR 0055 owner decision 28.
     for code in [0, 4, u16::MAX] {
         assert!(RoomScopedDenialKind::from_code(code).is_err());
@@ -1740,23 +1747,30 @@ fn space_join_policy_set_rejects_unknown_policy_codes() {
 fn space_join_policy_set_kind_code_is_sixteen() {
     // Code 17 was still unassigned when this probe was written for S25a; it
     // was CHANNEL_KEY_EPOCH_SEALED from plan slice S27b1 until S46a retired
-    // it -- see `retired_channel_key_epoch_sealed_code_seventeen_is_refused`.
+    // it -- see `retired_channel_key_epoch_sealed_code_seventeen_is_reserved`.
     assert_eq!(RoomScopedControlKind::SPACE_JOIN_POLICY_SET.code(), 16);
     assert!(RoomScopedControlKind::from_code(16).is_ok());
 }
 
 // ADR 0055 plan slice S46a (decision 95): sealed epoch keys travel in the
-// sealer's writer lane (`KEYS_SEALED`, see `room_scoped_writer.rs`), and
+// sealer's writer lane (`KEYS_SEALED_V2`, see `room_scoped_writer.rs`), and
 // the control code that carried them before is reserved.
 
 #[test]
-fn retired_channel_key_epoch_sealed_code_seventeen_is_unknown() {
+fn retired_channel_key_epoch_sealed_code_seventeen_is_reserved() {
+    assert_eq!(RoomScopedControlKind::RESERVED, &[17]);
+    assert!(RoomScopedControlKind::is_reserved(17));
+    for code in [16, 18] {
+        assert!(!RoomScopedControlKind::is_reserved(code));
+    }
     assert!(matches!(
         RoomScopedControlKind::from_code(17),
-        Err(RoomScopedControlShapeError::UnknownKind(17))
+        Err(RoomScopedControlShapeError::ReservedKind(17))
     ));
-    // A control envelope naming 17, however well formed its body, decodes to
-    // no action: the kind is the envelope's second field, after its version.
+    assert!(postcard::from_bytes::<RoomScopedControlKind>(&[17]).is_err());
+    // A control envelope naming 17, however well formed its body, is refused
+    // as malformed, never read as a newer build's unknown action: the kind is
+    // the envelope's second field, after its version.
     let action = RoomScopedControlAction::space_join_policy_set(&RoomSpaceJoinPolicySetAction {
         version: WireVersion::new(),
         policy: RoomScopedJoinPolicy::OPEN,
@@ -1766,11 +1780,9 @@ fn retired_channel_key_epoch_sealed_code_seventeen_is_unknown() {
     let mut bytes = encode_canonical_body(&action).unwrap();
     assert_eq!(bytes[1], 16);
     bytes[1] = 17;
-    let wrapper = decode_canonical_body::<RoomScopedControlAction>(&bytes).unwrap();
-    assert!(matches!(
-        wrapper.decode(),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(17)))
-    ));
+    let decoded = decode_canonical_body::<RoomScopedControlAction>(&bytes);
+    assert!(decoded.is_err());
+    assert!(!matches!(decoded, Err(CanonicalWireError::Unknown(_))));
 }
 
 // ADR 0055 plan slice S33a, owner decision 30: roles and the system Admin

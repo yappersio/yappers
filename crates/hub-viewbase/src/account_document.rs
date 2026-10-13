@@ -87,10 +87,6 @@ impl AccountDocumentDescriptor {
         if self.body.document_kind == DocumentKind::ACCOUNT_CORE && self.body.partition != 0 {
             return Err(DocumentError::InvalidDescriptor);
         }
-        // Activity documents held only the retired packet activity (P-ACCOUNT-LOG AL2).
-        if self.body.document_kind == DocumentKind::ACTIVITY {
-            return Err(DocumentError::InvalidDescriptor);
-        }
         let derived =
             derive_document_id(&self.body).map_err(|_| DocumentError::InvalidDescriptor)?;
         if derived != self.document_id {

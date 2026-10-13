@@ -216,12 +216,6 @@ impl AccountOperationPayload {
         let bytes = self.operation_body.as_slice();
         let valid = if self.operation_kind == AccountOperationKind::PROFILE_SET {
             decode_canonical_body::<ProfileSet>(bytes).map(|_| ())
-        } else if (2..=9).contains(&self.operation_kind.code()) {
-            // The retired account-log contact operations (relationship events replaced them)
-            // are refused, never read as a newer build's unknown kind.
-            return Err(CanonicalShapeError::new(
-                "retired account contact operation kind",
-            ));
         } else if self.operation_kind == AccountOperationKind::SPACE_DIRECTORY_JOINED {
             decode_canonical_body::<SpaceDirectoryJoined>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::SPACE_DIRECTORY_LEFT {

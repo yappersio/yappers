@@ -124,13 +124,6 @@ impl AudioScope {
             .map_err(|_| AudioControlShapeError::InvalidScope)?;
         match (self.kind, self.room_id, self.room_authority) {
             (AudioScopeKind::DIRECT, None, None) => Ok(()),
-            (AudioScopeKind::ROOM, Some(room_id), Some(authority))
-                if !is_zero(room_id.as_bytes()) =>
-            {
-                authority
-                    .validate_shape()
-                    .map_err(|_| AudioControlShapeError::InvalidScope)
-            }
             _ => Err(AudioControlShapeError::InvalidScope),
         }
     }

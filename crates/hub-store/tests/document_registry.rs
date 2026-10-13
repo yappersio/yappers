@@ -138,18 +138,6 @@ fn descriptor_scope_id_and_generation_fail_closed() {
         Err(DocumentStoreError::InvalidDescriptor)
     ));
 
-    let activity = DocumentIdBody {
-        version: WireVersion::new(),
-        scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
-        document_kind: DocumentKind::ACTIVITY,
-        partition: 202607,
-        generation: 0,
-    };
-    assert!(matches!(
-        DocumentDescriptor::new(account_id, activity),
-        Err(DocumentStoreError::InvalidDescriptor)
-    ));
-
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let valid = descriptor(1, 9);
@@ -164,16 +152,8 @@ fn descriptor_scope_id_and_generation_fail_closed() {
 }
 
 #[test]
-fn retired_activity_documents_are_refused() {
+fn note_partition_and_generation_stay_opaque() {
     let account_id = AccountId::from_bytes([12; 32]);
-    // Activity documents held only the retired packet activity (P-ACCOUNT-LOG AL2).
-    for (partition, generation) in [(200001, 1), (202607, 1), (202607, 2), (0, 1)] {
-        assert!(matches!(
-            descriptor_for(account_id, DocumentKind::ACTIVITY, partition, generation),
-            Err(DocumentStoreError::InvalidDescriptor)
-        ));
-    }
-
     let rotated_note = descriptor_for(account_id, DocumentKind::NOTE, u32::MAX, u32::MAX)
         .expect("note partition and generation stay opaque");
     assert_eq!(rotated_note.id_body.partition, u32::MAX);

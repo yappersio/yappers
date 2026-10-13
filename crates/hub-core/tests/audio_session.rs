@@ -11,10 +11,7 @@ use hub_core::{
     },
     codec::{CanonicalBody, decode_wire_frame, encode_canonical_body, encode_wire_frame},
     domains::{IdentifierDomain, SignatureDomain},
-    ids::{
-        AccountId, AudioSessionId, DeviceId, IrohEndpointId, ManifestId, PacketId, RoomId,
-        RoomOperationId,
-    },
+    ids::{AccountId, AudioSessionId, DeviceId, IrohEndpointId, ManifestId, PacketId},
     limits::{
         AUDIO_CHANNELS, AUDIO_FRAME_DURATION_MS, AUDIO_JITTER_BUFFER_FRAMES, AUDIO_MAX_BITRATE_BPS,
         AUDIO_MAX_DURATION_MS, AUDIO_MIN_BITRATE_BPS, AUDIO_RECEIVER_REPORT_FRAMES,
@@ -22,7 +19,6 @@ use hub_core::{
         AUDIO_RECEIVER_REPORT_JITTER_US, AUDIO_SAMPLE_RATE_HZ, AUDIO_SESSION_BODY_BYTES,
     },
     message::MessageType,
-    room_operation::RoomAuthorityReference,
     wire::{
         AudioAdmissionSecret, AudioSessionExporterDigest, AudioSessionNonce,
         AudioSessionTranscriptId, Ed25519PublicKey, Ed25519Signature, WireVersion,
@@ -156,15 +152,6 @@ fn exact_validation_rejects_replay_identity_scope_and_transport_substitution() {
         expected,
         exporter,
         AudioSessionShapeError::ManifestMismatch,
-    );
-
-    let mut expected = parameters();
-    expected.context.scope = room_scope(0x55);
-    assert_exact_error(
-        value,
-        expected,
-        exporter,
-        AudioSessionShapeError::ScopeMismatch,
     );
 
     let mut expected = parameters();
@@ -465,17 +452,6 @@ fn context() -> AudioSessionContext {
         min_bitrate_bps: AUDIO_MIN_BITRATE_BPS,
         max_bitrate_bps: AUDIO_MAX_BITRATE_BPS,
         max_duration_ms: AUDIO_MAX_DURATION_MS,
-    }
-}
-
-fn room_scope(byte: u8) -> AudioScope {
-    AudioScope {
-        kind: AudioScopeKind::ROOM,
-        room_id: Some(RoomId::from_bytes([byte; 32])),
-        room_authority: Some(RoomAuthorityReference {
-            epoch: 1,
-            governance_operation_id: Some(RoomOperationId::from_bytes([byte + 1; 32])),
-        }),
     }
 }
 
