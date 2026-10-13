@@ -116,6 +116,9 @@ impl<'store> DeliveryUseCases<'store> {
 
     /// Completes the send request `completes` names in the same write when
     /// given (FE-02, `hub_store::OutboxRepository::enqueue_new_text_message_completing_send`).
+    /// `carry_to_siblings` notes the change's sibling carrier intent in that write
+    /// (P-SIBLING-MAILBOX-CARRIER): true while the current own manifest lists
+    /// another active device.
     #[allow(clippy::too_many_arguments)]
     pub fn enqueue_new_text_message_with_payload_source_at_governance_frontier<E, F>(
         &self,
@@ -126,6 +129,7 @@ impl<'store> DeliveryUseCases<'store> {
         plaintext: &[u8],
         admitted_at_ms: u64,
         completes: Option<hub_store::PendingSendRequest>,
+        carry_to_siblings: bool,
         entropy: &mut E,
         build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
@@ -143,8 +147,7 @@ impl<'store> DeliveryUseCases<'store> {
                 plaintext,
                 admitted_at_ms,
                 completes,
-                // P-SIBLING-MAILBOX-CARRIER SC4 passes the current-sibling flag here.
-                false,
+                carry_to_siblings,
                 entropy,
                 build,
             )

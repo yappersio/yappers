@@ -180,6 +180,12 @@ impl<'app> FriendPacketAuthoring<'app> {
                 | DIRECT_MESSAGE_REACTION_CONTENT_TYPE
         );
         let deletes_dm = content_type.as_str() == DIRECT_MESSAGE_DELETE_CONTENT_TYPE;
+        // P-SIBLING-MAILBOX-CARRIER: an archived change also owes the siblings a mailbox copy.
+        let carry_to_siblings = crate::dm_history::has_other_active_device(
+            &local.manifest,
+            device.device_id(),
+            device.generation(),
+        );
         let build = |allocation: hub_store::OutboxAllocation, entropy: &mut E| {
             let envelope = encrypt_packet_for_devices(
                 device,
@@ -223,6 +229,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                 payload,
                 created_at_ms,
                 completes,
+                carry_to_siblings,
                 entropy,
                 build,
             )

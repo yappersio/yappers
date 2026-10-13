@@ -650,6 +650,9 @@ pub struct HubApp {
     /// DM voice calls and the one-call slot (`docs/design/dm-calls.md`).
     dm_calls: dm_call::DmCallRuntime,
     dm_history_sessions: dm_history::SessionAdmission,
+    /// P-SIBLING-MAILBOX-CARRIER: per sibling, how far it holds this device's DM history log, as
+    /// live sessions prove; the carrier slots a mailbox copy only to the siblings that lack a row.
+    dm_sibling_confirmations: dm_history::SiblingConfirmations,
     /// Bumped when a sibling of the local account showed it holds account state this device
     /// can only take by pulling (`HubApp::wake_account_sync_from_sibling`); the account sync
     /// runtime pulls from every sibling at once. A counter on a watch channel, so a burst
@@ -806,6 +809,7 @@ impl HubApp {
             scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
             dm_calls: dm_call::DmCallRuntime::default(),
             dm_history_sessions: dm_history::SessionAdmission::default(),
+            dm_sibling_confirmations: dm_history::SiblingConfirmations::default(),
             account_sync_wakes: tokio::sync::watch::Sender::new(0),
             screen_share_runtime: audio_runtime::ScreenShareRuntime::default(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
