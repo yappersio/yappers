@@ -523,7 +523,6 @@ impl NetworkCondition {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DesktopNetworkFailure {
     AccountStateUnavailable,
-    ContentStorage,
     EmbeddedMailboxConfig,
     EmbeddedMailboxService,
     EmbeddedMailboxRoute,
@@ -544,7 +543,6 @@ impl DesktopNetworkFailure {
     const fn as_code(self) -> &'static str {
         match self {
             Self::AccountStateUnavailable => "account_state_unavailable",
-            Self::ContentStorage => "content_storage",
             Self::EmbeddedMailboxConfig => "embedded_mailbox_config",
             Self::EmbeddedMailboxService => "embedded_mailbox_service",
             Self::EmbeddedMailboxRoute => "embedded_mailbox_route",
