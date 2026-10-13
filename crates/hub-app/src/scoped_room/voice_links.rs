@@ -603,12 +603,14 @@ pub(crate) fn voice_link_capacity(app: &HubApp) -> VoiceLinkCapacity {
 /// Takes the account's voice link transport: `dialer` dials from its
 /// endpoint, and every link its router admits arrives on `inbound`, which
 /// one task drains for as long as the router lives. A later transport
-/// replaces this one; the dialer is forgotten once its router is gone.
+/// replaces this one; the dialer is forgotten by
+/// [`detach_voice_link_transport`] with the number returned here, or once
+/// its router is gone.
 pub(crate) fn attach_voice_link_transport(
     app: &Arc<HubApp>,
     dialer: Arc<dyn VoiceLinkDialer>,
     inbound: mpsc::Receiver<InboundVoiceLink>,
-) {
+) -> u64 {
     let transport = {
         let mut state = app.scoped_voice_links.state();
         state.transports = state.transports.saturating_add(1);
@@ -616,6 +618,26 @@ pub(crate) fn attach_voice_link_transport(
         state.transports
     };
     tokio::spawn(drain_inbound(Arc::downgrade(app), transport, inbound));
+    transport
+}
+
+/// Forgets the dialer attached as `transport`, and with it the clone of its
+/// endpoint it holds, so the network that stops the endpoint lets go of it
+/// at once; nothing once another transport replaced it.
+pub(crate) fn detach_voice_link_transport(app: &HubApp, transport: u64) {
+    let detached = {
+        let mut state = app.scoped_voice_links.state();
+        if state
+            .transport
+            .as_ref()
+            .is_some_and(|(attached, _)| *attached == transport)
+        {
+            state.transport.take()
+        } else {
+            None
+        }
+    };
+    drop(detached);
 }
 
 /// Stops the attached media's voice session with every link, and tells the
@@ -670,14 +692,7 @@ async fn drain_inbound(
     }
     drop(answering);
     if let Some(app) = app.upgrade() {
-        let mut state = app.scoped_voice_links.state();
-        if state
-            .transport
-            .as_ref()
-            .is_some_and(|(attached, _)| *attached == transport)
-        {
-            state.transport = None;
-        }
+        detach_voice_link_transport(&app, transport);
     }
 }
 

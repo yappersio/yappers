@@ -31,8 +31,9 @@ const MAX_DIAL_KEYS_PER_SOURCE: usize = 4;
 
 /// The connections a client, its clones and every client handed the same
 /// pool reuse. A connection leaves the pool once a request on it failed, once
-/// it closed, or once it idled [`MAX_REUSE_IDLE`] with no request in flight,
-/// when the pool closes it.
+/// it closed, once it idled [`MAX_REUSE_IDLE`] with no request in flight,
+/// when the pool closes it, or once the network running its local endpoint
+/// stops ([`Self::close_from`]).
 #[derive(Clone, Debug)]
 pub struct ConnectionPool(Arc<PoolState>);
 
@@ -142,6 +143,21 @@ impl ConnectionPool {
         self.0.lock()
     }
 
+    /// Closes and lets go of every pooled connection the local endpoint `local` dialed, for the
+    /// network that stops it: a connection keeps its endpoint's sockets bound for as long as it
+    /// is held, so a pooled one would keep a pinned port from the next start for up to the quiet
+    /// period. A request still in flight holds its connection until it ends.
+    pub fn close_from(&self, local: IrohEndpointId) {
+        let closed: Vec<PooledConnection> = self
+            .lock()
+            .extract_if(|key, _| key.0 == local)
+            .map(|(_, entry)| entry)
+            .collect();
+        for entry in closed {
+            entry.connection.close(0u8.into(), b"stopped");
+        }
+    }
+
     /// The registry holds at most eight active keys, four per authenticated
     /// local source. Waiting futures own weak-registry slots and are cancelled
     /// normally by the caller's existing absolute connect deadline.
@@ -214,7 +230,9 @@ impl ConnectionPool {
 
     /// Pools a new connection carrying one request, dropping the least
     /// recently used one past [`MAX_POOLED_CONNECTIONS`], and closes it once
-    /// it idles.
+    /// it idles. A connection already closed, as one whose endpoint stopped
+    /// while it was dialed ([`Self::close_from`]), carries the request
+    /// unpooled.
     pub(crate) fn insert(
         &self,
         local: IrohEndpointId,
@@ -224,6 +242,15 @@ impl ConnectionPool {
         let key = (local, connection.remote_id(), protocol);
         let leased = Arc::clone(&connection);
         let typing_sequence = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        if connection.is_closed() {
+            return PooledRequest {
+                pool: self.clone(),
+                key,
+                connection: leased,
+                typing_sequence,
+                succeeded: false,
+            };
+        }
         let watched = Arc::downgrade(&connection);
         {
             let mut pooled = self.lock();

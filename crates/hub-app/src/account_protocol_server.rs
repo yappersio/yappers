@@ -67,6 +67,10 @@ pub struct AccountProtocolServer {
     /// (`crate::dm_call`): first thing at shutdown, so no clone of the
     /// endpoint outlives it and the next start binds the same port.
     dm_call_network: DmCallNetwork,
+    /// The number the router's voice link transport is attached under
+    /// (`crate::scoped_room::attach_voice_link_transport`), detached at
+    /// shutdown for the same reason as `dm_call_network`.
+    voice_link_transport: u64,
     dm_typing: crate::dm_typing::DmTypingRuntime,
 }
 
@@ -404,9 +408,9 @@ impl AccountProtocolServer {
                 return Err(error.into());
             }
         };
-        // Drained for as long as the router lives: its end closes the
-        // receiver, which forgets this dialer.
-        crate::scoped_room::attach_voice_link_transport(
+        // Drained for as long as the router lives; the shutdown forgets this
+        // dialer before the router ends.
+        let voice_link_transport = crate::scoped_room::attach_voice_link_transport(
             &app,
             Arc::new(voice_link_dialer),
             voice_link_receiver,
@@ -446,6 +450,7 @@ impl AccountProtocolServer {
                 recovery,
                 friend_recovery,
                 dm_call_network,
+                voice_link_transport,
                 dm_typing,
             },
             content_runtime,
@@ -566,12 +571,16 @@ impl AccountProtocolServer {
             discovery.shutdown().await;
         }
         // The call in progress ends while the network still carries it, and
-        // DM calls let go of the endpoint before it closes.
+        // DM calls and voice links let go of the endpoint before it closes.
         drop(self.dm_call_network);
-        self.router
-            .shutdown()
-            .await
-            .map_err(|_| AccountProtocolServerError::RouterShutdown)
+        crate::scoped_room::detach_voice_link_transport(&self.app, self.voice_link_transport);
+        let endpoint_id = self.router.endpoint().id();
+        let stopped = self.router.shutdown().await;
+        // A connection holds its endpoint's sockets for as long as it is
+        // held: the friend-packet connections this endpoint pooled, closed
+        // with it, go now, so the next start binds the same port.
+        self.app.friend_packet_connections.close_from(endpoint_id);
+        stopped.map_err(|_| AccountProtocolServerError::RouterShutdown)
     }
 }
 

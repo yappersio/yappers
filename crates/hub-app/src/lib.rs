@@ -623,7 +623,8 @@ pub struct HubApp {
     account_restore: account_restore::AccountRestoreState,
     friend_recovery_hints: account_restore::friends::FriendRecoveryHints,
     /// A-12: the friend packet connections every delivery attempt reuses, one
-    /// per peer device while a conversation is active.
+    /// per peer device while a conversation is active; the network that stops
+    /// their endpoint closes them (`AccountProtocolServer::shutdown`).
     friend_packet_connections: hub_net::ConnectionPool,
     dm_typing: Arc<dm_typing::DmTypingRegistry>,
     content_lifecycle: Arc<content_lifecycle::ContentLifecycle>,
