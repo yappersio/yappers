@@ -919,57 +919,6 @@ fn malformed_reaction_pending_stays_byte_exact_and_its_target_admits() {
     );
 }
 
-#[test]
-fn legacy_v1_reaction_remains_readable_and_next_winner_is_local_v2() {
-    let (_dir, store, device, account, peer, target) = fixture();
-    let row = prepared(
-        &store, &device, account, peer, target, peer, "👍", true, 100, 9,
-    );
-    assert_eq!(apply(&store, &row), ReactionOutcome::Applied);
-    let read_tx = store.database().begin_read().unwrap();
-    let table = read_tx
-        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
-        .unwrap();
-    let key = {
-        let (key, _) = table.iter().unwrap().next().unwrap().unwrap();
-        key.value().to_vec()
-    };
-    drop(table);
-    drop(read_tx);
-    let legacy = super::super::reactions::legacy_v1_test_row(&device, &row, &mut TestEntropy(91));
-    assert_eq!(&legacy[..2], &1_u16.to_be_bytes());
-    let write = store.database().begin_write().unwrap();
-    write
-        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
-        .unwrap()
-        .insert(key.as_slice(), legacy.as_slice())
-        .unwrap();
-    write.commit().unwrap();
-    assert!(
-        open_reaction(
-            &device,
-            &read(&store, &device, account, peer, target, peer, "👍").unwrap()
-        )
-        .unwrap()
-        .present
-    );
-    let next = prepared(
-        &store, &device, account, peer, target, peer, "👍", false, 101, 10,
-    );
-    assert_eq!(apply(&store, &next), ReactionOutcome::Applied);
-    let read_tx = store.database().begin_read().unwrap();
-    assert_eq!(
-        &read_tx
-            .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
-            .unwrap()
-            .get(key.as_slice())
-            .unwrap()
-            .unwrap()
-            .value()[..2],
-        &2_u16.to_be_bytes()
-    );
-}
-
 fn malformed_pending_source(
     store: &Store,
     account: AccountId,

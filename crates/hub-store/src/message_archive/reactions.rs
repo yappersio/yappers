@@ -11,9 +11,9 @@ use super::{
 use crate::{Store, StoreError, schema};
 use hub_core::{
     channel_reaction::ChannelReactionEmoji,
-    codec::{CanonicalBody, decode_canonical_body},
+    codec::CanonicalBody,
     direct_message::DirectMessageReaction,
-    ids::{AccountId, DeliveryId, DeviceId, PacketId},
+    ids::{AccountId, DeliveryId, DeviceId},
     limits::ALLOWED_CLOCK_SKEW_MS,
 };
 use hub_crypto::local_message::{
@@ -21,9 +21,8 @@ use hub_crypto::local_message::{
     local_reaction_emoji_index, open_local_reaction, seal_local_reaction,
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropySource, LocalMessageBinding, LocalMessageDirection,
-    MAX_LOCAL_MESSAGE_BYTES, MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLocalMessage,
-    open_local_message_body,
+    DeviceKeyBundle, EntropySource, LocalMessageDirection, MAX_LOCAL_MESSAGE_BYTES,
+    MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLocalMessage,
 };
 use redb::{ReadableDatabase, ReadableTable};
 
@@ -34,7 +33,8 @@ const KEY_BYTES: usize = GROUP_BYTES + 32;
 const MAX_TARGET_ROWS: usize = MAX_EMOJI * 2;
 const MAX_REACTION_SEALED_BYTES: usize = <DirectMessageReaction as CanonicalBody>::MAX_BODY_BYTES
     + (MAX_SEALED_LOCAL_MESSAGE_BYTES - MAX_LOCAL_MESSAGE_BYTES);
-const BINDING_SEQ: u64 = u64::MAX - 1;
+/// The stored reaction row's format: its seal is bound by a local reaction seal id.
+const REACTION_ROW_VERSION: u16 = 2;
 const CHECKSUM_CONTEXT: &str = "hub.message-archive-reaction.v1";
 pub(super) const MAX_REACTION_VALUE_BYTES: usize =
     2 + 32 + 4 + 1 + 16 + 32 + 8 + 8 + 4 + MAX_REACTION_SEALED_BYTES + CHECKSUM_BYTES;
@@ -46,12 +46,6 @@ pub(super) struct ReactionChange<'a> {
     pub delivery: DeliveryId,
     pub reacted_at_ms: u64,
     pub body: &'a DirectMessageReaction,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StoredReactionBinding {
-    LegacyPacket(PacketId),
-    Local(LocalReactionSealId),
 }
 
 #[derive(Clone)]
@@ -66,7 +60,7 @@ pub(crate) struct PreparedReaction {
     generation: u32,
     direction: LocalMessageDirection,
     delivery: DeliveryId,
-    binding: StoredReactionBinding,
+    binding: LocalReactionSealId,
     reacted_at_ms: u64,
     admitted_at_ms: u64,
     present: bool,
@@ -144,7 +138,7 @@ pub(super) fn prepare_reaction(
         generation: device.generation(),
         direction,
         delivery: change.delivery,
-        binding: StoredReactionBinding::Local(binding.identifier()),
+        binding: binding.identifier(),
         reacted_at_ms,
         admitted_at_ms,
         present: change.body.present,
@@ -385,39 +379,20 @@ fn open_wrapper(
     if device.device_id() != row.device || device.generation() != row.generation {
         return Err(MessageArchiveStoreError::WrongDevice);
     }
-    match row.binding {
-        StoredReactionBinding::LegacyPacket(packet) => {
-            let binding = LocalMessageBinding::new(
-                device,
-                account,
-                peer,
-                row.direction,
-                row.delivery,
-                packet,
-                row.reacted_at_ms,
-                row.admitted_at_ms,
-                BINDING_SEQ,
-            );
-            let bytes = open_local_message_body(device, &binding, &row.sealed)?;
-            decode_canonical_body(&bytes).map_err(|_| MessageArchiveStoreError::InvalidRecord)
-        }
-        StoredReactionBinding::Local(id) => {
-            let binding = LocalReactionSealBinding::from_stored(
-                device,
-                LocalReactionSealScope {
-                    account,
-                    peer,
-                    reactor,
-                    target,
-                    delivery: row.delivery,
-                    reacted_at_ms: row.reacted_at_ms,
-                    admitted_at_ms: row.admitted_at_ms,
-                },
-                id,
-            )?;
-            open_local_reaction(device, &binding, &row.sealed).map_err(Into::into)
-        }
-    }
+    let binding = LocalReactionSealBinding::from_stored(
+        device,
+        LocalReactionSealScope {
+            account,
+            peer,
+            reactor,
+            target,
+            delivery: row.delivery,
+            reacted_at_ms: row.reacted_at_ms,
+            admitted_at_ms: row.admitted_at_ms,
+        },
+        row.binding,
+    )?;
+    open_local_reaction(device, &binding, &row.sealed).map_err(Into::into)
 }
 
 fn stored_index(key: &[u8]) -> Result<&[u8; 32], MessageArchiveStoreError> {
@@ -435,16 +410,12 @@ fn encode(row: &PreparedReaction) -> Result<Vec<u8>, MessageArchiveStoreError> {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     let mut bytes = Vec::new();
-    let (version, binding) = match row.binding {
-        StoredReactionBinding::LegacyPacket(packet) => (1_u16, *packet.as_bytes()),
-        StoredReactionBinding::Local(id) => (2_u16, *id.as_bytes()),
-    };
-    bytes.extend_from_slice(&version.to_be_bytes());
+    bytes.extend_from_slice(&REACTION_ROW_VERSION.to_be_bytes());
     bytes.extend_from_slice(row.device.as_bytes());
     bytes.extend_from_slice(&row.generation.to_be_bytes());
     bytes.push(direction_code(row.direction));
     bytes.extend_from_slice(row.delivery.as_bytes());
-    bytes.extend_from_slice(&binding);
+    bytes.extend_from_slice(row.binding.as_bytes());
     bytes.extend_from_slice(&row.reacted_at_ms.to_be_bytes());
     bytes.extend_from_slice(&row.admitted_at_ms.to_be_bytes());
     bytes.extend_from_slice(&(sealed.len() as u32).to_be_bytes());
@@ -459,7 +430,7 @@ struct ReactionWrapper {
     generation: u32,
     direction: LocalMessageDirection,
     delivery: DeliveryId,
-    binding: StoredReactionBinding,
+    binding: LocalReactionSealId,
     reacted_at_ms: u64,
     admitted_at_ms: u64,
     sealed: SealedLocalMessage,
@@ -481,7 +452,7 @@ fn decode_wrapper(
     }
     let mut reader = SliceReader::new(&encoded[..body_len]);
     let version = reader.u16()?;
-    if version != 1 && version != 2 {
+    if version != REACTION_ROW_VERSION {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     let device = DeviceId::from_bytes(reader.array()?);
@@ -489,11 +460,7 @@ fn decode_wrapper(
     let direction = decode_direction(reader.u8()?)?;
     let delivery = DeliveryId::from_bytes(reader.array()?);
     let stored_binding: [u8; 32] = reader.array()?;
-    let binding = if version == 1 {
-        StoredReactionBinding::LegacyPacket(PacketId::from_bytes(stored_binding))
-    } else {
-        StoredReactionBinding::Local(LocalReactionSealId::from_stored_bytes(stored_binding)?)
-    };
+    let binding = LocalReactionSealId::from_stored_bytes(stored_binding)?;
     let reacted_at_ms = reader.u64()?;
     let admitted_at_ms = reader.u64()?;
     let length = reader.u32()? as usize;
@@ -810,37 +777,6 @@ pub(super) fn queue_reaction_in_write(
     }
     super::changes::insert_pending_reaction_in_write(write, PendingReaction::from_prepared(row)?)?;
     Ok(ReactionOutcome::MissingTarget)
-}
-
-#[cfg(test)]
-pub(super) fn legacy_v1_test_row(
-    device: &DeviceKeyBundle,
-    row: &PreparedReaction,
-    entropy: &mut impl EntropySource,
-) -> Vec<u8> {
-    let body = open_reaction(device, row).unwrap();
-    let mut legacy = row.clone();
-    let packet = PacketId::from_bytes([91; 32]);
-    legacy.binding = StoredReactionBinding::LegacyPacket(packet);
-    let binding = LocalMessageBinding::new(
-        device,
-        row.account,
-        row.peer,
-        row.direction,
-        row.delivery,
-        packet,
-        row.reacted_at_ms,
-        row.admitted_at_ms,
-        BINDING_SEQ,
-    );
-    legacy.sealed = hub_crypto::seal_local_message_body(
-        device,
-        &binding,
-        &hub_core::codec::encode_canonical_body(&body).unwrap(),
-        entropy,
-    )
-    .unwrap();
-    encode(&legacy).unwrap()
 }
 
 struct PreparedReactionGroup {
