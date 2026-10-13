@@ -359,6 +359,13 @@ pub(crate) const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
 // write that changes a row the evidence loader reads (see `account_evidence`).
 pub(crate) const ACCOUNT_EVIDENCE_REVISION: TableDefinition<&[u8], u64> =
     TableDefinition::new("account_evidence_revision");
+// MEDIUM-4: per account, the peers its last published account view shows Accepted, kept while
+// only relationship peers' own evidence changes, and the pairs whose evidence changed since
+// (see `account_evidence`).
+pub(crate) const ACCOUNT_VIEW_ACCEPTED_CONTACTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_view_accepted_contacts");
+pub(crate) const ACCOUNT_VIEW_TOUCHED_PAIRS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_view_touched_pairs");
 pub(crate) const PEER_GOVERNANCE_EVIDENCE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_evidence");
 pub(crate) const PEER_GOVERNANCE_FRONTIER: TableDefinition<&[u8], &[u8]> =
@@ -573,7 +580,7 @@ pub(crate) const DM_SIBLING_CARRIER: TableDefinition<&[u8], &[u8]> =
 pub(crate) const DM_SIBLING_CARRIER_ORDER: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("dm_sibling_carrier_order");
 
-pub(crate) const TABLE_NAMES: [&str; 220] = [
+pub(crate) const TABLE_NAMES: [&str; 222] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -794,6 +801,8 @@ pub(crate) const TABLE_NAMES: [&str; 220] = [
     "pending_send_receipts",
     "dm_sibling_carrier",
     "dm_sibling_carrier_order",
+    "account_view_accepted_contacts",
+    "account_view_touched_pairs",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

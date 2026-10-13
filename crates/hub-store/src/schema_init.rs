@@ -139,6 +139,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::PROFILE_SEARCH_INDEX)?;
     write.open_table(schema::LOCAL_PACKET_ACTIVITY)?;
     write.open_table(schema::ACCOUNT_EVIDENCE_REVISION)?;
+    write.open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?;
+    write.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?;
     write.open_table(schema::DEVICE_ROUTES)?;
     write.open_table(schema::HUB_CARDS)?;
     write.open_table(schema::LOCAL_MAILBOX_ROUTES)?;

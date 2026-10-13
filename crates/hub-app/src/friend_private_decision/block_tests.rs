@@ -1545,3 +1545,92 @@ async fn removing_a_friend_waits_for_a_publication_staged_after_its_check() {
     assert_eq!(contact_state(&alice, carol.account_id), None);
     assert_eq!(contact_state(&alice, bob.account_id), None);
 }
+
+/// `local`'s request to refresh `peer`'s governance, told apart by `nonce`.
+fn refresh_request(
+    local: &LocalAccount,
+    peer: &LocalAccount,
+    nonce: u8,
+) -> hub_core::peer_governance_exchange::PeerGovernanceRequest {
+    let target = peer.authority.manifest();
+    local
+        .device
+        .sign_peer_governance_request(
+            hub_core::peer_governance_exchange::PeerGovernanceRequestUnsigned {
+                version: WireVersion::new(),
+                local_account: local.account_id,
+                peer_account: peer.account_id,
+                target_manifest_id: target.manifest_id,
+                target_governance_op_ids: hub_core::bounded::BoundedVec::new(
+                    target.id_body.governance_heads.as_slice().to_vec(),
+                )
+                .unwrap(),
+                requester_device_id: local.device.device_id(),
+                requester_device_generation: local.device.generation(),
+                requester_manifest_id: local.authority.manifest().manifest_id,
+                initiator_endpoint_id: IrohEndpointId::from_bytes([nonce; 32]),
+                responder_endpoint_id: IrohEndpointId::from_bytes([214; 32]),
+                request_nonce: hub_core::wire::PeerGovernanceRequestNonce::from_bytes([nonce; 32]),
+                limit: 512,
+            },
+        )
+        .unwrap()
+}
+
+/// MEDIUM-4: Alice's last published view holds Bob and Carol as friends. A burst of refreshes of
+/// Carol's governance -- each begun and abandoned, as after a network restart -- writes Carol's
+/// evidence alone: Alice's view stays stale and none is published, and Bob stays Accepted by the
+/// published view while Carol, whose pair the burst touched, does not. Bob's removal reaching
+/// Alice, its publication still in flight, ends that for Bob too.
+#[tokio::test]
+async fn a_published_friend_stands_through_other_peers_evidence_until_removed() {
+    let alice = local_account(ALICE_WORDS, "medium4-alice", 31).await;
+    let bob = local_account(BOB_WORDS, "medium4-bob", 61).await;
+    let carol = local_account(CAROL_WORDS, "medium4-carol", 91).await;
+    befriend(&alice, &bob, 1_200, 90);
+    befriend(&alice, &carol, 1_600, 120);
+    let published = |peer| {
+        alice
+            .app
+            .store()
+            .account_views()
+            .accepted_contact_since_published(alice.account_id, peer)
+            .unwrap()
+    };
+    assert!(published(bob.account_id));
+    assert!(published(carol.account_id));
+
+    let refreshes = alice.app.store().peer_governance_refresh();
+    for nonce in 1..=16 {
+        let request = refresh_request(&alice, &carol, nonce);
+        refreshes.begin(request.clone()).unwrap();
+        assert!(
+            refreshes
+                .abort(alice.account_id, carol.account_id, request.request_id)
+                .unwrap()
+        );
+        assert!(
+            alice
+                .app
+                .store()
+                .account_views()
+                .load_current_checkpoint(alice.account_id)
+                .unwrap()
+                .is_none(),
+            "Carol's evidence left the view stale"
+        );
+        assert!(published(bob.account_id), "Bob stays Accepted");
+        assert!(!published(carol.account_id), "Carol's pair was touched");
+    }
+
+    let removal = bob
+        .app
+        .friend_private_decisions()
+        .remove_friend(&bob.device, alice.account_id, 3_000)
+        .unwrap()
+        .remove(0);
+    let decision = FriendControlBody::Decision(removal.decision);
+    let authority = finalized_authority(decision.authority(), &removal.authority_plan);
+    receive_held(&alice, decision, &authority);
+    assert!(!published(bob.account_id), "Bob's removal ended it");
+}

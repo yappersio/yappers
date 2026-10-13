@@ -620,7 +620,35 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
             ));
         }
     }
+    for entry in read
+        .open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?
+        .iter()?
+    {
+        let (key, value) = entry?;
+        if !valid_accepted_contacts_row(key.value(), value.value()) {
+            return Err(StoreError::Corrupt("accepted-contact record is invalid"));
+        }
+    }
+    for entry in read
+        .open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?
+        .iter()?
+    {
+        let (key, value) = entry?;
+        if !valid_touched_pair_row(key.value(), value.value()) {
+            return Err(StoreError::Corrupt("touched relationship pair is invalid"));
+        }
+    }
     Ok(())
+}
+
+/// MEDIUM-4: an accepted-contact record keyed by its account.
+fn valid_accepted_contacts_row(key: &[u8], value: &[u8]) -> bool {
+    key.len() == AccountId::BYTE_LEN && crate::account_evidence::valid_accepted_contacts(value)
+}
+
+/// MEDIUM-4: a touched pair, keyed by its local account and peer, with no value.
+fn valid_touched_pair_row(key: &[u8], value: &[u8]) -> bool {
+    key.len() == 2 * AccountId::BYTE_LEN && value.is_empty()
 }
 
 /// A checkpoint row that decodes, passes its integrity check and names its key's account.
@@ -637,8 +665,10 @@ fn valid_checkpoint_row(key: &[u8], value: &[u8]) -> bool {
 
 /// The repair after a failed [`audit`] (R-STORE-3): a checkpoint is derived from the account's
 /// sources, so every checkpoint row that fails the audit's row checks is dropped, and the next
-/// read of its view rebuilds it. A revision row whose key names no account is dropped too.
-/// Valid accounts are untouched.
+/// read of its view rebuilds it. A revision row whose key names no account is dropped too, and
+/// so is an invalid accepted-contact record or touched pair (MEDIUM-4), with the accepted-contact
+/// record of every account whose checkpoint was dropped: the next published view records it
+/// again. Valid accounts are untouched.
 pub(crate) fn drop_invalid_checkpoints(database: &redb::Database) -> Result<(), StoreError> {
     // Picked and deleted in one write transaction, so a checkpoint published meanwhile is
     // judged as it is when deleted (R-STORE-9).
@@ -660,7 +690,31 @@ pub(crate) fn drop_invalid_checkpoints(database: &redb::Database) -> Result<(), 
             stale_revisions.push(key.value().to_vec());
         }
     }
-    if stale_checkpoints.is_empty() && stale_revisions.is_empty() {
+    let mut stale_accepted = stale_checkpoints.clone();
+    for entry in write
+        .open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?
+        .iter()?
+    {
+        let (key, value) = entry?;
+        if !valid_accepted_contacts_row(key.value(), value.value()) {
+            stale_accepted.push(key.value().to_vec());
+        }
+    }
+    let mut stale_pairs = Vec::new();
+    for entry in write
+        .open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?
+        .iter()?
+    {
+        let (key, value) = entry?;
+        if !valid_touched_pair_row(key.value(), value.value()) {
+            stale_pairs.push(key.value().to_vec());
+        }
+    }
+    if stale_checkpoints.is_empty()
+        && stale_revisions.is_empty()
+        && stale_accepted.is_empty()
+        && stale_pairs.is_empty()
+    {
         write.abort()?;
         return Ok(());
     }
@@ -672,6 +726,14 @@ pub(crate) fn drop_invalid_checkpoints(database: &redb::Database) -> Result<(), 
         let mut revisions = write.open_table(schema::ACCOUNT_EVIDENCE_REVISION)?;
         for key in &stale_revisions {
             revisions.remove(key.as_slice())?;
+        }
+        let mut accepted = write.open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?;
+        for key in &stale_accepted {
+            accepted.remove(key.as_slice())?;
+        }
+        let mut pairs = write.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?;
+        for key in &stale_pairs {
+            pairs.remove(key.as_slice())?;
         }
     }
     write.commit()?;
@@ -911,6 +973,24 @@ impl<'store> AccountViewRepository<'store> {
         self.bind_projected_accepted_artifact_ingress(authority, projected)
     }
 
+    /// MEDIUM-4: whether `peer_account` is an Accepted contact of `local_account` by the last
+    /// view published for it, neither the account's own evidence nor the pair's having changed
+    /// since. A contact check that finds no current view authorizes against it, as the in-write
+    /// check does: only other relationship peers' evidence moved, which cannot change this
+    /// contact. `false` says nothing more than that the current view is needed.
+    pub fn accepted_contact_since_published(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+    ) -> Result<bool, StoreError> {
+        let read = self.store.database().begin_read()?;
+        crate::account_evidence::accepted_since_published_in_read(
+            &read,
+            local_account,
+            peer_account,
+        )
+    }
+
     pub fn load_current_checkpoint(
         &self,
         account_id: AccountId,
@@ -1108,6 +1188,11 @@ impl<'store> AccountViewRepository<'store> {
             candidate.account_id,
             validated.block_intervals(),
         )?;
+        crate::account_evidence::record_accepted_contacts_in_write(
+            &write,
+            candidate.account_id,
+            checkpoint,
+        )?;
         let revision = crate::account_evidence::revision_in_write(&write, candidate.account_id)?;
         let receipt = provenance.prepare(revision, validated)?;
         write.commit().map_err(StoreError::from)?;
@@ -1182,6 +1267,11 @@ impl<'store> AccountViewRepository<'store> {
             &write,
             candidate.account_id,
             validated.block_intervals(),
+        )?;
+        crate::account_evidence::record_accepted_contacts_in_write(
+            &write,
+            candidate.account_id,
+            checkpoint,
         )?;
         let revision = crate::account_evidence::revision_in_write(&write, candidate.account_id)?;
         let receipt = provenance.prepare(revision, validated)?;
@@ -1280,6 +1370,12 @@ pub(crate) fn put_trusted_checkpoint_for_test(store: &Store, checkpoint: &Accoun
             encode_canonical_body(checkpoint).unwrap().as_slice(),
         )
         .unwrap();
+    crate::account_evidence::record_accepted_contacts_in_write(
+        &write,
+        checkpoint.account_id,
+        checkpoint,
+    )
+    .unwrap();
     write.commit().unwrap();
     record_evidence_oracle(store, checkpoint.account_id);
 }
@@ -2022,8 +2118,13 @@ fn hash_canonical<T: hub_core::codec::CanonicalBody>(
     Ok(())
 }
 
-// Checks the currently materialized relationship view inside the caller's
-/// write transaction. Missing or invalid checkpoints fail closed.
+/// Checks the currently materialized relationship view inside the caller's
+/// write transaction. Missing or invalid checkpoints fail closed, except that
+/// with no current view a contact the last published view accepted stands
+/// while neither the account's own evidence nor the pair's has changed since
+/// (MEDIUM-4, [`crate::account_evidence`]): a burst of other relationship
+/// peers' evidence writes leaves no view to publish, and only those writes
+/// moved the evidence.
 pub(crate) fn require_accepted_contact_in_write(
     write: &WriteTransaction,
     local_account: AccountId,
@@ -2035,10 +2136,20 @@ pub(crate) fn require_accepted_contact_in_write(
     let checkpoints = write
         .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
         .map_err(StoreError::from)?;
-    let checkpoint = checkpoints
+    let Some(checkpoint) = checkpoints
         .get(local_account.as_bytes().as_slice())
         .map_err(StoreError::from)?
-        .ok_or(AcceptedContactInWriteError::AccountViewUnavailable)?;
+    else {
+        return if crate::account_evidence::accepted_since_published_in_write(
+            write,
+            local_account,
+            peer_account,
+        )? {
+            Ok(())
+        } else {
+            Err(AcceptedContactInWriteError::AccountViewUnavailable)
+        };
+    };
     let checkpoint = decode_canonical_body::<AccountViewCheckpoint>(checkpoint.value())
         .map_err(|_| AcceptedContactInWriteError::NotAccepted)?;
     checkpoint
