@@ -205,6 +205,21 @@ async fn a_send_request_racing_local_revocation_never_retries_as_the_revoked_dev
         matches!(&result, Err(FriendPacketOutboundError::Authoring(error)) if matches!(error.as_ref(), crate::FriendPacketAuthoringError::Outbox(hub_store::OutboxStoreError::Governance(hub_store::GovernanceStoreError::FrontierConflict { .. })))),
         "{result:?}"
     );
+    // The caller's retry of the same request authors nothing: the device is revoked now.
+    let retried = enqueue_friend_packet_completing_send(
+        &alice.app,
+        &alice.device,
+        alice.account_id,
+        bob.account_id,
+        ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+        b"revoked",
+        2_200,
+        request_id,
+    );
+    assert!(
+        matches!(&retried, Err(FriendPacketOutboundError::Authoring(error)) if matches!(error.as_ref(), crate::FriendPacketAuthoringError::LocalDeviceInactive)),
+        "{retried:?}"
+    );
     assert_eq!(text_deliveries_to(&alice, bob.account_id), 0);
     assert_eq!(archive_count(&alice, bob.account_id), before_archive);
     assert_eq!(
