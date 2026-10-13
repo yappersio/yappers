@@ -1121,7 +1121,7 @@ mod tests {
         }
         write.commit().unwrap();
         assert_eq!(sweeps(&store), small);
-        audit_pending_index(store.database()).unwrap();
+        audit_pending_index(&store.database()).unwrap();
         let read = store.database().begin_read().unwrap();
         let index = read.open_table(schema::OUTBOX_PENDING_ROUTES).unwrap();
         assert_eq!(index.len().unwrap(), 1_001);

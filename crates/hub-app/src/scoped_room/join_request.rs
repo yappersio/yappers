@@ -625,6 +625,7 @@ pub(super) fn test_request(
             },
             signature: Ed25519Signature::from_bytes([0x78; 64]),
         },
+        ext: hub_core::room_join_link::SignedRoomJoinLinkRequestExt::default(),
     }
 }
 
