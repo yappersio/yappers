@@ -120,6 +120,7 @@ mod relationship_delivery;
 mod relationship_publication;
 mod relationship_publication_runtime;
 mod relationship_publication_settlement;
+mod responder_work;
 mod retrieve;
 mod route_publication_runtime;
 mod scoped_attachment_fetch;
@@ -620,6 +621,8 @@ pub struct HubApp {
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
     relationship_publication_settlement:
         relationship_publication_settlement::RelationshipPublicationSettlement,
+    /// LOW-5 (TH-32): each inbound protocol's work permits.
+    responder_work: responder_work::ResponderWork,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
     network_route_changes: network_route_changes::NetworkRouteChanges,
     action_slots: Arc<action_limits::ActionSlots>,
@@ -789,6 +792,7 @@ impl HubApp {
                 relationship_publication_runtime::RelationshipPublicationWakeRegistry::default(),
             ),
             relationship_publication_settlement: Default::default(),
+            responder_work: Default::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
             network_route_changes: network_route_changes::NetworkRouteChanges::default(),
             action_slots: Arc::new(action_limits::ActionSlots::default()),

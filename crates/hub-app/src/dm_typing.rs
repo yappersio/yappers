@@ -572,8 +572,10 @@ impl LocalTypingBinding {
 }
 /// MEDIUM-2: a typing notice's contact check. Typing is best effort and its
 /// authority work runs in the shared document CPU lane, so it reads the
-/// stored current account view only: a stale view is no contact at once,
-/// never a wait for the view's rebuild or a rebuild run here.
+/// stored current account view only -- or, with none, the last published
+/// view's contact while neither the account's evidence nor the pair's has
+/// changed since (MEDIUM-4): anything else is no contact at once, never a
+/// wait for the view's rebuild or a rebuild run here.
 fn require_typing_contact(
     app: &HubApp,
     local_account: AccountId,

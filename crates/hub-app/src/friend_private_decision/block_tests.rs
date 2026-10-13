@@ -1138,10 +1138,23 @@ type Finisher = Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>;
 /// When `local`'s next friend operation starts waiting for a publication in flight, the
 /// publication runtime's work finishes `packet`'s publication on another thread.
 fn finish_while_waiting(local: &LocalAccount, packet: hub_core::ids::PacketId) -> Finisher {
-    let app = Arc::clone(&local.app);
-    let account = local.account_id;
     let finisher = Finisher::default();
-    let slot = Arc::clone(&finisher);
+    finish_on_wait(
+        Arc::clone(&local.app),
+        local.account_id,
+        packet,
+        Arc::clone(&finisher),
+    );
+    finisher
+}
+
+/// [`finish_while_waiting`] for `account` on `app`, recording the finishing thread in `slot`.
+fn finish_on_wait(
+    app: Arc<HubApp>,
+    account: AccountId,
+    packet: hub_core::ids::PacketId,
+    slot: Finisher,
+) {
     crate::relationship_publication_settlement::set_before_publication_wait_hook(Box::new(
         move || {
             let thread = std::thread::spawn(move || {
@@ -1155,6 +1168,40 @@ fn finish_while_waiting(local: &LocalAccount, packet: hub_core::ids::PacketId) -
             *slot.lock().unwrap() = Some(thread);
         },
     ));
+}
+
+/// When `local`'s next friend operation passes between two of its reads of the view, `body`
+/// reaches `local` and its publication stays in flight, as [`receive_held`] leaves it; once the
+/// operation waits for it, the publication runtime's work finishes it on another thread.
+fn held_between_reads(
+    local: &LocalAccount,
+    body: FriendControlBody,
+    authority: hub_core::sender_authority::FinalizedArtifactAuthorityEvidence,
+) -> Finisher {
+    let app = Arc::clone(&local.app);
+    let device = Arc::clone(&local.device);
+    let manifest_authority = local.authority.clone();
+    let account = local.account_id;
+    let finisher = Finisher::default();
+    let slot = Arc::clone(&finisher);
+    crate::relationship_publication_settlement::set_between_reads_hook(Box::new(move || {
+        let packet = match &body {
+            FriendControlBody::Request(body) => body.packet.packet_id,
+            FriendControlBody::Decision(body) => body.packet.packet_id,
+        };
+        crate::friend_ingress::fail_next_live_publication(packet);
+        FriendRequestIngress::new_with_authority(Arc::clone(&app), device, manifest_authority)
+            .unwrap()
+            .receive_from_mailbox_with_finalized_authority(body, &authority)
+            .unwrap();
+        assert!(
+            app.rebuild_account_view(account)
+                .unwrap_err()
+                .publication_in_flight(),
+            "the publication holds its gate"
+        );
+        finish_on_wait(app, account, packet, slot);
+    }));
     finisher
 }
 
@@ -1394,4 +1441,387 @@ async fn removing_a_friend_waits_for_another_publication_in_flight() {
     assert_eq!(ended.len(), 1, "the friendship with Carol ended");
     assert_eq!(contact_state(&alice, carol.account_id), None);
     assert_eq!(contact_state(&alice, bob.account_id), None);
+}
+
+/// Carol's request waits on Alice's device. Alice's acceptance of it reserves its friend slot,
+/// and only then does Bob's acceptance of Alice's own request reach her, its publication still
+/// in flight when the acceptance reads Carol's request: that read waits for the publication
+/// instead of failing on the view it leaves unpublished, and both friendships stand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accepting_waits_for_a_publication_staged_after_its_reservation() {
+    let alice = local_account(ALICE_WORDS, "settle-accept-late-alice", 27).await;
+    let bob = local_account(BOB_WORDS, "settle-accept-late-bob", 57).await;
+    let carol = local_account(CAROL_WORDS, "settle-accept-late-carol", 87).await;
+    let carols = request(&carol, &alice, 1_100, 61);
+    let carol_authority = finalized_authority(&carols.request.authority, &carols.authority_plan);
+    receive_decision(
+        &alice,
+        FriendControlBody::Request(carols.request),
+        &carol_authority,
+    );
+    trust_peer_authority(&alice.app, alice.account_id, &carol.authority);
+
+    let requested = request(&alice, &bob, 1_200, 93);
+    let request_authority =
+        finalized_authority(&requested.request.authority, &requested.authority_plan);
+    receive_decision(
+        &bob,
+        FriendControlBody::Request(requested.request),
+        &request_authority,
+    );
+    trust_peer_authority(&bob.app, bob.account_id, &alice.authority);
+    let accepted = bob
+        .app
+        .friend_authoring()
+        .accept(
+            bob.device.as_ref(),
+            bob.authority.clone(),
+            &bob.card,
+            alice.account_id,
+            requested.request_id,
+            1_500,
+            &mut PatternEntropy(113),
+        )
+        .unwrap();
+    bob.app.rebuild_account_view(bob.account_id).unwrap();
+    trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
+    alice.app.rebuild_account_view(alice.account_id).unwrap();
+    let decision = FriendControlBody::Decision(accepted.decision);
+    let decision_authority = finalized_authority(decision.authority(), &accepted.authority_plan);
+    let finisher = held_between_reads(&alice, decision, decision_authority);
+
+    alice
+        .app
+        .friend_authoring()
+        .accept(
+            alice.device.as_ref(),
+            alice.authority.clone(),
+            &alice.card,
+            carol.account_id,
+            carols.request_id,
+            1_600,
+            &mut PatternEntropy(133),
+        )
+        .unwrap();
+
+    assert_waited(&finisher);
+    for peer in [bob.account_id, carol.account_id] {
+        assert_eq!(
+            contact_state(&alice, peer),
+            Some(AccountContactState::Accepted)
+        );
+    }
+}
+
+/// Alice is friends with Bob and Carol. Her removal of Carol finds that friendship standing,
+/// and only then does Bob's removal of his friendship with her reach her device, its
+/// publication still in flight when the removal reads the friendships it ends: that read
+/// waits for the publication instead of failing on the view it leaves unpublished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_a_friend_waits_for_a_publication_staged_after_its_check() {
+    let alice = local_account(ALICE_WORDS, "settle-remove-late-alice", 29).await;
+    let bob = local_account(BOB_WORDS, "settle-remove-late-bob", 59).await;
+    let carol = local_account(CAROL_WORDS, "settle-remove-late-carol", 89).await;
+    befriend(&alice, &bob, 1_200, 90);
+    befriend(&alice, &carol, 1_600, 120);
+    let removal = bob
+        .app
+        .friend_private_decisions()
+        .remove_friend(&bob.device, alice.account_id, 3_000)
+        .unwrap()
+        .remove(0);
+    let decision = FriendControlBody::Decision(removal.decision);
+    let authority = finalized_authority(decision.authority(), &removal.authority_plan);
+    let finisher = held_between_reads(&alice, decision, authority);
+
+    let ended = alice
+        .app
+        .friend_private_decisions()
+        .remove_friend(&alice.device, carol.account_id, 3_100)
+        .unwrap();
+
+    assert_waited(&finisher);
+    assert_eq!(ended.len(), 1, "the friendship with Carol ended");
+    assert_eq!(contact_state(&alice, carol.account_id), None);
+    assert_eq!(contact_state(&alice, bob.account_id), None);
+}
+
+/// `local`'s request to refresh `peer`'s governance, told apart by `nonce`.
+fn refresh_request(
+    local: &LocalAccount,
+    peer: &LocalAccount,
+    nonce: u8,
+) -> hub_core::peer_governance_exchange::PeerGovernanceRequest {
+    let target = peer.authority.manifest();
+    local
+        .device
+        .sign_peer_governance_request(
+            hub_core::peer_governance_exchange::PeerGovernanceRequestUnsigned {
+                version: WireVersion::new(),
+                local_account: local.account_id,
+                peer_account: peer.account_id,
+                target_manifest_id: target.manifest_id,
+                target_governance_op_ids: hub_core::bounded::BoundedVec::new(
+                    target.id_body.governance_heads.as_slice().to_vec(),
+                )
+                .unwrap(),
+                requester_device_id: local.device.device_id(),
+                requester_device_generation: local.device.generation(),
+                requester_manifest_id: local.authority.manifest().manifest_id,
+                initiator_endpoint_id: IrohEndpointId::from_bytes([nonce; 32]),
+                responder_endpoint_id: IrohEndpointId::from_bytes([214; 32]),
+                request_nonce: hub_core::wire::PeerGovernanceRequestNonce::from_bytes([nonce; 32]),
+                limit: 512,
+            },
+        )
+        .unwrap()
+}
+
+/// MEDIUM-4: Alice's last published view holds Bob and Carol as friends. A burst of refreshes of
+/// Carol's governance -- each begun and abandoned, as after a network restart -- writes Carol's
+/// evidence alone: Alice's view stays stale and none is published, and Bob stays Accepted by the
+/// published view while Carol, whose pair the burst touched, does not. Bob's removal reaching
+/// Alice, its publication still in flight, ends that for Bob too.
+#[tokio::test]
+async fn a_published_friend_stands_through_other_peers_evidence_until_removed() {
+    let alice = local_account(ALICE_WORDS, "medium4-alice", 31).await;
+    let bob = local_account(BOB_WORDS, "medium4-bob", 61).await;
+    let carol = local_account(CAROL_WORDS, "medium4-carol", 91).await;
+    befriend(&alice, &bob, 1_200, 90);
+    befriend(&alice, &carol, 1_600, 120);
+    let published = |peer| {
+        alice
+            .app
+            .store()
+            .account_views()
+            .accepted_contact_since_published(alice.account_id, peer)
+            .unwrap()
+    };
+    assert!(published(bob.account_id));
+    assert!(published(carol.account_id));
+
+    let refreshes = alice.app.store().peer_governance_refresh();
+    for nonce in 1..=16 {
+        let request = refresh_request(&alice, &carol, nonce);
+        refreshes.begin(request.clone()).unwrap();
+        assert!(
+            refreshes
+                .abort(alice.account_id, carol.account_id, request.request_id)
+                .unwrap()
+        );
+        assert!(
+            alice
+                .app
+                .store()
+                .account_views()
+                .load_current_checkpoint(alice.account_id)
+                .unwrap()
+                .is_none(),
+            "Carol's evidence left the view stale"
+        );
+        assert!(published(bob.account_id), "Bob stays Accepted");
+        assert!(!published(carol.account_id), "Carol's pair was touched");
+    }
+
+    let removal = bob
+        .app
+        .friend_private_decisions()
+        .remove_friend(&bob.device, alice.account_id, 3_000)
+        .unwrap()
+        .remove(0);
+    let decision = FriendControlBody::Decision(removal.decision);
+    let authority = finalized_authority(decision.authority(), &removal.authority_plan);
+    receive_held(&alice, decision, &authority);
+    assert!(!published(bob.account_id), "Bob's removal ended it");
+}
+
+/// A burst of evidence writes of one relationship peer, `peer`, on `local`'s device: every
+/// account-view rebuild `local`'s app is about to publish meets a fresh refresh of the peer's
+/// governance, begun and abandoned, so it never publishes -- as while a network restart refreshes
+/// every peer's governance -- until the burst is stopped.
+struct EvidenceBurst {
+    local: AccountId,
+    device: Arc<DeviceKeyBundle>,
+    request: hub_core::peer_governance_exchange::PeerGovernanceRequestUnsigned,
+    writes: std::sync::atomic::AtomicU8,
+    stopped: std::sync::atomic::AtomicBool,
+}
+
+impl EvidenceBurst {
+    fn start(local: &LocalAccount, peer: &LocalAccount) -> Arc<Self> {
+        let burst = Arc::new(Self {
+            local: local.account_id,
+            device: Arc::clone(&local.device),
+            request: refresh_request(local, peer, 0).unsigned,
+            writes: std::sync::atomic::AtomicU8::new(0),
+            stopped: std::sync::atomic::AtomicBool::new(false),
+        });
+        burst.write(&local.app);
+        Self::arm(&local.app, Arc::clone(&burst));
+        burst
+    }
+
+    /// One write of the peer's evidence: a refresh of its governance, begun and abandoned.
+    fn write(&self, app: &HubApp) {
+        let nonce = self
+            .writes
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            .wrapping_add(1);
+        let mut unsigned = self.request.clone();
+        unsigned.initiator_endpoint_id = IrohEndpointId::from_bytes([nonce; 32]);
+        unsigned.request_nonce =
+            hub_core::wire::PeerGovernanceRequestNonce::from_bytes([nonce; 32]);
+        let request = self.device.sign_peer_governance_request(unsigned).unwrap();
+        let refreshes = app.store().peer_governance_refresh();
+        refreshes.begin(request.clone()).unwrap();
+        assert!(
+            refreshes
+                .abort(
+                    self.local,
+                    request.unsigned.peer_account,
+                    request.request_id
+                )
+                .unwrap()
+        );
+    }
+
+    fn arm(app: &HubApp, burst: Arc<Self>) {
+        crate::account_view_publication::set_rebuilt_view_pre_publish_hook_for_app(
+            app,
+            Box::new(move |app| {
+                if !burst.stopped.load(std::sync::atomic::Ordering::Acquire) {
+                    burst.write(app);
+                    Self::arm(app, burst);
+                }
+            }),
+        );
+    }
+
+    fn writes(&self) -> u8 {
+        self.writes.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Ends the burst; the next rebuild publishes.
+    fn stop(&self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// `from` sends `to` a DM at `at_ms`, under the stored view only as the desktop's send does
+/// (`stored`), or joining or running a rebuild.
+fn send_dm(
+    from: &LocalAccount,
+    to: &LocalAccount,
+    at_ms: u64,
+    stored: bool,
+) -> Result<OutboxDelivery, crate::FriendPacketAuthoringError> {
+    let send = || {
+        from.app.friend_packet_authoring().enqueue(
+            Arc::clone(&from.device),
+            from.authority.clone(),
+            to.account_id,
+            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+            b"sent through a burst",
+            at_ms,
+            &mut PatternEntropy(u8::try_from(at_ms % 251).unwrap()),
+        )
+    };
+    if stored {
+        crate::with_stored_account_view(send)
+    } else {
+        send()
+    }
+}
+
+/// MEDIUM-4: Alice is friends with Bob and Carol. A burst of Carol's evidence writes on Alice's
+/// device keeps every view from publishing past the send's whole deadline
+/// ([`crate::ACCOUNT_VIEW_WAIT`]): the desktop's wait for a current view gives up. A DM to Bob
+/// is still sent, the stored-view send and the waiting one alike, against the view last
+/// published. Bob's removal reaches Alice during the burst, its publication still in flight: a
+/// DM to Bob is refused from then on, and nothing is queued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dm_to_a_friend_is_sent_through_a_burst_of_other_peers_evidence() {
+    let alice = local_account(ALICE_WORDS, "burst-alice", 33).await;
+    let bob = local_account(BOB_WORDS, "burst-bob", 63).await;
+    let carol = local_account(CAROL_WORDS, "burst-carol", 93).await;
+    befriend(&alice, &bob, 1_200, 90);
+    befriend(&alice, &carol, 1_600, 120);
+
+    let burst = EvidenceBurst::start(&alice, &carol);
+    assert!(
+        !alice.app.await_current_account_view(
+            alice.account_id,
+            std::time::Instant::now() + crate::ACCOUNT_VIEW_WAIT
+        ),
+        "no view publishes within the send's deadline"
+    );
+    let defeated = burst.writes();
+    assert!(defeated >= 2, "the burst met a rebuild about to publish");
+    for (at_ms, stored) in [(4_000, true), (4_100, false)] {
+        send_dm(&alice, &bob, at_ms, stored).expect("the DM to Bob is sent");
+    }
+    assert!(
+        alice
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(alice.account_id)
+            .unwrap()
+            .is_none(),
+        "the burst still keeps any view from publishing"
+    );
+
+    let removal = bob
+        .app
+        .friend_private_decisions()
+        .remove_friend(&bob.device, alice.account_id, 5_000)
+        .unwrap()
+        .remove(0);
+    let decision = FriendControlBody::Decision(removal.decision);
+    let authority = finalized_authority(decision.authority(), &removal.authority_plan);
+    let packet = receive_held(&alice, decision, &authority);
+    let queued = alice
+        .app
+        .store()
+        .outbox()
+        .pending_account_page(alice.account_id, None, 100)
+        .unwrap()
+        .0
+        .len();
+    for (at_ms, stored) in [(5_100, true), (5_200, false)] {
+        assert!(
+            matches!(
+                send_dm(&alice, &bob, at_ms, stored),
+                Err(crate::FriendPacketAuthoringError::AccountViewUnavailable)
+            ),
+            "a DM to the removed contact is refused"
+        );
+    }
+    assert_eq!(
+        alice
+            .app
+            .store()
+            .outbox()
+            .pending_account_page(alice.account_id, None, 100)
+            .unwrap()
+            .0
+            .len(),
+        queued,
+        "nothing is queued for the removed contact"
+    );
+
+    burst.stop();
+    assert_eq!(
+        crate::relationship_publication::RelationshipPublicationRecovery::new(&alice.app)
+            .reconcile_one(alice.account_id, packet)
+            .unwrap(),
+        crate::relationship_publication::RelationshipPublicationRecoveryOutcome::StagedCompleted
+    );
+    alice.app.rebuild_account_view(alice.account_id).unwrap();
+    assert_eq!(contact_state(&alice, bob.account_id), None);
+    assert!(matches!(
+        send_dm(&alice, &bob, 6_000, false),
+        Err(crate::FriendPacketAuthoringError::ContactNotAccepted)
+    ));
 }

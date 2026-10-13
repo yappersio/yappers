@@ -7,8 +7,18 @@
 //! carries the revision its candidate was loaded at and commits only while that revision is
 //! unchanged; it writes its checkpoint after its own evidence writes, so they never make the
 //! view it publishes stale.
+//!
+//! MEDIUM-4: a relationship peer's governance and manifests are the evidence of that one pair's
+//! contact alone. Each published view records the peers it shows Accepted
+//! ([`record_accepted_contacts_in_write`]); a write of one relationship peer's evidence keeps that
+//! record and marks the pair touched ([`touch_for_pair_in_write`]), and every other evidence write
+//! drops it ([`touch_in_write`]). A contact the record holds whose pair is untouched is therefore
+//! Accepted in the current evidence too, while a burst of other peers' evidence writes leaves no
+//! view current and no rebuild able to publish ([`accepted_since_published_in_write`]). A removal,
+//! a block or an unblock is a write of the account's own evidence -- its relationship documents
+//! or its account core -- and so drops the record.
 
-use hub_core::ids::AccountId;
+use hub_core::{account_view::AccountViewCheckpoint, ids::AccountId, wire::ContactState};
 use redb::{ReadTransaction, ReadableTable, WriteTransaction};
 
 use crate::{StoreError, relationship::reservation, schema};
@@ -36,11 +46,51 @@ pub(crate) fn revision_in_write(
 }
 
 /// Records that `account_id`'s account-view evidence changed in this transaction: bumps its
-/// revision and drops its stored checkpoint, which the next read of the view rebuilds.
+/// revision and drops its stored checkpoint, which the next read of the view rebuilds, and the
+/// Accepted contacts its last published view recorded.
 pub(crate) fn touch_in_write(
     write: &WriteTransaction,
     account_id: AccountId,
 ) -> Result<(), StoreError> {
+    advance_in_write(write, account_id)?;
+    write
+        .open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?
+        .remove(account_id.as_bytes().as_slice())?;
+    Ok(())
+}
+
+/// [`touch_in_write`] for `local_account` when `peer_account`'s governance and manifests are
+/// its evidence: it holds a relationship reservation for the peer. A Space member's or a
+/// stranger's write leaves the view current (R-SYNC-4). That evidence is the pair's alone, so
+/// the Accepted contacts the last published view recorded stand for every other peer: the pair
+/// is marked touched instead (MEDIUM-4).
+pub(crate) fn touch_for_pair_in_write(
+    write: &WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<(), StoreError> {
+    if local_account != peer_account
+        && reservation::peer_reserved_in_write(write, local_account, peer_account)?
+    {
+        advance_in_write(write, local_account)?;
+        if write
+            .open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?
+            .get(local_account.as_bytes().as_slice())?
+            .is_some()
+        {
+            write
+                .open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?
+                .insert(
+                    pair_key(local_account, peer_account).as_slice(),
+                    [].as_slice(),
+                )?;
+        }
+    }
+    Ok(())
+}
+
+/// Bumps `account_id`'s revision and drops its stored checkpoint.
+fn advance_in_write(write: &WriteTransaction, account_id: AccountId) -> Result<(), StoreError> {
     let key = account_id.as_bytes();
     {
         let mut revisions = write.open_table(schema::ACCOUNT_EVIDENCE_REVISION)?;
@@ -58,20 +108,107 @@ pub(crate) fn touch_in_write(
     Ok(())
 }
 
-/// [`touch_in_write`] for `local_account` when `peer_account`'s governance and manifests are
-/// its evidence: it holds a relationship reservation for the peer. A Space member's or a
-/// stranger's write leaves the view current (R-SYNC-4).
-pub(crate) fn touch_for_pair_in_write(
+/// MEDIUM-4: `checkpoint` is published in this transaction as `account_id`'s current view, after
+/// every evidence write the transaction makes. Records the peers it shows Accepted, sorted, and
+/// forgets the pairs touched before it.
+pub(crate) fn record_accepted_contacts_in_write(
+    write: &WriteTransaction,
+    account_id: AccountId,
+    checkpoint: &AccountViewCheckpoint,
+) -> Result<(), StoreError> {
+    let mut accepted = checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .filter(|contact| contact.state == ContactState::ACCEPTED)
+        .map(|contact| *contact.peer_account.as_bytes())
+        .collect::<Vec<_>>();
+    accepted.sort_unstable();
+    accepted.dedup();
+    write
+        .open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?
+        .insert(account_id.as_bytes().as_slice(), accepted.as_flattened())?;
+    let mut touched = write.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?;
+    let start = pair_key(account_id, AccountId::from_bytes([0; AccountId::BYTE_LEN]));
+    let end = pair_key(
+        account_id,
+        AccountId::from_bytes([u8::MAX; AccountId::BYTE_LEN]),
+    );
+    let keys = touched
+        .range(start.as_slice()..=end.as_slice())?
+        .map(|entry| entry.map(|(key, _)| key.value().to_vec()))
+        .collect::<Result<Vec<_>, _>>()?;
+    for key in keys {
+        touched.remove(key.as_slice())?;
+    }
+    Ok(())
+}
+
+/// MEDIUM-4: whether the last view published for `local_account` shows `peer_account` Accepted
+/// and neither the account's own evidence nor the pair's has changed since: then the current
+/// evidence, which only other relationship peers' writes moved, shows it Accepted too.
+pub(crate) fn accepted_since_published_in_write(
     write: &WriteTransaction,
     local_account: AccountId,
     peer_account: AccountId,
-) -> Result<(), StoreError> {
-    if local_account != peer_account
-        && reservation::peer_reserved_in_write(write, local_account, peer_account)?
-    {
-        touch_in_write(write, local_account)?;
+) -> Result<bool, StoreError> {
+    accepted_since_published(
+        &write.open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?,
+        &write.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?,
+        local_account,
+        peer_account,
+    )
+}
+
+/// [`accepted_since_published_in_write`] in a read transaction.
+pub(crate) fn accepted_since_published_in_read(
+    read: &ReadTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<bool, StoreError> {
+    accepted_since_published(
+        &read.open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?,
+        &read.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?,
+        local_account,
+        peer_account,
+    )
+}
+
+fn accepted_since_published(
+    accepted: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    touched: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<bool, StoreError> {
+    if local_account == peer_account {
+        return Ok(false);
     }
-    Ok(())
+    let Some(record) = accepted.get(local_account.as_bytes().as_slice())? else {
+        return Ok(false);
+    };
+    let (peers, []) = record.value().as_chunks::<{ AccountId::BYTE_LEN }>() else {
+        return Err(StoreError::Corrupt("accepted-contact record is invalid"));
+    };
+    Ok(peers.binary_search(peer_account.as_bytes()).is_ok()
+        && touched
+            .get(pair_key(local_account, peer_account).as_slice())?
+            .is_none())
+}
+
+/// Whether `value` is a valid accepted-contact record: whole account ids, strictly ascending.
+pub(crate) fn valid_accepted_contacts(value: &[u8]) -> bool {
+    let (peers, rest) = value.as_chunks::<{ AccountId::BYTE_LEN }>();
+    rest.is_empty() && peers.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+/// The touched-pair key: the local account, then the peer.
+fn pair_key(local_account: AccountId, peer_account: AccountId) -> [u8; 2 * AccountId::BYTE_LEN] {
+    let mut key = [0; 2 * AccountId::BYTE_LEN];
+    key[..AccountId::BYTE_LEN].copy_from_slice(local_account.as_bytes());
+    key[AccountId::BYTE_LEN..].copy_from_slice(peer_account.as_bytes());
+    key
 }
 
 /// [`touch_for_pair_in_write`] for every local account of the store, for a write keyed by the

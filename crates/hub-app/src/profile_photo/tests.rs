@@ -1186,3 +1186,55 @@ async fn damaged_friend_cache_is_refetched_through_the_authenticated_framed_prot
     bounded(server.shutdown()).await.unwrap();
     mailbox_endpoint.close().await;
 }
+
+/// LOW-5 (TH-32): a photo request's standing is judged within the protocol's work permits.
+/// While other answers hold them all, a request is read and then waits; once one is free it is
+/// judged, and an unknown requester is refused as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_photo_request_waits_for_the_owners_work_permits() {
+    let owner = NetworkAccount::new(true);
+    let (mailbox_endpoint, route) = mailbox(0x9d).await;
+    let server = bounded(PhotoServer::start_with_mailbox_route(
+        Arc::clone(&owner.app),
+        hub_net::EndpointMode::LocalOnly,
+        &route,
+    ))
+    .await
+    .unwrap();
+    let (_, unknown) = NetworkAccount::siblings().await;
+    let node = unknown
+        .app
+        .unlock_local_device_password(&hub_crypto::VaultPassword::new(TEST_PASSWORD), now_ms())
+        .unwrap()
+        .bind(hub_net::EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let reference = store_photo(&owner.app, server.identity().account_id(), &avatar()).unwrap();
+    let held = owner
+        .app
+        .responder_work
+        .hold_all_for_test(crate::responder_work::ResponderProtocol::ProfilePhoto);
+    {
+        let request = request_framed(
+            node.endpoint(),
+            &server,
+            node.identity().account_id(),
+            &reference,
+        );
+        tokio::pin!(request);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), &mut request)
+                .await
+                .is_err(),
+            "the request waits for a work permit"
+        );
+        drop(held);
+        assert!(
+            bounded(request).await.is_err(),
+            "the unknown requester is refused"
+        );
+    }
+    bounded(node.shutdown()).await;
+    bounded(server.shutdown()).await.unwrap();
+    mailbox_endpoint.close().await;
+}
