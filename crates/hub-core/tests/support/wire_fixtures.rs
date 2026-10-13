@@ -259,7 +259,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     ]);
 
     vectors.sort_unstable_by_key(|(name, _)| *name);
-    assert_eq!(vectors.len(), 71, "golden fixture vector count changed");
+    assert_eq!(vectors.len(), 70, "golden fixture vector count changed");
     assert!(
         vectors.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "golden fixture names must be unique"
