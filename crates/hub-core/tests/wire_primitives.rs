@@ -126,7 +126,11 @@ macro_rules! assert_registry {
     ($type:ty, [$($constant:expr => $code:literal),+ $(,)?]) => {{
         assert_registry!($type, [$($constant => $code),+], reserved []);
     }};
-    ($type:ty, [$($constant:expr => $code:literal),+ $(,)?], reserved [$($reserved:literal),*]) => {{
+    (
+        $type:ty,
+        [$($constant:expr => $code:literal),+ $(,)?],
+        reserved [$($reserved:literal),*]
+    ) => {{
         $(
             assert_eq!($constant.code(), $code);
             assert_eq!(<$type>::from_code($code).unwrap(), $constant);
@@ -157,9 +161,9 @@ macro_rules! assert_registry {
 fn closed_u16_registries_accept_only_frozen_codes() {
     assert_registry!(GovernanceActionKind, [
         GovernanceActionKind::AUTHORIZE => 1,
-        GovernanceActionKind::REVOKE => 2,
         GovernanceActionKind::REVOKE_WITH_LANES => 3,
-    ]);
+        GovernanceActionKind::DEVICE_ACTIVATED => 4,
+    ], reserved [2]);
     assert_registry!(RelationshipEventKind, [
         RelationshipEventKind::CONTACT_REQUESTED => 1,
         RelationshipEventKind::CONTACT_ACCEPTED => 2,

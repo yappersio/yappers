@@ -9,8 +9,8 @@ use std::cell::Cell;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
-        DeviceActivatedPayload, DeviceAuthorizedPayload, DeviceRevokedPayload,
-        DeviceRevokedWithLanesPayload, GovernanceEnvelope,
+        DeviceActivatedPayload, DeviceAuthorizedPayload, DeviceRevokedWithLanesPayload,
+        GovernanceEnvelope,
     },
     ids::{AccountId, DeviceId, GovernanceOpId, MailboxInboxId, ManifestId, OperationId},
     limits::{ACTIVE_DEVICES, GOVERNANCE_HEADS_PARENTS},
@@ -69,7 +69,7 @@ pub struct FreezeConstraint {
     pub governance_op_id: GovernanceOpId,
     pub frozen_seq: u64,
     pub frozen_head: Option<OperationId>,
-    pub relationship_lane_map_root: Option<SparseMerkleRoot>,
+    pub relationship_lane_map_root: SparseMerkleRoot,
     pub room_lane_map_root: Option<SparseMerkleRoot>,
 }
 
@@ -223,7 +223,6 @@ fn record_reduction() {
 #[derive(Clone)]
 enum Action {
     Authorize(Box<DeviceAuthorizedPayload>),
-    Revoke(DeviceRevokedPayload),
     RevokeWithLanes(DeviceRevokedWithLanesPayload),
     Activate(DeviceActivatedPayload),
 }
@@ -240,7 +239,7 @@ struct Revocation {
     governance_op_id: GovernanceOpId,
     frozen_seq: u64,
     frozen_head: Option<OperationId>,
-    relationship_lane_map_root: Option<SparseMerkleRoot>,
+    relationship_lane_map_root: SparseMerkleRoot,
     room_lane_map_root: Option<SparseMerkleRoot>,
 }
 
@@ -765,10 +764,6 @@ fn decode_action(operation: &GovernanceEnvelope) -> Option<Action> {
             .ok()
             .map(Box::new)
             .map(Action::Authorize)
-    } else if body.action_kind == GovernanceActionKind::REVOKE {
-        decode_canonical_body(body.action_payload.as_slice())
-            .ok()
-            .map(Action::Revoke)
     } else if body.action_kind == GovernanceActionKind::DEVICE_ACTIVATED {
         decode_canonical_body(body.action_payload.as_slice())
             .ok()
@@ -1048,20 +1043,6 @@ fn reduce_devices(
                     .or_default()
                     .push((*id, payload.as_ref().clone()));
             }
-            Action::Revoke(payload)
-                if only_device.is_none_or(|device| device == payload.device_id) =>
-            {
-                revocations
-                    .entry((payload.device_id, payload.device_generation))
-                    .or_default()
-                    .push(Revocation {
-                        governance_op_id: *id,
-                        frozen_seq: payload.frozen_seq,
-                        frozen_head: payload.frozen_head,
-                        relationship_lane_map_root: None,
-                        room_lane_map_root: None,
-                    });
-            }
             Action::RevokeWithLanes(payload)
                 if only_device.is_none_or(|device| device == payload.device_id) =>
             {
@@ -1072,14 +1053,11 @@ fn reduce_devices(
                         governance_op_id: *id,
                         frozen_seq: payload.frozen_seq,
                         frozen_head: payload.frozen_head,
-                        relationship_lane_map_root: Some(payload.relationship_lane_map_root),
+                        relationship_lane_map_root: payload.relationship_lane_map_root,
                         room_lane_map_root: payload.room_lane_map_root,
                     });
             }
-            Action::Authorize(_)
-            | Action::Activate(_)
-            | Action::Revoke(_)
-            | Action::RevokeWithLanes(_) => {}
+            Action::Authorize(_) | Action::Activate(_) | Action::RevokeWithLanes(_) => {}
         }
     }
 

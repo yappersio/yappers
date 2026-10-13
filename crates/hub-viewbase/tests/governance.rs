@@ -41,7 +41,7 @@ fn code_three_revoke_preserves_lane_map_commitment() {
     let generation = &reduction.devices[0].generations[0];
     assert!(!generation.active);
     assert_eq!(generation.freezes.len(), 1);
-    assert_eq!(generation.freezes[0].relationship_lane_map_root, Some(root));
+    assert_eq!(generation.freezes[0].relationship_lane_map_root, root);
     assert_eq!(generation.freezes[0].room_lane_map_root, Some(room_root));
 }
 

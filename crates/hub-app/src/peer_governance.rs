@@ -420,11 +420,8 @@ fn select_closure(
         .copied()
         .collect::<BTreeSet<_>>();
     selected.extend(snapshot.operations.iter().filter_map(|operation| {
-        matches!(
-            operation.unsigned.id_body.action_kind,
-            GovernanceActionKind::REVOKE | GovernanceActionKind::REVOKE_WITH_LANES
-        )
-        .then_some(operation.unsigned.governance_op_id)
+        (operation.unsigned.id_body.action_kind == GovernanceActionKind::REVOKE_WITH_LANES)
+            .then_some(operation.unsigned.governance_op_id)
     }));
     let mut pending = selected.iter().copied().collect::<Vec<_>>();
     while let Some(operation_id) = pending.pop() {

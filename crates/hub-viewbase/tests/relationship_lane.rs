@@ -1,4 +1,4 @@
-﻿use hub_core::{
+use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
     governance::GovernanceRefs,
@@ -22,9 +22,9 @@ use hub_viewbase::{
     CompleteGovernance, ManifestCatalog, RelationshipLaneReduction, validate_complete_governance,
 };
 use hub_viewbase::{
-    RelationshipFreezeProvenance, RelationshipLaneBufferReason, RelationshipLaneInput,
-    RelationshipLaneQuarantine, RelationshipLaneReduceError, RelationshipLaneRejectionReason,
-    RelationshipLaneSelector, reduce_relationship_lane,
+    RelationshipLaneBufferReason, RelationshipLaneInput, RelationshipLaneQuarantine,
+    RelationshipLaneReduceError, RelationshipLaneRejectionReason, RelationshipLaneSelector,
+    reduce_relationship_lane,
 };
 
 #[test]
@@ -282,40 +282,13 @@ fn duplicate_ranking_and_predecessor_state_are_order_independent() {
     }));
 }
 
+/// More than three freezes leave a lane inert; an authorization conflict the revocation resolved
+/// leaves no authorization, so the lane waits for governance.
 #[test]
-fn legacy_mixed_and_excess_freezes_are_inert() {
+fn excess_freezes_are_inert_and_a_resolved_conflict_waits() {
     let fixture = Fixture::new();
     let first = fixture.event(1, None, 1);
-    let legacy = fixture.legacy_governance();
-    let reduction = fixture.reduce(
-        std::slice::from_ref(&first),
-        &[],
-        &legacy,
-        RelationshipLaneQuarantine::default(),
-    );
-    assert_eq!(
-        reduction.rejected()[0].reason,
-        RelationshipLaneRejectionReason::LegacyFreeze
-    );
-    assert_eq!(
-        reduction.effective_freezes()[0].provenance,
-        RelationshipFreezeProvenance::LegacyCodeTwo
-    );
-
     let head = fixture.head(&first);
-    let (code_three, opening) = fixture.code_three_governance(&head, 10);
-    let mixed = fixture.mixed_governance(&head);
-    let reduction = fixture.reduce(
-        std::slice::from_ref(&first),
-        std::slice::from_ref(&opening),
-        &mixed,
-        RelationshipLaneQuarantine::default(),
-    );
-    assert_eq!(
-        reduction.rejected()[0].reason,
-        RelationshipLaneRejectionReason::LegacyFreeze
-    );
-
     let (excess, _) = fixture.many_code_three_governance(&head, 4);
     let reduction = fixture.reduce(
         std::slice::from_ref(&first),
@@ -327,22 +300,22 @@ fn legacy_mixed_and_excess_freezes_are_inert() {
         reduction.rejected()[0].reason,
         RelationshipLaneRejectionReason::TooManyFreezeConstraints
     );
-    let conflict_resolved = fixture.conflict_resolved_legacy_governance();
+    let conflict_resolved = fixture.conflict_resolved_governance();
     let state = &conflict_resolved.reduction().devices[0].generations[0];
     assert!(state.conflicting_authorizations);
     assert!(state.conflict_resolved);
     assert!(state.authorization.is_none());
-    let denied = fixture.reduce(
+    let waiting = fixture.reduce(
         std::slice::from_ref(&first),
         &[],
         &conflict_resolved,
         RelationshipLaneQuarantine::default(),
     );
+    assert!(waiting.accepted().is_empty());
     assert_eq!(
-        denied.rejected()[0].reason,
-        RelationshipLaneRejectionReason::LegacyFreeze
+        waiting.buffered()[0].reason,
+        RelationshipLaneBufferReason::GovernanceUnavailable
     );
-    drop(code_three);
 }
 
 #[test]
@@ -639,23 +612,7 @@ impl Fixture {
         }
     }
 
-    fn legacy_governance(&self) -> CompleteGovernance {
-        let revoke = self
-            .root
-            .revoke_device(
-                self.device.device_id(),
-                1,
-                0,
-                None,
-                refs([governance_id(&self.authorize)]),
-                1,
-            )
-            .unwrap();
-        validate_complete_governance(self.root.account_id(), &[self.authorize.clone(), revoke])
-            .unwrap()
-    }
-
-    fn conflict_resolved_legacy_governance(&self) -> CompleteGovernance {
+    fn conflict_resolved_governance(&self) -> CompleteGovernance {
         let alternate = DeviceKeyBundle::generate(
             1,
             &mut ScriptEntropy {
@@ -740,26 +697,6 @@ impl Fixture {
             proof: map.opening(key).unwrap(),
         };
         (revoke, opening)
-    }
-
-    fn mixed_governance(&self, head: &RelationshipLaneHead) -> CompleteGovernance {
-        let legacy = self
-            .root
-            .revoke_device(
-                self.device.device_id(),
-                1,
-                0,
-                None,
-                refs([governance_id(&self.authorize)]),
-                1,
-            )
-            .unwrap();
-        let (code_three, _) = self.code_three(head, 2);
-        validate_complete_governance(
-            self.root.account_id(),
-            &[self.authorize.clone(), legacy, code_three],
-        )
-        .unwrap()
     }
 
     fn two_code_three_governance(

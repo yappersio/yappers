@@ -6,10 +6,9 @@ use hub_core::{
     document::SyncDocumentDescriptor,
     friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendRequestBody, FriendRequestPayload},
     governance::{
-        DeviceAuthorizedPayload, DeviceRevokedPayload, DocumentIdBody, GovernanceEnvelope,
-        GovernanceOpIdBody, GovernanceUnsigned, OperationIdBody, ScopeIdBody, SignedOp,
-        SignedOpUnsigned, derive_document_id, derive_governance_op_id, derive_operation_id,
-        derive_scope_id,
+        DeviceAuthorizedPayload, DocumentIdBody, GovernanceEnvelope, GovernanceOpIdBody,
+        GovernanceUnsigned, OperationIdBody, ScopeIdBody, SignedOp, SignedOpUnsigned,
+        derive_document_id, derive_governance_op_id, derive_operation_id, derive_scope_id,
     },
     hub_card::{HubCard, HubCardUnsigned},
     ids::{
@@ -48,7 +47,6 @@ pub(super) struct FixtureGraph {
     pub(super) device_route_unsigned: DeviceRouteUnsigned,
     pub(super) device_route: DeviceRouteEnvelope,
     pub(super) device_authorized: DeviceAuthorizedPayload,
-    pub(super) device_revoked: DeviceRevokedPayload,
     pub(super) governance_id_body: GovernanceOpIdBody,
     pub(super) root_governance_unsigned: GovernanceUnsigned,
     pub(super) root_governance: GovernanceEnvelope,
@@ -256,14 +254,6 @@ impl FixtureGraph {
             unsigned: signed_op_unsigned.clone(),
             device_signature: signature_bytes(14),
         };
-        let device_revoked = DeviceRevokedPayload {
-            version,
-            device_id,
-            device_generation: 1,
-            frozen_seq: signed_op_unsigned.id_body.source_seq,
-            frozen_head: Some(signed_op_unsigned.operation_id),
-        };
-
         let recipient_slot = RecipientKeySlot {
             target_device: recipient_device_id,
             target_device_generation: 2,
@@ -447,7 +437,6 @@ impl FixtureGraph {
             device_route_unsigned,
             device_route,
             device_authorized,
-            device_revoked,
             governance_id_body,
             root_governance_unsigned,
             root_governance,

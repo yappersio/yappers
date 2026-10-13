@@ -37,15 +37,6 @@ pub struct DeviceAuthorizedPayload {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceRevokedPayload {
-    pub version: WireVersion,
-    pub device_id: DeviceId,
-    pub device_generation: u32,
-    pub frozen_seq: u64,
-    pub frozen_head: Option<OperationId>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceRevokedWithLanesPayload {
     pub version: WireVersion,
     pub device_id: DeviceId,
@@ -167,17 +158,6 @@ pub struct SignedOp {
     pub device_signature: Ed25519Signature,
 }
 
-impl DeviceRevokedPayload {
-    pub fn validate_freeze_point(&self) -> Result<(), GovernanceShapeError> {
-        validate_revoke_shape(
-            self.device_id,
-            self.device_generation,
-            self.frozen_seq,
-            self.frozen_head,
-        )
-    }
-}
-
 impl DeviceRevokedWithLanesPayload {
     pub fn validate_freeze_point(&self) -> Result<(), GovernanceShapeError> {
         validate_revoke_shape(
@@ -270,12 +250,6 @@ impl GovernanceOpIdBody {
                 )
                 .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
                 payload.validate_shape_without_account()?;
-            }
-            GovernanceActionKind::REVOKE => {
-                crate::codec::decode_canonical_body::<DeviceRevokedPayload>(
-                    self.action_payload.as_slice(),
-                )
-                .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
             }
             GovernanceActionKind::REVOKE_WITH_LANES => {
                 crate::codec::decode_canonical_body::<DeviceRevokedWithLanesPayload>(
@@ -504,12 +478,6 @@ canonical_body!(
     "device-authorized-v1",
     SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     DeviceAuthorizedPayload::validate_shape_without_account
-);
-canonical_body!(
-    DeviceRevokedPayload,
-    "device-revoked-v1",
-    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
-    DeviceRevokedPayload::validate_freeze_point
 );
 canonical_body!(
     DeviceRevokedWithLanesPayload,

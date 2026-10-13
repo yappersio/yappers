@@ -245,8 +245,6 @@ pub fn is_claimant_operation(op: &GovernanceEnvelope, device: DeviceId, generati
             decode_canonical_body::<DeviceAuthorizedPayload>(payload)
                 .is_ok_and(|p| p.device_id == device && p.device_generation == generation)
         }
-        GovernanceActionKind::REVOKE => decode_canonical_body::<DeviceRevokedPayload>(payload)
-            .is_ok_and(|p| p.device_id == device && p.device_generation == generation),
         GovernanceActionKind::REVOKE_WITH_LANES => {
             decode_canonical_body::<DeviceRevokedWithLanesPayload>(payload)
                 .is_ok_and(|p| p.device_id == device && p.device_generation == generation)

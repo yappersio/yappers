@@ -25,3 +25,6 @@ tracing.workspace = true
 [dev-dependencies]
 # The crate's own integration tests read the joint fold too.
 hub-room = { path = ".", features = ["fold-oracle"] }
+# Test fixtures revoke a device without relationship lanes through
+# `RootSigningKey::revoke_device`, which only this feature compiles.
+hub-crypto = { workspace = true, features = ["internal-test-hooks"] }

@@ -39,11 +39,6 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
         "BODY_DEVICE_MANIFEST_CHECKPOINT_UNSIGNED",
         &graph.checkpoint_unsigned,
     );
-    body(
-        &mut vectors,
-        "BODY_DEVICE_REVOKED_PAYLOAD",
-        &graph.device_revoked,
-    );
     body(&mut vectors, "BODY_DEVICE_SYNC", &graph.device_sync);
     body(&mut vectors, "BODY_FRIEND_REQUEST", &graph.friend_request);
     body(

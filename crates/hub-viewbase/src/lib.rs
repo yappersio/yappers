@@ -88,9 +88,9 @@ pub use relationship_document::{
 };
 pub use relationship_lane::{
     BufferedRelationshipEvent, EffectiveRelationshipFreeze, RejectedRelationshipEvent,
-    RelationshipFreezeProvenance, RelationshipLaneBufferReason, RelationshipLaneInput,
-    RelationshipLaneQuarantine, RelationshipLaneReduceError, RelationshipLaneReduction,
-    RelationshipLaneRejectionReason, RelationshipLaneSelector, reduce_relationship_lane,
+    RelationshipLaneBufferReason, RelationshipLaneInput, RelationshipLaneQuarantine,
+    RelationshipLaneReduceError, RelationshipLaneReduction, RelationshipLaneRejectionReason,
+    RelationshipLaneSelector, reduce_relationship_lane,
 };
 pub use relationship_pair::{
     AcceptedPairRelationshipEvent, BufferedPairRelationshipEvent, PublicRelationshipEventKind,

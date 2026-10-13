@@ -5,8 +5,8 @@ use hub_core::{
     codec::{CanonicalBody, encode_canonical_body},
     domains::{SignatureDomain, signature_preimage},
     governance::{
-        DeviceRevokedPayload, DeviceRevokedWithLanesPayload, GovernanceEnvelope,
-        GovernanceOpIdBody, GovernanceUnsigned, derive_governance_op_id,
+        DeviceRevokedWithLanesPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned,
+        derive_governance_op_id,
     },
     ids::{
         AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, OperationId,
@@ -128,19 +128,12 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 fn append_governance_vectors(output: &mut Vec<(&'static str, Vec<u8>)>) {
-    let legacy = DeviceRevokedPayload {
+    let payload = DeviceRevokedWithLanesPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([3; 32]),
         device_generation: 4,
         frozen_seq: 5,
         frozen_head: Some(OperationId::from_bytes([6; 32])),
-    };
-    let payload = DeviceRevokedWithLanesPayload {
-        version: WireVersion::new(),
-        device_id: legacy.device_id,
-        device_generation: legacy.device_generation,
-        frozen_seq: legacy.frozen_seq,
-        frozen_head: legacy.frozen_head,
         relationship_lane_map_root: SparseMerkleRoot::from_bytes([7; 32]),
         room_lane_map_root: None,
     };
@@ -180,10 +173,6 @@ fn append_governance_vectors(output: &mut Vec<(&'static str, Vec<u8>)>) {
         signature: Ed25519Signature::from_bytes([0xa5; 64]),
     };
     output.extend([
-        (
-            "legacy-code-two-payload",
-            encode_canonical_body(&legacy).unwrap(),
-        ),
         (
             "code-three-payload",
             encode_canonical_body(&payload).unwrap(),

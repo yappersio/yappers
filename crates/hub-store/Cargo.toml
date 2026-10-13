@@ -35,5 +35,10 @@ windows = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[dev-dependencies]
+# Test fixtures revoke a device without relationship lanes through
+# `RootSigningKey::revoke_device`, which only this feature compiles.
+hub-crypto = { workspace = true, features = ["internal-test-hooks"] }
+
 [target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = ["Win32_Foundation"] }

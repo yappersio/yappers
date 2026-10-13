@@ -695,8 +695,7 @@ fn exact_account_freeze(
     freeze: &hub_viewbase::FreezeConstraint,
 ) -> Option<hub_core::governance::GovernanceEnvelope> {
     use hub_core::{
-        codec::decode_canonical_body,
-        governance::{DeviceRevokedPayload, DeviceRevokedWithLanesPayload},
+        codec::decode_canonical_body, governance::DeviceRevokedWithLanesPayload,
         wire::GovernanceActionKind,
     };
     let envelope = authority
@@ -707,16 +706,7 @@ fn exact_account_freeze(
     if body.account_id != authority.account_id() {
         return None;
     }
-    let matches = if body.action_kind == GovernanceActionKind::REVOKE {
-        let payload =
-            decode_canonical_body::<DeviceRevokedPayload>(body.action_payload.as_slice()).ok()?;
-        payload.device_id == device
-            && payload.device_generation == generation
-            && payload.frozen_seq == freeze.frozen_seq
-            && payload.frozen_head == freeze.frozen_head
-            && freeze.relationship_lane_map_root.is_none()
-            && freeze.room_lane_map_root.is_none()
-    } else if body.action_kind == GovernanceActionKind::REVOKE_WITH_LANES {
+    let matches = if body.action_kind == GovernanceActionKind::REVOKE_WITH_LANES {
         let payload =
             decode_canonical_body::<DeviceRevokedWithLanesPayload>(body.action_payload.as_slice())
                 .ok()?;
@@ -724,7 +714,7 @@ fn exact_account_freeze(
             && payload.device_generation == generation
             && payload.frozen_seq == freeze.frozen_seq
             && payload.frozen_head == freeze.frozen_head
-            && Some(payload.relationship_lane_map_root) == freeze.relationship_lane_map_root
+            && payload.relationship_lane_map_root == freeze.relationship_lane_map_root
             && payload.room_lane_map_root == freeze.room_lane_map_root
     } else {
         false

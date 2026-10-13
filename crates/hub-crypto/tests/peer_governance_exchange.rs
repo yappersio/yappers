@@ -2,7 +2,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
     governance::{
-        DeviceRevokedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned,
+        DeviceRevokedWithLanesPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned,
         derive_governance_op_id,
     },
     ids::{
@@ -28,19 +28,21 @@ impl EntropySource for PatternEntropy {
 }
 
 fn envelope(peer_account: AccountId) -> GovernanceEnvelope {
-    let revoked = DeviceRevokedPayload {
+    let revoked = DeviceRevokedWithLanesPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([3; 32]),
         device_generation: 1,
         frozen_seq: 0,
         frozen_head: None,
+        relationship_lane_map_root: hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
+        room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
         version: WireVersion::new(),
         account_id: peer_account,
         parents: BoundedVec::new(Vec::new()).unwrap(),
         logical_height: 0,
-        action_kind: GovernanceActionKind::REVOKE,
+        action_kind: GovernanceActionKind::REVOKE_WITH_LANES,
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&revoked).unwrap()).unwrap(),
     };

@@ -2,7 +2,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
-        DeviceRevokedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
+        DeviceRevokedWithLanesPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
         GovernanceUnsigned, derive_governance_op_id,
     },
     hub_card::{HubCard, HubCardUnsigned},
@@ -99,19 +99,21 @@ fn governance_chain(
     let mut root = None;
     for index in 0..count {
         let marker = u8::try_from(index % 251 + 1).unwrap();
-        let payload = DeviceRevokedPayload {
+        let payload = DeviceRevokedWithLanesPayload {
             version: WireVersion::new(),
             device_id: DeviceId::from_bytes([marker; 32]),
             device_generation: u32::try_from(index + 1).unwrap(),
             frozen_seq: 0,
             frozen_head: None,
+            relationship_lane_map_root: hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
+            room_lane_map_root: None,
         };
         let id_body = GovernanceOpIdBody {
             version: WireVersion::new(),
             account_id,
             parents: GovernanceRefs::new(parent.into_iter().collect()).unwrap(),
             logical_height: u64::try_from(index).unwrap(),
-            action_kind: GovernanceActionKind::REVOKE,
+            action_kind: GovernanceActionKind::REVOKE_WITH_LANES,
             action_schema_version: 1,
             action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };

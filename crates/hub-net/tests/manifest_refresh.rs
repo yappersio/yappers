@@ -11,7 +11,7 @@ use hub_core::{
     codec::encode_canonical_body,
     frame::FrameHeader,
     governance::{
-        DeviceRevokedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
+        DeviceRevokedWithLanesPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
         GovernanceUnsigned, derive_governance_op_id,
     },
     hub_card::{HubCard, HubCardUnsigned},
@@ -44,19 +44,21 @@ use iroh::{EndpointAddr, SecretKey};
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn governance_envelope(account: AccountId, marker: u8) -> GovernanceEnvelope {
-    let payload = DeviceRevokedPayload {
+    let payload = DeviceRevokedWithLanesPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([marker; 32]),
         device_generation: 1,
         frozen_seq: 0,
         frozen_head: None,
+        relationship_lane_map_root: hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
+        room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
         version: WireVersion::new(),
         account_id: account,
         parents: GovernanceRefs::new(Vec::new()).unwrap(),
         logical_height: 0,
-        action_kind: GovernanceActionKind::REVOKE,
+        action_kind: GovernanceActionKind::REVOKE_WITH_LANES,
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
     };

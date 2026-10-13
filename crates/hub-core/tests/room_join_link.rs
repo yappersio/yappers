@@ -515,7 +515,7 @@ fn a_join_request_relay_round_trips_and_refuses_bad_lists() {
         .device_authorization
         .unsigned
         .id_body
-        .action_kind = GovernanceActionKind::REVOKE;
+        .action_kind = GovernanceActionKind::REVOKE_WITH_LANES;
     assert!(encode_canonical_body(&relay(vec![revoking])).is_err());
 
     // The largest authorization a device may carry, with every parent.

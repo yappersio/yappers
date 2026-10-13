@@ -725,13 +725,14 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
-    /// Root-governance action registry.
+    /// Root-governance action registry. Code 2, the retired plain device revoke without lane
+    /// maps, is reserved: a device is revoked only with its lane maps (`REVOKE_WITH_LANES`).
     GovernanceActionKind {
         AUTHORIZE = 1,
-        REVOKE = 2,
         REVOKE_WITH_LANES = 3,
         DEVICE_ACTIVATED = 4,
     }
+    reserved [2]
 );
 closed_u16_registry!(
     /// Public peer-scoped relationship event registry.

@@ -45,6 +45,9 @@ zeroize.workspace = true
 
 [dev-dependencies]
 hub-mailbox = { path = "../../apps/hub-mailbox" }
+# Test fixtures revoke a device without relationship lanes through
+# `RootSigningKey::revoke_device`, which only this feature compiles.
+hub-crypto = { workspace = true, features = ["internal-test-hooks"] }
 # ADR 0055 plan slice S46h: tests compare the content index and the subject
 # model against the joint fold, which only this feature compiles.
 hub-room = { workspace = true, features = ["fold-oracle"] }
