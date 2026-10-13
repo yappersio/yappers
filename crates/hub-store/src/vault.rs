@@ -7,7 +7,7 @@ use std::{
 use data_encoding::HEXLOWER;
 use hub_core::ids::AccountId;
 use hub_crypto::{
-    DeviceVaultSession, EntropySource, RootVaultSession, UnlockThrottle, VaultError, VaultPassword,
+    DeviceVaultSession, RootVaultSession, UnlockThrottle, VaultError, VaultPassword,
     VaultProtectorKind, VaultRecord, VaultRecordKind,
 };
 
@@ -305,34 +305,6 @@ impl<'store> VaultRepository<'store> {
             .unlock_device_platform_user()
             .await
             .map(Some)
-            .map_err(VaultAccessError::Vault)
-    }
-
-    pub fn upgrade_password(
-        &self,
-        key: VaultKey,
-        password: &VaultPassword,
-        now_ms: u64,
-        entropy: &mut impl EntropySource,
-    ) -> Result<bool, VaultAccessError> {
-        let _guard = self
-            .store
-            .vault_guard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let path = self.path(key);
-        let current = load_bundle(&path, key)?;
-        let mut throttle = current.throttle;
-        let result = current
-            .record
-            .upgrade_password(password, &mut throttle, now_ms, entropy);
-        let replacement = match &result {
-            Ok(Some(record)) => record,
-            _ => &current.record,
-        };
-        persist_transition(&path, key, &current, replacement, throttle)?;
-        result
-            .map(|record| record.is_some())
             .map_err(VaultAccessError::Vault)
     }
 
