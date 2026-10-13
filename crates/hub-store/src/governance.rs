@@ -189,33 +189,6 @@ impl<'store> GovernanceRepository<'store> {
         read_validated_frontier(account_id, &frontiers, &operations, &referenced)
     }
 
-    pub fn room_authority_guard(
-        &self,
-        account_id: AccountId,
-        operations: &[GovernanceEnvelope],
-        expected_frontier: &[GovernanceOpId],
-    ) -> Result<crate::RoomAccountAuthorityGuard, GovernanceStoreError> {
-        let complete = validate_complete_governance(account_id, operations)
-            .map_err(|_| GovernanceStoreError::InvalidOperation)?;
-        if complete.reduction().governance_heads != expected_frontier {
-            return Err(GovernanceStoreError::FrontierConflict {
-                expected: expected_frontier.to_vec(),
-                actual: complete.reduction().governance_heads.clone(),
-            });
-        }
-        let actual = self.frontier(account_id)?;
-        if actual != expected_frontier {
-            return Err(GovernanceStoreError::FrontierConflict {
-                expected: expected_frontier.to_vec(),
-                actual,
-            });
-        }
-        Ok(crate::RoomAccountAuthorityGuard::local(
-            account_id,
-            expected_frontier.to_vec(),
-        ))
-    }
-
     /// Reads only the bounded persisted frontier row for optimistic change detection.
     ///
     /// This token does not validate the governance graph and must never grant authority.

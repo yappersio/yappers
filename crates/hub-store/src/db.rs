@@ -277,11 +277,6 @@ impl Store {
     }
 
     #[must_use]
-    pub fn content_providers(&self) -> crate::ContentProviderRepository<'_> {
-        crate::ContentProviderRepository::new(self)
-    }
-
-    #[must_use]
     pub fn stream_sessions(&self) -> crate::StreamSessionRepository<'_> {
         crate::StreamSessionRepository::new(self)
     }

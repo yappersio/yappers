@@ -31,7 +31,6 @@ mod account_view;
 mod audio_session;
 mod authority_commit;
 mod content_gc;
-mod content_provider_store;
 mod content_resource_policy;
 mod content_staging;
 mod data_dir;
@@ -183,7 +182,6 @@ mod profile_card_publication;
 mod relationship;
 mod repository_usage;
 mod room_account_authority_stamp;
-mod room_authority_guard;
 mod schema;
 mod schema_init;
 mod source_log;
@@ -208,13 +206,6 @@ pub use authority_commit::{
     GovernanceManifestCommitError, RelationshipFreezePublication,
 };
 pub use content_gc::{ContentGcRepository, PhysicalBlobGcCompletion};
-pub use content_provider_store::{
-    ContentProviderApply, ContentProviderBook, ContentProviderBookKey, ContentProviderBookPage,
-    ContentProviderBookSnapshot, ContentProviderKey, ContentProviderRecord,
-    ContentProviderRepository, ContentProviderStoreError, MAX_CONTENT_PROVIDER_BOOK_BYTES_TOTAL,
-    MAX_CONTENT_PROVIDER_BOOK_PAGE, MAX_CONTENT_PROVIDER_BOOK_RECORD_BYTES,
-    MAX_CONTENT_PROVIDER_CANDIDATES, MAX_CONTENT_PROVIDER_HIGH_WATER, PersistedContentProviderBook,
-};
 pub use content_resource_policy::{
     ContentResourceConditionPolicy, ContentResourcePolicy, ContentResourcePolicyRecord,
     ContentResourcePolicyRepository, ContentResourcePolicyStoreError,
@@ -395,7 +386,6 @@ pub use relationship::{
 };
 pub use restore_rendezvous_grants::MAX_RESTORE_RENDEZVOUS_GRANTS;
 pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
-pub use room_authority_guard::{RoomAccountAuthorityGuard, RoomAuthorityGuardError};
 pub use schema_init::CURRENT_SCHEMA_VERSION;
 pub use scoped_attachment_reference_page::{
     MAX_SCOPED_ATTACHMENT_REFERENCE_PAGE, ScopedAttachmentReferenceCandidate,

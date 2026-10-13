@@ -2521,8 +2521,6 @@ pub enum InboxStoreError {
     Relationship(#[from] crate::RelationshipStoreError),
 
     #[error(transparent)]
-    ContentProvider(#[from] crate::ContentProviderStoreError),
-    #[error(transparent)]
     StreamSession(#[from] crate::StreamSessionStoreError),
     #[error(transparent)]
     AudioSession(#[from] crate::AudioSessionStoreError),

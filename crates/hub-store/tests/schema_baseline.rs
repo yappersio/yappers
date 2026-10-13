@@ -65,7 +65,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 221] = [
+const EXPECTED_TABLES: [&str; 220] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -190,7 +190,6 @@ const EXPECTED_TABLES: [&str; 221] = [
     "content_lease_contents",
     "content_lease_expiries",
     "content_quarantines",
-    "content_provider_books",
     "content_resource_policy",
     "physical_blob_records",
     "physical_blob_owners",
@@ -387,7 +386,8 @@ fn other_schema_version_is_refused_without_touching_the_store() {
 }
 
 /// A store a pre-v1 build wrote holds that build's table set: schema 125 had neither sibling
-/// carrier table. It is refused by its table set before its version is read, untouched.
+/// carrier table and kept the retired content provider books. It is refused by its table set
+/// before its version is read, untouched.
 #[test]
 fn previous_prerelease_table_set_is_refused_without_touching_the_store() {
     let temp = tempfile::tempdir().unwrap();
@@ -400,6 +400,11 @@ fn previous_prerelease_table_set_is_refused_without_touching_the_store() {
                 .unwrap()
         );
     }
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new(
+            "content_provider_books",
+        ))
+        .unwrap();
     write.commit().unwrap();
     drop(database);
     write_markers(temp.path());

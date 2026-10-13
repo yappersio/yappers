@@ -399,8 +399,6 @@ pub(crate) const CONTENT_PIN_DUE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_pin_due");
 pub(crate) const CONTENT_PIN_HASHES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_pin_hashes");
-pub(crate) const CONTENT_PROVIDER_BOOKS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("content_provider_books");
 pub(crate) const CONTENT_RESOURCE_POLICY: TableDefinition<&str, &[u8]> =
     TableDefinition::new("content_resource_policy");
 pub(crate) const PHYSICAL_BLOB_RECORDS: TableDefinition<&[u8], &[u8]> =
@@ -575,7 +573,7 @@ pub(crate) const DM_SIBLING_CARRIER: TableDefinition<&[u8], &[u8]> =
 pub(crate) const DM_SIBLING_CARRIER_ORDER: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("dm_sibling_carrier_order");
 
-pub(crate) const TABLE_NAMES: [&str; 221] = [
+pub(crate) const TABLE_NAMES: [&str; 220] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -700,7 +698,6 @@ pub(crate) const TABLE_NAMES: [&str; 221] = [
     "content_lease_contents",
     "content_lease_expiries",
     "content_quarantines",
-    "content_provider_books",
     "content_resource_policy",
     "physical_blob_records",
     "physical_blob_owners",

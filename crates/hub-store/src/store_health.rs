@@ -176,9 +176,6 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
             })
         }),
     },
-    degraded("content_provider_books", |store| {
-        crate::content_provider_store::audit(store.database()).map_err(reason)
-    }),
     degraded("stream_sessions", |store| {
         crate::stream_session::audit(store.database()).map_err(reason)
     }),

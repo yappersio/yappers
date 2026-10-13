@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 const CONTEXT: &str = "hub.persisted-rows-fingerprint.v1";
 // Explicit byte-family inventory. Schema additions/type changes must update this
 // diagnostic, and cannot be silently treated as absent or skipped tables.
-const BYTE_TABLE_NAMES: [&str; 205] = [
+const BYTE_TABLE_NAMES: [&str; 204] = [
     "account_backup_adoptions",
     "account_block_intervals",
     "account_blocks",
@@ -28,7 +28,6 @@ const BYTE_TABLE_NAMES: [&str; 205] = [
     "content_pin_due",
     "content_pin_hashes",
     "content_pins",
-    "content_provider_books",
     "content_quarantines",
     "device_routes",
     "dm_sibling_carrier",
