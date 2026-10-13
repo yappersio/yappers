@@ -1,5 +1,7 @@
 //! Root-free activation after the exact credentials and bootstrap are durable.
 
+use std::collections::BTreeSet;
+
 use hub_core::{
     codec::decode_canonical_body,
     governance::{DeviceActivatedPayload, GovernanceEnvelope, GovernanceRefs},
@@ -107,6 +109,77 @@ pub(crate) fn activate_installed_pairing(
     )?;
     let updated = accept_pairing_activation(store, &activation)?;
     Ok((activation, updated))
+}
+
+/// An installed joiner's recovery from an active source: merges the source's verified
+/// governance into its own, so its catch-up asks under the manifest the source holds now. A
+/// source that moved on after this device installed -- another pairing, an activation, a
+/// removal -- otherwise refuses every catalog request it makes. Fails closed: the union must
+/// validate completely with every operation accepted, and must still hold this device active
+/// under its installed authorization. Returns the merged authority, or `None` when the source
+/// held nothing this device lacks.
+pub(crate) fn adopt_recovered_governance(
+    store: &Store,
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+    incoming: &[GovernanceEnvelope],
+) -> Result<Option<CurrentManifestAuthority>, PairingRootAuthorizationError> {
+    let installed = store
+        .pairing_bootstraps()
+        .get(account_id)
+        .map_err(|_| PairingRootAuthorizationError::AuthorizationRejected)?
+        .ok_or(PairingRootAuthorizationError::AuthorizationRejected)?;
+    let current = load_current_governance(store, account_id)?;
+    let held = current
+        .operations()
+        .iter()
+        .map(|operation| operation.unsigned.governance_op_id)
+        .collect::<BTreeSet<_>>();
+    let mut operations = current.operations().to_vec();
+    for operation in incoming {
+        if operation.unsigned.id_body.account_id != account_id {
+            return Err(PairingRootAuthorizationError::AuthorizationRejected);
+        }
+        if !held.contains(&operation.unsigned.governance_op_id) {
+            operations.push(operation.clone());
+        }
+    }
+    if operations.len() == held.len() {
+        return Ok(None);
+    }
+    operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+    let complete = hub_viewbase::validate_complete_governance(account_id, &operations)?;
+    if !complete.reduction().rejected.is_empty()
+        || complete.reduction().accepted.len() != operations.len()
+    {
+        return Err(PairingRootAuthorizationError::AuthorizationRejected);
+    }
+    let manifest = complete.authority_snapshot()?.manifest().clone();
+    let mut catalog = ManifestCatalog::new();
+    catalog.validate_and_insert(&manifest, &operations)?;
+    let validated = catalog
+        .validated_manifest(manifest.manifest_id)
+        .ok_or(PairingRootAuthorizationError::AuthorizationRejected)?;
+    let authority = CurrentManifestAuthority::from_validated(manifest, operations, complete)
+        .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?;
+    let generation = authority
+        .governance()
+        .reduction()
+        .devices
+        .iter()
+        .find(|candidate| candidate.device_id == device.device_id())
+        .and_then(|candidate| candidate.generations.last())
+        .ok_or(PairingRootAuthorizationError::AuthorizationRejected)?;
+    if generation.device_generation != device.generation()
+        || generation.selected_authorization_id != Some(installed.bundle.authorization_operation_id)
+        || !generation.active
+        || !generation.freezes.is_empty()
+        || generation.conflicting_authorizations
+    {
+        return Err(PairingRootAuthorizationError::AuthorizationRejected);
+    }
+    store.merge_governance_with_manifest(authority.operations(), &validated)?;
+    Ok(Some(authority))
 }
 
 pub(crate) fn accept_pairing_activation(

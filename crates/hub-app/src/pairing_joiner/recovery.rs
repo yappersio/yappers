@@ -293,7 +293,9 @@ impl PendingPairingRecovery {
                 .await
             {
                 Ok(fetched) => fetched,
-                Err(error) if error.source_is_unavailable() => {
+                // A source that is away, or that declines because it holds other current
+                // governance than this device, leaves the next source to try.
+                Err(error) if error.source_is_unavailable() || error.source_declined() => {
                     unavailable = Some(PairingRecoverySourceError::Catalog(Box::new(error)));
                     continue;
                 }
@@ -438,6 +440,18 @@ impl PendingPairingRecovery {
             };
             let governance = verified.into_assembled().envelopes;
             let outcome = if already_installed {
+                // The installed device keeps its install, and adopts the source's verified
+                // governance: the source may hold newer operations, and catch-up asks under
+                // the exact manifest the source holds.
+                if let Err(error) = crate::pairing_activation::adopt_recovered_governance(
+                    self.app.store(),
+                    self.account_id,
+                    &self.device,
+                    &governance,
+                ) {
+                    unavailable = Some(PairingRecoverySourceError::Adoption(Box::new(error)));
+                    continue;
+                }
                 PairingBootstrapInstallOutcome::AlreadyInstalled
             } else {
                 self.app
@@ -580,6 +594,8 @@ pub enum PairingRecoverySourceError {
     Recovery(Box<PairingRecoveryClientError>),
     #[error(transparent)]
     Governance(CryptoError),
+    #[error(transparent)]
+    Adoption(Box<crate::PairingRootAuthorizationError>),
     #[error(transparent)]
     Catalog(Box<DeviceCatalogError>),
     #[error(transparent)]

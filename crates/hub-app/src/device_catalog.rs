@@ -1473,6 +1473,23 @@ impl DeviceCatalogError {
             )
         )
     }
+
+    /// Whether a reachable source declined the exchange or answered nothing this device can
+    /// use: it ends a request it does not admit -- one under another manifest than its own
+    /// current one, as when either side's governance moved on -- without an answer, or its
+    /// answer does not match this device's manifest. Nothing of its answer is kept; another
+    /// source, or the same one once governance converged, may still answer.
+    #[must_use]
+    pub fn source_declined(&self) -> bool {
+        match self {
+            Self::Network(
+                hub_net::DeviceCatalogClientError::Connect(_)
+                | hub_net::DeviceCatalogClientError::Timeout,
+            ) => false,
+            Self::Network(_) | Self::Unauthorized | Self::InvalidPagination => true,
+            _ => false,
+        }
+    }
 }
 
 impl From<crate::AccountViewPublicationError> for DeviceCatalogError {
