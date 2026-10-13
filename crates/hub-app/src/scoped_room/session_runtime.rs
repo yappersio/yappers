@@ -4808,6 +4808,13 @@ fn report_bootstraps(
 /// special-case it. Every device of a peer holds a session of its own (ADR
 /// 0055 plan slice S37d, [`SessionSlot`]): a session with one device of an
 /// account, or with one sibling, never displaces another device's.
+///
+/// A temporary visit this side opened follows the handle that replaces it:
+/// when the peer's own dial wins the double dial after this side's visit
+/// already installed, the surviving session carries the visit, as
+/// [`adopt_canonical_visit`] does for a winner that arrives first. Dropping
+/// the mark instead left the round's accounting without a live visit, so the
+/// round failed and its room retried, although the pair was connected.
 async fn install_session(
     sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
     recent: &mut BTreeMap<SessionKey, Instant>,
@@ -4848,11 +4855,14 @@ async fn install_session(
             return;
         }
     }
+    let visit = sessions
+        .get(&slot)
+        .is_some_and(|previous| previous.visit && !previous.handle.is_finished());
     let entry = SessionEntry {
         handle,
         outbound,
         established: Instant::now(),
-        visit: false,
+        visit,
     };
     if let Some(previous) = sessions.insert(slot, entry) {
         if !previous.handle.is_finished() {
@@ -6955,6 +6965,79 @@ mod canonical_visit_tests {
                 for (_, entry) in sessions {
                     entry.handle.stop().await.unwrap();
                 }
+            },
+        )
+        .await;
+    }
+
+    /// Installs `replacement`, the winning direction of the pair's double
+    /// dial, over a live `existing` session of the losing direction marked
+    /// `visit`; returns the surviving handle and whether it is the visit.
+    async fn replace(
+        sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
+        (local, room, peer): (AccountId, RoomId, AccountId),
+        existing: ScopedSyncHandle,
+        replacement: ScopedSyncHandle,
+        visit: bool,
+    ) -> (ScopedSyncHandle, bool) {
+        // Members break the tie by account id; the device is unused.
+        let local_device = DeviceId::from_bytes([0xd0; 32]);
+        let key = (room, SessionPeer::Member(peer));
+        let slot = (room, key.1, replacement.peer_device_id());
+        let winner = dials_first(local, local_device, key.1);
+        sessions.insert(
+            slot,
+            SessionEntry {
+                handle: existing,
+                outbound: !winner,
+                established: Instant::now(),
+                visit,
+            },
+        );
+        install_session(
+            sessions,
+            &mut BTreeMap::new(),
+            local,
+            local_device,
+            key,
+            replacement,
+            winner,
+        )
+        .await;
+        let entry = sessions.remove(&slot).unwrap();
+        assert_eq!(
+            entry.outbound, winner,
+            "the winning dial replaced the loser"
+        );
+        (entry.handle, entry.visit)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_visit_follows_the_double_dial_winner_that_replaces_it() {
+        crate::scoped_room::session_runtime_tests::with_private_reader_sessions(
+            |app, room, handles| async move {
+                let local = app.scoped_rooms().local_account_id().unwrap();
+                let mut handles = handles.into_iter();
+                let (first_peer, first) = handles.next().unwrap();
+                let (_, spare) = handles.next().unwrap();
+                let (third_peer, third) = handles.next().unwrap();
+                let mut sessions = BTreeMap::new();
+                // A replaced persistent session leaves its winner persistent.
+                let (kept, visit) = replace(
+                    &mut sessions,
+                    (local, room, first_peer),
+                    spare,
+                    first,
+                    false,
+                )
+                .await;
+                assert!(!visit);
+                // A replaced live visit continues on the winner: the round
+                // accounts for the pair it is still connected to.
+                let (kept, visit) =
+                    replace(&mut sessions, (local, room, third_peer), kept, third, true).await;
+                assert!(visit, "the visit follows the surviving handle");
+                kept.stop().await.unwrap();
             },
         )
         .await;
