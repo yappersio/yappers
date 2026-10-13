@@ -110,7 +110,20 @@ impl std::fmt::Debug for DmHistoryHandler {
 
 impl HubProtocolHandler for DmHistoryHandler {
     async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
-        let result = timeout(self.config.session_timeout, async {
+        self.serve(connection)
+            .await
+            .map(|_| ())
+            .map_err(ProtocolAcceptError::from_err)
+    }
+}
+
+impl DmHistoryHandler {
+    /// Runs the session a sibling dialed in on `connection`.
+    async fn serve(
+        &self,
+        connection: HubConnection,
+    ) -> Result<DmHistorySyncReport, DmHistoryError> {
+        timeout(self.config.session_timeout, async {
             self.config.validate()?;
             let peer = hub_net::AuthenticatedTransportPeer::from_connection(&connection);
             let context = authorization::authorize(&self.app, self.identity, &self.device,
@@ -129,8 +142,7 @@ impl HubProtocolHandler for DmHistoryHandler {
                     session::run(&self.app, self.identity, &self.device, context, stream, self.config, self.endpoint.as_ref()).await
                 } => result,
             }
-        }).await.map_err(|_| DmHistoryError::Timeout).and_then(|result| result);
-        result.map(|_| ()).map_err(ProtocolAcceptError::from_err)
+        }).await.map_err(|_| DmHistoryError::Timeout).and_then(|result| result)
     }
 }
 

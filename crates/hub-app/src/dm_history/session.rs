@@ -22,6 +22,10 @@ use super::{
 };
 use crate::{HubApp, sync::AuthorizedPeerContext};
 
+/// How long a session that ended its stream waits for the sibling to acknowledge that end, and
+/// a budget-ended one for its last frames to flush and the sibling's stream to drain.
+const END_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
 // Abort a writer if admission, authority checks or the session deadline fail.
 struct WriterTask(JoinHandle<Result<(), DmHistoryError>>);
 impl Drop for WriterTask {
@@ -68,7 +72,8 @@ pub async fn sync_dm_history_peer(
         if peer.endpoint_id() != context.authenticated_endpoint_id() {
             return Err(DmHistoryError::Identity);
         }
-        // Stream FIN is exchanged before releasing the connection on success.
+        // On success both stream ends were read and this side's acknowledged before the
+        // connection is released; dropping it closes it at once.
         let result = tokio::select! {
             _ = reservation.cancel.cancelled() => Err(DmHistoryError::Cancelled),
             result = async {
@@ -121,6 +126,11 @@ pub(super) async fn run(
         send.send_mut()
             .finish()
             .map_err(|_| DmHistoryError::Writer)?;
+        // Releasing the connection closes it at once, and a close drops whatever of this stream
+        // the sibling has not received yet: on a lost or overtaken packet, the end it waits for.
+        // Its acknowledgement of the whole stream proves it holds that end. The sibling may close
+        // first once it read the end; the session is complete either way.
+        let _ = timeout(END_GRACE, send.send_mut().stopped()).await;
         Ok(())
     }));
     queue(&writer, &hello).await?;
@@ -373,11 +383,17 @@ pub(super) async fn run(
         }
     }
     drop(writer);
-    // Both directions finished their snapshot; trailing frames are invalid.
+    // Both directions finished their snapshot; trailing frames are invalid. A lost connection is
+    // a transport failure, not an invalid sibling.
     recv.recv_mut()
         .read_to_end(0)
         .await
-        .map_err(|_| DmHistoryError::InvalidPage("no stream end after the final pages"))?;
+        .map_err(|error| match error {
+            iroh::endpoint::ReadToEndError::TooLong => {
+                DmHistoryError::InvalidPage("trailing bytes after the final pages")
+            }
+            error => DmHistoryError::Stream(hub_net::HubStreamError::FinishRead(error)),
+        })?;
     (&mut task.0).await.map_err(|_| DmHistoryError::Writer)??;
     report.converged = true;
     // The peer finishes its stream after its final page's cursor is durable: it holds this side's
@@ -425,13 +441,13 @@ async fn finish_budget(
 ) -> Result<DmHistorySyncReport, DmHistoryError> {
     authorization::revalidate(app, identity, device, context)?;
     drop(writer);
-    // Flush the pending Want acknowledgement and send FIN before closing this bounded batch.
-    let grace = std::time::Duration::from_secs(3);
-    let _ = timeout(grace, &mut task.0).await;
+    // Flush the pending Want acknowledgement and FIN, until the sibling acknowledged them, before
+    // closing this bounded batch.
+    let _ = timeout(END_GRACE, &mut task.0).await;
     // A remote page already in flight is discarded, never admitted or counted as progress.
     let drain_limit = remaining_bytes
         .min(hub_core::limits::DM_HISTORY_WANT_BODY_BYTES + hub_core::frame::FRAME_HEADER_LEN);
-    let _ = timeout(grace, recv.recv_mut().read_to_end(drain_limit)).await;
+    let _ = timeout(END_GRACE, recv.recv_mut().read_to_end(drain_limit)).await;
     authorization::revalidate(app, identity, device, context)?;
     Err(budget_error(report, initial_cursor))
 }
