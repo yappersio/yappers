@@ -359,8 +359,12 @@ fn request_profile(
         display_name: preview.display_name.as_str().to_owned(),
         about: None,
         status: None,
-        // Presence is signed, but the avatar bytes are not durable yet.
-        has_avatar: false,
+        // Owner 2026-10-13: the preview the request carried, while this device keeps it.
+        has_avatar: app.holds_request_preview(
+            local_account,
+            contact.peer_account,
+            requested.event_id,
+        ),
         banner: None,
         revision: None,
     }))

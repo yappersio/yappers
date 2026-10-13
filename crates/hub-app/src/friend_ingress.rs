@@ -10,7 +10,7 @@ use std::{
 use hub_core::{
     codec::decode_canonical_body,
     document::RelationshipDocumentIdBody,
-    friend::{FriendDecisionPayload, FriendRequestPayload, ReceiptBody},
+    friend::{FriendDecisionPayload, FriendRequestPayload, FriendSmallAvatar, ReceiptBody},
     manifest::{DeviceManifest, ManifestGovernanceProof, ManifestProofBytes},
     manifest_authority::{
         ManifestAuthorityCarrier, ManifestAuthorityPage, assemble_manifest_authority_pages,
@@ -641,6 +641,18 @@ impl FriendRequestIngress {
             envelope.packet_id,
             &lane,
         );
+        if publication.is_ok()
+            && let Some(preview) = &payload.preview
+        {
+            // Owner 2026-10-13: the published view shows the request waiting; its preview shows
+            // for it until it goes (`crate::friend_request_preview`).
+            self.app.keep_request_preview(
+                envelope.to_account,
+                envelope.from_account,
+                payload.target_event,
+                preview,
+            );
+        }
         if let Err(error) = publication {
             self.app
                 .signal_relationship_publication_failure(envelope.to_account, error.to_string());
@@ -896,6 +908,8 @@ struct DecodedPayload {
     return_hub_card: hub_core::hub_card::HubCard,
     /// A request's proof of work (backlog item 7h).
     work: Option<RequestWork>,
+    /// A request's preview of its sender's photo (owner 2026-10-13).
+    preview: Option<FriendSmallAvatar>,
 }
 
 fn decode_payload(
@@ -904,7 +918,7 @@ fn decode_payload(
     sender: hub_core::ids::AccountId,
     receiver: hub_core::ids::AccountId,
 ) -> Result<DecodedPayload, FriendIngressError> {
-    let (proof, target_event, return_hub_card, work) = match kind {
+    let (proof, target_event, return_hub_card, work, preview) = match kind {
         PayloadKind::Request => {
             let payload = decode_canonical_body::<FriendRequestPayload>(plaintext)?;
             payload.validate_for_accounts(sender, receiver)?;
@@ -914,13 +928,20 @@ fn decode_payload(
                 target_event,
                 payload.return_hub_card,
                 payload.ext.work,
+                payload.small_avatar,
             )
         }
         PayloadKind::Decision => {
             let payload = decode_canonical_body::<FriendDecisionPayload>(plaintext)?;
             payload.validate_for_accounts(sender, receiver)?;
             let target_event = payload.target_event()?.unsigned.event_id;
-            (payload.proof, target_event, payload.return_hub_card, None)
+            (
+                payload.proof,
+                target_event,
+                payload.return_hub_card,
+                None,
+                None,
+            )
         }
     };
     Ok(DecodedPayload {
@@ -928,6 +949,7 @@ fn decode_payload(
         target_event,
         return_hub_card,
         work,
+        preview,
     })
 }
 

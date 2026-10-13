@@ -1186,3 +1186,194 @@ async fn damaged_friend_cache_is_refetched_through_the_authenticated_framed_prot
     bounded(server.shutdown()).await.unwrap();
     mailbox_endpoint.close().await;
 }
+
+/// A 128-pixel PNG photo that decodes, distinct per `marker`.
+fn decodable_photo(marker: u8) -> ProfileSmallAvatar {
+    use image::ImageEncoder;
+
+    let side = 128_u32;
+    let pixels = (0..side * side)
+        .flat_map(|index| {
+            let (x, y) = ((index % side) as u8, (index / side) as u8);
+            [x.wrapping_mul(2), y.wrapping_mul(2), marker, 255]
+        })
+        .collect::<Vec<_>>();
+    let mut encoded = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut encoded)
+        .write_image(&pixels, side, side, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    ProfileSmallAvatar::new(encoded).unwrap()
+}
+
+/// The files `app` keeps of received request previews, every account's:
+/// the requests named, and the preview bytes stored.
+fn request_preview_files(app: &HubApp) -> (usize, usize) {
+    let count = |path: PathBuf| std::fs::read_dir(path).map_or(0, |entries| entries.count());
+    let Ok(accounts) = std::fs::read_dir(app.data_dir().join("request-previews")) else {
+        return (0, 0);
+    };
+    accounts
+        .flatten()
+        .fold((0, 0), |(requests, blobs), account| {
+            (
+                requests + count(account.path().join("requests")),
+                blobs + count(account.path().join("blobs")),
+            )
+        })
+}
+
+/// Owner 2026-10-13: a friend request carries a thumbnail of its sender's
+/// photo, which the recipient shows while the request waits from what it
+/// holds -- it never asks the requester for a photo before it accepted.
+/// Accepted, the thumbnail stands in until the full photo comes by
+/// reference, as any contact's does; then the full photo shows, and the
+/// thumbnail's files go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_shows_its_preview_until_the_accepted_friend_s_photo_replaces_it() {
+    let owner = NetworkAccount::new(true);
+    let friend = NetworkAccount::new(true);
+    let dials = photo_dials(&friend.app);
+    let (mailbox_endpoint, route) = mailbox(0x9e).await;
+    let server = bounded(PhotoServer::start_with_mailbox_route(
+        Arc::clone(&owner.app),
+        hub_net::EndpointMode::LocalOnly,
+        &route,
+    ))
+    .await
+    .unwrap();
+    let receiver = bounded(PhotoServer::start_with_mailbox_route(
+        Arc::clone(&friend.app),
+        hub_net::EndpointMode::LocalOnly,
+        &route,
+    ))
+    .await
+    .unwrap();
+    let owner_id = server.identity().account_id();
+    let friend_id = receiver.identity().account_id();
+    let photo = decodable_photo(7);
+    owner
+        .app
+        .profile_authoring()
+        .set(
+            &server.signing_device(),
+            crate::ProfileUpdate {
+                display_name: hub_core::domain::ProfileDisplayName::new("Photo owner".to_owned())
+                    .unwrap(),
+                about: None,
+                status: None,
+                avatar: crate::ProfileAvatarUpdate::Set(photo.clone()),
+                banner: crate::ProfileBannerUpdate::Keep,
+            },
+            now_ms(),
+        )
+        .unwrap();
+    let card = friend
+        .app
+        .prepared_local_hub_card(now_ms())
+        .unwrap()
+        .unwrap()
+        .card()
+        .clone();
+    let request = bounded(
+        crate::friend_request_outbound::send_friend_request_on_endpoint(
+            &owner.app,
+            server.endpoint(),
+            &server.signing_device(),
+            &card,
+            hub_core::friend::FriendDisplayName::new("Photo owner".to_owned()).unwrap(),
+            None,
+            now_ms(),
+        ),
+    )
+    .await
+    .unwrap();
+
+    // The waiting request shows a thumbnail of the photo, from what the
+    // recipient holds.
+    let preview = friend
+        .app
+        .profile_avatar(owner_id)
+        .unwrap()
+        .expect("a waiting request shows its preview");
+    let image = hub_core::profile_avatar::inspect_small_avatar(preview.as_slice()).unwrap();
+    assert!(preview.as_slice().len() <= 4_096);
+    assert!(image.pixel_width <= 96 && image.pixel_height <= 96);
+    assert_ne!(preview, photo);
+    let pending = friend
+        .app
+        .project_account(friend_id, now_ms())
+        .unwrap()
+        .contacts
+        .into_iter()
+        .find(|contact| contact.account_id == owner_id)
+        .unwrap();
+    assert_eq!(pending.state, crate::AccountContactState::Pending);
+    assert!(pending.profile.is_some_and(|profile| profile.has_avatar));
+    assert_eq!(request_preview_files(&friend.app), (1, 1));
+    // Nor may the recipient ask the requester for its photo before it accepted.
+    let reference = owner
+        .app
+        .profile_avatar_reference(owner_id)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        bounded(fetch_profile_photo(
+            &friend.app,
+            receiver.endpoint(),
+            owner_id,
+            &reference
+        ))
+        .await,
+        Err(ProfilePhotoError::Unauthorized)
+    ));
+    assert_eq!(photo_dials(&friend.app), dials);
+
+    bounded(
+        crate::friend_request_outbound::send_friend_accept_on_endpoint(
+            &friend.app,
+            receiver.identity(),
+            receiver.endpoint(),
+            &receiver.signing_device(),
+            request.request_id,
+            now_ms(),
+        ),
+    )
+    .await
+    .unwrap();
+    // Accepted: the thumbnail stands in before the friend's card, and while
+    // the photo it names is not here.
+    assert_eq!(
+        friend.app.profile_avatar(owner_id).unwrap(),
+        Some(preview.clone())
+    );
+    let profile = owner
+        .app
+        .profile_search()
+        .author_local_profile_card(&server.signing_device(), now_ms())
+        .unwrap();
+    friend
+        .app
+        .profile_search()
+        .cache_peer_profile_card(friend_id, &profile.card, now_ms())
+        .unwrap();
+    assert_eq!(friend.app.profile_avatar(owner_id).unwrap(), Some(preview));
+    // The contact path fetches the full photo by reference, and it replaces
+    // the thumbnail, whose files go.
+    assert_eq!(
+        bounded(fetch_profile_photo(
+            &friend.app,
+            receiver.endpoint(),
+            owner_id,
+            &reference
+        ))
+        .await
+        .unwrap(),
+        Some(photo.clone())
+    );
+    assert!(photo_dials(&friend.app) > dials);
+    assert_eq!(friend.app.profile_avatar(owner_id).unwrap(), Some(photo));
+    assert_eq!(request_preview_files(&friend.app), (0, 0));
+    bounded(receiver.shutdown()).await.unwrap();
+    bounded(server.shutdown()).await.unwrap();
+    bounded(mailbox_endpoint.close()).await;
+}

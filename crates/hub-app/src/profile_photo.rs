@@ -39,6 +39,35 @@ fn before_send_hooks()
     HOOKS.get_or_init(Default::default)
 }
 
+/// The photo providers each App dialed, by the App's address, as the
+/// before-send hooks are bound: a test reads whom an App asked for a photo.
+#[cfg(test)]
+fn photo_dial_counts() -> &'static std::sync::Mutex<std::collections::BTreeMap<usize, u64>> {
+    static DIALS: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<usize, u64>>> =
+        std::sync::OnceLock::new();
+    DIALS.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+fn note_photo_dial(app: &Arc<HubApp>) {
+    *photo_dial_counts()
+        .lock()
+        .unwrap()
+        .entry(Arc::as_ptr(app) as usize)
+        .or_default() += 1;
+}
+
+/// How many photo providers `app` dialed.
+#[cfg(test)]
+fn photo_dials(app: &Arc<HubApp>) -> u64 {
+    photo_dial_counts()
+        .lock()
+        .unwrap()
+        .get(&(Arc::as_ptr(app) as usize))
+        .copied()
+        .unwrap_or(0)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ProfilePhotoError {
     #[error(transparent)]
