@@ -474,7 +474,7 @@ fn aggregate_description(tap_uid: &NSString) -> CFRetained<CFDictionary<CFString
         "computer.iroh.hub.system-audio.{}",
         NSUUID::new().UUIDString()
     ));
-    let name = CFString::from_str("Hub screen share sound");
+    let name = CFString::from_str("Yappers screen share sound");
     let sub_taps = CFArray::from_objects(&[&*sub_tap]);
     CFDictionary::from_slices(
         &[
