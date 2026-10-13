@@ -320,7 +320,7 @@ impl UntrustedAccountViewEvidence {
         mut self,
         validated: &ValidatedAccountViewCheckpoint,
         peer_account: AccountId,
-    ) -> Result<PreparedProjectedAcceptedContact, AccountViewEvidenceStoreError> {
+    ) -> Result<PreparedProjectedAcceptedContact, PreparedAcceptedArtifactIngressError> {
         let checkpoint = validated.checkpoint();
         let projected_peer_evidence = self
             .peer_governance
@@ -346,7 +346,6 @@ impl UntrustedAccountViewEvidence {
             });
         if self.publication.is_some()
             || self.account_id == peer_account
-            || !accepted
             || projected_peer_frontier.local_account != self.account_id
             || projected_peer_frontier.peer_account != peer_account
             || checkpoint.account_id != self.account_id
@@ -356,7 +355,13 @@ impl UntrustedAccountViewEvidence {
             || checkpoint.validate_integrity().is_err()
             || validate_checkpoint_candidate_shape(checkpoint, &self).is_err()
         {
-            return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
+            return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence.into());
+        }
+        // The packet's authority for the peer is ahead of this device's (none yet, or older),
+        // so it is projected; this device's view still decides whether the peer is an
+        // accepted contact.
+        if !accepted {
+            return Err(PreparedAcceptedArtifactIngressError::ContactNotAccepted);
         }
         let evidence = self
             .prepared_cas
@@ -2199,13 +2204,21 @@ fn validate_cross_evidence(
         {
             return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
         }
-    } else if !growth_only
-        && reservations.iter().any(|reservation| {
-            reservation.descriptor.owner_account != account_id
-                || reservation.publication_gate_count != 0
-        })
-    {
-        return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
+    } else if !growth_only {
+        if reservations
+            .iter()
+            .any(|reservation| reservation.descriptor.owner_account != account_id)
+        {
+            return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
+        }
+        // SW-23: a relationship publication in flight holds its gate until its own view is
+        // published; an ordinary candidate waits for that.
+        if reservations
+            .iter()
+            .any(|reservation| reservation.publication_gate_count != 0)
+        {
+            return Err(AccountViewEvidenceStoreError::PublicationInFlight);
+        }
     }
     for reservation in reservations {
         let document = documents
@@ -2273,6 +2286,8 @@ pub enum AccountViewEvidenceStoreError {
     InvalidPeerGovernance,
     #[error("account-view evidence snapshot has inconsistent cross references")]
     InvalidCrossEvidence,
+    #[error("a relationship publication is in flight; its account view is not published yet")]
+    PublicationInFlight,
 }
 
 #[derive(Debug, thiserror::Error)]

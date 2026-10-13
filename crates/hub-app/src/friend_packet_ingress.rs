@@ -724,9 +724,7 @@ impl FriendPacketService for FriendPacketIngress {
         authority: FinalizedArtifactAuthorityEvidence,
     ) -> Result<PreparedFriendReceipt, FriendPacketServiceError> {
         self.receive_with_finalized_authority(peer, body, &authority)
-            .map_err(|_| {
-                FriendPacketServiceError::Rejected("invalid or unauthorized friend packet")
-            })
+            .map_err(|error| FriendPacketServiceError::Rejected(error.service_rejection()))
     }
 }
 
@@ -830,6 +828,37 @@ impl From<crate::supported_friend_content::UnsupportedFriendPacketContent>
 }
 
 impl FriendPacketIngressError {
+    /// What the sending device is told. A packet from a peer this device does not hold as an
+    /// accepted contact is mostly early, not forged: between new friends it can arrive before
+    /// the acceptance does, or reach a sibling before that sibling learns the contact from the
+    /// device that accepted. So can one that lands while this device publishes a contact
+    /// change. The sender's retry or another device of this account takes it.
+    fn service_rejection(&self) -> &'static str {
+        const INVALID: &str = "invalid or unauthorized friend packet";
+        const CHANGING: &str = "this device's contacts were changing while it took the packet";
+        let Self::AcceptedArtifactIngress(error) = self else {
+            return INVALID;
+        };
+        let evidence = match error {
+            crate::PrepareAcceptedArtifactIngressError::Store(error) => match error.as_ref() {
+                hub_store::PreparedAcceptedArtifactIngressError::ContactNotAccepted => {
+                    return "the sender is not an accepted contact on this device yet";
+                }
+                hub_store::PreparedAcceptedArtifactIngressError::AccountEvidenceCasChanged => {
+                    return CHANGING;
+                }
+                hub_store::PreparedAcceptedArtifactIngressError::Evidence(evidence) => evidence,
+                _ => return INVALID,
+            },
+            crate::PrepareAcceptedArtifactIngressError::Evidence(evidence) => evidence,
+            crate::PrepareAcceptedArtifactIngressError::Publication(_) => return INVALID,
+        };
+        match evidence {
+            hub_store::AccountViewEvidenceStoreError::PublicationInFlight => CHANGING,
+            _ => INVALID,
+        }
+    }
+
     const fn diagnostic_failure(&self) -> LocalDiagnosticFriendPacketFailure {
         match self {
             Self::Outer(_) => LocalDiagnosticFriendPacketFailure::Carrier,

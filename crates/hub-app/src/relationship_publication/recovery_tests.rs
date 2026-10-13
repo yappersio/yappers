@@ -597,7 +597,7 @@ fn missing_governance_activation_fails_closed_with_marker() {
 
 /// SW-23: a relationship publication in flight -- published, its account
 /// view not yet -- holds a publication gate that refuses ordinary checkpoint
-/// candidates (`InvalidCrossEvidence`) until its own view is published. The
+/// candidates (`PublicationInFlight`) until its own view is published. The
 /// Space directory folds the account core only and publishes nothing, so
 /// the gate never makes it unavailable: a friend request accepted or a
 /// block in flight once failed every directory read meanwhile, and a
@@ -723,7 +723,7 @@ fn a_relationship_publication_in_flight_never_makes_the_space_directory_unavaila
             app.store()
                 .account_views()
                 .load_checkpoint_candidate(pair.local.account_id()),
-            Err(AccountViewEvidenceStoreError::InvalidCrossEvidence)
+            Err(AccountViewEvidenceStoreError::PublicationInFlight)
         ),
         "the gate refuses an ordinary checkpoint while its own view is unpublished"
     );
@@ -788,7 +788,7 @@ fn a_relationship_publication_in_flight_never_makes_the_space_directory_unavaila
             app.store()
                 .account_views()
                 .load_checkpoint_candidate(pair.local.account_id()),
-            Err(AccountViewEvidenceStoreError::InvalidCrossEvidence)
+            Err(AccountViewEvidenceStoreError::PublicationInFlight)
         ),
         "the read never removes the publication gate"
     );

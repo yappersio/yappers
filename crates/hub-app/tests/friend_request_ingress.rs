@@ -1327,6 +1327,47 @@ async fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
     );
 }
 
+/// Between new friends a packet often reaches a device before that device holds the sender
+/// as an accepted contact: before the acceptance lands, or on a sibling before it learns the
+/// contact from the device that accepted. The refusal tells the sender that, not that the
+/// packet is invalid.
+#[tokio::test]
+async fn a_packet_from_a_peer_not_accepted_here_is_refused_as_such() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 62);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 63);
+    let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
+    let body = generic_body(&sender, &receiver);
+    let packet_id = body.packet.packet_id;
+    let receiver_proof_bytes = receiver.proof_bytes();
+    let temp = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
+    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 64);
+    let ingress = FriendPacketIngress::with_clock(
+        Arc::clone(&app),
+        Arc::new(receiver.device),
+        receiver_proof_bytes,
+        fixed_time,
+    )
+    .unwrap();
+    let authority = finalized_inline_authority(&body.authority).unwrap();
+
+    let error = ingress
+        .handle(live.peer(), body, authority)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            FriendPacketServiceError::Rejected(
+                "the sender is not an accepted contact on this device yet"
+            )
+        ),
+        "unexpected refusal: {error}"
+    );
+    assert_eq!(app.store().inbox().lookup_receipt(packet_id).unwrap(), None);
+}
+
 #[tokio::test]
 async fn friend_packet_ingress_rejects_unsupported_signed_content_before_effects() {
     // The retired legacy room control content types stay refused; a content
