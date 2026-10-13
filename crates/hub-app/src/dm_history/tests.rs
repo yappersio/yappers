@@ -44,6 +44,10 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
+        Self::serving(|handler| handler).await
+    }
+    /// The fixture whose sibling (device 1) serves DM history through `serve`'s handler.
+    async fn serving<H: HubProtocolHandler>(serve: impl FnOnce(DmHistoryHandler) -> H) -> Self {
         let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
         let apps = [
             Arc::new(HubApp::open(Some(dirs[0].path())).unwrap()),
@@ -121,12 +125,12 @@ impl Fixture {
         let router = HubRouterBuilder::new(endpoints[1].clone())
             .accept_handler(
                 HubProtocol::DmHistory,
-                DmHistoryHandler::new(
+                serve(DmHistoryHandler::new(
                     Arc::clone(&apps[1]),
                     identities[1],
                     Arc::clone(&devices[1]),
                     DmHistorySessionConfig::production(),
-                ),
+                )),
             )
             .unwrap()
             .spawn()
@@ -263,6 +267,166 @@ async fn offline_sibling_backfills_multiple_pages_with_its_own_sealing_key() {
             .len(),
         70
     );
+    fixture.router.shutdown().await.unwrap();
+}
+
+#[test]
+fn tie_break_refusals_end_inbound_sessions_quietly_with_their_close_reason() {
+    assert!(inbound_outcome(Ok(DmHistorySyncReport::default())).is_ok());
+    assert!(inbound_outcome(Err(DmHistoryError::Busy)).is_ok());
+    assert!(inbound_outcome(Err(DmHistoryError::Cancelled)).is_ok());
+    assert_eq!(
+        DmHistoryError::Busy.tie_break_close(),
+        Some(&b"dm history busy"[..])
+    );
+    assert_eq!(
+        DmHistoryError::Cancelled.tie_break_close(),
+        Some(&b"dm history superseded"[..])
+    );
+    // Every other end stays an error the router logs.
+    for error in [
+        DmHistoryError::InvalidPage("page of another log"),
+        DmHistoryError::Timeout,
+        DmHistoryError::Identity,
+        DmHistoryError::Budget,
+        DmHistoryError::Writer,
+    ] {
+        assert!(error.tie_break_close().is_none());
+        assert!(inbound_outcome(Err(error)).is_err());
+    }
+}
+
+/// The sibling's DM history handler, reporting the outcome of each session it served.
+#[derive(Debug)]
+struct ReportingHandler {
+    inner: DmHistoryHandler,
+    served: tokio::sync::mpsc::UnboundedSender<Result<DmHistorySyncReport, DmHistoryError>>,
+}
+
+impl HubProtocolHandler for ReportingHandler {
+    async fn accept(
+        &self,
+        connection: hub_net::HubConnection,
+    ) -> Result<(), hub_net::ProtocolAcceptError> {
+        let served = self.inner.serve(connection).await;
+        let accepted = match &served {
+            Ok(_) => Ok(()),
+            Err(error) => Err(hub_net::ProtocolAcceptError::from_err(
+                std::io::Error::other(error.to_string()),
+            )),
+        };
+        let _ = self.served.send(served);
+        accepted
+    }
+}
+
+/// The only route, from `front` on IPv6 loopback, to the IPv4 loopback sibling at `target`: an
+/// IPv6 loopback dialer and the sibling cannot open a direct path around it. In each direction a datagram that follows a
+/// quiet spell is held back and the ones right behind it overtake it, as on a slower path or a
+/// lost first try: a stream end then lands after the close sent right behind it.
+async fn overtaking_hop(
+    front: tokio::net::UdpSocket,
+    target: std::net::SocketAddr,
+) -> std::net::SocketAddr {
+    const QUIET: std::time::Duration = std::time::Duration::from_millis(40);
+    const HOLD: std::time::Duration = std::time::Duration::from_millis(30);
+    let front = Arc::new(front);
+    let back = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let address = front.local_addr().unwrap();
+    let dialer = Arc::new(std::sync::Mutex::new(None));
+    let relay =
+        |from: Arc<tokio::net::UdpSocket>, to: Arc<tokio::net::UdpSocket>, toward_sibling: bool| {
+            let dialer = Arc::clone(&dialer);
+            async move {
+                let mut buffer = vec![0_u8; 65_536];
+                let mut last = None::<std::time::Instant>;
+                while let Ok((length, source)) = from.recv_from(&mut buffer).await {
+                    let destination = if toward_sibling {
+                        *dialer.lock().unwrap() = Some(source);
+                        target
+                    } else {
+                        match *dialer.lock().unwrap() {
+                            Some(dialer) => dialer,
+                            None => continue,
+                        }
+                    };
+                    let now = std::time::Instant::now();
+                    let quiet = last.is_none_or(|at| now - at >= QUIET);
+                    last = Some(now);
+                    let datagram = buffer[..length].to_vec();
+                    let to = Arc::clone(&to);
+                    if quiet {
+                        tokio::spawn(async move {
+                            tokio::time::sleep(HOLD).await;
+                            let _ = to.send_to(&datagram, destination).await;
+                        });
+                    } else {
+                        let _ = to.send_to(&datagram, destination).await;
+                    }
+                }
+            }
+        };
+    tokio::spawn(relay(Arc::clone(&front), Arc::clone(&back), true));
+    tokio::spawn(relay(back, front, false));
+    address
+}
+
+/// Whichever side admits its page last, both sides of a converged session end cleanly: that side
+/// reads the sibling's stream end at once, and its own stream end must reach the sibling, which
+/// waits for it, before the connection goes; a close sent with it can overtake it on the way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_side_that_finishes_last_lets_its_stream_end_reach_the_sibling() {
+    let (served, mut outcomes) = tokio::sync::mpsc::unbounded_channel();
+    let fixture = Fixture::serving(|inner| ReportingHandler { inner, served }).await;
+    let Ok(front) = tokio::net::UdpSocket::bind("[::1]:0").await else {
+        eprintln!("skipped: this host has no IPv6 loopback");
+        return;
+    };
+    let sibling = fixture.router.endpoint().addr();
+    let hop = overtaking_hop(front, *sibling.ip_addrs().next().unwrap()).await;
+    let destination = hub_net::IrohEndpointAddr::new(sibling.id).with_ip_addr(hop);
+    // Device 0's own key on IPv6 loopback only: its sibling's IPv4 socket is out of its reach.
+    let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .secret_key(IrohSecretKey::from_bytes(&[60; 32]))
+        .clear_ip_transports()
+        .bind_addr((std::net::Ipv6Addr::LOCALHOST, 0))
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    let mut marker = 0_u8;
+    for round in 0..4 {
+        // The holder serves a full page; its sibling admits it and finishes last.
+        let holder = 1 - round % 2;
+        for _ in 0..40 {
+            marker += 1;
+            fixture.message(holder, marker, LocalMessageDirection::Outgoing);
+        }
+        let dialed = sync_dm_history_peer(
+            &fixture.apps[0],
+            &endpoint,
+            fixture.identities[0],
+            Arc::clone(&fixture.devices[0]),
+            fixture.devices[1].device_id(),
+            1,
+            destination.clone(),
+            DmHistorySessionConfig::production(),
+        )
+        .await;
+        let served = tokio::time::timeout(std::time::Duration::from_secs(30), outcomes.recv())
+            .await
+            .expect("the sibling's session returned")
+            .unwrap();
+        assert!(
+            matches!(&served, Ok(report) if report.converged),
+            "round {round}: served {served:?}, dialed {dialed:?}"
+        );
+        assert!(
+            matches!(&dialed, Ok(report) if report.converged),
+            "round {round}: dialed {dialed:?}, served {served:?}"
+        );
+    }
+    endpoint.close().await;
     fixture.router.shutdown().await.unwrap();
 }
 
@@ -1541,7 +1705,7 @@ async fn reaction_winner_reaches_real_sibling_with_local_sealing_and_durable_cur
             None
         )
         .await,
-        Err(DmHistoryError::InvalidPage)
+        Err(DmHistoryError::InvalidPage(_))
     ));
     assert_eq!(
         fixture.apps[0]

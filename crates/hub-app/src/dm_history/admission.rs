@@ -73,7 +73,7 @@ pub(super) async fn apply(
     let changed = match decoded {
         DecodedDmHistoryEntry::Reaction(reaction) => {
             if reaction.reactor != identity.account_id() && reaction.reactor != entry.peer {
-                return Err(DmHistoryError::InvalidPage);
+                return Err(DmHistoryError::InvalidPage("reaction by an outsider"));
             }
             archive.admit_copied_reaction(
                 device,
@@ -88,7 +88,7 @@ pub(super) async fn apply(
             let direction = match message.direction {
                 ActivityDirection::SENT => LocalMessageDirection::Outgoing,
                 ActivityDirection::RECEIVED => LocalMessageDirection::Incoming,
-                _ => return Err(DmHistoryError::InvalidPage),
+                _ => return Err(DmHistoryError::InvalidPage("message of no direction")),
             };
             let outcome = archive.admit_copied(
                 device,
