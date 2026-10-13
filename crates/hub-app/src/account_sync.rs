@@ -493,7 +493,7 @@ impl AccountSyncUseCases {
                     .clone()
                     .ok_or(AccountSyncError::InvalidCatalogEntry)?,
             )?;
-            let sync = self
+            let sync = match self
                 .client
                 .sync_managed_relationship_document(
                     &self.app,
@@ -502,7 +502,21 @@ impl AccountSyncUseCases {
                     node.signing_device(),
                     descriptor,
                 )
-                .await?;
+                .await
+            {
+                Ok(sync) => sync,
+                // A new contact's lane: the sibling holds no authority for that contact yet,
+                // so it refused the push and pulls the document itself, refreshing the
+                // authority first (P-SIBLING-SYNC). This pass goes on with the rest.
+                Err(error) if error.sibling_pulls_refused_relationship() => {
+                    tracing::debug!(
+                        document = ?entry.document_id,
+                        "account sync: the sibling pulls a pushed relationship itself"
+                    );
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             reports.push(AccountDocumentSyncReport {
                 document_id: entry.document_id,
                 sync,

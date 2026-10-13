@@ -107,11 +107,14 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         {
             return Err(FriendPrivateDecisionError::LocalDeviceMismatch);
         }
-        let (view, _) = self.app.action_projection(identity.account_id())?;
+        let account_id = identity.account_id();
+        let (view, _) = self.app.behind_relationship_publications(account_id, || {
+            self.app.action_projection(account_id)
+        })?;
         if view.retirements().contains_key(&peer_account) {
-            let retained = self
-                .app
-                .prepare_rebuilt_account_view(identity.account_id())?;
+            let retained = self.app.behind_relationship_publications(account_id, || {
+                self.app.prepare_rebuilt_account_view(account_id)
+            })?;
             validate_device(
                 &retained.checkpoint.checkpoint().snapshot.id_body.manifest,
                 device,
@@ -514,6 +517,11 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .local_identity()?
             .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
             .account_id();
+        // The friendships are read from the current view, which a relationship publication in
+        // flight leaves unpublished until it completes.
+        self.app.behind_relationship_publications(account_id, || {
+            self.app.action_projection(account_id)
+        })?;
         if standing_friendships(self.app, account_id, peer_account)
             .map_err(end_friendship_error)?
             .is_empty()
@@ -604,7 +612,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         created_at_ms: u64,
     ) -> Result<Option<(OperationId, OperationId)>, FriendPrivateDecisionError> {
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-            let prepared = self.app.rebuild_account_view_preparation(account_id)?;
+            let prepared = self.app.behind_relationship_publications(account_id, || {
+                self.app.rebuild_account_view_preparation(account_id)
+            })?;
             let target = prepared.core_authoring_target()?;
             let checkpoint = prepared.checkpoint.checkpoint();
             let manifest = &checkpoint.snapshot.id_body.manifest;
@@ -651,10 +661,8 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 DocumentLimits::production(),
             ) {
                 Ok(_) => {
-                    self.app.rebuild_account_view(account_id)?;
-                    if self.app.account_block(account_id, peer_account)?
-                        == Some(blocked_operation_id)
-                    {
+                    let view = self.app.account_view_after_write(account_id)?;
+                    if view.blocks().get(&peer_account) == Some(&blocked_operation_id) {
                         return Err(FriendPrivateDecisionError::OperationRejected);
                     }
                     return Ok(Some((
@@ -693,7 +701,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         let mut close_intent = None;
 
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-            let prepared = self.app.rebuild_account_view_preparation(account_id)?;
+            let prepared = self.app.behind_relationship_publications(account_id, || {
+                self.app.rebuild_account_view_preparation(account_id)
+            })?;
             let target = prepared.core_authoring_target()?;
             let checkpoint = prepared.checkpoint.checkpoint();
             let manifest = &checkpoint.snapshot.id_body.manifest;
@@ -779,18 +789,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     // being published), so the decision is then read from a
                     // fold of the same evidence; that publication publishes
                     // the view.
-                    let view = match self.app.rebuild_account_view_preparation(account_id) {
-                        Ok(rebuilt) => rebuilt.checkpoint,
-                        Err(error) => {
-                            crate::account_view_publication::prepare_account_view_for_reading(
-                                self.app.store(),
-                                account_id,
-                                None,
-                            )
-                            .map_err(|_| error)?
-                            .checkpoint
-                        }
-                    };
+                    let view = self.app.account_view_after_write(account_id)?;
                     let applied = match kind {
                         FriendPrivateDecisionKind::Ignored => decision_is_ignored(
                             view.checkpoint(),

@@ -119,6 +119,7 @@ mod relationship_delivery;
 #[allow(dead_code)] // Called by the direct friend handler after durable receipt commit.
 mod relationship_publication;
 mod relationship_publication_runtime;
+mod relationship_publication_settlement;
 mod retrieve;
 mod route_publication_runtime;
 mod scoped_attachment_fetch;
@@ -617,6 +618,8 @@ pub struct HubApp {
         relationship_publication_runtime::RelationshipPublicationOwnerRegistry,
     relationship_publication_wakes:
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
+    relationship_publication_settlement:
+        relationship_publication_settlement::RelationshipPublicationSettlement,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
     network_route_changes: network_route_changes::NetworkRouteChanges,
     action_slots: Arc<action_limits::ActionSlots>,
@@ -785,6 +788,7 @@ impl HubApp {
             relationship_publication_wakes: Arc::new(
                 relationship_publication_runtime::RelationshipPublicationWakeRegistry::default(),
             ),
+            relationship_publication_settlement: Default::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
             network_route_changes: network_route_changes::NetworkRouteChanges::default(),
             action_slots: Arc::new(action_limits::ActionSlots::default()),

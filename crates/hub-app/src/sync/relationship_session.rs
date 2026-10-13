@@ -156,6 +156,13 @@ impl<'app> RelationshipSyncSession<'app> {
         };
         self.charge_changes(wire_changes.max(received.processed_changes))?;
         candidate_state.their_capabilities = Some(vec![Capability::MessageV1]);
+        // A turn that brings no changes to a document this device holds none of -- the
+        // opener's first turn only names its heads -- leaves nothing to commit. The peer state
+        // persists with the document, which a later turn's changes bring.
+        if persisted.revision().is_none() && received.processed_changes == 0 {
+            self.peer_state = candidate_state;
+            return Ok(0);
+        }
         let state_bytes =
             encode_state_checked(&candidate_state).map_err(RelationshipSyncSessionError::from)?;
         self.ensure_time_budget()?;
