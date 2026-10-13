@@ -652,9 +652,10 @@ pub fn build(input: &ReportInput<'_>) -> (bool, Value, String) {
     );
     let _ = writeln!(
         md,
-        "Network: `{}`, mailbox: `{}`. Items sent: {} of {} planned. Convergence: {} after {} rounds. Hard findings: **{hard}**, soft: {}.\n",
+        "Network: `{}`, mailbox: `{}`, pkarr: `{}`. Items sent: {} of {} planned. Convergence: {} after {} rounds. Hard findings: **{hard}**, soft: {}.\n",
         input.config.network.mode,
         input.config.network.mailbox,
+        input.config.network.pkarr,
         ledger
             .items
             .values()

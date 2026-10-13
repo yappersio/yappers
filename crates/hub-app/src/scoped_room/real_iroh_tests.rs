@@ -34,8 +34,9 @@
 //! reconciliation resolves a peer to a bare endpoint id and dials
 //! `endpoint_addr_from_device_route(endpoint_id, None)` -- an address with
 //! no direct addresses and no relay. That only ever resolves in production
-//! because the desktop binds `EndpointMode::Public`, whose `presets::N0`
-//! wires up real Iroh DNS discovery; `EndpointMode::LocalOnly` binds
+//! because the desktop binds `EndpointMode::Public`, whose address lookup
+//! tries the dialer's own relays and asks the operator's pkarr relay
+//! (`hub_net::EndpointMode`); `EndpointMode::LocalOnly` binds
 //! `presets::Minimal`, which has no discovery at all, so a bare endpoint id
 //! is unresolvable here *by design*. Supplying the address explicitly is
 //! therefore the right shape for a `LocalOnly` test, not a workaround --

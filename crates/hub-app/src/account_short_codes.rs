@@ -21,7 +21,8 @@ use hub_net::short_code_registry::ShortCodeRegistry;
 use crate::{
     AccountFriendControlError, AccountNetworkSupervisor, AccountNetworkSupervisorError, HubApp,
     ResolvedShortCode, ScopedRoomError, ShortCodeUseError, SpaceShortCode,
-    scoped_room::ScopedRoomSessionClient,
+    account_friendship::code_invite_of_card, scoped_room::ScopedRoomSessionClient,
+    short_codes::FriendCodeForm,
 };
 
 impl AccountNetworkSupervisor {
@@ -46,8 +47,21 @@ impl AccountNetworkSupervisor {
         &mut self,
         now_ms: u64,
     ) -> Result<ShortCode, AccountShortCodeError> {
-        let invite = self.prepare_friend_invite(now_ms).await?.friend_invite;
+        let invite = self.prepare_code_invite(now_ms).await?;
         self.short_code_client()?.friend_code(&invite, now_ms).await
+    }
+
+    /// A fresh friend invite as of `now_ms`, as
+    /// [`Self::prepare_friend_invite`] makes it, in the form the friend
+    /// codes stand for: without the card's device route
+    /// (`crate::account_friendship::code_invite_of_card`).
+    pub async fn prepare_code_invite(
+        &mut self,
+        now_ms: u64,
+    ) -> Result<FriendInvite, AccountShortCodeError> {
+        let invite = self.prepare_friend_invite(now_ms).await?.friend_invite;
+        let device = self.active_runtime()?.signing_device();
+        Ok(code_invite_of_card(invite.card(), &device)?)
     }
 
     /// What the code `input` names stands for; see
@@ -98,59 +112,91 @@ pub struct AccountShortCodeClient {
 impl AccountShortCodeClient {
     /// The short friend code as of `now_ms`, with `invite` (a fresh friend
     /// invite) published under it: the kept code while enough of it is
-    /// left, else a new one.
+    /// left, else a new one. It returns once the registry holds the short
+    /// code; the permanent one, if any, follows in the background.
     pub async fn friend_code(
         &self,
         invite: &FriendInvite,
         now_ms: u64,
     ) -> Result<ShortCode, AccountShortCodeError> {
-        Ok(self
+        let code = self
             .app
             .short_codes()
             .friend_code(self.registry.as_ref(), invite, now_ms)
-            .await?)
+            .await?;
+        self.publish_in_background(FriendCodeForm::Permanent, now_ms);
+        Ok(code)
     }
 
     /// A new short friend code, with `invite` (a fresh friend invite)
-    /// published under it; the old code lapses.
+    /// published under it; the old code lapses. As [`Self::friend_code`],
+    /// the permanent code follows in the background.
     pub async fn rotate_friend_code(
         &self,
         invite: &FriendInvite,
         now_ms: u64,
     ) -> Result<ShortCode, AccountShortCodeError> {
-        Ok(self
+        let code = self
             .app
             .short_codes()
             .rotate_friend_code(self.registry.as_ref(), invite, now_ms)
-            .await?)
+            .await?;
+        self.publish_in_background(FriendCodeForm::Permanent, now_ms);
+        Ok(code)
     }
 
     /// The permanent friend code, with `invite` (a fresh friend invite)
-    /// published under it: the kept code, else a new one.
+    /// published under it: the kept code, else a new one. It returns once
+    /// the registry holds the permanent code; the short one, if any,
+    /// follows in the background.
     pub async fn permanent_friend_code(
         &self,
         invite: &FriendInvite,
         now_ms: u64,
     ) -> Result<PermanentCode, AccountShortCodeError> {
-        Ok(self
+        let code = self
             .app
             .short_codes()
             .permanent_friend_code(self.registry.as_ref(), invite, now_ms)
-            .await?)
+            .await?;
+        self.publish_in_background(FriendCodeForm::Short, now_ms);
+        Ok(code)
     }
 
     /// A new permanent friend code, with `invite` (a fresh friend invite)
-    /// published under it; the old one lapses.
+    /// published under it; the old one lapses. As
+    /// [`Self::permanent_friend_code`], the short code follows in the
+    /// background.
     pub async fn rotate_permanent_friend_code(
         &self,
         invite: &FriendInvite,
         now_ms: u64,
     ) -> Result<PermanentCode, AccountShortCodeError> {
-        Ok(self
+        let code = self
             .app
             .short_codes()
             .rotate_permanent_friend_code(self.registry.as_ref(), invite, now_ms)
-            .await?)
+            .await?;
+        self.publish_in_background(FriendCodeForm::Short, now_ms);
+        Ok(code)
+    }
+
+    /// Publishes the kept `form` friend code in the background, as of
+    /// `now_ms`, unless the registry already holds it: what a request for
+    /// the other code leaves to follow. Its screen shows its own loader
+    /// until it lands, and the republisher retries it at its next pass.
+    fn publish_in_background(&self, form: FriendCodeForm, now_ms: u64) {
+        let app = Arc::clone(&self.app);
+        let registry = Arc::clone(&self.registry);
+        tokio::spawn(async move {
+            let published = app
+                .short_codes()
+                .publish_friend_code(registry.as_ref(), form, now_ms)
+                .await;
+            if let Err(error) = published {
+                tracing::warn!(?error, ?form, "short codes: a friend code did not follow");
+            }
+        });
     }
 
     /// A Space code standing for `link_text`, an invite or join link, until

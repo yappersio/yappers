@@ -133,13 +133,11 @@ describe("NetworkSettingsView", () => {
     expect(html).toContain("Using the default relays.");
   });
 
-  it("says the default relays are Yappers's own first, then n0's", () => {
+  it("says the default relays are Yappers's own", () => {
     const html = render();
-    expect(option(html, "default")).toContain(
-      "Yappers&#x27;s relay (relay.example.net) first, then n0&#x27;s public relays",
-    );
+    expect(option(html, "default")).toContain("Yappers&#x27;s own relay (relay.example.net).");
     expect(option(render({ locale: "tr" }), "default")).toContain(
-      "Önce Yappers&#x27;ın sunucusu (relay.example.net)",
+      "Yappers&#x27;ın kendi sunucusu (relay.example.net).",
     );
   });
 

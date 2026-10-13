@@ -77,6 +77,10 @@ pub struct SwarmArgs {
     /// Overrides `network.mode`: `public` or `local_only`.
     #[arg(long)]
     pub network: Option<String>,
+    /// Overrides `network.pkarr`: `local` (the run's own pkarr relay, the
+    /// default) or `public` (the operator's).
+    #[arg(long, value_parser = ["local", "public"])]
+    pub pkarr: Option<String>,
     /// Where run directories go; defaults to `target/swarm` beside the binary.
     #[arg(long)]
     pub out: Option<PathBuf>,
@@ -230,6 +234,16 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if let Some(network) = &args.network {
         config.network.mode.clone_from(network);
     }
+    if let Some(pkarr) = &args.pkarr {
+        config.network.pkarr.clone_from(pkarr);
+    }
+    let local_pkarr = match config.local_pkarr() {
+        Ok(local) => local && !config.local_only(),
+        Err(error) => {
+            eprintln!("yappers-swarm: {error}");
+            return ExitCode::from(2);
+        }
+    };
     let mut plan = plan::generate(&config);
     let fault_plan = config.faults.enabled.then(|| {
         let fault_plan = faults::plan::generate(&config, &plan);
@@ -340,6 +354,24 @@ async fn run(args: SwarmArgs) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // The pkarr relay the bots name, and this process's in-process mailbox
+    // with them: the run's own, before anything here binds an endpoint.
+    let local_pkarr = if local_pkarr {
+        match hub_net::local_pkarr::LocalPkarrRelay::start().await {
+            Ok(relay) => {
+                hub_net::swarm_hooks::set_pkarr_relays(vec![relay.url().clone()]);
+                println!("pkarr: local relay {}", relay.url());
+                Some(relay)
+            }
+            Err(error) => {
+                eprintln!("yappers-swarm: local pkarr relay: {error}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        None
+    };
+
     // The mailbox the bots name.
     let mut local_mailbox = None;
     let route_file = match config.network.mailbox.as_str() {
@@ -405,6 +437,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
     }
     if config.network.trace_latency {
         env.push(("HUB_TRACE_LATENCY".to_owned(), "1".to_owned()));
+    }
+    if let Some(relay) = &local_pkarr {
+        env.push((
+            hub_net::swarm_hooks::PKARR_RELAYS_ENV.to_owned(),
+            relay.url().to_string(),
+        ));
     }
     let (events_sender, events) = tokio::sync::mpsc::unbounded_channel();
     let devices = plan
@@ -510,6 +548,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
     }
     if let Some(service) = local_mailbox {
         let _ = tokio::time::timeout(Duration::from_secs(10), service.shutdown()).await;
+    }
+    if let Some(relay) = &local_pkarr {
+        println!(
+            "pkarr: the local relay held {} records",
+            relay.record_count()
+        );
     }
     finish(&run, interrupted)
 }
@@ -1217,6 +1261,19 @@ mod tests {
 
     fn parse(flags: &[&str]) -> Result<SwarmArgs, clap::Error> {
         SwarmArgs::try_parse_from(std::iter::once("yappers-swarm").chain(flags.iter().copied()))
+    }
+
+    #[test]
+    fn the_pkarr_flag_takes_local_or_public() {
+        assert_eq!(parse(&[]).unwrap().pkarr, None);
+        for value in ["local", "public"] {
+            assert_eq!(
+                parse(&["--pkarr", value]).unwrap().pkarr.as_deref(),
+                Some(value)
+            );
+        }
+        let error = parse(&["--pkarr", "n0"]).expect_err("refused");
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
     #[test]

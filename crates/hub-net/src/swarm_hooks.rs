@@ -17,6 +17,13 @@
 //!   writes every gossip and ops frame twice; the receivers must show each
 //!   item once.
 //! - A delay before every such send.
+//! - The pkarr relays every endpoint looks addresses up on and every
+//!   short-code registry writes to ([`crate::relays::bundled_pkarr_relays`]),
+//!   in place of the operator's: the run's own loopback relay
+//!   (`crate::local_pkarr`), so the bots, all behind this machine's one
+//!   address, are not held to the operator's relay's limit on writes from
+//!   one address. A bot takes them from [`PKARR_RELAYS_ENV`], the
+//!   orchestrator from [`set_pkarr_relays`].
 
 use std::{
     collections::BTreeSet,
@@ -26,6 +33,8 @@ use std::{
     },
     time::Duration,
 };
+
+use url::Url;
 
 use iroh::{
     EndpointAddr, EndpointId,
@@ -50,6 +59,11 @@ static REFUSED_DIALS: AtomicU64 = AtomicU64::new(0);
 static REFUSED_CONNECTIONS: AtomicU64 = AtomicU64::new(0);
 static DUPLICATED: AtomicU64 = AtomicU64::new(0);
 static DELAYED: AtomicU64 = AtomicU64::new(0);
+static PKARR_RELAYS: Mutex<Option<Vec<Url>>> = Mutex::new(None);
+
+/// The environment variable a bot's pkarr relays come from: their URLs,
+/// separated by commas, in place of the bundled ones.
+pub const PKARR_RELAYS_ENV: &str = "HUB_SWARM_PKARR_RELAYS";
 
 /// What the switches did so far in this process.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -97,6 +111,38 @@ fn remember(connection: &Connection) {
 pub fn set_send_faults(duplicate: bool, delay_ms: u64) {
     DUPLICATE_SENDS.store(duplicate, Ordering::Release);
     DELAY_MS.store(delay_ms, Ordering::Release);
+}
+
+/// Makes `relays` this process's pkarr relays, in place of the bundled ones
+/// and of [`PKARR_RELAYS_ENV`], for every endpoint bound and every
+/// short-code registry made from now on.
+pub fn set_pkarr_relays(relays: Vec<Url>) {
+    *PKARR_RELAYS.lock().unwrap_or_else(PoisonError::into_inner) = Some(relays);
+}
+
+/// The pkarr relays set for this process, by [`set_pkarr_relays`] or else
+/// [`PKARR_RELAYS_ENV`]; `None` keeps the bundled ones. A variable that
+/// names an invalid URL stops the process: a bot quietly on the operator's
+/// relay would be the very thing the variable is there to prevent.
+pub(crate) fn pkarr_relays() -> Option<Vec<Url>> {
+    if let Some(relays) = PKARR_RELAYS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+    {
+        return Some(relays);
+    }
+    let value = std::env::var(PKARR_RELAYS_ENV).ok()?;
+    let relays: Vec<Url> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(|url| {
+            url.parse()
+                .unwrap_or_else(|_| panic!("{PKARR_RELAYS_ENV} names an invalid URL: {url}"))
+        })
+        .collect();
+    (!relays.is_empty()).then_some(relays)
 }
 
 #[must_use]
