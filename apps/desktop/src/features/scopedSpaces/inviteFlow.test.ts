@@ -71,6 +71,8 @@ function activityItem(
     createdAtMs: 0,
     state,
     localDelivery: null,
+    issue: { reason: "none", source: "unknown", retryAvailable: false, cancelAvailable: false,
+      needsUserAction: false, recovery: "none" },
   };
 }
 

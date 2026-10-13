@@ -80,7 +80,7 @@ function fakeConversation(count: number, text: (seq: number) => string = (seq) =
           revision,
           messages: page.map(view),
           nextBeforeSeq: older.length > PAGE ? String(page.at(-1)?.seq) : null,
-          readThroughSeq: null,
+          readThroughSeq: null, readThroughCreatedAtMs: null,
         };
       }),
       getAround: vi.fn(async (_: string, deliveryId: string): Promise<ConversationAroundResponse> => {
@@ -95,7 +95,7 @@ function fakeConversation(count: number, text: (seq: number) => string = (seq) =
           revision,
           messages: page.map(view),
           nextBeforeSeq: start > 0 ? String(page.at(-1)?.seq) : null,
-          readThroughSeq: null,
+          readThroughSeq: null, readThroughCreatedAtMs: null,
           hasNewer: end < rows.length,
         };
       }),

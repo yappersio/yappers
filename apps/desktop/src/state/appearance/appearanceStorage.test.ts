@@ -30,13 +30,11 @@ class MemoryStorage implements Storage {
 const relay: AppearanceDocument = { ...DEFAULT_APPEARANCE, selection: { kind: "fixed", look: "relay-dark" } };
 
 describe("appearance storage", () => {
-  it("a first run gets the defaults, written back, and loses the legacy keys", () => {
+  it("a first run gets the defaults, written back", () => {
     const storage = new MemoryStorage();
-    storage.setItem("hub.preferences.v1.account", "{}");
     storage.setItem("hub.locale.v1", "tr");
     expect(readAppearanceWithState(storage)).toEqual({ document: DEFAULT_APPEARANCE, fresh: true });
     expect(storage.getItem(APPEARANCE_STORAGE_KEY)).toBe(JSON.stringify(DEFAULT_APPEARANCE));
-    expect(storage.getItem("hub.preferences.v1.account")).toBeNull();
     expect(storage.getItem("hub.locale.v1")).toBe("tr");
   });
 

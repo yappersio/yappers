@@ -256,7 +256,7 @@ function projectActivityItem(item: ActivityItemSnapshot): ActivityItemSnapshot {
     byteCount: item.byteCount,
     createdAtMs: item.createdAtMs,
     state: item.state,
-    issue: item.issue === undefined ? undefined : {
+    issue: {
       reason: item.issue.reason,
       source: item.issue.source,
       retryAvailable: item.issue.retryAvailable,
@@ -272,6 +272,7 @@ function projectActivityItem(item: ActivityItemSnapshot): ActivityItemSnapshot {
             lastAttemptAtMs: item.localDelivery.lastAttemptAtMs,
             nextRetryAtMs: item.localDelivery.nextRetryAtMs,
             terminalAtMs: item.localDelivery.terminalAtMs,
+            mailboxStored: item.localDelivery.mailboxStored,
           },
   };
 }

@@ -376,7 +376,7 @@ function page(
     revision: 1,
     messages,
     nextBeforeSeq,
-    readThroughSeq: null,
+    readThroughSeq: null, readThroughCreatedAtMs: null,
   };
 }
 

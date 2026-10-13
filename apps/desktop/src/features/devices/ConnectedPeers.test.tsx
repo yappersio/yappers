@@ -15,7 +15,7 @@ const peer = (id: string, paths: ConnectedPeer["paths"]): ConnectedPeer => ({ en
   paths, connectionCount: paths.length, rttMs: null });
 const snapshot = (overrides: Partial<ConnectedPeersSnapshot> = {}): ConnectedPeersSnapshot => ({
   accountId: "a".repeat(64), localDeviceId: "b".repeat(64), localDeviceGeneration: 1,
-  capturedAtMs: 123, available: true, partial: false, peers: [], ...overrides });
+  capturedAtMs: 123, available: true, partial: false, peers: [], deviceConnections: [], ...overrides });
 function render(data: ConnectedPeersSnapshot | null, locale: "en" | "tr" = "en",
   overrides: Partial<ConnectedPeersQueryState> = {}) {
   return renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}>

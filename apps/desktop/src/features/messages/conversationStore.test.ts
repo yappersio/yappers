@@ -686,7 +686,7 @@ function page(
     revision: 10,
     messages: archiveSequences.map(message),
     nextBeforeSeq,
-    readThroughSeq: null,
+    readThroughSeq: null, readThroughCreatedAtMs: null,
   };
 }
 

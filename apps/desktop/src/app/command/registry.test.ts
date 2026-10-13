@@ -184,7 +184,7 @@ function readyContext(): CommandProviderContext {
           displayName: "Alice",
           about: "message body secret",
           status: null,
-          hasAvatar: false,
+          hasAvatar: false, banner: null,
           revision: 2,
         },
       },
@@ -212,7 +212,7 @@ function acceptedContact(accountId: string): ContactSnapshot {
       displayName: accountId === "accepted" ? "Alice" : `${accountId}-secret`,
       about: null,
       status: null,
-      hasAvatar: false,
+      hasAvatar: false, banner: null,
       revision: 1,
     },
     canAccept: false,
@@ -247,6 +247,8 @@ function fixtureActivity(): ActivityItemSnapshot {
     createdAtMs: 1,
     state: "pending",
     localDelivery: null,
+    issue: { reason: "none", source: "unknown", retryAvailable: false, cancelAvailable: false,
+      needsUserAction: false, recovery: "none" },
   };
 }
 

@@ -99,7 +99,7 @@ type ImportState =
  * background import. Sliders preview live through CSS variables, batched to
  * one frame, and commit on release (P-08); selects commit at once; each
  * commit ends the preview, so the view shows what is stored. Panel opacity
- * and material follow the look and system; older stored layers drop them on read.
+ * and material follow the look and system.
  * The Dim slider starts at the readability floor. Blur commits wait for a short pause, so a run of key presses
  * bakes once. Undo restores the layer before the last commit; a panel can
  * reset to its Canvas or push its look to the whole Canvas.

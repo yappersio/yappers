@@ -29,7 +29,7 @@ const friend = (accountId: string, displayName: string) =>
   contact({
     accountId,
     state: "accepted",
-    profile: { displayName, about: null, status: null, hasAvatar: false, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
   });
 
 const request = (accountId: string, displayName: string) =>
@@ -38,7 +38,7 @@ const request = (accountId: string, displayName: string) =>
     state: "pending",
     canAccept: true,
     requestId: "request-in",
-    profile: { displayName, about: null, status: null, hasAvatar: false, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
   });
 
 async function channelMessage(harness: Harness, channelId = GENERAL, text = "hello") {

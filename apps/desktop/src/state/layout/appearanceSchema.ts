@@ -44,12 +44,6 @@ const APPEARANCE_KEYS = [
   "bubbleRadius",
 ] as const;
 
-/**
- * Keys older builds wrote that no longer change anything (batch 3, C23: panels take the look's
- * own opacity, and the material follows the look). A stored layer that has them reads without them.
- */
-const RETIRED_APPEARANCE_KEYS = ["material", "surfaceOpacity"] as const;
-
 export type MessagesAppearanceTarget =
   | { scope: "defaults"; accountId: string }
   | { scope: "classic"; accountId: string }
@@ -132,8 +126,7 @@ export function parseAppearance(
   partial: boolean,
   managedAssets: Set<string>,
 ): AppearanceConfig | AppearanceOverrides | null {
-  // Retired keys of older stores are read and dropped, never refused (startup must always work).
-  if (!hasOnlyKeys(input, [...APPEARANCE_KEYS, ...RETIRED_APPEARANCE_KEYS])) return null;
+  if (!hasOnlyKeys(input, APPEARANCE_KEYS)) return null;
   if (!partial && APPEARANCE_KEYS.some((key) => input[key] === undefined)) return null;
   const result: AppearanceOverrides = {};
   if (input.background !== undefined) {

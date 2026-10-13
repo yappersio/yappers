@@ -159,7 +159,10 @@ function activityItem(index, peerKey, direction, state, minutes, packetKind = "g
             lastAttemptAtMs: createdAtMs + 1_000,
             nextRetryAtMs: state === "retrying" || state === "pending" ? minutesAgo(-4) : null,
             terminalAtMs: terminal ? createdAtMs + 1_200 : null,
+            mailboxStored: false,
           },
+    issue: { reason: "none", source: "unknown", retryAvailable: false, cancelAvailable: false,
+      needsUserAction: false, recovery: "none" },
   };
 }
 

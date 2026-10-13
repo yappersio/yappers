@@ -99,7 +99,7 @@ export interface ProfileSnapshot {
   status: string | null;
   hasAvatar: boolean;
   /** C25: the built-in backdrop key the profile names as its banner; none shows the default. */
-  banner?: string | null;
+  banner: string | null;
   revision: number;
 }
 
@@ -119,7 +119,7 @@ export interface ContactProfileSnapshot {
   status: string | null;
   hasAvatar: boolean;
   /** C25: the built-in backdrop key the contact's signed card names as its banner. */
-  banner?: string | null;
+  banner: string | null;
   revision: number | null;
 }
 
@@ -272,10 +272,10 @@ export interface ActivityItemSnapshot {
     nextRetryAtMs: number | null;
     terminalAtMs: number | null;
     /** DM-7: a mailbox of the peer accepted a copy of the newest revision; no receipt yet. */
-    mailboxStored?: boolean;
+    mailboxStored: boolean;
   } | null;
-  /** Derived query facts; optional only for controlled legacy fixtures. New native rows always include it. */
-  issue?: ActivityDeliveryIssue;
+  /** Derived query facts. */
+  issue: ActivityDeliveryIssue;
 }
 
 export interface RecentActivityResponse {
@@ -367,7 +367,7 @@ export interface ActivityPageResponse {
 
 export interface DeliveryActionResponse {
   /** Exact manual-call result. Cancel responses carry null. */
-  retry?: DeliveryRetryOutcome | null;
+  retry: DeliveryRetryOutcome | null;
   revision: number;
   attempted: number;
   delivered: number;
@@ -452,7 +452,7 @@ export interface ConversationPageResponse {
   messages: ConversationMessageSnapshot[];
   nextBeforeSeq: string | null;
   readThroughSeq: string | null;
-  readThroughCreatedAtMs?: number | null;
+  readThroughCreatedAtMs: number | null;
 }
 
 /**

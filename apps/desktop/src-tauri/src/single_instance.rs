@@ -1,6 +1,6 @@
 use std::{
     fs::{File, OpenOptions},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Mutex,
 };
 
@@ -12,19 +12,12 @@ pub(crate) const STARTUP_LOCK_FILE: &str = ".hub.startup.lock";
 
 pub(crate) struct StartupGuard {
     file: Mutex<Option<File>>,
-    data_dir: std::path::PathBuf,
-    store_notice: Option<crate::startup_notice_commands::StartupStoreNotice>,
-    pub(crate) migration: Option<crate::data_migration::Migration>,
+    data_dir: PathBuf,
 }
 
 impl StartupGuard {
     pub(crate) fn data_dir(&self) -> &Path {
         &self.data_dir
-    }
-    pub(crate) fn store_notice(
-        &self,
-    ) -> Option<crate::startup_notice_commands::StartupStoreNotice> {
-        self.store_notice.clone()
     }
 }
 
@@ -36,106 +29,76 @@ pub(crate) enum SingleInstanceError {
     StartupLock(#[source] std::io::Error),
 }
 
+/// The desktop store folder. Windows keeps it beside the WebView data under the bundle
+/// identifier (`%LOCALAPPDATA%\io.yappers.app\store`); an explicit `HUB_DATA_DIR` and the other
+/// platforms take hub-store's own default.
+pub(crate) fn default_store_path() -> Option<PathBuf> {
+    if std::env::var_os(hub_store::HUB_DATA_DIR_ENV).is_some() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(|base| PathBuf::from(base).join("io.yappers.app").join("store"))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 pub(crate) fn prepare_context<R: Runtime>(
     context: &mut Context<R>,
 ) -> Result<StartupGuard, SingleInstanceError> {
-    #[cfg(windows)]
-    for variable in ["APPDATA", "LOCALAPPDATA"] {
-        if let Some(base) = std::env::var_os(variable) {
-            let base = std::path::PathBuf::from(base);
-            let _ = crate::data_migration::migrate(
-                &base.join(crate::data_migration::LEGACY_IDENTIFIER),
-                &base.join("io.yappers.app"),
-            );
-        }
-    }
-    let preferred = crate::data_migration::default_store_path();
-    let legacy = preferred
-        .as_ref()
-        .and_then(|path| path.parent().and_then(Path::parent))
-        .map(|base| base.join("IrohHub"));
-    // Save the canonical legacy path before renaming it: the old WebView identifier
-    // includes its hash. Explicit paths stay explicit, including their browser profile.
-    let legacy_canonical = legacy.as_ref().and_then(|path| {
-        std::fs::canonicalize(path).ok().or_else(|| {
-            path.parent()
-                .and_then(|base| std::fs::canonicalize(base).ok())
-                .map(|base| base.join("IrohHub"))
-        })
-    });
-    let mut migration = legacy
-        .as_ref()
-        .zip(preferred.as_ref())
-        .map(|(old, new)| crate::data_migration::migrate(old, new));
-    let resolved =
-        DataDir::resolve_with_notice(migration.as_ref().map(|migration| migration.path.as_path()))
-            .inspect_err(|_| {
-                if let Some(migration) = migration.as_mut() {
-                    migration.rollback();
-                }
-            })?;
-    let data_dir = resolved.data_dir.clone();
-    let mut guard = acquire_startup_lock(&data_dir).inspect_err(|_| {
-        if let Some(migration) = migration.as_mut() {
-            migration.rollback();
-        }
-    })?;
-    guard.store_notice =
-        crate::startup_notice_commands::StartupStoreNotice::from_resolution(&resolved);
-    guard.migration = migration;
-    let base_identifier = context.config().identifier.clone();
-    let identifier = scoped_identifier(&base_identifier, data_dir.path());
-    #[cfg(windows)]
-    {
-        let old_identifier = scoped_identifier(
-            crate::data_migration::LEGACY_IDENTIFIER,
-            legacy_canonical.as_deref().unwrap_or(data_dir.path()),
-        );
-        // Tauri's runtime uses the scoped identifier for all three paths. On Windows
-        // config/data both use Roaming, local data (including WebView2) uses Local.
-        for variable in ["APPDATA", "LOCALAPPDATA"] {
-            if let Some(base) = std::env::var_os(variable) {
-                let base = std::path::PathBuf::from(base);
-                let browser = crate::data_migration::migrate(
-                    &base.join(&old_identifier),
-                    &base.join(&identifier),
-                );
-                if variable == "LOCALAPPDATA" {
-                    for window in &mut context.config_mut().app.windows {
-                        window.data_directory = Some(browser.path.clone());
-                    }
-                }
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = legacy_canonical;
-    // The store keeps its path here, so only the browser profile follows the new identifier.
-    // The move runs before any WebView exists and never while a Hub has the store open.
-    #[cfg(target_os = "linux")]
-    if let Some((old, new)) = crate::data_migration::linux_profile_paths(
-        std::env::var_os("XDG_DATA_HOME").as_deref().map(Path::new),
-        std::env::var_os("HOME").as_deref().map(Path::new),
-        &scoped_identifier(crate::data_migration::LEGACY_IDENTIFIER, data_dir.path()),
-        &identifier,
-    ) {
-        // A profile that could not move stays in use where it is, so no fresh profile appears
-        // in the new place and a later launch retries the move.
-        let profile = crate::data_migration::migrate_profile(&old, &new, data_dir.path());
+    let data_dir = DataDir::resolve(default_store_path().as_deref())?;
+    let guard = acquire_startup_lock(&data_dir)?;
+    // Tauri's runtime uses the scoped identifier for all its paths, so every data folder gets a
+    // WebView profile of its own. Explicit paths stay explicit, including their profile.
+    let identifier = scoped_identifier(&context.config().identifier, data_dir.path());
+    if let Some(profile) = webview_profile_dir(&identifier) {
         for window in &mut context.config_mut().app.windows {
-            window.data_directory = Some(profile.path.clone());
+            window.data_directory = Some(profile.clone());
         }
-    }
-    // WebKit keys the default data store by the bundle identifier, the unscoped one, and
-    // cannot be pointed elsewhere: a profile that could not move stays behind untouched.
-    #[cfg(target_os = "macos")]
-    if let Some(home) = std::env::var_os("HOME") {
-        let (old, new) =
-            crate::data_migration::macos_profile_paths(Path::new(&home), &base_identifier);
-        let _ = crate::data_migration::migrate_profile(&old, &new, data_dir.path());
     }
     context.config_mut().identifier = identifier;
     Ok(guard)
+}
+
+/// The WebView profile, `<local data>/<scoped identifier>`. Windows: WebView2 under
+/// `%LOCALAPPDATA%` (config and data use Roaming). Linux: WebKitGTK's data and cache base. macOS
+/// has none: WKWebView keys its data store by the unscoped bundle identifier.
+fn webview_profile_dir(identifier: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join(identifier))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_local_data_dir(
+            std::env::var_os("XDG_DATA_HOME").as_deref().map(Path::new),
+            std::env::var_os("HOME").as_deref().map(Path::new),
+        )
+        .map(|base| base.join(identifier))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = identifier;
+        None
+    }
+}
+
+/// Linux local data follows the `dirs` crate: an absolute `XDG_DATA_HOME`, else
+/// `$HOME/.local/share`.
+#[cfg(any(target_os = "linux", test))]
+fn linux_local_data_dir(xdg_data_home: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    match xdg_data_home.filter(|path| path.is_absolute()) {
+        Some(base) => Some(base.to_owned()),
+        None => Some(
+            home.filter(|path| path.is_absolute())?
+                .join(".local")
+                .join("share"),
+        ),
+    }
 }
 
 fn acquire_startup_lock(data_dir: &DataDir) -> Result<StartupGuard, SingleInstanceError> {
@@ -150,8 +113,6 @@ fn acquire_startup_lock(data_dir: &DataDir) -> Result<StartupGuard, SingleInstan
     Ok(StartupGuard {
         file: Mutex::new(Some(file)),
         data_dir: data_dir.path().to_path_buf(),
-        store_notice: None,
-        migration: None,
     })
 }
 
@@ -217,7 +178,7 @@ mod tests {
 
     use super::*;
 
-    const BASE_IDENTIFIER: &str = "computer.iroh.hub";
+    const BASE_IDENTIFIER: &str = "io.yappers.app";
     #[test]
     fn startup_guard_keeps_the_same_canonical_path_for_the_later_store_open() {
         let root = tempfile::tempdir().unwrap();
@@ -226,7 +187,6 @@ mod tests {
         assert_eq!(guard.data_dir(), data_dir.path());
         let later = DataDir::resolve(Some(guard.data_dir())).unwrap();
         assert_eq!(later, data_dir);
-        assert!(guard.store_notice().is_none());
     }
     const CHILD_ENV: &str = "HUB_SINGLE_INSTANCE_LOCK_CHILD";
     const ATTEMPT_MARKER_ENV: &str = "HUB_SINGLE_INSTANCE_ATTEMPT_MARKER";
@@ -323,9 +283,29 @@ mod tests {
             let identifier = format!("{BASE_IDENTIFIER}.d{suffix}");
             assert_eq!(unscoped_identifier(&identifier), identifier);
         }
-        for identifier in ["computer.iroh.hub.dev", "d", ""] {
+        for identifier in ["io.yappers.app.dev", "d", ""] {
             assert_eq!(unscoped_identifier(identifier), identifier);
         }
+    }
+
+    #[test]
+    fn linux_profiles_sit_under_xdg_data_home_else_local_share() {
+        let root = tempfile::tempdir().unwrap();
+        let xdg = root.path().join("xdg");
+        let home = root.path().join("home");
+        assert_eq!(
+            linux_local_data_dir(Some(&xdg), Some(&home)),
+            Some(xdg.clone())
+        );
+        let share = home.join(".local").join("share");
+        assert_eq!(linux_local_data_dir(None, Some(&home)), Some(share.clone()));
+        let relative = Path::new("relative");
+        assert_eq!(
+            linux_local_data_dir(Some(relative), Some(&home)),
+            Some(share)
+        );
+        assert_eq!(linux_local_data_dir(Some(relative), Some(relative)), None);
+        assert_eq!(linux_local_data_dir(None, None), None);
     }
 
     #[test]

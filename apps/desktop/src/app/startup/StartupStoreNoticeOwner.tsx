@@ -47,9 +47,8 @@ export function StartupStoreNoticeOwner() {
   useEffect(()=>{
     if(covered || modal)return;
     let live=true;
-    void session.deliver(()=>live&&!cover.current&&layerStack.modalDepth()===0,notice=>{toast.show({tone:"warning",duration:"persistent",owner:"startup-store",
-      title:notice.kind === "ios_backup_exclusion_failed" ? words.current.iosBackupProtectionFailedTitle : words.current.startupStoreConflictTitle,
-      description:notice.kind === "ios_backup_exclusion_failed" ? words.current.iosBackupProtectionFailedDetail : words.current.startupStoreConflictDetail(notice.chosenPath,notice.legacyPath)});}).catch(()=>{});
+    void session.deliver(()=>live&&!cover.current&&layerStack.modalDepth()===0,()=>{toast.show({tone:"warning",duration:"persistent",owner:"startup-store",
+      title:words.current.iosBackupProtectionFailedTitle,description:words.current.iosBackupProtectionFailedDetail});}).catch(()=>{});
     return ()=>{live=false;};
   },[covered,modal,messages.feedback]);
   return null;

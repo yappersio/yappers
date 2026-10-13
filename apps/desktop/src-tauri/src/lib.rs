@@ -22,8 +22,6 @@ pub mod audio;
 mod commands;
 mod composer_attachment_commands;
 mod content_signals;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-mod data_migration;
 mod deadhand_commands;
 mod dm_attachment_commands;
 mod dm_call_commands;
@@ -134,18 +132,14 @@ pub fn run() {
     // A data folder that cannot be prepared (no permission, a full disk) still opens the window:
     // the store open below meets the same failure and the startup error screen names it.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let mut startup_guard = single_instance::prepare_context(&mut context)
+    let startup_guard = single_instance::prepare_context(&mut context)
         .inspect_err(|error| tracing::error!(%error, "desktop data folder could not be prepared"))
         .ok();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let startup_data_dir = startup_guard
         .as_ref()
         .map(|guard| guard.data_dir().to_path_buf())
-        .or_else(data_migration::fallback_store_path);
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let startup_migration = startup_guard
-        .as_mut()
-        .and_then(|guard| guard.migration.take());
+        .or_else(single_instance::default_store_path);
     #[cfg(windows)]
     let splash_script = installer_splash::pending_script(startup_data_dir.as_deref());
     #[cfg(windows)]
@@ -167,13 +161,8 @@ pub fn run() {
     let builder = builder
         .plugin(android_vault::init())
         .plugin(android_audio::init());
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(
-        startup_guard
-            .as_ref()
-            .and_then(single_instance::StartupGuard::store_notice),
-    ));
-    #[cfg(target_os = "android")]
+    // Only iOS has a startup notice; it is known once setup prepared the data folder.
+    #[cfg(not(target_os = "ios"))]
     let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(None));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -231,8 +220,6 @@ pub fn run() {
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let startup_data_dir = Some(app.path().app_data_dir()?);
             let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            startup.set_migration(startup_migration);
             // R-DESK-3: a failed open never fails setup; the window opens on the startup error
             // screen, whose Retry opens the state again (`startup_recovery.rs`).
             let opened = tauri::async_runtime::block_on(startup.open());

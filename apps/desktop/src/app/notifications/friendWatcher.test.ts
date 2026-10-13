@@ -10,7 +10,7 @@ const request = (accountId = BOB, displayName = "Bob") =>
     state: "pending",
     canAccept: true,
     requestId: "request-in",
-    profile: { displayName, about: null, status: null, hasAvatar: false, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
   });
 
 const sentRequest = (accountId = BOB, displayName = "Bob") =>
@@ -19,14 +19,14 @@ const sentRequest = (accountId = BOB, displayName = "Bob") =>
     state: "pending",
     canAccept: false,
     requestId: "request-out",
-    profile: { displayName, about: null, status: null, hasAvatar: false, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
   });
 
 const friend = (accountId = BOB, displayName = "Bob") =>
   contact({
     accountId,
     state: "accepted",
-    profile: { displayName, about: null, status: null, hasAvatar: false, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
   });
 
 describe("a friend request", () => {

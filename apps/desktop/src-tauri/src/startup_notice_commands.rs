@@ -1,11 +1,9 @@
 use std::sync::Mutex;
 
+/// A notice the startup screen shows once. The only one is iOS's: backup exclusion failed.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct StartupStoreNotice {
     kind: &'static str,
-    chosen_path: String,
-    legacy_path: String,
 }
 
 impl StartupStoreNotice {
@@ -13,27 +11,6 @@ impl StartupStoreNotice {
     pub(crate) fn ios_backup_exclusion_failed() -> Self {
         Self {
             kind: "ios_backup_exclusion_failed",
-            chosen_path: String::new(),
-            legacy_path: String::new(),
-        }
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub(crate) fn from_resolution(resolved: &hub_store::DataDirResolution) -> Option<Self> {
-        #[cfg(target_os = "linux")]
-        {
-            let hub_store::DataDirNotice::LegacyStoreAlsoPresent { legacy_dir } =
-                resolved.notice.as_ref()?;
-            Some(Self {
-                kind: "legacy_linux_store",
-                chosen_path: resolved.data_dir.path().to_string_lossy().into_owned(),
-                legacy_path: legacy_dir.to_string_lossy().into_owned(),
-            })
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = resolved;
-            None
         }
     }
 }
@@ -101,9 +78,7 @@ mod tests {
 
     fn state() -> StartupStoreNoticeState {
         StartupStoreNoticeState::new(Some(StartupStoreNotice {
-            kind: "legacy_linux_store",
-            chosen_path: "/new".into(),
-            legacy_path: "/old".into(),
+            kind: "ios_backup_exclusion_failed",
         }))
     }
 
@@ -117,9 +92,9 @@ mod tests {
     #[test]
     fn acknowledged_notice_is_gone_for_every_later_reader_in_the_process() {
         let state = state();
-        assert!(state.acknowledge("legacy_linux_store").unwrap());
+        assert!(state.acknowledge("ios_backup_exclusion_failed").unwrap());
         assert_eq!(state.pending().unwrap(), None);
-        assert!(state.acknowledge("legacy_linux_store").unwrap());
+        assert!(state.acknowledge("ios_backup_exclusion_failed").unwrap());
     }
 
     #[test]
@@ -135,9 +110,7 @@ mod tests {
         let notice = state().pending().unwrap().unwrap();
         assert_eq!(
             serde_json::to_value(notice).unwrap(),
-            serde_json::json!({
-                "kind": "legacy_linux_store", "chosenPath": "/new", "legacyPath": "/old",
-            })
+            serde_json::json!({ "kind": "ios_backup_exclusion_failed" })
         );
     }
 }

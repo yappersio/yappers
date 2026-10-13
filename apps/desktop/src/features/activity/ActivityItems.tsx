@@ -15,7 +15,7 @@ import { SuccessIcon } from "../../shared/ui/icons/HubIcons";
 import type { ActivityItemSnapshot, ContentProviderActivitySnapshot } from "../../bridge/backend";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
-import { activityDeliveryIssue, activityDeliveryTone, activityDisplayState, type ActivityDisplayState } from "./activityDeliveryModel";
+import { activityDeliveryTone, activityDisplayState, type ActivityDisplayState } from "./activityDeliveryModel";
 
 /**
  * One content-transfer row (design-system 10.16): direction icon, peer,
@@ -71,7 +71,7 @@ export function ActivityRow({
   selected?: boolean;
 }) {
   const { localeTag, messages } = useI18n();
-  const issue = activityDeliveryIssue(item);
+  const issue = item.issue;
   const state = activityDisplayState(item);
   return (
     <div

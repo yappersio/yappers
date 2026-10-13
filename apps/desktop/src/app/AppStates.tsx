@@ -112,7 +112,11 @@ function startupCopy(code: string, messages: MessageCatalog): { title: string; d
 }
 
 /** The failures only a fresh store gets past: the screen offers to move the data aside. */
-const FRESH_START_CODES: ReadonlySet<string> = new Set(["store_corrupt", "store_open_failed"]);
+const FRESH_START_CODES: ReadonlySet<string> = new Set([
+  "store_schema_reset_required",
+  "store_corrupt",
+  "store_open_failed",
+]);
 
 function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
   const { messages } = useI18n();
@@ -173,8 +177,9 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
         </p>
       }
       actions={
-        schema ? undefined : (
-          <>
+        <>
+          {/* Another build's schema stays refused however often it is opened again. */}
+          {!schema && (
             <HubButton
               variant="primary"
               size="lg"
@@ -186,21 +191,21 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
             >
               {messages.common.retry}
             </HubButton>
-            <HubButton
-              variant="secondary"
-              size="lg"
-              state={saveState}
-              onClick={() => void saveLogs()}
-            >
-              {messages.diagnostics.saveLogs}
+          )}
+          <HubButton
+            variant="secondary"
+            size="lg"
+            state={saveState}
+            onClick={() => void saveLogs()}
+          >
+            {messages.diagnostics.saveLogs}
+          </HubButton>
+          {FRESH_START_CODES.has(code) && (
+            <HubButton variant="danger" size="lg" onClick={startFresh}>
+              {messages.recovery.freshStart}
             </HubButton>
-            {FRESH_START_CODES.has(code) && (
-              <HubButton variant="danger" size="lg" onClick={startFresh}>
-                {messages.recovery.freshStart}
-              </HubButton>
-            )}
-          </>
-        )
+          )}
+        </>
       }
     >
       <span data-scope="startup" data-part="error-mark" aria-hidden="true"

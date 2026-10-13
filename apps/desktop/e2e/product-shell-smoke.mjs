@@ -2633,7 +2633,7 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
     1,
     "direct language route did not offer the Türkçe option",
   );
-  await navigateProductRouter(page, "/settings/general", {
+  await navigateProductRouter(page, "/settings/appearance", {
     state: { accountId: accountA },
   });
   const repaired = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), preferenceKey);

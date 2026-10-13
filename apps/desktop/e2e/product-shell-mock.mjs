@@ -164,9 +164,10 @@ export function installTauriMock(initial) {
   const startupOrder = [];
   let snapshot = structuredClone(initial.snapshot);
   let activity = structuredClone(initial.activity);
-  // Read-side T67 facts for legacy fixture rows; explicit fixture facts always win.
+  // Fills the always-sent native facts a fixture row leaves out; explicit fixture facts win.
   function activityView(items) {
     return structuredClone(items).map((item) => {
+      if (item.localDelivery && item.localDelivery.mailboxStored === undefined) item.localDelivery.mailboxStored = false;
       if (item.issue !== undefined) return item;
       const pending = item.direction === "outgoing" && ["pending", "retrying"].includes(item.state) && item.localDelivery !== null;
       const reason = item.state === "pending" ? "queued" : item.state === "retrying" ? "confirmation_pending"
@@ -386,7 +387,8 @@ export function installTauriMock(initial) {
           return { accountId: snapshot.account.accountId, localDeviceId: snapshot.account.deviceId,
             localDeviceGeneration: snapshot.account.deviceGeneration, capturedAtMs: Date.now(),
             available: fixture.available, partial: fixture.partial,
-            peers: fixture.available ? structuredClone(fixture.peers) : [] };
+            peers: fixture.available ? structuredClone(fixture.peers) : [],
+            deviceConnections: structuredClone(fixture.deviceConnections ?? []) };
         }
         case "create_account":
           snapshot = {

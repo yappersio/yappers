@@ -30,7 +30,7 @@ const CAL = "d".repeat(64);
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function profile(revision: number, hasAvatar: boolean): ProfileSnapshot {
-  return { displayName: "Me", about: null, status: null, hasAvatar, revision };
+  return { displayName: "Me", about: null, status: null, hasAvatar, banner: null, revision };
 }
 
 function contact(
@@ -42,7 +42,7 @@ function contact(
     accountId,
     state,
     requestId: null,
-    profile: peer === null ? null : { displayName: "Peer", about: null, status: null, ...peer },
+    profile: peer === null ? null : { displayName: "Peer", about: null, status: null, banner: null, ...peer },
     canAccept: false,
     canIgnore: false,
     canBlock: true,

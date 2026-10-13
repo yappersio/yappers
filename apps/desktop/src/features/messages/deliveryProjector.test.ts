@@ -199,6 +199,8 @@ function activity(
     createdAtMs: 1,
     state: "pending",
     localDelivery: null,
+    issue: { reason: "none", source: "unknown", retryAvailable: false, cancelAvailable: false,
+      needsUserAction: false, recovery: "none" },
     ...overrides,
   };
 }

@@ -218,28 +218,6 @@ describe("boot-appearance.js parity with the app", () => {
     }
   });
 
-  it("removes the legacy per-account keys only when no document exists", () => {
-    const legacy = {
-      "hub.preferences.v1.account-a": "{}",
-      "hub.preferences.v1.account-b": "{}",
-      "hub.locale.v1": "tr",
-    };
-    const fresh = new FakeStorage(legacy);
-    runBoot(fresh, ENVS[0]);
-    expect(fresh.entries()).toEqual({ "hub.locale.v1": "tr" });
-
-    const existing = new FakeStorage({ ...legacy, [APPEARANCE_STORAGE_KEY]: doc({}) });
-    runBoot(existing, ENVS[0]);
-    expect(Object.keys(existing.entries()).sort()).toEqual(
-      [APPEARANCE_STORAGE_KEY, ...Object.keys(legacy)].sort(),
-    );
-
-    const app = new FakeStorage(legacy);
-    readAppearanceWithState(app);
-    expect(app.getItem("hub.preferences.v1.account-a")).toBeNull();
-    expect(app.getItem("hub.locale.v1")).toBe("tr");
-  });
-
   it("never writes the document itself", () => {
     const storage = new FakeStorage({});
     runBoot(storage, ENVS[0]);

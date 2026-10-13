@@ -7,7 +7,7 @@
 //!
 //! - `retry_startup_open` opens the state again in this process. Once it opens, everything setup
 //!   starts after a good open starts too (`start_services` in `lib.rs`).
-//! - `move_data_aside_and_restart`, for a damaged store only
+//! - `move_data_aside_and_restart`, for a damaged store or one another build's schema wrote
 //!   ([`DesktopStartupFailure::allows_fresh_start`]): renames the data folder to a sibling named
 //!   after the time, deletes nothing, and restarts the app. The next start creates an empty
 //!   folder where it was, so the person lands in onboarding and restores from their words.
@@ -34,8 +34,6 @@ const MOVE_ASIDE_ATTEMPTS: u32 = 100;
 /// What a later open needs, and why the last one failed.
 pub(crate) struct DesktopStartup {
     data_dir: Mutex<Option<PathBuf>>,
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    migration: Mutex<Option<crate::data_migration::Migration>>,
     resource_dir: Option<PathBuf>,
     failure: Mutex<Option<DesktopStartupFailure>>,
     #[cfg(target_os = "ios")]
@@ -48,22 +46,12 @@ impl DesktopStartup {
     pub(crate) fn new(data_dir: Option<PathBuf>, resource_dir: Option<PathBuf>) -> Self {
         Self {
             data_dir: Mutex::new(data_dir),
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            migration: Mutex::new(None),
             resource_dir,
             failure: Mutex::new(None),
             #[cfg(target_os = "ios")]
             backup_exclusion_failed: Default::default(),
             busy: AsyncMutex::new(()),
         }
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub(crate) fn set_migration(&self, migration: Option<crate::data_migration::Migration>) {
-        *self
-            .migration
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = migration;
     }
 
     /// Why the state is not open; `None` once it is (or before the first open ended).
@@ -128,30 +116,6 @@ impl DesktopStartup {
             tracing::error!(%error, "desktop state open did not finish");
             Err(DesktopStartupFailure::StoreOpen)
         });
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let mut retry_legacy = false;
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        {
-            let mut migration = self
-                .migration
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(migration) = migration.as_mut() {
-                if opened.is_ok() {
-                    migration.opened();
-                } else {
-                    let moved_path = migration.path.clone();
-                    migration.rollback();
-                    retry_legacy = migration.path != moved_path;
-                    *self.data_dir.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(migration.path.clone());
-                }
-            }
-        }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        if retry_legacy {
-            return Box::pin(self.open()).await;
-        }
         self.set_failure(opened.as_ref().err().copied());
         opened
     }

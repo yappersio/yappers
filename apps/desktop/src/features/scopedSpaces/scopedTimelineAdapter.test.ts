@@ -227,7 +227,7 @@ describe("scopedAuthor", () => {
       accountId,
       state,
       requestId: null,
-      profile: { displayName, about: null, status: null, hasAvatar: false, revision: null },
+      profile: { displayName, about: null, status: null, hasAvatar: false, banner: null, revision: null },
       canAccept: false,
       canIgnore: false,
       canBlock: false,

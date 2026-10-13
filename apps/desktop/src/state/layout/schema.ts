@@ -8,13 +8,11 @@ import {
   UI_LAYOUT_MAX_FOLDER_LABEL_GRAPHEMES,
   UI_LAYOUT_MAX_FOLDERS,
   UI_LAYOUT_MAX_ID_BYTES,
-  UI_LAYOUT_PREVIOUS_SCHEMA_VERSION,
   UI_LAYOUT_SCHEMA_VERSION,
 } from "./limits";
 import {
   createDefaultMessagesLayout,
   parseMessagesLayout,
-  parseMessagesLayoutV3,
   type MessagesLayout,
 } from "./messagesSchema";
 
@@ -55,29 +53,6 @@ export interface DockLayout {
     placement: "left";
     density: "comfortable" | "compact";
   };
-}
-
-export interface UiLayoutDocumentV1 {
-  schemaVersion: 1;
-  accountId: string;
-  layoutRevision: number;
-  dock: DockLayout;
-}
-
-export interface UiLayoutDocumentV2 {
-  schemaVersion: 2;
-  accountId: string;
-  layoutRevision: number;
-  dock: DockLayout;
-  messages: MessagesLayout;
-}
-
-export interface UiLayoutDocumentV3 {
-  schemaVersion: 3;
-  accountId: string;
-  layoutRevision: number;
-  dock: DockLayout;
-  messages: MessagesLayout;
 }
 
 export interface UiLayoutDocument {
@@ -128,100 +103,6 @@ export function parseUiLayoutDocument(
     dock,
     messages,
   };
-}
-
-export function parseUiLayoutDocumentV2(
-  input: unknown,
-  expectedAccountId: string,
-): UiLayoutDocumentV2 | null {
-  if (
-    !hasOnlyKeys(input, [
-      "schemaVersion",
-      "accountId",
-      "layoutRevision",
-      "dock",
-      "messages",
-    ]) ||
-    input.schemaVersion !== 2 ||
-    encodedJsonByteLength(input) > UI_LAYOUT_MAX_BYTES ||
-    input.accountId !== expectedAccountId ||
-    !isBoundedStableId(input.accountId) ||
-    !isLayoutRevision(input.layoutRevision)
-  ) {
-    return null;
-  }
-  const dock = parseDockLayout(input.dock);
-  const messages = parseMessagesLayoutV3(input.messages, isBoundedStableId);
-  if (dock === null || messages === null) return null;
-  return {
-    schemaVersion: 2,
-    accountId: input.accountId,
-    layoutRevision: input.layoutRevision,
-    dock,
-    messages,
-  };
-}
-
-export function parseUiLayoutDocumentV3(
-  input: unknown,
-  expectedAccountId: string,
-): UiLayoutDocumentV3 | null {
-  if (
-    !hasOnlyKeys(input, [
-      "schemaVersion",
-      "accountId",
-      "layoutRevision",
-      "dock",
-      "messages",
-    ]) ||
-    input.schemaVersion !== 3 ||
-    encodedJsonByteLength(input) > UI_LAYOUT_MAX_BYTES ||
-    input.accountId !== expectedAccountId ||
-    !isBoundedStableId(input.accountId) ||
-    !isLayoutRevision(input.layoutRevision)
-  ) {
-    return null;
-  }
-  const dock = parseDockLayout(input.dock);
-  const messages = parseMessagesLayoutV3(input.messages, isBoundedStableId);
-  if (dock === null || messages === null) return null;
-  return {
-    schemaVersion: 3,
-    accountId: input.accountId,
-    layoutRevision: input.layoutRevision,
-    dock,
-    messages,
-  };
-}
-
-export function parseUiLayoutDocumentV1(
-  input: unknown,
-  expectedAccountId: string,
-): UiLayoutDocumentV1 | null {
-  if (
-    !hasOnlyKeys(input, [
-      "schemaVersion",
-      "accountId",
-      "layoutRevision",
-      "dock",
-    ]) ||
-    input.schemaVersion !== 1 ||
-    encodedJsonByteLength(input) > UI_LAYOUT_MAX_BYTES ||
-    input.accountId !== expectedAccountId ||
-    !isBoundedStableId(input.accountId) ||
-    !isLayoutRevision(input.layoutRevision)
-  ) {
-    return null;
-  }
-  const dock = parseDockLayout(input.dock);
-  return dock === null
-    ? null
-    : {
-        schemaVersion: 1,
-        accountId: input.accountId,
-        layoutRevision: input.layoutRevision,
-        dock,
-      };
 }
 
 function createDefaultDockLayout(): DockLayout {

@@ -22,7 +22,7 @@ function contact(accountId: string, state: ContactSnapshot["state"], displayName
     accountId,
     state,
     requestId: state === "pending" ? "req-1" : null,
-    profile: { displayName, about: null, status: null, hasAvatar: false, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
     canAccept: state === "pending",
     canIgnore: state === "pending",
     canBlock: state !== "blocked",

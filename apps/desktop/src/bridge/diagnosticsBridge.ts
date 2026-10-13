@@ -349,7 +349,7 @@ function parseSyncReport(value: unknown, context: string): AccountSyncReport {
     manifestRefreshFailures: report.u32("manifestRefreshFailures"),
     runtimeTaskFailures: report.u32("runtimeTaskFailures"),
     attemptTimeoutFailures: report.u32("attemptTimeoutFailures"),
-    skippedContacts: report.optionalU32("skippedContacts") ?? 0,
+    skippedContacts: report.u32("skippedContacts"),
     lastCatalogFailure: report.optionalCode("lastCatalogFailure"),
     lastPeerGovernanceFailure: report.optionalCode("lastPeerGovernanceFailure"),
     lastDeviceSyncFailure: report.optionalCode("lastDeviceSyncFailure"),

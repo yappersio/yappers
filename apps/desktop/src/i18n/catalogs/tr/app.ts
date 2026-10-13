@@ -6,7 +6,7 @@ export const appMessages: MessageCatalog["app"] = {
   appOpening: "Yappers açılıyor",
   localDataUnavailable: "Yerel veri okunamadı.",
   schemaResetRequired:
-    "Bu sürüm yerel veri biçimini açamıyor. Hesabın ve dosyaların korundu. Yappers'dan çıkıp uyumlu bir sürüm kullan veya geliştirme verilerini kasıtlı olarak sıfırlamadan önce verilerini yedekle.",
+    "Bu verileri başka bir Yappers sürümü yazdı. Sıfırdan başlamak onları yeni adlı bir klasörde saklar.",
   backendUnavailable: "Arka uç yanıt vermiyor.",
   diagnosticCode: (code: string) => `Tanı kodu: ${code}`,
   contentStorageDegraded: "İçerik deposu bakım gerektiriyor.",

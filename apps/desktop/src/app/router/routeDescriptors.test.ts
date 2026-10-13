@@ -12,7 +12,6 @@ import {
   productLocationState,
   productSettingsSections,
   readProductLocationAccount,
-  settingsRedirects,
   type BackedProductRoute,
 } from "./routeDescriptors";
 
@@ -32,13 +31,6 @@ describe("settings sections", () => {
       "about",
     ]);
     expect(buildSettingsRoute("mailbox")).toBe("/settings/mailbox");
-  });
-
-  it("redirects the retired general and desktop sections (owner decision D13)", () => {
-    expect(settingsRedirects).toEqual({ general: "appearance", desktop: "about" });
-    for (const retired of Object.keys(settingsRedirects)) {
-      expect(productSettingsSections).not.toContain(retired);
-    }
   });
 });
 

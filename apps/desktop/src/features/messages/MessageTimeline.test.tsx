@@ -332,7 +332,7 @@ describe("MessageTimeline text", () => {
 });
 
 describe("cancelOutcome", () => {
-  const base = { revision: 1, attempted: 0, delivered: 0, deferred: 0 };
+  const base = { revision: 1, attempted: 0, delivered: 0, deferred: 0, retry: null };
 
   it("reports a clean cancel", () => {
     expect(cancelOutcome({ ...base, state: "cancelled", mailboxDelete: "deleted" })).toBe("cancelled");

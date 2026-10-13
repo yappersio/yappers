@@ -46,6 +46,6 @@ export const SHELL_SCENARIOS = [
   },
   { id: "shell-status-offline", world: "offline", route: "/home" },
   { id: "shell-not-found", world: "default", route: "/this-route-does-not-exist" },
-  { id: "shell-settings-redirect", world: "default", route: "/settings/general" },
+  { id: "shell-settings-redirect", world: "default", route: "/settings/unknown-section" },
   { id: "shell-voice-other-route", world: "voice-connected", route: "/people" },
 ];

@@ -42,8 +42,6 @@ export function parsePlaceRef(input: unknown): PlaceRef | null {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return null;
   const record = input as Record<string, unknown>;
   const keys = Object.keys(record);
-  // Tolerant retirement: legacy Istanbul selects the new catalog image; Tokyo/unknown means default.
-  if(record.kind==="artwork"&&keys.length===2)return record.id==="istanbul"?{kind:"catalog",id:"city-istanbul"}:null;
   if(record.kind==="catalog"&&keys.length===2)return isCatalogImageId(record.id)?{kind:"catalog",id:record.id}:null;
   if (
     record.kind === "generated" &&

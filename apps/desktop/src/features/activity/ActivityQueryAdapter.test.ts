@@ -101,6 +101,7 @@ describe("ActivityQueryAdapter", () => {
         lastAttemptAtMs: 3,
         nextRetryAtMs: 4,
         terminalAtMs: null,
+        mailboxStored: true,
         secret: "not approved",
       },
     };
@@ -134,6 +135,7 @@ describe("ActivityQueryAdapter", () => {
     expect(serialized).not.toContain("private plaintext");
     expect(serialized).not.toContain("private ciphertext");
     expect(serialized).not.toContain("not approved");
+    expect(store.getState().recent.items?.[0]?.localDelivery?.mailboxStored).toBe(true);
     expect(store.getState().recent.items?.[0]?.issue).toEqual({ reason: "confirmation_pending", source: "local_state",
       retryAvailable: true, cancelAvailable: true, needsUserAction: false, recovery: "wait" });
     expect(store.getState().recent.providerItems?.[0]?.ciphertextHashPrefix).toBe(
@@ -237,6 +239,8 @@ function activityItem(deliveryId: string): ActivityItemSnapshot {
     createdAtMs: 1,
     state: "pending",
     localDelivery: null,
+    issue: { reason: "none", source: "unknown", retryAvailable: false, cancelAvailable: false,
+      needsUserAction: false, recovery: "none" },
   };
 }
 

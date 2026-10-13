@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ActivityItemSnapshot } from "../../bridge/backend";
-import { activityDeliveryIssue, createActivityActionScope, groupWaitingActivity } from "./activityDeliveryModel";
+import { createActivityActionScope, groupWaitingActivity } from "./activityDeliveryModel";
 import { activityNeedsAttention } from "./activityFilters";
 import { createActivityStore } from "./activityStore";
 
@@ -8,7 +8,8 @@ const waiting = (id: string, peer = "sam"): ActivityItemSnapshot => ({
   deliveryId: id, packetId: id, localDeviceId: "device", localDeviceGeneration: 1,
   direction: "outgoing", peerAccountId: peer, deliveryRevision: 1, packetKind: "generic",
   contentType: "text/plain", byteCount: 1, createdAtMs: 100, state: "retrying",
-  localDelivery: { attemptCount: 6, lastAttemptAtMs: 100, nextRetryAtMs: 200, terminalAtMs: null },
+  localDelivery: { attemptCount: 6, lastAttemptAtMs: 100, nextRetryAtMs: 200, terminalAtMs: null,
+    mailboxStored: false },
   issue: { reason: "confirmation_pending", source: "local_state", retryAvailable: true,
     cancelAvailable: true, needsUserAction: false, recovery: "wait" },
 });
@@ -24,7 +25,7 @@ describe("Activity delivery facts", () => {
   });
   it("does not hide a stopped delivery, inbound record or friend request in a waiting group", () => {
     const stopped = { ...waiting("stopped"), state: "failed" as const,
-      issue: { ...waiting("stopped").issue!, needsUserAction: true, reason: "delivery_stopped" as const } };
+      issue: { ...waiting("stopped").issue, needsUserAction: true, reason: "delivery_stopped" as const } };
     const items = [waiting("one"), stopped, { ...waiting("inbound"), direction: "incoming" as const },
       waiting("two"), { ...waiting("friend"), packetKind: "friend_request" as const }, waiting("other", "other-peer")];
     expect(groupWaitingActivity(items).map(entry => entry.kind === "delivery" ? entry.item.deliveryId : entry.items.map(item => item.deliveryId)))
@@ -36,12 +37,7 @@ describe("Activity delivery facts", () => {
       issue: { reason: "local_receipt_missing" as const, source: "local_state" as const,
         retryAvailable: false, cancelAvailable: false, needsUserAction: false, recovery: "check_other_device" as const } };
     expect(activityNeedsAttention(item)).toBe(false);
-    expect(activityDeliveryIssue(item).retryAvailable).toBe(false);
-  });
-  it("never invents a reason or action for a legacy row with only Retrying or Unavailable", () => {
-    const { issue: _, ...legacy } = waiting("legacy");
-    expect(activityDeliveryIssue(legacy)).toMatchObject({ reason: "none", source: "unknown", retryAvailable: false, needsUserAction: false });
-    expect(activityNeedsAttention({ ...legacy, state: "unavailable" })).toBe(false);
+    expect(item.issue.retryAvailable).toBe(false);
   });
 });
 

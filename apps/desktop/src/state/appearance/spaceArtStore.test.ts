@@ -27,12 +27,11 @@ function memory(initial: Record<string, string> = {}): Storage {
 }
 
 describe("place references", () => {
-  it("defaults to catalog images and maps legacy/unknown entries without a startup failure", () => {
+  it("defaults to catalog images and drops unknown entries without a startup failure", () => {
     expect(defaultSpacePlace("space-1").kind).toBe("catalog");
     expect(DEFAULT_HOME_PLACE).toEqual({kind:"catalog",id:"city-istanbul"});
     expect(ONBOARDING_PLACE).toEqual({kind:"catalog",id:"city-copenhagen"});
-    expect(parsePlaceRef({kind:"artwork",id:"istanbul"})).toEqual(DEFAULT_HOME_PLACE);
-    expect(parsePlaceRef({kind:"artwork",id:"tokyo"})).toBeNull();
+    expect(parsePlaceRef({kind:"artwork",id:"istanbul"})).toBeNull();
     expect(parsePlaceRef({kind:"unknown",id:"oops"})).toBeNull();
     expect(parsePlaceRef({kind:"catalog",id:"unknown"})).toBeNull();
     expect(parsePlaceRef({kind:"generated",seed:"s",variant:3})).toEqual({kind:"generated",seed:"s",variant:3});

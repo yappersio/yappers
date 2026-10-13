@@ -50,7 +50,7 @@ const naming = {
     canAccept: false,
     canIgnore: false,
     canBlock: true,
-    profile: { displayName, about: null, status: null, hasAvatar: false, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
   })),
   memberNames: new Map<string, string>(),
 };

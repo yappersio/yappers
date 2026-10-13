@@ -1,14 +1,11 @@
 // Synchronous storage of the appearance document (design-system 2.3). Reads
 // never throw: a missing, oversized or invalid document becomes the defaults
-// and is written back. On the first read of a device that has no document,
-// the removed per-account preference keys are deleted (owner decision D7);
-// `public/boot-appearance.js` does the same before first paint.
+// and is written back.
 
 import {
   APPEARANCE_MAX_BYTES,
   APPEARANCE_STORAGE_KEY,
   DEFAULT_APPEARANCE,
-  LEGACY_PREFERENCES_PREFIX,
   parseAppearance,
   type AppearanceDocument,
 } from "./appearanceSchema";
@@ -40,7 +37,6 @@ export function readAppearanceWithState(storage: Storage | null = browserStorage
     return { document: DEFAULT_APPEARANCE, fresh: true };
   }
   if (serialized === null) {
-    removeLegacyPreferences(storage);
     writeAppearance(DEFAULT_APPEARANCE, storage);
     return { document: DEFAULT_APPEARANCE, fresh: true };
   }
@@ -77,18 +73,5 @@ export function writeAppearance(
     return true;
   } catch {
     return false;
-  }
-}
-
-function removeLegacyPreferences(storage: Storage): void {
-  try {
-    const legacy: string[] = [];
-    for (let index = 0; index < storage.length; index += 1) {
-      const key = storage.key(index);
-      if (key !== null && key.startsWith(LEGACY_PREFERENCES_PREFIX)) legacy.push(key);
-    }
-    for (const key of legacy) storage.removeItem(key);
-  } catch {
-    // Leftover legacy keys are inert; the next fresh read tries again.
   }
 }
