@@ -1027,7 +1027,9 @@ impl ScopedRoomUseCases {
     /// of the account recorded -- is left out too, while this device's own
     /// state still shows the membership (`super::space_directory`). A
     /// directory this device cannot read hides nothing.
-    pub fn list_spaces(&self) -> Result<Vec<ScopedSpaceSummary>, ScopedProjectionError> {
+    pub(crate) fn list_joined_rooms(
+        &self,
+    ) -> Result<Vec<ScopedSpaceSummary>, ScopedProjectionError> {
         let store = self.app.store();
         let local_account_id = self.local_account_id()?;
         let room_ids = store
@@ -1097,6 +1099,24 @@ impl ScopedRoomUseCases {
         Ok(summaries)
     }
 
+    pub fn list_spaces(&self) -> Result<Vec<ScopedSpaceSummary>, ScopedProjectionError> {
+        self.list_joined_rooms()?
+            .into_iter()
+            .filter_map(
+                |summary| match governance::committed_state(&self.app, summary.room_id) {
+                    Ok(state)
+                        if state.space_kind()
+                            == Some(hub_core::room_scoped_control::SpaceKind::SPACE) =>
+                    {
+                        Some(Ok(summary))
+                    }
+                    Ok(_) => None,
+                    Err(error) => Some(Err(error.into())),
+                },
+            )
+            .collect()
+    }
+
     /// Every Space the local account's directory lists live under an
     /// incarnation this device has not admitted, and that [`Self::list_spaces`]
     /// does not show -- this device holds no genesis of it, or its state shows
@@ -1120,6 +1140,9 @@ impl ScopedRoomUseCases {
                 continue;
             }
             let state = governance::state(&self.app, room_id)?;
+            if state.space_kind() != Some(hub_core::room_scoped_control::SpaceKind::SPACE) {
+                continue;
+            }
             let shown = state.genesis_operation_id().is_some() && state.is_member(local_account_id);
             let needs_sync =
                 super::space_directory::space_needs_sync(&directory, room_id, Some(&state));

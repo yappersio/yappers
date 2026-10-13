@@ -26,6 +26,7 @@ mod deadhand_commands;
 mod dm_attachment_commands;
 mod dm_call_commands;
 mod friend_request_settings_commands;
+mod group_commands;
 #[cfg(windows)]
 mod installer_splash;
 mod invalidation;
@@ -345,6 +346,24 @@ pub fn run() {
             account_backup_commands::back_up_to_buddies,
             account_backup_commands::persist_backup_preferences,
             account_backup_commands::set_backup_friends_enabled,
+            group_commands::scoped_group_approvals,
+            group_commands::scoped_approve_group_request,
+            group_commands::scoped_create_group_link,
+            group_commands::scoped_groups_page,
+            group_commands::scoped_deny_group_request,
+            group_commands::scoped_group_approved_link_text,
+            group_commands::scoped_group_members,
+            group_commands::scoped_join_group_call,
+            group_commands::scoped_group_action,
+            group_commands::scoped_group_invite,
+            group_commands::scoped_group_settings,
+            group_commands::scoped_list_groups,
+            group_commands::scoped_group_info,
+            group_commands::scoped_create_group,
+            group_commands::scoped_update_group_info,
+            group_commands::scoped_group_call,
+            group_commands::scoped_decline_group_call,
+            group_commands::scoped_group_call_attention,
             scoped_commands::scoped_list_spaces,
             scoped_commands::scoped_spaces_dashboard,
             scoped_commands::scoped_create_space,

@@ -134,7 +134,9 @@ impl ScopedRoomUseCases {
         let account_id = local_authority.account_id();
         let state = governance::state(&self.app, room_id)?;
         channel_settings::require_live_space(&state)?;
-        if state.join_policy() == RoomScopedJoinPolicy::INVITE_ONLY {
+        if state.join_policy() == RoomScopedJoinPolicy::INVITE_ONLY
+            && state.space_kind() != Some(hub_core::room_scoped_control::SpaceKind::GROUP)
+        {
             return Err(ScopedJoinLinkCreateError::PolicyIsInviteOnly { room_id });
         }
         require_invite(&state, room_id, account_id)?;
@@ -143,10 +145,11 @@ impl ScopedRoomUseCases {
             .join_links()
             .filter(|link| state.join_link_admits(link.operation_id, now_ms))
             .count();
-        if active >= ROOM_JOIN_LINKS_ACTIVE {
+        self.drop_stale_link_keys(&state, room_id, now_ms)?;
+        let own_keys = self.app.store().own_room_link_keys(room_id)?.len();
+        if active >= ROOM_JOIN_LINKS_ACTIVE || own_keys >= ROOM_JOIN_LINKS_ACTIVE {
             return Err(ScopedJoinLinkCreateError::TooManyLinks { room_id });
         }
-        self.drop_stale_link_keys(&state, room_id, now_ms)?;
 
         let key = RoomJoinLinkKey::generate(&mut OsEntropy)?;
         let action = RoomJoinLinkCreatedAction {
@@ -161,7 +164,12 @@ impl ScopedRoomUseCases {
         };
         let control = RoomScopedControlAction::join_link_created(&action)?;
         let space = authoring::space_scope(room_id);
-        let signed = governance::sign(
+        let sign = if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP) {
+            governance::sign_group_request
+        } else {
+            governance::sign
+        };
+        let signed = sign(
             &self.app,
             device,
             space,
@@ -235,12 +243,27 @@ impl ScopedRoomUseCases {
         if !state.join_link_admits(link_operation_id, now_ms) {
             return Err(unknown);
         }
-        let Some(kept) = self
+        let group = state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
+        if group {
+            authoring::require_space_member(&state, room_id, self.local_account_id()?)?;
+        }
+        let (sealed_under, kept) = match self
             .app
             .store()
             .own_room_link_key(room_id, link_operation_id)?
-        else {
-            return Err(unknown);
+        {
+            Some(kept) => (link_operation_id, kept),
+            None if group => self
+                .app
+                .store()
+                .own_room_link_keys(room_id)?
+                .into_iter()
+                .find(|(_, kept)| kept.link_key == link.link_key)
+                .ok_or_else(|| ScopedJoinLinkCreateError::UnknownLink {
+                    room_id,
+                    link_operation_id,
+                })?,
+            None => return Err(unknown),
         };
         if kept.device_id != device.device_id()
             || kept.device_generation != device.generation()
@@ -251,7 +274,7 @@ impl ScopedRoomUseCases {
         let scope = RoomJoinLinkSealScope {
             owner: kept.owner,
             room_id,
-            link_operation_id,
+            link_operation_id: sealed_under,
             link_key: link.link_key,
         };
         let seal = RoomJoinLinkSeal {
@@ -279,16 +302,17 @@ impl ScopedRoomUseCases {
         let account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
         require_invite(&state, room_id, account_id)?;
-        let own: Vec<RoomOperationId> = self
-            .app
-            .store()
-            .own_room_link_keys(room_id)?
-            .into_iter()
-            .map(|(link, _)| link)
-            .collect();
+        let own = self.app.store().own_room_link_keys(room_id)?;
+        let group = state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
         let mut links: Vec<ScopedJoinLinkSummary> = state
             .join_links()
             .filter(|link| !state.join_link_revoked(link.operation_id))
+            .filter(|link| {
+                !group
+                    || state.owner_account_id() == Some(account_id)
+                    || state.is_admin(account_id)
+                    || own.iter().any(|(_, key)| key.link_key == link.link_key)
+            })
             .map(|link| ScopedJoinLinkSummary {
                 link_operation_id: link.operation_id,
                 creator_account_id: link.creator_account_id,
@@ -298,7 +322,9 @@ impl ScopedRoomUseCases {
                 uses: state.join_link_uses(link.operation_id),
                 requires_approval: link.requires_approval,
                 admits: state.join_link_admits(link.operation_id, now_ms),
-                own: own.contains(&link.operation_id),
+                own: own.iter().any(|(id, key)| {
+                    *id == link.operation_id || (group && key.link_key == link.link_key)
+                }),
             })
             .collect();
         links.sort_by_key(|link| std::cmp::Reverse((link.created_at_ms, link.link_operation_id)));
@@ -322,7 +348,9 @@ impl ScopedRoomUseCases {
         let account_id = local_authority.account_id();
         let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
-        if state.join_link(link_operation_id).is_none() {
+        let pending=state.group_pending_approvals().any(|(id,record)|id==link_operation_id
+            &&matches!(hub_core::room_scoped_control::decode_room_scoped_control_action(record),Ok(hub_core::room_scoped_control::DecodedRoomScopedControlAction::JoinLinkCreated(_))));
+        if state.join_link(link_operation_id).is_none() && !pending {
             return Err(ScopedJoinLinkCreateError::UnknownLink {
                 room_id,
                 link_operation_id,
@@ -369,8 +397,17 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<(), ScopedJoinLinkCreateError> {
         let store = self.app.store();
-        for (link, _) in store.own_room_link_keys(room_id)? {
-            if !state.join_link_admits(link, now_ms) {
+        for (link, row) in store.own_room_link_keys(room_id)? {
+            let pending=state.group_pending_approvals().any(|(id,record)|id==link
+                &&state.permission_of(record.unsigned.id_body.author_account_id).is_some_and(|mask|mask.contains(RoomPermissions::INVITE))
+                && matches!(hub_core::room_scoped_control::decode_room_scoped_control_action(record),Ok(hub_core::room_scoped_control::DecodedRoomScopedControlAction::JoinLinkCreated(action)) if action.expires_at_ms.is_none_or(|expiry|expiry>now_ms)));
+            let approved = state.space_kind()
+                == Some(hub_core::room_scoped_control::SpaceKind::GROUP)
+                && state.join_links().any(|publication| {
+                    publication.link_key == row.link_key
+                        && state.join_link_admits(publication.operation_id, now_ms)
+                });
+            if !state.join_link_admits(link, now_ms) && !pending && !approved {
                 store.remove_own_room_link_key(room_id, link)?;
             }
         }

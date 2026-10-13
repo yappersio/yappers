@@ -25,6 +25,10 @@
 //! admission pipeline itself; `index` the content index every writer-lane
 //! operation is judged and stored by (ADR 0055 plan slice S46d).
 
+mod group_calls;
+pub use group_calls::ScopedGroupCall;
+mod groups;
+pub use groups::{ScopedGroupApprovalRequest, ScopedGroupCreated, ScopedGroupInfo};
 mod admission;
 // ADR 0055 plan slice S23b2: the local-path attachment use cases -- author
 // (`attachment_authoring`) and export (`attachment_export`) -- kept as their
@@ -1276,7 +1280,12 @@ impl ScopedRoomUseCases {
         &self,
         state: &hub_room::GovernanceState,
     ) -> Result<(), ScopedRoomError> {
-        if state.member_count() >= self.app.scoped_room_runtime.local_member_cap() {
+        let cap = if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP) {
+            hub_core::limits::MAX_GROUP_MEMBERS
+        } else {
+            self.app.scoped_room_runtime.local_member_cap()
+        };
+        if state.member_count() >= cap {
             return Err(ScopedRoomError::Rejected(ScopedRejectReason::SpaceFull));
         }
         Ok(())
@@ -2523,12 +2532,19 @@ impl ScopedRoomUseCases {
         let space = authoring::space_scope(room_id);
         let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
-        state
-            .invite(invite_operation_id)
-            .ok_or(ScopedRoomError::InviteNotFound {
+        let pending = state.group_pending_approvals().any(|(id, record)| {
+            id == invite_operation_id
+                && matches!(
+                    hub_core::room_scoped_control::decode_room_scoped_control_action(record),
+                    Ok(hub_core::room_scoped_control::DecodedRoomScopedControlAction::TargetInviteCreated(_))
+                )
+        });
+        if state.invite(invite_operation_id).is_none() && !pending {
+            return Err(ScopedRoomError::InviteNotFound {
                 room_id,
                 invite_operation_id,
-            })?;
+            });
+        }
 
         let action = RoomTargetInviteCancellationAction {
             version: WireVersion::new(),

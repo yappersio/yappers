@@ -389,6 +389,9 @@ impl Effects {
                 .changes
                 .send_modify(|changes| *changes = changes.wrapping_add(1));
         }
+        for room in self.changed.keys() {
+            app.scoped_room_runtime.group_calls().refresh(app, *room);
+        }
         let scopes: Vec<StateInvalidationScope> = self
             .changed
             .iter()
@@ -1610,8 +1613,12 @@ async fn run_room(
                 return;
             };
             let presence = app.scoped_room_runtime.voice_presence();
-            presence
-                .next_due_ms(room_id)
+            let voice_due = presence.next_due_ms(room_id);
+            let ring_due = app.scoped_room_runtime.group_calls().next_due(room_id);
+            voice_due
+                .into_iter()
+                .chain(ring_due)
+                .min()
                 .zip(presence_now_ms())
                 .map(|(due_ms, now_ms)| {
                     tokio::time::Instant::now()
@@ -1636,10 +1643,12 @@ async fn run_room(
                 if may_change_standing {
                     drop_lost_standing(&app, room_id);
                 }
+                app.scoped_room_runtime.group_calls().refresh(&app, room_id);
             }
             // What the task missed may have changed anyone's standing.
             RoomStep::Admission(Err(broadcast::error::RecvError::Lagged(_))) => {
                 drop_lost_standing(&app, room_id);
+                app.scoped_room_runtime.group_calls().refresh(&app, room_id);
             }
             RoomStep::Admission(Err(broadcast::error::RecvError::Closed)) => return,
             // The book changed: the next due time is read again.
@@ -1650,6 +1659,13 @@ async fn run_room(
                         .voice_presence()
                         .tick(room_id, now_ms)
                         .apply(&app);
+                    app.scoped_room_runtime.group_calls().refresh(&app, room_id);
+                    if let Ok(Some(identity)) = app.store().local_identity() {
+                        let _ = app.publish_state_invalidation(
+                            identity.account_id(),
+                            [StateInvalidationScope::Space { room_id }],
+                        );
+                    }
                 }
             }
         }

@@ -5012,3 +5012,6 @@ fn an_authored_commit_is_durable_at_once_and_flushes_what_was_relayed() {
 }
 
 mod send_request_tests;
+
+#[path = "group_app_tests.rs"]
+mod group_app_tests;

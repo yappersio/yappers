@@ -1,0 +1,623 @@
+use super::scoped_spaces::{map_scoped_room_error, parse_scoped_room_id, scoped_stale_binding};
+use super::*;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupInfoDto {
+    pub group_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub text_channel_id: String,
+    pub voice_channel_id: String,
+    pub member_count: usize,
+    pub avatar_operation_id: Option<String>,
+    pub last_activity_ms: u64,
+    pub preview_operation_id: Option<String>,
+    pub unread_count: Option<u32>,
+    pub unread_partial: bool,
+    pub ongoing_call: bool,
+    pub revision: u64,
+    pub is_owner: bool,
+    pub is_admin: bool,
+    pub can_invite: bool,
+    pub can_edit_info: bool,
+    pub requires_approval: bool,
+    pub history: String,
+    pub syncing: bool,
+    pub archived: bool,
+    pub update_required: bool,
+}
+impl From<hub_app::ScopedGroupInfo> for GroupInfoDto {
+    fn from(info: hub_app::ScopedGroupInfo) -> Self {
+        Self {
+            group_id: encode_id(info.room_id.as_bytes()),
+            name: info.name,
+            description: info.description,
+            text_channel_id: encode_id(info.text_channel_id.as_bytes()),
+            voice_channel_id: encode_id(info.voice_channel_id.as_bytes()),
+            avatar_operation_id: info.avatar_operation_id.map(|id| encode_id(id.as_bytes())),
+            last_activity_ms: info.last_activity_ms,
+            preview_operation_id: info.preview_operation_id.map(|id| encode_id(id.as_bytes())),
+            unread_count: info.unread_count,
+            unread_partial: info.unread_partial,
+            ongoing_call: info.ongoing_call,
+            revision: info.revision,
+            member_count: info.member_count,
+            is_owner: info.is_owner,
+            is_admin: info.is_admin,
+            can_invite: info.can_invite,
+            can_edit_info: info.can_edit_info,
+            requires_approval: info.requires_approval,
+            history: if info.history
+                == hub_core::room_permissions::RoomHistoryEntitlement::FROM_GRANT
+            {
+                "from_join"
+            } else {
+                "full"
+            }
+            .into(),
+            syncing: info.syncing,
+            archived: info.archived,
+            update_required: info.update_required,
+        }
+    }
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupInvitationDto {
+    pub account_id: String,
+    pub operation_id: Option<String>,
+    pub pending_approval: bool,
+    pub failed: bool,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedGroupDto {
+    pub genesis_operation_id: String,
+    pub group: GroupInfoDto,
+    pub invitations: Vec<GroupInvitationDto>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupCallDto {
+    pub group_id: String,
+    pub voice_channel_id: String,
+    pub participants: Vec<String>,
+    pub ringing: bool,
+    pub ring_until_ms: Option<u64>,
+    pub local_joined: bool,
+}
+
+impl DesktopState {
+    pub async fn scoped_list_groups(&self) -> Result<Vec<GroupInfoDto>, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        Ok(self
+            .app
+            .scoped_rooms()
+            .list_groups()
+            .map_err(map_scoped_room_error)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+    pub async fn scoped_group_info(
+        &self,
+        group_id: String,
+    ) -> Result<GroupInfoDto, DesktopStateError> {
+        let room = parse_scoped_room_id(&group_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        Ok(self
+            .app
+            .scoped_rooms()
+            .group_info(room)
+            .map_err(map_scoped_room_error)?
+            .into())
+    }
+    pub async fn scoped_create_group(
+        &self,
+        name: String,
+        members: Vec<String>,
+    ) -> Result<CreatedGroupDto, DesktopStateError> {
+        if members.len() > 49 {
+            return Err(map_scoped_room_error(hub_app::ScopedRoomError::Rejected(
+                hub_app::ScopedRejectReason::SpaceFull,
+            )));
+        }
+        let targets = members
+            .iter()
+            .map(|id| parse_account_id(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self
+            .app
+            .scoped_rooms()
+            .create_group(device.signing_device(), &name, now);
+        let created = match result {
+            Ok(group) => group,
+            Err(error) => {
+                device.lock();
+                return Err(map_scoped_room_error(error));
+            }
+        };
+        let mut invitations = Vec::new();
+        let mut unique = std::collections::BTreeSet::new();
+        for target in targets {
+            if target == device.identity().account_id() || !unique.insert(target) {
+                continue;
+            }
+            let result = self.app.scoped_rooms().request_group_invite(
+                device.signing_device(),
+                created.room_id,
+                target,
+                now.saturating_add(1),
+            );
+            invitations.push(GroupInvitationDto {
+                account_id: encode_id(target.as_bytes()),
+                operation_id: result.as_ref().ok().map(|id| encode_id(id.as_bytes())),
+                pending_approval: false,
+                failed: result.is_err(),
+            });
+        }
+        device.lock();
+        Ok(CreatedGroupDto {
+            genesis_operation_id: encode_id(created.genesis_operation_id.as_bytes()),
+            group: self
+                .app
+                .scoped_rooms()
+                .group_info(created.room_id)
+                .map_err(map_scoped_room_error)?
+                .into(),
+            invitations,
+        })
+    }
+    pub async fn scoped_update_group_info(
+        &self,
+        group_id: String,
+        name: Option<String>,
+        description: Option<String>,
+    ) -> Result<super::ScopedOperationResponse, DesktopStateError> {
+        let room = parse_scoped_room_id(&group_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().update_group_info(
+            device.signing_device(),
+            room,
+            name.as_deref(),
+            description.as_deref(),
+            now,
+        );
+        device.lock();
+        Ok(super::ScopedOperationResponse::new(
+            result.map_err(map_scoped_room_error)?,
+        ))
+    }
+    pub async fn scoped_group_call(
+        &self,
+        group_id: String,
+    ) -> Result<GroupCallDto, DesktopStateError> {
+        let room = parse_scoped_room_id(&group_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let call = self
+            .app
+            .scoped_rooms()
+            .group_call(room)
+            .map_err(map_scoped_room_error)?;
+        Ok(GroupCallDto {
+            group_id,
+            voice_channel_id: encode_id(call.voice_channel_id.as_bytes()),
+            participants: call
+                .participants
+                .iter()
+                .map(|id| encode_id(id.as_bytes()))
+                .collect(),
+            ringing: call.ringing,
+            ring_until_ms: call.ring_until_ms,
+            local_joined: call.local_joined,
+        })
+    }
+    pub async fn scoped_decline_group_call(
+        &self,
+        group_id: String,
+    ) -> Result<(), DesktopStateError> {
+        let room = parse_scoped_room_id(&group_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        self.app
+            .scoped_rooms()
+            .decline_group_call(room)
+            .map_err(map_scoped_room_error)
+    }
+    pub async fn scoped_group_call_attention(
+        &self,
+        group_id: String,
+        muted: bool,
+        dnd: bool,
+    ) -> Result<(), DesktopStateError> {
+        let room = parse_scoped_room_id(&group_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        self.app
+            .scoped_rooms()
+            .set_group_call_attention(room, muted, dnd)
+            .map_err(map_scoped_room_error)
+    }
+}
+
+impl DesktopState {
+    pub async fn scoped_group_members(
+        &self,
+        group_id: String,
+        after: Option<String>,
+        limit: usize,
+    ) -> Result<super::ScopedSpaceMembersPageResponse, DesktopStateError> {
+        self.scoped_group_info(group_id.clone()).await?;
+        self.scoped_space_members_page(group_id, after, limit).await
+    }
+    pub async fn scoped_join_group_call(
+        &self,
+        group_id: String,
+    ) -> Result<super::ScopedVoiceStateResponse, DesktopStateError> {
+        let group = self.scoped_group_info(group_id.clone()).await?;
+        if group.syncing {
+            return Err(map_scoped_room_error(hub_app::ScopedRoomError::Pending {
+                missing: 1,
+            }));
+        }
+        self.scoped_voice_join(group_id, group.voice_channel_id)
+            .await
+    }
+    pub async fn scoped_group_action(
+        &self,
+        group_id: String,
+        action: String,
+        account_id: Option<String>,
+    ) -> Result<GroupActionDto, DesktopStateError> {
+        self.scoped_group_info(group_id.clone()).await?;
+        let account = || {
+            account_id
+                .clone()
+                .ok_or_else(super::scoped_spaces::scoped_invalid_input)
+        };
+        let result = match action.as_str() {
+            "leave" => GroupActionDto::One(self.scoped_leave_space(group_id).await?),
+            "kick" => GroupActionDto::One(self.scoped_kick_member(group_id, account()?).await?),
+            "ban" => GroupActionDto::One(self.scoped_ban_member(group_id, account()?, None).await?),
+            "appoint_admin" => {
+                GroupActionDto::One(self.scoped_appoint_admin(group_id, account()?).await?)
+            }
+            "remove_admin" => {
+                GroupActionDto::Many(self.scoped_remove_admin(group_id, account()?).await?)
+            }
+            "transfer" => {
+                GroupActionDto::One(self.scoped_transfer_ownership(group_id, account()?).await?)
+            }
+            "delete" => GroupActionDto::One(self.scoped_delete_space(group_id).await?),
+            _ => return Err(super::scoped_spaces::scoped_invalid_input()),
+        };
+        Ok(result)
+    }
+    pub async fn scoped_group_invite(
+        &self,
+        group_id: String,
+        account_id: String,
+    ) -> Result<GroupInvitationDto, DesktopStateError> {
+        let room = parse_scoped_room_id(&group_id)?;
+        let target = parse_account_id(&account_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().request_group_invite(
+            device.signing_device(),
+            room,
+            target,
+            now,
+        );
+        device.lock();
+        let id = result.map_err(map_scoped_room_error)?;
+        let pending_approval = self
+            .app
+            .scoped_rooms()
+            .group_publication_pending(room, id)
+            .map_err(map_scoped_room_error)?;
+        Ok(GroupInvitationDto {
+            account_id,
+            operation_id: Some(encode_id(id.as_bytes())),
+            pending_approval,
+            failed: false,
+        })
+    }
+    pub async fn scoped_group_settings(
+        &self,
+        group_id: String,
+        everyone_invites: bool,
+        everyone_edits: bool,
+        approval: bool,
+        full_history: bool,
+    ) -> Result<(), DesktopStateError> {
+        let room = parse_scoped_room_id(&group_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let rooms = self.app.scoped_rooms();
+        if let Err(error) = rooms.group_info(room) {
+            device.lock();
+            return Err(map_scoped_room_error(error));
+        }
+        let mut mask = hub_core::room_permissions::RoomPermissions::GROUP_MEMBER_BASE;
+        if everyone_invites {
+            mask = mask.union(hub_core::room_permissions::RoomPermissions::INVITE);
+        }
+        if everyone_edits {
+            mask = mask.union(hub_core::room_permissions::RoomPermissions::EDIT_INFO);
+        }
+        let result = (|| {
+            rooms
+                .set_everyone_permissions(device.signing_device(), room, mask, now)
+                .map_err(map_scoped_room_error)?;
+            rooms
+                .set_join_policy(
+                    device.signing_device(),
+                    room,
+                    if approval {
+                        hub_core::room_scoped_control::RoomScopedJoinPolicy::APPROVAL
+                    } else {
+                        hub_core::room_scoped_control::RoomScopedJoinPolicy::INVITE_ONLY
+                    },
+                    now,
+                )
+                .map_err(super::scoped_space_settings::map_scoped_join_request_error)?;
+            rooms
+                .set_history_policy(
+                    device.signing_device(),
+                    room,
+                    if full_history {
+                        hub_core::room_permissions::RoomHistoryEntitlement::ALL_RETAINED
+                    } else {
+                        hub_core::room_permissions::RoomHistoryEntitlement::FROM_GRANT
+                    },
+                    now,
+                )
+                .map_err(map_scoped_room_error)?;
+            Ok::<_, DesktopStateError>(())
+        })();
+        device.lock();
+        result
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupApprovalDto {
+    pub operation_id: String,
+    pub issuer: String,
+    pub target: Option<String>,
+    pub requested_at_ms: u64,
+    pub kind: String,
+}
+impl DesktopState {
+    pub async fn scoped_group_approvals(
+        &self,
+        group_id: String,
+    ) -> Result<Vec<GroupApprovalDto>, DesktopStateError> {
+        let room = parse_scoped_room_id(&group_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let mut requests = self
+            .app
+            .scoped_rooms()
+            .group_approval_requests(room, now_ms()?)
+            .map_err(map_scoped_room_error)?
+            .into_iter()
+            .map(|request| GroupApprovalDto {
+                operation_id: encode_id(request.operation.unsigned.operation_id.as_bytes()),
+                issuer: encode_id(request.issuer.as_bytes()),
+                target: request.target.map(|id| encode_id(id.as_bytes())),
+                requested_at_ms: request.created_at_ms,
+                kind: if request.target.is_some() {
+                    "invite"
+                } else {
+                    "link"
+                }
+                .into(),
+            })
+            .collect::<Vec<_>>();
+        // One product queue also projects the existing 6e signed join-request book.
+        requests.extend(
+            self.app
+                .scoped_rooms()
+                .pending_join_requests(room, now_ms()?)
+                .map_err(super::scoped_space_settings::map_scoped_join_request_error)?
+                .into_iter()
+                .filter_map(|request| {
+                    Some(GroupApprovalDto {
+                        operation_id: encode_id(request.link_operation_id?.as_bytes()),
+                        issuer: encode_id(request.requester_account_id.as_bytes()),
+                        target: Some(encode_id(request.requester_account_id.as_bytes())),
+                        requested_at_ms: request.requested_at_ms,
+                        kind: "join".into(),
+                    })
+                }),
+        );
+        requests.sort_by_key(|request| (request.requested_at_ms, request.operation_id.clone()));
+        requests.truncate(256);
+        Ok(requests)
+    }
+
+    pub async fn scoped_approve_group_request(
+        &self,
+        group_id: String,
+        operation_id: String,
+        kind: String,
+    ) -> Result<super::ScopedOperationResponse, DesktopStateError> {
+        let room = parse_scoped_room_id(&group_id)?;
+        let operation = super::scoped_spaces::parse_scoped_operation_id(&operation_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = match kind.as_str() {
+            "invite" => self
+                .app
+                .scoped_rooms()
+                .approve_group_invitation(device.signing_device(), room, operation, now)
+                .map(|ticket| ticket.invite_operation.unsigned.operation_id),
+            "link" => self.app.scoped_rooms().approve_group_link(
+                device.signing_device(),
+                room,
+                operation,
+                now,
+            ),
+            _ => {
+                device.lock();
+                return Err(super::scoped_spaces::scoped_invalid_input());
+            }
+        };
+        device.lock();
+        Ok(super::ScopedOperationResponse::new(
+            result.map_err(map_scoped_room_error)?,
+        ))
+    }
+    pub async fn scoped_create_group_link(
+        &self,
+        group_id: String,
+        expires_in_ms: Option<u64>,
+        max_uses: Option<u16>,
+        requires_approval: bool,
+    ) -> Result<GroupLinkCreatedDto, DesktopStateError> {
+        self.scoped_group_info(group_id.clone()).await?;
+        let room = parse_scoped_room_id(&group_id)?;
+        let link = self
+            .scoped_create_join_link(group_id, expires_in_ms, max_uses, requires_approval)
+            .await?;
+        let operation = super::scoped_spaces::parse_scoped_operation_id(&link.link_operation_id)?;
+        let pending_approval = self
+            .app
+            .scoped_rooms()
+            .group_publication_pending(room, operation)
+            .map_err(map_scoped_room_error)?;
+        Ok(GroupLinkCreatedDto {
+            link_operation_id: link.link_operation_id,
+            link_text: (!pending_approval).then_some(link.link_text),
+            pending_approval,
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", content = "result", rename_all = "snake_case")]
+pub enum GroupActionDto {
+    One(super::ScopedOperationResponse),
+    Many(super::ScopedOperationsResponse),
+}
+impl DesktopState {
+    pub async fn scoped_deny_group_request(
+        &self,
+        group_id: String,
+        operation_id: String,
+    ) -> Result<super::ScopedOperationResponse, DesktopStateError> {
+        let room = parse_scoped_room_id(&group_id)?;
+        let operation = super::scoped_spaces::parse_scoped_operation_id(&operation_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().deny_group_request(
+            device.signing_device(),
+            room,
+            operation,
+            now,
+        );
+        device.lock();
+        Ok(super::ScopedOperationResponse::new(
+            result.map_err(map_scoped_room_error)?,
+        ))
+    }
+    pub async fn scoped_group_approved_link_text(
+        &self,
+        group_id: String,
+        requested: String,
+        approved: String,
+    ) -> Result<super::ScopedJoinLinkResponse, DesktopStateError> {
+        let room = parse_scoped_room_id(&group_id)?;
+        let requested = super::scoped_spaces::parse_scoped_operation_id(&requested)?;
+        let approved = super::scoped_spaces::parse_scoped_operation_id(&approved)?;
+        self.with_link_hints(room, |rooms, device, hint, now| {
+            rooms.group_approved_link(device, room, requested, approved, hint, now)
+        })
+        .await
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupListPageDto {
+    pub groups: Vec<GroupInfoDto>,
+    pub next: Option<String>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupLinkCreatedDto {
+    pub link_operation_id: String,
+    pub link_text: Option<String>,
+    pub pending_approval: bool,
+}
+impl DesktopState {
+    pub async fn scoped_groups_page(
+        &self,
+        after: Option<String>,
+        limit: usize,
+    ) -> Result<GroupListPageDto, DesktopStateError> {
+        let after = after.as_deref().map(parse_scoped_room_id).transpose()?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let (groups, next) = self
+            .app
+            .scoped_rooms()
+            .list_groups_page(after, limit)
+            .map_err(map_scoped_room_error)?;
+        Ok(GroupListPageDto {
+            groups: groups.into_iter().map(Into::into).collect(),
+            next: next.map(|id| encode_id(id.as_bytes())),
+        })
+    }
+}
