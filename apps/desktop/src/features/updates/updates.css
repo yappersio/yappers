@@ -1,0 +1,5 @@
+@layer hub.features {
+  .hub-update-notes { display: grid; gap: var(--hub-space-3, 12px); }
+  .hub-update-notes p { white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 36vh; overflow-y: auto; }
+  .hub-update-progress { display: grid; gap: var(--hub-space-3, 12px); margin-block-start: var(--hub-space-4, 16px); }
+}

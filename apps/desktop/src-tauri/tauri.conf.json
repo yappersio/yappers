@@ -33,6 +33,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "android": { "minSdkVersion": 26 },
     "iOS": { "minimumSystemVersion": "16.4" },
     "targets": ["nsis"],
@@ -61,6 +62,11 @@
     }
   },
   "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/yappersio/yappers-releases/releases/latest/download/latest.json"],
+      "pubkey": "",
+      "windows": { "installMode": "passive" }
+    },
     "deep-link": {
       "desktop": {
         "schemes": ["iroh-hub"]

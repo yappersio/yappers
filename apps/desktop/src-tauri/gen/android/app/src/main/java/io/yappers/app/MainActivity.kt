@@ -31,6 +31,7 @@ class MainActivity : TauriActivity() {
   private var backPending = false
   private var networkMonitor: AndroidNetworkMonitor? = null
   private var fileEngine: AndroidFileEngine? = null
+  private var updateEngine: AndroidUpdateEngine? = null
   private var notificationEngine: AndroidNotificationEngine? = null
   private var qrScope: AndroidQrScanScope? = null
   private val pendingUrls = java.util.ArrayDeque<String>()
@@ -62,6 +63,7 @@ class MainActivity : TauriActivity() {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     fileEngine = AndroidFileEngine(this)
+    updateEngine = AndroidUpdateEngine(this)
     notificationEngine = AndroidNotificationEngine(this)
     qrScope = AndroidQrScanScope(this)
     networkMonitor = AndroidNetworkMonitor(this) {
@@ -113,6 +115,7 @@ class MainActivity : TauriActivity() {
     view.settings.textZoom = (resources.configuration.fontScale * 100).toInt().coerceAtLeast(1)
     view.addJavascriptInterface(object {
       @JavascriptInterface fun insets(): String = insetJson
+      @JavascriptInterface fun distribution(): String = BuildConfig.HUB_DISTRIBUTION
       @JavascriptInterface fun drawerBand():String=drawerBandJson
       @JavascriptInterface fun drawers(active:Boolean){runOnUiThread{if(view===activeWebView){drawerGesturesWanted=active;updateDrawerGestureRects(view)}}}
       @JavascriptInterface fun language(value: String) {
@@ -183,6 +186,12 @@ class MainActivity : TauriActivity() {
           while (!pendingUrls.isEmpty()) urls.put(pendingUrls.removeFirst())
           if (urlOverflow) { urls.put("iroh-hub://invalid"); urlOverflow = false }
           reply(JSONObject().put("ok", true).put("value", urls))
+        } else if (method == "updates.openStore") {
+          try {
+            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName"))) }
+            catch (_: android.content.ActivityNotFoundException) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$packageName"))) }
+            reply(JSONObject().put("ok", true).put("value", JSONObject()))
+          } catch (_: Exception) { reply(JSONObject().put("ok", false).put("error", "update_store_unavailable")) }
         } else if (method == "haptics.perform") {
           val kind = args.optString("kind")
           val effect = when (kind) {
@@ -196,7 +205,7 @@ class MainActivity : TauriActivity() {
           val performed = effect >= 0 && now - lastHaptic >= 60 && view.performHapticFeedback(effect)
           if (effect >= 0) lastHaptic = now
           reply(JSONObject().put("ok", true).put("value", JSONObject().put("performed", performed)))
-        } else if (fileEngine?.handle(method, args, reply) != true && notificationEngine?.handle(method, args, reply) != true && qrScope?.handle(method, args, reply) != true) {
+        } else if (updateEngine?.handle(method, args, reply) != true && fileEngine?.handle(method, args, reply) != true && notificationEngine?.handle(method, args, reply) != true && qrScope?.handle(method, args, reply) != true) {
           reply(JSONObject().put("ok", false).put("error", "android_native_unavailable"))
         }
       } catch (_: Exception) { /* Invalid requests never echo native exception details or supplied data. */ }
@@ -271,6 +280,7 @@ class MainActivity : TauriActivity() {
   override fun onDestroy() {
     networkMonitor?.close()
     fileEngine?.close()
+    updateEngine?.close()
     notificationEngine?.close()
     qrScope?.close()
     drawerGesturesWanted=false
