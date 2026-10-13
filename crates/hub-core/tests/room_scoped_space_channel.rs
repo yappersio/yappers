@@ -81,6 +81,8 @@ fn governance_body(action: &RoomScopedControlAction) -> Vec<u8> {
 fn genesis_body() -> RoomScopedGenesisIdBody {
     RoomScopedGenesisIdBody {
         version: WireVersion::new(),
+        space_kind: hub_core::room_scoped_control::SpaceKind::SPACE,
+        group_channels: None,
         creator_account_id: AccountId::from_bytes([2; 32]),
         creator_device_id: DeviceId::from_bytes([5; 32]),
         creator_device_generation: 1,

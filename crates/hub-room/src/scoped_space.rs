@@ -72,6 +72,7 @@ pub use profile::{
 /// its roles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceGenesis {
+    pub identity: hub_core::room_scoped_control::RoomScopedGenesisIdBody,
     pub founder_account_id: AccountId,
     pub name: RoomName,
     pub default_member_permissions: RoomPermissions,
@@ -384,6 +385,18 @@ pub enum ScopedAuthorization {
     Reject(ScopedRejectReason),
 }
 
+impl From<hub_core::room_scoped_control::GroupRestriction> for ScopedRejectReason {
+    fn from(value: hub_core::room_scoped_control::GroupRestriction) -> Self {
+        use hub_core::room_scoped_control::GroupRestriction as R;
+        match value {
+            R::StructureFixed => Self::GroupStructureFixed,
+            R::RolesFixed => Self::GroupRolesFixed,
+            R::SettingsInvalid => Self::GroupSettingsInvalid,
+            R::InviteRequired => Self::GroupInviteRequired,
+        }
+    }
+}
+
 /// A permanent, typed reason a scoped operation cannot be admitted to a
 /// `ScopedSpaceState`, or, carried by [`ScopedAuthorization::NoEffect`],
 /// why an admitted operation has no effect. Distinct from
@@ -391,6 +404,14 @@ pub enum ScopedAuthorization {
 /// arrive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ScopedRejectReason {
+    #[error("group channel structure is fixed by genesis")]
+    GroupStructureFixed,
+    #[error("groups have only owner, admin and member roles")]
+    GroupRolesFixed,
+    #[error("group member permissions may vary only invite and edit_info")]
+    GroupSettingsInvalid,
+    #[error("group admission requires an invitation or possessed link")]
+    GroupInviteRequired,
     #[error("this Space is full")]
     SpaceFull,
     #[error("scoped operation belongs to a different room")]

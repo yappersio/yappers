@@ -160,7 +160,8 @@ impl ScopedRoomUseCases {
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let action = RoomSpaceUpdatedAction {
             version: WireVersion::new(),
-            name: RoomName::new(name.to_owned())?,
+            name: Some(RoomName::new(name.to_owned())?),
+            description: None,
             ext: Default::default(),
         };
         action.validate_shape()?;

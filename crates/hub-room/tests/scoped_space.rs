@@ -294,6 +294,8 @@ fn genesis_operation_with_member_permissions(
         kind: RoomSpaceCreatedKind::GENESIS,
         genesis: RoomScopedGenesisIdBody {
             version: WireVersion::new(),
+            space_kind: hub_core::room_scoped_control::SpaceKind::SPACE,
+            group_channels: None,
             creator_account_id: OWNER,
             creator_device_id: owner_key.device_id(),
             creator_device_generation: owner_key.generation(),
@@ -11992,7 +11994,8 @@ fn channel_archived_control() -> RoomScopedControlAction {
 fn space_updated_control(name: &str) -> RoomScopedControlAction {
     RoomScopedControlAction::space_updated(&RoomSpaceUpdatedAction {
         version: WireVersion::new(),
-        name: RoomName::new(name.to_string()).unwrap(),
+        name: Some(RoomName::new(name.to_string()).unwrap()),
+        description: None,
         ext: Default::default(),
     })
     .unwrap()

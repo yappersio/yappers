@@ -234,6 +234,7 @@ pub struct GovernanceState {
     genesis: Option<ScopedSpaceGenesis>,
     owner: Option<AccountId>,
     name: Option<RoomName>,
+    description: Option<hub_core::room_scoped_control::RoomDescription>,
     archived: bool,
     /// Whether a stored record this build cannot apply is critical
     /// (P-FORWARD-COMPAT slice 4): this build then writes no governance here.
@@ -326,6 +327,7 @@ impl GovernanceState {
             genesis: None,
             owner: None,
             name: None,
+            description: None,
             archived: false,
             update_required: false,
             avatar: None,
@@ -397,6 +399,7 @@ impl GovernanceState {
             genesis,
             owner,
             name,
+            description,
             archived,
             update_required,
             avatar,
@@ -465,6 +468,7 @@ mod row {
     pub(super) const CATEGORY: u8 = 17;
     pub(super) const ROUTE: u8 = 18;
     pub(super) const EVERYONE: u8 = 19;
+    pub(super) const DESCRIPTION: u8 = 21;
     pub(super) const JOIN_LINK: u8 = 20;
     // A channel checkpoint's rows (slice SC5).
     pub(super) const CHANNEL: u8 = 32;
@@ -521,11 +525,14 @@ impl GovernanceState {
                 CheckpointEntry::new(row::GENESIS)
                     .id(genesis.operation_id.as_bytes())
                     .id(genesis.founder_account_id.as_bytes())
-                    .u64(genesis.default_member_permissions.bits()),
+                    .u64(genesis.default_member_permissions.bits())
+                    .bytes(
+                        &hub_core::codec::encode_canonical_body(&genesis.identity)
+                            .expect("validated genesis"),
+                    ),
             );
         }
-        // No new row for an unchanged legacy genesis. Old checkpoint bytes
-        // retain their exact commitments until a permission change has effect.
+        // The everyone row is needed only when an effective update changes the founding mask.
         if self
             .genesis
             .as_ref()
@@ -538,6 +545,9 @@ impl GovernanceState {
         }
         if let Some(name) = &self.name {
             push(CheckpointEntry::new(row::NAME).bytes(name.as_str().as_bytes()));
+        }
+        if let Some(description) = &self.description {
+            push(CheckpointEntry::new(row::DESCRIPTION).bytes(description.as_str().as_bytes()));
         }
         if self.archived {
             push(CheckpointEntry::new(row::ARCHIVED));
@@ -923,6 +933,17 @@ impl GovernanceState {
     }
 
     #[must_use]
+    pub fn space_kind(&self) -> Option<hub_core::room_scoped_control::SpaceKind> {
+        self.genesis
+            .as_ref()
+            .map(|genesis| genesis.identity.space_kind)
+    }
+    pub fn group_channels(&self) -> Option<hub_core::room_scoped_control::GroupChannelSeeds> {
+        self.genesis.as_ref()?.identity.group_channels
+    }
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_ref().map(|text| text.as_str())
+    }
     pub fn genesis_operation_id(&self) -> Option<RoomOperationId> {
         self.genesis.as_ref().map(|genesis| genesis.operation_id)
     }

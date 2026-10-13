@@ -384,7 +384,16 @@ pub(crate) fn implied_subject_keys<'a>(
         Action::SpaceHistoryPolicySet(_) => {
             vec![SubjectKey::SpaceField(SpaceField::HistoryPolicy)]
         }
-        Action::SpaceUpdated(_) => vec![SubjectKey::SpaceField(SpaceField::Name)],
+        Action::SpaceUpdated(update) => {
+            let mut writes = Vec::new();
+            if update.name.is_some() {
+                writes.push(SubjectKey::SpaceField(SpaceField::Name));
+            }
+            if update.description.is_some() {
+                writes.push(SubjectKey::SpaceField(SpaceField::Description));
+            }
+            writes
+        }
         Action::ChannelUpdated(update) => {
             let mut writes = Vec::new();
             if update.name.is_some() {

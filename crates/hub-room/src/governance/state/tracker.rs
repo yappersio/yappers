@@ -396,6 +396,7 @@ impl Book {
             let record = &graph.nodes[*node];
             match &record.action {
                 Action::SpaceCreated(created) => Some(ScopedSpaceGenesis {
+                    identity: created.genesis,
                     founder_account_id: created.genesis.creator_account_id,
                     name: created.name.clone(),
                     default_member_permissions: created.default_member_permissions,
@@ -421,8 +422,15 @@ impl Book {
         if let Some(node) = current(ctx, space_field(SpaceField::Name), |_| true)
             && let Action::SpaceUpdated(update) = &graph.nodes[node].action
         {
-            state.name = Some(update.name.clone());
+            state.name = update.name.clone();
         }
+        state.description =
+            current(ctx, space_field(SpaceField::Description), |_| true).and_then(|node| {
+                match &graph.nodes[node].action {
+                    Action::SpaceUpdated(update) => update.description.clone(),
+                    _ => None,
+                }
+            });
         state.avatar = None;
         if let Some(node) = current(ctx, space_field(SpaceField::Avatar), |_| true)
             && let Action::SpaceAvatarSet(set) = &graph.nodes[node].action

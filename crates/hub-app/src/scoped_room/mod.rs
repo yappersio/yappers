@@ -1322,6 +1322,8 @@ impl ScopedRoomUseCases {
         entropy.fill(&mut nonce)?;
         let genesis = RoomScopedGenesisIdBody {
             version: WireVersion::new(),
+            space_kind: hub_core::room_scoped_control::SpaceKind::SPACE,
+            group_channels: None,
             creator_account_id: account_id,
             creator_device_id: device.device_id(),
             creator_device_generation: device.generation(),

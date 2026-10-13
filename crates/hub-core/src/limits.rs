@@ -247,11 +247,11 @@ const _: () = assert!(
     ROOM_OBSERVED_UNBAN_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "observed unban action must fit the scoped control body budget"
 );
-/// V1 byte + two fixed 32-byte selectors + maximum u32 varint + 32-byte nonce.
-pub const ROOM_SCOPED_GENESIS_ID_BODY_BYTES: usize = 102;
+/// V1 + kind + required optional slot seeds (tag + 64 bytes), creator selectors, generation and nonce.
+pub const ROOM_SCOPED_GENESIS_ID_BODY_BYTES: usize = 168;
 /// V1 byte + kind byte + genesis id body + bounded Space name (two-byte
-/// length prefix and `ROOM_NAME_BYTES`) + permission mask = 1 + 1 + 102 +
-/// 130 + 10 = 244.
+/// length prefix and `ROOM_NAME_BYTES`) + permission mask = 1 + 1 + 168 +
+/// 130 + 10 = 310.
 pub const ROOM_SPACE_CREATED_ACTION_BYTES: usize =
     1 + 1 + ROOM_SCOPED_GENESIS_ID_BODY_BYTES + 2 + ROOM_NAME_BYTES + ROOM_PERMISSIONS_MASK_BYTES;
 /// V1 byte + kind byte + channel type byte + fixed channel id body (V1 byte,
@@ -455,9 +455,9 @@ pub const ROOM_CHANNEL_UPDATED_ACTION_BYTES: usize = 1
 /// V1 byte alone = 1.
 pub const ROOM_CHANNEL_ARCHIVED_ACTION_BYTES: usize = 1;
 /// Exact maximum canonical `SPACE_UPDATED` body (ADR 0055 plan slice S41a):
-/// V1 byte + two-byte length prefix + a bounded Space name
-/// (`ROOM_NAME_BYTES`, 128) = 131.
-pub const ROOM_SPACE_UPDATED_ACTION_BYTES: usize = 1 + 2 + ROOM_NAME_BYTES;
+/// V1 + required Option tags for independently optional name and description,
+/// plus bounded UTF-8 strings and their two-byte length prefixes.
+pub const ROOM_SPACE_UPDATED_ACTION_BYTES: usize = 1 + 1 + 2 + ROOM_NAME_BYTES + 1 + 2 + 1024;
 /// Exact canonical `SPACE_ARCHIVED` body (ADR 0055 plan slice S41a): the V1
 /// byte alone = 1.
 pub const ROOM_SPACE_ARCHIVED_ACTION_BYTES: usize = 1;
@@ -1476,6 +1476,8 @@ pub const SPACE_DIRECTORY_ROOMS: usize = 1_024;
 /// Product cap on live Space members. Its governance verdict is enforced separately from
 /// wire bounds; checkpoint metadata may record counts above it for concurrent joins.
 pub const MAX_SPACE_MEMBERS: usize = 3_000;
+/// Causal group admission cap; concurrent boundary admissions may overshoot.
+pub const MAX_GROUP_MEMBERS: usize = 50;
 /// Bound on the member device endpoint hints one `SPACE_DIRECTORY_JOINED`
 /// record carries (hints only, never authority).
 pub const SPACE_DIRECTORY_BOOTSTRAP_HINTS: usize = 4;

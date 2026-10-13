@@ -679,19 +679,152 @@ impl RoomTargetInviteCancellationAction {
     }
 }
 
+/// Immutable product category, required in the signed identity preimage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpaceKind(u16);
+impl SpaceKind {
+    pub const SPACE: Self = Self(1);
+    pub const GROUP: Self = Self(2);
+    pub const fn code(self) -> u16 {
+        self.0
+    }
+    pub const fn from_code(code: u16) -> Result<Self, RoomScopedControlShapeError> {
+        match code {
+            1 | 2 => Ok(Self(code)),
+            _ => Err(RoomScopedControlShapeError::UnknownKind(code)),
+        }
+    }
+}
+impl Serialize for SpaceKind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u16(self.0)
+    }
+}
+impl<'de> Deserialize<'de> for SpaceKind {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupChannelSeeds {
+    pub text_nonce: [u8; 32],
+    pub voice_nonce: [u8; 32],
+}
+
 /// Immutable Space identity. Derived from the creator's account, device and
 /// device generation plus a random nonce, so no other account can squat it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedGenesisIdBody {
     pub version: WireVersion,
+    pub space_kind: SpaceKind,
+    pub group_channels: Option<GroupChannelSeeds>,
     pub creator_account_id: AccountId,
     pub creator_device_id: DeviceId,
     pub creator_device_generation: u32,
     pub nonce: [u8; 32],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupRestriction {
+    StructureFixed,
+    RolesFixed,
+    SettingsInvalid,
+    InviteRequired,
+}
+
 impl RoomScopedGenesisIdBody {
+    /// Kind constraints only. Callers must validate signatures, dependencies and membership first.
+    pub fn group_restriction(
+        &self,
+        operation: &SignedRoomScopedOperation,
+        action: &DecodedRoomScopedControlAction,
+    ) -> Option<GroupRestriction> {
+        use DecodedRoomScopedControlAction as A;
+        if self.space_kind != SpaceKind::GROUP {
+            return None;
+        }
+        let body = &operation.unsigned.id_body;
+        match action {
+            A::ChannelCreated(created) => {
+                let allowed = body.author_account_id == self.creator_account_id
+                    && body.scope.channel_id.is_some_and(|channel| {
+                        self.group_channel_type(body.scope.room_id, channel)
+                            == Some(created.channel_type)
+                    });
+                (!allowed).then_some(GroupRestriction::StructureFixed)
+            }
+            // Preserve the existing ordinary founding self/everyone access sequence.
+            A::ChannelAccessGranted(grant) => {
+                let grantee_ok = match grant.grantee {
+                    RoomChannelAccessGrantee::Member { account_id, .. } => {
+                        account_id == self.creator_account_id && body.author_seq == 2
+                    }
+                    RoomChannelAccessGrantee::Everyone => body.author_seq == 3,
+                    _ => false,
+                };
+                let allowed = body.author_account_id == self.creator_account_id
+                    && grantee_ok
+                    && grant.mode == RoomChannelAccessMode::READ_WRITE
+                    && body.scope.channel_id.is_some_and(|channel| {
+                        self.group_channel_type(body.scope.room_id, channel)
+                            .is_some()
+                    });
+                (!allowed).then_some(GroupRestriction::StructureFixed)
+            }
+            A::ChannelUpdated(_)
+            | A::ChannelArchived(_)
+            | A::ChannelPlacementSet(_)
+            | A::CategoryCreated(_)
+            | A::CategoryUpdated(_)
+            | A::CategoryArchived(_)
+            | A::ChannelAccessRevoked(_)
+            | A::ChannelPermissionOverrideSet(_) => Some(GroupRestriction::StructureFixed),
+            A::RoleDefined(_)
+            | A::RoleUpdated(_)
+            | A::RoleDeleted(_)
+            | A::RoleAssigned(_)
+            | A::RoleUnassigned(_) => Some(GroupRestriction::RolesFixed),
+            A::SpaceEveryonePermissionsSet(set) if !set.permissions.is_group_member_mask() => {
+                Some(GroupRestriction::SettingsInvalid)
+            }
+            A::SpaceJoinPolicySet(set) if set.policy == RoomScopedJoinPolicy::OPEN => {
+                Some(GroupRestriction::InviteRequired)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn group_channel_type(
+        &self,
+        room: RoomId,
+        channel: RoomChannelId,
+    ) -> Option<RoomChannelType> {
+        let slots = self.group_channels?;
+        for (nonce, kind) in [
+            (slots.text_nonce, RoomChannelType::TEXT),
+            (slots.voice_nonce, RoomChannelType::VOICE),
+        ] {
+            let body = RoomChannelIdBody {
+                version: self.version,
+                room_id: room,
+                nonce,
+            };
+            if derive_room_channel_id(&body).ok() == Some(channel) {
+                return Some(kind);
+            }
+        }
+        None
+    }
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        match (self.space_kind, self.group_channels) {
+            (SpaceKind::SPACE, None) => {}
+            (SpaceKind::GROUP, Some(slots))
+                if slots.text_nonce != [0; 32]
+                    && slots.voice_nonce != [0; 32]
+                    && slots.text_nonce != slots.voice_nonce => {}
+            _ => return Err(RoomScopedControlShapeError::InvalidGenesis),
+        }
         if self.creator_account_id.as_bytes() == &[0; 32]
             || self.creator_device_id.as_bytes() == &[0; 32]
             || self.creator_device_generation == 0
@@ -733,6 +866,11 @@ impl RoomSpaceCreatedAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
         self.kind.known()?;
         self.genesis.validate_shape()?;
+        if self.genesis.space_kind == SpaceKind::GROUP
+            && !self.default_member_permissions.is_group_member_mask()
+        {
+            return Err(RoomScopedControlShapeError::InvalidGenesis);
+        }
         let name = self.name.as_str();
         if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
             return Err(RoomScopedControlShapeError::InvalidDisplayName);
@@ -1232,22 +1370,36 @@ impl RoomChannelArchivedAction {
     }
 }
 
-/// Renames the Space (ADR 0055 plan slice S41a) in `SPACE_GOVERNANCE`: a
-/// display name bounded like the one its [`RoomSpaceCreatedAction`] founded
-/// it with, folded by plain overwrite in the reducer's canonical operation
-/// order.
+/// Space metadata updates in SPACE_GOVERNANCE. Name and description are independently
+/// optional core values; at least one must be present. Empty description clears it.
+/// EDIT_INFO or MANAGE_SPACE authorizes metadata, never other management actions.
+pub const GROUP_DESCRIPTION_BYTES: usize = 1024;
+pub type RoomDescription = BoundedString<GROUP_DESCRIPTION_BYTES>;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomSpaceUpdatedAction {
     pub version: WireVersion,
-    pub name: RoomName,
+    pub name: Option<RoomName>,
+    pub description: Option<RoomDescription>,
     pub ext: OpaqueExtensions,
 }
 
 impl RoomSpaceUpdatedAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
-        let name = self.name.as_str();
-        if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+        if self.name.is_none() && self.description.is_none() {
             return Err(RoomScopedControlShapeError::InvalidDisplayName);
+        }
+        if let Some(name) = &self.name {
+            let name = name.as_str();
+            if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+                return Err(RoomScopedControlShapeError::InvalidDisplayName);
+            }
+        }
+        if let Some(description) = &self.description {
+            let text = description.as_str();
+            if text.trim() != text || text.chars().any(|c| c.is_control() && c != '\n') {
+                return Err(RoomScopedControlShapeError::InvalidDisplayName);
+            }
         }
         Ok(())
     }
@@ -2584,6 +2736,21 @@ pub fn validate_space_created_context(
     };
     let body = &operation.unsigned.id_body;
     let expected_room_id = derive_room_scoped_room_id(&action.genesis)?;
+    if let Some(slots) = action.genesis.group_channels {
+        let channel = |nonce| {
+            derive_room_channel_id(&RoomChannelIdBody {
+                version: action.version,
+                room_id: expected_room_id,
+                nonce,
+            })
+        };
+        let text = channel(slots.text_nonce)?;
+        let voice = channel(slots.voice_nonce)?;
+        let key_line = derive_space_key_line_id(expected_room_id);
+        if text == voice || text == key_line || voice == key_line {
+            return Err(RoomSpaceCreatedContextError::BindingMismatch);
+        }
+    }
     if body.author_seq != 1
         || body.previous_operation_id.is_some()
         || !body.causal_parents.is_empty()

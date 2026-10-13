@@ -2217,6 +2217,8 @@ fn random_mixed_history(
     let owner = &cast[0];
     let genesis = RoomScopedGenesisIdBody {
         version: WireVersion::new(),
+        space_kind: hub_core::room_scoped_control::SpaceKind::SPACE,
+        group_channels: None,
         creator_account_id: owner.account,
         creator_device_id: owner.key.device_id(),
         creator_device_generation: owner.key.generation(),
@@ -2276,6 +2278,8 @@ fn role_reader_history(cast: &[Author]) -> (RoomId, Vec<SignedRoomScopedOperatio
     let owner = &cast[0];
     let genesis = RoomScopedGenesisIdBody {
         version: WireVersion::new(),
+        space_kind: hub_core::room_scoped_control::SpaceKind::SPACE,
+        group_channels: None,
         creator_account_id: owner.account,
         creator_device_id: owner.key.device_id(),
         creator_device_generation: owner.key.generation(),

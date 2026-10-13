@@ -1739,8 +1739,8 @@ fn subject_model_matches_fold() {
 }
 
 /// Marks [`Difference::Unsettled`] every record the fold `state` judged
-/// against a revocation its own result does not admit: the revocation
-/// itself, and every record naming it or sharing a subject with it.
+/// against an unsettled revocation pass: losses missing from enforcement or
+/// its result, and every explicit or implicit reader of those losses.
 fn mark_unsettled(
     records: &Records<'_>,
     derivation: &Derivation,
@@ -1751,6 +1751,19 @@ fn mark_unsettled(
     if unsettled.is_empty() {
         return;
     }
+    // Device-cut authorization reads its author's device loss implicitly, not through
+    // a header subject. A last-pass-only loss must taint those readers too.
+    let unsettled_devices: BTreeSet<_> = unsettled
+        .iter()
+        .filter_map(|id| match records.action(*id) {
+            Some(Action::DeviceRevoked(loss)) => Some((
+                loss.subject_account_id,
+                loss.device_id,
+                loss.device_generation,
+            )),
+            _ => None,
+        })
+        .collect();
     let subjects_of = |input: &GovernanceInput| -> Vec<SubjectKey> {
         let header = &input.header;
         let mut keys: Vec<SubjectKey> = header
@@ -1773,7 +1786,13 @@ fn mark_unsettled(
         let Some(action) = records.action(operation_id) else {
             continue;
         };
+        let body = &input.operation.unsigned.id_body;
         let reads = unsettled.contains(&operation_id)
+            || unsettled_devices.contains(&(
+                body.author_account_id,
+                body.author_device_id,
+                body.author_device_generation,
+            ))
             || named_by(input, action)
                 .iter()
                 .any(|named| unsettled.contains(named))
@@ -2332,9 +2351,24 @@ struct Story<'a> {
 impl<'a> Story<'a> {
     /// The Space's genesis by `cast[0]`, whose members hold `member_bits`.
     fn new(cast: &'a [Author], seed: u64, member_bits: RoomPermissions) -> Self {
+        Self::new_kind(cast, seed, member_bits, false)
+    }
+    fn new_group(cast: &'a [Author], seed: u64) -> Self {
+        Self::new_kind(cast, seed, RoomPermissions::GROUP_MEMBER_DEFAULT, true)
+    }
+    fn new_kind(cast: &'a [Author], seed: u64, member_bits: RoomPermissions, group: bool) -> Self {
         let owner = &cast[0];
         let genesis = RoomScopedGenesisIdBody {
             version: WireVersion::new(),
+            space_kind: if group {
+                hub_core::room_scoped_control::SpaceKind::GROUP
+            } else {
+                hub_core::room_scoped_control::SpaceKind::SPACE
+            },
+            group_channels: group.then_some(hub_core::room_scoped_control::GroupChannelSeeds {
+                text_nonce: [201; 32],
+                voice_nonce: [202; 32],
+            }),
             creator_account_id: owner.account,
             creator_device_id: owner.key.device_id(),
             creator_device_generation: owner.key.generation(),
@@ -6452,7 +6486,8 @@ fn checkpoint_stub_commitments_are_bound_to_the_original_records() {
         RoomScopedControlAction::space_updated(
             &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
                 version: WireVersion::new(),
-                name: RoomName::new(name.to_string()).unwrap(),
+                name: Some(RoomName::new(name.to_string()).unwrap()),
+                description: None,
                 ext: Default::default(),
             },
         )
@@ -7576,3 +7611,6 @@ fn new_member_wait_counts_from_the_later_of_invite_and_acceptance() {
     assert_eq!(governance.joined_at(story.genesis), None);
     assert_eq!(governance.joined_at(invite), None);
 }
+
+#[path = "group_tests.rs"]
+mod group_tests;

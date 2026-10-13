@@ -1226,6 +1226,7 @@ pub struct ScopedSpaceState {
     /// with effect (ADR 0055 plan slice S41b): a plain overwrite, `None`
     /// while the genesis name stands (see [`ScopedSpaceState::name`]).
     space_name: Option<RoomName>,
+    space_description: Option<hub_core::room_scoped_control::RoomDescription>,
     /// The first admitted `SPACE_ARCHIVED` with effect the fold applied (ADR
     /// 0055 plan slice S41b): the Space is deleted for good once one is.
     archived: Option<RoomOperationId>,
@@ -1343,6 +1344,7 @@ impl ScopedSpaceState {
             join_histories: BTreeMap::new(),
             mailbox_routes: BTreeMap::new(),
             space_name: None,
+            space_description: None,
             archived: None,
             pins: BTreeMap::new(),
             reactions: BTreeMap::new(),
@@ -1544,6 +1546,14 @@ impl ScopedSpaceState {
     }
 
     #[must_use]
+    pub fn space_kind(&self) -> Option<hub_core::room_scoped_control::SpaceKind> {
+        self.genesis
+            .as_ref()
+            .map(|genesis| genesis.identity.space_kind)
+    }
+    pub fn description(&self) -> Option<&str> {
+        self.space_description.as_ref().map(|text| text.as_str())
+    }
     pub fn default_member_permissions(&self) -> Option<RoomPermissions> {
         self.genesis
             .as_ref()
@@ -2160,8 +2170,8 @@ impl ScopedSpaceState {
     }
 
     /// Test-only: the revocations the fold's last enforcement pass enforced
-    /// ahead of their admission that its result does not admit with effect
-    /// -- only ever there when [`admit_enforcing`]'s passes ended without
+    /// whose enforcement differs from the records admitted with effect, in either
+    /// direction -- only ever there when [`admit_enforcing`]'s passes ended without
     /// settling (difference 3 of the `governance` module: mutual losses are
     /// ranked there, settled by passes here). The fold judged operations
     /// against them all the same.
@@ -2181,8 +2191,8 @@ impl ScopedSpaceState {
         let admitted = admitted.operations();
         self.enforced
             .operations()
-            .into_iter()
-            .filter(|operation_id| !admitted.contains(operation_id))
+            .symmetric_difference(&admitted)
+            .copied()
             .collect()
     }
 
@@ -3519,6 +3529,21 @@ fn authorize_governance(
         Ok(decoded) => decoded,
         Err(_) => return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload),
     };
+    if let Some(genesis) = &state.genesis {
+        if let Some(restriction) = genesis.identity.group_restriction(operation, &decoded) {
+            let authority = require_permission(
+                state,
+                operation,
+                RoomPermissions::NONE,
+                ScopedRejectReason::RolePermissionDenied,
+            );
+            return if authority == ScopedAuthorization::Admit {
+                ScopedAuthorization::NoEffect(restriction.into())
+            } else {
+                authority
+            };
+        }
+    }
     match decoded {
         DecodedRoomScopedControlAction::SpaceCreated(_) => {
             authorize_space_created(state, operation)
@@ -3865,6 +3890,36 @@ fn authorize_target_invite_accepted(
     }
     if !issuer_invites_at(state, invitation, operation) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::InviteIssuerLostRight);
+    }
+    if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP) {
+        let past = causal_past(state, operation);
+        let mut memberships = BTreeMap::new();
+        if let Some(genesis) = &state.genesis {
+            memberships.insert(genesis.operation_id, genesis.founder_account_id);
+        }
+        for id in &past {
+            if state.ineffective.contains_key(id) {
+                continue;
+            }
+            if let Some(record) = state.admitted.get(id) {
+                if let Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(join)) =
+                    decode_room_scoped_control_action(record)
+                {
+                    memberships.insert(*id, join.target_account_id);
+                }
+            }
+        }
+        for (id, denial) in &state.denials {
+            if past.contains(id) {
+                for incarnation in &denial.ended {
+                    memberships.remove(incarnation);
+                }
+            }
+        }
+        let live: BTreeSet<_> = memberships.values().copied().collect();
+        if live.len() >= hub_core::limits::MAX_GROUP_MEMBERS {
+            return ScopedAuthorization::NoEffect(ScopedRejectReason::SpaceFull);
+        }
     }
     ScopedAuthorization::Admit
 }
@@ -4544,10 +4599,9 @@ fn authorize_space_avatar_set(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    require_permission(
+    require_info(
         state,
         operation,
-        RoomPermissions::MANAGE_SPACE,
         ScopedRejectReason::SpaceAvatarPermissionDenied,
     )
 }
@@ -4708,10 +4762,9 @@ fn authorize_space_updated(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    require_permission(
+    require_info(
         state,
         operation,
-        RoomPermissions::MANAGE_SPACE,
         ScopedRejectReason::SpaceUpdatePermissionDenied,
     )
 }
@@ -5001,6 +5054,26 @@ fn require_permission(
     denied: ScopedRejectReason,
 ) -> ScopedAuthorization {
     governance_standing(state, operation).verdict(permission, denied)
+}
+
+fn require_info(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    denied: ScopedRejectReason,
+) -> ScopedAuthorization {
+    let standing = governance_standing(state, operation);
+    let manage = standing.verdict(RoomPermissions::MANAGE_SPACE, denied);
+    let info = standing.verdict(RoomPermissions::EDIT_INFO, denied);
+    match (manage, info) {
+        (ScopedAuthorization::Admit, _) | (_, ScopedAuthorization::Admit) => {
+            ScopedAuthorization::Admit
+        }
+        (pending @ ScopedAuthorization::Pending { .. }, _)
+        | (_, pending @ ScopedAuthorization::Pending { .. }) => pending,
+        (effect @ ScopedAuthorization::NoEffect(_), _)
+        | (_, effect @ ScopedAuthorization::NoEffect(_)) => effect,
+        (denied, _) => denied,
+    }
 }
 
 /// [`require_permission`] for an operation in a channel's authority scope,
@@ -8066,6 +8139,7 @@ fn apply_admitted_governance(
                 .incarnations
                 .insert(operation_id, action.genesis.creator_account_id);
             state.genesis = Some(ScopedSpaceGenesis {
+                identity: action.genesis,
                 founder_account_id: action.genesis.creator_account_id,
                 name: action.name,
                 default_member_permissions: action.default_member_permissions,
@@ -8582,7 +8656,12 @@ fn apply_admitted_governance(
             }
         }
         DecodedRoomScopedControlAction::SpaceUpdated(action) => {
-            state.space_name = Some(action.name);
+            if let Some(name) = action.name {
+                state.space_name = Some(name);
+            }
+            if let Some(description) = action.description {
+                state.space_description = Some(description);
+            }
         }
         DecodedRoomScopedControlAction::SpaceArchived(_) => {
             state.archived = state.archived.or(Some(operation_id));
