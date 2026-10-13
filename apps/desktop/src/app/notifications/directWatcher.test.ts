@@ -157,7 +157,7 @@ describe("a direct message", () => {
       contacts: [
         contact({
           accountId: BOB,
-          profile: { displayName: "Bobby", about: null, status: null, hasAvatar: false, revision: 1 },
+          profile: { displayName: "Bobby", about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
         }),
       ],
     });

@@ -208,7 +208,10 @@ export function createDirectMessageBackend(world, host, mock) {
           lastAttemptAtMs: createdAtMs,
           nextRetryAtMs: reachable ? null : createdAtMs + 60_000,
           terminalAtMs: null,
+          mailboxStored: false,
         },
+        issue: { reason: "none", source: "unknown", retryAvailable: false, cancelAvailable: false,
+          needsUserAction: false, recovery: "none" },
       };
       activity = [entry, ...activity];
       publishActivity();

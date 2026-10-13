@@ -30,7 +30,7 @@ function message(seq: number): ConversationMessageSnapshot {
 }
 
 function page(seqs: number[], nextBeforeSeq: string | null): ConversationPageResponse {
-  return { revision: 10, messages: seqs.map(message), nextBeforeSeq, readThroughSeq: null };
+  return { revision: 10, messages: seqs.map(message), nextBeforeSeq, readThroughSeq: null, readThroughCreatedAtMs: null };
 }
 
 function around(seqs: number[], nextBeforeSeq: string | null, hasNewer: boolean): ConversationAroundResponse {

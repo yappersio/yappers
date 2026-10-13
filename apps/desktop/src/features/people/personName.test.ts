@@ -14,7 +14,7 @@ function contact(state: ContactSnapshot["state"], displayName: string | null): C
     state,
     requestId: null,
     profile:
-      displayName === null ? null : { displayName, about: null, status: null, hasAvatar: false, revision: 1 },
+      displayName === null ? null : { displayName, about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
     canAccept: false,
     canIgnore: false,
     canBlock: state !== "blocked",

@@ -161,7 +161,7 @@ describe("conversation history bridge contract", () => {
       },
     ],
     nextBeforeSeq: "9007199254740993",
-    readThroughSeq: "9007199254740992",
+    readThroughSeq: "9007199254740992", readThroughCreatedAtMs: null,
   } satisfies ConversationPageResponse;
 
   beforeEach(() => {

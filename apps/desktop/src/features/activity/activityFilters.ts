@@ -1,5 +1,4 @@
 import type { ActivityItemSnapshot } from "../../bridge/backend";
-import { activityDeliveryIssue } from "./activityDeliveryModel";
 
 export type ActivityDirectionFilter = "all" | ActivityItemSnapshot["direction"];
 export type ActivityKindFilter = "all" | "delivery" | "friend-control";
@@ -53,5 +52,5 @@ export function filterLoadedActivity(
 }
 
 export function activityNeedsAttention(item: ActivityItemSnapshot): boolean {
-  return activityDeliveryIssue(item).needsUserAction;
+  return item.issue.needsUserAction;
 }

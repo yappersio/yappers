@@ -135,7 +135,7 @@ function contact(
       displayName: accountId,
       about: null,
       status: null,
-      hasAvatar: false,
+      hasAvatar: false, banner: null,
       revision: 1,
     },
     canAccept: state === "pending",

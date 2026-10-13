@@ -189,7 +189,7 @@ function listedDevice(
     name: null,
     platform: null,
     addedAtMs: null,
-    lastActiveAtMs: null,
+    lastActiveAtMs: null, neverConnected: false,
   };
 }
 

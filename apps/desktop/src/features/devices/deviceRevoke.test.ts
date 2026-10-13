@@ -55,7 +55,7 @@ function appSnapshot(status: DeviceSnapshot["status"], accountId = ACCOUNT): App
             name: null,
             platform: null,
             addedAtMs: null,
-            lastActiveAtMs: null,
+            lastActiveAtMs: null, neverConnected: false,
           },
         ],
       },

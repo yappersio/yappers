@@ -23,7 +23,7 @@ const message: ConversationMessageSnapshot = {
   attachments: [],
 };
 
-function pending(mailboxStored: boolean | undefined): ActivityItemSnapshot {
+function pending(mailboxStored: boolean): ActivityItemSnapshot {
   return {
     deliveryId: "delivery",
     packetId: "packet",
@@ -42,8 +42,10 @@ function pending(mailboxStored: boolean | undefined): ActivityItemSnapshot {
       lastAttemptAtMs: 5,
       nextRetryAtMs: 9,
       terminalAtMs: null,
-      ...(mailboxStored === undefined ? {} : { mailboxStored }),
+      mailboxStored,
     },
+    issue: { reason: "confirmation_pending", source: "local_state", retryAvailable: true,
+      cancelAvailable: true, needsUserAction: false, recovery: "wait" },
   };
 }
 
@@ -64,7 +66,6 @@ describe("direct message delivery labels (DM-7)", () => {
 
   it("tells a delivery queued on this device from one a mailbox holds", () => {
     expect(accepted(pending(false))).toBe("queuedHere");
-    expect(accepted(pending(undefined))).toBe("queuedHere");
     expect(accepted(pending(true))).toBe("inMailbox");
     expect(en.deliveryTickLabel("queuedHere")).toBe("Queued on this device");
     expect(en.deliveryTickLabel("inMailbox")).toBe("In their mailbox");

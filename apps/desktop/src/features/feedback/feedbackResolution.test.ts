@@ -43,7 +43,7 @@ function snapshot({
               displayName: "Ada",
               about: "",
               status: "",
-              hasAvatar: false,
+              hasAvatar: false, banner: null,
               revision: profileRevision,
             },
       friendInvite: null,
@@ -58,7 +58,7 @@ function snapshot({
                 status: deviceStatus,
                 isLocal: false,
                 irohEndpointId: null,
-                name: null, platform: null, addedAtMs: null, lastActiveAtMs: null,
+                name: null, platform: null, addedAtMs: null, lastActiveAtMs: null, neverConnected: false,
               },
             ]
           : [],

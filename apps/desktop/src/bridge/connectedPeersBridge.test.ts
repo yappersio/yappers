@@ -5,7 +5,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const binding = { accountId: "a".repeat(64), localDeviceId: "b".repeat(64), localDeviceGeneration: 1 };
 const peer = () => ({ endpointId: "c".repeat(64), accountId: null, deviceId: null, deviceGeneration: null,
   isSibling: false, displayName: null, paths: ["unknown"], connectionCount: 1, rttMs: null });
-const snapshot = () => ({ ...binding, capturedAtMs: 1000, available: true, partial: false, peers: [peer()] });
+const snapshot = () => ({ ...binding, capturedAtMs: 1000, available: true, partial: false, peers: [peer()],
+  deviceConnections: [] as unknown[] });
 beforeEach(() => vi.mocked(invoke).mockReset());
 describe("connected peer native boundary", () => {
   it("keeps an unknown current path distinct from no connection", () => {
@@ -59,9 +60,10 @@ describe("connected peer native boundary", () => {
   });
 });
 
-describe("device-only observation extension", () => {
-  it("keeps absence unknown on the older bridge and parses current device generations separately", () => {
-    expect(parseConnectedPeers(snapshot(), binding).deviceConnections).toBeUndefined();
+describe("device connection observations", () => {
+  it("requires the observation list and parses current device generations separately", () => {
+    const { deviceConnections: _, ...missing } = snapshot();
+    expect(() => parseConnectedPeers(missing, binding)).toThrow();
     const observed = { ...snapshot(), deviceConnections: [{ deviceId: "f".repeat(64), deviceGeneration: 1, online: false, lastSeenMs: 1000 },
       { deviceId: "f".repeat(64), deviceGeneration: 2, online: null, lastSeenMs: null }] };
     expect(parseConnectedPeers(observed, binding).deviceConnections).toEqual(observed.deviceConnections);

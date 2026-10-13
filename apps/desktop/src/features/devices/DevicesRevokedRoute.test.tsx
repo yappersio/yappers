@@ -11,7 +11,7 @@ vi.mock("./deviceRevocationState", () => ({ useDeviceRevocation: () => proof,
 const projection: DevicesProjection = { accountId: "a", localDeviceId: "b", localDeviceGeneration: 1,
   isAdmin: true, manifestId: "old", devices: ["b", "c"].map((deviceId) => ({ deviceId, deviceGeneration: 1,
     isLocal: deviceId === "b", status: "active", irohEndpointId: null, name: null, platform: null,
-    addedAtMs: null, lastActiveAtMs: null })) };
+    addedAtMs: null, lastActiveAtMs: null, neverConnected: false })) };
 const render = () => renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}>
   <SnapshotOwner><DevicesRoute projection={projection} /></SnapshotOwner></I18nProvider>);
 describe("Devices with fresh local revocation proof", () => {

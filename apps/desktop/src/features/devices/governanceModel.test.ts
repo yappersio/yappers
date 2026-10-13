@@ -92,7 +92,7 @@ function device(
     status,
     isLocal,
     irohEndpointId: null,
-    name: null, platform: null, addedAtMs: null, lastActiveAtMs: null,
+    name: null, platform: null, addedAtMs: null, lastActiveAtMs: null, neverConnected: false,
   };
 }
 

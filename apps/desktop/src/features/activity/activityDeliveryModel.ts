@@ -1,29 +1,22 @@
-import type { ActivityDeliveryIssue, ActivityItemSnapshot, DeliveryActionResponse, DeliveryRetryOutcome } from "../../bridge/backend";
-
-/** Legacy specimens have no reason facts; never infer offline or refusal from a state label. */
-export function activityDeliveryIssue(item: ActivityItemSnapshot): ActivityDeliveryIssue {
-  if (item.issue !== undefined) return item.issue;
-  return { reason: "none", source: "unknown", retryAvailable: false, cancelAvailable: false,
-    needsUserAction: false, recovery: "none" };
-}
+import type { ActivityItemSnapshot, DeliveryActionResponse, DeliveryRetryOutcome } from "../../bridge/backend";
 
 export function activityIsWaiting(item: ActivityItemSnapshot): boolean {
   return item.direction === "outgoing" && (item.state === "pending" || item.state === "retrying") &&
-    !activityDeliveryIssue(item).needsUserAction;
+    !item.issue.needsUserAction;
 }
 
 export type ActivityDisplayState = ActivityItemSnapshot["state"] | "waiting" | "cancelled";
 
 /** Local cancellation is stored as Failed; the reader sees the current derived reason instead. */
 export function activityDisplayState(item: ActivityItemSnapshot): ActivityDisplayState {
-  const reason = activityDeliveryIssue(item).reason;
+  const reason = item.issue.reason;
   if (reason === "cancelled") return "cancelled";
   if (reason === "expired") return "expired";
   return activityIsWaiting(item) ? "waiting" : item.state;
 }
 
 export function activityDeliveryTone(item: ActivityItemSnapshot): "attention" | "success" | "neutral" {
-  const issue = activityDeliveryIssue(item);
+  const { issue } = item;
   if (issue.needsUserAction) return "attention";
   if (issue.reason === "none" && (item.state === "sent" || item.state === "received")) return "success";
   return "neutral";

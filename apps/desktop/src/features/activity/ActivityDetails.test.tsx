@@ -15,7 +15,8 @@ const item: ActivityItemSnapshot = {
   deliveryId: "one", packetId: "packet", localDeviceId: "device", localDeviceGeneration: 1,
   direction: "outgoing", peerAccountId: "sam", deliveryRevision: 1, packetKind: "generic",
   contentType: "text/plain", byteCount: 1, createdAtMs: 100, state: "retrying",
-  localDelivery: { attemptCount: 6, lastAttemptAtMs: 100, nextRetryAtMs: 200, terminalAtMs: null },
+  localDelivery: { attemptCount: 6, lastAttemptAtMs: 100, nextRetryAtMs: 200, terminalAtMs: null,
+    mailboxStored: false },
   issue: { reason: "confirmation_pending", source: "local_state", retryAvailable: true,
     cancelAvailable: true, needsUserAction: false, recovery: "wait" },
 };

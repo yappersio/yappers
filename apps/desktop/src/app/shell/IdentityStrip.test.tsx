@@ -27,7 +27,7 @@ function draw(node: React.ReactElement, locale: "en" | "tr" = "en") {
   </I18nProvider>);
 }
 const strip = () => <IdentityStrip accountId={ACCOUNT} online
-  profile={{ displayName: "Deniz", about: null, status: null, hasAvatar: false, revision: 1 }} />;
+  profile={{ displayName: "Deniz", about: null, status: null, hasAvatar: false, banner: null, revision: 1 }} />;
 
 beforeEach(() => {
   currentFriendCodes.store.setState({ entry: { accountId: ACCOUNT, phase: "ready", code: CODE } });

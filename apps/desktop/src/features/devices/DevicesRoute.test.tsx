@@ -30,7 +30,7 @@ function device(
     name: null,
     platform: null,
     addedAtMs: null,
-    lastActiveAtMs: null,
+    lastActiveAtMs: null, neverConnected: false,
   };
 }
 

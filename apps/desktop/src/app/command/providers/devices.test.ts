@@ -17,7 +17,7 @@ function device(deviceId: string, isLocal: boolean, deviceGeneration = 1): Devic
     name: null,
     platform: null,
     addedAtMs: null,
-    lastActiveAtMs: null,
+    lastActiveAtMs: null, neverConnected: false,
   };
 }
 

@@ -60,7 +60,7 @@ function snapshot(revision: number, contacts: ContactSnapshot[]): AppSnapshot {
       accountId: ME,
       deviceId: "device-me",
       deviceGeneration: 1,
-      profile: { displayName: LOCAL_NAME, about: null, status: null, hasAvatar: false, revision: 1 },
+      profile: { displayName: LOCAL_NAME, about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
       friendInvite: null,
       contacts,
       devices: { manifestId: "manifest", items: [] },
@@ -124,7 +124,7 @@ export function createHarness(options: HarnessOptions = {}) {
       revision: world.revision,
       messages: [...(world.directPages.get(peerAccountId) ?? [])],
       nextBeforeSeq: null,
-      readThroughSeq: world.directRead.get(peerAccountId) ?? null,
+      readThroughSeq: world.directRead.get(peerAccountId) ?? null, readThroughCreatedAtMs: null,
     }),
     markRead: async () => {
       throw new Error("the notification engine never marks a conversation read");

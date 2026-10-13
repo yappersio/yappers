@@ -21,7 +21,6 @@ import { useContextColumn } from "../../app/shell/RegionSlots";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { appLockCovers, appLockStore } from "../lock/appLockStore";
 import {
-  activityDeliveryIssue,
   activityDeliveryTone,
   activityDisplayState,
   createActivityActionScope,
@@ -66,7 +65,7 @@ export function ActivityDetails({
   );
   const resultKey = JSON.stringify([accountKey, item.peerAccountId, item.deliveryId]);
   const result = useActivityStore((state) => state.actionResults[resultKey] ?? null);
-  const issue = activityDeliveryIssue(item);
+  const issue = item.issue;
 
   useEffect(() => {
     mounted.current = true;
@@ -113,7 +112,7 @@ export function ActivityDetails({
   }
 
   async function retry() {
-    if (busy.current || !activityDeliveryIssue(latest.current.item).retryAvailable) return;
+    if (busy.current || !latest.current.item.issue.retryAvailable) return;
     const owner = {};
     operationOwner.current = owner;
     const scope = actionScope(owner);
@@ -138,13 +137,13 @@ export function ActivityDetails({
   }
 
   async function cancel() {
-    if (busy.current || !activityDeliveryIssue(latest.current.item).cancelAvailable) return;
+    if (busy.current || !latest.current.item.issue.cancelAvailable) return;
     const owner = {};
     operationOwner.current = owner;
     const scope = actionScope(owner);
     const revision = item.deliveryRevision;
     const freshTarget = () => scope.isCurrent() && latest.current.item.deliveryRevision === revision &&
-      activityDeliveryIssue(latest.current.item).cancelAvailable;
+      latest.current.item.issue.cancelAvailable;
     if (!freshTarget()) {
       abandon(owner, scope);
       return;
