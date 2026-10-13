@@ -1443,7 +1443,10 @@ mod history_cut_tests {
                 objects: RoomScopedObjectBatch::new(vec![]).unwrap(),
                 next: None,
                 floors: hub_core::bounded::BoundedVec::new(vec![]).unwrap(),
-                ext: Default::default(),
+                ext: hub_core::room_scoped_session::RoomScopedHistoryExt {
+                    request_nonce: Some([0x71; 16]),
+                    ..Default::default()
+                },
             }),
         };
         let mut queue = QueueState::default();

@@ -2038,8 +2038,9 @@ impl RoomScopedCheckpointPages {
 }
 
 crate::codec::extensions! {
-    /// RH3b request correlation only. Absent retains the legacy encoding;
-    /// a nonce proves no permission, Original, floor or object entitlement.
+    /// RH3b request correlation only, required: a page echoes its pull's
+    /// nonce. A nonce proves no permission, Original, floor or object
+    /// entitlement.
     pub struct RoomScopedHistoryExt {
         2 => request_nonce: [u8;16],
     }
@@ -2078,7 +2079,7 @@ impl RoomScopedFrameKind {
             Self::CheckpointPages(response) => response.validate_shape(),
             Self::HistoryPull(pull) => {
                 validate_gossip_topic(&pull.topic)?;
-                if pull.ext.request_nonce.is_some_and(|nonce| nonce == [0; 16])
+                if pull.ext.request_nonce.is_none_or(|nonce| nonce == [0; 16])
                     || pull.max_ops == 0
                     || usize::from(pull.max_ops) > ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS
                     || pull.before.is_some_and(|(_, id)| all_zero(id.as_bytes()))
@@ -2089,7 +2090,7 @@ impl RoomScopedFrameKind {
             }
             Self::HistoryPage(page) => {
                 validate_gossip_topic(&page.topic)?;
-                if page.ext.request_nonce.is_some_and(|nonce| nonce == [0; 16])
+                if page.ext.request_nonce.is_none_or(|nonce| nonce == [0; 16])
                     || page.next.is_some_and(|(_, id)| all_zero(id.as_bytes()))
                     || page.operations.as_slice().iter().any(|operation| {
                         let scope = &operation.unsigned.id_body.scope;
@@ -4390,6 +4391,12 @@ mod history_carrier_tests {
             .map(|at| u8::from_str_radix(&value[at..at + 2], 16).unwrap())
             .collect()
     }
+    fn bound() -> RoomScopedHistoryExt {
+        RoomScopedHistoryExt {
+            request_nonce: Some([0x71; 16]),
+            ..Default::default()
+        }
+    }
     #[test]
     fn history_pull_and_final_empty_page_goldens_are_canonical() {
         let pull = RoomScopedFrame {
@@ -4399,14 +4406,14 @@ mod history_carrier_tests {
                 since_ms: 30,
                 before: None,
                 max_ops: 8,
-                ext: Default::default(),
+                ext: bound(),
             }),
         };
         let encoded = encode_canonical_body(&pull).unwrap();
         assert_eq!(
             encoded,
             bytes(include_str!(
-                "../../../testdata/wire-v1/space-history-pull.hex"
+                "../../../testdata/wire-v1/space-history-pull-bound.hex"
             ))
         );
         assert_eq!(
@@ -4421,14 +4428,14 @@ mod history_carrier_tests {
                 objects: RoomScopedObjectBatch::new(vec![]).unwrap(),
                 next: None,
                 floors: BoundedVec::new(vec![]).unwrap(),
-                ext: Default::default(),
+                ext: bound(),
             }),
         };
         let encoded = encode_canonical_body(&page).unwrap();
         assert_eq!(
             encoded,
             bytes(include_str!(
-                "../../../testdata/wire-v1/space-history-page-empty.hex"
+                "../../../testdata/wire-v1/space-history-page-empty-bound.hex"
             ))
         );
         assert_eq!(
@@ -4458,33 +4465,25 @@ mod history_request_nonce_tests {
             .collect()
     }
     #[test]
-    fn bound_history_request_and_page_goldens_preserve_the_unbound_legacy_bytes() {
-        for (legacy, bound) in [
-            (
-                include_str!("../../../testdata/wire-v1/space-history-pull.hex"),
-                include_str!("../../../testdata/wire-v1/space-history-pull-bound.hex"),
-            ),
-            (
-                include_str!("../../../testdata/wire-v1/space-history-page-empty.hex"),
-                include_str!("../../../testdata/wire-v1/space-history-page-empty-bound.hex"),
-            ),
+    fn history_request_and_page_require_their_request_nonce() {
+        for bound in [
+            include_str!("../../../testdata/wire-v1/space-history-pull-bound.hex"),
+            include_str!("../../../testdata/wire-v1/space-history-page-empty-bound.hex"),
         ] {
-            let old = hex(legacy);
-            let mut frame = decode_canonical_body::<RoomScopedFrame>(&old).unwrap();
-            assert_eq!(encode_canonical_body(&frame).unwrap(), old);
-            let ext = match &mut frame.kind {
-                RoomScopedFrameKind::HistoryPull(pull) => &mut pull.ext,
-                RoomScopedFrameKind::HistoryPage(page) => &mut page.ext,
+            let bytes = hex(bound);
+            let mut frame = decode_canonical_body::<RoomScopedFrame>(&bytes).unwrap();
+            assert_eq!(encode_canonical_body(&frame).unwrap(), bytes);
+            let mut unbound = frame.clone();
+            match &mut unbound.kind {
+                RoomScopedFrameKind::HistoryPull(pull) => pull.ext.request_nonce = None,
+                RoomScopedFrameKind::HistoryPage(page) => page.ext.request_nonce = None,
                 _ => panic!("history golden"),
-            };
-            assert!(ext.request_nonce.is_none());
-            ext.request_nonce = Some([0x71; 16]);
-            let bytes = encode_canonical_body(&frame).unwrap();
-            assert_eq!(bytes, hex(bound));
-            assert_eq!(
-                decode_canonical_body::<RoomScopedFrame>(&bytes).unwrap(),
-                frame
-            );
+            }
+            assert!(unbound.validate_shape().is_err());
+            assert!(encode_canonical_body(&unbound).is_err());
+            // The unbound encoding is the bound one without its extension region.
+            let unbound_bytes = &bytes[..bytes.len() - 19];
+            assert!(decode_canonical_body::<RoomScopedFrame>(unbound_bytes).is_err());
             let mut trailing = bytes.clone();
             trailing.push(0);
             assert!(decode_canonical_body::<RoomScopedFrame>(&trailing).is_err());

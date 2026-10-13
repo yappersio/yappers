@@ -3101,7 +3101,10 @@ async fn history_pulls_are_served_within_a_per_session_budget() {
         since_ms: 0,
         before: None,
         max_ops: 32,
-        ext: Default::default(),
+        ext: hub_core::room_scoped_session::RoomScopedHistoryExt {
+            request_nonce: Some([0x75; 16]),
+            ..Default::default()
+        },
     };
     let (queue, mut frames) = sync::WriterQueue::new_for_test();
     let mut probe = sync::HistoryServeProbe::new();
@@ -3214,7 +3217,10 @@ async fn history_pull_serves_seeded_runs_replays_exactly_and_preserves_read_gate
         since_ms: 3000,
         before: None,
         max_ops: 2,
-        ext: Default::default(),
+        ext: hub_core::room_scoped_session::RoomScopedHistoryExt {
+            request_nonce: Some([0x71; 16]),
+            ..Default::default()
+        },
     };
     let ids = |page: &RoomScopedHistoryPage| -> Vec<RoomOperationId> {
         page.operations
@@ -3238,9 +3244,9 @@ async fn history_pull_serves_seeded_runs_replays_exactly_and_preserves_read_gate
         RoomScopedFrameKind::HistoryPage(page) => page,
         other => panic!("expected history page, got {other:?}"),
     };
-    assert!(
-        first.ext.request_nonce.is_none(),
-        "legacy absent selector remains absent"
+    assert_eq!(
+        first.ext.request_nonce, pull.ext.request_nonce,
+        "a page echoes its request selector"
     );
     assert_eq!(ids(&first), expected[..2].to_vec());
     assert_eq!(
@@ -4066,7 +4072,10 @@ async fn history_pages_go_on_past_eight_chains_and_seed_each_chain_once() {
         since_ms: 0,
         before: None,
         max_ops: 32,
-        ext: Default::default(),
+        ext: hub_core::room_scoped_session::RoomScopedHistoryExt {
+            request_nonce: Some([0x74; 16]),
+            ..Default::default()
+        },
     };
     let mut served = BTreeSet::new();
     let mut seeded = BTreeSet::new();
