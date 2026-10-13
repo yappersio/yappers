@@ -12,6 +12,8 @@ mod diagnostics;
 pub mod endpoint;
 pub mod frame_io;
 pub mod live_audio;
+#[cfg(any(test, feature = "swarm-hooks"))]
+pub mod local_pkarr;
 mod mailbox_probe;
 pub mod peer_protocol;
 pub mod protocols;

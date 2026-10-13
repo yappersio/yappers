@@ -8,9 +8,10 @@ rust-version.workspace = true
 
 [features]
 # Test-only network faults for the bot swarm (`src/swarm_hooks.rs`): a deny set
-# of peers, duplicated and delayed sends. Off until the swarm sets them; no
-# shipped crate enables the feature.
-swarm-hooks = []
+# of peers, duplicated and delayed sends, and the run's own pkarr relays
+# (`src/local_pkarr.rs`). Off until the swarm sets them; no shipped crate
+# enables the feature.
+swarm-hooks = ["tokio/net"]
 
 [dependencies]
 bytes = "=1.12.1"
@@ -38,4 +39,4 @@ zune-jpeg.workspace = true
 iroh = { workspace = true, features = ["test-utils"] }
 postcard.workspace = true
 tempfile = "=3.20.0"
-tokio = { workspace = true, features = ["io-util", "test-util"] }
+tokio = { workspace = true, features = ["io-util", "net", "test-util"] }

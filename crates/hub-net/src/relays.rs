@@ -203,9 +203,16 @@ pub const BUNDLED_RELAY_URLS: &[&str] = &["https://relay.example.net"];
 /// appends the record key as one more path segment.
 pub const BUNDLED_PKARR_RELAY_URLS: &[&str] = &["https://relay.example.net:8443/pkarr"];
 
-/// [`BUNDLED_PKARR_RELAY_URLS`], parsed, the most preferred first.
+/// [`BUNDLED_PKARR_RELAY_URLS`], parsed, the most preferred first: the pkarr
+/// relays every public endpoint and every short-code registry uses. Only a
+/// build with the test-only `swarm-hooks` feature can put others in their
+/// place (`crate::swarm_hooks::set_pkarr_relays`).
 #[must_use]
 pub fn bundled_pkarr_relays() -> Vec<Url> {
+    #[cfg(feature = "swarm-hooks")]
+    if let Some(relays) = crate::swarm_hooks::pkarr_relays() {
+        return relays;
+    }
     BUNDLED_PKARR_RELAY_URLS
         .iter()
         .map(|url| Url::parse(url).expect("a bundled pkarr relay URL is a valid URL"))

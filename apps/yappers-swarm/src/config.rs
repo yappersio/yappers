@@ -194,14 +194,22 @@ pub struct TimeoutConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NetworkConfig {
-    /// `public` (the app's production relays, pkarr and discovery) or
-    /// `local_only` (loopback only; short codes are then not used).
+    /// `public` (the app's production relays and address lookup, on the
+    /// pkarr relay `pkarr` names) or `local_only` (loopback only; short
+    /// codes are then not used).
     pub mode: String,
     /// The operator mailbox the bots name: `production` (the route file the
     /// app bundles, `operator_mailbox_file`), `local` (a hub-mailbox service
     /// this orchestrator runs in process for the run), or `file:<path>` (any
     /// route file `hub-mailbox --write-client-config` wrote).
     pub mailbox: String,
+    /// The pkarr relay the bots publish their address records and short
+    /// codes to and look them up on: `local` (a loopback pkarr relay this
+    /// orchestrator runs for the run, the default: every bot runs on this
+    /// machine, behind its one IP address, and the operator's relay takes
+    /// two writes from one address at once, then one every four seconds) or
+    /// `public` (the operator's relay, as the app). Unused on `local_only`.
+    pub pkarr: String,
     /// The bundled production route file; empty means the repository's
     /// `apps/desktop/src-tauri/operator/operator-mailbox.json`.
     pub operator_mailbox_file: String,
@@ -454,6 +462,7 @@ impl Default for NetworkConfig {
         Self {
             mode: "public".to_owned(),
             mailbox: "production".to_owned(),
+            pkarr: "local".to_owned(),
             operator_mailbox_file: String::new(),
             bot_worker_threads: 4,
             // The app's own "Save logs" filter, plus the latency trace and
@@ -619,6 +628,19 @@ impl Config {
     pub fn local_only(&self) -> bool {
         self.network.mode == "local_only"
     }
+
+    /// Whether the run's own pkarr relay stands in for the operator's
+    /// (`network.pkarr`); refused for a value other than `local` or
+    /// `public`.
+    pub fn local_pkarr(&self) -> Result<bool, String> {
+        match self.network.pkarr.as_str() {
+            "local" => Ok(true),
+            "public" => Ok(false),
+            other => Err(format!(
+                "unknown network.pkarr `{other}` (`local` or `public`)"
+            )),
+        }
+    }
 }
 
 fn merge(base: &mut Value, overrides: Value) {
@@ -640,6 +662,27 @@ fn merge(base: &mut Value, overrides: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_runs_own_pkarr_relay_is_the_default() {
+        for config in [Config::default(), Config::smoke(), Config::chaos()] {
+            assert_eq!(config.network.pkarr, "local");
+            assert_eq!(config.local_pkarr(), Ok(true));
+        }
+        let public = Config::load(
+            true,
+            Some(serde_json::json!({ "network": { "pkarr": "public" } })),
+        )
+        .unwrap();
+        assert_eq!(public.local_pkarr(), Ok(false));
+        assert_eq!(public.network.mailbox, Config::smoke().network.mailbox);
+        let unknown = Config::load(
+            true,
+            Some(serde_json::json!({ "network": { "pkarr": "n0" } })),
+        )
+        .unwrap();
+        assert!(unknown.local_pkarr().is_err());
+    }
 
     #[test]
     fn overrides_merge_field_by_field() {
