@@ -15,9 +15,8 @@ use hub_core::{
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::{SourceSelector, Store};
 use hub_viewbase::{
-    AccountReduceError, AccountReducerInput, DocumentCatalog, ExternalContactEvidenceCatalog,
-    ManifestCatalog, ManifestError, reduce_account, reduce_source_generation,
-    validate_complete_governance,
+    AccountReduceError, AccountReducerInput, DocumentCatalog, ManifestCatalog, ManifestError,
+    reduce_account, reduce_source_generation, validate_complete_governance,
 };
 
 const MNEMONIC: &str =
@@ -29,11 +28,10 @@ const PROFILE_OPERATION_COUNT: usize = SOURCE_PAGE_SIZE + 1;
 fn restart_without_governance_evidence_fails_closed() {
     let temp = tempfile::tempdir().expect("tempdir");
     let account_id = AccountId::from_bytes([77; 32]);
-    let external_contacts = ExternalContactEvidenceCatalog::empty();
 
     for _ in 0..2 {
         let store = Store::open(Some(temp.path())).expect("reopen empty store");
-        let error = rebuild_account_from_store(&store, account_id, &[], &external_contacts)
+        let error = rebuild_account_from_store(&store, account_id, &[])
             .expect_err("empty governance must fail closed");
         assert!(matches!(
             error,
@@ -85,8 +83,7 @@ fn durable_revoke_invalidates_sync_context_until_full_rebuild() {
         .governance()
         .append(&authorize_b, &first_frontier)
         .expect("persist authorize B");
-    let external_contacts = ExternalContactEvidenceCatalog::empty();
-    app.rebuild_account(account_id, &[], &external_contacts)
+    app.rebuild_account(account_id, &[])
         .expect("install current authority");
     let context = app
         .authorize_sync_peer(
@@ -148,7 +145,7 @@ fn durable_revoke_invalidates_sync_context_until_full_rebuild() {
         ))
     ));
 
-    app.rebuild_account(account_id, &[], &external_contacts)
+    app.rebuild_account(account_id, &[])
         .expect("install post-revoke authority");
     assert!(matches!(
         app.authorize_sync_peer(
@@ -254,13 +251,11 @@ fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
     .expect("direct source reduction");
     let documents = DocumentCatalog::new(account_id, std::slice::from_ref(&document))
         .expect("document catalog");
-    let external_contacts = ExternalContactEvidenceCatalog::empty();
     let direct = reduce_account(AccountReducerInput {
         account_id,
         governance: &governance,
         sources: std::slice::from_ref(&source),
         documents: &documents,
-        external_contacts: &external_contacts,
     })
     .expect("direct account reduction");
 
@@ -310,13 +305,9 @@ fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
 
     let first = {
         let reopened = Store::open(Some(temp.path())).expect("first reopen");
-        let rebuilt = rebuild_account_from_store(
-            &reopened,
-            account_id,
-            std::slice::from_ref(&document),
-            &external_contacts,
-        )
-        .expect("first persisted rebuild");
+        let rebuilt =
+            rebuild_account_from_store(&reopened, account_id, std::slice::from_ref(&document))
+                .expect("first persisted rebuild");
         // P-ACCOUNT-LOG AL3: every checked signature is kept, the unknown selector's unchecked.
         let verified = reopened
             .account_verified_signatures(account_id)
@@ -326,13 +317,9 @@ fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
     };
     let second = {
         let reopened = Store::open(Some(temp.path())).expect("second reopen");
-        let rebuilt = rebuild_account_from_store(
-            &reopened,
-            account_id,
-            std::slice::from_ref(&document),
-            &external_contacts,
-        )
-        .expect("second persisted rebuild");
+        let rebuilt =
+            rebuild_account_from_store(&reopened, account_id, std::slice::from_ref(&document))
+                .expect("second persisted rebuild");
         // P-ACCOUNT-LOG AL3: every checked signature is kept, the unknown selector's unchecked.
         let verified = reopened
             .account_verified_signatures(account_id)
@@ -427,7 +414,6 @@ fn profile_operation(
         display_name: BoundedString::new(display_name.to_owned()).expect("display name"),
         about: None,
         status: None,
-        small_avatar: None,
         banner: None,
         ext: Default::default(),
     };

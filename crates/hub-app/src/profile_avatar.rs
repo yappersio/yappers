@@ -13,7 +13,7 @@
 use hub_core::{
     domain::ProfileSmallAvatar,
     ids::{AccountId, OperationId},
-    profile_avatar::{ProfileAvatarBlobRef, inspect_small_avatar},
+    profile_avatar::ProfileAvatarBlobRef,
     wire::ContactState,
 };
 
@@ -112,19 +112,7 @@ impl HubApp {
             let reference = self
                 .profile_avatar_reference_for_operation(local_account, profile.operation_id)?
                 .ok_or(ProfileAvatarError::PhotoPending)?;
-            if let Some(reference) = reference
-                && let Some(avatar) = crate::profile_photo::read_photo(self, account_id, &reference)
-                    .ok()
-                    .flatten()
-            {
-                return Ok(Some(avatar));
-            }
-            let legacy = profile.small_avatar.filter(is_small_avatar);
-            return if legacy.is_some() || reference.is_none() {
-                Ok(legacy)
-            } else {
-                Err(ProfileAvatarError::PhotoPending)
-            };
+            return read_referenced_photo(self, account_id, reference);
         }
         let accepted = view.contacts.as_slice().iter().any(|contact| {
             contact.peer_account == account_id && contact.state == ContactState::ACCEPTED
@@ -139,26 +127,24 @@ impl HubApp {
         let reference = snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.card().unsigned.ext.small_avatar_ref);
-        if let Some(reference) = reference
-            && let Some(avatar) = crate::profile_photo::read_photo(self, account_id, &reference)
-                .ok()
-                .flatten()
-        {
-            return Ok(Some(avatar));
-        }
-        let legacy = snapshot
-            .and_then(|snapshot| snapshot.card().unsigned.small_avatar.clone())
-            .filter(is_small_avatar);
-        if legacy.is_some() || reference.is_none() {
-            Ok(legacy)
-        } else {
-            Err(ProfileAvatarError::PhotoPending)
-        }
+        read_referenced_photo(self, account_id, reference)
     }
 }
 
-fn is_small_avatar(avatar: &ProfileSmallAvatar) -> bool {
-    inspect_small_avatar(avatar.as_slice()).is_ok()
+/// The photo `reference` names: none without one, pending while its bytes are not held.
+fn read_referenced_photo(
+    app: &HubApp,
+    account_id: AccountId,
+    reference: Option<ProfileAvatarBlobRef>,
+) -> Result<Option<ProfileSmallAvatar>, ProfileAvatarError> {
+    let Some(reference) = reference else {
+        return Ok(None);
+    };
+    crate::profile_photo::read_photo(app, account_id, &reference)
+        .ok()
+        .flatten()
+        .map(Some)
+        .ok_or(ProfileAvatarError::PhotoPending)
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -10,9 +10,7 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
         decode_canonical_body, extensions, private,
     },
-    ids::{
-        AccountId, DeviceId, FriendRequestId, IrohEndpointId, OperationId, RoomId, RoomOperationId,
-    },
+    ids::{AccountId, DeviceId, IrohEndpointId, OperationId, RoomId, RoomOperationId},
     limits::{
         ABOUT_STATUS_BYTES, ACCOUNT_CHECKPOINT_BYTES, ACCOUNT_CHECKPOINT_COVERED_HEADS,
         ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, DISPLAY_NAME_BYTES,
@@ -74,10 +72,6 @@ const INVALID_BANNER_KEY: CanonicalShapeError = CanonicalShapeError::new("invali
 pub type SpaceDirectoryBootstrap =
     BoundedVec<(AccountId, IrohEndpointId), SPACE_DIRECTORY_BOOTSTRAP_HINTS>;
 
-// Every relationship `peer_account` is checked against the owning account by
-// the reducer, which has the required owner context. Wire decoding cannot make
-// that comparison without inventing authority context.
-
 /// Explicit tagged carrier encoded inside `SignedOp.id_body.payload`.
 ///
 /// The owning operation id is unavailable while this body is decoded, so the
@@ -108,20 +102,10 @@ pub struct ProfileSet {
     pub display_name: ProfileDisplayName,
     pub about: Option<ProfileText>,
     pub status: Option<ProfileText>,
-    pub small_avatar: Option<ProfileSmallAvatar>,
     /// `None` shows the default banner. A frozen tail field (P-FORWARD-COMPAT D5): always
     /// encoded, and read as `None` from a body stored before it.
     pub banner: Option<ProfileBannerKey>,
     pub ext: ProfileSetExt,
-}
-
-/// The reducer verifies that `peer_account` differs from the owning account.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContactRequested {
-    pub version: WireVersion,
-    pub request_id: FriendRequestId,
-    pub peer_account: AccountId,
-    pub ext: OpaqueExtensions,
 }
 
 /// AL6 capability declaration of the signing device. Unknown feature bits
@@ -132,69 +116,6 @@ pub const DEVICE_FEATURE_CORE_ROTATION_V1: u64 = 1;
 pub struct DeviceFeatures {
     pub version: WireVersion,
     pub features: u64,
-    pub ext: OpaqueExtensions,
-}
-
-/// The reducer validates every referenced operation's owner, peer, request and kind.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContactAccepted {
-    pub version: WireVersion,
-    pub request_id: FriendRequestId,
-    pub peer_account: AccountId,
-    pub requested_operation_id: OperationId,
-    pub ext: OpaqueExtensions,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountRequestIgnored {
-    pub version: WireVersion,
-    pub request_id: FriendRequestId,
-    pub peer_account: AccountId,
-    pub requested_operation_id: OperationId,
-    pub ext: OpaqueExtensions,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountContactBlocked {
-    pub version: WireVersion,
-    pub peer_account: AccountId,
-    pub request_id: Option<FriendRequestId>,
-    pub ext: OpaqueExtensions,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountContactUnblocked {
-    pub version: WireVersion,
-    pub peer_account: AccountId,
-    pub blocked_operation_id: OperationId,
-    pub ext: OpaqueExtensions,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RequestWithdrawn {
-    pub version: WireVersion,
-    pub request_id: FriendRequestId,
-    pub peer_account: AccountId,
-    pub requested_operation_id: OperationId,
-    pub ext: OpaqueExtensions,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountRequestExpired {
-    pub version: WireVersion,
-    pub request_id: FriendRequestId,
-    pub peer_account: AccountId,
-    pub requested_operation_id: OperationId,
-    pub ignored_operation_id: Option<OperationId>,
-    pub ext: OpaqueExtensions,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContactRemoved {
-    pub version: WireVersion,
-    pub request_id: FriendRequestId,
-    pub peer_account: AccountId,
-    pub accepted_operation_id: OperationId,
     pub ext: OpaqueExtensions,
 }
 
@@ -295,22 +216,12 @@ impl AccountOperationPayload {
         let bytes = self.operation_body.as_slice();
         let valid = if self.operation_kind == AccountOperationKind::PROFILE_SET {
             decode_canonical_body::<ProfileSet>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKind::CONTACT_REQUESTED {
-            decode_canonical_body::<ContactRequested>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKind::CONTACT_ACCEPTED {
-            decode_canonical_body::<ContactAccepted>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKind::REQUEST_IGNORED {
-            decode_canonical_body::<AccountRequestIgnored>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKind::CONTACT_BLOCKED {
-            decode_canonical_body::<AccountContactBlocked>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKind::CONTACT_UNBLOCKED {
-            decode_canonical_body::<AccountContactUnblocked>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKind::REQUEST_WITHDRAWN {
-            decode_canonical_body::<RequestWithdrawn>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKind::REQUEST_EXPIRED {
-            decode_canonical_body::<AccountRequestExpired>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKind::CONTACT_REMOVED {
-            decode_canonical_body::<ContactRemoved>(bytes).map(|_| ())
+        } else if (2..=9).contains(&self.operation_kind.code()) {
+            // The retired account-log contact operations (relationship events replaced them)
+            // are refused, never read as a newer build's unknown kind.
+            return Err(CanonicalShapeError::new(
+                "retired account contact operation kind",
+            ));
         } else if self.operation_kind == AccountOperationKind::SPACE_DIRECTORY_JOINED {
             decode_canonical_body::<SpaceDirectoryJoined>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::SPACE_DIRECTORY_LEFT {
@@ -396,17 +307,7 @@ macro_rules! canonical_domain_body {
     };
 }
 
-canonical_domain_body!(
-    DeviceFeatures => "device-features-v1",
-    ContactRequested => "contact-requested-v1",
-    ContactAccepted => "contact-accepted-v1",
-    AccountRequestIgnored => "request-ignored-v1",
-    AccountContactBlocked => "contact-blocked-v1",
-    AccountContactUnblocked => "contact-unblocked-v1",
-    RequestWithdrawn => "request-withdrawn-v1",
-    AccountRequestExpired => "request-expired-v1",
-    ContactRemoved => "contact-removed-v1",
-);
+canonical_domain_body!(DeviceFeatures => "device-features-v1");
 
 /// Whether a Space directory record's room and incarnation are both
 /// nonzero.

@@ -4,24 +4,22 @@ use hub_core::{
     ids::{AccountId, DeviceId, OperationId},
     limits::TRUSTED_SOURCE_HEADS,
     view::{
-        AccountReductionIdBody, AccountReductionSnapshot, ReducedContactViews, SpaceDirectoryViews,
-        TrustedSourceHead, TrustedSourceHeads, derive_account_view_id,
+        AccountReductionIdBody, AccountReductionSnapshot, SpaceDirectoryViews, TrustedSourceHead,
+        TrustedSourceHeads, derive_account_view_id,
     },
     wire::WireVersion,
 };
 
 use crate::{
     checkpoint::{AppliedAccountCheckpoint, RotationOperationClass},
-    contacts::{ContactProjection, ContactProjectionError, project_contacts_with_causal},
     domain::{
         DecodedDomainBody, DeviceFeatureProjection, DocumentCatalog, DomainDecodeResult,
         decode_domain_operation_iter, latest_device_features,
     },
     error::ManifestError,
-    external_evidence::ExternalContactEvidenceCatalog,
     governance::CompleteGovernance,
     profile::{
-        ProfileReduceError, ProfileReduction, ProfileRotation, reduce_profile_with_external_causal,
+        ProfileReduceError, ProfileReduction, ProfileRotation, reduce_profile_with_causal,
         reduce_profile_with_rotation,
     },
     source::SourceReduction,
@@ -50,7 +48,6 @@ pub struct AccountReducerInput<'a> {
     pub governance: &'a CompleteGovernance,
     pub sources: &'a [SourceReduction],
     pub documents: &'a DocumentCatalog,
-    pub external_contacts: &'a ExternalContactEvidenceCatalog,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,7 +55,6 @@ pub struct AccountReduction {
     snapshot: AccountReductionSnapshot,
     domain: DomainDecodeResult,
     profile: ProfileReduction,
-    contacts: ContactProjection,
     space_directory: SpaceDirectoryReduction,
     accepted_source_operations: BTreeSet<OperationId>,
     device_features: BTreeMap<(DeviceId, u32), DeviceFeatureProjection>,
@@ -133,11 +129,6 @@ impl AccountReduction {
     }
 
     #[must_use]
-    pub fn contacts(&self) -> &ContactProjection {
-        &self.contacts
-    }
-
-    #[must_use]
     pub fn space_directory(&self) -> &SpaceDirectoryReduction {
         &self.space_directory
     }
@@ -200,9 +191,7 @@ pub enum AccountReduceError {
     GovernanceAccountMismatch,
     #[error("document catalog belongs to another account")]
     DocumentAccountMismatch,
-    #[error("external contact evidence includes the account being reduced")]
-    SelfExternalEvidence,
-    #[error("combined local and external domain evidence exceeds limit: {actual} > {limit}")]
+    #[error("domain evidence exceeds limit: {actual} > {limit}")]
     DomainEvidenceLimit { actual: usize, limit: usize },
     #[error("source reduction was produced against another governance manifest")]
     StaleSourceReduction,
@@ -222,8 +211,6 @@ pub enum AccountReduceError {
     DuplicateAcceptedOperation { operation_id: OperationId },
     #[error(transparent)]
     Profile(#[from] ProfileReduceError),
-    #[error(transparent)]
-    Contacts(#[from] ContactProjectionError),
     #[error("account snapshot exceeds a bounded vector limit")]
     SnapshotLimit,
     #[error("account view identifier encoding failed")]
@@ -296,11 +283,7 @@ fn reduce_account_inner(
     let accepted_count = input.sources.iter().fold(0usize, |total, source| {
         total.saturating_add(source.accepted().len())
     });
-    enforce_domain_evidence_limit(
-        accepted_count,
-        input.external_contacts.causal_nodes().len(),
-        limits.max_domain_evidence,
-    )?;
+    enforce_domain_evidence_limit(accepted_count, limits.max_domain_evidence)?;
     let mut domain = decode_domain_operation_iter(
         input.account_id,
         input
@@ -309,19 +292,9 @@ fn reduce_account_inner(
             .flat_map(|source| source.accepted().iter()),
         input.documents,
     );
-    if input
-        .external_contacts
-        .provenance()
-        .iter()
-        .any(|source| source.account_id == input.account_id)
-    {
-        return Err(AccountReduceError::SelfExternalEvidence);
-    }
     let mut profile_rotation = ProfileRotation::default();
     if let Some(checkpoint) = rotation {
-        let current = checkpoint
-            .rotating_current_ids()
-            .ok_or(AccountReduceError::RotationCurrentSetMissing)?;
+        let current = checkpoint.rotating_current_ids();
         if !current.is_subset(&accepted_source_operations) {
             return Err(AccountReduceError::RotationCurrentSetMissing);
         }
@@ -332,8 +305,7 @@ fn reduce_account_inner(
             .flat_map(|source| source.accepted().iter())
         {
             let op = accepted.operation();
-            // Account source chains can also contain operations of other documents, such as
-            // retired activity; those are outside this checkpoint's rotating core barrier.
+            // Operations of other documents are outside this checkpoint's rotating core barrier.
             if input
                 .documents
                 .descriptor(op.unsigned.id_body.document_id)
@@ -406,27 +378,12 @@ fn reduce_account_inner(
         reduce_profile_with_rotation(
             input.account_id,
             &domain.decoded,
-            input.external_contacts.operations(),
             &domain.causal_nodes,
-            input.external_contacts.causal_nodes(),
             &profile_rotation,
         )?
     } else {
-        reduce_profile_with_external_causal(
-            input.account_id,
-            &domain.decoded,
-            input.external_contacts.operations(),
-            &domain.causal_nodes,
-            input.external_contacts.causal_nodes(),
-        )?
+        reduce_profile_with_causal(input.account_id, &domain.decoded, &domain.causal_nodes)?
     };
-    let contacts = project_contacts_with_causal(
-        input.account_id,
-        &domain.decoded,
-        input.external_contacts.operations(),
-        &domain.causal_nodes,
-        input.external_contacts.causal_nodes(),
-    )?;
     let space_directory = reduce_space_directory(input.account_id, &domain.decoded);
     let id_body = AccountReductionIdBody {
         version: WireVersion::new(),
@@ -435,8 +392,6 @@ fn reduce_account_inner(
         source_heads: TrustedSourceHeads::new(source_heads)
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
         profile: profile.profile.clone(),
-        contacts: ReducedContactViews::new(contacts.contacts.clone())
-            .map_err(|_| AccountReduceError::SnapshotLimit)?,
         space_directory: SpaceDirectoryViews::new(space_directory.entries().to_vec())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
     };
@@ -455,7 +410,6 @@ fn reduce_account_inner(
         snapshot,
         domain,
         profile,
-        contacts,
         space_directory,
         accepted_source_operations,
     })
@@ -502,8 +456,8 @@ fn collect_sources(
             let candidate = (body.source_seq, operation.unsigned.operation_id);
             head = Some(head.map_or(candidate, |current| current.max(candidate)));
         }
-        // A covered head stands for the pruned activity operations up to it, so a store with and
-        // without them holds the same heads.
+        // A covered head stands for the pruned operations up to it, so a store with and without
+        // them holds the same heads.
         if let Some(covered) = source.covered() {
             let candidate = (covered.source_seq, covered.operation_id);
             head = Some(head.map_or(candidate, |current| current.max(candidate)));
@@ -549,11 +503,9 @@ fn enforce_source_evidence_limit(
 }
 
 fn enforce_domain_evidence_limit(
-    local_accepted: usize,
-    external_contacts: usize,
+    actual: usize,
     max_domain_evidence: usize,
 ) -> Result<(), AccountReduceError> {
-    let actual = local_accepted.saturating_add(external_contacts);
     if actual > max_domain_evidence {
         return Err(AccountReduceError::DomainEvidenceLimit {
             actual,
@@ -628,7 +580,6 @@ mod tests {
         governance: &CompleteGovernance,
         sources: &[SourceReduction],
         documents: &DocumentCatalog,
-        external_contacts: &ExternalContactEvidenceCatalog,
         limits: AccountLimits,
     ) -> Result<AccountReduction, AccountReduceError> {
         reduce_account_with_limits(
@@ -637,7 +588,6 @@ mod tests {
                 governance,
                 sources,
                 documents,
-                external_contacts,
             },
             limits,
         )
@@ -669,16 +619,14 @@ mod tests {
         ));
         assert_eq!(
             enforce_domain_evidence_limit(
-                MAX_ACCOUNT_SOURCE_OPERATIONS - 1,
-                1,
+                MAX_ACCOUNT_SOURCE_OPERATIONS,
                 MAX_ACCOUNT_SOURCE_OPERATIONS,
             ),
             Ok(())
         );
         assert!(matches!(
             enforce_domain_evidence_limit(
-                MAX_ACCOUNT_SOURCE_OPERATIONS,
-                1,
+                MAX_ACCOUNT_SOURCE_OPERATIONS + 1,
                 MAX_ACCOUNT_SOURCE_OPERATIONS,
             ),
             Err(AccountReduceError::DomainEvidenceLimit { .. })
@@ -691,7 +639,6 @@ mod tests {
         let manifest = fixture_manifest(account_id);
         let governance = CompleteGovernance::from_test_manifest(account_id, manifest.clone());
         let documents = DocumentCatalog::new(account_id, &[]).unwrap();
-        let external = ExternalContactEvidenceCatalog::empty();
         let first_device = DeviceId::from_bytes([1; 32]);
         let second_device = DeviceId::from_bytes([2; 32]);
         let buffered = SourceReduction::from_test_evidence(
@@ -720,7 +667,6 @@ mod tests {
                 &governance,
                 &[buffered.clone(), empty.clone()],
                 &documents,
-                &external,
                 exact,
             )
             .is_ok()
@@ -731,7 +677,6 @@ mod tests {
                 &governance,
                 &[buffered.clone(), empty],
                 &documents,
-                &external,
                 AccountLimits {
                     max_source_selectors: 1,
                     ..exact
@@ -748,7 +693,6 @@ mod tests {
                 &governance,
                 std::slice::from_ref(&buffered),
                 &documents,
-                &external,
                 AccountLimits {
                     max_source_evidence: 0,
                     ..exact
@@ -777,7 +721,6 @@ mod tests {
                 &governance,
                 std::slice::from_ref(&accepted),
                 &documents,
-                &external,
                 AccountLimits {
                     max_source_selectors: 1,
                     max_source_evidence: 1,
@@ -792,7 +735,6 @@ mod tests {
                 &governance,
                 std::slice::from_ref(&accepted),
                 &documents,
-                &external,
                 AccountLimits {
                     max_source_selectors: 1,
                     max_source_evidence: 1,
@@ -811,14 +753,12 @@ mod tests {
                 governance: &governance,
                 sources: &[],
                 documents: &documents,
-                external_contacts: &external,
             }),
             reduce_fixture(
                 account_id,
                 &governance,
                 &[],
                 &documents,
-                &external,
                 AccountLimits::PRODUCTION,
             )
         );

@@ -9,7 +9,7 @@ use hub_core::{
     codec::decode_canonical_body,
     domain::{ProfileSet, SpaceDirectoryJoined},
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{DeviceId, IrohEndpointId, RoomId, RoomOperationId},
+    ids::{AccountId, DeviceId, IrohEndpointId, RoomId, RoomOperationId},
 };
 use hub_crypto::{
     AccountMnemonic, EntropyError, EntropySource, OsEntropy, RootSigningKey, VaultPassword,
@@ -806,14 +806,8 @@ fn rotation_crash_points_finish_on_the_next_pass() {
     let late_block = fixture.sibling_operation(
         &mut sibling,
         1,
-        AccountOperationKind::CONTACT_BLOCKED,
-        encode_canonical_body(&hub_core::domain::AccountContactBlocked {
-            version: WireVersion::new(),
-            peer_account: AccountId::from_bytes([66; 32]),
-            request_id: None,
-            ext: Default::default(),
-        })
-        .unwrap(),
+        AccountOperationKind::SPACE_DIRECTORY_LEFT,
+        unjoined_left(66),
     );
     fixture.deliver(1, std::slice::from_ref(&late_block));
     let prepared = fixture.prepared();
@@ -881,17 +875,28 @@ fn rotation_crash_points_finish_on_the_next_pass() {
         fixture
             .prepared()
             .base
-            .contacts()
-            .accepted
-            .iter()
-            .any(|accepted| accepted.operation_id == late_block.unsigned.operation_id),
+            .accepts_source_operation(late_block.unsigned.operation_id),
         "the carried operation still folds after its generation left"
     );
     assert_eq!(fixture.profile_name(), "seven");
     assert_eq!(fixture.maintain(device), AccountCheckpointReport::default());
 }
 
-/// The sibling's profile, block and Space join, each signed into generation one and delivered.
+/// The end of an incarnation `marker` names, which no device joined: a record that carries state
+/// but no profile.
+fn unjoined_left(marker: u8) -> Vec<u8> {
+    encode_canonical_body(&hub_core::domain::SpaceDirectoryLeft {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([marker; 32]),
+        membership_operation_id: RoomOperationId::from_bytes([marker; 32]),
+        reason: hub_core::wire::SpaceDirectoryLeftReason::LEFT,
+        ext: Default::default(),
+    })
+    .unwrap()
+}
+
+/// The sibling's profile, an ended unjoined incarnation and a Space join, each signed into
+/// generation one and delivered.
 fn sibling_state(fixture: &Fixture, sibling: &mut Sibling, name: &str) -> (SignedOp, SignedOp) {
     let profile = fixture.sibling_operation(
         sibling,
@@ -904,7 +909,6 @@ fn sibling_state(fixture: &Fixture, sibling: &mut Sibling, name: &str) -> (Signe
             display_name: BoundedString::new(name.to_owned()).unwrap(),
             about: None,
             status: None,
-            small_avatar: None,
             banner: None,
             ext: Default::default(),
         })
@@ -913,14 +917,8 @@ fn sibling_state(fixture: &Fixture, sibling: &mut Sibling, name: &str) -> (Signe
     let block = fixture.sibling_operation(
         sibling,
         1,
-        AccountOperationKind::CONTACT_BLOCKED,
-        encode_canonical_body(&hub_core::domain::AccountContactBlocked {
-            version: WireVersion::new(),
-            peer_account: AccountId::from_bytes([70; 32]),
-            request_id: None,
-            ext: Default::default(),
-        })
-        .unwrap(),
+        AccountOperationKind::SPACE_DIRECTORY_LEFT,
+        unjoined_left(70),
     );
     let join = fixture.sibling_operation(
         sibling,
@@ -962,11 +960,8 @@ fn holds_state(prepared: &PreparedAccountViewPublication, block: &SignedOp) {
     assert!(
         prepared
             .base
-            .contacts()
-            .accepted
-            .iter()
-            .any(|accepted| accepted.operation_id == block.unsigned.operation_id),
-        "the block stands"
+            .accepts_source_operation(block.unsigned.operation_id),
+        "the ended incarnation stands"
     );
     assert_eq!(
         prepared.base.space_directory().entries().len(),
@@ -1217,7 +1212,6 @@ fn backup_with_frozen_rotations_restores_signed_state(later_origin: bool) {
     assert_eq!(recipient.own_edits_named(device, "local survives"), 0);
     assert!(recipient.prepared().applied_checkpoint.is_none());
     assert!(recipient.prepared().base.profile().profile.is_none());
-    assert!(recipient.prepared().base.contacts().accepted.is_empty());
     assert!(
         recipient
             .prepared()
@@ -1273,7 +1267,6 @@ fn a_backup_restores_sparse_original_cores_without_inferring_generation_ranges()
             display_name: BoundedString::new("sparse original".to_owned()).unwrap(),
             about: None,
             status: None,
-            small_avatar: None,
             banner: None,
             ext: Default::default(),
         })
@@ -1411,7 +1404,6 @@ fn a_backup_restores_sparse_original_cores_without_inferring_generation_ranges()
             display_name: BoundedString::new("not a core".to_owned()).unwrap(),
             about: None,
             status: None,
-            small_avatar: None,
             banner: None,
             ext: Default::default(),
         })
@@ -1613,7 +1605,6 @@ fn a_later_backup_origin_keeps_the_checkpoint_gap_in_its_source_chain() {
             display_name: BoundedString::new("after compacted history".to_owned()).unwrap(),
             about: None,
             status: None,
-            small_avatar: None,
             banner: None,
             ext: Default::default(),
         })
@@ -1731,7 +1722,6 @@ fn a_later_backup_origin_retains_domain_inert_source_predecessors() {
             display_name: BoundedString::new("after inert predecessor".to_owned()).unwrap(),
             about: None,
             status: None,
-            small_avatar: None,
             banner: None,
             ext: Default::default(),
         })

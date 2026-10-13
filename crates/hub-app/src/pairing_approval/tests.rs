@@ -206,7 +206,6 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
         .rebuild_account(
             authorized.account_id(),
             std::slice::from_ref(&account_document.body),
-            &hub_viewbase::ExternalContactEvidenceCatalog::empty(),
         )
         .unwrap();
     let report = approval

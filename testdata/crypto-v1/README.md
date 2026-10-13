@@ -28,8 +28,6 @@ MVP HPKE exception is accepted, while its production audit blocker remains.
 - `hub-protocol-crypto-v1.txt`: deterministic device binding, root authorize,
   pending (schema 2) root authorize and the new device's own `DEVICE_ACTIVATED`,
   manifest, root checkpoint, and encrypted packet canonical bytes.
-- `vault-password-legacy-v1.hex`: deterministic legacy password-vault record
-  consumed by the KDF migration test.
 
 Sources:
 

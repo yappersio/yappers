@@ -7,7 +7,6 @@ use std::{
 use hub_core::{
     device_catalog::CatalogEntry,
     ids::{AccountId, CatalogId, DeviceId, DocumentId, ManifestId},
-    wire::DocumentKind,
 };
 use hub_crypto::EntropySource;
 use hub_net::{IrohEndpointAddr, endpoint_addr_from_device_route};
@@ -1327,16 +1326,8 @@ fn catalog_document_delta(
     local: &[hub_core::account_view::AccountDocumentFrontier],
     remote: &[CatalogEntry],
 ) -> Result<bool, AccountSyncError> {
-    // Activity documents are not synced (P-ACCOUNT-LOG AL5): a store compares the rest.
     let local = local
         .iter()
-        .filter(|entry| {
-            entry
-                .descriptor
-                .account
-                .as_ref()
-                .is_none_or(|body| body.document_kind != DocumentKind::ACTIVITY)
-        })
         .map(|entry| (entry.document_id, (&entry.descriptor, &entry.heads)))
         .collect::<BTreeMap<_, _>>();
     let remote = remote
@@ -1881,55 +1872,45 @@ mod sibling_delta_tests {
         let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
         let device = unlocked.signing_device();
         let account = app.store().local_identity().unwrap().unwrap().account_id();
-        let descriptor = AccountDocumentDescriptor::activity(account, 2026, 10).unwrap();
-        let selector = hub_store::SourceSelector {
-            account_id: account,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-        };
-        let head = app.store().local_sources().head(selector).unwrap();
-        let signed = source_operation(
-            &app,
-            device,
-            &descriptor,
-            10,
-            head.map_or(1, |head| head.source_seq + 1),
-            head.map(|head| head.operation_id),
-        );
-        let local = device.prove_locally_authored(&signed).unwrap();
-        let mut document = SignedOpDocument::create(
-            descriptor.clone(),
-            DocumentActor::new(device.device_id(), device.generation()).unwrap(),
-            DocumentLimits::production(),
-        )
-        .unwrap();
-        document.append(&signed).unwrap();
-        let heads = document
-            .heads()
-            .into_iter()
-            .map(|head| head.0)
-            .collect::<Vec<_>>();
-        let bytes = document.save().unwrap();
-        let stored = hub_store::DocumentDescriptor {
-            account_id: account,
-            id_body: descriptor.body,
-            document_id: descriptor.document_id,
-        };
-        app.store()
-            .local_sources()
-            .append_with_new_document(&local, head, &stored, &heads, &bytes)
+        let now = observed_now_ms().unwrap();
+        app.account_checkpoints()
+            .declare_support(device, now)
             .unwrap();
+        for name in ["two", "three"] {
+            app.profile_authoring()
+                .set(
+                    device,
+                    crate::ProfileUpdate {
+                        display_name: hub_core::bounded::BoundedString::new(name.to_owned())
+                            .unwrap(),
+                        about: None,
+                        status: None,
+                        avatar: crate::ProfileAvatarUpdate::Keep,
+                        banner: crate::ProfileBannerUpdate::Keep,
+                    },
+                    now,
+                )
+                .unwrap();
+        }
         let before = app
             .store()
             .account_views()
             .evidence_revision(account)
             .unwrap();
+        // One superseded profile edit is enough for this rotation policy.
+        let eager = crate::account_checkpoint::RotationPolicy {
+            superseded_operations: 1,
+            superseded_bytes: u64::MAX,
+            core_bytes: u64::MAX,
+            core_bytes_step: 0,
+            trails: true,
+        };
         let report = app
             .account_checkpoints()
-            .maintain(device, observed_now_ms().unwrap())
+            .maintain_with(device, observed_now_ms().unwrap(), eager)
             .unwrap();
         assert!(
-            report.written.is_some() || report.pruned_rows > 0 || report.detached_documents > 0,
+            report.rotated.is_some() || report.pruned_rows > 0 || report.detached_documents > 0,
             "the fixture must exercise a real maintenance commit"
         );
         let after = app

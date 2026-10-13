@@ -303,12 +303,7 @@ impl HubApp {
         }
         let identity = self.app_password_identity()?;
         match self.check_app_password(identity, password, now_ms).await? {
-            PasswordCheck::App { device, root } => {
-                device.lock();
-                if let Some(root) = root {
-                    root.lock();
-                }
-            }
+            PasswordCheck::App { device } => device.lock(),
             PasswordCheck::Duress { .. } => {}
         }
         Ok(())

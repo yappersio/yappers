@@ -36,15 +36,14 @@ use hub_store::{
 use hub_viewbase::{
     AccountReducerInput, AccountRelationshipView, AccountViewBuildError, AppliedAccountCheckpoint,
     CompleteGovernance, CompleteGovernanceError, DocumentCatalog, DocumentCatalogError,
-    ExternalContactEvidenceCatalog, ManifestCatalog, ManifestCatalogError,
-    PrivateRelationshipPolicyInput, RelationshipDirectionInput, RelationshipDirectionQuarantine,
-    RelationshipDocument, RelationshipDocumentError, RelationshipLaneInput,
-    RelationshipLaneQuarantine, RelationshipLaneReduction, RelationshipLaneSelector,
-    RelationshipPairInput, SourceReduceError, SourceReduction, ValidatedAccountViewCheckpoint,
-    blocked_policy_peers, build_account_view, prepare_account_view_checkpoint_with_intervals,
-    project_account_relationship, reduce_account, reduce_private_relationship_policies,
-    reduce_relationship_direction, reduce_relationship_lane, reduce_relationship_pair,
-    validate_complete_governance,
+    ManifestCatalog, ManifestCatalogError, PrivateRelationshipPolicyInput,
+    RelationshipDirectionInput, RelationshipDirectionQuarantine, RelationshipDocument,
+    RelationshipDocumentError, RelationshipLaneInput, RelationshipLaneQuarantine,
+    RelationshipLaneReduction, RelationshipLaneSelector, RelationshipPairInput, SourceReduceError,
+    SourceReduction, ValidatedAccountViewCheckpoint, blocked_policy_peers, build_account_view,
+    prepare_account_view_checkpoint_with_intervals, project_account_relationship, reduce_account,
+    reduce_private_relationship_policies, reduce_relationship_direction, reduce_relationship_lane,
+    reduce_relationship_pair, validate_complete_governance,
 };
 
 use hub_viewbase::{checkpoint::RotatingCheckpointDocument, reducer::reduce_account_with_rotation};
@@ -849,13 +848,11 @@ fn prepare_account_view_from_evidence(
         &evidence,
     )?;
     let document_catalog = DocumentCatalog::new(account_id, &account_documents)?;
-    let external = ExternalContactEvidenceCatalog::empty();
     let input = AccountReducerInput {
         account_id,
         governance: local_governance,
         sources: &source_reductions,
         documents: &document_catalog,
-        external_contacts: &external,
     };
     let base = match applied_checkpoint
         .as_ref()

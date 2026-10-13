@@ -342,18 +342,8 @@ impl AccountProtocolServer {
         };
         if let Some(recovery) = recovery.clone() {
             builder = match builder.accept_handler(
-                HubProtocol::AccountRecovery,
-                AccountRecoveryHandler::new(Arc::clone(&app), recovery.clone()),
-            ) {
-                Ok(builder) => builder,
-                Err(error) => {
-                    shutdown_endpoint.close().await;
-                    return Err(error.into());
-                }
-            };
-            builder = match builder.accept_handler(
                 HubProtocol::AccountRecoveryPaged,
-                AccountRecoveryHandler::new_paged(Arc::clone(&app), recovery.clone()),
+                AccountRecoveryHandler::new(Arc::clone(&app), recovery.clone()),
             ) {
                 Ok(builder) => builder,
                 Err(error) => {

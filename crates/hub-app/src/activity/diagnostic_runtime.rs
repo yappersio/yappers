@@ -110,7 +110,6 @@ fn local_observation(event: HubTransportDiagnosticEvent) -> LocalDiagnosticObser
             HubProtocol::ManifestRefresh => LocalDiagnosticProtocol::ManifestRefresh,
             HubProtocol::ByteStream => LocalDiagnosticProtocol::ByteStream,
             HubProtocol::LiveAudio => LocalDiagnosticProtocol::LiveAudio,
-            HubProtocol::AccountRecovery => LocalDiagnosticProtocol::AccountRecovery,
             HubProtocol::AccountRecoveryPaged => LocalDiagnosticProtocol::AccountRecovery,
             HubProtocol::FriendRecovery => LocalDiagnosticProtocol::AccountRecovery,
             HubProtocol::RestoreRendezvous => LocalDiagnosticProtocol::AccountRecovery,

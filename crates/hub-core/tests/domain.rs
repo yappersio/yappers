@@ -2,15 +2,11 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
     domain::{
-        AccountCheckpoint, AccountCheckpointCoveredHead, AccountContactBlocked,
-        AccountContactUnblocked, AccountOperationBody, AccountOperationPayload,
-        AccountRequestExpired, AccountRequestIgnored, ContactAccepted, ContactRemoved,
-        ContactRequested, ProfileBannerKey, ProfileSet, RequestWithdrawn, SpaceDirectoryJoined,
-        SpaceDirectoryLeft,
+        AccountCheckpoint, AccountCheckpointCoveredHead, AccountOperationBody,
+        AccountOperationPayload, DeviceFeatures, ProfileBannerKey, ProfileSet,
+        SpaceDirectoryJoined, SpaceDirectoryLeft,
     },
-    ids::{
-        AccountId, DeviceId, FriendRequestId, IrohEndpointId, OperationId, RoomId, RoomOperationId,
-    },
+    ids::{AccountId, DeviceId, IrohEndpointId, OperationId, RoomId, RoomOperationId},
     limits::{
         ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, PROFILE_BANNER_KEY_BYTES,
         PROFILE_EXTENSION_BYTES, PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
@@ -29,8 +25,12 @@ fn account(marker: u8) -> AccountId {
     AccountId::from_bytes([marker; 32])
 }
 
-fn request(marker: u8) -> FriendRequestId {
-    FriendRequestId::from_bytes([marker; 16])
+fn declaration() -> DeviceFeatures {
+    DeviceFeatures {
+        version: WireVersion::new(),
+        features: hub_core::domain::DEVICE_FEATURE_CORE_ROTATION_V1,
+        ext: Default::default(),
+    }
 }
 
 fn carrier<T: hub_core::codec::CanonicalBody>(
@@ -138,8 +138,6 @@ fn every_kind_accepts_its_selected_canonical_body() {
             ext: Default::default(),
         },
     );
-    let peer = account(7);
-    let request_id = request(8);
     let reference = operation_id(9);
     assert_carrier_roundtrip(
         AccountOperationKind::PROFILE_SET,
@@ -150,86 +148,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
             display_name: BoundedString::new("Hub User".to_owned()).unwrap(),
             about: None,
             status: None,
-            small_avatar: None,
             banner: None,
-            ext: Default::default(),
-        },
-    );
-    assert_carrier_roundtrip(
-        AccountOperationKind::CONTACT_REQUESTED,
-        ContactRequested {
-            version: WireVersion::new(),
-            request_id,
-            peer_account: peer,
-            ext: Default::default(),
-        },
-    );
-    assert_carrier_roundtrip(
-        AccountOperationKind::CONTACT_ACCEPTED,
-        ContactAccepted {
-            version: WireVersion::new(),
-            request_id,
-            peer_account: peer,
-            requested_operation_id: reference,
-            ext: Default::default(),
-        },
-    );
-    assert_carrier_roundtrip(
-        AccountOperationKind::REQUEST_IGNORED,
-        AccountRequestIgnored {
-            version: WireVersion::new(),
-            request_id,
-            peer_account: peer,
-            requested_operation_id: reference,
-            ext: Default::default(),
-        },
-    );
-    assert_carrier_roundtrip(
-        AccountOperationKind::CONTACT_BLOCKED,
-        AccountContactBlocked {
-            version: WireVersion::new(),
-            peer_account: peer,
-            request_id: Some(request_id),
-            ext: Default::default(),
-        },
-    );
-    assert_carrier_roundtrip(
-        AccountOperationKind::CONTACT_UNBLOCKED,
-        AccountContactUnblocked {
-            version: WireVersion::new(),
-            peer_account: peer,
-            blocked_operation_id: reference,
-            ext: Default::default(),
-        },
-    );
-    assert_carrier_roundtrip(
-        AccountOperationKind::REQUEST_WITHDRAWN,
-        RequestWithdrawn {
-            version: WireVersion::new(),
-            request_id,
-            peer_account: peer,
-            requested_operation_id: reference,
-            ext: Default::default(),
-        },
-    );
-    assert_carrier_roundtrip(
-        AccountOperationKind::REQUEST_EXPIRED,
-        AccountRequestExpired {
-            version: WireVersion::new(),
-            request_id,
-            peer_account: peer,
-            requested_operation_id: reference,
-            ignored_operation_id: Some(operation_id(10)),
-            ext: Default::default(),
-        },
-    );
-    assert_carrier_roundtrip(
-        AccountOperationKind::CONTACT_REMOVED,
-        ContactRemoved {
-            version: WireVersion::new(),
-            request_id,
-            peer_account: peer,
-            accepted_operation_id: reference,
             ext: Default::default(),
         },
     );
@@ -268,20 +187,14 @@ fn every_kind_accepts_its_selected_canonical_body() {
 
 #[test]
 fn carrier_reports_an_unknown_kind_and_rejects_a_wrong_selected_body() {
-    let requested = ContactRequested {
-        version: WireVersion::new(),
-        request_id: request(1),
-        peer_account: account(2),
-        ext: Default::default(),
-    };
-    let wrong = carrier(AccountOperationKind::PROFILE_SET, &requested);
+    let wrong = carrier(AccountOperationKind::PROFILE_SET, &declaration());
     assert!(matches!(
         encode_canonical_body(&wrong),
         Err(CanonicalWireError::InvalidShape { .. })
     ));
 
     // A stored operation of a retired kind decodes as unknown, never as malformed.
-    let valid = carrier(AccountOperationKind::CONTACT_REQUESTED, &requested);
+    let valid = carrier(AccountOperationKind::DEVICE_FEATURES, &declaration());
     for retired in [10_u8, 11, 12] {
         let mut encoded = encode_canonical_body(&valid).unwrap();
         encoded[1] = retired;
@@ -355,13 +268,7 @@ fn space_directory_shapes_fail_closed() {
 
 #[test]
 fn causal_and_profile_parents_must_be_strictly_sorted_and_unique() {
-    let requested = ContactRequested {
-        version: WireVersion::new(),
-        request_id: request(1),
-        peer_account: account(2),
-        ext: Default::default(),
-    };
-    let mut outer = carrier(AccountOperationKind::CONTACT_REQUESTED, &requested);
+    let mut outer = carrier(AccountOperationKind::DEVICE_FEATURES, &declaration());
     outer.causal_parents = BoundedVec::new(vec![operation_id(2), operation_id(1)]).unwrap();
     assert!(encode_canonical_body(&outer).is_err());
     outer.causal_parents = BoundedVec::new(vec![operation_id(1), operation_id(1)]).unwrap();
@@ -374,7 +281,6 @@ fn causal_and_profile_parents_must_be_strictly_sorted_and_unique() {
         display_name: BoundedString::new(String::new()).unwrap(),
         about: None,
         status: None,
-        small_avatar: None,
         banner: None,
         ext: Default::default(),
     };
@@ -390,7 +296,6 @@ fn profile_revision_must_be_nonzero() {
         display_name: BoundedString::new(String::new()).unwrap(),
         about: None,
         status: None,
-        small_avatar: None,
         banner: None,
         ext: Default::default(),
     };
@@ -398,7 +303,7 @@ fn profile_revision_must_be_nonzero() {
 }
 
 #[test]
-fn maximal_profile_fills_the_account_payload_budget_but_its_region() {
+fn maximal_profile_fits_the_account_payload_budget() {
     let profile_parents = (0..ACCOUNT_OPERATION_CAUSAL_REFS)
         .map(|index| operation_id(index as u8))
         .collect();
@@ -409,14 +314,15 @@ fn maximal_profile_fills_the_account_payload_budget_but_its_region() {
         display_name: BoundedString::new("d".repeat(128)).unwrap(),
         about: Some(BoundedString::new("a".repeat(4_096)).unwrap()),
         status: Some(BoundedString::new("s".repeat(4_096)).unwrap()),
-        small_avatar: Some(BoundedBytes::new(vec![0; PROFILE_SMALL_AVATAR_BYTES]).unwrap()),
         banner: Some(ProfileBannerKey::new("k".repeat(PROFILE_BANNER_KEY_BYTES)).unwrap()),
         ext: Default::default(),
     };
-    // The bound leaves room for a whole extension region.
+    // The bound leaves room for a whole extension region, and still for the retired inline
+    // photo: its tag, a three-byte length and a small avatar's bytes.
+    let retired_photo = 1 + 3 + PROFILE_SMALL_AVATAR_BYTES;
     let profile_bytes = encode_canonical_body(&profile).unwrap();
     assert_eq!(
-        profile_bytes.len() + PROFILE_EXTENSION_BYTES,
+        profile_bytes.len() + PROFILE_EXTENSION_BYTES + retired_photo,
         ACCOUNT_OPERATION_BODY_BYTES
     );
 
@@ -427,10 +333,11 @@ fn maximal_profile_fills_the_account_payload_budget_but_its_region() {
         causal_parents: BoundedVec::new(causal_parents).unwrap(),
         operation_body: AccountOperationBody::new(profile_bytes).unwrap(),
     };
-    // A known kind's code is one byte of the three an open kind may take.
+    // A known kind's code is one byte of the three an open kind may take, and the shorter body
+    // takes a two-byte length of the three the bound allows.
     let encoded = encode_canonical_body(&payload).unwrap();
     assert_eq!(
-        encoded.len() + PROFILE_EXTENSION_BYTES + 2,
+        encoded.len() + PROFILE_EXTENSION_BYTES + 2 + 1 + retired_photo,
         SIGNED_OP_DOMAIN_PAYLOAD_BYTES
     );
     assert_eq!(
@@ -492,11 +399,10 @@ fn profile_banner_key_is_bounded_lowercase_ascii() {
     assert!(decode_canonical_body::<ProfileSet>(&empty).is_err());
 }
 
-/// A minimal profile as the build before C25 encoded it, and as a minimal
-/// client that writes only the core fields still does: version, revision,
-/// no parents, the name "Ada", no about, status or photo.
+/// A minimal profile as a minimal client that writes only the core fields
+/// does: version, revision, no parents, the name "Ada", no about or status.
 fn minimal_profile_bytes() -> Vec<u8> {
-    vec![1, 1, 0, 3, b'A', b'd', b'a', 0, 0, 0]
+    vec![1, 1, 0, 3, b'A', b'd', b'a', 0, 0]
 }
 
 fn minimal_profile(banner: Option<&str>) -> ProfileSet {
@@ -507,7 +413,6 @@ fn minimal_profile(banner: Option<&str>) -> ProfileSet {
         display_name: BoundedString::new("Ada".to_owned()).unwrap(),
         about: None,
         status: None,
-        small_avatar: None,
         banner: banner.map(|key| ProfileBannerKey::new(key.to_owned()).unwrap()),
         ext: Default::default(),
     }
@@ -560,13 +465,7 @@ fn account_payload_wire_order_is_explicit_not_a_serde_enum() {
         causal_parents: &'a BoundedVec<OperationId, ACCOUNT_OPERATION_CAUSAL_REFS>,
     }
 
-    let requested = ContactRequested {
-        version: WireVersion::new(),
-        request_id: request(1),
-        peer_account: account(2),
-        ext: Default::default(),
-    };
-    let payload = carrier(AccountOperationKind::CONTACT_REQUESTED, &requested);
+    let payload = carrier(AccountOperationKind::DEVICE_FEATURES, &declaration());
     let encoded = encode_canonical_body(&payload).unwrap();
     let prefix = postcard::to_allocvec(&Prefix {
         version: payload.version,
@@ -575,5 +474,22 @@ fn account_payload_wire_order_is_explicit_not_a_serde_enum() {
     })
     .unwrap();
     assert!(encoded.starts_with(&prefix));
-    assert_eq!(&encoded[..2], &[1, 2]);
+    assert_eq!(&encoded[..2], &[1, 18]);
+}
+
+/// The account-log contact operations (codes 2 to 9) left for relationship events: a payload
+/// naming one is refused as invalid, never read as a newer build's unknown kind.
+#[test]
+fn retired_contact_kinds_are_refused_not_read_as_unknown() {
+    let valid = carrier(AccountOperationKind::DEVICE_FEATURES, &declaration());
+    for code in 2_u8..=9 {
+        let mut encoded = encode_canonical_body(&valid).unwrap();
+        encoded[1] = code;
+        let decoded = decode_canonical_body::<AccountOperationPayload>(&encoded);
+        assert!(decoded.is_err(), "code {code}");
+        assert!(
+            !matches!(decoded, Err(CanonicalWireError::Unknown(_))),
+            "code {code} must not decode as unknown"
+        );
+    }
 }

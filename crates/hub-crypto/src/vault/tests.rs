@@ -5,10 +5,7 @@ use hub_core::{
 };
 
 use super::*;
-use super::{
-    payload::encode_root_payload,
-    types::{CURRENT_ITERATIONS, CURRENT_MEMORY_KIB, CURRENT_PARALLELISM, MAX_MEMORY_KIB},
-};
+use super::{payload::encode_root_payload, types::MAX_MEMORY_KIB};
 use crate::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 
 use std::{collections::HashMap, sync::Mutex};
@@ -38,8 +35,6 @@ fn raw_device_payload_decoding_cannot_manufacture_restore_provenance() {
         "duplicating decoded plaintext cannot create authenticated provenance"
     );
 }
-const LEGACY_VAULT_FIXTURE: &str =
-    include_str!("../../../../testdata/crypto-v1/vault-password-legacy-v1.hex");
 
 struct PatternEntropy(u8);
 
@@ -80,7 +75,6 @@ fn password_root_and_device_records_round_trip_with_explicit_lock_sessions() {
         root_record.protector_kind(),
         VaultProtectorKind::PasswordArgon2id
     );
-    assert!(!root_record.password_upgrade_required());
     let encoded = root_record.encode().unwrap();
     assert!(
         !encoded
@@ -219,7 +213,7 @@ fn wrong_password_tamper_and_record_substitution_fail_closed_with_throttle() {
     let password = VaultPassword::new("right password");
     let wrong = VaultPassword::new("wrong password");
     let mut entropy = PatternEntropy(20);
-    let record = legacy_root_record(&password, &mut entropy);
+    let record = low_cost_root_record(&password, &mut entropy);
     let mut throttle = UnlockThrottle::default();
 
     assert_eq!(
@@ -312,39 +306,8 @@ fn wrong_password_tamper_and_record_substitution_fail_closed_with_throttle() {
 }
 
 #[test]
-fn legacy_password_params_upgrade_without_downgrading_stronger_dimensions() {
+fn password_params_over_the_bound_are_refused() {
     let password = VaultPassword::new("fixture password");
-    let mut entropy = PatternEntropy(50);
-    let fixture_bytes = data_encoding::HEXLOWER
-        .decode(LEGACY_VAULT_FIXTURE.trim().as_bytes())
-        .unwrap();
-    let legacy = VaultRecord::decode(&fixture_bytes).unwrap();
-    let regenerated = legacy_root_record(&password, &mut PatternEntropy(0xa0));
-    assert_eq!(regenerated.encode().unwrap(), fixture_bytes);
-    assert!(legacy.password_upgrade_required());
-    let mut throttle = UnlockThrottle::default();
-    let upgraded = legacy
-        .upgrade_password(&password, &mut throttle, 10_000, &mut entropy)
-        .unwrap()
-        .unwrap();
-    assert!(!upgraded.password_upgrade_required());
-    legacy
-        .unlock_root_password(&password, &mut UnlockThrottle::default(), 10_500)
-        .unwrap()
-        .lock();
-    upgraded
-        .unlock_root_password(&password, &mut throttle, 11_000)
-        .unwrap()
-        .lock();
-
-    let stronger = PasswordKdfParams {
-        memory_kib: CURRENT_MEMORY_KIB + 1,
-        iterations: CURRENT_ITERATIONS + 1,
-        parallelism: CURRENT_PARALLELISM + 1,
-    };
-    assert!(!stronger.requires_upgrade());
-    assert_eq!(stronger.upgrade_target(), stronger);
-
     let invalid = PasswordKdfParams {
         memory_kib: MAX_MEMORY_KIB + 1,
         iterations: 1,
@@ -1161,7 +1124,7 @@ async fn real_macos_keychain_round_trip() {
     result.unwrap();
 }
 
-fn legacy_root_record(password: &VaultPassword, entropy: &mut impl EntropySource) -> VaultRecord {
+fn low_cost_root_record(password: &VaultPassword, entropy: &mut impl EntropySource) -> VaultRecord {
     let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
     let account_id = mnemonic.derive_root_signing_key().unwrap().account_id();
     let plaintext = encode_root_payload(&mnemonic).unwrap();

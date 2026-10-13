@@ -972,30 +972,17 @@ mod tests {
         assert_eq!(note.body.document_kind, DocumentKind::NOTE);
         assert_eq!((note.body.partition, note.body.generation), (u32::MAX, 7));
 
-        let activity = AccountDocumentDescriptor::activity(account_id, 2026, 7).unwrap();
-        assert_eq!(activity.body.document_kind, DocumentKind::ACTIVITY);
-        assert_eq!(
-            (activity.body.partition, activity.body.generation),
-            (202607, 1)
-        );
-        let rotated =
-            AccountDocumentDescriptor::activity_generation(account_id, 2026, 7, 2).unwrap();
-        assert_eq!(
-            (rotated.body.partition, rotated.body.generation),
-            (202607, 2)
-        );
-        for (year, month) in [(1999, 12), (2026, 0), (2026, 13), (10000, 1)] {
-            assert!(matches!(
-                AccountDocumentDescriptor::activity(account_id, year, month),
-                Err(DocumentError::InvalidActivityPartition)
-            ));
-        }
+        // Retired activity documents (P-ACCOUNT-LOG AL2) are refused.
+        let mut activity = note.body.clone();
+        activity.document_kind = DocumentKind::ACTIVITY;
+        activity.partition = 202607;
+        activity.generation = 1;
         assert!(matches!(
-            AccountDocumentDescriptor::note(account_id, 1, 0),
+            AccountDocumentDescriptor::new(account_id, activity),
             Err(DocumentError::InvalidDescriptor)
         ));
         assert!(matches!(
-            AccountDocumentDescriptor::activity_generation(account_id, 2026, 7, 0),
+            AccountDocumentDescriptor::note(account_id, 1, 0),
             Err(DocumentError::InvalidDescriptor)
         ));
 

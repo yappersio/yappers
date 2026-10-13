@@ -60,9 +60,8 @@ use hub_store::{
     DocumentSnapshot, PeerSyncKey, PeerSyncStateSnapshot, RelationshipDocumentDescriptor, Store,
 };
 use hub_viewbase::{
-    ExternalContactEvidenceCatalog, ManifestCatalog, RelationshipLaneInput,
-    RelationshipLaneQuarantine, RelationshipLaneSelector, reduce_relationship_lane,
-    validate_complete_governance,
+    ManifestCatalog, RelationshipLaneInput, RelationshipLaneQuarantine, RelationshipLaneSelector,
+    reduce_relationship_lane, validate_complete_governance,
 };
 use tempfile::TempDir;
 use tokio::time::timeout;
@@ -1415,7 +1414,6 @@ async fn concurrent_signed_space_directory_converges_across_account_devices() {
         .rebuild_account(
             fixture.descriptor.account_id,
             std::slice::from_ref(&fixture.descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
         )
         .expect("rebuild A");
     let reduction_b = fixture
@@ -1423,7 +1421,6 @@ async fn concurrent_signed_space_directory_converges_across_account_devices() {
         .rebuild_account(
             fixture.descriptor.account_id,
             std::slice::from_ref(&fixture.descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
         )
         .expect("rebuild B");
     assert_eq!(
@@ -1558,12 +1555,8 @@ fn install_accounts(
             .governance()
             .append(&authorize_b, &first)
             .expect("persist B authorization");
-        app.rebuild_account(
-            account_id,
-            std::slice::from_ref(&descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
-        )
-        .expect("install account authority");
+        app.rebuild_account(account_id, std::slice::from_ref(&descriptor.body))
+            .expect("install account authority");
     }
     (app_a, app_b, descriptor, manifest_id)
 }

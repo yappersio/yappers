@@ -185,13 +185,12 @@ impl HubApp {
         };
 
         let profile = checkpoint.snapshot.id_body.profile.as_ref().map(|profile| {
-            let has_avatar = profile.small_avatar.is_some()
-                || self
-                    .profile_avatar_reference_for_operation(account_id, profile.operation_id)
-                    .ok()
-                    .flatten()
-                    .flatten()
-                    .is_some();
+            let has_avatar = self
+                .profile_avatar_reference_for_operation(account_id, profile.operation_id)
+                .ok()
+                .flatten()
+                .flatten()
+                .is_some();
             account_profile(
                 profile,
                 self.projected_banner(account_id, profile),
@@ -316,7 +315,7 @@ fn account_peer_profile(snapshot: hub_store::ProfileCacheSnapshot) -> AccountPee
             .status
             .as_ref()
             .map(|value| value.as_str().to_owned()),
-        has_avatar: profile.small_avatar.is_some() || profile.ext.small_avatar_ref.is_some(),
+        has_avatar: profile.ext.small_avatar_ref.is_some(),
         banner: profile
             .ext
             .banner

@@ -132,6 +132,7 @@ pub const ALPN_FRIEND_PACKET: &[u8] = b"/hub/friend-packet/1";
 pub const ALPN_DEVICE_SYNC: &[u8] = b"/hub/device-sync/1";
 pub const ALPN_PAIRING: &[u8] = b"/hub/pairing/1";
 pub const ALPN_MAILBOX: &[u8] = b"/hub/mailbox/1";
+/// Reserved ALPN of the retired unpaged account recovery: never served, never reused.
 pub const ALPN_ACCOUNT_RECOVERY: &[u8] = b"/hub/account-recovery/1";
 pub const ALPN_ACCOUNT_RECOVERY_PAGED: &[u8] = b"/hub/account-recovery/2";
 pub const ALPN_FRIEND_RECOVERY: &[u8] = b"/hub/friend-recovery/1";

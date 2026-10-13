@@ -1,18 +1,13 @@
-//! P-ACCOUNT-LOG checkpoints: generation-one AL5-lite and AL6 account-core rotation.
+//! P-ACCOUNT-LOG AL6 checkpoints: account-core rotation.
 //!
 //! A signed `ACCOUNT_CHECKPOINT` names a covered head for every source selector its author held.
-//! For generation one, at or below a covered head the only operations a store may lack are pruned activity
-//! operations: kinds 10 and 11 without causal parents, which carry no state and no causal edge.
-//! Every other accepted operation at or below the covered heads is current, and the checkpoint
-//! pins those by count and digest. A store that holds them all checks the digest; for the pruned
-//! rest it trusts the signature of a current sibling (D8), as it does for DM history copies.
+//! Of the valid checkpoints the one of the highest account-core generation wins, then the one with
+//! the largest covered sequence sum, ties broken by operation id. Source reduction then links every
+//! covered selector over its pruned operations, and the folds walk the same ancestry with and
+//! without them.
 //!
-//! Of the valid checkpoints the one with the largest covered sequence sum wins, ties broken by
-//! operation id; one that dominates another always has the larger sum. Source reduction then
-//! links every covered selector over its pruned operations, and the folds walk the same
-//! ancestry with and without them.
-//!
-//! A rotating checkpoint (AL6) is the first operation of account-core generation two or more.
+//! A rotating checkpoint is the first operation of account-core generation two or more; a
+//! checkpoint in generation one (the retired AL5-lite activity checkpoint) is never applied.
 //! That container carries the original signed current operations (B1); its count and digest pin
 //! exactly the carried operations at or below the covered heads, the checkpoint excluded. It is
 //! authoritative while its own source accepts it, like any operation a device signed before a
@@ -48,38 +43,6 @@ use crate::{
 /// A source selector: device and device generation.
 pub type SourceSelectorKey = (DeviceId, u32);
 
-/// Whether `operation` is a retired activity operation a checkpoint lets stores prune: an
-/// account-domain operation of kind 10 or 11 (P-ACCOUNT-LOG AL2) without causal parents. The
-/// kinds are unknown to this build, so the payload prefix is read directly.
-#[must_use]
-pub fn is_prunable_activity_operation(operation: &SignedOp) -> bool {
-    let body = &operation.unsigned.id_body;
-    if body.carrier_kind != DeviceOperationKind::DOMAIN_OPERATION || body.schema_version != 1 {
-        return false;
-    }
-    let Some((version, rest)) = read_varint(body.payload.as_slice()) else {
-        return false;
-    };
-    let Some((kind, rest)) = read_varint(rest) else {
-        return false;
-    };
-    let Some((causal_parents, _)) = read_varint(rest) else {
-        return false;
-    };
-    version == u64::from(WireVersion::CODE) && matches!(kind, 10 | 11) && causal_parents == 0
-}
-
-fn read_varint(bytes: &[u8]) -> Option<(u64, &[u8])> {
-    let mut value = 0_u64;
-    for (index, byte) in bytes.iter().enumerate().take(10) {
-        value |= u64::from(byte & 0x7f) << (7 * index);
-        if byte & 0x80 == 0 {
-            return Some((value, &bytes[index + 1..]));
-        }
-    }
-    None
-}
-
 /// The checkpoint a reduction applied: the winning valid one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppliedAccountCheckpoint {
@@ -88,7 +51,7 @@ pub struct AppliedAccountCheckpoint {
     selector: SourceSelectorKey,
     checkpoint: AccountCheckpoint,
     core_generation: u32,
-    current: Option<BTreeSet<OperationId>>,
+    current: BTreeSet<OperationId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,15 +137,15 @@ impl AppliedAccountCheckpoint {
     pub fn core_generation(&self) -> u32 {
         self.core_generation
     }
-    pub fn rotating_current_ids(&self) -> Option<&BTreeSet<OperationId>> {
-        self.current.as_ref()
+    pub fn rotating_current_ids(&self) -> &BTreeSet<OperationId> {
+        &self.current
     }
     pub fn classify(
         &self,
         operation: &SignedOp,
         documents: &DocumentCatalog,
     ) -> Option<RotationOperationClass> {
-        let current = self.current.as_ref()?;
+        let current = &self.current;
         let body = &operation.unsigned.id_body;
         let descriptor = documents.descriptor(body.document_id)?;
         if body.account_id != self.account_id
@@ -230,16 +193,12 @@ impl AppliedAccountCheckpoint {
         &self.checkpoint
     }
 
-    /// Whether a store may prune `operation`: a retired activity operation at or below its
-    /// selector's covered head for generation one; a covered superseded op for a rotation.
+    /// Whether a store may prune `operation`: a covered operation the rotation superseded.
     #[must_use]
     pub fn prunes(&self, operation: &SignedOp) -> bool {
         let body = &operation.unsigned.id_body;
         body.account_id == self.account_id
-            && (self.current.as_ref().map_or_else(
-                || is_prunable_activity_operation(operation),
-                |current| !current.contains(&operation.unsigned.operation_id),
-            ))
+            && !self.current.contains(&operation.unsigned.operation_id)
             && self
                 .checkpoint
                 .covered_head(body.author_device_id, body.author_device_generation)
@@ -282,33 +241,10 @@ impl AccountSourceReductions {
     }
 }
 
-/// How many accepted activity operations of `sources` their covered heads leave out: what a new
-/// checkpoint would let every store prune.
-#[must_use]
-pub fn uncovered_activity_operations(sources: &[SourceReduction]) -> usize {
-    sources
-        .iter()
-        .map(|reduction| {
-            reduction
-                .accepted()
-                .iter()
-                .filter(|accepted| {
-                    let operation = accepted.operation();
-                    is_prunable_activity_operation(operation)
-                        && reduction.covered().is_none_or(|head| {
-                            operation.unsigned.id_body.source_seq > head.source_seq
-                        })
-                })
-                .count()
-        })
-        .sum()
-}
-
-/// The checkpoint a device holding `sources` under `applied` authors: every selector it holds is
-/// covered at its head, and every accepted operation that is not prunable is current. `None`
-/// when no selector has a head, or the selectors exceed what one checkpoint covers.
-#[must_use]
-pub fn prepare_account_checkpoint(
+/// The covered heads of the checkpoint a device holding `sources` under `applied` authors: every
+/// selector it holds is covered at its head. `None` when no selector has a head, or the selectors
+/// exceed what one checkpoint covers. The caller pins the rotation's current set.
+fn prepare_account_checkpoint(
     applied: Option<&AppliedAccountCheckpoint>,
     sources: &[SourceReduction],
 ) -> Option<AccountCheckpoint> {
@@ -339,9 +275,7 @@ pub fn prepare_account_checkpoint(
             reduction
                 .accepted()
                 .iter()
-                .map(|accepted| accepted.operation())
-                .filter(|operation| !is_prunable_activity_operation(operation))
-                .map(|operation| operation.unsigned.operation_id),
+                .map(|accepted| accepted.operation().unsigned.operation_id),
         );
     }
     if covered.is_empty() {
@@ -406,7 +340,6 @@ fn rotating_current_set_from_operations<'a>(
         let kind = payload.operation_kind;
         if kind == AccountOperationKind::PROFILE_SET
             || kind == AccountOperationKind::ACCOUNT_CHECKPOINT
-            || matches!(kind.code(), 10 | 11)
         {
             continue;
         }
@@ -484,7 +417,7 @@ pub fn prepare_rotating_account_checkpoint(
 
 /// What a rotation would retire now (D4): the accepted account-core operations above the applied
 /// rotating checkpoint's covered heads, or all of them without one, that `current` leaves out,
-/// counted with their canonical bytes. Retired activity lives outside the core and is not counted.
+/// counted with their canonical bytes.
 #[must_use]
 pub fn rotation_backlog(
     applied: Option<&AppliedAccountCheckpoint>,
@@ -736,7 +669,9 @@ fn reduce_account_sources_inner(
     rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
 ) -> AccountSourceReductions {
     let mut diagnostics = Vec::new();
-    let mut candidates = checkpoint_candidates(account_id, chains, documents);
+    let mut candidates = documents.map_or_else(Vec::new, |documents| {
+        checkpoint_candidates(account_id, chains, documents)
+    });
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.rank()));
     for candidate in candidates {
         let reductions = reduce_chains(
@@ -747,27 +682,20 @@ fn reduce_account_sources_inner(
             Some(&candidate.checkpoint),
             signatures,
         );
-        let carried = if candidate.core_generation >= 2 {
-            let Some(rotation) = rotations
-                .get(&candidate.core_generation)
-                .filter(|rotation| {
-                    rotation.generation == candidate.core_generation
-                        && rotation.operations.contains(&candidate.operation_id)
-                })
-            else {
-                diagnostics.push(RotationDiagnostic::MissingCarriedSet {
-                    checkpoint: candidate.operation_id,
-                });
-                continue;
-            };
-            Some(&rotation.carried)
-        } else {
-            None
+        let Some(rotation) = rotations
+            .get(&candidate.core_generation)
+            .filter(|rotation| {
+                rotation.generation == candidate.core_generation
+                    && rotation.operations.contains(&candidate.operation_id)
+            })
+        else {
+            diagnostics.push(RotationDiagnostic::MissingCarriedSet {
+                checkpoint: candidate.operation_id,
+            });
+            continue;
         };
-        if let Some(mut current) = candidate_holds(&candidate, &reductions, carried) {
-            if candidate.core_generation >= 2
-                && let Some(documents) = documents
-            {
+        if let Some(mut current) = candidate_holds(&candidate, &reductions, &rotation.carried) {
+            if let Some(documents) = documents {
                 let complete = candidate.checkpoint.covered.as_slice().iter().all(|head| {
                     reductions
                         .get(&(head.device_id, head.device_generation))
@@ -805,12 +733,10 @@ fn reduce_account_sources_inner(
                         accepted.iter().copied(),
                         documents,
                     );
-                    if let Ok(profile) = crate::profile::reduce_profile_with_external_causal(
+                    if let Ok(profile) = crate::profile::reduce_profile_with_causal(
                         account_id,
                         &decoded.decoded,
-                        &[],
                         &decoded.causal_nodes,
-                        &[],
                     ) {
                         let recomputed = rotating_current_set_from_operations(
                             accepted.iter().map(|accepted| accepted.operation()),
@@ -835,17 +761,15 @@ fn reduce_account_sources_inner(
                     selector: candidate.selector,
                     checkpoint: candidate.checkpoint,
                     core_generation: candidate.core_generation,
-                    current: (candidate.core_generation >= 2).then_some(current),
+                    current,
                 }),
                 reductions,
                 diagnostics,
             };
         }
-        if candidate.core_generation >= 2 {
-            diagnostics.push(RotationDiagnostic::MissingCarriedSet {
-                checkpoint: candidate.operation_id,
-            });
-        }
+        diagnostics.push(RotationDiagnostic::MissingCarriedSet {
+            checkpoint: candidate.operation_id,
+        });
     }
     AccountSourceReductions {
         checkpoint: None,
@@ -854,10 +778,12 @@ fn reduce_account_sources_inner(
     }
 }
 
+/// The rotating checkpoints of `chains`: account checkpoints placed in an account core of
+/// generation two or more. One in generation one is never a candidate.
 fn checkpoint_candidates(
     account_id: AccountId,
     chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
-    documents: Option<&DocumentCatalog>,
+    documents: &DocumentCatalog,
 ) -> Vec<Candidate> {
     let mut candidates = BTreeMap::new();
     for (selector, operations) in chains {
@@ -883,30 +809,18 @@ fn checkpoint_candidates(
             else {
                 continue;
             };
-            let generation = if let Some(documents) = documents {
-                let Some(descriptor) = documents.descriptor(body.document_id) else {
-                    continue;
-                };
-                if documents.account_id() != account_id
-                    || descriptor.document_kind != DocumentKind::ACCOUNT_CORE
-                    || descriptor.partition != 0
-                    || descriptor.generation == 0
-                    || descriptor.scope_id != body.scope_id
-                {
-                    continue;
-                }
-                descriptor.generation
-            } else {
-                let Ok(descriptor) = AccountDocumentDescriptor::account_core(account_id) else {
-                    continue;
-                };
-                if descriptor.document_id != body.document_id
-                    || descriptor.body.scope_id != body.scope_id
-                {
-                    continue;
-                }
-                1
+            let Some(descriptor) = documents.descriptor(body.document_id) else {
+                continue;
             };
+            if documents.account_id() != account_id
+                || descriptor.document_kind != DocumentKind::ACCOUNT_CORE
+                || descriptor.partition != 0
+                || descriptor.generation < 2
+                || descriptor.scope_id != body.scope_id
+            {
+                continue;
+            }
+            let generation = descriptor.generation;
             candidates
                 .entry(operation.unsigned.operation_id)
                 .or_insert(Candidate {
@@ -967,7 +881,7 @@ fn reduce_chains(
 fn candidate_holds(
     candidate: &Candidate,
     reductions: &BTreeMap<SourceSelectorKey, Result<SourceReduction, SourceReduceError>>,
-    carried: Option<&BTreeMap<OperationId, (SourceSelectorKey, u64)>>,
+    carried: &BTreeMap<OperationId, (SourceSelectorKey, u64)>,
 ) -> Option<BTreeSet<OperationId>> {
     let Some(Ok(own)) = reductions.get(&candidate.selector) else {
         return None;
@@ -992,20 +906,10 @@ fn candidate_holds(
                 .accepted()
                 .iter()
                 .map(|accepted| accepted.operation())
-                .filter(|operation| {
-                    operation.unsigned.id_body.source_seq <= head.source_seq
-                        && !is_prunable_activity_operation(operation)
-                })
+                .filter(|operation| operation.unsigned.id_body.source_seq <= head.source_seq)
                 .map(|operation| operation.unsigned.operation_id),
         );
     }
-    let Some(carried) = carried else {
-        return (u64::try_from(current.len())
-            .is_ok_and(|count| count == candidate.checkpoint.current_count)
-            && derive_account_checkpoint_current_digest(&current)
-                == candidate.checkpoint.current_digest)
-            .then_some(current);
-    };
     // The checkpoint pins exactly the operations its container carries at or below its covered
     // heads. One that a revocation froze out of its source leaves the current set (D6); any
     // other that its source does not accept makes the checkpoint wait.

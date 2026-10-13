@@ -3,10 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use hub_core::{
     codec::decode_canonical_body,
     domain::{
-        AccountCheckpoint, AccountContactBlocked, AccountContactUnblocked, AccountOperationPayload,
-        AccountRequestExpired, AccountRequestIgnored, ContactAccepted, ContactRemoved,
-        ContactRequested, DeviceFeatures, ProfileSet, RequestWithdrawn, SpaceDirectoryJoined,
-        SpaceDirectoryLeft,
+        AccountCheckpoint, AccountOperationPayload, DeviceFeatures, ProfileSet,
+        SpaceDirectoryJoined, SpaceDirectoryLeft,
     },
     governance::{DocumentIdBody, ScopeIdBody, derive_document_id, derive_scope_id},
     ids::{AccountId, DeviceId, DocumentId, OperationId, ScopeId},
@@ -155,14 +153,6 @@ pub enum DocumentCatalogError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DecodedDomainBody {
     ProfileSet(ProfileSet),
-    ContactRequested(ContactRequested),
-    ContactAccepted(ContactAccepted),
-    RequestIgnored(AccountRequestIgnored),
-    ContactBlocked(AccountContactBlocked),
-    ContactUnblocked(AccountContactUnblocked),
-    RequestWithdrawn(RequestWithdrawn),
-    RequestExpired(AccountRequestExpired),
-    ContactRemoved(ContactRemoved),
     SpaceDirectoryJoined(SpaceDirectoryJoined),
     SpaceDirectoryLeft(SpaceDirectoryLeft),
     AccountCheckpoint(AccountCheckpoint),
@@ -487,22 +477,6 @@ fn decode_one(
     let bytes = payload.operation_body.as_slice();
     let body = if payload.operation_kind == AccountOperationKind::PROFILE_SET {
         DecodedDomainBody::ProfileSet(decode_selected(bytes)?)
-    } else if payload.operation_kind == AccountOperationKind::CONTACT_REQUESTED {
-        DecodedDomainBody::ContactRequested(decode_selected(bytes)?)
-    } else if payload.operation_kind == AccountOperationKind::CONTACT_ACCEPTED {
-        DecodedDomainBody::ContactAccepted(decode_selected(bytes)?)
-    } else if payload.operation_kind == AccountOperationKind::REQUEST_IGNORED {
-        DecodedDomainBody::RequestIgnored(decode_selected(bytes)?)
-    } else if payload.operation_kind == AccountOperationKind::CONTACT_BLOCKED {
-        DecodedDomainBody::ContactBlocked(decode_selected(bytes)?)
-    } else if payload.operation_kind == AccountOperationKind::CONTACT_UNBLOCKED {
-        DecodedDomainBody::ContactUnblocked(decode_selected(bytes)?)
-    } else if payload.operation_kind == AccountOperationKind::REQUEST_WITHDRAWN {
-        DecodedDomainBody::RequestWithdrawn(decode_selected(bytes)?)
-    } else if payload.operation_kind == AccountOperationKind::REQUEST_EXPIRED {
-        DecodedDomainBody::RequestExpired(decode_selected(bytes)?)
-    } else if payload.operation_kind == AccountOperationKind::CONTACT_REMOVED {
-        DecodedDomainBody::ContactRemoved(decode_selected(bytes)?)
     } else if payload.operation_kind == AccountOperationKind::SPACE_DIRECTORY_JOINED {
         DecodedDomainBody::SpaceDirectoryJoined(decode_selected(bytes)?)
     } else if payload.operation_kind == AccountOperationKind::SPACE_DIRECTORY_LEFT {
@@ -660,7 +634,6 @@ mod tests {
             display_name: BoundedString::new("alice".to_owned()).unwrap(),
             about: None,
             status: None,
-            small_avatar: None,
             banner: None,
             ext: Default::default(),
         }
@@ -739,8 +712,8 @@ mod tests {
 
     #[test]
     fn retired_activity_kinds_fold_into_nothing() {
-        let activity = descriptor_with_generation(DocumentKind::ACTIVITY, 202607, 7);
-        let document_id = derive_document_id(&activity).unwrap();
+        let core = descriptor_with_generation(DocumentKind::ACCOUNT_CORE, 0, 1);
+        let document_id = derive_document_id(&core).unwrap();
         // Kinds 10 and 11, the retired signed packet activity and its retention checkpoint.
         let retired: Vec<_> = [10, 11]
             .into_iter()
@@ -757,7 +730,7 @@ mod tests {
         let result = decode_domain_operations(
             account(),
             &retired,
-            &DocumentCatalog::new(account(), std::slice::from_ref(&activity)).unwrap(),
+            &DocumentCatalog::new(account(), std::slice::from_ref(&core)).unwrap(),
         );
         assert!(result.decoded.is_empty());
         assert_eq!(result.causal_nodes.len(), 2);

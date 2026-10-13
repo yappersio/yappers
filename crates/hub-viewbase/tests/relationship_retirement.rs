@@ -32,8 +32,8 @@ use hub_core::{
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_viewbase::{
-    AccountReducerInput, CompleteGovernance, DocumentCatalog, ExternalContactEvidenceCatalog,
-    ManifestCatalog, PrivateRelationshipPolicyBufferReason, PrivateRelationshipPolicyInput,
+    AccountReducerInput, CompleteGovernance, DocumentCatalog, ManifestCatalog,
+    PrivateRelationshipPolicyBufferReason, PrivateRelationshipPolicyInput,
     PrivateRelationshipPolicyReduction, PrivateRelationshipPolicyRejectionReason,
     RelationshipDirectionInput, RelationshipDirectionReduction, RelationshipLaneInput,
     RelationshipLaneSelector, RelationshipPairInput, RelationshipPairReduction,
@@ -790,14 +790,12 @@ fn retirement_maps_survive_build_and_checkpoint_without_changing_legacy_bytes() 
     let policies_with = policies(&local, &ended, std::slice::from_ref(&retire));
     let policies_without = policies(&local, &ended, &[]);
     let documents = DocumentCatalog::new(local.account, &[]).unwrap();
-    let external = ExternalContactEvidenceCatalog::empty();
     let sources = [local.sources(std::slice::from_ref(&retire))];
     let base = reduce_account(AccountReducerInput {
         account_id: local.account,
         governance: &local.governance,
         sources: &sources,
         documents: &documents,
-        external_contacts: &external,
     })
     .unwrap();
     let with = build_account_view(

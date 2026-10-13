@@ -39,7 +39,7 @@ use hub_net::{
 };
 use hub_room::AcceptedRoomAccountAuthority;
 use hub_store::{LocalIdentity, VaultKey};
-use hub_viewbase::{ExternalContactEvidenceCatalog, ManifestCatalog, validate_complete_governance};
+use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use tokio::io::AsyncRead;
 
 use crate::{
@@ -1120,7 +1120,7 @@ fn authorize_device(account: &TestAccount, device: &DeviceKeyBundle) {
         .expect("append authorization");
     account
         .app
-        .rebuild_account(account_id, &[], &ExternalContactEvidenceCatalog::empty())
+        .rebuild_account(account_id, &[])
         .expect("rebuild account");
     account
         .app

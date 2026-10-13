@@ -440,7 +440,7 @@ mod tests {
     use hub_core::{
         domain::ProfileDisplayName,
         ids::{DeviceId, ManifestId},
-        room_member_profile_card::{MemberCardExt, MemberFriendCode},
+        room_member_profile_card::MemberCardExt,
         wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
     };
 
@@ -461,7 +461,6 @@ mod tests {
                 profile_revision: revision,
                 display_name: ProfileDisplayName::new(name.to_owned()).unwrap(),
                 issued_at_ms: 1_790_000_000_000,
-                retired_friend_code: None,
                 ext: MemberCardExt::default(),
             },
             device_signature: Ed25519Signature::from_bytes([9; 64]),
@@ -721,8 +720,7 @@ mod tests {
     }
 
     /// A card of the same revision never replaces the row, issued later or
-    /// not, with or without an older build's friend code in its retired slot
-    /// (R-FRIEND-1), so re-greetings never ripple through a Space.
+    /// not, so re-greetings never ripple through a Space.
     #[test]
     fn a_card_of_the_same_revision_never_supersedes() {
         let temp = tempfile::tempdir().unwrap();
@@ -732,17 +730,12 @@ mod tests {
             store.put_room_scoped_member_profile(&held).unwrap(),
             RoomScopedMemberProfilePut::Stored
         );
-        let reissued = |issued_at_ms: u64, code: Option<&[u8; 10]>| {
+        let reissued = |issued_at_ms: u64| {
             let mut card = card(1, 3, 2, "Ada");
-            card.unsigned.retired_friend_code = code.and_then(|code| MemberFriendCode::new(*code));
             card.unsigned.issued_at_ms = issued_at_ms;
             card
         };
-        for unchanged in [
-            reissued(1_790_000_002_000, None),
-            reissued(1_790_000_003_000, Some(b"7K2P9QXMAB")),
-            reissued(1_789_999_999_000, Some(b"4XH2K9MQ7R")),
-        ] {
+        for unchanged in [reissued(1_790_000_002_000), reissued(1_789_999_999_000)] {
             assert_eq!(
                 store.put_room_scoped_member_profile(&unchanged).unwrap(),
                 RoomScopedMemberProfilePut::Unchanged

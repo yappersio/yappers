@@ -888,47 +888,6 @@ impl VaultRecord {
             .bind_opened_record(self)
     }
 
-    #[must_use]
-    pub fn password_upgrade_required(&self) -> bool {
-        match &self.protector {
-            ProtectorRecord::PasswordArgon2id { params, .. } => params.requires_upgrade(),
-            ProtectorRecord::WindowsUserDpapi { .. }
-            | ProtectorRecord::LinuxSecretService { .. }
-            | ProtectorRecord::MacOsUserKeychain { .. }
-            | ProtectorRecord::AndroidKeystore { .. } => false,
-        }
-    }
-
-    pub fn upgrade_password(
-        &self,
-        password: &VaultPassword,
-        throttle: &mut UnlockThrottle,
-        now_ms: u64,
-        entropy: &mut impl EntropySource,
-    ) -> Result<Option<Self>, VaultError> {
-        if !self.password_upgrade_required() {
-            return Ok(None);
-        }
-        let ProtectorRecord::PasswordArgon2id { params, .. } = &self.protector else {
-            return Err(VaultError::ProtectorMismatch);
-        };
-        let plaintext = self.unlock_password_raw(password, throttle, now_ms)?;
-        if validate_plaintext(self.kind, self.account_id, &plaintext).is_err() {
-            throttle.record_failure(now_ms);
-            return Err(VaultError::UnlockFailed);
-        }
-        throttle.reset();
-        Self::seal_password_raw(
-            self.kind,
-            self.account_id,
-            &plaintext,
-            password,
-            params.upgrade_target(),
-            entropy,
-        )
-        .map(Some)
-    }
-
     fn require_kind(&self, expected: VaultRecordKind) -> Result<(), VaultError> {
         self.validate()?;
         if self.kind == expected {

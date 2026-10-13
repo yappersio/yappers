@@ -886,13 +886,11 @@ impl Fixture {
         let local_governance =
             validate_complete_governance(candidate.account_id(), candidate.governance()).unwrap();
         let documents = DocumentCatalog::new(candidate.account_id(), &[]).unwrap();
-        let external_contacts = ExternalContactEvidenceCatalog::empty();
         let base = reduce_account(AccountReducerInput {
             account_id: candidate.account_id(),
             governance: &local_governance,
             sources: &[],
             documents: &documents,
-            external_contacts: &external_contacts,
         })
         .unwrap();
 

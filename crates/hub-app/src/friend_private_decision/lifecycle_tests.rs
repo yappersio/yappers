@@ -36,7 +36,7 @@ use hub_net::{
     HubProtocolHandler, HubRouterBuilder, IrohEndpoint, IrohSecretKey,
 };
 use hub_store::{InitialIdentity, OutboxDelivery, OutboxState, SourceSelector};
-use hub_viewbase::{ExternalContactEvidenceCatalog, ManifestCatalog, validate_complete_governance};
+use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::protocol::Router;
 use tokio::{sync::oneshot, task::JoinHandle};
 
@@ -1118,12 +1118,8 @@ fn install_initial_account(
     }
     install_manifest(app, account);
     let descriptor = AccountDocumentDescriptor::account_core(account.account_id()).unwrap();
-    app.rebuild_account(
-        account.account_id(),
-        std::slice::from_ref(&descriptor.body),
-        &ExternalContactEvidenceCatalog::empty(),
-    )
-    .unwrap();
+    app.rebuild_account(account.account_id(), std::slice::from_ref(&descriptor.body))
+        .unwrap();
     app.rebuild_account_view(account.account_id()).unwrap();
 }
 
@@ -1141,12 +1137,8 @@ fn install_replica_account(
             .unwrap();
     }
     install_manifest(app, account);
-    app.rebuild_account(
-        account.account_id(),
-        std::slice::from_ref(&descriptor.body),
-        &ExternalContactEvidenceCatalog::empty(),
-    )
-    .unwrap();
+    app.rebuild_account(account.account_id(), std::slice::from_ref(&descriptor.body))
+        .unwrap();
     app.rebuild_account_view(account.account_id()).unwrap();
 }
 

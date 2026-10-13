@@ -24,9 +24,8 @@ use hub_store::{
     DocumentDescriptor, RelationshipDocumentDescriptor, SourceSelector, Store, VaultKey,
 };
 use hub_viewbase::{
-    ExternalContactEvidenceCatalog, ManifestCatalog, RelationshipDocument, RelationshipLaneInput,
-    RelationshipLaneQuarantine, RelationshipLaneSelector, reduce_relationship_lane,
-    validate_complete_governance,
+    ManifestCatalog, RelationshipDocument, RelationshipLaneInput, RelationshipLaneQuarantine,
+    RelationshipLaneSelector, reduce_relationship_lane, validate_complete_governance,
 };
 
 use super::*;
@@ -111,8 +110,7 @@ fn revoke_empty_generation(pending: bool) {
             &catalog.validated_manifest(manifest.manifest_id).unwrap(),
         )
         .unwrap();
-    app.rebuild_account(account_id, &[], &ExternalContactEvidenceCatalog::empty())
-        .unwrap();
+    app.rebuild_account(account_id, &[]).unwrap();
     app.rebuild_account_view(account_id).unwrap();
 
     let local = initialized.identity();
@@ -215,8 +213,7 @@ fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
             &catalog.validated_manifest(manifest.manifest_id).unwrap(),
         )
         .unwrap();
-    app.rebuild_account(account_id, &[], &ExternalContactEvidenceCatalog::empty())
-        .unwrap();
+    app.rebuild_account(account_id, &[]).unwrap();
     app.rebuild_account_view(account_id).unwrap();
 
     let stale = app
@@ -234,7 +231,6 @@ fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
         display_name: BoundedString::new("target-current".to_owned()).unwrap(),
         about: None,
         status: None,
-        small_avatar: None,
         banner: None,
         ext: Default::default(),
     };
@@ -307,12 +303,8 @@ fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
             .frontier(),
         before_stale.frontier()
     );
-    app.rebuild_account(
-        account_id,
-        std::slice::from_ref(&descriptor.body),
-        &ExternalContactEvidenceCatalog::empty(),
-    )
-    .unwrap();
+    app.rebuild_account(account_id, std::slice::from_ref(&descriptor.body))
+        .unwrap();
     app.rebuild_account_view(account_id).unwrap();
 
     let governance_before_reopen = load_current_governance(app.store(), account_id).unwrap();
@@ -512,8 +504,7 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
             &[RelationshipDocumentRecord::relationship_event(&event).unwrap()],
         )
         .unwrap();
-    app.rebuild_account(account_id, &[], &ExternalContactEvidenceCatalog::empty())
-        .unwrap();
+    app.rebuild_account(account_id, &[]).unwrap();
     app.rebuild_account_view(account_id).unwrap();
 
     let prepared = app

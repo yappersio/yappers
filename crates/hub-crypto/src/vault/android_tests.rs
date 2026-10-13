@@ -122,7 +122,6 @@ async fn android_root_device_roundtrip_preserves_journal_record() {
         account
     );
     assert_eq!(root.protector_kind(), VaultProtectorKind::AndroidKeystore);
-    assert!(!root.password_upgrade_required());
     let device = DeviceKeyBundle::generate(1, &mut Entropy(10)).unwrap();
     let endpoint = IrohEndpointSecret::from_bytes([8; 32]);
     let prepared = VaultRecord::prepare_device_android_with(

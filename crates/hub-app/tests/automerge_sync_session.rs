@@ -17,23 +17,16 @@ use hub_core::{
     device_sync::{AutomergeMessageBytes, SyncBudget},
     device_sync::{AutomergeSyncMessage, SyncOpen},
     document::SyncDocumentDescriptor,
-    domain::{
-        AccountOperationBody, AccountOperationPayload, ContactRequested, OperationCausalParents,
-    },
     governance::{
         DocumentIdBody, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOp, SignedOpUnsigned,
         derive_operation_id, derive_scope_id,
     },
-    ids::{AccountId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
-    wire::{
-        AccountOperationKind, DeviceOperationKind, DocumentKind, Ed25519Signature, WireVersion,
-    },
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
+    wire::{DeviceOperationKind, DocumentKind, Ed25519Signature, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::PeerSyncKey;
-use hub_viewbase::{
-    DomainOperationRejectionReason, ExternalContactEvidenceCatalog, validate_complete_governance,
-};
+use hub_viewbase::{DomainOperationRejectionReason, validate_complete_governance};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -183,12 +176,8 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                             .append(operation, &frontier)
                             .unwrap();
                     }
-                    app.rebuild_account(
-                        account,
-                        std::slice::from_ref(&descriptor.body),
-                        &ExternalContactEvidenceCatalog::empty(),
-                    )
-                    .unwrap();
+                    app.rebuild_account(account, std::slice::from_ref(&descriptor.body))
+                        .unwrap();
                     app.set_document_schema_cache_measurement_mode(cached);
                 }
                 let signed = r03_signed_history_operation(&devices[0], &descriptor, manifest_id);
@@ -554,12 +543,8 @@ async fn r03_actual_account_worker_wall_and_scheduler_measurement_audio_unmeasur
                 for operation in &governance {
                     heads = app.store().governance().append(operation, &heads).unwrap();
                 }
-                app.rebuild_account(
-                    account,
-                    std::slice::from_ref(&descriptor.body),
-                    &ExternalContactEvidenceCatalog::empty(),
-                )
-                .unwrap();
+                app.rebuild_account(account, std::slice::from_ref(&descriptor.body))
+                    .unwrap();
             }
             let signed = r03_signed_history_operation(&devices[0], &descriptor, manifest);
             devices[0].prove_locally_authored(&signed).unwrap();
@@ -785,15 +770,16 @@ fn r03_signed_history_operation(
         .unsigned
         .id_body;
     body.payload = BoundedBytes::new(
-        encode_canonical_body(&AccountOperationPayload {
+        encode_canonical_body(&hub_core::domain::AccountOperationPayload {
             version: WireVersion::new(),
-            operation_kind: AccountOperationKind::CONTACT_REQUESTED,
-            causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
-            operation_body: AccountOperationBody::new(
-                encode_canonical_body(&ContactRequested {
+            operation_kind: hub_core::wire::AccountOperationKind::SPACE_DIRECTORY_LEFT,
+            causal_parents: hub_core::domain::OperationCausalParents::new(Vec::new()).unwrap(),
+            operation_body: hub_core::domain::AccountOperationBody::new(
+                encode_canonical_body(&hub_core::domain::SpaceDirectoryLeft {
                     version: WireVersion::new(),
-                    request_id: FriendRequestId::from_bytes([45; 16]),
-                    peer_account: AccountId::from_bytes([44; 32]),
+                    room_id: hub_core::ids::RoomId::from_bytes([44; 32]),
+                    membership_operation_id: hub_core::ids::RoomOperationId::from_bytes([45; 32]),
+                    reason: hub_core::wire::SpaceDirectoryLeftReason::LEFT,
                     ext: Default::default(),
                 })
                 .unwrap(),
@@ -865,12 +851,8 @@ fn fixture(path_a: &std::path::Path, path_b: &std::path::Path) -> Fixture {
             .governance()
             .append(&authorize_b, &first)
             .unwrap();
-        app.rebuild_account(
-            account_id,
-            std::slice::from_ref(&descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
-        )
-        .unwrap();
+        app.rebuild_account(account_id, std::slice::from_ref(&descriptor.body))
+            .unwrap();
         app.rebuild_account_view(account_id).unwrap();
     }
     Fixture {
@@ -939,7 +921,6 @@ fn automerge_unsigned_op_has_no_effect() {
         .rebuild_account(
             fixture.descriptor.account_id,
             std::slice::from_ref(&fixture.descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
         )
         .unwrap();
 
@@ -1008,7 +989,6 @@ fn automerge_unsigned_op_has_no_effect() {
         .rebuild_account(
             fixture.descriptor.account_id,
             std::slice::from_ref(&fixture.descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
         )
         .unwrap();
     assert_eq!(
@@ -1054,12 +1034,8 @@ fn automerge_unsigned_op_has_no_effect() {
     let reopened_a = HubApp::open(Some(dir_a.path())).unwrap();
     let reopened_b = HubApp::open(Some(dir_b.path())).unwrap();
     for app in [&reopened_a, &reopened_b] {
-        app.rebuild_account(
-            account_id,
-            std::slice::from_ref(&descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
-        )
-        .unwrap();
+        app.rebuild_account(account_id, std::slice::from_ref(&descriptor.body))
+            .unwrap();
     }
     let context_a = reopened_a
         .authorize_sync_peer(
@@ -1128,7 +1104,6 @@ fn automerge_unsigned_op_has_no_effect() {
         .rebuild_account(
             descriptor.account_id,
             std::slice::from_ref(&descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
         )
         .unwrap();
     assert_eq!(
@@ -1179,7 +1154,6 @@ fn automerge_sync_limits_history_growth() {
         app.rebuild_account(
             fixture.descriptor.account_id,
             std::slice::from_ref(&fixture.descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
         )
         .unwrap();
     }
@@ -1243,13 +1217,12 @@ fn automerge_sync_limits_history_growth() {
 }
 
 #[test]
-fn note_partition_evidence_and_retired_activity_rebuild_one_cross_document_source_chain() {
+fn note_partition_evidence_rebuilds_one_cross_document_source_chain() {
     let dir_a = tempfile::tempdir().unwrap();
     let dir_b = tempfile::tempdir().unwrap();
     let fixture = fixture(dir_a.path(), dir_b.path());
     let note = AccountDocumentDescriptor::note(fixture.descriptor.account_id, 7, 1).unwrap();
-    let activity =
-        AccountDocumentDescriptor::activity(fixture.descriptor.account_id, 2026, 7).unwrap();
+    let activity = AccountDocumentDescriptor::note(fixture.descriptor.account_id, 8, 1).unwrap();
     let note_operation = opaque_operation(&fixture.device_b, &note, fixture.manifest_id, 1, None);
     let note_outcome = fixture
         .app_b
@@ -1265,12 +1238,12 @@ fn note_partition_evidence_and_retired_activity_rebuild_one_cross_document_sourc
             DocumentLimits::production(),
         )
         .unwrap();
-    let activity_operation = retired_activity_operation(
+    let activity_operation = opaque_operation(
         &fixture.device_b,
         &activity,
         fixture.manifest_id,
         2,
-        note_operation.unsigned.operation_id,
+        Some(note_operation.unsigned.operation_id),
     );
     fixture
         .app_b
@@ -1317,7 +1290,6 @@ fn note_partition_evidence_and_retired_activity_rebuild_one_cross_document_sourc
                 note.body.clone(),
                 activity.body.clone(),
             ],
-            &ExternalContactEvidenceCatalog::empty(),
         )
         .unwrap();
     let source_b = rebuilt
@@ -1325,7 +1297,7 @@ fn note_partition_evidence_and_retired_activity_rebuild_one_cross_document_sourc
         .iter()
         .find(|source| source.device_id() == fixture.device_b.device_id())
         .unwrap();
-    // The retired activity operation still links the chain, and folds into nothing.
+    // The second note's operation links the chain across documents; neither folds.
     assert_eq!(source_b.accepted().len(), 2);
     assert!(rebuilt.account.snapshot().id_body.profile.is_none());
     for operation_id in [
@@ -1829,7 +1801,6 @@ fn r03_warmed_schema_cache_never_reauthorizes_a_revoked_sync_peer() {
         .rebuild_account(
             fixture.descriptor.account_id,
             std::slice::from_ref(&fixture.descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
         )
         .unwrap();
     let work_before_rejection = fixture.app_a.document_schema_cache_work();
@@ -1976,7 +1947,6 @@ fn out_of_order_sync_change_persists_orphan_across_restart() {
         .rebuild_account(
             descriptor.account_id,
             std::slice::from_ref(&descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
         )
         .unwrap();
     let context = reopened
@@ -2315,52 +2285,6 @@ fn opaque_operation(
         carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version: 1,
         payload: BoundedBytes::new(vec![1]).unwrap(),
-    };
-    device
-        .sign_operation(SignedOpUnsigned {
-            version: WireVersion::new(),
-            operation_id: derive_operation_id(&id_body).unwrap(),
-            id_body,
-        })
-        .unwrap()
-}
-
-fn retired_activity_operation(
-    device: &DeviceKeyBundle,
-    descriptor: &AccountDocumentDescriptor,
-    manifest_id: ManifestId,
-    source_seq: u64,
-    previous_operation_id: OperationId,
-) -> SignedOp {
-    let body = ContactRequested {
-        version: WireVersion::new(),
-        request_id: FriendRequestId::from_bytes([45; 16]),
-        peer_account: AccountId::from_bytes([44; 32]),
-        ext: Default::default(),
-    };
-    let mut payload = encode_canonical_body(&AccountOperationPayload {
-        version: WireVersion::new(),
-        operation_kind: AccountOperationKind::CONTACT_REQUESTED,
-        causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
-        operation_body: AccountOperationBody::new(encode_canonical_body(&body).unwrap()).unwrap(),
-    })
-    .unwrap();
-    // Kind 10, the retired signed packet activity.
-    payload[1] = 10;
-    let id_body = OperationIdBody {
-        version: WireVersion::new(),
-        account_id: descriptor.account_id,
-        scope_id: descriptor.body.scope_id,
-        document_id: descriptor.document_id,
-        author_device_id: device.device_id(),
-        author_device_generation: device.generation(),
-        author_manifest_id: manifest_id,
-        source_seq,
-        previous_operation_id: Some(previous_operation_id),
-        created_at_ms: 1_782_864_000_000 + source_seq,
-        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
-        schema_version: 1,
-        payload: BoundedBytes::new(payload).unwrap(),
     };
     device
         .sign_operation(SignedOpUnsigned {

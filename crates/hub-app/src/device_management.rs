@@ -437,11 +437,7 @@ impl<'app> DeviceManagementUseCases<'app> {
 
         let account_rebuild_failed = self
             .app
-            .rebuild_account(
-                prepared.account_id,
-                &prepared.account_documents,
-                &hub_viewbase::ExternalContactEvidenceCatalog::empty(),
-            )
+            .rebuild_account(prepared.account_id, &prepared.account_documents)
             .is_err();
         let view_rebuild_failed = self.app.rebuild_account_view(prepared.account_id).is_err();
         let authority_rebuild_failed = self

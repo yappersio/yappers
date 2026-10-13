@@ -48,7 +48,7 @@ use hub_net::{
 };
 use hub_room::{GovernanceState, ScopedRejectReason};
 use hub_store::{LocalIdentity, RoomScopedRoomOrigin, SourceSelector, VaultKey};
-use hub_viewbase::{ExternalContactEvidenceCatalog, ManifestCatalog, validate_complete_governance};
+use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
 use crate::{
     HubApp, InitialVaultProtector, ScopedJoinLink,
@@ -359,11 +359,7 @@ fn sync_account_core(from: &Device, to: &Device) {
         .persist_candidate(&mut document)
         .expect("persist the account core");
     to.app
-        .rebuild_account(
-            account_id,
-            std::slice::from_ref(&descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
-        )
+        .rebuild_account(account_id, std::slice::from_ref(&descriptor.body))
         .expect("rebuild the account");
     to.app
         .rebuild_account_view(account_id)

@@ -1,48 +1,12 @@
 use hub_core::{
     codec::{OpaqueExtensions, decode_canonical_body, encode_canonical_body},
-    domain::{
-        OperationCausalParents, ProfileBannerKey, ProfileDisplayName, ProfileSet, ProfileSetExt,
-        ProfileSmallAvatar, ProfileText,
-    },
+    domain::{OperationCausalParents, ProfileDisplayName, ProfileSet, ProfileSetExt},
     ids::{AccountId, DeviceId, ManifestId, ProfilePhotoHash},
     limits::PROFILE_SMALL_AVATAR_BYTES,
     profile_avatar::ProfileAvatarBlobRef,
     profile_card::{ProfileCardExt, ProfileCardUnsigned},
     wire::{Ed25519PublicKey, WireVersion},
 };
-use serde::{Deserialize, Serialize};
-
-#[derive(Serialize, Deserialize)]
-struct LegacyProfileSet {
-    version: WireVersion,
-    revision: u64,
-    profile_parents: OperationCausalParents,
-    display_name: ProfileDisplayName,
-    about: Option<ProfileText>,
-    status: Option<ProfileText>,
-    small_avatar: Option<ProfileSmallAvatar>,
-    banner: Option<ProfileBannerKey>,
-    ext: OpaqueExtensions,
-}
-
-#[derive(Serialize, Deserialize)]
-struct LegacyProfileCardUnsigned {
-    version: WireVersion,
-    account_id: AccountId,
-    manifest_id: ManifestId,
-    manifest_generation: u32,
-    signer_device_id: DeviceId,
-    signer_device_generation: u32,
-    signer_public_key: Ed25519PublicKey,
-    profile_revision: u64,
-    display_name: ProfileDisplayName,
-    about: Option<ProfileText>,
-    status: Option<ProfileText>,
-    small_avatar: Option<ProfileSmallAvatar>,
-    issued_at_ms: u64,
-    ext: OpaqueExtensions,
-}
-
 fn profile() -> ProfileSet {
     ProfileSet {
         version: WireVersion::new(),
@@ -51,18 +15,17 @@ fn profile() -> ProfileSet {
         display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
         about: None,
         status: None,
-        small_avatar: None,
         banner: None,
         ext: ProfileSetExt::default(),
     }
 }
 
 #[test]
-fn legacy_profile_bytes_stay_exact_and_optional_avatar_ref_roundtrips_for_old_readers() {
-    let legacy = [1, 1, 0, 3, b'A', b'd', b'a', 0, 0, 0, 0];
-    let decoded = decode_canonical_body::<ProfileSet>(&legacy).unwrap();
+fn profile_bytes_stay_exact_and_the_avatar_ref_roundtrips_beside_unknown_fields() {
+    let exact = [1, 1, 0, 3, b'A', b'd', b'a', 0, 0, 0];
+    let decoded = decode_canonical_body::<ProfileSet>(&exact).unwrap();
     assert_eq!(decoded, profile());
-    assert_eq!(encode_canonical_body(&decoded).unwrap(), legacy);
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), exact);
 
     let mut referenced = profile();
     referenced.ext.small_avatar_ref = ProfileAvatarBlobRef::of(&[9; 400]);
@@ -70,18 +33,6 @@ fn legacy_profile_bytes_stay_exact_and_optional_avatar_ref_roundtrips_for_old_re
     let opaque: OpaqueExtensions = postcard::from_bytes(&[3, 6, 1, 9]).unwrap();
     referenced.ext.unknown = opaque.unknown;
     let encoded = encode_canonical_body(&referenced).unwrap();
-    let old_reader: LegacyProfileSet = postcard::from_bytes(&encoded).unwrap();
-    assert!(old_reader.small_avatar.is_none());
-    assert_eq!(
-        old_reader
-            .ext
-            .unknown
-            .iter()
-            .map(|(field, _)| field)
-            .collect::<Vec<_>>(),
-        vec![2, 6]
-    );
-    assert_eq!(postcard::to_allocvec(&old_reader).unwrap(), encoded);
     assert_eq!(
         decode_canonical_body::<ProfileSet>(&encoded).unwrap(),
         referenced
@@ -114,7 +65,7 @@ fn avatar_references_reject_zero_hash_empty_and_oversized_photos() {
 }
 
 #[test]
-fn old_card_reader_preserves_optional_photo_reference_without_inline_photo() {
+fn card_photo_reference_roundtrips() {
     let reference = ProfileAvatarBlobRef::of(&[9; 400]).unwrap();
     let card = ProfileCardUnsigned {
         version: WireVersion::new(),
@@ -128,7 +79,6 @@ fn old_card_reader_preserves_optional_photo_reference_without_inline_photo() {
         display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
         about: None,
         status: None,
-        small_avatar: None,
         issued_at_ms: 1,
         ext: ProfileCardExt {
             small_avatar_ref: Some(reference),
@@ -136,18 +86,6 @@ fn old_card_reader_preserves_optional_photo_reference_without_inline_photo() {
         },
     };
     let encoded = encode_canonical_body(&card).unwrap();
-    let old_reader: LegacyProfileCardUnsigned = postcard::from_bytes(&encoded).unwrap();
-    assert!(old_reader.small_avatar.is_none());
-    assert_eq!(
-        old_reader
-            .ext
-            .unknown
-            .iter()
-            .map(|(field, _)| field)
-            .collect::<Vec<_>>(),
-        vec![4]
-    );
-    assert_eq!(postcard::to_allocvec(&old_reader).unwrap(), encoded);
     assert_eq!(
         decode_canonical_body::<ProfileCardUnsigned>(&encoded).unwrap(),
         card

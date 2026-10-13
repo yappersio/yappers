@@ -1215,10 +1215,8 @@ pub const ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTE
 /// room, account and manifest ids + five-byte manifest generation + 32-byte
 /// signer device id + five-byte signer generation + 32-byte signer key +
 /// ten-byte profile revision + display name (two-byte length prefix and 128
-/// bytes) + ten-byte issue time + the retired slot of plan slice FF1's
-/// optional ten-character friend code (one tag byte and ten bytes, which
-/// cards signed by older builds fill) = 332, then its extension region =
-/// 332 + 256 = 588.
+/// bytes) + ten-byte issue time = 321, then its extension region =
+/// 321 + 256 = 577.
 pub const ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES: usize = 1
     + 3 * 32
     + 5
@@ -1229,11 +1227,9 @@ pub const ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES: usize = 1
     + 2
     + DISPLAY_NAME_BYTES
     + 10
-    + 1
-    + 10
     + ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES;
 /// Exact maximum canonical `RoomMemberProfileCard`: V1 byte + unsigned +
-/// 64-byte device signature = 653.
+/// 64-byte device signature = 642.
 pub const ROOM_MEMBER_PROFILE_CARD_BYTES: usize = 1 + ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES + 64;
 /// `MemberProfiles` carries at most this many cards per frame.
 pub const ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS: usize = 8;
@@ -1243,7 +1239,7 @@ const _: () = assert!(
 );
 /// Exact maximum canonical `MemberProfiles` frame: V1 byte + tag byte +
 /// 32-byte topic + one-byte length prefix + eight maximal cards =
-/// 1 + 1 + 32 + 1 + 8 * 653 = 5,259.
+/// 1 + 1 + 32 + 1 + 8 * 642 = 5,171.
 pub const ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES: usize =
     1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS * ROOM_MEMBER_PROFILE_CARD_BYTES;
 /// P-PRESENCE-SCALE section 3: a `MemberCardsRequest` names at most this

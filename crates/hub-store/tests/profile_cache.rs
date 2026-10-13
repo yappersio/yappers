@@ -95,7 +95,6 @@ impl Fixture {
                 display_name: ProfileDisplayName::new(display_name.to_owned()).unwrap(),
                 about: Some(ProfileText::new("math and machines".to_owned()).unwrap()),
                 status: None,
-                small_avatar: None,
                 issued_at_ms,
                 ext: ProfileCardExt {
                     banner: banner.map(|key| ProfileBannerKey::new(key.to_owned()).unwrap()),

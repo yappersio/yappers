@@ -47,27 +47,6 @@ impl AccountDocumentDescriptor {
         Self::for_partition(account_id, DocumentKind::NOTE, partition, generation)
     }
 
-    pub fn activity(account_id: AccountId, year: u16, month: u8) -> Result<Self, DocumentError> {
-        Self::activity_generation(account_id, year, month, 1)
-    }
-
-    pub fn activity_generation(
-        account_id: AccountId,
-        year: u16,
-        month: u8,
-        generation: u32,
-    ) -> Result<Self, DocumentError> {
-        if !(2000..=9999).contains(&year) || !(1..=12).contains(&month) {
-            return Err(DocumentError::InvalidActivityPartition);
-        }
-        Self::for_partition(
-            account_id,
-            DocumentKind::ACTIVITY,
-            u32::from(year) * 100 + u32::from(month),
-            generation,
-        )
-    }
-
     fn for_partition(
         account_id: AccountId,
         document_kind: DocumentKind,
@@ -108,12 +87,9 @@ impl AccountDocumentDescriptor {
         if self.body.document_kind == DocumentKind::ACCOUNT_CORE && self.body.partition != 0 {
             return Err(DocumentError::InvalidDescriptor);
         }
+        // Activity documents held only the retired packet activity (P-ACCOUNT-LOG AL2).
         if self.body.document_kind == DocumentKind::ACTIVITY {
-            let year = self.body.partition / 100;
-            let month = self.body.partition % 100;
-            if !(2000..=9999).contains(&year) || !(1..=12).contains(&month) {
-                return Err(DocumentError::InvalidActivityPartition);
-            }
+            return Err(DocumentError::InvalidDescriptor);
         }
         let derived =
             derive_document_id(&self.body).map_err(|_| DocumentError::InvalidDescriptor)?;
@@ -880,8 +856,6 @@ pub enum RejectedDocumentOperationReason {
 pub enum DocumentError {
     #[error("document descriptor cannot be canonically derived")]
     InvalidDescriptor,
-    #[error("activity document partition must be YYYYMM with year 2000..9999 and month 01..12")]
-    InvalidActivityPartition,
     #[error("document id does not match descriptor")]
     DocumentIdMismatch,
     #[error("document descriptor scope does not match account")]

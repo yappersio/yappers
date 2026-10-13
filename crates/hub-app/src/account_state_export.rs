@@ -12,7 +12,7 @@ use hub_core::{
 };
 use hub_crypto::{EntropySource, RootVaultSession, account_backup::verify_account_backup};
 use hub_store::{LocalIdentity, OwnAccountBackupVersionError};
-use hub_viewbase::{RelationshipLaneSelector, checkpoint::is_prunable_activity_operation};
+use hub_viewbase::RelationshipLaneSelector;
 use std::{collections::BTreeMap, io::Write, path::Path};
 use zeroize::Zeroizing;
 
@@ -303,11 +303,10 @@ impl HubApp {
         for source in &prepared.sources {
             for accepted in source.accepted() {
                 let operation = accepted.operation();
-                if !is_prunable_activity_operation(operation)
-                    && !prepared
-                        .applied_checkpoint
-                        .as_ref()
-                        .is_some_and(|checkpoint| checkpoint.prunes(operation))
+                if !prepared
+                    .applied_checkpoint
+                    .as_ref()
+                    .is_some_and(|checkpoint| checkpoint.prunes(operation))
                 {
                     carry.insert(operation.unsigned.operation_id, operation.clone());
                 }

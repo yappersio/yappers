@@ -318,10 +318,7 @@ fn lane_key(lane: &ExportOwnLane) -> (AccountId, crate::ids::DeviceId, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        bounded::BoundedBytes,
-        codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    };
+    use crate::codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body};
     fn empty() -> AccountStateExport {
         AccountStateExport {
             version: WireVersion::new(),
@@ -435,11 +432,8 @@ mod tests {
             revision: 1,
             profile_parents: OperationCausalParents::new(Vec::new()).unwrap(),
             display_name: BoundedString::new("owner".to_owned()).unwrap(),
-            about: None,
-            status: None,
-            small_avatar: Some(
-                BoundedBytes::new(vec![1; crate::limits::PROFILE_SMALL_AVATAR_BYTES]).unwrap(),
-            ),
+            about: Some(BoundedString::new("a".repeat(4_096)).unwrap()),
+            status: Some(BoundedString::new("s".repeat(4_096)).unwrap()),
             banner: None,
             ext: ProfileSetExt::default(),
         };

@@ -102,18 +102,17 @@ impl<'app> ProfileAuthoring<'app> {
 
     /// P-ACCOUNT-LOG AL6 B2: writes `lost`, an edit of this device that lost to a concurrent
     /// account-core rotation, again as the next revision on top of the current profile: its
-    /// text, its banner and its photo, by the reference it named or, for a legacy inline photo,
-    /// stored again. Nothing is written when the profile already reads so.
+    /// text, its banner and its photo, by the reference it named. Nothing is written when the
+    /// profile already reads so.
     pub(crate) fn reapply(
         &self,
         device: &DeviceKeyBundle,
         lost: &ProfileSet,
         created_at_ms: u64,
     ) -> Result<ProfileWriteOutcome, ProfileAuthoringError> {
-        let (avatar, reference) = match (lost.ext.small_avatar_ref, &lost.small_avatar) {
-            (Some(reference), _) => (ProfileAvatarUpdate::Keep, Some(Some(reference))),
-            (None, Some(inline)) => (ProfileAvatarUpdate::Set(inline.clone()), None),
-            (None, None) => (ProfileAvatarUpdate::Remove, None),
+        let (avatar, reference) = match lost.ext.small_avatar_ref {
+            Some(reference) => (ProfileAvatarUpdate::Keep, Some(Some(reference))),
+            None => (ProfileAvatarUpdate::Remove, None),
         };
         let update = ProfileUpdate {
             display_name: lost.display_name.clone(),
@@ -172,18 +171,7 @@ impl<'app> ProfileAuthoring<'app> {
                 (None, ProfileAvatarUpdate::Set(avatar)) => Some(
                     crate::profile_photo::store_photo(self.app, account_id, avatar)?,
                 ),
-                (None, ProfileAvatarUpdate::Keep) => match reduction.profile().small_avatar_ref {
-                    Some(reference) => Some(reference),
-                    None => reduction
-                        .profile()
-                        .profile
-                        .as_ref()
-                        .and_then(|profile| profile.small_avatar.as_ref())
-                        .map(|avatar| {
-                            crate::profile_photo::store_photo(self.app, account_id, avatar)
-                        })
-                        .transpose()?,
-                },
+                (None, ProfileAvatarUpdate::Keep) => reduction.profile().small_avatar_ref,
                 (None, ProfileAvatarUpdate::Remove) => None,
             };
             if let Some(profile) = reduction.profile().profile.as_ref()
@@ -357,7 +345,6 @@ fn profile_matches(
     profile.display_name == update.display_name
         && profile.about == update.about
         && profile.status == update.status
-        && profile.small_avatar.is_none()
         && current_avatar_ref == next_avatar_ref
         && match &update.banner {
             ProfileBannerUpdate::Keep => true,
@@ -420,7 +407,6 @@ fn build_operation(
         display_name: update.display_name.clone(),
         about: update.about.clone(),
         status: update.status.clone(),
-        small_avatar: None,
         banner,
         ext: ProfileSetExt {
             small_avatar_ref,

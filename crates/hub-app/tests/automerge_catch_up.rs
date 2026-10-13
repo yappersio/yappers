@@ -10,24 +10,24 @@ use hub_core::{
     codec::encode_canonical_body,
     device_sync::SyncBudget,
     domain::{
-        AccountContactBlocked, AccountOperationBody, AccountOperationPayload,
-        OperationCausalParents, ProfileSet,
+        AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileSet,
+        SpaceDirectoryJoined,
     },
     governance::{
         DocumentIdBody, DomainOperationPayload, GovernanceEnvelope, GovernanceRefs,
         OperationIdBody, ScopeIdBody, SignedOp, SignedOpUnsigned, derive_operation_id,
         derive_scope_id,
     },
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
-    wire::{
-        AccountOperationKind, DeviceOperationKind, DocumentKind, ReducedContactState, WireVersion,
+    ids::{
+        AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId, RoomId, RoomOperationId,
     },
+    wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::PeerSyncKey;
 use hub_viewbase::{
-    AccountReducerInput, DocumentCatalog, ExternalContactEvidenceCatalog, ManifestCatalog,
-    reduce_account, reduce_source_generation, validate_complete_governance,
+    AccountReducerInput, DocumentCatalog, ManifestCatalog, reduce_account,
+    reduce_source_generation, validate_complete_governance,
 };
 
 const MNEMONIC: &str =
@@ -35,7 +35,7 @@ const MNEMONIC: &str =
 const MAX_EXCHANGE_ROUNDS: usize = 16;
 
 #[test]
-fn three_devices_converge_profile_and_block_after_empty_multi_peer_catch_up() {
+fn three_devices_converge_profile_and_space_directory_after_empty_multi_peer_catch_up() {
     let dir_a = tempfile::tempdir().unwrap();
     let dir_b = tempfile::tempdir().unwrap();
     let dir_c = tempfile::tempdir().unwrap();
@@ -86,12 +86,8 @@ fn three_devices_converge_profile_and_block_after_empty_multi_peer_catch_up() {
 
     for app in [&app_a, &app_b, &app_c] {
         install_governance(app, &governance_operations);
-        app.rebuild_account(
-            account_id,
-            std::slice::from_ref(&descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
-        )
-        .unwrap();
+        app.rebuild_account(account_id, std::slice::from_ref(&descriptor.body))
+            .unwrap();
     }
 
     let operation_a = profile_operation(
@@ -102,12 +98,15 @@ fn three_devices_converge_profile_and_block_after_empty_multi_peer_catch_up() {
         1,
         None,
     );
-    let blocked_peer = AccountId::from_bytes([77; 32]);
-    let operation_b = contact_blocked_operation(
+    let joined_room = (
+        RoomId::from_bytes([77; 32]),
+        RoomOperationId::from_bytes([78; 32]),
+    );
+    let operation_b = space_directory_joined_operation(
         &device_b,
         &descriptor,
         manifest.manifest_id,
-        blocked_peer,
+        joined_room,
         2,
     );
     publish(&app_a, &device_a, &descriptor, &operation_a);
@@ -235,25 +234,13 @@ fn three_devices_converge_profile_and_block_after_empty_multi_peer_catch_up() {
     assert_eq!(document_heads(&app_c, &descriptor), heads_a);
 
     let rebuilt_a = app_a
-        .rebuild_account(
-            account_id,
-            std::slice::from_ref(&descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
-        )
+        .rebuild_account(account_id, std::slice::from_ref(&descriptor.body))
         .unwrap();
     let rebuilt_b = app_b
-        .rebuild_account(
-            account_id,
-            std::slice::from_ref(&descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
-        )
+        .rebuild_account(account_id, std::slice::from_ref(&descriptor.body))
         .unwrap();
     let rebuilt_c = app_c
-        .rebuild_account(
-            account_id,
-            std::slice::from_ref(&descriptor.body),
-            &ExternalContactEvidenceCatalog::empty(),
-        )
+        .rebuild_account(account_id, std::slice::from_ref(&descriptor.body))
         .unwrap();
     assert_eq!(rebuilt_b.account.snapshot(), rebuilt_a.account.snapshot());
     assert_eq!(rebuilt_c.account.snapshot(), rebuilt_a.account.snapshot());
@@ -268,14 +255,14 @@ fn three_devices_converge_profile_and_block_after_empty_multi_peer_catch_up() {
             .as_str(),
         "profile-c"
     );
-    let blocked = snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .find(|contact| contact.peer_account == blocked_peer)
-        .unwrap();
-    assert_eq!(blocked.state, ReducedContactState::BLOCKED);
+    assert!(
+        snapshot
+            .id_body
+            .space_directory
+            .as_slice()
+            .iter()
+            .any(|entry| (entry.room_id, entry.membership_operation_id) == joined_room)
+    );
 
     let mut manifests = ManifestCatalog::new();
     manifests
@@ -317,7 +304,6 @@ fn three_devices_converge_profile_and_block_after_empty_multi_peer_catch_up() {
         governance: &governance,
         sources: &sources,
         documents: &documents,
-        external_contacts: &ExternalContactEvidenceCatalog::empty(),
     })
     .unwrap();
     assert_eq!(rebuilt_a.account.snapshot(), direct.snapshot());
@@ -513,7 +499,6 @@ fn profile_operation(
         display_name: BoundedString::new(display_name.to_owned()).unwrap(),
         about: None,
         status: None,
-        small_avatar: None,
         banner: None,
         ext: Default::default(),
     };
@@ -528,25 +513,26 @@ fn profile_operation(
     )
 }
 
-fn contact_blocked_operation(
+fn space_directory_joined_operation(
     device: &DeviceKeyBundle,
     descriptor: &AccountDocumentDescriptor,
     manifest_id: ManifestId,
-    peer_account: AccountId,
+    (room_id, membership_operation_id): (RoomId, RoomOperationId),
     created_at_ms: u64,
 ) -> SignedOp {
-    let blocked = AccountContactBlocked {
+    let joined = SpaceDirectoryJoined {
         version: WireVersion::new(),
-        peer_account,
-        request_id: None,
+        room_id,
+        membership_operation_id,
+        bootstrap: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
         ext: Default::default(),
     };
     account_operation(
         device,
         descriptor,
         manifest_id,
-        AccountOperationKind::CONTACT_BLOCKED,
-        encode_canonical_body(&blocked).unwrap(),
+        AccountOperationKind::SPACE_DIRECTORY_JOINED,
+        encode_canonical_body(&joined).unwrap(),
         &[],
         created_at_ms,
     )

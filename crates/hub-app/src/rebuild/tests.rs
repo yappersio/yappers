@@ -317,7 +317,6 @@ impl RebuildFixture {
             &self.store,
             self.account_id,
             std::slice::from_ref(&self.document),
-            &ExternalContactEvidenceCatalog::empty(),
             &[],
             &std::collections::BTreeMap::new(),
             RebuildLimits::PRODUCTION,
@@ -334,7 +333,6 @@ impl RebuildFixture {
             &self.store,
             self.account_id,
             std::slice::from_ref(&self.document),
-            &ExternalContactEvidenceCatalog::empty(),
             evidence,
             &std::collections::BTreeMap::new(),
             limits,
@@ -516,7 +514,6 @@ fn profile_operation(
         display_name: BoundedString::new(display_name.to_owned()).expect("display name"),
         about: None,
         status: None,
-        small_avatar: None,
         banner: None,
         ext: Default::default(),
     };

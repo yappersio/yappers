@@ -428,7 +428,6 @@ fn same_profile(left: &ProfileCard, right: &ProfileCard) -> bool {
     left.display_name == right.display_name
         && left.about == right.about
         && left.status == right.status
-        && left.small_avatar == right.small_avatar
         && left.ext.banner == right.ext.banner
 }
 

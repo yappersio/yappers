@@ -35,9 +35,8 @@ use hub_crypto::{
 };
 use hub_store::{InboxReceiveContext, Store};
 use hub_viewbase::{
-    ExternalContactEvidenceCatalog, ManifestCatalog, RelationshipLaneInput,
-    RelationshipLaneQuarantine, RelationshipLaneSelector, reduce_relationship_lane,
-    validate_complete_governance,
+    ManifestCatalog, RelationshipLaneInput, RelationshipLaneQuarantine, RelationshipLaneSelector,
+    reduce_relationship_lane, validate_complete_governance,
 };
 
 use super::*;
@@ -385,12 +384,7 @@ impl RealPair {
             .unwrap();
         app.persist_validated_manifest(&catalog, self.local.manifest.manifest_id)
             .unwrap();
-        app.rebuild_account(
-            self.local.account_id(),
-            &[],
-            &ExternalContactEvidenceCatalog::empty(),
-        )
-        .unwrap();
+        app.rebuild_account(self.local.account_id(), &[]).unwrap();
         app.rebuild_account_view(self.local.account_id()).unwrap();
     }
 

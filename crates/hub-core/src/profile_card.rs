@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, extensions, private},
-    domain::{ProfileBannerKey, ProfileDisplayName, ProfileSmallAvatar, ProfileText},
+    domain::{ProfileBannerKey, ProfileDisplayName, ProfileText},
     ids::{AccountId, DeviceId, ManifestId},
     limits::{PROFILE_CARD_BYTES, PROFILE_EXTENSION_BYTES},
     profile_avatar::ProfileAvatarBlobRef,
@@ -39,7 +39,6 @@ pub struct ProfileCardUnsigned {
     pub display_name: ProfileDisplayName,
     pub about: Option<ProfileText>,
     pub status: Option<ProfileText>,
-    pub small_avatar: Option<ProfileSmallAvatar>,
     pub issued_at_ms: u64,
     pub ext: ProfileCardExt,
 }

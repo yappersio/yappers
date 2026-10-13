@@ -65,20 +65,6 @@ impl PasswordKdfParams {
         }
         Ok(())
     }
-
-    pub(super) fn requires_upgrade(self) -> bool {
-        self.memory_kib < Self::CURRENT.memory_kib
-            || self.iterations < Self::CURRENT.iterations
-            || self.parallelism < Self::CURRENT.parallelism
-    }
-
-    pub(super) fn upgrade_target(self) -> Self {
-        Self {
-            memory_kib: self.memory_kib.max(Self::CURRENT.memory_kib),
-            iterations: self.iterations.max(Self::CURRENT.iterations),
-            parallelism: self.parallelism.max(Self::CURRENT.parallelism),
-        }
-    }
 }
 
 pub struct VaultPassword(pub(super) SecretString);
