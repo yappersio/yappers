@@ -512,6 +512,10 @@ Function .onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
+  ; English is the default whatever Windows' display language (owner rule): the selector
+  ; preselects $LANGUAGE, and a silent install keeps it. A choice stored by an earlier
+  ; install still wins.
+  StrCpy $LANGUAGE ${LANG_ENGLISH}
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     !insertmacro MUI_LANGDLL_DISPLAY
   !endif

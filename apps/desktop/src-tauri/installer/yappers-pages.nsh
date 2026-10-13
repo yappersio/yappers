@@ -1,5 +1,9 @@
 ; Only Yappers-specific page behavior; extraction, associations and upgrades remain upstream.
 ; Its text lives in the language files (English.nsh, Turkish.nsh).
+
+; This folder (src-tauri/installer). Tauri includes this file from here but its copies of the
+; language files from its output folder, so they find terms-tr.txt through this.
+!define YAPPERS_INSTALLER_DIR "${__FILEDIR__}"
 Var YappersModeCurrent
 Var YappersModeAll
 Var YappersLaunchCheckbox

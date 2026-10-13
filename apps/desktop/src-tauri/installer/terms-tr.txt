@@ -1,4 +1,4 @@
-Yüklemeden önce
+﻿Yüklemeden önce
 
 Verileriniz cihazlarınızda yaşar. Mesajlar ve dosyalar bizim sunucularımızda değil, kendi cihazlarınızda şifreli olarak saklanır. Sunucularımız yalnızca cihazların birbirini bulmasına yardım eder ve çevrimdışı arkadaşlar için şifreli mesajları kısa süre tutar; bunları okuyamaz.
 

@@ -30,9 +30,9 @@ LangString deleteAppData ${LANG_TURKISH} "Yerel verileri sil (yalnızca burada s
 LangString yappersWelcomeTitle ${LANG_TURKISH} "Yappers'a hoş geldiniz."
 LangString yappersWelcomeText ${LANG_TURKISH} "Yappers eşler arası bir sohbet uygulamasıdır: mesajlarınız, aramalarınız ve dosyalarınız uçtan uca şifreli olarak doğrudan cihazlar arasında gider.$\r$\n$\r$\nBu sihirbaz Yappers'ı bilgisayarınıza yükler."
 LangString yappersLicenseAgree ${LANG_TURKISH} "Kabul ediyorum"
-; terms-tr.txt sits beside the configured English terms (bundle.licenseFile).
-!searchreplace YAPPERS_TERMS_TR "${LICENSE}" "terms-en.txt" "terms-tr.txt"
-LicenseLangString yappersLicense ${LANG_TURKISH} "${YAPPERS_TERMS_TR}"
+; Tauri copies only the configured terms (bundle.licenseFile) into its output folder;
+; the Turkish ones are read where yappers-pages.nsh says the installer sources are.
+LicenseLangString yappersLicense ${LANG_TURKISH} "${YAPPERS_INSTALLER_DIR}\terms-tr.txt"
 LangString yappersModeTitle ${LANG_TURKISH} "Yappers kimin için?"
 LangString yappersModeSubtitle ${LANG_TURKISH} "Yalnızca kendiniz için ya da bu bilgisayarı kullanan herkes için yükleyin."
 LangString yappersModeIntro ${LANG_TURKISH} "Yalnızca kendiniz için yüklemek yönetici izni gerektirmez."
