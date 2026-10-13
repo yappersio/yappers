@@ -161,7 +161,6 @@ pub const DEVICE_CATALOG_BODY_BYTES: usize = 262_144;
 pub const PEER_GOVERNANCE_BODY_BYTES: usize = 262_144;
 pub const MANIFEST_REFRESH_BODY_BYTES: usize = 262_144;
 pub const ROOM_CONTROL_BODY_BYTES: usize = 262_144;
-pub const ROOM_GENESIS_BODY_BYTES: usize = 2_048;
 pub const ROOM_NAME_BYTES: usize = 128;
 pub const ROOM_OPERATION_BODY_BYTES: usize = 65_536;
 pub const SIGNED_ROOM_OPERATION_BYTES: usize = 67_584;
@@ -1514,7 +1513,6 @@ const _: () = assert!(
     "an account checkpoint must fit an account operation body"
 );
 pub const TRUSTED_SOURCE_HEADS: usize = 100_000;
-pub const CONTACT_VIEWS: usize = 10_000;
 pub const ENDPOINT_DIRECT_ADDRESSES: usize = 8;
 pub const RELAY_URLS: usize = 4;
 pub const SYNC_OFFER_DOCUMENTS: usize = 256;

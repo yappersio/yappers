@@ -704,7 +704,8 @@ impl RoomScopedGenesisIdBody {
 }
 
 /// Domain-separated so the derived room ID cannot collide with the retired
-/// unscoped room identity space (`IdentifierDomain::Room`).
+/// unscoped room identity space (`hub.room-id.v1`, one of
+/// [`crate::domains::RESERVED_DOMAINS`]).
 pub fn derive_room_scoped_room_id(
     body: &RoomScopedGenesisIdBody,
 ) -> Result<RoomId, CanonicalWireError> {
