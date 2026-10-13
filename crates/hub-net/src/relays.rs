@@ -3,9 +3,10 @@
 //!
 //! A device uses either the build's default relays or one to three relays its
 //! user runs ([`RelayChoice`]). The choice replaces only the relay transport:
-//! N0 address lookup stays, and iroh dials a peer's home relay whether or not
-//! that relay is in this device's own relay map, so devices on different
-//! relays still reach each other.
+//! address lookup on the operator's pkarr relay ([`BUNDLED_PKARR_RELAY_URLS`])
+//! stays, and iroh dials a peer's home relay whether or not that relay is in
+//! this device's own relay map, so devices on different relays still reach
+//! each other.
 //!
 //! With custom relays, [`spawn_relay_fallback`] follows the endpoint's home
 //! relay: while no custom relay is connected, the default relays take the
@@ -33,6 +34,7 @@ use iroh::{
 };
 use n0_future::{FuturesUnordered, StreamExt};
 use tokio::{sync::watch, time::Instant};
+use url::Url;
 
 pub use fallback::{RelayFallbackTask, spawn_relay_fallback};
 
@@ -193,28 +195,37 @@ pub const BUNDLED_RELAY_URLS: &[&str] = &["https://relay.example.net"];
 
 /// The operator's pkarr relays the build ships with: the project's own
 /// `iroh-dns-server` 1.3.0 on the same VPS, serving pkarr over HTTPS on port
-/// 8443. It keeps a record for 30 days and rate limits writes per IP. Short
-/// codes go through it first and through n0's pkarr relay as the fallback
-/// (`crate::short_code_registry`). Each URL ends without a slash: iroh's
-/// client appends the record key as one more path segment.
+/// 8443, and the only ones the build uses. Every public endpoint publishes
+/// its address record there and looks peers up there (`crate::endpoint`),
+/// and short codes live there (`crate::short_code_registry`). It keeps a
+/// record for 30 days and takes two writes from one IP address at once, then
+/// one every four seconds. Each URL ends without a slash: iroh's client
+/// appends the record key as one more path segment.
 pub const BUNDLED_PKARR_RELAY_URLS: &[&str] = &["https://relay.example.net:8443/pkarr"];
 
+/// [`BUNDLED_PKARR_RELAY_URLS`], parsed, the most preferred first.
+#[must_use]
+pub fn bundled_pkarr_relays() -> Vec<Url> {
+    BUNDLED_PKARR_RELAY_URLS
+        .iter()
+        .map(|url| Url::parse(url).expect("a bundled pkarr relay URL is a valid URL"))
+        .collect()
+}
+
 /// The build's default relays: the bundled operator relays
-/// ([`BUNDLED_RELAY_URLS`]), then n0's production relays as a fallback. iroh
-/// picks the home relay by latency and dials a peer's home relay whether or
-/// not it is listed, so a device reaches peers on either set. The one place
-/// that defines them.
+/// ([`BUNDLED_RELAY_URLS`]) and no others. iroh picks the home relay by
+/// latency and dials a peer's home relay whether or not it is listed, so a
+/// device still reaches a peer on its own relays. The one place that
+/// defines them.
 #[must_use]
 pub fn default_relay_map() -> RelayMap {
-    let map: RelayMap = BUNDLED_RELAY_URLS
+    BUNDLED_RELAY_URLS
         .iter()
         .map(|url| {
             url.parse::<RelayUrl>()
                 .expect("a bundled relay URL is a valid relay URL")
         })
-        .collect();
-    map.extend(&RelayMode::Default.relay_map());
-    map
+        .collect()
 }
 
 /// What the account endpoint's relays are doing, for the settings and the

@@ -12,14 +12,19 @@ use hub_core::{
 };
 
 use iroh::{
-    Endpoint, RelayMode, SecretKey,
-    address_lookup::AddrFilter,
+    Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey,
+    address_lookup::{
+        AddrFilter, AddressLookup, EndpointInfo, Error as AddressLookupError,
+        Item as AddressLookupItem, PkarrPublisher, PkarrResolver,
+    },
     endpoint::{
         BindError, BindOpts, Builder, PortmapperConfig, QuicTransportConfig, VarInt, presets,
     },
 };
+use n0_future::boxed::BoxStream;
+use url::Url;
 
-use crate::relays::{RelayChoice, RelayTls};
+use crate::relays::{RelayChoice, RelayTls, bundled_pkarr_relays};
 
 const TRANSPORT_MAX_BIDI_STREAMS: u32 = 8;
 /// One stream's receive window: QUIC's default, the bandwidth-delay product
@@ -30,13 +35,20 @@ const TRANSPORT_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const TRANSPORT_DATAGRAM_RECEIVE_BUFFER_BYTES: usize = 64 * 1024;
 const TRANSPORT_DATAGRAM_SEND_BUFFER_BYTES: usize = 16 * 1024;
 
-/// Discovery and relay policy applied when binding a Hub endpoint.
+/// Discovery and relay policy applied when binding a Hub endpoint. The
+/// public modes use the operator's own services alone: its relays
+/// ([`crate::relays::default_relay_map`]) unless custom ones are chosen, and
+/// address lookup on its pkarr relays
+/// ([`crate::relays::BUNDLED_PKARR_RELAY_URLS`]) whatever the relays, which a
+/// dial waits for only toward a peer on other relays (`HomeRelayHint`);
+/// never n0's public relays or `dns.iroh.link`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndpointMode {
-    /// N0 DNS discovery and public relay assistance for normal clients.
+    /// Direct paths and relay assistance with address lookup, for normal
+    /// clients.
     Public,
-    /// Relays only, N0's unless custom ones are chosen, for transport
-    /// measurement and diagnostics.
+    /// Relays only, with address lookup, for transport measurement and
+    /// diagnostics.
     RelayOnly,
     /// Loopback-only direct transport with no discovery or relay services.
     LocalOnly,
@@ -50,6 +62,10 @@ pub struct EndpointConfig {
     bind_port: Option<NonZeroU16>,
     relays: RelayChoice,
     tls: RelayTls,
+    /// The pkarr relays a test's endpoint looks addresses up on, in place
+    /// of the bundled ones.
+    #[cfg(test)]
+    pkarr_relays: Option<Vec<Url>>,
 }
 
 impl std::fmt::Debug for EndpointConfig {
@@ -75,6 +91,8 @@ impl EndpointConfig {
             bind_port: None,
             relays: RelayChoice::Default,
             tls: RelayTls::PLATFORM,
+            #[cfg(test)]
+            pkarr_relays: None,
         }
     }
 
@@ -100,7 +118,8 @@ impl EndpointConfig {
 
     /// Chooses the relays [`EndpointMode::Public`] and [`EndpointMode::RelayOnly`]
     /// use (plan slice N1); [`EndpointMode::LocalOnly`] uses none whatever the
-    /// choice. N0 address lookup stays with custom relays.
+    /// choice. Address lookup on the operator's pkarr relays stays with
+    /// custom relays.
     #[must_use]
     pub fn relays(mut self, relays: RelayChoice) -> Self {
         self.relays = relays;
@@ -114,12 +133,30 @@ impl EndpointConfig {
         self
     }
 
+    /// Looks addresses up on the local test pkarr relays at `relays`.
+    #[cfg(test)]
+    pub(crate) fn test_pkarr_relays(mut self, relays: Vec<Url>) -> Self {
+        self.pkarr_relays = Some(relays);
+        self
+    }
+
+    /// The pkarr relays the public modes look addresses up on: the bundled
+    /// ones outside tests.
+    fn pkarr_relays(&self) -> Vec<Url> {
+        #[cfg(test)]
+        if let Some(relays) = &self.pkarr_relays {
+            return relays.clone();
+        }
+        bundled_pkarr_relays()
+    }
+
     #[must_use]
     pub fn endpoint_id(&self) -> iroh::EndpointId {
         self.secret_key.public()
     }
 
-    /// The relay mode the bind replaces its preset's with, if any.
+    /// The relay mode the bind sets, if any; without one the endpoint binds
+    /// no relay.
     fn relay_mode(&self) -> Option<RelayMode> {
         match self.mode {
             EndpointMode::Public | EndpointMode::RelayOnly => self.relays.relay_mode(),
@@ -131,14 +168,23 @@ impl EndpointConfig {
     pub async fn bind(self) -> Result<Endpoint, BindError> {
         let observer = crate::connection_observer::ConnectionObserverHook::new();
         let relay_mode = self.relay_mode();
+        let lookup = AddressLookupConfig {
+            pkarr_relays: self.pkarr_relays(),
+            home_relays: match &relay_mode {
+                Some(RelayMode::Custom(map)) => map.urls(),
+                _ => Vec::new(),
+            },
+        };
         let builder = match self.mode {
             EndpointMode::Public => pin_ip_port(
-                Endpoint::builder(presets::N0)
+                lookup
+                    .apply(Endpoint::builder(presets::Minimal))
                     .secret_key(self.secret_key)
                     .transport_config(hub_transport_config()),
                 self.bind_port,
             ),
-            EndpointMode::RelayOnly => Endpoint::builder(presets::N0)
+            EndpointMode::RelayOnly => lookup
+                .apply(Endpoint::builder(presets::Minimal))
                 .secret_key(self.secret_key)
                 .transport_config(hub_transport_config())
                 .addr_filter(AddrFilter::relay_only())
@@ -166,6 +212,73 @@ impl EndpointConfig {
         // A fresh bind is a restart of this endpoint: it keeps no refusals (D7).
         crate::peer_protocol::forget_local_endpoint(endpoint.id());
         Ok(endpoint)
+    }
+}
+
+/// How the public modes find a peer that a dial names by its endpoint id
+/// alone, and publish where this endpoint is: on the operator's services
+/// and nowhere else. What `presets::N0` adds over `presets::Minimal`, n0's
+/// pkarr relay and its DNS lookup of `dns.iroh.link`, is left out.
+struct AddressLookupConfig {
+    /// The pkarr relays the endpoint publishes its address record to and
+    /// looks peers' records up on. As iroh's publisher does by default, a
+    /// record names the home relay alone, never an IP address. A publish the
+    /// relay refuses, its rate limit included, is tried again after one
+    /// second, then two, three and so on, and a record is published again
+    /// every five minutes and whenever the home relay changes.
+    pkarr_relays: Vec<Url>,
+    /// The relays the endpoint uses itself, where a peer most likely homes
+    /// ([`HomeRelayHint`]).
+    home_relays: Vec<RelayUrl>,
+}
+
+impl AddressLookupConfig {
+    fn apply(self, mut builder: Builder) -> Builder {
+        for relay in self.pkarr_relays {
+            builder = builder
+                .address_lookup(PkarrPublisher::builder(relay.clone()))
+                .address_lookup(PkarrResolver::builder(relay));
+        }
+        if !self.home_relays.is_empty() {
+            builder = builder.address_lookup(HomeRelayHint {
+                relays: self.home_relays,
+            });
+        }
+        builder
+    }
+}
+
+/// Address lookup that answers every endpoint id at once with the relays
+/// this endpoint uses itself. Nearly every device keeps the build's default
+/// relays, the operator's own, and a group that runs its own relays sets
+/// them all alike, so a peer most likely homes there: a dial that names a
+/// bare endpoint id goes out over them at once instead of waiting for the
+/// pkarr lookup. That lookup still runs beside it and adds the peer's real
+/// home relay where it differs, so it is only the fallback: a pkarr relay
+/// slow to take records (its limit on writes from one address, which many
+/// devices behind one address share) or down delays no dial to a peer on
+/// the same relays.
+#[derive(Debug)]
+struct HomeRelayHint {
+    relays: Vec<RelayUrl>,
+}
+
+/// The provenance a [`HomeRelayHint`] answer carries in iroh's path sources.
+const HOME_RELAY_HINT: &str = "hub-home-relay";
+
+impl AddressLookup for HomeRelayHint {
+    fn resolve(
+        &self,
+        endpoint_id: EndpointId,
+    ) -> Option<BoxStream<Result<AddressLookupItem, AddressLookupError>>> {
+        let info = self
+            .relays
+            .iter()
+            .fold(EndpointInfo::new(endpoint_id), |info, relay| {
+                info.with_relay_url(relay.clone())
+            });
+        let item = AddressLookupItem::new(info, HOME_RELAY_HINT, None);
+        Some(Box::pin(n0_future::stream::once(Ok(item))))
     }
 }
 
@@ -310,6 +423,9 @@ fn hub_transport_config() -> QuicTransportConfig {
         ))
         .build()
 }
+
+#[cfg(test)]
+mod lookup_tests;
 
 #[cfg(test)]
 mod tests {

@@ -19,7 +19,7 @@ export const networkMessages = {
   choicesLabel: "Choose your relays",
   defaultRelays: "Default relays",
   defaultRelaysHint: (host: string) =>
-    `Yappers's relay (${host}) first, then n0's public relays as a fallback. Nothing to set up.`,
+    `Yappers's own relay (${host}). Nothing to set up.`,
   ownRelays: "Your own relays",
   ownRelaysHint: "Up to three relays you run yourself.",
   statusOff: "Relays are off while the network isn't running.",

@@ -16,8 +16,7 @@ export const networkMessages: MessageCatalog["network"] = {
   choicesLabel: "Aktarma sunucularını seç",
   defaultRelays: "Varsayılan aktarma sunucuları",
   defaultRelaysHint: (host: string) =>
-    `Önce Yappers'ın sunucusu (${host}), yedek olarak n0'ın herkese açık sunucuları. ` +
-    "Kurman gereken bir şey yok.",
+    `Yappers'ın kendi sunucusu (${host}). Kurman gereken bir şey yok.`,
   ownRelays: "Kendi aktarma sunucuların",
   ownRelaysHint: "Kendi işlettiğin en fazla üç sunucu.",
   statusOff: "Ağ çalışmadığı için aktarma sunucuları kapalı.",
