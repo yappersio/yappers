@@ -1,3 +1,6 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-  <path android:fillColor="#FFFFFFFF" android:pathData="M12,2a6,6 0,0 0,-6 6v5l-2,3v2h16v-2l-2,-3V8a6,6 0,0 0,-6 -6zM9,20a3,3 0,0 0,6 0z" />
+  <!-- The Yappers mark's one-colour silhouette (yappers-mark-mono.svg), 20 of 24 wide. -->
+  <group android:translateX="0.6207" android:translateY="-0.0690" android:scaleX="0.172414" android:scaleY="0.172414">
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M18.39 67.57C21.17 87.37 14 104 8 118Q28 108 43.02 99.09A40 40 0 0 0 96.64 72.35L118 66L98 61.45A40 40 0 0 0 97.75 57.5L124 50L90.77 39.06A40 40 0 0 0 18.39 67.57ZM82 48A6 6 0 1 1 70 48A6 6 0 1 1 82 48Z" />
+  </group>
 </vector>
