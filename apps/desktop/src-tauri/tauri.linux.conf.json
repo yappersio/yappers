@@ -3,10 +3,11 @@
     "targets": ["deb", "rpm", "appimage"],
     "linux": {
       "deb": {
-        "desktopTemplate": "linux/hub.desktop"
+        "section": "net",
+        "desktopTemplate": "linux/yappers.desktop"
       },
       "rpm": {
-        "desktopTemplate": "linux/hub.desktop"
+        "desktopTemplate": "linux/yappers.desktop"
       },
       "appimage": {
         "bundleMediaFramework": true

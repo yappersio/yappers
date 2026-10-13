@@ -1,9 +1,13 @@
 # Yappers Windows installer
 
-English only for this slice. Build with the existing `npm run build` script in
-`apps/desktop` (it runs `tauri build`). No crates, npm packages or NSIS plugins
-were added. `Win32_System_Registry` enables APIs in the existing pinned Windows
-crate, used by both Settings and the installer helper.
+English and Turkish, picked in the language selector before the first page
+(Windows' own language comes preselected; an update reuses the stored choice). Every
+string lives in `English.nsh` and `Turkish.nsh`, Tauri's template strings and the
+Yappers pages' alike, and each language has its terms (`terms-en.txt`,
+`terms-tr.txt`). Build with the existing `npm run build` script in `apps/desktop` (it
+runs `tauri build`). No crates, npm packages or NSIS plugins were added.
+`Win32_System_Registry` enables APIs in the existing pinned Windows crate, used by
+both Settings and the installer helper.
 
 The custom template is the [Tauri CLI 2.11.4 NSIS template](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.11.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
 (MIT/Apache-2.0). Its normal extraction, WebView2 installation, associations,
@@ -31,8 +35,10 @@ Compare against that pinned upstream template when upgrading the Tauri CLI.
 are kept for easy inspection. Background pixels come from the app's existing
 Sky `art/renderPlace.ts` renderer with key `yappers-installer`, `sky-dark`; the
 copied Yappers lockup and mark SVGs are composited above it. Icon PNG/ICO derive
-from the copied `yappers-app-icon-indigo.svg`. The brand source is the owner's
-ignored `.design/mascot-and-branding-concepts/yappers-logo` set.
+from the copied `yappers-app-icon-indigo.svg`, which is also `icons/app-icon.svg`;
+`node scripts/generate-app-icons.mjs` in `apps/desktop` regenerates every platform's
+icons. The brand source is the owner's ignored
+`.design/mascot-and-branding-concepts/yappers-logo` set.
 
 `logo-motion.svg` is the existing motion asset's vector template, with ids fixed
 to `intro`; `logo-motion.css` is copied from that same logo-motion set. The app

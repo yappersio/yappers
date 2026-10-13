@@ -169,16 +169,17 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; Installer pages, must be ordered as they appear
 ; 1. Welcome Page
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
-!define MUI_WELCOMEPAGE_TITLE "Welcome to Yappers."
-!define MUI_WELCOMEPAGE_TEXT "Yappers is a peer-to-peer chat app: your messages, calls and files go directly between devices, end-to-end encrypted.$\r$\n$\r$\nThis wizard installs Yappers on your computer."
+!define MUI_WELCOMEPAGE_TITLE "$(yappersWelcomeTitle)"
+!define MUI_WELCOMEPAGE_TEXT "$(yappersWelcomeText)"
 !insertmacro MUI_PAGE_WELCOME
 
 ; 2. License Page (if defined)
 !if "${LICENSE}" != ""
   !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
   !define MUI_LICENSEPAGE_CHECKBOX
-  !define MUI_LICENSEPAGE_CHECKBOX_TEXT "I agree"
-  !insertmacro MUI_PAGE_LICENSE "${LICENSE}"
+  !define MUI_LICENSEPAGE_CHECKBOX_TEXT "$(yappersLicenseAgree)"
+  ; Each language file names its own terms (LicenseLangString yappersLicense).
+  !insertmacro MUI_PAGE_LICENSE "$(yappersLicense)"
 !endif
 
 ; 3. Install mode (if it is set to `both`)
@@ -418,9 +419,9 @@ Var AppStartMenuFolder
 ; Show run app after installation.
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION EnableYappersStartup
-!define MUI_FINISHPAGE_RUN_TEXT "Start Yappers when Windows starts"
-!define MUI_FINISHPAGE_TITLE "Yappers is ready"
-!define MUI_FINISHPAGE_TEXT "Yappers has been installed on your computer.$\r$\n$\r$\nChoose what happens next."
+!define MUI_FINISHPAGE_RUN_TEXT "$(yappersFinishStartup)"
+!define MUI_FINISHPAGE_TITLE "$(yappersFinishTitle)"
+!define MUI_FINISHPAGE_TEXT "$(yappersFinishText)"
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW YappersFinishShow
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE YappersFinishLeave
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive

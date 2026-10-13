@@ -47,12 +47,17 @@
       "icons/icon.ico"
     ],
     "publisher": "Yappers",
+    "copyright": "© 2026 The Yappers authors",
+    "category": "SocialNetworking",
+    "shortDescription": "Peer-to-peer chat, voice and communities.",
+    "longDescription": "Yappers is a peer-to-peer app for talking with friends and communities: direct messages, voice calls, screen sharing and Spaces with text and voice channels. Your account is a key kept on your own devices, and your messages live there too. Devices connect directly where they can and through relays where they cannot, and everything they send travels as encrypted packets.",
+    "homepage": "https://yappers.io",
     "licenseFile": "installer/terms-en.txt",
     "useLocalToolsDir": true,
     "windows": {
       "nsis": {
-        "languages": ["English"],
-        "displayLanguageSelector": false,
+        "languages": ["English", "Turkish"],
+        "displayLanguageSelector": true,
         "installMode": "both",
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico",
@@ -60,7 +65,10 @@
         "sidebarImage": "installer/sidebar.bmp",
         "uninstallerHeaderImage": "installer/header.bmp",
         "startMenuFolder": "Yappers",
-        "customLanguageFiles": { "English": "installer/English.nsh" },
+        "customLanguageFiles": {
+          "English": "installer/English.nsh",
+          "Turkish": "installer/Turkish.nsh"
+        },
         "installerHooks": "installer/yappers-pages.nsh",
         "template": "installer/installer.nsi"
       }
