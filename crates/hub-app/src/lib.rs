@@ -386,9 +386,7 @@ pub use message_history::{
     DirectMessageDraft, DirectMessageSharedContentPage, DirectMessageSharedEntry,
     DirectMessageSharedItem, MessageHistoryError, MessageHistoryUseCases,
 };
-pub use pairing_admission::{
-    PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,
-};
+pub use pairing_admission::{PairingApproverAdmissionError, VerifiedPairingApproverProof};
 pub use pairing_approval::{
     AuthorizedPairingDevice, PairingApprovalError, PairingApprovalUseCases, PairingBootstrapReport,
     PreparedPairingAuthorization, PreparedPairingBootstrapDelivery, ReceivedPairingAuthorization,
@@ -401,7 +399,7 @@ pub use pairing_catch_up::{
 };
 pub use pairing_confirmation::{
     AuthenticatedPairingClaim, PairingConfirmationError, PreparedPairingClaim,
-    abort_pairing_confirmation, prepare_pairing_confirmation,
+    abort_pairing_confirmation,
 };
 pub use pairing_joiner::{
     DevicePairingError, DevicePairingProgress, DevicePairingReport, PairingRecoveryError,

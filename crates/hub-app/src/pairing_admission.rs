@@ -30,34 +30,6 @@ impl VerifiedPairingApproverProof {
     }
 }
 
-pub fn validate_pairing_approver(
-    registry: &mut PairingSessionRegistry,
-    transcript: &PairingPreAuthorizationTranscript,
-    claim_token: PairingClaimToken,
-    peer: AuthenticatedTransportPeer,
-    now_wall_ms: u64,
-    now_monotonic_ms: u64,
-) -> Result<VerifiedPairingApproverProof, PairingApproverAdmissionError> {
-    if transcript.challenge.manifest_authority.requires_pages() {
-        return Err(PairingApproverAdmissionError::AuthorityPagesRequired);
-    }
-    validate_pairing_claim_offer(
-        registry,
-        transcript,
-        claim_token,
-        peer,
-        now_wall_ms,
-        now_monotonic_ms,
-    )?;
-    let result = verify_pairing_approver_proof(transcript, &[], peer);
-    if result.is_err() {
-        registry.record_failed_attempt(claim_token, now_wall_ms, now_monotonic_ms)?;
-    } else {
-        commit_verified_pairing_approver(registry, claim_token, now_wall_ms, now_monotonic_ms)?;
-    }
-    result
-}
-
 pub(crate) fn validate_pairing_claim_offer(
     registry: &mut PairingSessionRegistry,
     transcript: &PairingPreAuthorizationTranscript,
@@ -261,6 +233,10 @@ pub enum PairingApproverAdmissionError {
     #[error(transparent)]
     Catalog(#[from] hub_viewbase::ManifestCatalogError),
 }
+
+#[cfg(test)]
+#[path = "pairing_admission/claim_tests.rs"]
+mod claim_tests;
 
 #[cfg(test)]
 mod tests {
