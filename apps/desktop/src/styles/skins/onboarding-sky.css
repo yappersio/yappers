@@ -104,7 +104,7 @@
     block-size: var(--hub-space-2-5);
     border-radius: var(--hub-radius-pill);
     background: transparent;
-    box-shadow: inset 0 0 0 1.5px var(--hub-line-strong);
+    box-shadow: var(--hub-shadow-skins-onboarding-sky-1);
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step[data-state="done"]
@@ -150,9 +150,7 @@
       border-radius: var(--hub-radius-lg);
       background: var(--hub-surface-reading);
       box-shadow:
-        inset 0 -1px 0 0 var(--hub-check-border),
-        var(--_ring),
-        var(--sky-composer-shadow);
+        var(--hub-shadow-skins-onboarding-sky-2);
     }
     &:hover {
       --_ring: 0 0 0 1px var(--hub-field-border-hover);
@@ -175,19 +173,15 @@
     border-radius: var(--hub-radius-lg);
     background: var(--hub-surface-reading);
     box-shadow:
-      inset 0 -1px 0 0 var(--hub-check-border),
-      var(--sky-composer-shadow);
+      var(--hub-shadow-skins-onboarding-sky-3);
 
     &:focus-visible {
       box-shadow:
-        0 0 0 1px var(--hub-accent),
-        0 0 0 4px color-mix(in srgb, var(--hub-focus-ring) 16%, transparent),
-        var(--sky-composer-shadow);
+        var(--hub-shadow-skins-onboarding-sky-4);
     }
     &[data-invalid] {
       box-shadow:
-        0 0 0 1px var(--hub-danger),
-        var(--sky-composer-shadow);
+        var(--hub-shadow-skins-onboarding-sky-5);
     }
   }
 
@@ -195,7 +189,7 @@
   .hub-scope-onboarding.hub-part-choice {
     border-radius: var(--hub-radius-xl);
     background: var(--hub-surface-nav);
-    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-onboarding-sky-6);
   }
 
   .hub-scope-onboarding.hub-part-choice-icon {
@@ -219,7 +213,7 @@
   .hub-scope-onboarding.hub-part-profile-preview {
     border-radius: var(--hub-radius-xl);
     background: var(--hub-surface-nav);
-    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-onboarding-sky-6);
   }
 
   /* ---- the pairing motif: two round windows, a dotted flight line, a paper plane ---- */

@@ -1,0 +1,94 @@
+/* Scoped recipes consumed by styles/components/primitives.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+.hub-scope-field.hub-part-control > :is(input, textarea, select):not(.hub-has-part) {
+  --hub-shadow-components-primitives-1: inset 0 -1px 0 0 var(--hub-check-border),
+    inset 0 0 0 1px var(--hub-field-border);
+}
+.hub-scope-field.hub-part-root[data-invalid] .hub-part-control > :is(input, textarea, select):not(.hub-has-part) {
+  --hub-shadow-components-primitives-2: inset 0 -1px 0 0 var(--hub-danger),
+    inset 0 0 0 1px var(--hub-field-border);
+}
+.hub-scope-text-field.hub-part-control::before,
+.hub-scope-secret-field.hub-part-control::before,
+.hub-scope-search-field.hub-part-control::before,
+.hub-scope-number-field.hub-part-control::before,
+.hub-scope-text-area.hub-part-control::before {
+  --hub-shadow-components-primitives-1: inset 0 -1px 0 0 var(--hub-check-border),
+    inset 0 0 0 1px var(--hub-field-border);
+}
+.hub-scope-text-field.hub-part-control:hover::before,
+.hub-scope-secret-field.hub-part-control:hover::before,
+.hub-scope-search-field.hub-part-control:hover::before,
+.hub-scope-number-field.hub-part-control:hover::before,
+.hub-scope-text-area.hub-part-control:hover::before {
+  --hub-shadow-components-primitives-3: inset 0 -1px 0 0 var(--hub-check-border),
+    inset 0 0 0 1px var(--hub-field-border-hover);
+}
+.hub-scope-text-field.hub-part-control[data-invalid]::before,
+.hub-scope-secret-field.hub-part-control[data-invalid]::before,
+.hub-scope-search-field.hub-part-control[data-invalid]::before,
+.hub-scope-number-field.hub-part-control[data-invalid]::before,
+.hub-scope-text-area.hub-part-control[data-invalid]::before {
+  --hub-shadow-components-primitives-4: inset 0 -1px 0 0 var(--hub-danger),
+    inset 0 0 0 1px var(--hub-danger);
+}
+.hub-scope-text-field.hub-part-control[data-invalid][data-focus]::before,
+.hub-scope-secret-field.hub-part-control[data-invalid][data-focus]::before,
+.hub-scope-search-field.hub-part-control[data-invalid][data-focus]::before,
+.hub-scope-number-field.hub-part-control[data-invalid]:focus-within::before,
+.hub-scope-text-area.hub-part-control[data-invalid]:focus-within::before {
+  --hub-shadow-components-primitives-5: inset 0 0 0 2px var(--hub-danger);
+}
+.hub-scope-checkbox.hub-part-control {
+  --hub-shadow-components-primitives-6: inset 0 0 0 1px var(--hub-check-border);
+}
+.hub-scope-checkbox.hub-part-root[data-invalid] .hub-part-control {
+  --hub-shadow-components-primitives-7: inset 0 0 0 1px var(--hub-danger);
+}
+.hub-scope-radio-group.hub-part-item-control {
+  --hub-shadow-components-primitives-6: inset 0 0 0 1px var(--hub-check-border);
+}
+.hub-scope-radio-group.hub-part-item[data-state="checked"] .hub-part-item-control {
+  --hub-shadow-components-primitives-8: inset 0 0 0 5px var(--hub-check-on-bg), inset 0 0 0 1px var(--hub-check-on-bg);
+}
+.hub-scope-radio-group.hub-part-root[data-invalid] .hub-part-item-control {
+  --hub-shadow-components-primitives-7: inset 0 0 0 1px var(--hub-danger);
+}
+.hub-scope-choice-cards.hub-part-item {
+  --hub-shadow-components-primitives-9: inset 0 0 0 1px var(--hub-line-subtle);
+}
+.hub-scope-choice-cards.hub-part-selection {
+  --hub-shadow-components-primitives-10: inset 0 0 0 2px var(--hub-accent);
+}
+.hub-scope-switch.hub-part-track {
+  --hub-shadow-components-primitives-11: inset 0 0 0 1px var(--hub-switch-edge);
+}
+.hub-scope-switch.hub-part-thumb {
+  --hub-shadow-components-primitives-11: inset 0 0 0 1px var(--hub-switch-edge);
+}
+.hub-scope-badge.hub-part-root[data-emphasis="outline"] {
+  --hub-shadow-components-primitives-12: inset 0 0 0 1px currentColor;
+}
+.hub-scope-avatar.hub-part-ring {
+  --hub-shadow-components-primitives-13: 0 0 0 var(--hub-voice-speaking-width, 2px) var(--hub-voice-speaking, transparent);
+}
+.hub-scope-avatar.hub-part-ring[data-stage] {
+  --hub-shadow-components-primitives-14: 0 0 0 var(--hub-voice-speaking-width-stage, 3px) var(--hub-voice-speaking, transparent);
+}
+.hub-scope-avatar.hub-part-presence {
+  --hub-shadow-components-primitives-15: 0 0 0 2px var(--hub-avatar-presence-ring, var(--hub-surface-raised));
+}
+
+@media (forced-colors: active) {
+  .hub-scope-checkbox.hub-part-control,
+  .hub-scope-radio-group.hub-part-item-control {
+    --hub-shadow-components-primitives-16: inset 0 0 0 1px CanvasText;
+  }
+  .hub-scope-radio-group.hub-part-item[data-state="checked"] .hub-part-item-control {
+    --hub-shadow-components-primitives-17: inset 0 0 0 4px Canvas, inset 0 0 0 5px Highlight;
+  }
+  .hub-scope-slider.hub-part-track,
+  .hub-scope-progress.hub-part-track,
+  .hub-scope-meter.hub-part-track {
+    --hub-shadow-components-primitives-16: inset 0 0 0 1px CanvasText;
+  }
+}

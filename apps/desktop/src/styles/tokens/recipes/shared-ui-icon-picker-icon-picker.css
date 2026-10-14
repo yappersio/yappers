@@ -1,0 +1,13 @@
+/* Scoped recipes consumed by shared/ui/iconPicker/iconPicker.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+  .hub-scope-icon-picker.hub-part-category-count {
+    --hub-shadow-shared-ui-icon-picker-icon-picker-1: inset 0 0 0 1px var(--hub-line-default);
+  }
+  .hub-scope-icon-picker.hub-part-grid {
+    --hub-shadow-shared-ui-icon-picker-icon-picker-2: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+  .hub-scope-icon-picker.hub-part-option[aria-selected="true"] {
+    --hub-shadow-shared-ui-icon-picker-icon-picker-3: inset 0 0 0 2px var(--hub-accent);
+  }
+  .hub-exp-pixel .hub-scope-icon-picker.hub-part-option[aria-selected="true"] {
+    --hub-shadow-shared-ui-icon-picker-icon-picker-4: inset 0 0 0 var(--hub-line-width, 2px) var(--hub-accent);
+  }

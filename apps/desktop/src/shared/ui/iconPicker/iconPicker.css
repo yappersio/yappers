@@ -71,7 +71,7 @@
     padding: 0 var(--hub-space-1);
     border-radius: var(--hub-radius-pill);
     background: var(--hub-surface-raised);
-    box-shadow: inset 0 0 0 1px var(--hub-line-default);
+    box-shadow: var(--hub-shadow-shared-ui-icon-picker-icon-picker-1);
     color: var(--hub-text-secondary);
     font: var(--hub-type-micro);
     font-variant-numeric: tabular-nums;
@@ -90,7 +90,7 @@
     padding: var(--hub-space-1-5);
     border-radius: var(--hub-radius-md);
     background: var(--hub-surface-sunken);
-    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-shared-ui-icon-picker-icon-picker-2);
   }
   .hub-scope-icon-picker.hub-part-option {
     display: grid;
@@ -114,7 +114,7 @@
   .hub-scope-icon-picker.hub-part-option[aria-selected="true"] {
     background: var(--hub-accent-soft);
     color: var(--hub-accent-ink);
-    box-shadow: inset 0 0 0 2px var(--hub-accent);
+    box-shadow: var(--hub-shadow-shared-ui-icon-picker-icon-picker-3);
   }
 
   /* Loading: the spinner keeps the grid's place. */
@@ -135,7 +135,7 @@
 @layer hub.skins {
   /* Pixel City: the chosen cell wears the look's stepped frame width. */
   .hub-exp-pixel .hub-scope-icon-picker.hub-part-option[aria-selected="true"] {
-    box-shadow: inset 0 0 0 var(--hub-line-width, 2px) var(--hub-accent);
+    box-shadow: var(--hub-shadow-shared-ui-icon-picker-icon-picker-4);
   }
 }
 

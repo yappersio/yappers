@@ -1,0 +1,4 @@
+/* Scoped recipes consumed by styles/reset.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+:-webkit-autofill {
+    --hub-shadow-reset-1: inset 0 0 0 100px var(--hub-field-bg);
+}

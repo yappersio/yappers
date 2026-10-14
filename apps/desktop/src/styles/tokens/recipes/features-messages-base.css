@@ -1,0 +1,11 @@
+/* Scoped recipes consumed by styles/features/messages-base.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-scope-messages-chooser.hub-part-card {
+
+    --hub-shadow-features-messages-base-1: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+}
+
+.hub-scope-messages-canvas.hub-part-resize-handle:focus-visible::after {
+
+    --hub-shadow-features-messages-base-2: 0 0 0 var(--hub-focus-width) var(--hub-focus-ring);
+}

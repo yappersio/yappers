@@ -1,0 +1,63 @@
+/* Scoped recipes consumed by styles/app/shell.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
+
+    --hub-shadow-app-shell-1: 0 0 0 var(--hub-space-0-5) var(--hub-chrome-badge-ring);
+}
+.hub-scope-switcher.hub-part-entry[data-kind="space"] .hub-part-thumb {
+
+    --hub-shadow-app-shell-2: inset 0 0 0 var(--hub-line-width) color-mix(in srgb, var(--hub-text-on-chrome) 30%, transparent);
+}
+
+.hub-scope-switcher.hub-part-badge .hub-scope-badge.hub-part-root {
+
+    --hub-shadow-app-shell-1: 0 0 0 var(--hub-space-0-5) var(--hub-chrome-badge-ring);
+}
+
+.hub-scope-switcher.hub-part-item[aria-current="page"] .hub-part-badge .hub-scope-badge.hub-part-root {
+
+    --hub-shadow-app-shell-3: 0 0 0 var(--hub-space-0-5) var(--hub-chrome-badge-ring-selected);
+}
+.hub-scope-switcher.hub-part-voice {
+
+    --hub-shadow-app-shell-1: 0 0 0 var(--hub-space-0-5) var(--hub-chrome-badge-ring);
+}
+
+.hub-scope-switcher.hub-part-item[aria-current="page"] .hub-part-voice {
+
+    --hub-shadow-app-shell-3: 0 0 0 var(--hub-space-0-5) var(--hub-chrome-badge-ring-selected);
+}
+
+.hub-scope-search-pill.hub-part-root {
+
+    --hub-shadow-app-shell-4: inset 0 0 0 var(--hub-line-width) var(--hub-field-border);
+}
+
+.hub-scope-voice-chip.hub-part-root {
+
+    --hub-shadow-app-shell-5: inset 0 0 0 var(--hub-line-width) var(--hub-voice-panel-edge);
+}
+
+.hub-scope-shell.hub-part-nav-surface {
+
+    --hub-shadow-app-shell-6: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+}
+
+.hub-scope-identity-strip.hub-part-root {
+
+    --hub-shadow-app-shell-6: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+}
+.hub-scope-identity-strip.hub-part-presence {
+
+    --hub-shadow-app-shell-7: 0 0 0 2px var(--hub-surface-raised);
+}
+
+.hub-scope-shell.hub-part-stage {
+
+    --hub-shadow-app-shell-6: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+}
+
+.hub-scope-shell.hub-part-context > .hub-scope-sheet.hub-part-content {
+
+    --hub-shadow-app-shell-6: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+}

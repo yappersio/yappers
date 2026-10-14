@@ -1,0 +1,118 @@
+/* Scoped recipes consumed by styles/skins/primitives.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-sky {
+  .hub-scope-badge.hub-part-root[data-kind="attention"] {
+
+    --hub-shadow-skins-primitives-1: 0 0 0 2px var(--hub-surface-raised);
+  }
+}
+
+.hub-exp-night {
+  .hub-scope-icon-button.hub-part-root:hover:not(:disabled)::before {
+
+    --hub-shadow-skins-primitives-2: inset 0 0 0 1px var(--hub-line-default);
+  }
+  .hub-scope-stepper.hub-part-marker {
+
+    --hub-shadow-skins-primitives-3: inset 0 0 0 2px currentColor;
+  }
+}
+
+.hub-exp-lens {
+  .hub-scope-icon-button.hub-part-root:hover:not(:disabled)::before {
+
+    --hub-shadow-skins-primitives-2: inset 0 0 0 1px var(--hub-line-default);
+  }
+}
+
+.hub-exp-horizon {
+  .hub-scope-stepper.hub-part-step[data-state="current"] .hub-part-marker {
+
+    --hub-shadow-skins-primitives-4: 0 0 0 3px var(--hub-accent-soft);
+  }
+}
+
+.hub-exp-pixel {
+  :is(
+      .hub-scope-text-field,
+      .hub-scope-secret-field,
+      .hub-scope-search-field,
+      .hub-scope-number-field,
+      .hub-scope-text-area
+    ).hub-part-control {
+
+    &::before,
+    &:hover::before {
+
+      --hub-shadow-skins-primitives-5: inset 0 0 0 var(--hub-px) var(--_frame);
+    }
+  }
+  .hub-scope-field.hub-part-control > :is(input, textarea, select):not(.hub-has-part) {
+
+    --hub-shadow-skins-primitives-6: inset 0 0 0 var(--hub-px) var(--hub-check-border);
+  }
+  .hub-scope-field.hub-part-root[data-invalid] .hub-part-control > :is(input, textarea, select):not(.hub-has-part) {
+
+    --hub-shadow-skins-primitives-7: inset 0 0 0 var(--hub-px) var(--hub-danger);
+  }
+  .hub-scope-field.hub-part-control > :is(input, textarea, select):not(.hub-has-part):focus-visible {
+
+    --hub-shadow-skins-primitives-8: inset 0 0 0 var(--hub-px) var(--hub-accent);
+  }
+
+  .hub-scope-button.hub-part-root:is([data-variant="secondary"], [data-variant="danger"])::before {
+
+    --hub-shadow-skins-primitives-9: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+  }
+  .hub-scope-button.hub-part-root[data-variant="primary"]::before {
+
+    --hub-shadow-skins-primitives-10: inset 0 0 0 var(--hub-px) var(--hub-line-strong),
+      0 calc(var(--hub-px) * 2) 0 0 var(--hub-line-strong);
+  }
+  .hub-scope-button.hub-part-root[data-variant="primary"]:active:not([aria-disabled="true"])::before {
+
+    --hub-shadow-skins-primitives-9: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+  }
+  .hub-scope-icon-button.hub-part-root:is(:hover:not(:disabled), [data-pressed])::before {
+
+    --hub-shadow-skins-primitives-9: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+  }
+
+  .hub-scope-choice-cards.hub-part-item,
+  .hub-scope-callout.hub-part-root,
+  .hub-scope-surface.hub-part-root[data-material="raised"],
+  .hub-scope-qr-frame.hub-part-root {
+
+    --hub-shadow-skins-primitives-10: inset 0 0 0 var(--hub-px) var(--hub-line-strong),
+      0 calc(var(--hub-px) * 2) 0 0 var(--hub-line-strong);
+  }
+  .hub-scope-checkbox.hub-part-control {
+
+    --hub-shadow-skins-primitives-6: inset 0 0 0 var(--hub-px) var(--hub-check-border);
+  }
+  .hub-scope-checkbox.hub-part-root:is([data-state="checked"], [data-state="indeterminate"]) .hub-part-control {
+
+    --hub-shadow-skins-primitives-9: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+  }
+  .hub-scope-switch.hub-part-track {
+
+    --hub-shadow-skins-primitives-11: inset 0 0 0 var(--hub-px) var(--hub-switch-edge);
+  }
+  .hub-scope-switch.hub-part-thumb,
+  .hub-scope-switch.hub-part-thumb[data-state="checked"] {
+
+    --hub-shadow-skins-primitives-9: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+  }
+  .hub-scope-slider.hub-part-thumb {
+
+    --hub-shadow-skins-primitives-9: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+  }
+  .hub-scope-segmented.hub-part-root {
+
+    --hub-shadow-skins-primitives-9: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+  }
+  .hub-scope-segmented.hub-part-indicator {
+
+    --hub-shadow-skins-primitives-9: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+  }
+}

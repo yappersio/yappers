@@ -142,7 +142,7 @@
     inline-size: var(--hub-space-2);
     block-size: var(--hub-space-2);
     background: var(--hub-surface-sunken);
-    box-shadow: inset 0 0 0 1px var(--hub-line-strong), var(--horizon-beacon-ring);
+    box-shadow: var(--hub-shadow-skins-onboarding-horizon-1);
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step[data-state="done"]
@@ -184,9 +184,7 @@
       border-radius: var(--hub-radius-pill);
       background: var(--horizon-composer-bg);
       box-shadow:
-        inset 0 -1px 0 0 var(--hub-check-border),
-        var(--_edge),
-        var(--horizon-composer-drop);
+        var(--hub-shadow-skins-onboarding-horizon-2);
     }
     &:hover {
       --_edge: var(--horizon-composer-rim), inset 0 0 0 1px var(--hub-field-border-hover);

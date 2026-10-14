@@ -1,0 +1,47 @@
+/* Scoped recipes consumed by styles/skins/onboarding-sky.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-sky {
+
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-marker {
+
+    --hub-shadow-skins-onboarding-sky-1: inset 0 0 0 1.5px var(--hub-line-strong);
+  }
+  .hub-scope-onboarding-card
+    :is(.hub-scope-text-field, .hub-scope-secret-field).hub-part-control {
+
+    &::before,
+    &:hover::before {
+
+      --hub-shadow-skins-onboarding-sky-2: inset 0 -1px 0 0 var(--hub-check-border),
+        var(--_ring),
+        var(--sky-composer-shadow);
+    }
+  }
+
+  .hub-scope-onboarding-card .hub-scope-combobox.hub-part-input {
+
+    --hub-shadow-skins-onboarding-sky-3: inset 0 -1px 0 0 var(--hub-check-border),
+      var(--sky-composer-shadow);
+
+    &:focus-visible {
+
+      --hub-shadow-skins-onboarding-sky-4: 0 0 0 1px var(--hub-accent),
+        0 0 0 4px color-mix(in srgb, var(--hub-focus-ring) 16%, transparent),
+        var(--sky-composer-shadow);
+    }
+    &[data-invalid] {
+
+      --hub-shadow-skins-onboarding-sky-5: 0 0 0 1px var(--hub-danger),
+        var(--sky-composer-shadow);
+    }
+  }
+  .hub-scope-onboarding.hub-part-choice {
+
+    --hub-shadow-skins-onboarding-sky-6: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+
+  .hub-scope-onboarding.hub-part-profile-preview {
+
+    --hub-shadow-skins-onboarding-sky-6: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+}

@@ -45,7 +45,7 @@
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-space-link:active { background: transparent; }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-space-link:active > .hub-part-identity { transform: none; }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card:has(.hub-part-space-link:active) .hub-part-banner::after {
-    content: ""; position: absolute; inset: 0; pointer-events: none; background: rgb(0 0 0 / 0.62);
+    content: ""; position: absolute; inset: 0; pointer-events: none; background: var(--hub-paint-mobile-mobile-spaces-dashboard-3);
   }
   @media (hover: none), (pointer: coarse) {
     :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-space-link:hover { box-shadow: none; }

@@ -1,0 +1,16 @@
+/* Scoped recipes consumed by styles/skins/pixel-buildings.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-scope-pixel-building-picker.hub-part-option {
+
+    --hub-shadow-skins-pixel-buildings-1: inset 0 0 0 var(--hub-px, 2px) var(--hub-line-subtle);
+}
+
+.hub-scope-pixel-building-picker.hub-part-option:hover {
+
+    --hub-shadow-skins-pixel-buildings-2: inset 0 0 0 var(--hub-px, 2px) var(--hub-line-strong);
+}
+
+.hub-scope-pixel-building-picker.hub-part-option[data-checked] {
+
+    --hub-shadow-skins-pixel-buildings-3: inset 0 0 0 var(--hub-px, 2px) var(--hub-accent);
+}

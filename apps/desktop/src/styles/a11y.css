@@ -8,18 +8,18 @@
 
 /* reduced motion: short fades only; components drop travel themselves */
 :root[data-hub-motion="reduced"] {
-  --hub-motion-micro: 80ms;
-  --hub-motion-control: 100ms;
-  --hub-motion-utility: 120ms;
-  --hub-motion-route: 120ms;
-  --hub-motion-enter: 120ms;
-  --hub-motion-portal: 400ms;
-  --hub-motion-portal-quick: 400ms;
-  --hub-motion-breathe: 0ms;
+  --hub-motion-micro: var(--hub-motion-fixed-80);
+  --hub-motion-control: var(--hub-motion-fixed-100);
+  --hub-motion-utility: var(--hub-motion-fixed-120);
+  --hub-motion-route: var(--hub-motion-fixed-120);
+  --hub-motion-enter: var(--hub-motion-fixed-120);
+  --hub-motion-portal: var(--hub-motion-fixed-400);
+  --hub-motion-portal-quick: var(--hub-motion-fixed-400);
+  --hub-motion-breathe: var(--hub-motion-instant);
   --hub-ease-spring: linear;
-  --hub-motion-spring: 120ms;
+  --hub-motion-spring: var(--hub-motion-fixed-120);
   --hub-ease-spring-soft: linear;
-  --hub-motion-spring-soft: 120ms;
+  --hub-motion-spring-soft: var(--hub-motion-fixed-120);
   --hub-press-scale: 1;
   --hub-press-shift: 0;
 }

@@ -1,0 +1,7 @@
+/* Scoped recipes consumed by shared/experiences/horizon/mobile/mobile.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-lens {
+    --hub-shadow-shared-experiences-horizon-mobile-mobile-1: 0 0 0 1.5px var(--horizon-lens-ring), 0 6px 14px -4px var(--horizon-lens-drop);
+  }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-lens-beacon[data-current] .mobile-horizon-lens {
+    --hub-shadow-shared-experiences-horizon-mobile-mobile-2: 0 0 0 2px var(--horizon-lens-ring-focus), 0 6px 14px -4px var(--horizon-lens-drop);
+  }

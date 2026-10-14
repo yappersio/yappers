@@ -115,7 +115,7 @@
 }
 
 .hub-scope-space-attachment.hub-part-open:hover {
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  box-shadow: var(--hub-shadow-features-attachment-viewer-1);
 }
 
 .hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-action,
@@ -522,7 +522,7 @@
 
 /* A playing disc breathes: opacity only. */
 .hub-scope-viewer-player.hub-part-cover[data-playing] .hub-part-disc {
-  animation: hub-viewer-breathe var(--hub-motion-breathe, 1600ms) ease-in-out infinite alternate;
+  animation: hub-viewer-breathe var(--hub-motion-breathe, var(--hub-motion-fixed-1600)) ease-in-out infinite alternate;
 }
 
 @keyframes hub-viewer-breathe {

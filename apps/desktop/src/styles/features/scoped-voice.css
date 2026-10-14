@@ -437,7 +437,7 @@
   padding: 0 7px 0 6px;
   border-radius: var(--hub-radius-pill);
   background: var(--hub-warning-soft);
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-warning);
+  box-shadow: var(--hub-shadow-features-scoped-voice-1);
   color: var(--hub-warning-ink);
   font: var(--hub-type-meta);
   font-size: 11px;
@@ -702,7 +702,7 @@
 .hub-scope-voice-stage.hub-part-decor {
   position: absolute;
   inset: 0;
-  z-index: -1;
+  z-index: var(--hub-layer-local-behind);
   pointer-events: none;
 }
 
@@ -764,7 +764,7 @@
  * the full sentence.
  */
 [data-voice-part="media-error"] {
-  z-index: 3;
+  z-index: var(--hub-layer-local-tooltip);
   grid-area: top;
   align-self: start;
   justify-self: center;
@@ -988,7 +988,7 @@
   padding: 0 8px 0 6px;
   border-radius: var(--hub-radius-pill);
   background: var(--hub-warning-soft);
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-warning);
+  box-shadow: var(--hub-shadow-features-scoped-voice-1);
   color: var(--hub-warning-ink);
   font: var(--hub-type-meta);
   font-size: 11.5px;

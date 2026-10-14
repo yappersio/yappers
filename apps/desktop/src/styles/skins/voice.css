@@ -50,10 +50,7 @@
 .hub-exp-pixel .hub-scope-voice-chip.hub-part-root {
   border-radius: var(--hub-radius-xs);
   box-shadow:
-    0 calc(var(--hub-px) * -1) 0 var(--hub-text-primary),
-    0 var(--hub-px) 0 var(--hub-text-primary),
-    calc(var(--hub-px) * -1) 0 0 var(--hub-text-primary),
-    var(--hub-px) 0 0 var(--hub-text-primary);
+    var(--hub-shadow-skins-voice-1);
 }
 
 .hub-exp-relay .hub-scope-voice-chip.hub-part-root {
@@ -94,7 +91,7 @@
  * not on `:has()`: a `:has()` on the stage re-styles its whole subtree on every message. */
 .hub-exp-sky .hub-scope-shell.hub-part-stage[data-sky-voice-stage] > .hub-scope-shell.hub-part-stage-header {
   grid-area: 1 / 1;
-  z-index: 1;
+  z-index: var(--hub-layer-local-raised);
   margin: 16px 16px 0;
 }
 
@@ -255,14 +252,14 @@
 
 .hub-exp-sky .hub-scope-voice-tile.hub-part-root[data-speaking] {
   outline: none;
-  box-shadow: 0 0 0 2px var(--hub-voice-speaking-glow), var(--sky-speaking-card-glow), var(--hub-shadow-float);
+  box-shadow: var(--hub-shadow-skins-voice-2);
 }
 
 .hub-exp-sky .hub-scope-voice-tile.hub-part-badge {
   inset-block-end: -4px;
   inset-inline-end: -10px;
   background: var(--hub-surface-raised);
-  box-shadow: 0 0 0 var(--hub-line-width) var(--hub-line-default), var(--sky-card-badge-shadow);
+  box-shadow: var(--hub-shadow-skins-voice-3);
   color: var(--hub-danger);
 }
 
@@ -368,7 +365,7 @@
 
 .hub-exp-sky .hub-scope-voice-panel.hub-part-relay-chip,
 .hub-exp-sky .hub-scope-voice-tile.hub-part-relay-chip {
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--sky-relay-chip-edge, var(--hub-warning));
+  box-shadow: var(--hub-shadow-skins-voice-4);
 }
 
 .hub-exp-sky .hub-scope-voice-tile.hub-part-level > i {
@@ -668,7 +665,7 @@
 
 .hub-exp-night .hub-scope-voice-panel [data-voice-part^="panel-"] {
   border-radius: var(--night-radius-badge, var(--hub-radius-md));
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  box-shadow: var(--hub-shadow-skins-voice-5);
 }
 
 .hub-exp-night .hub-scope-voice-panel [data-voice-part^="panel-"][data-pressed] {
@@ -700,8 +697,7 @@
   border-radius: var(--hub-radius-pill);
   background: var(--night-stop-bg);
   box-shadow:
-    inset 0 0 0 2.5px var(--night-line, var(--hub-accent)),
-    0 0 14px color-mix(in srgb, var(--night-line, var(--hub-accent)) 45%, transparent);
+    var(--hub-shadow-skins-voice-6);
   color: var(--night-line, var(--hub-accent));
 }
 
@@ -825,7 +821,7 @@
   inline-size: 7px;
   block-size: 7px;
   background: var(--hub-voice-live);
-  box-shadow: 0 0 8px var(--hub-voice-live);
+  box-shadow: var(--hub-shadow-skins-voice-7);
 }
 
 .hub-exp-night .hub-scope-voice-stage.hub-part-live-label {
@@ -931,7 +927,7 @@
   position: absolute;
   inset-block-start: 65px;
   inset-inline: 0;
-  z-index: -1;
+  z-index: var(--hub-layer-local-behind);
   display: block;
   block-size: 6px;
 }
@@ -985,7 +981,7 @@
   block-size: 22px;
   border-radius: var(--hub-radius-xs);
   background: var(--hub-surface-sunken);
-  box-shadow: inset 0 0 0 2.5px var(--hub-warning);
+  box-shadow: var(--hub-shadow-skins-voice-8);
   transform: rotate(45deg);
 }
 
@@ -1013,7 +1009,7 @@
   inline-size: 36px;
   block-size: 36px;
   background: var(--night-leave, var(--hub-danger-fill));
-  box-shadow: 0 0 0 4px var(--hub-surface-reading-solid);
+  box-shadow: var(--hub-shadow-skins-voice-9);
   color: var(--night-white, var(--hub-danger-fill-fg));
 }
 
@@ -1027,7 +1023,7 @@
   block-size: 32px;
   border-radius: var(--hub-radius-pill);
   background: var(--hub-warning);
-  box-shadow: 0 0 0 4px var(--hub-surface-reading-solid);
+  box-shadow: var(--hub-shadow-skins-voice-9);
   color: var(--hub-text-on-accent);
 }
 
@@ -1065,11 +1061,11 @@
   position: absolute;
   inset-block-end: -4px;
   inset-inline-start: 50%;
-  z-index: -1;
+  z-index: var(--hub-layer-local-behind);
   inline-size: 8px;
   block-size: 8px;
   margin-inline-start: -4px;
-  border-radius: 1px;
+  border-radius: var(--hub-radius-fixed-1);
   background: var(--hub-accent);
   transform: rotate(45deg);
 }
@@ -1104,7 +1100,7 @@
   padding: 0 10px 0 8px;
   border-radius: var(--hub-radius-xl);
   background: var(--night-chip-neutral-bg, var(--hub-surface-hover));
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  box-shadow: var(--hub-shadow-skins-voice-10);
   color: var(--hub-text-secondary);
   font: 500 12.5px/1 var(--hub-font-ui);
 }
@@ -1207,7 +1203,7 @@
   padding: 0 14px 0 8px;
   border-radius: var(--hub-radius-pill);
   background: var(--night-near-strip-bg, var(--hub-surface-sunken));
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  box-shadow: var(--hub-shadow-skins-voice-10);
   color: var(--hub-text-secondary);
   font: 400 12.5px/1 var(--hub-font-ui);
   white-space: nowrap;
@@ -1220,7 +1216,7 @@
 .hub-exp-night .hub-scope-voice-stage.hub-part-on-line-avatars > .hub-scope-avatar {
   inline-size: 24px;
   block-size: 24px;
-  box-shadow: 0 0 0 2px var(--hub-surface-sunken);
+  box-shadow: var(--hub-shadow-skins-voice-11);
 }
 
 .hub-exp-night .hub-scope-voice-stage.hub-part-on-line-avatars > .hub-scope-avatar + .hub-scope-avatar {
@@ -1244,7 +1240,7 @@
   padding: 0 14px;
   border-radius: var(--hub-radius-xl);
   background: var(--night-footer-bg, var(--hub-surface-sunken));
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  box-shadow: var(--hub-shadow-skins-voice-10);
   color: var(--hub-text-primary);
   font: 500 12.5px/1 var(--hub-font-ui);
 }
@@ -1411,7 +1407,7 @@
   inline-size: 8px;
   block-size: 8px;
   background: var(--hub-link-direct);
-  box-shadow: 0 0 0 3px var(--hub-positive-soft);
+  box-shadow: var(--hub-shadow-skins-voice-12);
 }
 
 .hub-exp-lens .hub-scope-voice-panel.hub-part-bars,
@@ -1461,11 +1457,11 @@
 .hub-exp-lens .hub-scope-voice-panel [data-voice-part^="panel-"] {
   block-size: 36px;
   border-radius: var(--hub-radius-md);
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  box-shadow: var(--hub-shadow-skins-voice-5);
 }
 
 .hub-exp-lens .hub-scope-voice-panel [data-voice-part^="panel-"][data-pressed] {
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-danger-soft);
+  box-shadow: var(--hub-shadow-skins-voice-13);
 }
 
 .hub-exp-lens .hub-scope-voice-panel [data-voice-part="panel-leave"] {
@@ -1542,7 +1538,7 @@
   margin: 0 20px 20px;
   border-radius: var(--hub-radius-stage);
   background: var(--lens-stage-base);
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  box-shadow: var(--hub-shadow-skins-voice-5);
 }
 
 .hub-exp-lens .hub-scope-voice-stage.hub-part-top {
@@ -1709,7 +1705,7 @@
   padding: 0 10px 0 8px;
   border-radius: var(--hub-radius-pill);
   background: var(--hub-surface-overlay);
-  box-shadow: 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  box-shadow: var(--hub-shadow-skins-voice-14);
   color: var(--hub-text-secondary);
   font: 600 12px/1 var(--hub-font-ui);
 }
@@ -1725,7 +1721,7 @@
 .hub-exp-lens .hub-scope-voice-tile.hub-part-relay-chip {
   display: flex;
   background: var(--hub-warning-soft);
-  box-shadow: 0 0 0 var(--hub-line-width) var(--hub-warning-soft);
+  box-shadow: var(--hub-shadow-skins-voice-15);
   color: var(--hub-warning-ink);
 }
 
@@ -1929,11 +1925,11 @@
 .hub-exp-horizon .hub-scope-voice-panel [data-voice-part^="panel-"] {
   block-size: 38px;
   border-radius: var(--hub-radius-control);
-  box-shadow: inset 0 1px 0 var(--hub-line-subtle);
+  box-shadow: var(--hub-shadow-skins-voice-16);
 }
 
 .hub-exp-horizon .hub-scope-voice-panel [data-voice-part^="panel-"][data-pressed] {
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-danger-soft);
+  box-shadow: var(--hub-shadow-skins-voice-13);
 }
 
 /* The dock's own leave red (`.vbtn.leave`) is not the look's danger fill. */
@@ -2049,7 +2045,7 @@
 
 .hub-exp-horizon .hub-scope-voice-tile.hub-part-root[data-speaking] {
   outline: none;
-  box-shadow: var(--hub-rim), inset 0 0 0 var(--hub-line-width) var(--hub-voice-speaking-glow), var(--hub-shadow-float);
+  box-shadow: var(--hub-shadow-skins-voice-17);
 }
 
 .hub-exp-horizon .hub-scope-voice-tile.hub-part-avatar {
@@ -2078,7 +2074,7 @@
   padding: 0 8px 0 6px;
   border-radius: var(--hub-radius-pill);
   background: var(--hub-warning-soft);
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-warning-soft);
+  box-shadow: var(--hub-shadow-skins-voice-18);
   color: var(--hub-warning);
   font: 650 10.5px/1 var(--hub-font-ui);
   letter-spacing: 0.03em;
@@ -2180,7 +2176,7 @@
   padding: 0 12px 0 10px;
   border-radius: var(--hub-radius-pill);
   background: var(--hub-surface-chrome);
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  box-shadow: var(--hub-shadow-skins-voice-5);
   color: var(--hub-text-secondary);
   font: 400 12px/1 var(--hub-font-ui);
   white-space: nowrap;
@@ -2219,7 +2215,7 @@
   padding: 0 12px 0 10px;
   border-radius: var(--hub-radius-pill);
   background: var(--hub-surface-chrome);
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  box-shadow: var(--hub-shadow-skins-voice-5);
   color: var(--hub-text-secondary);
   font: 400 12px/1 var(--hub-font-ui);
 }
@@ -2237,10 +2233,7 @@
 .hub-exp-pixel .hub-scope-voice-channel.hub-part-row[data-connected="true"] {
   background: var(--hub-positive-soft);
   box-shadow:
-    0 calc(var(--hub-px) * -1) 0 var(--hub-positive-soft),
-    0 var(--hub-px) 0 var(--hub-positive-soft),
-    calc(var(--hub-px) * -1) 0 0 var(--hub-positive-soft),
-    var(--hub-px) 0 0 var(--hub-positive-soft);
+    var(--hub-shadow-skins-voice-19);
   color: var(--hub-positive-ink);
   font-weight: 600;
 }
@@ -2289,10 +2282,7 @@
   padding: 10px;
   border-radius: var(--hub-radius-xs);
   box-shadow:
-    0 calc(var(--hub-px) * -1) 0 var(--hub-text-primary),
-    0 var(--hub-px) 0 var(--hub-text-primary),
-    calc(var(--hub-px) * -1) 0 0 var(--hub-text-primary),
-    var(--hub-px) 0 0 var(--hub-text-primary);
+    var(--hub-shadow-skins-voice-1);
 }
 
 .hub-exp-pixel .hub-scope-voice-panel.hub-part-top {
@@ -2362,11 +2352,7 @@
   block-size: 32px;
   border-radius: var(--hub-radius-xs);
   box-shadow:
-    0 calc(var(--hub-px) * -1) 0 var(--pixel-deck-frame),
-    0 var(--hub-px) 0 var(--pixel-deck-frame),
-    calc(var(--hub-px) * -1) 0 0 var(--pixel-deck-frame),
-    var(--hub-px) 0 0 var(--pixel-deck-frame),
-    var(--pixel-deck-drop);
+    var(--hub-shadow-skins-voice-20);
 }
 
 /* Header. */
@@ -2446,21 +2432,13 @@
   background: var(--hub-surface-raised);
   /* The tile's own shelf (`.tile.pfs`'s `--sc`) is darker than the shared --pixel-shelf. */
   box-shadow:
-    0 calc(var(--hub-px) * -1) 0 var(--hub-text-primary),
-    0 var(--hub-px) 0 var(--hub-text-primary),
-    calc(var(--hub-px) * -1) 0 0 var(--hub-text-primary),
-    var(--hub-px) 0 0 var(--hub-text-primary),
-    0 calc(2 * var(--hub-px)) 0 rgba(13, 33, 48, 0.25);
+    var(--hub-shadow-skins-voice-55);
   outline: none;
 }
 
 .hub-exp-pixel .hub-scope-voice-tile.hub-part-root[data-speaking] {
   box-shadow:
-    0 calc(var(--hub-px) * -1) 0 var(--hub-voice-speaking),
-    0 var(--hub-px) 0 var(--hub-voice-speaking),
-    calc(var(--hub-px) * -1) 0 0 var(--hub-voice-speaking),
-    var(--hub-px) 0 0 var(--hub-voice-speaking),
-    var(--hub-shadow-float);
+    var(--hub-shadow-skins-voice-21);
 }
 
 /* The band behind each sprite, one of four sky tints by seat. */
@@ -2506,10 +2484,7 @@
   border-radius: var(--hub-radius-xs);
   background: var(--hub-danger-fill);
   box-shadow:
-    0 calc(var(--hub-px) * -1) 0 var(--hub-surface-raised),
-    0 var(--hub-px) 0 var(--hub-surface-raised),
-    calc(var(--hub-px) * -1) 0 0 var(--hub-surface-raised),
-    var(--hub-px) 0 0 var(--hub-surface-raised);
+    var(--hub-shadow-skins-voice-22);
   color: var(--hub-danger-fill-fg);
 }
 
@@ -2605,7 +2580,7 @@
 .hub-exp-pixel .hub-scope-voice-tile.hub-part-topline {
   position: absolute;
   inset: 0;
-  z-index: 2;
+  z-index: var(--hub-layer-local-overlay);
   display: block;
   pointer-events: none;
 }
@@ -2676,10 +2651,7 @@
   border-radius: var(--hub-radius-xs);
   background: var(--hub-surface-raised);
   box-shadow:
-    0 calc(var(--hub-px) * -1) 0 var(--hub-surface-raised),
-    0 var(--hub-px) 0 var(--hub-surface-raised),
-    calc(var(--hub-px) * -1) 0 0 var(--hub-surface-raised),
-    var(--hub-px) 0 0 var(--hub-surface-raised);
+    var(--hub-shadow-skins-voice-22);
   color: var(--hub-text-secondary);
   font: 500 12px/20px var(--hub-font-ui);
 }
@@ -3150,7 +3122,7 @@
 
 .hub-exp-relay .hub-scope-voice-tile.hub-part-you-tag {
   padding: 3px 5px 2px;
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  box-shadow: var(--hub-shadow-skins-voice-23);
   color: var(--hub-accent);
 }
 
@@ -3161,7 +3133,7 @@
   block-size: 22px;
   padding: 0 7px;
   background: var(--hub-warning-soft);
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--relay-relayed-edge, var(--hub-warning));
+  box-shadow: var(--hub-shadow-skins-voice-24);
   color: var(--hub-warning);
 }
 
@@ -3185,7 +3157,7 @@
   block-size: 30px;
   border-radius: var(--hub-radius-xs);
   background: var(--hub-voice-toggle-on-bg);
-  box-shadow: 0 0 0 3px var(--hub-surface-aside);
+  box-shadow: var(--hub-shadow-skins-voice-25);
   color: var(--hub-voice-toggle-on-fg);
 }
 
@@ -3602,7 +3574,7 @@
   padding: 11px 12px;
   border-radius: 0;
   background: var(--hub-surface-reading-solid, var(--hub-surface-sunken));
-  box-shadow: inset 2px 0 0 var(--hub-warning);
+  box-shadow: var(--hub-shadow-skins-voice-26);
   color: var(--hub-text-secondary);
   font: 400 12.5px/1.45 var(--hub-font-ui);
 }

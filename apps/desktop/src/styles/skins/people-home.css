@@ -21,7 +21,7 @@
   .hub-scope-home-panel.hub-part-root {
     border-radius: var(--hub-radius-lg);
     background: var(--hub-surface-raised);
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+    box-shadow: var(--hub-shadow-skins-people-home-1);
   }
 
   .hub-scope-home-panel.hub-part-icon {
@@ -29,7 +29,7 @@
   }
 
   .hub-scope-person-row.hub-part-highlight {
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+    box-shadow: var(--hub-shadow-skins-people-home-2);
   }
 }
 
@@ -43,11 +43,10 @@
 /* Horizon: smoked glass cards with the specular rim, rounder than the controls. */
 .hub-exp-horizon {
   .hub-scope-home-panel.hub-part-root {
-    border-radius: 20px;
+    border-radius: var(--hub-radius-fixed-20);
     background: var(--hub-surface-raised);
     box-shadow:
-      var(--hub-rim),
-      inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+      var(--hub-shadow-skins-people-home-3);
   }
 }
 
@@ -58,8 +57,7 @@
     border-radius: 0;
     background: var(--hub-surface-raised);
     box-shadow:
-      inset 0 0 0 var(--hub-px) var(--hub-line-strong),
-      0 calc(var(--hub-px) * 2) 0 0 var(--hub-line-strong);
+      var(--hub-shadow-skins-people-home-4);
   }
 
   :is(.hub-scope-home-devices.hub-part-device, .hub-scope-home-devices.hub-part-device-icon, .hub-scope-home-voice.hub-part-root),
@@ -86,6 +84,6 @@
   }
 
   .hub-scope-person-row.hub-part-highlight {
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+    box-shadow: var(--hub-shadow-skins-people-home-2);
   }
 }

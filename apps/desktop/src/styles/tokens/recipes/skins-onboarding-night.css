@@ -1,0 +1,60 @@
+/* Scoped recipes consumed by styles/skins/onboarding-night.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-night {
+  .hub-scope-shell.hub-part-window-strip[data-pre-product] {
+
+    --hub-shadow-skins-onboarding-night-1: inset 0 -1px 0 var(--hub-line-subtle);
+  }
+  .hub-scope-onboarding-card.hub-part-root {
+
+    --hub-shadow-skins-onboarding-night-2: var(--hub-shadow-dialog),
+      inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  }
+
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-marker {
+
+    --hub-shadow-skins-onboarding-night-3: inset 0 0 0 2px var(--night-line-neutral);
+  }
+
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step[data-state="current"]
+    .hub-part-marker {
+
+    --hub-shadow-skins-onboarding-night-4: inset 0 0 0 3px var(--night-line),
+      var(--night-stop-active-ring);
+  }
+  .hub-scope-onboarding-card
+    :is(.hub-scope-text-field, .hub-scope-secret-field).hub-part-control {
+
+    &::before,
+    &:hover::before {
+
+      --hub-shadow-skins-onboarding-night-5: inset 0 -1px 0 0 var(--hub-check-border),
+        var(--_edge),
+        var(--night-composer-drop);
+    }
+  }
+  .hub-scope-onboarding.hub-part-choice {
+
+    --hub-shadow-skins-onboarding-night-6: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+
+  .hub-scope-onboarding.hub-part-choice[data-kind="create"] {
+
+    --hub-shadow-skins-onboarding-night-7: inset 0 2px 0 var(--night-line),
+      inset 0 0 0 1px var(--hub-line-subtle);
+  }
+
+  .hub-scope-onboarding.hub-part-choice-icon {
+
+    --hub-shadow-skins-onboarding-night-8: inset 0 0 0 2px var(--night-line);
+  }
+  .hub-scope-onboarding.hub-part-word-cell {
+
+    --hub-shadow-skins-onboarding-night-6: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+
+  .hub-scope-onboarding.hub-part-profile-preview {
+
+    --hub-shadow-skins-onboarding-night-6: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+}

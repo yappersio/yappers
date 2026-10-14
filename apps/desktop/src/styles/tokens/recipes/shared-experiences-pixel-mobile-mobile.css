@@ -1,0 +1,23 @@
+/* Scoped recipes consumed by shared/experiences/pixel/mobile/mobile.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+  :root.hub-exp-pixel[data-mobile-runtime] {
+    .mobile-shell[data-platform="mobile"] .mobile-header-title {
+        --hub-shadow-shared-experiences-pixel-mobile-mobile-1: 0 0 0 var(--hub-px) var(--pixel-roof-900); }
+    .mobile-shell[data-platform="mobile"] .mobile-header > .hub-scope-icon-button {
+        --hub-shadow-shared-experiences-pixel-mobile-mobile-2: inset 0 0 0 var(--hub-px) var(--pixel-roof-900); }
+    .mobile-shell[data-platform="mobile"] .mobile-header-search:not([hidden]) {
+        --hub-shadow-shared-experiences-pixel-mobile-mobile-2: inset 0 0 0 var(--hub-px) var(--pixel-roof-900); }
+    .mobile-navigation-marker {
+        --hub-shadow-shared-experiences-pixel-mobile-mobile-3: inset 0 -3px var(--hub-surface-sunken),0 3px var(--pixel-roof-900); }
+    .mobile-menu-sheet {
+        --hub-shadow-shared-experiences-pixel-mobile-mobile-4: 0 -4px 0 var(--hub-line-strong); }
+  }
+  .hub-exp-pixel .mobile-pixel-switch-block {
+    --hub-shadow-shared-experiences-pixel-mobile-mobile-5: inset var(--hub-px) 0 var(--pixel-bar-5); }
+  .hub-exp-pixel .mobile-pixel-switch-sign {
+    --hub-shadow-shared-experiences-pixel-mobile-mobile-6: 4px 4px var(--pixel-roof-900); }
+  .hub-exp-pixel .mobile-backdrop-card {
+    --hub-shadow-shared-experiences-pixel-mobile-mobile-7: 2px 2px var(--hub-line-strong); }
+  .hub-exp-pixel .mobile-emoji-sheet {
+    --hub-shadow-shared-experiences-pixel-mobile-mobile-8: 0 -3px var(--hub-line-strong); }
+  .hub-exp-pixel .mobile-profile-header {
+    --hub-shadow-shared-experiences-pixel-mobile-mobile-7: 2px 2px var(--hub-line-strong); }

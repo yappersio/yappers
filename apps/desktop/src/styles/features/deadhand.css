@@ -69,7 +69,7 @@
 .hub-scope-panic.hub-part-root > .hub-scope-onboarding-card.hub-part-root {
   position: relative;
   inline-size: 100%;
-  animation: hub-panic-rise var(--hub-motion-enter, 200ms) var(--hub-ease-standard, ease-out) both;
+  animation: hub-panic-rise var(--hub-motion-enter, var(--hub-motion-fixed-200)) var(--hub-ease-standard, ease-out) both;
 }
 
 /* The rule along the card's head that says this one can erase the device. */

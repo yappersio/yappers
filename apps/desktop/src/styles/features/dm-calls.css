@@ -27,8 +27,7 @@
   border-radius: var(--hub-radius-panel);
   background: var(--hub-surface-overlay-solid);
   box-shadow:
-    inset 0 0 0 var(--hub-line-width) var(--hub-line-default),
-    var(--hub-shadow-float);
+    var(--hub-shadow-features-dm-calls-1);
   color: var(--hub-text-primary);
   animation: hub-dm-call-in var(--hub-motion-utility) var(--hub-ease-standard) both;
 }
@@ -92,7 +91,7 @@
   padding: var(--hub-space-3) var(--hub-space-4);
   border-radius: var(--hub-radius-panel);
   background: var(--hub-surface-raised);
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  box-shadow: var(--hub-shadow-features-dm-calls-2);
   color: var(--hub-text-primary);
 }
 

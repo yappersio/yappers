@@ -523,13 +523,12 @@
     content: "";
     position: absolute;
     inset: 0;
-    z-index: 3;
+    z-index: var(--hub-layer-local-tooltip);
     padding: 1px;
     border-radius: inherit;
     background: var(--horizon-rim);
     mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
+      var(--hub-paint-skins-shell-horizon-37);
     mask-composite: exclude;
   }
 
@@ -562,7 +561,7 @@
     position: absolute;
     left: 18px;
     top: 13px;
-    z-index: 2;
+    z-index: var(--hub-layer-local-overlay);
     height: 32px;
     gap: 9px;
     padding: 0;
@@ -607,7 +606,7 @@
     position: absolute;
     left: 102px;
     top: 13px;
-    z-index: 2;
+    z-index: var(--hub-layer-local-overlay);
     gap: 8px;
     width: 214px;
     min-width: 0;
@@ -646,7 +645,7 @@
     height: auto;
     padding: 3px 6px;
     border: 0;
-    border-radius: 7px;
+    border-radius: var(--hub-radius-fixed-7);
     color: var(--hub-text-secondary);
     font: 400 10.5px/1.35 var(--hub-font-mono);
     background: var(--horizon-kbd);
@@ -674,7 +673,7 @@
     position: absolute;
     right: 162px;
     top: 13px;
-    z-index: 2;
+    z-index: var(--hub-layer-local-overlay);
     height: 32px;
   }
 
@@ -713,7 +712,7 @@
     position: absolute;
     right: 0;
     top: 0;
-    z-index: 2;
+    z-index: var(--hub-layer-local-overlay);
     height: 34px;
   }
 
@@ -735,7 +734,7 @@
     position: absolute;
     left: 0;
     top: 0;
-    z-index: 1;
+    z-index: var(--hub-layer-local-raised);
     width: 100%;
     height: 100cqh;
     min-width: 0;
@@ -754,7 +753,7 @@
   }
 
   .hub-scope-switcher.hub-part-entry[data-arc] {
-    --_glide: 630ms var(--horizon-spring-ring);
+    --_glide: var(--hub-motion-fixed-630) var(--horizon-spring-ring);
     position: absolute;
     left: 0;
     top: 0;
@@ -825,14 +824,8 @@
     color: var(--hub-text-primary);
     background: var(--hub-surface-overlay-solid);
     box-shadow:
-      0 0 0 var(--_ring)
-        color-mix(
-          in srgb,
-          var(--horizon-lens-ring-focus) calc(var(--act) * 100%),
-          var(--horizon-lens-ring)
-        ),
-      0 calc(8px / var(--hs)) calc(18px / var(--hs)) calc(-4px / var(--hs)) var(--horizon-lens-drop);
-    transition: transform 260ms var(--horizon-spring-lift);
+      var(--hub-shadow-skins-shell-horizon-1);
+    transition: transform var(--hub-motion-fixed-260) var(--horizon-spring-lift);
   }
 
   .hub-scope-horizon-beacon.hub-part-lens::after {
@@ -850,8 +843,7 @@
   .hub-scope-switcher.hub-part-item:focus-visible
     .hub-scope-horizon-beacon.hub-part-lens {
     box-shadow:
-      0 0 0 calc(2px / var(--hs)) var(--hub-focus-halo),
-      0 0 0 calc(4px / var(--hs)) var(--hub-focus-ring);
+      var(--hub-shadow-skins-shell-horizon-2);
   }
 
   .hub-scope-horizon-beacon.hub-part-picture {
@@ -876,7 +868,7 @@
     position: absolute;
     inset: 0;
     border-radius: 50%;
-    box-shadow: 0 0 0 var(--_ring) var(--horizon-sun);
+    box-shadow: var(--hub-shadow-skins-shell-horizon-3);
     opacity: 0;
     pointer-events: none;
   }
@@ -944,7 +936,7 @@
     content: "";
     position: absolute;
     inset: -7px -12px;
-    z-index: -1;
+    z-index: var(--hub-layer-local-behind);
     border-radius: 50%;
     background: var(--horizon-label-pool);
   }
@@ -954,7 +946,7 @@
     min-width: 18px;
     height: 18px;
     padding: 0 5px;
-    border-radius: 9px;
+    border-radius: var(--hub-radius-fixed-9);
     color: var(--hub-badge-fg);
     font: 700 10.5px/18px var(--hub-font-ui);
     text-align: center;
@@ -1121,10 +1113,10 @@
     position: absolute;
     left: calc(var(--hub-layout-gutter) + 2px);
     top: calc(50cqh - 114px);
-    z-index: 3;
+    z-index: var(--hub-layer-local-tooltip);
     width: var(--_dock-w);
     padding: 6px;
-    border-radius: 26px;
+    border-radius: var(--hub-radius-fixed-26);
   }
 
   .hub-scope-sysnav.hub-part-list {
@@ -1142,7 +1134,7 @@
     width: calc(var(--_dock-w) - 12px);
     height: 40px;
     padding: 0 11px;
-    border-radius: 20px;
+    border-radius: var(--hub-radius-fixed-20);
     color: var(--hub-text-secondary);
     white-space: nowrap;
   }
@@ -1157,7 +1149,7 @@
   }
 
   .hub-scope-sysnav.hub-part-indicator {
-    border-radius: 20px;
+    border-radius: var(--hub-radius-fixed-20);
     background: var(--horizon-tab-active);
     box-shadow: var(--horizon-tab-active-edge);
   }
@@ -1190,11 +1182,11 @@
     inline-size: auto;
     block-size: 16px;
     padding: 0 4px;
-    border-radius: 8px;
+    border-radius: var(--hub-radius-fixed-8);
     color: var(--hub-badge-fg);
     font: 700 10px/16px var(--hub-font-ui);
     background: var(--hub-badge-bg);
-    box-shadow: 0 0 0 2px var(--horizon-tab-badge-ring);
+    box-shadow: var(--hub-shadow-skins-shell-horizon-4);
   }
 
   /* The count keeps its number without the labels too, as the concept's collapsed bar does. */
@@ -1227,7 +1219,7 @@
 
   /* .sb-list: the channels fade 28 px above the footer */
   .hub-scope-shell.hub-part-nav-content {
-    mask-image: linear-gradient(180deg, #000 calc(100% - 28px), transparent);
+    mask-image: var(--hub-paint-skins-shell-horizon-38);
   }
 
   /* .me and .vdock: the footer's cards 8 px in; the voice dock 8 above the identity card */
@@ -1257,7 +1249,7 @@
     min-height: 60px;
     height: 60px;
     padding: 0 8px 0 10px;
-    border-radius: 20px;
+    border-radius: var(--hub-radius-fixed-20);
     background: var(--horizon-card);
     box-shadow: var(--horizon-card-edge), var(--hub-shadow-raised);
   }
@@ -1266,7 +1258,7 @@
     width: 11.8px;
     height: 11.8px;
 
-    box-shadow: 0 0 0 2.5px var(--horizon-cutout);
+    box-shadow: var(--hub-shadow-skins-shell-horizon-5);
   }
 
   /* Profile and code occupy three compact lines in the identity card. */
@@ -1493,7 +1485,7 @@
   .hub-scope-hover-card.hub-part-content:has(> .hub-scope-space-peek.hub-part-root) {
     padding: 0;
     border: 0;
-    border-radius: 18px;
+    border-radius: var(--hub-radius-fixed-18);
     background: none;
     box-shadow: none;
   }
@@ -1502,7 +1494,7 @@
     display: block;
     width: 236px;
     padding: 12px;
-    border-radius: 18px;
+    border-radius: var(--hub-radius-fixed-18);
     background: var(--horizon-peek);
     box-shadow: var(--hub-shadow-float), var(--horizon-peek-edge);
   }
@@ -1589,7 +1581,7 @@
     gap: 12px;
     min-height: 128px;
     padding: 14px 14px 12px;
-    border-radius: 20px;
+    border-radius: var(--hub-radius-fixed-20);
     background: var(--horizon-sync-bg);
     box-shadow: var(--horizon-sync-rim);
   }
@@ -1884,7 +1876,7 @@
   .hub-scope-avatar.hub-part-ring[data-state="on"] {
     inset: 0;
     border-radius: 50%;
-    box-shadow: 0 0 0 2px var(--hub-voice-speaking);
+    box-shadow: var(--hub-shadow-skins-shell-horizon-6);
     opacity: 1;
   }
 
@@ -1892,7 +1884,7 @@
     > .hub-scope-speaking-ring.hub-part-glow {
     position: absolute;
     inset: -5px;
-    z-index: -1;
+    z-index: var(--hub-layer-local-behind);
     border-radius: 50%;
     background: var(--horizon-speak-glow);
     opacity: 0.35;
@@ -2005,7 +1997,7 @@
     overflow: hidden;
     border-radius: 50%;
     background: var(--hub-surface-overlay-solid);
-    box-shadow: 0 0 0 1.5px var(--horizon-lens-ring-focus), 0 0 18px var(--horizon-sun);
+    box-shadow: var(--hub-shadow-skins-shell-horizon-7);
 
     img {
       width: 100%;
@@ -2025,8 +2017,7 @@
     border-radius: inherit;
     background: var(--horizon-rim);
     mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
+      var(--hub-paint-skins-shell-horizon-37);
     mask-composite: exclude;
     pointer-events: none;
   }
@@ -2047,7 +2038,7 @@
     display: block;
     min-height: 0;
     overflow: visible;
-    border-radius: 26px;
+    border-radius: var(--hub-radius-fixed-26);
   }
 
   .hub-scope-home-hero.hub-part-art {
@@ -2056,7 +2047,7 @@
     z-index: auto;
     height: 220px;
     overflow: hidden;
-    border-radius: 26px;
+    border-radius: var(--hub-radius-fixed-26);
     background: var(--horizon-world);
   }
 
@@ -2064,7 +2055,7 @@
     content: "";
     position: absolute;
     inset: 40% 0 0;
-    background: linear-gradient(180deg, transparent, rgba(6, 14, 32, 0.78));
+    background: var(--hub-paint-skins-shell-horizon-39);
     pointer-events: none;
   }
 
@@ -2163,11 +2154,11 @@
   }
 
   .hub-scope-horizon-world.hub-part-window[data-edge="start"] {
-    mask-image: linear-gradient(90deg, transparent 0, #000 92px);
+    mask-image: var(--hub-paint-skins-shell-horizon-40);
   }
 
   .hub-scope-horizon-world.hub-part-window[data-edge="end"] {
-    mask-image: linear-gradient(270deg, transparent 0, #000 92px);
+    mask-image: var(--hub-paint-skins-shell-horizon-41);
   }
 
   .hub-scope-sysnav.hub-part-root[data-portal-hidden] {
@@ -2210,12 +2201,12 @@
   }
 
   .hub-scope-horizon-portal.hub-part-peer-halo {
-    z-index: -1;
+    z-index: var(--hub-layer-local-behind);
     background: var(--horizon-beacon-halo);
   }
 
   .hub-scope-horizon-portal.hub-part-peer-ring {
-    box-shadow: 0 0 0 1.5px var(--hub-accent);
+    box-shadow: var(--hub-shadow-skins-shell-horizon-8);
   }
 
   .hub-scope-horizon-portal.hub-part-switch-accent {
@@ -2342,7 +2333,7 @@
       position: absolute;
       left: 50%;
       top: 50%;
-      z-index: -1;
+      z-index: var(--hub-layer-local-behind);
       width: 900px;
       height: 360px;
       margin: -180px 0 0 -450px;
@@ -2445,7 +2436,7 @@
   .hub-scope-switcher.hub-part-entry[data-arc] > *,
   .hub-scope-switcher.hub-part-entry[data-arc] .hub-scope-switcher.hub-part-item,
   .hub-scope-horizon-beacon.hub-part-lens {
-    transition-duration: 1ms;
+    transition-duration: var(--hub-motion-fixed-1);
   }
 }
 

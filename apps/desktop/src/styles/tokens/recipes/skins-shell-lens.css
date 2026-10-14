@@ -1,0 +1,44 @@
+/* Scoped recipes consumed by styles/skins/shell-lens.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-lens {
+
+  [data-layout="lens"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root,
+  .hub-scope-shell[data-sysnav="icons"] [data-layout="lens"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
+
+    --hub-shadow-skins-shell-lens-1: 0 0 0 2px var(--hub-bg-window);
+  }
+  [data-layout="lens"] .hub-scope-search-pill.hub-part-root {
+
+    --hub-shadow-skins-shell-lens-2: 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  }
+
+  [data-layout="lens"] .hub-scope-switcher.hub-part-badge[data-kind="count"] {
+
+    --hub-shadow-skins-shell-lens-1: 0 0 0 2px var(--hub-bg-window);
+  }
+
+  [data-layout="lens"] .hub-scope-switcher.hub-part-badge[data-kind="dot"] {
+
+    --hub-shadow-skins-shell-lens-1: 0 0 0 2px var(--hub-bg-window);
+  }
+
+  [data-layout="lens"] .hub-scope-switcher.hub-part-voice {
+
+    --hub-shadow-skins-shell-lens-1: 0 0 0 2px var(--hub-bg-window);
+  }
+
+  [data-layout="lens"] .hub-scope-identity-strip.hub-part-presence {
+
+    --hub-shadow-skins-shell-lens-1: 0 0 0 2px var(--hub-bg-window);
+  }
+}
+
+@media (forced-colors: active) {
+  .hub-exp-lens {
+
+    [data-layout="lens"] .hub-scope-switcher.hub-part-badge {
+
+      --hub-shadow-skins-shell-lens-3: 0 0 0 1px Canvas;
+    }
+  }
+}

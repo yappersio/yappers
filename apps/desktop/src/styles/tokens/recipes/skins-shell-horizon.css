@@ -1,0 +1,52 @@
+/* Scoped recipes consumed by styles/skins/shell-horizon.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-horizon {
+
+  .hub-scope-horizon-beacon.hub-part-lens {
+
+    --hub-shadow-skins-shell-horizon-1: 0 0 0 var(--_ring)
+        color-mix(
+          in srgb,
+          var(--horizon-lens-ring-focus) calc(var(--act) * 100%),
+          var(--horizon-lens-ring)
+        ),
+      0 calc(8px / var(--hs)) calc(18px / var(--hs)) calc(-4px / var(--hs)) var(--horizon-lens-drop);
+  }
+
+  .hub-scope-switcher.hub-part-item:focus-visible
+    .hub-scope-horizon-beacon.hub-part-lens {
+
+    --hub-shadow-skins-shell-horizon-2: 0 0 0 calc(2px / var(--hs)) var(--hub-focus-halo),
+      0 0 0 calc(4px / var(--hs)) var(--hub-focus-ring);
+  }
+  .hub-scope-horizon-beacon.hub-part-sonar {
+
+    --hub-shadow-skins-shell-horizon-3: 0 0 0 var(--_ring) var(--horizon-sun);
+  }
+
+  .hub-scope-shell .hub-scope-sysnav.hub-part-badge
+    .hub-scope-badge.hub-part-root {
+
+    --hub-shadow-skins-shell-horizon-4: 0 0 0 2px var(--horizon-tab-badge-ring);
+  }
+
+  .hub-scope-identity-strip.hub-part-presence {
+
+    --hub-shadow-skins-shell-horizon-5: 0 0 0 2.5px var(--horizon-cutout);
+  }
+
+  .hub-scope-avatar.hub-part-ring[data-state="on"] {
+
+    --hub-shadow-skins-shell-horizon-6: 0 0 0 2px var(--hub-voice-speaking);
+  }
+
+  .hub-scope-channel-start.hub-part-beacon {
+
+    --hub-shadow-skins-shell-horizon-7: 0 0 0 1.5px var(--horizon-lens-ring-focus), 0 0 18px var(--horizon-sun)
+  }
+
+  .hub-scope-horizon-portal.hub-part-peer-ring {
+
+    --hub-shadow-skins-shell-horizon-8: 0 0 0 1.5px var(--hub-accent);
+  }
+}

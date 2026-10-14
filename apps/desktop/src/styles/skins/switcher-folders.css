@@ -69,12 +69,12 @@
 
 /* Round items (Horizon, Lens): the open folder is a capsule, its ends fully round. */
 :is(.hub-exp-horizon, .hub-exp-lens) .hub-scope-switcher-folder-frame.hub-part-frame {
-  border-radius: 9999px;
+  border-radius: var(--hub-radius-fixed-9999);
 }
 
 .hub-exp-horizon .hub-scope-switcher-folder-frame.hub-part-frame {
   --_frame-pad: 6px;
-  background: hsl(var(--folder-hue, 210) 50% 60% / 0.16);
+  background: var(--hub-paint-skins-switcher-folders-43);
   backdrop-filter: none;
 }
 
@@ -116,9 +116,8 @@
 .hub-exp-pixel .hub-scope-switcher-folder-frame.hub-part-frame {
   border-radius: 0;
   clip-path: inset(calc(100% - 30px) 0 0 0);
-  background: hsl(var(--folder-hue, 210) 55% 55% / 0.24);
-  box-shadow: 0 calc(-1 * var(--hub-px, 2px)) 0 hsl(var(--folder-hue, 210) 55% 55% / 0.24),
-    0 var(--hub-px, 2px) 0 hsl(var(--folder-hue, 210) 55% 55% / 0.24);
+  background: var(--hub-paint-skins-switcher-folders-44);
+  box-shadow: var(--hub-shadow-skins-switcher-folders-45);
 }
 
 /* Relay: square doors; square cells on the door's art, a square backdrop. */

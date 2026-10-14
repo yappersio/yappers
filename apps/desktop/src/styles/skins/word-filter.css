@@ -8,7 +8,7 @@
 .hub-exp-sky {
   /* Paper tags: soft, with the sheet's warm edge. */
   .hub-scope-word-filter.hub-part-chip {
-    box-shadow: 0 1px 0 var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-word-filter-1);
   }
 }
 
@@ -31,7 +31,7 @@
   /* Engraved hairlines: a chip is a printed tag, not a lit one. */
   .hub-scope-word-filter.hub-part-chip {
     background: transparent;
-    box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-word-filter-2);
   }
 }
 
@@ -50,12 +50,12 @@
   /* Square tags with the board's one-pixel shadow. */
   .hub-scope-word-filter.hub-part-chip {
     border-radius: 0;
-    box-shadow: var(--hub-px) var(--hub-px) 0 var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-word-filter-3);
   }
 
   .hub-scope-review-note.hub-part-root {
     border-radius: 0;
-    box-shadow: var(--hub-px) var(--hub-px) 0 var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-word-filter-3);
   }
 }
 
