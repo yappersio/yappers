@@ -479,10 +479,14 @@ mod tests {
         app.store().bind_pairing_attempt(&pending).unwrap();
         app.store().stage_paired_identity(&pending).unwrap();
 
-        let recovery =
-            PendingPairingRecovery::start(Arc::clone(&app), EndpointMode::LocalOnly, session_id)
-                .await
-                .unwrap();
+        let recovery = PendingPairingRecovery::start(
+            Arc::clone(&app),
+            EndpointMode::LocalOnly,
+            session_id,
+            &hub_net::RelayChoice::Default,
+        )
+        .await
+        .unwrap();
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(10),
             recovery.complete_until(std::future::pending(), |_| {}),
@@ -520,6 +524,7 @@ mod tests {
             Arc::clone(&app),
             EndpointMode::LocalOnly,
             pending.transcript().offer.session_id,
+            &hub_net::RelayChoice::Default,
         )
         .await
         .unwrap();

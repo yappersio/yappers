@@ -39,9 +39,8 @@ use authority_ingress::{AuthorityIngress, AuthorityIngressServices};
 
 /// Owns one unlocked account device endpoint and its configured inbound account ALPNs.
 ///
-/// Only the account network runtime binds it on a custom [`RelayChoice`]
-/// (plan slice N1); every other start uses the default relays, as the
-/// endpoints a device being paired or recovering its account binds do.
+/// The account network runtime supplies the saved [`RelayChoice`]. Standalone
+/// starts without an explicit choice use the default relays.
 pub struct AccountProtocolServer {
     app: Arc<HubApp>,
     identity: LocalIdentity,

@@ -27,7 +27,7 @@ use hub_crypto::{
 };
 use hub_net::{
     EndpointBindError, EndpointHintError, EndpointMode, HubProtocol, HubRouter,
-    HubRouterBuildError, HubRouterBuilder, IrohSecretKey, PairingHandler,
+    HubRouterBuildError, HubRouterBuilder, IrohSecretKey, PairingHandler, RelayChoice,
     endpoint_addr_from_device_route,
 };
 use hub_store::{DeviceRouteStoreError, LocalIdentity, PairingBootstrapStoreError, StoreError};
@@ -70,9 +70,13 @@ const RUNNING_RECOVERY_ASK_TIMEOUT: Duration = Duration::from_secs(20);
 async fn discard_intent_failure_still_shuts_down_pairing_router() {
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-    let pending = PendingDevicePairing::start(Arc::clone(&app), EndpointMode::LocalOnly)
-        .await
-        .unwrap();
+    let pending = PendingDevicePairing::start(
+        Arc::clone(&app),
+        EndpointMode::LocalOnly,
+        &hub_net::RelayChoice::Default,
+    )
+    .await
+    .unwrap();
     let endpoint = pending.router.endpoint().clone();
     std::fs::create_dir(directory.path().join("pairing-attempt.current.tmp")).unwrap();
     let result = tokio::time::timeout(
@@ -118,7 +122,11 @@ pub struct PendingDevicePairing {
 }
 
 impl PendingDevicePairing {
-    pub async fn start(app: Arc<HubApp>, mode: EndpointMode) -> Result<Self, DevicePairingError> {
+    pub async fn start(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        relays: &RelayChoice,
+    ) -> Result<Self, DevicePairingError> {
         if app.store().local_identity()?.is_some() {
             return Err(DevicePairingError::IdentityAlreadyInitialized);
         }
@@ -133,6 +141,7 @@ impl PendingDevicePairing {
         let endpoint_secret = IrohEndpointSecret::generate(&mut entropy)?;
         let secret_bytes = endpoint_secret.to_bytes();
         let endpoint = hub_net::EndpointConfig::new(IrohSecretKey::from_bytes(&secret_bytes), mode)
+            .relays(relays.clone())
             .bind()
             .await?;
         // The pairing code names the endpoint's addresses; a relay-only endpoint (privacy mode)
@@ -602,7 +611,7 @@ impl fmt::Debug for PendingDevicePairing {
 /// How long [`PendingDevicePairing::start`] waits for its endpoint's home
 /// relay in `mode` (see [`PAIRING_RELAY_ONLY_WAIT`]); a local-only endpoint
 /// uses no relay and is not waited for.
-const fn pairing_relay_wait(mode: EndpointMode) -> Duration {
+pub(crate) const fn pairing_relay_wait(mode: EndpointMode) -> Duration {
     match mode {
         EndpointMode::Public => PAIRING_PUBLIC_RELAY_WAIT,
         EndpointMode::RelayOnly => PAIRING_RELAY_ONLY_WAIT,
@@ -787,6 +796,31 @@ mod start_route_tests {
             .unwrap()
             .port();
         RelayChoice::Custom(CustomRelays::parse(&[format!("https://127.0.0.1:{port}")]).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_joiner_binds_the_custom_relay_choice_without_default_relays() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let choice = unserved_relays();
+        let RelayChoice::Custom(custom) = &choice else {
+            unreachable!();
+        };
+        // Public mode can name its direct route when the deliberately unserved
+        // relay does not connect. Inspect the actual bound endpoint's relay map,
+        // without depending on an external relay or weakening TLS for a fixture.
+        let pending = PendingDevicePairing::start(app, EndpointMode::Public, &choice)
+            .await
+            .unwrap();
+        let endpoint = pending.router.endpoint();
+        assert!(endpoint.remove_relay(&custom.urls()[0]).await.is_some());
+        for url in hub_net::default_relay_map().urls::<Vec<_>>() {
+            assert!(endpoint.remove_relay(&url).await.is_none());
+        }
+        assert!(matches!(
+            pending.complete_until(std::future::ready(()), |_| {}).await,
+            Err(DevicePairingError::Cancelled)
+        ));
     }
 
     /// Swarm chaos run 2026-10-14: a relay-only joiner whose home relay does

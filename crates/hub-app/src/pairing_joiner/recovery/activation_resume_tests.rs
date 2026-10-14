@@ -49,9 +49,13 @@ async fn authorized_target() -> AuthorizedTarget {
         .unwrap()
         .account_id();
     let target = Arc::new(HubApp::open(Some(target_directory.path())).unwrap());
-    let pending = PendingDevicePairing::start(Arc::clone(&target), EndpointMode::LocalOnly)
-        .await
-        .unwrap();
+    let pending = PendingDevicePairing::start(
+        Arc::clone(&target),
+        EndpointMode::LocalOnly,
+        &hub_net::RelayChoice::Default,
+    )
+    .await
+    .unwrap();
     let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
     let joiner_task = tokio::spawn(pending.complete());
     let mailbox = EndpointConfig::new(SecretKey::from_bytes(&[0x5e; 32]), EndpointMode::LocalOnly)
@@ -152,6 +156,7 @@ async fn installed_activation_restart_recovers_with_current_source_publication_a
             Arc::clone(&target),
             EndpointMode::LocalOnly,
             qr.offer.session_id,
+            &hub_net::RelayChoice::Default,
         )
         .await
         .unwrap();
@@ -250,6 +255,7 @@ async fn installed_activation_restart_recovers_with_current_source_publication_a
             Arc::clone(&reopened),
             EndpointMode::LocalOnly,
             qr.offer.session_id,
+            &hub_net::RelayChoice::Default,
         )
         .await
         .unwrap();
@@ -369,6 +375,7 @@ async fn installed_activation_resume_adopts_the_sources_newer_governance_before_
             Arc::clone(&target),
             EndpointMode::LocalOnly,
             qr.offer.session_id,
+            &hub_net::RelayChoice::Default,
         )
         .await
         .unwrap();
@@ -403,6 +410,7 @@ async fn installed_activation_resume_adopts_the_sources_newer_governance_before_
             Arc::clone(&target),
             EndpointMode::LocalOnly,
             qr.offer.session_id,
+            &hub_net::RelayChoice::Default,
         )
         .await
         .unwrap();

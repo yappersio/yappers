@@ -559,7 +559,11 @@ async fn paired_contact_pair_pending_phase(
 ) -> Result<Box<PendingDevicePairing>, &'static str> {
     match tokio::time::timeout(
         Duration::from_secs(30),
-        Box::pin(PendingDevicePairing::start(app, EndpointMode::LocalOnly)),
+        Box::pin(PendingDevicePairing::start(
+            app,
+            EndpointMode::LocalOnly,
+            &hub_net::RelayChoice::Default,
+        )),
     )
     .await
     {
@@ -638,6 +642,7 @@ async fn paired_contact_pair_approve_phase(
             Arc::clone(&setup.a1.app),
             qr.as_ref(),
             EndpointMode::LocalOnly,
+            &hub_net::RelayChoice::Default,
         ),
     )
     .await

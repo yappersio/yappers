@@ -226,9 +226,13 @@ fn now_ms() -> u64 {
 
 /// Pairs `joiner` through `approver`'s running network, then starts the joiner's network.
 async fn pair(approver: &mut Device, joiner: &mut Device, mailbox: &DefaultMailboxRoute) {
-    let pending = PendingDevicePairing::start(Arc::clone(&joiner.app), EndpointMode::LocalOnly)
-        .await
-        .unwrap();
+    let pending = PendingDevicePairing::start(
+        Arc::clone(&joiner.app),
+        EndpointMode::LocalOnly,
+        &hub_net::RelayChoice::Default,
+    )
+    .await
+    .unwrap();
     let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
     let joining = tokio::spawn(pending.complete());
     approver.network().approve_pairing(&qr).await.unwrap();

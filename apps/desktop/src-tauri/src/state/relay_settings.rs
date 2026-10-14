@@ -16,8 +16,8 @@
 //! Every full network start binds the account endpoint on the choice. A
 //! changed choice restarts a running network with it; an unchanged one
 //! restarts nothing. The local-only network uses no relays, so the choice
-//! applies once a public one starts. A device being paired or recovering its
-//! account, and the embedded mailbox, keep the default relays.
+//! applies once a public one starts. Fresh and resumed pairing endpoints also
+//! use this choice. The embedded mailbox keeps the default relays.
 //!
 //! ## Status and tests
 //!
