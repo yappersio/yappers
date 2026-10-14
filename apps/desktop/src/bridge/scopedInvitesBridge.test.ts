@@ -11,7 +11,7 @@ const SPACE_ID = "1".repeat(64);
 const TARGET_ACCOUNT_ID = "2".repeat(64);
 const INVITE_OPERATION_ID = "3".repeat(64);
 const CANCELLATION_OPERATION_ID = "4".repeat(64);
-const INVITE_LINK = `hubinvite1:${"A".repeat(50)}`;
+const INVITE_LINK = `yapinvite1:${"A".repeat(50)}`;
 
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
@@ -42,7 +42,7 @@ describe("scopedCreateInviteLink", () => {
   });
 
   it.each([
-    ["wrong link prefix (a join link, not an invite link)", { linkText: `hubjoin1:${"A".repeat(50)}`, inviteOperationId: INVITE_OPERATION_ID }],
+    ["wrong link prefix (a join link, not an invite link)", { linkText: `yapjoin1:${"A".repeat(50)}`, inviteOperationId: INVITE_OPERATION_ID }],
     ["extra key", { linkText: INVITE_LINK, inviteOperationId: INVITE_OPERATION_ID, extra: true }],
     ["bad inviteOperationId", { linkText: INVITE_LINK, inviteOperationId: "short" }],
   ])("rejects: %s", async (_label, response) => {
@@ -66,7 +66,7 @@ describe("scopedCancelInvite", () => {
 describe("scopedRedeemInviteLink", () => {
   it("pre-validates the link text before invoking", async () => {
     await expect(scopedRedeemInviteLink("not-a-link")).rejects.toThrow("linkText is invalid");
-    await expect(scopedRedeemInviteLink(`hubjoin1:${"A".repeat(50)}`)).rejects.toThrow(
+    await expect(scopedRedeemInviteLink(`yapjoin1:${"A".repeat(50)}`)).rejects.toThrow(
       "linkText is invalid",
     );
     expect(invoke).not.toHaveBeenCalled();

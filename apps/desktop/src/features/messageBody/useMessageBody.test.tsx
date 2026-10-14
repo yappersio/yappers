@@ -16,7 +16,7 @@ vi.mock("./linkPolicyStore", async (importOriginal) => ({
 }));
 
 const ACCOUNT_ID = "a".repeat(64);
-const INVITE = `hubinvite1:${"A".repeat(40)}`;
+const INVITE = `yapinvite1:${"A".repeat(40)}`;
 
 beforeEach(() => {
   previews.on = true;

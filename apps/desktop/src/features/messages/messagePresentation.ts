@@ -16,8 +16,8 @@ export interface SpaceInviteLinkMessage {
 
 /**
  * What a text is when its trimmed form is *exactly* one recognized Space
- * link -- a raw `hubinvite1:`/`hubjoin1:` link, or an
- * `iroh-hub://spaces/join?link=...` deep link wrapping one -- else null. It
+ * link -- a raw `yapinvite1:`/`yapjoin1:` link, or an
+ * `yappers://spaces/join?link=...` deep link wrapping one -- else null. It
  * decides each candidate link of a message (`messageBody/spaceLinks.ts`,
  * which finds them in longer text and gives each a card, test round 1, T7).
  * The deep-link form is recognized by reusing `parseOpenIntent` itself

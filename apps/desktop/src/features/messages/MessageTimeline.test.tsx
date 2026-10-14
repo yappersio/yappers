@@ -100,7 +100,7 @@ function bodies(html: string): string[] {
 // static render cannot ask the backend, so the cards here are as they wait for their answer (the
 // states they show are the invite card's own tests).
 describe("MessageTimeline Space-invitation cards", () => {
-  const inviteLink = `hubinvite1:${"A".repeat(20)}`;
+  const inviteLink = `yapinvite1:${"A".repeat(20)}`;
   const cards = (html: string): number =>
     (html.match(/role="group" aria-label="Space invitation"/g) ?? []).length;
 
@@ -118,8 +118,8 @@ describe("MessageTimeline Space-invitation cards", () => {
     expect(byRole(html, "button", "Join Space invitation")?.attrs["aria-disabled"]).toBe("true");
   });
 
-  it("shows the iroh-hub://spaces/join deep-link form as the same card", () => {
-    const html = render([fixture({ text: `iroh-hub://spaces/join?link=${inviteLink}` })]);
+  it("shows the yappers://spaces/join deep-link form as the same card", () => {
+    const html = render([fixture({ text: `yappers://spaces/join?link=${inviteLink}` })]);
     expect(cards(html)).toBe(1);
     expect(bodies(html)).toEqual([]);
   });
@@ -139,7 +139,7 @@ describe("MessageTimeline Space-invitation cards", () => {
   });
 
   it("gives each link one card, and at most three to a message", () => {
-    const links = ["A", "B", "C", "D", "E"].map((letter) => `hubinvite1:${letter.repeat(20)}`);
+    const links = ["A", "B", "C", "D", "E"].map((letter) => `yapinvite1:${letter.repeat(20)}`);
     expect(cards(render([fixture({ text: links.join(" ") })]))).toBe(3);
     expect(cards(render([fixture({ text: `${inviteLink} and ${inviteLink} again` })]))).toBe(1);
   });

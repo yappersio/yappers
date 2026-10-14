@@ -37,9 +37,9 @@ describe("redeemScopedLinkText", () => {
   it("routes an invite-link prefix to scopedRedeemInviteLink and always reports joined", async () => {
     vi.mocked(scopedRedeemInviteLink).mockResolvedValue({ spaceId: SPACE_ID });
 
-    const result = await redeemScopedLinkText("hubinvite1:Abc_123", "Display Name", null);
+    const result = await redeemScopedLinkText("yapinvite1:Abc_123", "Display Name", null);
 
-    expect(scopedRedeemInviteLink).toHaveBeenCalledWith("hubinvite1:Abc_123");
+    expect(scopedRedeemInviteLink).toHaveBeenCalledWith("yapinvite1:Abc_123");
     expect(scopedRedeemJoinLink).not.toHaveBeenCalled();
     expect(result).toEqual({ outcome: "joined", spaceId: SPACE_ID });
   });
@@ -47,9 +47,9 @@ describe("redeemScopedLinkText", () => {
   it("routes a join-link prefix to scopedRedeemJoinLink, passing the display name and note through", async () => {
     vi.mocked(scopedRedeemJoinLink).mockResolvedValue({ outcome: "joined", spaceId: SPACE_ID });
 
-    const result = await redeemScopedLinkText("hubjoin1:Xyz_789", "My Name", "My note");
+    const result = await redeemScopedLinkText("yapjoin1:Xyz_789", "My Name", "My note");
 
-    expect(scopedRedeemJoinLink).toHaveBeenCalledWith("hubjoin1:Xyz_789", "My Name", "My note");
+    expect(scopedRedeemJoinLink).toHaveBeenCalledWith("yapjoin1:Xyz_789", "My Name", "My note");
     expect(scopedRedeemInviteLink).not.toHaveBeenCalled();
     expect(result).toEqual({ outcome: "joined", spaceId: SPACE_ID });
   });
@@ -60,7 +60,7 @@ describe("redeemScopedLinkText", () => {
       spaceId: SPACE_ID,
     });
 
-    const result = await redeemScopedLinkText("hubjoin1:Xyz_789", null, null);
+    const result = await redeemScopedLinkText("yapjoin1:Xyz_789", null, null);
 
     expect(result).toEqual({ outcome: "requestPending", spaceId: SPACE_ID });
   });
@@ -68,9 +68,9 @@ describe("redeemScopedLinkText", () => {
   it("trims surrounding whitespace before classifying the prefix", async () => {
     vi.mocked(scopedRedeemInviteLink).mockResolvedValue({ spaceId: SPACE_ID });
 
-    await redeemScopedLinkText("  hubinvite1:Abc  ", null, null);
+    await redeemScopedLinkText("  yapinvite1:Abc  ", null, null);
 
-    expect(scopedRedeemInviteLink).toHaveBeenCalledWith("hubinvite1:Abc");
+    expect(scopedRedeemInviteLink).toHaveBeenCalledWith("yapinvite1:Abc");
   });
 
   it("rejects unrecognized link text locally without calling either bridge function", async () => {
@@ -84,7 +84,7 @@ describe("redeemScopedLinkText", () => {
   it("surfaces the bridge's own error code when redemption fails", async () => {
     vi.mocked(scopedRedeemInviteLink).mockRejectedValue({ code: "scoped_not_found" });
 
-    const result = await redeemScopedLinkText("hubinvite1:Abc", null, null);
+    const result = await redeemScopedLinkText("yapinvite1:Abc", null, null);
 
     expect(result).toEqual({ outcome: "error", errorCode: "scoped_not_found" });
   });

@@ -143,18 +143,18 @@ describe("assertBoolean/assertNonEmptyString/assertOptionalString", () => {
 describe("assertPrefixedLinkText", () => {
   it("accepts an exact prefix with a base64url body within the bound", () => {
     expect(() =>
-      assertPrefixedLinkText("hubinvite1:AbC-9_zZ", "hubinvite1:", 100, "link"),
+      assertPrefixedLinkText("yapinvite1:AbC-9_zZ", "yapinvite1:", 100, "link"),
     ).not.toThrow();
   });
 
   it.each([
-    ["wrong prefix", "hubjoin1:AbC"],
-    ["empty body", "hubinvite1:"],
-    ["non-base64url character in body", "hubinvite1:AbC+/="],
-    ["over the bound", `hubinvite1:${"A".repeat(101)}`],
+    ["wrong prefix", "yapjoin1:AbC"],
+    ["empty body", "yapinvite1:"],
+    ["non-base64url character in body", "yapinvite1:AbC+/="],
+    ["over the bound", `yapinvite1:${"A".repeat(101)}`],
     ["not a string", 1],
   ])("rejects %s", (_label, value) => {
-    expect(() => assertPrefixedLinkText(value, "hubinvite1:", 100, "link")).toThrow(
+    expect(() => assertPrefixedLinkText(value, "yapinvite1:", 100, "link")).toThrow(
       "link is invalid",
     );
   });

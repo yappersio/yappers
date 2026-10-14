@@ -4,7 +4,7 @@
 // forgivingly (uppercase, dashes and spaces dropped, I and L as 1, O as 0);
 // these helpers do the same for what the field shows while the person types,
 // and tell a code from a long invite or a permanent friend code
-// (`hubfriend2:`, `hubinvite1:`, `hubjoin1:`, `hubcode1:`), which always
+// (`hubfriend2:`, `yapinvite1:`, `yapjoin1:`, `yapcode1:`), which always
 // carries a colon and is left exactly as pasted. Besides the plain dash and
 // space they take the ones a paste brings (en and em dashes, the
 // non-breaking hyphen, the no-break space), which the backend itself would
@@ -15,7 +15,7 @@ export const SHORT_CODE_LENGTH = 10;
 const GROUP = SHORT_CODE_LENGTH / 2;
 
 /** What a permanent friend code starts with (`hub_crypto::PERMANENT_CODE_PREFIX`). */
-export const PERMANENT_CODE_PREFIX = "hubcode1:";
+export const PERMANENT_CODE_PREFIX = "yapcode1:";
 
 /**
  * What may stand between a code's groups, as the inside of a character

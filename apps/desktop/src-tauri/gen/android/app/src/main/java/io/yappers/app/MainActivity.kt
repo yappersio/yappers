@@ -184,7 +184,7 @@ class MainActivity : TauriActivity() {
         if (method == "takeOpenUrls") {
           val urls = JSONArray()
           while (!pendingUrls.isEmpty()) urls.put(pendingUrls.removeFirst())
-          if (urlOverflow) { urls.put("iroh-hub://invalid"); urlOverflow = false }
+          if (urlOverflow) { urls.put("yappers://invalid"); urlOverflow = false }
           reply(JSONObject().put("ok", true).put("value", urls))
         } else if (method == "updates.openStore") {
           try {
@@ -216,12 +216,12 @@ class MainActivity : TauriActivity() {
     if (source.action != Intent.ACTION_VIEW) return
     val uri = source.data ?: return
     val raw = when (uri.scheme) {
-      "iroh-hub" -> uri.toString()
-      "hubjoin1" -> "iroh-hub://spaces/join?link=" + Uri.encode(uri.toString())
+      "yappers" -> uri.toString()
+      "yapjoin1" -> "yappers://spaces/join?link=" + Uri.encode(uri.toString())
       else -> return
     }
     if (pendingUrls.size >= 8) urlOverflow = true
-    else pendingUrls.add(if (raw.length <= 9_000) raw else "iroh-hub://invalid")
+    else pendingUrls.add(if (raw.length <= 9_000) raw else "yappers://invalid")
     activeWebView?.evaluateJavascript("window.dispatchEvent(new Event('hub:open-url'))", null)
   }
 

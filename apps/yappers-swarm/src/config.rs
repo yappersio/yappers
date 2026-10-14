@@ -70,7 +70,7 @@ pub struct FriendsConfig {
     /// Chance that a two-account person's accounts befriend each other.
     pub alt_pair_prob: f64,
     /// How requests are made: shares of short codes (over pkarr), permanent
-    /// `hubcode1:` codes and long friend invites. Normalized.
+    /// `yapcode1:` codes and long friend invites. Normalized.
     pub short_code_share: f64,
     pub permanent_code_share: f64,
     pub invite_share: f64,

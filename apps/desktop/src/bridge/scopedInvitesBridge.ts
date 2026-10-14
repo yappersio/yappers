@@ -6,7 +6,7 @@
 // "invite one account" flow (S15/S17); the approval "share an open link"
 // flow (`scoped_create_join_link`/`scoped_redeem_join_link`) is
 // `scopedJoinBridge.ts`'s own command family, since the two produce
-// different, mutually-unrecognisable link text (`hubinvite1:`/`hubjoin1:`).
+// different, mutually-unrecognisable link text (`yapinvite1:`/`yapjoin1:`).
 //
 // Every response is flat and carries no room revision -- the scoped
 // protocol has none, see `state/scoped_spaces.rs`'s own doc.
@@ -21,7 +21,7 @@ import {
 } from "./scopedValidation";
 
 /** `hub_app::SCOPED_INVITE_LINK_PREFIX` (`crates/hub-app/src/scoped_invite_link.rs`). */
-const SCOPED_INVITE_LINK_PREFIX = "hubinvite1:";
+const SCOPED_INVITE_LINK_PREFIX = "yapinvite1:";
 /** `hub_app::scoped_invite_link::SCOPED_INVITE_LINK_VISIBLE_CHARS`. */
 const SCOPED_INVITE_LINK_MAX_CHARS = 8_192;
 

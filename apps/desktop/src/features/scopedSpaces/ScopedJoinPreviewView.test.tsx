@@ -9,7 +9,7 @@ import type { JoinPreviewState } from "./scopedJoinPreview";
 import { parseMarkup, textContent } from "../../test/markup";
 
 const answer: ScopedJoinPreview = { status: "open", spaceId: "a".repeat(64), linkKind: "join",
-  linkText: "hubjoin1:AAAA", hintedName: null,
+  linkText: "yapjoin1:AAAA", hintedName: null,
   details: { spaceName: "Book club", memberCount: 12, onlineCount: null, inviterName: "Ada",
     admission: "approval", expiresAtMs: null } };
 function render(preview: JoinPreviewState, locale: "en" | "tr" = "en") {

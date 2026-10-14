@@ -1,8 +1,8 @@
 // Space invitation links inside message text (test round 1, T7): where they are, so the parser
 // keeps each whole (its letters include the underscore and the hyphen, which are also markup),
-// and which of them get a card. Three forms are links: a raw invite link (`hubinvite1:...`), a
-// raw join link (`hubjoin1:...`), and the deep link that wraps one
-// (`iroh-hub://spaces/join?link=...`); the same rule that reads a whole message
+// and which of them get a card. Three forms are links: a raw invite link (`yapinvite1:...`), a
+// raw join link (`yapjoin1:...`), and the deep link that wraps one
+// (`yappers://spaces/join?link=...`); the same rule that reads a whole message
 // (`detectSpaceInviteLinkMessage`) decides each one, and this never decodes a ticket. A link is
 // base64url, so a run of underscores right after one (the closing of `__link__`) reads as part
 // of it; the marks that are not base64url (`**`, `~~`, `||`) end it.
@@ -27,14 +27,14 @@ const MAX_CANDIDATES = 48;
 /** How many trailing characters of a deep link are tried off before it is given up as invalid. */
 const MAX_DEEP_LINK_TRIMS = 8;
 
-const CANDIDATE = /hubinvite1:|hubjoin1:|iroh-hub:\/\//gu;
+const CANDIDATE = /yapinvite1:|yapjoin1:|yappers:\/\//gu;
 const LINK_BODY = /[A-Za-z0-9_-]/u;
 const WORD_BEFORE = /[A-Za-z0-9]/u;
 const WHITESPACE = /\s/u;
 
 /** Where the link that begins at `start` ends, or null when it is not one. */
 function linkEnd(text: string, start: number, prefix: string): number | null {
-  if (prefix !== "iroh-hub://") {
+  if (prefix !== "yappers://") {
     let end = start + prefix.length;
     while (end < text.length && LINK_BODY.test(text[end]!)) end += 1;
     return detectSpaceInviteLinkMessage(text.slice(start, end)) === null ? null : end;
@@ -43,7 +43,7 @@ function linkEnd(text: string, start: number, prefix: string): number | null {
   const limit = Math.min(text.length, start + SPACES_JOIN_OPEN_INTENT_MAX_URL_CHARS);
   let end = start;
   while (end < limit && !WHITESPACE.test(text[end]!)) end += 1;
-  // The words around a deep link ("...&link=hubinvite1:AAA.") end in punctuation, never a letter.
+  // The words around a deep link ("...&link=yapinvite1:AAA.") end in punctuation, never a letter.
   for (let trims = 0; trims <= MAX_DEEP_LINK_TRIMS && end > start; trims += 1) {
     if (detectSpaceInviteLinkMessage(text.slice(start, end)) !== null) return end;
     if (LINK_BODY.test(text[end - 1]!)) return null;
@@ -55,7 +55,7 @@ function linkEnd(text: string, start: number, prefix: string): number | null {
 /** The Space links of `text`, in order (the parser's `findAtoms`). */
 export function findSpaceLinkAtoms(text: string): TextAtom[] {
   const atoms: TextAtom[] = [];
-  if (!text.includes("hub")) return atoms;
+  if (!text.includes("yap")) return atoms;
   let cursor = 0;
   let tried = 0;
   for (const match of text.matchAll(CANDIDATE)) {

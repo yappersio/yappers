@@ -271,7 +271,7 @@ async fn the_local_state_settles_members_foreign_and_expired_links() {
     let hinted = offline.link.and_then(|link| link.hinted_name);
     assert_eq!(hinted.as_deref(), Some("Book club"));
 
-    for input in ["", "hello", "hubinvite1:AAAA", "hubjoin1:AAAA"] {
+    for input in ["", "hello", "yapinvite1:AAAA", "yapjoin1:AAAA"] {
         let preview = invitee.offline(input, now).await;
         assert_eq!(preview.link, None, "{input:?}");
         assert_eq!(

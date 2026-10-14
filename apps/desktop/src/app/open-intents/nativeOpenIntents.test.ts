@@ -22,7 +22,7 @@ describe("native open-intent intake", () => {
       },
       async getCurrent() {
         order.push("current");
-        return [`iroh-hub://messages/${accountId}`];
+        return [`yappers://messages/${accountId}`];
       },
     };
     const sink = sinkFixture();
@@ -33,7 +33,7 @@ describe("native open-intent intake", () => {
       accountId,
     });
 
-    runningHandler!([`iroh-hub://people/${accountId}`]);
+    runningHandler!([`yappers://people/${accountId}`]);
     expect(sink.accept).toHaveBeenLastCalledWith({
       kind: "open-person",
       accountId,
@@ -46,10 +46,10 @@ describe("native open-intent intake", () => {
     const sink = sinkFixture();
     consumeNativeUrls(
       [
-        "iroh-hub://devices",
-        "iroh-hub://messages/%ZZ",
+        "yappers://devices",
+        "yappers://messages/%ZZ",
         7,
-        ...Array.from({ length: 8 }, () => "iroh-hub://activity"),
+        ...Array.from({ length: 8 }, () => "yappers://activity"),
       ],
       sink,
     );

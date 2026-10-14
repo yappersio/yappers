@@ -12,12 +12,12 @@ import {
 
 const OWN = "1".repeat(64);
 const AYLA = "ab12cd34".padEnd(64, "0");
-const PERMANENT = `hubcode1:${"Yp".repeat(35)}`;
+const PERMANENT = `yapcode1:${"Yp".repeat(35)}`;
 
 describe("pasted friend invite links", () => {
   it("unwraps only a validated add-friend destination", () => {
-    expect(friendRequestInviteText("iroh-hub://people/add?invite=hubfriend2%3AAbc_123")).toBe("hubfriend2:Abc_123");
-    for (const text of ["hubfriend2:Abc_123", PERMANENT, "iroh-hub://spaces/join?link=hubjoin1:Abc", "iroh-hub://user@people/add?invite=hubfriend2:Abc", "iroh-hub://people/add?invite=hubfriend2:Abc&extra=1"]) {
+    expect(friendRequestInviteText("yappers://people/add?invite=hubfriend2%3AAbc_123")).toBe("hubfriend2:Abc_123");
+    for (const text of ["hubfriend2:Abc_123", PERMANENT, "yappers://spaces/join?link=yapjoin1:Abc", "yappers://user@people/add?invite=hubfriend2:Abc", "yappers://people/add?invite=hubfriend2:Abc&extra=1"]) {
       expect(friendRequestInviteText(text)).toBe(text);
     }
   });

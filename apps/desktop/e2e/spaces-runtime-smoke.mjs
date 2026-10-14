@@ -55,7 +55,7 @@ const messageBody = "Scoped space runtime smoke message";
 const replyBody = "Scoped space runtime smoke reply";
 const postKickBody = "Scoped space runtime smoke post-kick message";
 
-const SCOPED_INVITE_LINK_PREFIX = "hubinvite1:";
+const SCOPED_INVITE_LINK_PREFIX = "yapinvite1:";
 const ACCEPTABLE_POST_KICK_CODES = new Set([
   "scoped_not_member",
   "scoped_no_channel_access",

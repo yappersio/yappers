@@ -654,7 +654,7 @@ fn forward_ios_open_url(url: &str) {
     }
 }
 
-/// A deb or rpm install registers the `iroh-hub` scheme through its desktop
+/// A deb or rpm install registers the `yappers` scheme through its desktop
 /// entry; an AppImage has none, so it registers its current path at startup.
 /// A failed registration costs only deep links, never startup.
 #[cfg(target_os = "linux")]

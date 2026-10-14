@@ -53,7 +53,7 @@ try {
   await terminatePid(prepared.pid, "prepared account");
 
   const coldPort = reservePortSync();
-  activateUrl("iroh-hub://devices", activationEnvironment(coldPort, "cold"));
+  activateUrl("yappers://devices", activationEnvironment(coldPort, "cold"));
   primaryPid = await waitForSingleInstalledProcess();
   runningPids.add(primaryPid);
   const cold = await attachToPort(coldPort, "cold deep link");
@@ -65,7 +65,7 @@ try {
     fullPage: true,
   });
 
-  activateUrl("iroh-hub://activity", activationEnvironment(coldPort, "running"));
+  activateUrl("yappers://activity", activationEnvironment(coldPort, "running"));
   await cold.page
     .getByRole("heading", { name: "All network activity", exact: true })
     .waitFor();
@@ -84,7 +84,7 @@ try {
   );
   assert.equal(await installedProcessCount(), 1, "hidden app process exited");
   await cold.page.waitForTimeout(2_100);
-  activateUrl("iroh-hub://devices", activationEnvironment(coldPort, "hidden"));
+  activateUrl("yappers://devices", activationEnvironment(coldPort, "hidden"));
   await waitFor(
     () => isMainWindowVisible(cold.page),
     5_000,
@@ -99,7 +99,7 @@ try {
 
   const headingTrace = await startHeadingTrace(cold.page);
   for (let index = 0; index < 12; index += 1) {
-    activateUrl("iroh-hub://activity", activationEnvironment(coldPort, `rapid-${index}`));
+    activateUrl("yappers://activity", activationEnvironment(coldPort, `rapid-${index}`));
   }
   await cold.page
     .getByRole("heading", { name: "All network activity", exact: true })
@@ -121,7 +121,7 @@ try {
 
   const trustedHeadingBeforeInvalid = await primaryHeading(cold.page);
   activateUrl(
-    "iroh-hub://unknown?token=private",
+    "yappers://unknown?token=private",
     activationEnvironment(coldPort, "invalid"),
   );
   await cold.page.waitForTimeout(500);
@@ -158,9 +158,9 @@ try {
         executableSha256: executableHash,
         installerSha256: installerHash,
         registry,
-        coldStart: { url: "iroh-hub://devices", route: "Devices", focused: true },
+        coldStart: { url: "yappers://devices", route: "Devices", focused: true },
         running: {
-          url: "iroh-hub://activity",
+          url: "yappers://activity",
           route: "All network activity",
           focused: true,
         },
@@ -294,7 +294,7 @@ async function prepareReadyAccount(page) {
 }
 
 function activateUrl(url, env) {
-  assert.match(url, /^iroh-hub:\/\/[a-z?=.-]+$/u);
+  assert.match(url, /^yappers:\/\/[a-z?=.-]+$/u);
   const command = `Start-Process -FilePath '${escapePowerShell(url)}'`;
   const result = spawnSync(
     "powershell.exe",
@@ -336,7 +336,7 @@ function assertExactProtocolRegistration() {
     "protocol command does not target installed executable",
   );
   return {
-    scheme: "iroh-hub",
+    scheme: "yappers",
     urlProtocolRegistered: true,
     commandTargetsInstalledExecutable: true,
   };

@@ -83,7 +83,7 @@ always wins. See Tauri's [official Linux graphics troubleshooting guide](https:/
 not a default set by the binary.
 
 To install a source build for the current user, with a launcher entry, icon
-and the `iroh-hub://` link handler (for distributions without deb or rpm,
+and the `yappers://` link handler (for distributions without deb or rpm,
 such as Arch), run:
 
 ```bash

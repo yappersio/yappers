@@ -7103,7 +7103,7 @@ async function captureOpenIntentEvidence({ browser, url, artifacts }) {
       "/src/app/open-intents/OpenIntentCoordinator.ts"
     );
     const parsed = parseOpenIntent(
-      `iroh-hub://people/add?invite=${friendInvite}`,
+      `yappers://people/add?invite=${friendInvite}`,
     );
     if (!parsed.ok) throw new Error(parsed.error);
     return openIntentCoordinator.accept(parsed.intent, 10_000);
@@ -7152,7 +7152,7 @@ async function captureOpenIntentEvidence({ browser, url, artifacts }) {
       "/src/app/open-intents/OpenIntentCoordinator.ts"
     );
     const parsed = parseOpenIntent(
-      "iroh-hub://messages/../../seed?token=private",
+      "yappers://messages/../../seed?token=private",
     );
     if (parsed.ok) throw new Error("hostile URL was accepted");
     openIntentCoordinator.reject(parsed.error);

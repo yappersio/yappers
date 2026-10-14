@@ -12,7 +12,7 @@ const CATALOGS = [
 
 describe.each(CATALOGS)("the invite dialog's words in %s", (_language, catalog) => {
   const words = catalog.inviteFlow;
-  const LINK = "hubjoin1:AAAA";
+  const LINK = "yapjoin1:AAAA";
 
   it("ends the invitation text with the link, and leaves the line out without one", () => {
     const withLink = words.share.invitation("Istanbul", "7K2P-9QXM", "Join", LINK);

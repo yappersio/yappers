@@ -97,7 +97,7 @@ function harness(overrides: Partial<InviteFlowDeps> = {}, options: { open?: bool
       created.push(accountId);
       return {
         ok: true,
-        linkText: `hubinvite1:${accountId.slice(0, 4)}-${created.length}`,
+        linkText: `yapinvite1:${accountId.slice(0, 4)}-${created.length}`,
         inviteOperationId: `invite-${accountId.slice(0, 4)}-${created.length}`,
       };
     },
@@ -192,7 +192,7 @@ describe("a run: each person gets their own invite, as a direct message", () => 
     expect(created.sort()).toEqual([AIKO.accountId, KENJI.accountId]);
     expect(sent.map((message) => message.to).sort()).toEqual([AIKO.accountId, KENJI.accountId]);
     expect(new Set(sent.map((message) => message.text)).size).toBe(2);
-    for (const message of sent) expect(message.text.startsWith("hubinvite1:")).toBe(true);
+    for (const message of sent) expect(message.text.startsWith("yapinvite1:")).toBe(true);
   });
 
   it("sends the link alone, which is what makes the DM timeline show its Join card", async () => {
@@ -230,7 +230,7 @@ describe("a run: each person gets their own invite, as a direct message", () => 
         inFlight -= 1;
         return {
           ok: true,
-          linkText: `hubinvite1:${accountId.slice(0, 4)}`,
+          linkText: `yapinvite1:${accountId.slice(0, 4)}`,
           inviteOperationId: `invite-${accountId.slice(0, 4)}`,
         };
       },
@@ -369,7 +369,7 @@ describe("failures and retry", () => {
         if (fail) return { ok: false, errorCode: "scoped_network_unavailable" } satisfies CreateInviteResult;
         return {
           ok: true,
-          linkText: `hubinvite1:${accountId.slice(0, 4)}`,
+          linkText: `yapinvite1:${accountId.slice(0, 4)}`,
           inviteOperationId: `invite-${accountId.slice(0, 4)}`,
         };
       },
@@ -431,7 +431,7 @@ describe("failures and retry", () => {
     flow.retry(AIKO.accountId);
     await settle();
     expect(created).toEqual([AIKO.accountId, AIKO.accountId]);
-    expect(texts).toEqual(["hubinvite1:aaaa-1", "hubinvite1:aaaa-2"]);
+    expect(texts).toEqual(["yapinvite1:aaaa-1", "yapinvite1:aaaa-2"]);
   });
 
   it("reuses the invite made for a person in an earlier run while it is fresh", async () => {
@@ -604,7 +604,7 @@ describe("the morph back", () => {
         await new Promise<void>((resolve) => gates.push(resolve));
         return {
           ok: true,
-          linkText: `hubinvite1:${accountId.slice(0, 4)}`,
+          linkText: `yapinvite1:${accountId.slice(0, 4)}`,
           inviteOperationId: `invite-${accountId.slice(0, 4)}`,
         };
       },
@@ -685,7 +685,7 @@ describe("the dialog closed during sending", () => {
         await new Promise<void>((resolve) => gates.push(resolve));
         return {
           ok: true,
-          linkText: `hubinvite1:${accountId.slice(0, 4)}`,
+          linkText: `yapinvite1:${accountId.slice(0, 4)}`,
           inviteOperationId: `invite-${accountId.slice(0, 4)}`,
         };
       },
@@ -744,7 +744,7 @@ describe("the dialog closed during sending", () => {
         await new Promise<void>((resolve) => gates.push(resolve));
         return {
           ok: true,
-          linkText: `hubinvite1:${accountId.slice(0, 4)}`,
+          linkText: `yapinvite1:${accountId.slice(0, 4)}`,
           inviteOperationId: `invite-${accountId.slice(0, 4)}`,
         };
       },
@@ -784,7 +784,7 @@ describe("disposing", () => {
         await new Promise<void>((resolve) => gates.push(resolve));
         return {
           ok: true,
-          linkText: `hubinvite1:${accountId.slice(0, 4)}`,
+          linkText: `yapinvite1:${accountId.slice(0, 4)}`,
           inviteOperationId: `invite-${accountId.slice(0, 4)}`,
         };
       },
@@ -865,7 +865,7 @@ describe("a revoked invite never comes back from the reuse cache (T69)", () => {
     flow.retry(AIKO.accountId);
     await settle();
     expect(created).toEqual([AIKO.accountId, AIKO.accountId]);
-    expect(texts).toEqual(["hubinvite1:aaaa-1", "hubinvite1:aaaa-2"]);
+    expect(texts).toEqual(["yapinvite1:aaaa-1", "yapinvite1:aaaa-2"]);
   });
 
   it("does not send, or keep, an invite revoked while its answer was still on its way", async () => {
@@ -878,7 +878,7 @@ describe("a revoked invite never comes back from the reuse cache (T69)", () => {
         if (n === 1) await new Promise<void>((resolve) => gates.push(resolve));
         return {
           ok: true,
-          linkText: `hubinvite1:${accountId.slice(0, 4)}-${n}`,
+          linkText: `yapinvite1:${accountId.slice(0, 4)}-${n}`,
           inviteOperationId: `invite-${n}`,
         };
       },
@@ -894,6 +894,6 @@ describe("a revoked invite never comes back from the reuse cache (T69)", () => {
     flow.retry(AIKO.accountId);
     await settle();
     expect(made).toBe(2);
-    expect(sent.map((message) => message.text)).toEqual(["hubinvite1:aaaa-2"]);
+    expect(sent.map((message) => message.text)).toEqual(["yapinvite1:aaaa-2"]);
   });
 });

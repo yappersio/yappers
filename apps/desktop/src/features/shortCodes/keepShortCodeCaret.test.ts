@@ -111,7 +111,7 @@ describe("keepShortCodeCaret (test round 1, B1)", () => {
   });
 
   it("keeps a long invite's caret where the browser left it", async () => {
-    const invite = "hubinvite1:AbCdEfGh";
+    const invite = "yapinvite1:AbCdEfGh";
     const { field, setSelectionRange } = fakeField(invite, 4);
     keepShortCodeCaret(field, () => field);
     // The formatting leaves a long invite as typed; the framework sets nothing, the caret stays.

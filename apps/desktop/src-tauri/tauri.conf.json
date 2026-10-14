@@ -85,10 +85,10 @@
     },
     "deep-link": {
       "desktop": {
-        "schemes": ["iroh-hub"]
+        "schemes": ["yappers"]
       },
       "mobile": [
-        { "scheme": ["iroh-hub", "hubjoin1"], "appLink": false }
+        { "scheme": ["yappers", "yapjoin1"], "appLink": false }
       ]
     }
   }

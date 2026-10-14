@@ -23,8 +23,8 @@ describe("message presentation", () => {
 });
 
 describe("Space-invitation message detection (MVP plan section 2.4)", () => {
-  const inviteLink = `hubinvite1:${"A".repeat(20)}`;
-  const joinLink = `hubjoin1:${"B".repeat(20)}`;
+  const inviteLink = `yapinvite1:${"A".repeat(20)}`;
+  const joinLink = `yapjoin1:${"B".repeat(20)}`;
 
   it("recognizes a raw invite link as the exact, trimmed message body", () => {
     expect(detectSpaceInviteLinkMessage(inviteLink)).toEqual({
@@ -40,14 +40,14 @@ describe("Space-invitation message detection (MVP plan section 2.4)", () => {
     });
   });
 
-  it("recognizes the iroh-hub://spaces/join deep-link form and extracts its wrapped link", () => {
+  it("recognizes the yappers://spaces/join deep-link form and extracts its wrapped link", () => {
     expect(
       detectSpaceInviteLinkMessage(
-        `iroh-hub://spaces/join?link=${inviteLink}`,
+        `yappers://spaces/join?link=${inviteLink}`,
       ),
     ).toEqual({ kind: "invite", link: inviteLink });
     expect(
-      detectSpaceInviteLinkMessage(`iroh-hub://spaces/join?link=${joinLink}`),
+      detectSpaceInviteLinkMessage(`yappers://spaces/join?link=${joinLink}`),
     ).toEqual({ kind: "join", link: joinLink });
   });
 
@@ -57,7 +57,7 @@ describe("Space-invitation message detection (MVP plan section 2.4)", () => {
   });
 
   it("rejects an invalid link body and ordinary text alike", () => {
-    expect(detectSpaceInviteLinkMessage("hubinvite1:not base64url!")).toBeNull();
+    expect(detectSpaceInviteLinkMessage("yapinvite1:not base64url!")).toBeNull();
     expect(detectSpaceInviteLinkMessage("hello there")).toBeNull();
     expect(detectSpaceInviteLinkMessage("")).toBeNull();
   });

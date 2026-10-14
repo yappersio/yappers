@@ -21,7 +21,7 @@ const OPEN = {
   status: "open",
   spaceId: SPACE_ID,
   linkKind: "invite",
-  linkText: "hubinvite1:AAAA",
+  linkText: "yapinvite1:AAAA",
   hintedName: "Book club",
   details: DETAILS,
 };
@@ -93,7 +93,7 @@ describe("the Space join preview", () => {
     }));
     for (const preview of [member, memberOffline, ...closed, NO_LINK]) {
       vi.mocked(invoke).mockResolvedValue(preview);
-      await expect(scopedPreviewJoin("hubinvite1:AAAA")).resolves.toEqual(preview);
+      await expect(scopedPreviewJoin("yapinvite1:AAAA")).resolves.toEqual(preview);
     }
     const unreachableCode = { ...NO_LINK, status: "unreachable" };
     vi.mocked(invoke).mockResolvedValue(unreachableCode);
@@ -114,7 +114,7 @@ describe("the Space join preview", () => {
       { ...OPEN, extra: 1 },
     ]) {
       vi.mocked(invoke).mockResolvedValue(preview);
-      await expect(scopedPreviewJoin("hubinvite1:AAAA")).rejects.toThrow("invalid");
+      await expect(scopedPreviewJoin("yapinvite1:AAAA")).rejects.toThrow("invalid");
     }
   });
 });

@@ -5,7 +5,7 @@
 //! a secret out of the finished text, so a line added tomorrow cannot leak one. Five passes, each
 //! over the text the one before left:
 //!
-//! 1. links: the user info of any URL, and the whole body of an `iroh-hub://` deep link (an
+//! 1. links: the user info of any URL, and the whole body of an `yappers://` deep link (an
 //!    invite or a join link is a secret in itself);
 //! 2. word lists: twelve or more lowercase words of three to eight letters in a row -- the shape
 //!    of recovery words. This runs before the named secrets, whose value ends at a blank and
@@ -184,7 +184,7 @@ fn redact_links(text: &str) -> String {
             .map_or(0, |at| at + 1);
         let scheme = text.get(scheme_start..colon).unwrap_or("");
         if end > body {
-            if scheme.to_ascii_lowercase().ends_with("iroh-hub") {
+            if scheme.to_ascii_lowercase().ends_with("yappers") {
                 rewrite.replace(body, end, REDACTED);
             } else if let Some(at) = userinfo_end(bytes, body, end) {
                 rewrite.replace(body, at, REDACTED);
