@@ -2,7 +2,6 @@
   "identifier": "io.yappers.app.beta",
   "bundle": {
     "macOS": {
-      "signingIdentity": "Developer ID Application: Caner Sevince (P2U76XY7TY)",
       "hardenedRuntime": true,
       "entitlements": "Entitlements.beta.plist",
       "files": {
