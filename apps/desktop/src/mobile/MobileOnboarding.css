@@ -1,5 +1,8 @@
 /* Mobile presentation of the existing gated onboarding/recovery owners. */
 @layer hub.mobile {
+  /* Phone ambient belongs to its kit. Two decorative wordmarks must not add a dozen
+     independent desktop SVG loops behind the picker. */
+  :root[data-mobile-runtime] .hub-scope-pre-product .hub-scope-brand-bird * { animation: none; }
   :root[data-mobile-runtime] .hub-scope-pre-product.hub-part-root {
     --hub-layout-chrome-h: calc(var(--hub-mobile-safe-top, env(safe-area-inset-top)) + var(--hub-control-sm));
     --onb-margin: var(--hub-space-4);
@@ -19,12 +22,16 @@
     position: absolute;
     inset: var(--hub-layout-chrome-h) 0 var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom));
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
   }
   :root[data-mobile-runtime] .hub-scope-pre-product .hub-scope-onboarding-stage.hub-part-content {
     grid-column: 1 / -1;
     padding: var(--hub-space-4);
     place-items: stretch;
     min-inline-size: 0;
+    min-block-size: 0;
+    max-block-size: 100%;
+    box-sizing: border-box;
   }
   :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-root {
     --_pad-inline: var(--hub-space-4);
@@ -34,6 +41,7 @@
     min-inline-size: 0;
   }
   :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-root[data-kind="journey"] {
+    min-block-size: 0;
     block-size: 100%;
     max-block-size: 100%;
   }
@@ -122,6 +130,13 @@
   }
   :root[data-mobile-runtime] .hub-scope-onboarding-card .hub-scope-experience-picker .hub-scope-choice-cards.hub-part-items {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    /* The short desktop viewport uses a horizontal carousel. The phone keeps two columns;
+       retaining column auto-flow created extra 184 px tracks and crushed the first cards. */
+    grid-auto-flow: row;
+    grid-auto-columns: auto;
+    overflow-x: visible;
+    scroll-snap-type: none;
+    padding: 0;
     gap: var(--hub-space-2);
   }
   :root[data-mobile-runtime] .hub-scope-onboarding-card .hub-scope-experience-picker .hub-scope-choice-cards.hub-part-root {

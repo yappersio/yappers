@@ -28,7 +28,7 @@ describe("mobile kits", () => {
       }
       for (const [name, value] of Object.entries(kit.fonts ?? {})) {
         expect(name.startsWith("--"), name).toBe(true);
-        expect(value.includes('"Hub Bahnschrift"') || value.includes('"Monda"') || value.includes('"Inter"'), `${id} ${name}`).toBe(true);
+        expect(['"Hub Bahnschrift"', '"Monda"', '"Inter"', '"Fira Code"'].some(face => value.includes(face)), `${id} ${name}`).toBe(true);
       }
       if (kit.motion?.durations !== undefined) {
         for (const duration of Object.values(kit.motion.durations)) expect(duration).toBeLessThanOrEqual(400);

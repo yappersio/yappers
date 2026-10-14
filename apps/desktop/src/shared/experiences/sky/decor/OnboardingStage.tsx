@@ -14,6 +14,8 @@ import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { OnboardingStageProps } from "../../../theme/decorSlots";
 import { usePlaceArt } from "../../../ui/art/usePlaceArt";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
+import { useMobileAmbientLoop } from "../../../ui/motion/mobileAmbient";
+import { isMobileRuntime } from "../../../platform/mobileRuntime";
 import { textures } from "../../../ui/portal/textureCache";
 import { windowSizeStore } from "../../../ui/portal/worldBakeQueue";
 import { CLOUD_SHADOWS, bakeSkyTexturesAtIdle, drawWorldCover, driftAnimations } from "../portal/layers";
@@ -59,13 +61,25 @@ export function useWorldCanvas(
 /** The artwork's focal point (design-system 4.1.1). */
 const FOCUS = { x: 0.5, y: 0.5 } as const;
 
+/** Two grouped phone layers; the desktop's per-bird and per-shadow loops stay on desktop. */
+function PhoneAmbient({ drift, shadows }: { drift: RefObject<HTMLDivElement | null>; shadows: RefObject<HTMLDivElement | null> }) {
+  useMobileAmbientLoop("drift", drift, element => driftAnimations([element], 1.03));
+  useMobileAmbientLoop("decor", shadows, element => [element.animate(
+    [{ transform: "translateX(-12px)", opacity: .4 }, { transform: "translateX(24px)", opacity: .7 }],
+    { duration: 36_000, easing: "ease-in-out", iterations: Infinity, direction: "alternate" },
+  )]);
+  return null;
+}
+
 export function OnboardingStage({ step, place, children }: OnboardingStageProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const drift = useRef<HTMLDivElement>(null);
+  const phoneDrift = useRef<HTMLDivElement>(null);
   const shadows = useRef<HTMLDivElement>(null);
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
   const forced = useStore(appliedAppearanceStore, (state) => state.env.forcedColors);
+  const mobile = isMobileRuntime();
   const { width } = useSyncExternalStore(windowSizeStore.subscribe, windowSizeStore.getSnapshot, windowSizeStore.getSnapshot);
   useWorldCanvas(canvas, place, FOCUS);
   useEffect(() => {
@@ -81,7 +95,7 @@ export function OnboardingStage({ step, place, children }: OnboardingStageProps)
       <div data-scope="onboarding-stage" data-part="backdrop" data-decor="" aria-hidden="true"
         className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-backdrop"
       >
-        <div ref={drift} data-scope="world" data-part="world-layer"
+        <div ref={mobile ? phoneDrift : drift} data-scope="world" data-part="world-layer"
           className="hub-has-scope hub-scope-world hub-has-part hub-part-world-layer"
         >
           <canvas ref={canvas} data-scope="onboarding-stage" data-part="world"
@@ -104,8 +118,9 @@ export function OnboardingStage({ step, place, children }: OnboardingStageProps)
         <div data-scope="world" data-part="light"
           className="hub-has-scope hub-scope-world hub-has-part hub-part-light"
         />
-        {look === "sky-light" && !forced && <Flock key={`flock-${width}`} width={width} />}
-        {!forced && <AmbientLoop key={`shadows-${width}`} layer="decor" target={shadows} build={shadowLoops(width)} />}
+        {!mobile && look === "sky-light" && !forced && <Flock key={`flock-${width}`} width={width} />}
+        {!forced && (mobile ? <PhoneAmbient drift={phoneDrift} shadows={shadows}/> :
+          <AmbientLoop key={`shadows-${width}`} layer="decor" target={shadows} build={shadowLoops(width)} />)}
       </div>
       <div data-scope="onboarding-stage" data-part="content"
         className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-content"

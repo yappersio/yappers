@@ -8,6 +8,7 @@ import { SKY_ART_VERSION } from "./artVersion";
 import { SKY_MOTION } from "./motionProfile";
 import { SKY_PALETTES } from "./palettes";
 import { PreviewArt } from "./PreviewArt";
+import { PhonePreviewArt } from "./PhonePreviewArt";
 
 async function loadArt(): Promise<ArtKit> {
   const [place, thumb, avatar, empty] = await Promise.all([
@@ -50,6 +51,8 @@ export const skyPack = definePack({
   decor: (): Promise<DecorKit> => import("./decor").then((module) => module.skyDecorKit),
   portals: loadPortals,
   previewArt: PreviewArt,
+  phonePreviewArt: PhonePreviewArt,
+  mobile: () => import("./mobile").then((module) => module.skyMobileKit),
   // The concept's voice stage takes the context sheet's room: no column beside it.
   voiceContext: "none",
   artVersion: SKY_ART_VERSION,
