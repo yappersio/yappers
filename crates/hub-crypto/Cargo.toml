@@ -37,15 +37,18 @@ windows = { workspace = true, features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 secret-service.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
-security-framework.workspace = true
-tokio.workspace = true
-
-[target.'cfg(target_os = "ios")'.dependencies]
+# `OSX_10_15` exposes `kSecUseDataProtectionKeychain` (macOS 10.15+).
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 core-foundation = "0.10"
-security-framework.workspace = true
+security-framework = { workspace = true, features = ["OSX_10_15"] }
 security-framework-sys = "2.17.0"
 tokio.workspace = true
+
+# Reads this process's keychain access group entitlement (`SecTask`); both are already locked
+# through iroh's network monitor.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFArray", "CFString"] }
+objc2-security = { version = "=0.3.2", default-features = false, features = ["std", "SecTask"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 tokio.workspace = true
