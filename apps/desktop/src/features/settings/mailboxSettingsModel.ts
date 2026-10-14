@@ -115,7 +115,7 @@ export type MailboxRouteTest =
   | { kind: "testing"; text: string }
   | { kind: "connected"; text: string; connectMs: number }
   | { kind: "refused"; text: string; error: MailboxRouteTextError }
-  | { kind: "failed"; text: string; error: MailboxTestError };
+  | { kind: "failed"; text: string; error: MailboxTestError; code?: string };
 
 export const IDLE_ROUTE_TEST: MailboxRouteTest = { kind: "idle" };
 
@@ -139,7 +139,7 @@ export async function testMailboxRouteText(
     return answer.ok
       ? { kind: "connected", text, connectMs: answer.connectMs }
       : { kind: "failed", text, error: answer.error };
-  } catch {
-    return { kind: "failed", text, error: "unavailable" };
+  } catch (error) {
+    return { kind: "failed", text, error: "unavailable", code: commandErrorCode(error) };
   }
 }

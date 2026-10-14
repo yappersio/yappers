@@ -367,9 +367,13 @@ impl PendingPairingRecovery {
         } else {
             None
         };
+        let manifest = self
+            .verified_approver_manifest
+            .as_ref()
+            .ok_or(PairingRecoveryError::VerifiedManifestMissing)?;
         let sources = verified_staged_recovery_sources(
             &self.transcript,
-            self.verified_approver_manifest.as_ref(),
+            manifest,
             self.device.device_id(),
             self.device.generation(),
         )?;
@@ -552,6 +556,8 @@ pub enum PairingRecoveryError {
     AlreadyReady,
     #[error("paired vault identity does not match its pending journal")]
     IdentityMismatch,
+    #[error("paired identity holds no verified approver manifest")]
+    VerifiedManifestMissing,
     #[error("no authorized catch-up source exists")]
     NoSource,
     #[error("authorized catch-up sources are unavailable")]

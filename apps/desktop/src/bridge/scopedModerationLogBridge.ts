@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 import { array, assertBoolean, assertClosedValue, assertOptionalScopedId, assertOptionalString,
   assertSafeCount, assertScopedId, exactKeys, record, U32_MAX } from "./scopedValidation";
@@ -43,7 +44,7 @@ export interface ModerationLogPage extends ModerationLogBinding {
 function cursor(value: unknown): asserts value is string | null {
   assertOptionalString(value, "Moderation cursor");
   if (value !== null && (value.length === 0 || new TextEncoder().encode(value).length > 2048)) {
-    throw new Error("Moderation cursor is invalid");
+    throw new BridgeValidationError("Moderation cursor is invalid");
   }
 }
 function binding(value: ModerationLogBinding) {
@@ -51,7 +52,7 @@ function binding(value: ModerationLogBinding) {
   assertScopedId(value.localDeviceId, "Moderation device");
   assertScopedId(value.spaceId, "Moderation Space");
   assertSafeCount(value.localDeviceGeneration, "Moderation device generation", U32_MAX);
-  if (value.localDeviceGeneration === 0) throw new Error("Moderation generation is zero");
+  if (value.localDeviceGeneration === 0) throw new BridgeValidationError("Moderation generation is zero");
 }
 function row(value: unknown): ModerationLogRow {
   const item = record(value, "Moderation row");
@@ -60,7 +61,7 @@ function row(value: unknown): ModerationLogRow {
   assertScopedId(item.operationId, "Moderation operation");
   assertScopedId(item.actorAccountId, "Moderation actor");
   assertOptionalString(item.actorDisplayName, "Moderation actor name");
-  if (item.actorDisplayName !== null && [...item.actorDisplayName].length > 128) throw new Error("Moderation name too long");
+  if (item.actorDisplayName !== null && [...item.actorDisplayName].length > 128) throw new BridgeValidationError("Moderation name too long");
   assertSafeCount(item.createdAtMs, "Moderation author time");
   assertClosedValue(item.action, MODERATION_LOG_ACTIONS, "Moderation action");
   assertClosedValue(item.status, MODERATION_LOG_STATUSES, "Moderation status");
@@ -81,15 +82,15 @@ export function parseModerationLogPage(value: unknown, expected: ModerationLogBi
     "partial", "nextCursor"], "Moderation log");
   if (page.accountId !== expected.accountId || page.localDeviceId !== expected.localDeviceId ||
     page.localDeviceGeneration !== expected.localDeviceGeneration || page.spaceId !== expected.spaceId) {
-    throw new Error("Moderation log reader changed");
+    throw new BridgeValidationError("Moderation log reader changed");
   }
   assertSafeCount(page.capturedAtMs, "Moderation capture time");
   assertBoolean(page.partial, "Moderation partial");
   cursor(page.nextCursor);
   const values = array(page.rows, "Moderation rows");
-  if (values.length > 100) throw new Error("Too many moderation rows");
+  if (values.length > 100) throw new BridgeValidationError("Too many moderation rows");
   const rows = values.map(row);
-  if (new Set(rows.map((item) => item.operationId)).size !== rows.length) throw new Error("Duplicate moderation row");
+  if (new Set(rows.map((item) => item.operationId)).size !== rows.length) throw new BridgeValidationError("Duplicate moderation row");
   return { ...expected, capturedAtMs: page.capturedAtMs, rows, partial: page.partial, nextCursor: page.nextCursor };
 }
 export async function scopedModerationLog(expected: ModerationLogBinding, after: string | null = null) {

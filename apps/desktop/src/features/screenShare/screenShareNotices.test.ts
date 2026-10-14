@@ -163,7 +163,7 @@ describe("the lowered-quality notices and the refusals", () => {
       watchFailureText(text, { reason: "backend", code: "screen_share_own_stream" }),
     ).toContain("your own");
     expect(watchFailureText(text, { reason: "backend", code: "nothing_known" })).toContain(
-      "couldn't be opened",
+      "Detail code: nothing_known",
     );
   });
 });

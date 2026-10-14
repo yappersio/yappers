@@ -32,7 +32,6 @@ import {
   type ScopedChannelMoves,
 } from "./ScopedChannelMoveControls";
 import { SKELETON_DELAY_MS, useDelayed } from "./ScopedChannelView";
-import { ScopedErrorCode } from "./ScopedSpacesEmpty";
 import { ScopedUnreadCount } from "./ScopedUnreadCount";
 import { ScopedVoiceChannelItem } from "./ScopedVoiceChannelItem";
 import { channelRowSign } from "./channelGlyphModel";
@@ -260,7 +259,6 @@ export function ScopedChannelSidebar({
           description={text.errorMessage(entry?.errorCode ?? null)}
           actions={
             <>
-              <ScopedErrorCode code={entry?.errorCode ?? null} />
               <HubButton
                 variant="secondary"
                 size="sm"

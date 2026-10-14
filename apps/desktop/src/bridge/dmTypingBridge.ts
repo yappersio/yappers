@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Live direct-message typing (`send_dm_typing` in `src-tauri/src/commands.rs`, its state in
 // `src-tauri/src/state/dm_typing.rs`, the rules in `crates/hub-app/src/dm_typing.rs`).
 //
@@ -52,7 +53,7 @@ const U64_MAX = 18_446_744_073_709_551_615n;
 
 function assertCounter(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || !COUNTER_PATTERN.test(value) || BigInt(value) > U64_MAX) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -100,18 +101,18 @@ export function parseDmTypingChanged(value: unknown): DmTypingChanged {
   // A typing owner exists only for an account. A reset names nobody and ends everyone; a change
   // names the friend and the owner it came from.
   if (event.accountId === null && event.typingGeneration !== null) {
-    throw new Error(`${context} typingGeneration is invalid`);
+    throw new BridgeValidationError(`${context} typingGeneration is invalid`);
   }
   if (event.reset) {
     if (event.peerAccountId !== null || event.active) {
-      throw new Error(`${context} reset is invalid`);
+      throw new BridgeValidationError(`${context} reset is invalid`);
     }
   } else if (
     event.accountId === null ||
     event.typingGeneration === null ||
     event.peerAccountId === null
   ) {
-    throw new Error(`${context} binding is invalid`);
+    throw new BridgeValidationError(`${context} binding is invalid`);
   }
   return {
     accountId: event.accountId,

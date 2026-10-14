@@ -1,4 +1,5 @@
 import type { MessageCatalog } from "../../../i18n/types";
+import type { Locale } from "../../../i18n/locale";
 import { revealSavedAttachment } from "../../../bridge/attachmentSafetyBridge";
 import { canonicalStore } from "../../../state/canonical/canonicalStore";
 import { attachmentMetadataKey, attachmentMetadataSnapshot, attachmentNeedsSaveConfirm, dangerousAttachmentName, visibleAttachmentName, type AttachmentSafety, type ExpectedAttachmentMetadata } from "../../files/attachmentSafety";
@@ -74,6 +75,8 @@ export async function revealAttachmentSafely(options: {
   source: ViewerSource; destination: string; confirm: Confirm; text: SafetyCopy; dangerous: boolean;
   target?: AttachmentActionTarget;
   reveal?(destination: string): Promise<void>;
+  locale?: Locale;
+  onFailure?(message: string): void;
 }): Promise<boolean | null> {
   const { source, destination, text } = options;
   const target = options.target ?? source.actionTarget;
@@ -85,7 +88,11 @@ export async function revealAttachmentSafely(options: {
     return current() ? { ok: true as const } : { ok: false as const, message: text.targetChanged };
   };
   if (!current()) return false;
-  if (!options.dangerous) return (await run()).ok;
+  if (!options.dangerous) {
+    const result = await run();
+    if (!result.ok) options.onFailure?.(result.message);
+    return result.ok;
+  }
   const answer = await options.confirm({
     title: text.revealTitle(visibleAttachmentName(source.fileName), source.senderName ?? text.sender),
     description: text.dangerTrust, confirmLabel: text.reveal, tone: "danger", initialFocus: "cancel",

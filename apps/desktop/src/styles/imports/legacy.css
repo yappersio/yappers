@@ -24,7 +24,6 @@
 @import url("../globals.css") layer(hub.legacy);
 @import url("../materials/surfaces.css") layer(hub.legacy);
 @import url("../components/utility-frames.css") layer(hub.legacy);
-@import url("../components/orbiting-items.css") layer(hub.legacy);
 @import url("../features/onboarding.css") layer(hub.legacy);
 @import url("../responsive/product-responsive.css") layer(hub.legacy);
 @import url("../features/scoped-spaces.css") layer(hub.legacy);

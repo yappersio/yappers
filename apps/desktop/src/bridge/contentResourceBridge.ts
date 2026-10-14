@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 import type { ContentResourcePolicyInput, ContentResourceSettings } from "./backend";
 import { parseNativeSessionBinding, nativeSessionKey, type NativeSessionBinding } from "./sessionBinding";
@@ -33,7 +34,7 @@ export function parseContentResourceImpact(value: unknown, input: ContentResourc
   const row = record(value, "Content impact");
   exactKeys(row, ["binding", "policyRevision", "capturedAtMs", "releaseCount", "releaseBytes", "remainingCount", "remainingBytes"], "Content impact");
   const binding = parseNativeSessionBinding(row.binding);
-  if (nativeSessionKey(binding) !== nativeSessionKey(input.binding) || row.policyRevision !== input.expectedRevision) throw new Error("Content impact owner changed");
+  if (nativeSessionKey(binding) !== nativeSessionKey(input.binding) || row.policyRevision !== input.expectedRevision) throw new BridgeValidationError("Content impact owner changed");
   for (const key of ["policyRevision", "capturedAtMs", "releaseCount", "releaseBytes", "remainingCount", "remainingBytes"]) assertSafeCount(row[key], key);
   return { ...row, binding } as unknown as ContentResourceImpact;
 }

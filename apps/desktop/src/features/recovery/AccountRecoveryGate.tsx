@@ -18,7 +18,6 @@ import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { feedbackStore } from "../../state/utility/feedbackStore";
 import { utilityStore } from "../../state/utility/utilityStore";
-import { safeDiagnosticCode } from "../feedback/feedbackModel";
 import { createTargetRequestCoordinator } from "../feedback/targetRequestCoordinator";
 import { OnboardingCard } from "../onboarding/OnboardingCard";
 import { resolveRestoreAccountBackupSelection, stageRestoreAccountBackup, type RestoreBackupStageResult } from "../settings/accountStateExport";
@@ -167,7 +166,7 @@ export function AccountRecoveryGate({
             <span data-scope="onboarding" data-part="code" data-type="micro"
               className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-code"
             >
-              {messages.feedback.diagnosticCode(safeDiagnosticCode(refreshState.code))}
+              {copy.restoreBackupFailed(refreshState.code)}
             </span>
           </HubCallout>
         ) : undefined

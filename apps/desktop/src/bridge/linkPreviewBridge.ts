@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Link previews (test round 1): the Space join preview (T8) and the safe
 // link image fetch (T16). Mirrors the Tauri commands in
 // `src-tauri/src/link_preview_commands.rs`: `scoped_preview_join`, whose DTO
@@ -108,7 +109,7 @@ export const LINK_MEDIA_MAX_BYTES = 32 * 1_048_576;
 
 function validFetchUrl(url: string): void {
   if (typeof url !== "string" || url.length === 0 || url.length > LINK_IMAGE_URL_MAX_CHARS) {
-    throw new Error("url is invalid");
+    throw new BridgeValidationError("url is invalid");
   }
 }
 
@@ -120,12 +121,12 @@ export async function fetchLinkMetadata(url: string): Promise<LinkMetadata> {
   const { title, thumbnailUrl } = value;
   assertOptionalString(title, "Link metadata title");
   assertOptionalString(thumbnailUrl, "Link metadata thumbnailUrl");
-  if (title !== null && title.length > 512) throw new Error("Link metadata title is invalid");
+  if (title !== null && title.length > 512) throw new BridgeValidationError("Link metadata title is invalid");
   if (thumbnailUrl !== null) {
     validFetchUrl(thumbnailUrl);
     const imageUrl = new URL(thumbnailUrl);
     if (!["http:", "https:"].includes(imageUrl.protocol) || imageUrl.username || imageUrl.password) {
-      throw new Error("Link metadata thumbnailUrl is invalid");
+      throw new BridgeValidationError("Link metadata thumbnailUrl is invalid");
     }
   }
   return { title, thumbnailUrl };
@@ -136,12 +137,12 @@ export async function fetchLinkMedia(url: string): Promise<LinkMedia> {
   validFetchUrl(url);
   const value = await invoke<unknown>("fetch_link_media", { url });
   if (!(value instanceof ArrayBuffer) || value.byteLength < 1) {
-    throw new Error("Link media response is invalid");
+    throw new BridgeValidationError("Link media response is invalid");
   }
   const typeLength = new Uint8Array(value, 0, 1)[0] ?? 0;
   const size = value.byteLength - 1 - typeLength;
   if (typeLength === 0 || size <= 0 || size > LINK_MEDIA_MAX_BYTES) {
-    throw new Error("Link media response is invalid");
+    throw new BridgeValidationError("Link media response is invalid");
   }
   const contentType = String.fromCharCode(...new Uint8Array(value, 1, typeLength));
   assertClosedValue(contentType, LINK_MEDIA_TYPES, "Link media content type");
@@ -187,15 +188,15 @@ function parseScopedJoinPreview(value: unknown): ScopedJoinPreview {
   assertOptionalString(hintedName, "Scoped join preview hintedName");
   const linked = spaceId !== null;
   if ((linkKind !== null) !== linked || (linkText !== null) !== linked) {
-    throw new Error("Scoped join preview link is invalid");
+    throw new BridgeValidationError("Scoped join preview link is invalid");
   }
   if (!linked && hintedName !== null) {
-    throw new Error("Scoped join preview hintedName is invalid");
+    throw new BridgeValidationError("Scoped join preview hintedName is invalid");
   }
   const details = preview.details === null ? null : parseDetails(preview.details);
   const withDetails = status === "open" || status === "alreadyMember";
   if ((status === "open" && details === null) || (!withDetails && details !== null)) {
-    throw new Error("Scoped join preview details are invalid");
+    throw new BridgeValidationError("Scoped join preview details are invalid");
   }
   return { status, spaceId, linkKind, linkText, hintedName, details };
 }
@@ -207,11 +208,11 @@ function parseScopedJoinPreview(value: unknown): ScopedJoinPreview {
  */
 function parseLinkImage(value: unknown): LinkImage {
   if (!(value instanceof ArrayBuffer) || value.byteLength < 1) {
-    throw new Error("Link image response is invalid");
+    throw new BridgeValidationError("Link image response is invalid");
   }
   const typeLength = new Uint8Array(value, 0, 1)[0] ?? 0;
   if (value.byteLength < 1 + typeLength) {
-    throw new Error("Link image response is invalid");
+    throw new BridgeValidationError("Link image response is invalid");
   }
   const contentType = String.fromCharCode(...new Uint8Array(value, 1, typeLength));
   assertClosedValue(contentType, LINK_IMAGE_TYPES, "Link image content type");
@@ -220,7 +221,7 @@ function parseLinkImage(value: unknown): LinkImage {
 
 /** Previews an invite link, a join link or a Space code, as typed (see the top of this file). */
 export async function scopedPreviewJoin(linkOrCode: string): Promise<ScopedJoinPreview> {
-  if (typeof linkOrCode !== "string") throw new Error("linkOrCode is invalid");
+  if (typeof linkOrCode !== "string") throw new BridgeValidationError("linkOrCode is invalid");
   return invoke<unknown>("scoped_preview_join", { linkOrCode }).then(parseScopedJoinPreview);
 }
 
@@ -232,7 +233,7 @@ export async function scopedPreviewJoin(linkOrCode: string): Promise<ScopedJoinP
  */
 export async function fetchLinkImage(url: string, signal?: AbortSignal): Promise<LinkImage> {
   if (typeof url !== "string" || url.length === 0 || url.length > LINK_IMAGE_URL_MAX_CHARS) {
-    throw new Error("url is invalid");
+    throw new BridgeValidationError("url is invalid");
   }
   if (signal === undefined) {
     return invoke<unknown>("fetch_link_image", { url }).then(parseLinkImage);

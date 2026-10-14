@@ -13,6 +13,7 @@ import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
 import { getScreenShareSettings, setScreenShareHelpRelay } from "../../bridge/screenShareBridge";
+import { commandErrorCode } from "../../bridge/commandErrors";
 
 export interface HelpRelayState {
   /** The backend's setting; `null` until it is read. */
@@ -21,6 +22,7 @@ export interface HelpRelayState {
   requested: boolean | null;
   /** The last change was refused. */
   failed: boolean;
+  errorCode?: string | null;
 }
 
 export interface HelpRelayDependencies {
@@ -51,12 +53,12 @@ export function createHelpRelayStore(dependencies: HelpRelayDependencies) {
     async set(enabled: boolean): Promise<void> {
       const { value, requested } = store.getState();
       if (value === null || requested !== null) return;
-      store.setState({ requested: enabled, failed: false });
+      store.setState({ requested: enabled, failed: false, errorCode: null });
       try {
         const kept = await dependencies.write(enabled);
         store.setState({ value: kept, requested: null });
-      } catch {
-        store.setState({ requested: null, failed: true });
+      } catch (error) {
+        store.setState({ requested: null, failed: true, errorCode: commandErrorCode(error) });
       }
     },
   };

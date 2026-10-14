@@ -1,12 +1,7 @@
+import { commandErrorMessage } from "../../commandErrors";
 export function platformVaultErrorMessage(code: string): string | null {
-  switch (code) {
-    case "platform_vault_unavailable":
-      return "The operating-system key vault is unavailable. Unlock your OS session or credential store, then try again.";
-    case "platform_vault_access_failed":
-      return "The operating-system key vault could not be accessed. Unlock your OS session or credential store, then try again.";
-    default:
-      return null;
-  }
+  return code === "platform_vault_unavailable" || code === "platform_vault_access_failed"
+    ? commandErrorMessage("en", code, "feedback.platformVaultErrorMessage") : null;
 }
 
 export const feedbackMessages = {

@@ -1,7 +1,8 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { DeviceSnapshot } from "../../../bridge/backend";
 import type { MessageCatalog } from "../../types";
 
-import { platformVaultErrorMessage } from "./feedback";
+
 
 export const deviceMessages: MessageCatalog["devices"] = {
   thisDeviceRevokedShort: "Cihaz iptal edildi",
@@ -151,40 +152,5 @@ export const deviceMessages: MessageCatalog["devices"] = {
         return "Pasif";
     }
   },
-  error: (code: string): string => {
-    const platformVaultError = platformVaultErrorMessage(code);
-    if (platformVaultError !== null) return platformVaultError;
-    switch (code) {
-      case "invalid_pairing_code":
-        return "Eşleştirme kodu geçersiz.";
-      case "pairing_code_too_long":
-        return "Eşleştirme kodu çok uzun.";
-      case "pairing_unavailable":
-        return "Bağlantı eşleştirme için hazır değil.";
-      case "pairing_approval_failed":
-        return "Cihaz yetkilendirilemedi.";
-      case "pairing_device_limit":
-        return "Bu hesap en fazla cihaza ulaştı. Önce birini kaldır.";
-      case "device_admin_required":
-        return "Bunun için yönetici erişimi olan bir cihaz gerekiyor. Önce yöneticiliği etkinleştir.";
-      case "device_admin_unavailable":
-        return "Bu cihazın güvenli depolaması açılamadı. Bilgisayarında oturum açık olduğundan emin ol, sonra tekrar dene.";
-      case "root_seed_mismatch":
-        return "Bu kurtarma kelimeleri başka bir hesaba ait.";
-      case "invalid_seed_phrase":
-        return "Kurtarma kelimeleri geçersiz.";
-      case "seed_input_too_long":
-        return "Bu, kurtarma kelimeleri için fazla uzun.";
-      case "device_generation_not_active":
-        return "Bu cihaz artık etkin değil.";
-      case "cannot_revoke_local_device":
-        return "Kullandığın cihazı kaldıramazsın.";
-      case "pairing_response_target_mismatch":
-      case "device_admin_response_target_mismatch":
-      case "device_response_target_mismatch":
-        return "İşlem farklı bir cihaz için tamamlandı, bu yüzden buraya uygulanmadı.";
-      default:
-        return "Cihaz işlemi tamamlanamadı.";
-    }
-  },
+  error: (code: string): string => commandErrorMessage("tr", code, "devices.error"),
 };

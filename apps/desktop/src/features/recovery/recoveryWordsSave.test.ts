@@ -86,11 +86,12 @@ describe("saveWordsStatus", () => {
     for (const code of [...CODES, "something_unheard_of", "backend_unavailable"]) {
       const status = saveWordsStatus({ kind: "failed", code }, text);
       expect(status?.tone).toBe("error");
-      expect(status?.text).not.toContain(code);
+      if (CODES.includes(code)) expect(status?.text).not.toContain(code);
+        else expect(status?.text).toContain(code);
       lines.add(status?.text ?? "");
     }
-    // Four codes have words of their own; every other failure shares one line.
-    expect(lines.size).toBe(CODES.length + 1);
+    // Unknown failures share one message with distinct copyable detail codes.
+    expect(lines.size).toBe(CODES.length + 2);
   });
 
   it("asks a person to keep the saved file offline", () => {

@@ -15,6 +15,16 @@ function confirmer(accept: boolean, before: () => void = () => {}): { confirm: C
   }) as Confirm };
 }
 describe("received attachment confirmation boundary", () => {
+  it.each(["en", "tr"] as const)("keeps a failed folder reveal's specific copy in %s feedback", async (locale) => {
+    const failed = vi.fn();
+    const reveal = vi.fn(async () => { throw { code: "future_reveal_error", message: "Store(Debug { secret: 42 })" }; });
+    const shown = await revealAttachmentSafely({ source, destination: "/tmp/file", confirm: confirmer(true).confirm,
+      text: (locale === "tr" ? trCatalog : enCatalog).viewer.safety, dangerous: false, reveal, locale, onFailure: failed });
+    expect(shown).toBe(false);
+    expect(failed).toHaveBeenCalledOnce();
+    expect(failed.mock.calls[0]?.[0]).toBe((locale === "tr" ? trCatalog : enCatalog).viewer.safety.revealFailed);
+    expect(failed.mock.calls[0]?.[0]).not.toContain("secret");
+  });
   it.each([enCatalog, trCatalog])("keeps the received-source reminder after a validated PNG, JPEG or text save skips confirmation", async (messages) => {
     for (const file of [
       { fileName: "photo.png", mediaType: "image/png", detectedType: "png" as const },

@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Catalog for DM voice calls (`docs/design/dm-calls.md`, test round 1 wave 3): the call button in a
 // direct conversation's header, the incoming call card, the calling and in-call view in the
 // conversation, the call panel in the nav footer, the call lines in the timeline, the quiet
@@ -159,26 +160,5 @@ export const callsMessages = {
   notificationTitleHidden: "Incoming call",
   notificationBody: "Open Yappers to answer or decline.",
 
-  errorMessage: (code: string): string => {
-    switch (code) {
-      case "already_in_call":
-        return "You're already in a call. End it first.";
-      case "dm_call_not_a_contact":
-        return "You can only call people you're friends with.";
-      case "dm_call_network_unavailable":
-      case "friend_network_unavailable":
-        return "Calls need a connection, and Yappers isn't connected right now.";
-      case "dm_call_unavailable":
-        return "Calls aren't available right now. Try again in a moment.";
-      case "dm_call_state_changed":
-        return "The call state changed. Try again.";
-      case "dm_call_unknown":
-      case "dm_call_invalid_id":
-        return "That call has ended.";
-      case "dm_call_not_in_call":
-        return "There's no call to change.";
-      default:
-        return "The call couldn't be completed.";
-    }
-  },
+  errorMessage: (code: string): string => commandErrorMessage("en", code, "calls.errorMessage"),
 } as const;

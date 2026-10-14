@@ -67,7 +67,7 @@ pub(crate) struct SessionBudgetSnapshot {
     pub planned_persistent_rooms: usize,
     pub planned_persistent_slots: usize,
     pub room_priority: Option<RoomPriorityInput>,
-    pub legacy_rooms: usize,
+    pub uncatalogued_rooms: usize,
     pub catalog_pending_sessions: usize,
     #[cfg_attr(test, allow(dead_code))] // Read by the scale-lab diagnostic consumer.
     pub catalog_capacity_sessions: usize,
@@ -122,7 +122,7 @@ pub(super) struct PriorityRuntime {
     requested_order: Vec<RoomId>,
     requested_slots: usize,
     budget_slots: BTreeSet<SessionSlot>,
-    legacy_rooms: BTreeSet<RoomId>,
+    uncatalogued_rooms: BTreeSet<RoomId>,
     last_visit: BTreeMap<RoomId, Instant>,
     visit_started_at: BTreeMap<RoomId, Instant>,
     visit_retry_until: BTreeMap<RoomId, Instant>,
@@ -346,7 +346,7 @@ impl PriorityRuntime {
                 .get(&room)
                 .is_some_and(|until| now < *until)
                 || !self.visitable_rooms.contains(&room)
-                || self.legacy_rooms.contains(&room)
+                || self.uncatalogued_rooms.contains(&room)
                 || self.allocation(app, room).is_none_or(|allocation| {
                     !allocation.visit_only && !self.maintenance_due(room, now)
                 })
@@ -433,11 +433,11 @@ impl PriorityRuntime {
                     || (entry.handle.opening_status() == sync::OpeningStatus::Unknown
                         && now.duration_since(entry.established) >= Duration::from_secs(30)))
             {
-                self.legacy_rooms.insert(slot.0);
+                self.uncatalogued_rooms.insert(slot.0);
                 self.covered_activity_revisions.remove(&slot.0);
                 continue;
             }
-            if self.legacy_rooms.contains(&slot.0) || Some(slot.0) == on_screen {
+            if self.uncatalogued_rooms.contains(&slot.0) || Some(slot.0) == on_screen {
                 continue;
             }
             let maintenance = entry.visit && self.maintenance.is_active(slot_key(&slot));
@@ -543,7 +543,7 @@ impl PriorityRuntime {
         }
         let mut visits = 0;
         for slot in &self.budget_slots {
-            if self.legacy_rooms.contains(&slot.0) || Some(slot.0) == on_screen {
+            if self.uncatalogued_rooms.contains(&slot.0) || Some(slot.0) == on_screen {
                 continue;
             }
             if let Some(entry) = sessions.get(slot)
@@ -590,8 +590,9 @@ impl PriorityRuntime {
                 self.budget_slots.remove(&slot);
             }
         }
-        self.budget_slots
-            .retain(|slot| sessions.contains_key(slot) && !self.legacy_rooms.contains(&slot.0));
+        self.budget_slots.retain(|slot| {
+            sessions.contains_key(slot) && !self.uncatalogued_rooms.contains(&slot.0)
+        });
         changed
     }
 
@@ -618,7 +619,7 @@ impl PriorityRuntime {
             .iter()
             .filter_map(|key| {
                 (Some(key.0) != on_screen
-                    && !self.legacy_rooms.contains(&key.0)
+                    && !self.uncatalogued_rooms.contains(&key.0)
                     && self.inputs.contains_key(&key.0)
                     && !plan.rooms.contains_key(&key.0))
                 .then_some(key.0)
@@ -668,7 +669,7 @@ impl PriorityRuntime {
             if self.maintenance.is_active(*key) {
                 visits += 1;
             }
-            if !self.legacy_rooms.contains(&key.0) && Some(key.0) != on_screen {
+            if !self.uncatalogued_rooms.contains(&key.0) && Some(key.0) != on_screen {
                 total += 1;
                 *counts.entry(key.0).or_default() += 1;
                 if self
@@ -682,7 +683,7 @@ impl PriorityRuntime {
         }
         let mut accepted = Vec::new();
         for key in ranked {
-            if Some(key.0) == on_screen || self.legacy_rooms.contains(&key.0) {
+            if Some(key.0) == on_screen || self.uncatalogued_rooms.contains(&key.0) {
                 accepted.push(key);
                 continue;
             }
@@ -835,7 +836,7 @@ impl PriorityRuntime {
             self.early_rounds.remove(&room);
             self.visitable_rooms.remove(&room);
             self.unread_available.remove(&room);
-            self.legacy_rooms.remove(&room);
+            self.uncatalogued_rooms.remove(&room);
             self.allocation_changes.insert(room);
             self.record_plan(app);
             return;
@@ -1017,22 +1018,22 @@ impl PriorityRuntime {
     ) {
         for room in rooms {
             let (first, last) = room_session_bounds(*room);
-            let legacy = Some(*room) != on_screen
+            let uncatalogued = Some(*room) != on_screen
                 && sessions.range(first..=last).any(|(_, entry)| {
                     !entry.handle.is_finished()
                         && (entry.handle.opening_status() == sync::OpeningStatus::CapacityFallback
                             || (entry.handle.opening_status() == sync::OpeningStatus::Unknown
                                 && entry.established.elapsed() >= Duration::from_secs(30)))
                 });
-            if legacy {
-                self.legacy_rooms.insert(*room);
+            if uncatalogued {
+                self.uncatalogued_rooms.insert(*room);
             } else {
-                self.legacy_rooms.remove(room);
+                self.uncatalogued_rooms.remove(room);
             }
             if self.requested.as_ref().is_some_and(|plan| !plan.headless) && !self.failed {
                 self.budget_slots.retain(|slot| slot.0 != *room);
                 for (slot, entry) in sessions.range(first..=last) {
-                    if !entry.handle.is_finished() && !legacy {
+                    if !entry.handle.is_finished() && !uncatalogued {
                         self.budget_slots.insert(*slot);
                     }
                 }
@@ -1116,7 +1117,7 @@ impl PriorityRuntime {
             .filter(|(slot, entry)| {
                 Some(slot.0) != on_screen
                     && !entry.handle.is_finished()
-                    && !self.legacy_rooms.contains(&slot.0)
+                    && !self.uncatalogued_rooms.contains(&slot.0)
                     && matches!(
                         entry.handle.opening_status(),
                         sync::OpeningStatus::Unknown | sync::OpeningStatus::Partial
@@ -1159,7 +1160,7 @@ impl PriorityRuntime {
             .iter()
             .filter(|(room, _)| {
                 self.visitable_rooms.contains(*room)
-                    && !self.legacy_rooms.contains(*room)
+                    && !self.uncatalogued_rooms.contains(*room)
                     && self
                         .allocation(app, **room)
                         .is_some_and(|allocation| allocation.visit_only)
@@ -1182,7 +1183,7 @@ impl PriorityRuntime {
         SessionBudgetSnapshot {
             budget_enforced: raw_plan.is_some_and(|plan| !plan.headless)
                 && !self.failed
-                && self.legacy_rooms.is_empty()
+                && self.uncatalogued_rooms.is_empty()
                 && capacity_sessions == 0
                 && pending == 0
                 && !self.pinned_overflow
@@ -1195,7 +1196,7 @@ impl PriorityRuntime {
                     .all(|room| self.unread_available.contains(room)),
             fallback: if capacity_sessions > 0 {
                 SessionBudgetFallback::CatalogCapacity
-            } else if !self.legacy_rooms.is_empty() {
+            } else if !self.uncatalogued_rooms.is_empty() {
                 SessionBudgetFallback::CatalogUnavailable
             } else if self.pinned_overflow {
                 SessionBudgetFallback::ActiveServiceOverflow
@@ -1217,7 +1218,7 @@ impl PriorityRuntime {
             planned_persistent_rooms: planned.len(),
             planned_persistent_slots: self.requested_slots,
             room_priority: probe.and_then(|room| self.inputs.get(&room).copied()),
-            legacy_rooms: self.legacy_rooms.difference(&capacity_rooms).count(),
+            uncatalogued_rooms: self.uncatalogued_rooms.difference(&capacity_rooms).count(),
             catalog_pending_sessions: pending,
             catalog_capacity_sessions: capacity_sessions,
             visits_live: visits,
@@ -1368,7 +1369,7 @@ impl PriorityRuntime {
                 self.covered_activity_revisions.remove(&key.0);
             }
             let eligible = Some(key.0) != on_screen
-                && !self.legacy_rooms.contains(&key.0)
+                && !self.uncatalogued_rooms.contains(&key.0)
                 && self
                     .allocation(app, key.0)
                     .is_some_and(|allocation| !allocation.visit_only);
@@ -1388,7 +1389,7 @@ impl PriorityRuntime {
                 if slot_key(slot) != key {
                     continue;
                 }
-                if Some(key.0) == on_screen || self.legacy_rooms.contains(&key.0) {
+                if Some(key.0) == on_screen || self.uncatalogued_rooms.contains(&key.0) {
                     // This handle now serves an exempt ordinary context. It is
                     // not an old maintenance completion when it eventually ends.
                     entry.visit = false;
@@ -1425,7 +1426,7 @@ impl PriorityRuntime {
             if allocation.visit_only
                 || allocation.total_persistent_limit == usize::MAX
                 || Some(*room) == app.scoped_room_runtime.viewing().planning_state().1
-                || self.legacy_rooms.contains(room)
+                || self.uncatalogued_rooms.contains(room)
                 || !self.maintenance_due(*room, now)
             {
                 continue;

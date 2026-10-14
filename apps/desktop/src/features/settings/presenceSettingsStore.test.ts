@@ -252,9 +252,10 @@ describe("a save that fails", () => {
     first.reject({ code: "presence_settings_unavailable" });
     await settle();
     expect(write).toHaveBeenCalledTimes(1);
-    expect(store.getState()).toMatchObject({ pending: null, saveFailure: "unchanged" });
+    expect(store.getState()).toMatchObject({ pending: null, saveFailure: "unchanged", saveErrorCode: "presence_settings_unavailable" });
     store.getState().update({ shareStatus: false });
     expect(store.getState().saveFailure).toBeNull();
+    expect(store.getState().saveErrorCode).toBeNull();
     await settle();
     expect(store.getState()).toMatchObject({ settings: HIDDEN, pending: null, saveFailure: null });
   });

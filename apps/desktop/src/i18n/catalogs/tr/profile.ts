@@ -1,6 +1,7 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { MessageCatalog } from "../../types";
 
-import { platformVaultErrorMessage } from "./feedback";
+
 
 export const profileMessages: MessageCatalog["profile"] = {
   editProfile: "Profilini düzenle",
@@ -9,6 +10,6 @@ export const profileMessages: MessageCatalog["profile"] = {
   status: "Durum",
   statusHint: "Adının yanında gösterilir; asla çevrimiçi durumu değildir.",
   saveFailed: (code: string) =>
-    platformVaultErrorMessage(code) ?? "Profil kaydedilemedi.",
+    commandErrorMessage("tr", code, "profile.saveFailed"),
   invalid: "Profil bilgileri geçersiz.",
 };

@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Turkish catalog mirror of ../en/mailbox.ts (see that file's own doc).
 
 import type {
@@ -43,18 +44,7 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   test: "Dene",
   testing: "Deneniyor...",
   answered: (time: string) => `Posta kutusu ${time} ms içinde yanıt verdi.`,
-  testFailed: (error: MailboxTestError): string => {
-    switch (error) {
-      case "invalid_route":
-        return "Yappers bu rotayı bu ağda kullanamıyor. Posta kutusunun operatörüyle kontrol et.";
-      case "unreachable":
-        return "Posta kutusu yanıt vermedi. Rotayı ve bu bilgisayarın çevrimiçi olup olmadığını kontrol et.";
-      case "not_a_mailbox":
-        return "Bu adreste bir şey yanıt verdi ama bu bir Yappers posta kutusu değil. Rotayı posta kutusunun operatörüyle kontrol et.";
-      case "unavailable":
-        return "Posta kutusu şu an denenemiyor. Birazdan yeniden dene.";
-    }
-  },
+  testFailed: (error: MailboxTestError, code?: string): string => commandErrorMessage("tr", code ?? "mailbox_test_" + error, "mailbox.testFailed"),
   checking: "Posta kutusunun yanıt verdiği denetleniyor...",
   apply: "Uygula",
   applied: "Posta kutusu ayarları uygulandı.",
@@ -89,20 +79,5 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   graceEnds: (date: string) =>
     `Önceki posta kutun ${date} tarihine kadar denetlenmeye devam ediyor.`,
   loadError: "Posta kutusu ayarları yüklenemedi.",
-  refusal: (code: string, graceEnds: string | null): string => {
-    switch (code) {
-      case "mailbox_rotation_in_grace":
-        return graceEnds === null
-          ? "Posta kutun yakın zamanda değişti. Önceki kutu artık denetlenmediğinde başka bir kutuya geçebilirsin; öncekine geri dönmek şimdi de mümkün."
-          : `Posta kutun yakın zamanda değişti. ${graceEnds} sonrasında başka bir kutuya geçebilirsin; önceki posta kutuna geri dönmek şimdi de mümkün.`;
-      case "mailbox_route_invalid":
-        return "Bu rota, Yappers'ın ulaşabileceği bir posta kutusunu göstermiyor. Posta kutusunun operatörüyle kontrol et.";
-      case "mailbox_unreachable":
-        return "Posta kutusu yanıt vermedi, bu yüzden hiçbir şey değişmedi. Rotayı ve bu bilgisayarın çevrimiçi olup olmadığını kontrol edip yeniden uygula.";
-      case "mailbox_not_a_mailbox":
-        return "Bu adreste bir şey yanıt verdi ama bu bir Yappers posta kutusu değil, bu yüzden hiçbir şey değişmedi. Rotayı posta kutusunun operatörüyle kontrol et.";
-      default:
-        return "Posta kutusu ayarları uygulanamadı. Yeniden dene.";
-    }
-  },
+  refusal: (code: string, graceEnds: string | null): string => commandErrorMessage("tr", code, "mailbox.refusal", graceEnds),
 };

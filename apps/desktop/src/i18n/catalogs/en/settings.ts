@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { ContentResourceSettings } from "../../../bridge/backend";
 
 export const settingsMessages = {
@@ -10,7 +11,7 @@ export const settingsMessages = {
   accountBackupImportLeft: "Some records appear once your friends or devices sync.",
   accountBackupImportOlder: "This copy is older than your newest backup, so your settings were kept.",
   accountBackupImportRestart: "Restart to apply settings",
-  accountBackupImportFailed: (code: string) => code.startsWith("account_export_") ? "Unlock the app and, if required, enter your password." : code === "account_import_owner_mismatch" ? "This backup belongs to another account." : code === "account_import_conflict" ? "This copy conflicts with your newest backup. Choose another file." : code === "account_import_file_changed" ? "The file changed while reading. Choose it again." : code === "account_import_too_large" ? "This file is too large to be a backup." : code === "account_import_unsupported" ? "This backup needs a newer version of the app." : "This file could not be imported. Your account is unchanged.",
+  accountBackupImportFailed: (code: string) => commandErrorMessage("en", code, "settings.accountBackupImportFailed"),
   accountBackupPendingImport: "A backup import is waiting to finish.",
   accountBackupFinishImport: "Finish import",
   accountBackupFriendsToggle: "Protect my trusted friends: keep and send backups",
@@ -32,7 +33,7 @@ export const settingsMessages = {
   accountBackupStopTitle: (name: string) => `Stop trusting ${name}?`,
   accountBackupStopDescription: "You stop keeping their backup, and they stop keeping yours.",
   accountBackupStopConfirm: "Stop trusting",
-  accountBackupBuddyFailed: (code: string) => code === "backup_buddy_not_friend" ? "Only friends can be backup buddies." : code.startsWith("account_export_") ? "Unlock the app and, if required, enter your password." : "This could not be saved. Try again.",
+  accountBackupBuddyFailed: (code: string) => commandErrorMessage("en", code, "settings.accountBackupBuddyFailed"),
   accountBackupBackUpNow: "Back up to friends now",
   accountBackupBackingUp: "Backing up…",
   accountBackupLast: (when: string) => `Last backup ${when}`,
@@ -48,7 +49,7 @@ export const settingsMessages = {
   accountBackupSaving: "Exporting…",
   accountBackupSaved: (destination: string) => `Account backup saved to ${destination}`,
   accountBackupDurabilityUnconfirmed: (destination: string) => `Backup written to ${destination}; disk durability could not be confirmed.`,
-  accountBackupFailed: (code: string) => code === "account_export_protected_path" ? "Choose a backup file outside the application’s data folder. Your account and previous export are unchanged." : code === "account_export_root_unavailable" ? "This device needs account-admin access to export. Enable it in Devices or export from an account-admin device." : code === "account_export_unlock_unavailable" ? "The account key could not be unlocked. Check this device’s key store and try again." : code === "account_export_waiting_unlock" ? "Backup waiting for unlock. Unlock the app and, if required, enter your password." : code === "account_export_stale" ? "Your account changed while exporting. Try again." : code === "account_export_too_large" ? "This backup exceeds the technical size limit. Your previous export is unchanged." : code === "account_export_incomplete" ? "Relationship evidence is incomplete. Your previous export is unchanged." : "The account backup could not be saved. Your previous export is unchanged.",
+  accountBackupFailed: (code: string) => commandErrorMessage("en", code, "settings.accountBackupFailed"),
 
   routeTitle: "Settings",
   mobileMediaTitle: "Media downloads",
@@ -278,12 +279,5 @@ export const settingsMessages = {
         return "Stopped: concurrent transfers are 0";
     }
   },
-  error: (code: string): string => {
-    if (code === "content_resource_policy_refresh_pending") {
-      return "Settings were saved, but current status could not be read.";
-    }
-    return code === "content_resource_policy_failed"
-      ? "Resource policy could not be saved."
-      : "Content settings could not be loaded.";
-  },
+  error: (code: string): string => commandErrorMessage("en", code, "settings.error"),
 } as const;

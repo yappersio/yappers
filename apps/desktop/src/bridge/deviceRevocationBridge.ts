@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { matchesSessionIdentity, parseNativeSessionBinding, type NativeSessionBinding } from "./sessionBinding";
@@ -9,12 +10,12 @@ export function parseDeviceRevocation(value: unknown): CurrentDeviceRevocation {
   exactKeys(row, ["accountId", "localDeviceId", "localDeviceGeneration", "sessionId", "networkGeneration", "revoked", "reason"], "Current device revocation");
   const { revoked, reason, ...identity } = row;
   assertBoolean(revoked, "Current device revoked");
-  if (reason !== (revoked ? "device_revoked" : null)) throw new Error("Device revocation reason is invalid");
+  if (reason !== (revoked ? "device_revoked" : null)) throw new BridgeValidationError("Device revocation reason is invalid");
   return { ...parseNativeSessionBinding(identity), revoked, reason: revoked ? "device_revoked" : null };
 }
 export async function currentDeviceRevocation(expected: SessionIdentity) {
   const status = parseDeviceRevocation(await invoke("current_device_revocation"));
-  if (!matchesSessionIdentity(status, expected)) throw new Error("Revocation reader changed");
+  if (!matchesSessionIdentity(status, expected)) throw new BridgeValidationError("Revocation reader changed");
   return status;
 }
 export function listenDeviceRevocation(onEvent: (status: CurrentDeviceRevocation) => void) {

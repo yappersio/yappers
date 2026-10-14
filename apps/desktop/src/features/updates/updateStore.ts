@@ -19,7 +19,7 @@ export const updatesSupported = () => !isIosRuntime() && !playManagesUpdates();
 export async function initializeUpdateVersion(): Promise<void> { if (isTauri() && !isIosRuntime()) await config(); }
 export async function openPlayStore(): Promise<void> {
   try { await requestAndroidNative("updates.openStore"); }
-  catch { updateStore.setState({ error: "unknown" }); }
+  catch (error) { updateStore.setState({ error: updateError(error) }); }
 }
 const busy = () => ["checking", "downloading", "cancelling", "installing"].includes(updateStore.getState().phase);
 async function config(): Promise<Configuration> {
@@ -43,7 +43,7 @@ export async function checkForUpdates(manual = false): Promise<void> {
       release = parseAndroidRelease(manifest, settings.insecure);
       if (release && compareVersions(release.version, settings.version) <= 0) release = null;
     } else {
-      if (!settings.configured) throw new Error("update_configuration");
+      if (!settings.configured) throw { code: "update_configuration" };
       const update = await check({ timeout: 15_000 });
       try { release = update ? { version: update.version, notes: update.body ?? "" } : null; }
       finally { await update?.close(); }

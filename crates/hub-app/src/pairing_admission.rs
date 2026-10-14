@@ -30,34 +30,6 @@ impl VerifiedPairingApproverProof {
     }
 }
 
-pub fn validate_pairing_approver(
-    registry: &mut PairingSessionRegistry,
-    transcript: &PairingPreAuthorizationTranscript,
-    claim_token: PairingClaimToken,
-    peer: AuthenticatedTransportPeer,
-    now_wall_ms: u64,
-    now_monotonic_ms: u64,
-) -> Result<VerifiedPairingApproverProof, PairingApproverAdmissionError> {
-    if transcript.challenge.manifest_authority.requires_pages() {
-        return Err(PairingApproverAdmissionError::AuthorityPagesRequired);
-    }
-    validate_pairing_claim_offer(
-        registry,
-        transcript,
-        claim_token,
-        peer,
-        now_wall_ms,
-        now_monotonic_ms,
-    )?;
-    let result = verify_pairing_approver_proof(transcript, &[], peer);
-    if result.is_err() {
-        registry.record_failed_attempt(claim_token, now_wall_ms, now_monotonic_ms)?;
-    } else {
-        commit_verified_pairing_approver(registry, claim_token, now_wall_ms, now_monotonic_ms)?;
-    }
-    result
-}
-
 pub(crate) fn validate_pairing_claim_offer(
     registry: &mut PairingSessionRegistry,
     transcript: &PairingPreAuthorizationTranscript,
@@ -101,23 +73,15 @@ pub(crate) fn commit_verified_pairing_approver(
     Ok(())
 }
 
+/// The devices a staged pairing recovers from, the approver first: the active devices of the
+/// approver manifest this device verified and stored when it paired.
 pub(crate) fn verified_staged_recovery_sources(
     transcript: &PairingPreAuthorizationTranscript,
-    verified_approver_manifest: Option<&DeviceManifest>,
+    manifest: &DeviceManifest,
     requester_device_id: DeviceId,
     requester_device_generation: u32,
 ) -> Result<Vec<ActiveDeviceEntry>, PairingApproverAdmissionError> {
-    let (manifest, approver) = if let Some(manifest) = verified_approver_manifest {
-        let approver = validate_verified_recovery_manifest(transcript, manifest)?;
-        (manifest.clone(), approver)
-    } else {
-        if transcript.challenge.manifest_authority.requires_pages() {
-            return Err(PairingApproverAdmissionError::AuthorityPagesRequired);
-        }
-        let verified =
-            validate_approver_proof(transcript, &[], transcript.challenge.approver_endpoint_id)?;
-        (verified.manifest().clone(), verified.device().clone())
-    };
+    let approver = validate_verified_recovery_manifest(transcript, manifest)?;
     let is_requester = |entry: &ActiveDeviceEntry| {
         entry.device_id == requester_device_id
             && entry.device_generation == requester_device_generation
@@ -232,8 +196,6 @@ fn validate_approver_proof(
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairingApproverAdmissionError {
-    #[error("pairing authority pages are required for recovery")]
-    AuthorityPagesRequired,
     #[error("pairing transcript is invalid")]
     InvalidTranscript,
     #[error("authenticated Iroh peer does not match the pairing approver")]
@@ -263,13 +225,17 @@ pub enum PairingApproverAdmissionError {
 }
 
 #[cfg(test)]
+#[path = "pairing_admission/claim_tests.rs"]
+mod claim_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use hub_core::{
         bounded::BoundedString,
         governance::GovernanceRefs,
-        ids::{IrohEndpointId, MailboxInboxId, PairingSessionId},
+        ids::{IrohEndpointId, MailboxInboxId, ManifestId, PairingSessionId},
         limits::DIRECT_ADDRESS_STRING_BYTES,
         manifest::{GovernanceProofOperations, ManifestGovernanceProof},
         pairing::{
@@ -288,7 +254,7 @@ mod tests {
 
     use super::{PairingApproverAdmissionError, verified_staged_recovery_sources};
     use crate::pairing_service::tests::pairing_manifest_authority;
-    use crate::{HubApp, PendingPairingRecovery};
+    use crate::{HubApp, PairingRecoveryError, PendingPairingRecovery};
 
     const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -417,7 +383,7 @@ mod tests {
 
         let sources = verified_staged_recovery_sources(
             &transcript,
-            None,
+            &fixture.proof.manifest,
             fixture.requester.device_id(),
             fixture.requester.generation(),
         )
@@ -436,21 +402,16 @@ mod tests {
     }
 
     #[test]
-    fn staged_recovery_sources_reject_tampered_root_signature() {
-        // The approver's binding is genuine; only the root signature inside its proof is not.
+    fn staged_recovery_sources_reject_a_manifest_the_transcript_does_not_name() {
         let fixture = Fixture::new();
-        let mut proof = fixture.proof.clone();
-        let mut operations = proof.governance_operations.into_inner();
-        let mut signature = operations[0].signature.into_bytes();
-        signature[0] ^= 1;
-        operations[0].signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
-        proof.governance_operations = GovernanceProofOperations::new(operations).unwrap();
-        let transcript = fixture.transcript(&proof);
+        let transcript = fixture.transcript(&fixture.proof);
+        let mut other = fixture.proof.manifest.clone();
+        other.manifest_id = ManifestId::from_bytes([1; 32]);
 
         assert!(matches!(
             verified_staged_recovery_sources(
                 &transcript,
-                None,
+                &other,
                 fixture.requester.device_id(),
                 fixture.requester.generation(),
             ),
@@ -469,7 +430,7 @@ mod tests {
 
         let sources = verified_staged_recovery_sources(
             &transcript,
-            Some(&fixture.proof.manifest),
+            &fixture.proof.manifest,
             fixture.requester.device_id(),
             fixture.requester.generation(),
         )
@@ -481,29 +442,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn proofless_staged_recovery_without_verified_manifest_fails_closed() {
-        let fixture = Fixture::new();
-        let mut transcript = fixture.transcript(&fixture.proof);
-        transcript
-            .challenge
-            .manifest_authority
-            .inline_manifest_proof = None;
-
-        assert!(matches!(
-            verified_staged_recovery_sources(
-                &transcript,
-                None,
-                fixture.requester.device_id(),
-                fixture.requester.generation(),
-            ),
-            Err(PairingApproverAdmissionError::AuthorityPagesRequired)
-        ));
-    }
-
-    #[tokio::test]
-    async fn recovery_start_binds_pending_identity_without_bootstrap() {
-        let fixture = Fixture::new();
+    /// A staged paired identity for `fixture`'s requester, holding the approver manifest it
+    /// verified when `verified` is set.
+    fn staged_identity(fixture: &Fixture, verified: bool) -> PairedIdentity {
         let transcript = fixture.transcript(&fixture.proof);
         let proposal =
             create_pairing_authorization_proposal(&fixture.requester, &transcript, None).unwrap();
@@ -514,7 +455,52 @@ mod tests {
             &mut OsEntropy,
         )
         .unwrap();
-        let pending = PairedIdentity::new(vault, transcript, proposal).unwrap();
+        if verified {
+            PairedIdentity::new_with_verified_approver_manifest(
+                vault,
+                transcript,
+                proposal,
+                fixture.proof.manifest.clone(),
+            )
+            .unwrap()
+        } else {
+            PairedIdentity::new(vault, transcript, proposal).unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn staged_recovery_without_a_verified_approver_manifest_fails_closed() {
+        let fixture = Fixture::new();
+        let pending = staged_identity(&fixture, false);
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let session_id = pending.transcript().offer.session_id;
+        app.store().begin_pairing_attempt(session_id).unwrap();
+        app.store().bind_pairing_attempt(&pending).unwrap();
+        app.store().stage_paired_identity(&pending).unwrap();
+
+        let recovery =
+            PendingPairingRecovery::start(Arc::clone(&app), EndpointMode::LocalOnly, session_id)
+                .await
+                .unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            recovery.complete_until(std::future::pending(), |_| {}),
+        )
+        .await
+        .expect("a missing manifest fails before any source is dialed");
+
+        assert!(matches!(
+            result,
+            Err(PairingRecoveryError::VerifiedManifestMissing)
+        ));
+        assert!(app.store().pending_paired_identity().unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn recovery_start_binds_pending_identity_without_bootstrap() {
+        let fixture = Fixture::new();
+        let pending = staged_identity(&fixture, true);
         let directory = tempfile::tempdir().unwrap();
         let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
         app.store()

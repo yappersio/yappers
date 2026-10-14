@@ -27,7 +27,7 @@ pub(crate) struct SourceLimits {
 }
 
 impl SourceLimits {
-    const PRODUCTION: Self = Self {
+    pub(crate) const PRODUCTION: Self = Self {
         max_operations: MAX_SOURCE_OPERATIONS,
         max_canonical_bytes: MAX_SOURCE_CANONICAL_BYTES,
         max_traversal_steps: MAX_SOURCE_TRAVERSAL_STEPS,
@@ -356,25 +356,6 @@ pub(crate) fn reduce_covered_source_generation(
 
 // Path-local integration fixtures reduce through this entry point without governance.
 #[allow(dead_code)]
-pub(crate) fn reduce_source_generation_with_lookup(
-    account_id: AccountId,
-    device_id: DeviceId,
-    generation: &DeviceGenerationState,
-    operations: &[SignedOp],
-    manifests: &impl ManifestLookup,
-    accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
-) -> Result<SourceReduction, SourceReduceError> {
-    reduce_source_generation_with_lookup_and_limits(
-        account_id,
-        device_id,
-        generation,
-        operations,
-        manifests,
-        accepted_governance,
-        SourceLimits::PRODUCTION,
-    )
-}
-
 pub(crate) fn reduce_source_generation_with_lookup_and_limits(
     account_id: AccountId,
     device_id: DeviceId,

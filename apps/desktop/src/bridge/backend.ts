@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 import type { NativeSessionBinding } from "./sessionBinding";
 import { parseContentResourceSettings, validateContentResourceInput } from "./contentResourceBridge";
@@ -37,9 +38,9 @@ function validateRestoreSnapshot(snapshot: AppSnapshot): AppSnapshot {
   scopedExactKeys(binding, ["accountId", "localDeviceId", "localDeviceGeneration", "sessionId", "networkGeneration", "attemptGeneration"], "Restore binding");
   const { attemptGeneration, ...native } = binding;
   const parsed = parseNativeSessionBinding(native);
-  if (parsed.accountId === "0".repeat(64) || parsed.localDeviceId === "0".repeat(64)) throw new Error("Restore identity is zero");
+  if (parsed.accountId === "0".repeat(64) || parsed.localDeviceId === "0".repeat(64)) throw new BridgeValidationError("Restore identity is zero");
   assertNativeCounter(attemptGeneration, "Restore attempt generation", true);
-  if (parsed.accountId !== snapshot.account.accountId || parsed.localDeviceId !== snapshot.account.deviceId || parsed.localDeviceGeneration !== snapshot.account.deviceGeneration) throw new Error("Restore account binding changed");
+  if (parsed.accountId !== snapshot.account.accountId || parsed.localDeviceId !== snapshot.account.deviceId || parsed.localDeviceGeneration !== snapshot.account.deviceGeneration) throw new BridgeValidationError("Restore account binding changed");
   return snapshot;
 }
 
@@ -702,16 +703,16 @@ export function profileAvatarMediaType(bytes: Uint8Array): ProfileAvatarMediaTyp
  */
 export async function readProfileAvatar(accountId: string): Promise<ProfileAvatarImage | null> {
   if (!/^[0-9a-f]{64}$/u.test(accountId)) {
-    throw new Error("accountId is invalid");
+    throw new BridgeValidationError("accountId is invalid");
   }
   const value = await invoke<unknown>("profile_avatar", { accountId });
   if (!(value instanceof ArrayBuffer)) {
-    throw new Error("Profile avatar response is invalid");
+    throw new BridgeValidationError("Profile avatar response is invalid");
   }
   if (value.byteLength === 0) return null;
   const mediaType = profileAvatarMediaType(new Uint8Array(value));
   if (mediaType === null) {
-    throw new Error("Profile avatar response is invalid");
+    throw new BridgeValidationError("Profile avatar response is invalid");
   }
   return { bytes: value, mediaType };
 }
@@ -871,7 +872,7 @@ export async function getConversationPlaceholders(
   peerAccountId: string,
 ): Promise<ConversationPlaceholderSnapshot[]> {
   const value = await invoke<unknown>("get_conversation_placeholders", { peerAccountId });
-  if (!Array.isArray(value)) throw new Error("Conversation placeholders are invalid");
+  if (!Array.isArray(value)) throw new BridgeValidationError("Conversation placeholders are invalid");
   return value.map((item) => {
     const entry = record(item, "Conversation placeholder");
     const { deliveryId, packetId, contentType, createdAtMs } = entry;
@@ -886,7 +887,7 @@ export async function getConversationPlaceholders(
       !Number.isSafeInteger(createdAtMs) ||
       createdAtMs < 0
     ) {
-      throw new Error("Conversation placeholder is invalid");
+      throw new BridgeValidationError("Conversation placeholder is invalid");
     }
     return { deliveryId, packetId, contentType, createdAtMs };
   });
@@ -950,28 +951,28 @@ function parseCanonicalBase64UrlBytes(
     value.length !== expectedEncodedLength ||
     !/^[A-Za-z0-9_-]+$/u.test(value)
   ) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
   const padding = "=".repeat((4 - (value.length % 4)) % 4);
   let binary: string;
   try {
     binary = atob(value.replace(/-/gu, "+").replace(/_/gu, "/") + padding);
   } catch {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
   const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
   if (
     bytes.length !== expectedByteLength ||
     bytes.every((byte) => byte === 0)
   ) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
   const canonical = btoa(String.fromCharCode(...bytes))
     .replace(/\+/gu, "-")
     .replace(/\//gu, "_")
     .replace(/=+$/u, "");
   if (canonical !== value) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
   return bytes;
 }
@@ -997,7 +998,7 @@ function parseSpaceAttachmentSelectionFile(
     new TextEncoder().encode(file.fileName).length >
       SPACE_ATTACHMENT_FILE_NAME_BYTES
   ) {
-    throw new Error("Space attachment selection fileName is invalid");
+    throw new BridgeValidationError("Space attachment selection fileName is invalid");
   }
   assertCanonicalU64(file.sizeBytes, "Space attachment selection sizeBytes");
   return { fileName: file.fileName, sizeBytes: file.sizeBytes };
@@ -1015,7 +1016,7 @@ export function parseSpaceAttachmentSelection(
   assertSpaceAttachmentSelectionToken(selection.selectionToken);
   const files = array(selection.files, "Space attachment selection files");
   if (files.length === 0 || files.length > SPACE_ATTACHMENT_FILE_LIMIT) {
-    throw new Error("Space attachment selection files are invalid");
+    throw new BridgeValidationError("Space attachment selection files are invalid");
   }
   const parsedFiles = files.map(parseSpaceAttachmentSelectionFile);
   assertCanonicalU64(selection.expiresAtMs, "Space attachment selection expiresAtMs");
@@ -1048,12 +1049,12 @@ export function parseRemoveSpaceAttachmentSelectionFileResponse(
   const selection = parseNullableSpaceAttachmentSelection(response.selection);
   if (requestSelection.files.length === 1) {
     if (selection !== null) {
-      throw new Error("Remove Space attachment selection final response is invalid");
+      throw new BridgeValidationError("Remove Space attachment selection final response is invalid");
     }
     return { selection: null };
   }
   if (selection === null) {
-    throw new Error("Remove Space attachment selection response is invalid");
+    throw new BridgeValidationError("Remove Space attachment selection response is invalid");
   }
   const expectedFiles = requestSelection.files.filter(
     (_file, index) => index !== attachmentIndex,
@@ -1069,7 +1070,7 @@ export function parseRemoveSpaceAttachmentSelectionFileResponse(
         file.sizeBytes !== expectedFiles[index]?.sizeBytes,
     )
   ) {
-    throw new Error("Remove Space attachment selection response is invalid");
+    throw new BridgeValidationError("Remove Space attachment selection response is invalid");
   }
   return { selection };
 }
@@ -1083,7 +1084,7 @@ function assertCanonicalU64(
     !/^(0|[1-9][0-9]*)$/u.test(value) ||
     BigInt(value) > U64_MAX
   ) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -1098,20 +1099,20 @@ function assertU32(
     value < (positive ? 1 : 0) ||
     value > U32_MAX
   ) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
 function record(value: unknown, context: string): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error(`${context} is invalid`);
+    throw new BridgeValidationError(`${context} is invalid`);
   }
   return value as Record<string, unknown>;
 }
 
 function array(value: unknown, context: string): unknown[] {
   if (!Array.isArray(value)) {
-    throw new Error(`${context} is invalid`);
+    throw new BridgeValidationError(`${context} is invalid`);
   }
   return value;
 }
@@ -1125,7 +1126,7 @@ function exactKeys(
     Object.keys(value).length !== keys.length ||
     keys.some((key) => !Object.prototype.hasOwnProperty.call(value, key))
   ) {
-    throw new Error(`${context} shape is invalid`);
+    throw new BridgeValidationError(`${context} shape is invalid`);
   }
 }
 
@@ -1161,13 +1162,13 @@ export function removeSpaceAttachmentSelectionFile(
   const requestSelection = parseSpaceAttachmentSelection(selectionSnapshot);
   assertU32(attachmentIndex, "Space attachment selection attachmentIndex");
   if (attachmentIndex >= requestSelection.files.length) {
-    throw new Error("Space attachment selection attachmentIndex is invalid");
+    throw new BridgeValidationError("Space attachment selection attachmentIndex is invalid");
   }
   if (
     requestSelection.files.length > 1 &&
     requestSelection.generation === U32_MAX
   ) {
-    throw new Error("Space attachment selection generation is invalid");
+    throw new BridgeValidationError("Space attachment selection generation is invalid");
   }
   return invoke<unknown>("remove_space_attachment_selection_file", {
     spaceId,
@@ -1213,9 +1214,4 @@ export function removeFriend(peerAccountId: string): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("remove_friend", { peerAccountId });
 }
 
-export function commandErrorCode(error: unknown): string {
-  if (typeof error === "object" && error !== null && "code" in error) {
-    return String((error as BackendCommandError).code);
-  }
-  return "backend_unavailable";
-}
+export { commandErrorCode } from "./commandErrors";

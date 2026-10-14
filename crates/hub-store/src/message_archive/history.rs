@@ -551,7 +551,8 @@ impl HistoryEntryTables {
                 if through_created_at_ms
                     > now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
                 {
-                    // Invalid old derived markers must not export poisoned floors to siblings.
+                    // A floor written before this device's clock was set back stays past
+                    // it; siblings must not take it.
                     return Ok(None);
                 }
                 (

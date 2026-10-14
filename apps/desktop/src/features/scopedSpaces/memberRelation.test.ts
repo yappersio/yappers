@@ -90,7 +90,7 @@ describe("blocking a Space member", () => {
     vi.mocked(blockContact).mockRejectedValue({ code: "friend_decision_failed" });
     await expect(runBlockMember(YUKI, vi.fn(), TEXT)).resolves.toEqual({
       ok: false,
-      message: "Action could not be completed.",
+      message: TEXT.error("friend_decision_failed"),
     });
   });
 

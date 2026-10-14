@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // DM files (test round 1, T29h) and shared content (T23). Mirrors the Tauri
 // commands registered from `src-tauri/src/dm_attachment_commands.rs`, whose
 // state methods live in `src-tauri/src/state/dm_attachments.rs`:
@@ -156,19 +157,19 @@ const ARCHIVE_SEQ_PATTERN = /^[1-9][0-9]*$/u;
 
 function assertDeliveryId(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || !DELIVERY_ID_PATTERN.test(value)) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
 function assertFetchCancelId(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || !FETCH_CANCEL_ID_PATTERN.test(value)) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
 function assertArchiveSeq(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || !ARCHIVE_SEQ_PATTERN.test(value)) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -179,7 +180,7 @@ function assertSelectionRef(value: DmAttachmentSelectionRef): void {
 
 function assertPageLimit(limit: number): void {
   if (!Number.isInteger(limit) || limit < 1 || limit > SHARED_CONTENT_PAGE_MAX) {
-    throw new Error("limit is invalid");
+    throw new BridgeValidationError("limit is invalid");
   }
 }
 
@@ -200,7 +201,7 @@ export function parseDmAttachment(value: unknown): DmAttachmentSnapshot {
   if (attachment.state === "failed") {
     assertNonEmptyString(failure, "DM attachment failure");
   } else if (failure !== null) {
-    throw new Error("DM attachment failure is invalid");
+    throw new BridgeValidationError("DM attachment failure is invalid");
   }
   if (attachment.fetchCancelId !== null) {
     assertFetchCancelId(attachment.fetchCancelId, "DM attachment fetchCancelId");
@@ -220,7 +221,7 @@ function parseLink(item: Record<string, unknown>, context: string): { kind: "lin
   exactKeys(item, ["kind", "url"], context);
   const url = item.url;
   if (typeof url !== "string" || !/^https?:\/\/\S+$/iu.test(url)) {
-    throw new Error(`${context} url is invalid`);
+    throw new BridgeValidationError(`${context} url is invalid`);
   }
   return { kind: "link", url };
 }
@@ -228,7 +229,7 @@ function parseLink(item: Record<string, unknown>, context: string): { kind: "lin
 function parseDmSharedItem(value: unknown): DmSharedItem {
   const item = record(value, "DM shared item");
   if (item.kind === "link") return parseLink(item, "DM shared item");
-  if (item.kind !== "attachment") throw new Error("DM shared item kind is invalid");
+  if (item.kind !== "attachment") throw new BridgeValidationError("DM shared item kind is invalid");
   exactKeys(item, ["kind", "attachment"], "DM shared item");
   return { kind: "attachment", attachment: parseDmAttachment(item.attachment) };
 }
@@ -257,7 +258,7 @@ function parseDmSharedContentPage(value: unknown): DmSharedContentPage {
 function parseScopedSharedItem(value: unknown): ScopedSharedItem {
   const item = record(value, "Scoped shared item");
   if (item.kind === "link") return parseLink(item, "Scoped shared item");
-  if (item.kind !== "attachment") throw new Error("Scoped shared item kind is invalid");
+  if (item.kind !== "attachment") throw new BridgeValidationError("Scoped shared item kind is invalid");
   exactKeys(item, ["kind", "attachment"], "Scoped shared item");
   return { kind: "attachment", attachment: parseScopedMessageAttachment(item.attachment) };
 }
@@ -304,7 +305,7 @@ function parseDmExportAttachmentResponse(value: unknown): DmExportAttachmentResp
 /** A raw `tauri::ipc::Response` reaches the webview as an `ArrayBuffer` and nothing else. */
 function parsePreviewResponse(value: unknown): ArrayBuffer {
   if (!(value instanceof ArrayBuffer)) {
-    throw new Error("DM preview attachment response is invalid");
+    throw new BridgeValidationError("DM preview attachment response is invalid");
   }
   return value;
 }
@@ -350,10 +351,10 @@ export async function removeDmAttachmentSelectionFile(
     attachmentIndex < 0 ||
     attachmentIndex >= requestSelection.files.length
   ) {
-    throw new Error("DM attachment selection attachmentIndex is invalid");
+    throw new BridgeValidationError("DM attachment selection attachmentIndex is invalid");
   }
   if (requestSelection.files.length > 1 && requestSelection.generation === U32_MAX) {
-    throw new Error("DM attachment selection generation is invalid");
+    throw new BridgeValidationError("DM attachment selection generation is invalid");
   }
   return invoke<unknown>("remove_dm_attachment_selection_file", {
     peerAccountId,
@@ -382,7 +383,7 @@ export async function dmSendAttachments(
   assertSelectionRef(attachmentSelection);
   if (replyTo !== null) assertDeliveryId(replyTo, "replyTo");
   if (text !== null && new TextEncoder().encode(text).length > DM_ATTACHMENTS_TEXT_BYTES) {
-    throw new Error("text is too long");
+    throw new BridgeValidationError("text is too long");
   }
   return invoke<PacketDeliveryResponse>("dm_send_attachments", {
     peerAccountId,

@@ -8,12 +8,11 @@ use hub_crypto::{
     CryptoError, DeviceEncryptionKey, EntropySource, PairingExporterSecret,
     open_pairing_confirmation, seal_pairing_confirmation,
 };
-use hub_net::AuthenticatedTransportPeer;
 
 use crate::pairing_admission::commit_verified_pairing_approver;
 use crate::{
     PairingApproverAdmissionError, PairingClaimToken, PairingSessionRegistry,
-    PairingSessionRegistryError, VerifiedPairingApproverProof, validate_pairing_approver,
+    PairingSessionRegistryError, VerifiedPairingApproverProof,
 };
 
 /// Prepared reverse confirmation awaiting verified transport delivery.
@@ -125,41 +124,6 @@ impl fmt::Debug for AuthenticatedPairingClaim {
             .field("expires_at_monotonic_ms", &self.expires_at_monotonic_ms)
             .finish()
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn prepare_pairing_confirmation(
-    registry: &mut PairingSessionRegistry,
-    claim_token: PairingClaimToken,
-    peer: AuthenticatedTransportPeer,
-    transcript: &PairingPreAuthorizationTranscript,
-    exporter_secret: &PairingExporterSecret,
-    approver_confirmation: &PairingConfirmation,
-    initiator_encryption_key: &DeviceEncryptionKey,
-    entropy: &mut impl EntropySource,
-    now_wall_ms: u64,
-    now_monotonic_ms: u64,
-) -> Result<PreparedPairingClaim, PairingConfirmationError> {
-    let approver = validate_pairing_approver(
-        registry,
-        transcript,
-        claim_token,
-        peer,
-        now_wall_ms,
-        now_monotonic_ms,
-    )?;
-    build_prepared_pairing_claim(
-        registry,
-        claim_token,
-        approver,
-        transcript,
-        exporter_secret,
-        approver_confirmation,
-        initiator_encryption_key,
-        entropy,
-        now_wall_ms,
-        now_monotonic_ms,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]

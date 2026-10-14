@@ -125,7 +125,13 @@ pub(in crate::state) async fn seed_attempt(
     )
     .await
     .unwrap();
-    let paired = PairedIdentity::new(prepared.record().clone(), transcript, proposal).unwrap();
+    let paired = PairedIdentity::new_with_verified_approver_manifest(
+        prepared.record().clone(),
+        transcript,
+        proposal,
+        manifest,
+    )
+    .unwrap();
     let store = Arc::new(Store::open(Some(directory)).unwrap());
     store.begin_pairing_attempt(session_id).unwrap();
     store.bind_pairing_attempt(&paired).unwrap();

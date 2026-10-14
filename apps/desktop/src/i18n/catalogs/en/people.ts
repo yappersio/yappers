@@ -1,6 +1,7 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { ContactSnapshot } from "../../../bridge/backend";
-import { platformVaultErrorMessage } from "./feedback";
-import { shortCodeErrorMessage } from "./shortCodes";
+
+
 
 export const peopleMessages = {
   title: "People",
@@ -54,7 +55,7 @@ export const peopleMessages = {
   removeFriendNotFriend: "This person isn't your friend anymore.",
   dismissOutcome: "Dismiss",
   relationshipError: (code: string) =>
-    platformVaultErrorMessage(code) ?? "This action could not be completed.",
+    commandErrorMessage("en", code, "people.relationshipError"),
   /** The collections' designed empty states (THEME2): a short title, one true line. */
   emptyAcceptedTitle: "No friends yet",
   emptyAcceptedDetail: "Share your friend code, or add someone with theirs.",
@@ -159,52 +160,5 @@ export const peopleMessages = {
         return "Blocked";
     }
   },
-  error: (code: string): string => {
-    const platformVaultError = platformVaultErrorMessage(code);
-    if (platformVaultError !== null) return platformVaultError;
-    const shortCodeError = shortCodeErrorMessage(code);
-    if (shortCodeError !== null) return shortCodeError;
-    switch (code) {
-      case "invalid_friend_invite":
-        return "Friend invite is invalid.";
-      case "friend_network_unavailable":
-        return "Connection is not ready.";
-      case "friend_request_retry_later":
-        return "Their request list is full. Yappers sends yours again later.";
-      case "friend_limit_reached":
-        return "Friend limit reached (3,000). Remove a friend to add another.";
-      case "friend_invite_service_unreachable":
-        return "Your personal mailbox could not be reached. Keep Yappers open and try again.";
-      case "friend_invite_registration_rejected":
-        return "Your personal mailbox rejected registration. Try again after it recovers.";
-      case "friend_invite_preparation_failed":
-        return "Friend invite could not be prepared.";
-      case "clipboard_write_failed":
-        return "Friend invite could not be copied.";
-      case "profile_required_for_friend_request":
-        return "Set an account profile before sending a request.";
-      case "friend_request_on_probation":
-        return "New members can send friend requests here a little later.";
-      case "friend_request_setting_unavailable":
-        return "That change was not saved.";
-      case "display_name_too_long":
-        return "Display name is too long.";
-      case "invalid_display_name":
-        return "Display name cannot be empty.";
-      case "profile_text_too_long":
-        return "Profile text is too long.";
-      case "profile_update_failed":
-        return "Profile could not be saved.";
-      case "profile_refresh_pending":
-        return "Profile was saved. The view is refreshing.";
-      case "invalid_profile_status":
-        return "Status has an invalid character.";
-      case "profile_status_too_long":
-        return "Status is too long.";
-      case "profile_status_uncommitted":
-        return "Choose or clear the custom status before saving.";
-      default:
-        return "Action could not be completed.";
-    }
-  },
+  error: (code: string): string => commandErrorMessage("en", code, "people.error"),
 } as const;

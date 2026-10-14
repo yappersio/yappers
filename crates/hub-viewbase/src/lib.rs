@@ -137,5 +137,3 @@ pub use validated_governance::{
     ValidatedGovernanceClosure, ValidatedGovernanceClosureError,
     ValidatedGovernanceClosureUnionError,
 };
-
-pub const CRATE_ROLE: &str = "deterministic validation, reducers, and materialized views";

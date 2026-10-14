@@ -6,6 +6,7 @@ import type { PhotoReadError } from "../../shared/ui/photo/photoSource";
 import { enCatalog } from "./en";
 import { platformVaultErrorMessage as enVaultMessage } from "./en/feedback";
 import { trCatalog } from "./tr";
+import { presentCommandError } from "../commandErrors";
 import { platformVaultErrorMessage as trVaultMessage } from "./tr/feedback";
 
 const BACKEND_CODES = [
@@ -44,7 +45,10 @@ describe.each([
   });
 
   it("falls back to one generic line for a code it does not know and for no code at all", () => {
-    expect(photos.saveError("nope")).toBe(photos.saveError(null));
+    const locale = _language === "Turkish" ? "tr" : "en";
+    expect(presentCommandError(locale, "nope").message).toBe(presentCommandError(locale, null).message);
+    expect(photos.saveError("nope")).toContain("nope");
+    expect(photos.saveError(null)).toContain("backend_unavailable");
     expect(photos.saveError("nope").length).toBeGreaterThan(5);
   });
 

@@ -1252,8 +1252,25 @@ async fn activate_installed_target_and_admit_route(
         authorized.authorization.initial_route().cloned(),
     )
     .unwrap();
-    let identity =
-        hub_store::PairedIdentity::new(vault, fixture.transcript.clone(), proposal).unwrap();
+    let approver_manifest = decode_canonical_body::<ManifestGovernanceProof>(
+        fixture
+            .transcript
+            .challenge
+            .manifest_authority
+            .inline_manifest_proof
+            .as_ref()
+            .unwrap()
+            .as_slice(),
+    )
+    .unwrap()
+    .manifest;
+    let identity = hub_store::PairedIdentity::new_with_verified_approver_manifest(
+        vault,
+        fixture.transcript.clone(),
+        proposal,
+        approver_manifest,
+    )
+    .unwrap();
     target_store
         .begin_pairing_attempt(bundle.session_id)
         .unwrap();

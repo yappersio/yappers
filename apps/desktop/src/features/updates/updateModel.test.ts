@@ -19,9 +19,17 @@ describe("update release decisions", () => {
     expect(() => parseAndroidRelease(local)).toThrow();
     expect(parseAndroidRelease(local, true)?.version).toBe("0.1.1");
   });
-  it("keeps network, verification and disk errors distinct", () => {
-    expect(updateError("error sending request")).toBe("offline");
-    expect(updateError("Signature verification failed")).toBe("signature");
-    expect(updateError("No space left on disk")).toBe("disk");
+  it("preserves explicit codes and does not guess from updater prose", () => {
+    for (const code of ["update_offline", "update_signature", "update_disk", "update_busy", "future_update_error"]) {
+      expect(updateError(code)).toBe(code);
+      expect(updateError({ code })).toBe(code);
+    }
+    for (const prose of ["error sending request", "Signature verification failed", "No space left on disk"]) {
+      expect(updateError(prose)).toBe("backend_unavailable");
+      expect(updateError(new Error(prose))).toBe("backend_unavailable");
+    }
+    try { parseAndroidRelease({ android: {} }); } catch (error) {
+      expect(updateError(error)).toBe("update_invalid");
+    }
   });
 });

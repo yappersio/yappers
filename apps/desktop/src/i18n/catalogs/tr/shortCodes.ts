@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { MessageCatalog } from "../../types";
 
 /**
@@ -5,30 +6,8 @@ import type { MessageCatalog } from "../../types";
  * code; People's and Spaces' error messages ask this first.
  */
 export function shortCodeErrorMessage(code: string): string | null {
-  switch (code) {
-    case "code_malformed":
-      return "Bu bir kod değil. Kod 10 harf ve rakamdan oluşur, örneğin 4XH2K-9MQ7R.";
-    case "code_not_found":
-      return "Bu kodu paylaşan kimse yok. Kodu kontrol edip yeniden dene.";
-    case "code_expired":
-      return "Bu kodun süresi dolmuş. Yeni bir kod iste.";
-    case "code_unreachable":
-      return "Kod kaydına şu an ulaşılamıyor. Yeniden dene.";
-    case "code_wrong_kind":
-      return "Bu kod başka bir şey için: arkadaş kodu Kişi ekle'ye, Space kodu Katıl'a girilir.";
-    case "own_friend_code":
-      return "Bu senin kendi kodun.";
-    case "code_target_changed":
-      return "Bu kod artık başka bir yeri gösteriyor. Yeniden bak.";
-    case "space_codes_full":
-      return "Çok fazla davet kodu paylaşıyorsun. Artık gerekmeyen birini iptal et.";
-    case "member_friend_code_unavailable":
-      return "Şu an buradan arkadaşlık isteği alamıyor.";
-    case "short_code_failed":
-      return "Kod kullanılamadı. Yeniden dene.";
-    default:
-      return null;
-  }
+  return code.startsWith("code_") || ["own_friend_code", "space_codes_full", "member_friend_code_unavailable", "short_code_failed"].includes(code)
+    ? commandErrorMessage("tr", code, "shortCodes.shortCodeErrorMessage") : null;
 }
 
 export const shortCodesMessages: MessageCatalog["shortCodes"] = {

@@ -3,6 +3,9 @@
 // promise resolves exactly once and never rejects.
 
 import { useCallback } from "react";
+import { commandErrorCode } from "../../../bridge/commandErrors";
+import { commandErrorMessage } from "../../../i18n/commandErrors";
+import { preferredLocale } from "../../../i18n/locale";
 
 import { createConfirmQueue, type ConfirmRequest, type ConfirmResult } from "./confirmQueue";
 import { toast } from "./toast";
@@ -23,7 +26,10 @@ export type Confirm = <R>(request: ConfirmRequest<R>, from?: ConfirmOrigin) => P
 async function runSkipped<R>(request: ConfirmRequest<R>): Promise<ConfirmResult<R>> {
   if (request.action === undefined) return { status: "confirmed" };
   const result = await request.action(new AbortController().signal).catch(
-    (error: unknown): { ok: false; message: string } => ({ ok: false, message: String(error) }),
+    (error: unknown): { ok: false; message: string } => ({ ok: false, message: commandErrorMessage(
+      preferredLocale(typeof document === "undefined" ? undefined : [document.documentElement.lang]),
+      commandErrorCode(error),
+    ) }),
   );
   if (result.ok) return { status: "confirmed", value: result.value };
   toast.show({ tone: "danger", title: request.confirmLabel, description: result.message });

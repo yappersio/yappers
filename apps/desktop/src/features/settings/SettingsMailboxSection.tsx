@@ -196,7 +196,7 @@ function testOutcome(
     case "refused":
       return { tone: "error", message: text.routeError(test.error) };
     case "failed":
-      return { tone: "error", message: text.testFailed(test.error) };
+      return { tone: "error", message: text.testFailed(test.error, test.code) };
   }
 }
 
@@ -293,7 +293,7 @@ export function MailboxSettingsView({
       )}
       {loadError !== null && settings === null && (
         <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
-          <span>{text.loadError}</span>
+          <span data-selectable="">{text.loadError}</span>
           <HubButton type="button" variant="secondary" size="sm" busy={loading}
             disabled={loading} busyLabel={messages.common.loading}
             onClick={(event) => { retryFocus(event.currentTarget); onRetry(); }}>

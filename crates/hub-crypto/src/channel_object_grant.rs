@@ -99,11 +99,7 @@ fn canonical_aad(aad: &ChannelObjectKeyGrantAad) -> Result<Vec<u8>, CryptoError>
 mod tests {
     use super::*;
     use crate::EntropyError;
-    use ed25519_dalek::{Signer, SigningKey};
-    use hub_core::{
-        domains::{SignatureDomain, signature_preimage},
-        ids::*,
-    };
+    use hub_core::ids::*;
     use zeroize::Zeroizing;
 
     struct Entropy(u8);
@@ -237,7 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn wrong_devices_ciphertexts_and_legacy_domains_fail_closed() {
+    fn wrong_devices_and_ciphertexts_fail_closed() {
         let grantor = device(5, 1);
         let target = device(8, 1);
         let outsider = device(9, 1);
@@ -294,51 +290,10 @@ mod tests {
             open_channel_object_key_grant(&target, grantor.signing_key().public_key(), &changed),
             Err(CryptoError::InvalidSignature)
         ));
-        let mut changed = original.clone();
+        let mut changed = original;
         changed.unsigned.wrapped_content_key = ContentKeyCiphertext::from_bytes([22; 48]);
         assert!(matches!(
             open_channel_object_key_grant(&target, grantor.signing_key().public_key(), &changed),
-            Err(CryptoError::InvalidSignature)
-        ));
-        let old_aad = aad_transcript(
-            AadDomain::SpaceAttachmentKeyGrant,
-            &encode_canonical_body(&binding).unwrap(),
-        )
-        .unwrap();
-        let (enc, wrapped) = wrap_key_with_info(
-            target.encryption_key().public_key(),
-            key().as_bytes(),
-            hub_core::space_attachment_grant::SPACE_ATTACHMENT_KEY_GRANT_INFO,
-            &old_aad,
-            &mut Entropy(92),
-        )
-        .unwrap();
-        let legacy = grantor
-            .sign_channel_object_key_grant(ChannelObjectKeyGrantUnsigned {
-                version: WireVersion::new(),
-                aad: binding,
-                hpke_enc: HpkeEncapsulation::from_bytes(enc),
-                wrapped_content_key: ContentKeyCiphertext::from_bytes(wrapped),
-            })
-            .unwrap();
-        assert!(matches!(
-            open_channel_object_key_grant(&target, grantor.signing_key().public_key(), &legacy),
-            Err(CryptoError::KeyUnwrapFailed)
-        ));
-        let bytes = signature_preimage(
-            SignatureDomain::SpaceAttachmentKeyGrant,
-            &encode_canonical_body(&original.unsigned).unwrap(),
-        )
-        .unwrap();
-        let mut legacy_signature = original;
-        legacy_signature.device_signature = hub_core::wire::Ed25519Signature::from_bytes(
-            SigningKey::from_bytes(&[5; 32]).sign(&bytes).to_bytes(),
-        );
-        assert!(matches!(
-            verify_channel_object_key_grant_signature(
-                grantor.signing_key().public_key(),
-                &legacy_signature
-            ),
             Err(CryptoError::InvalidSignature)
         ));
     }

@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Catalog for the settings page's mailbox section (plan slice M07i, owner
 // decision 58): which mailbox the account's HubCard names, what is in use
 // now and why it differs from the choice, the refusals a change meets, and
@@ -45,18 +46,7 @@ export const mailboxMessages = {
   test: "Test",
   testing: "Testing...",
   answered: (time: string) => `The mailbox answered in ${time} ms.`,
-  testFailed: (error: MailboxTestError): string => {
-    switch (error) {
-      case "invalid_route":
-        return "Yappers can't use this route on this network. Check it with the mailbox's operator.";
-      case "unreachable":
-        return "The mailbox didn't answer. Check the route, and that this computer is online.";
-      case "not_a_mailbox":
-        return "Something answered at this address, but it isn't a Yappers mailbox. Check the route with the mailbox's operator.";
-      case "unavailable":
-        return "The mailbox couldn't be tested right now. Try again.";
-    }
-  },
+  testFailed: (error: MailboxTestError, code?: string): string => commandErrorMessage("en", code ?? "mailbox_test_" + error, "mailbox.testFailed"),
   checking: "Checking that the mailbox answers...",
   apply: "Apply",
   applied: "Mailbox settings applied.",
@@ -91,20 +81,5 @@ export const mailboxMessages = {
   graceEnds: (date: string) =>
     `Your previous mailbox is still checked until ${date}.`,
   loadError: "Mailbox settings couldn't be loaded.",
-  refusal: (code: string, graceEnds: string | null): string => {
-    switch (code) {
-      case "mailbox_rotation_in_grace":
-        return graceEnds === null
-          ? "Your mailbox changed recently. You can switch to another one once the previous mailbox is no longer checked; switching back to it works now."
-          : `Your mailbox changed recently. You can switch to another one after ${graceEnds}; switching back to the previous mailbox works now.`;
-      case "mailbox_route_invalid":
-        return "This route doesn't name a mailbox Yappers can reach. Check it with the mailbox's operator.";
-      case "mailbox_unreachable":
-        return "The mailbox didn't answer, so nothing changed. Check the route, and that this computer is online, then apply again.";
-      case "mailbox_not_a_mailbox":
-        return "Something answered at this address, but it isn't a Yappers mailbox, so nothing changed. Check the route with the mailbox's operator.";
-      default:
-        return "Mailbox settings couldn't be applied. Try again.";
-    }
-  },
+  refusal: (code: string, graceEnds: string | null): string => commandErrorMessage("en", code, "mailbox.refusal", graceEnds),
 } as const;

@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Catalog for screen sharing (T13, `docs/design/screen-share.md`): the Share screen button and the
 // live panel, the Go Live modal, the LIVE badge and Watch, the stream stage and its notices, every
 // reason a watch or a share ended, the refusals of going live and watching, and Settings > Voice's
@@ -88,22 +89,7 @@ export const screenShareMessages = {
     if (reason === "capture_failed") {
       return "Your screen couldn't be captured. Check that Yappers may record your screen in your system's privacy settings.";
     }
-    switch (code) {
-      case "screen_share_not_in_call":
-        return "Join the call first, then go live.";
-      case "screen_share_no_speak_standing":
-        return "You can't stream in this channel.";
-      case "screen_share_already_live":
-        return "You're already sharing your screen.";
-      case "screen_share_sound_unavailable":
-        return "Your computer's sound couldn't be captured. Go live without sound, or try again.";
-      case "screen_share_capture_unavailable":
-        return "Screen sharing needs macOS 14 or later.";
-      case "app_locked":
-        return "Yappers is locked. Unlock it first.";
-      default:
-        return "Going live didn't work. Try again.";
-    }
+    return commandErrorMessage("en", code, "screenShare.startFailure");
   },
   changeSourceFailed: "The new source couldn't be shared. Your stream goes on with the old one.",
   // macOS refused the capture (SS8).
@@ -114,20 +100,7 @@ export const screenShareMessages = {
   soundFailed: "The sound couldn't be changed. Your stream goes on as it was.",
 
   // The sharer is told why a stream stopped (a stop by the person, or leaving the call, is not news).
-  shareEnded: (reason: Exclude<ShareEndedReason, "stopped" | "call_left">): string => {
-    switch (reason) {
-      case "listen_standing":
-        return "You can't stream in this channel.";
-      case "app_locked":
-        return "Your screen share was stopped by the app lock.";
-      case "source_closed":
-        return "The shared window was closed, so your stream stopped.";
-      case "encoder_failed":
-        return "Your stream stopped because this device's video encoder failed.";
-      case "capture_failed":
-        return "Screen capture stopped, so your stream ended.";
-    }
-  },
+  shareEnded: (reason: Exclude<ShareEndedReason, "stopped" | "call_left">): string => commandErrorMessage("en", "screen_share_ended_" + reason, "screenShare.shareEnded"),
   shareNotice: (notice: ShareNotice): string => {
     switch (notice) {
       case "slow_upload":
@@ -172,45 +145,8 @@ export const screenShareMessages = {
         return "Poor connection: catching up";
     }
   },
-  watchEnded: (reason: WatchEndedReason): string => {
-    switch (reason) {
-      case "stream_ended":
-      case "not_live":
-        return "The stream ended";
-      case "full":
-        return "This stream is full. Try again in a moment.";
-      case "unsupported_codec":
-        return "This device can't play this stream";
-      case "unavailable":
-        return "This stream isn't available to you right now";
-      case "link_lost":
-        return "The connection to the stream was lost";
-      case "blocked":
-        return "You blocked this person, so you can't watch their stream";
-      case "decode_failed":
-        return "This device stopped decoding the stream. Try watching again.";
-      case "app_locked":
-        return "Watching was stopped by the app lock";
-    }
-  },
-  watchFailure: (code: string): string => {
-    switch (code) {
-      case "screen_share_not_in_call":
-        return "Join the call first, then watch.";
-      case "screen_share_sharer_unreachable":
-        return "Couldn't reach them for the stream. Try again in a moment.";
-      case "screen_share_blocked":
-        return "You blocked this person, so you can't watch their stream.";
-      case "screen_share_own_stream":
-        return "That's your own stream.";
-      case "screen_share_already_watching":
-        return "You're already watching a stream.";
-      case "app_locked":
-        return "Yappers is locked. Unlock it first.";
-      default:
-        return "The stream couldn't be opened. Try again.";
-    }
-  },
+  watchEnded: (reason: WatchEndedReason): string => commandErrorMessage("en", "screen_watch_" + reason, "screenShare.watchEnded"),
+  watchFailure: (code: string): string => commandErrorMessage("en", code, "screenShare.watchFailure"),
   streamEndedBeforeWatch: "The stream ended before you could watch",
 
   // Settings > Voice.

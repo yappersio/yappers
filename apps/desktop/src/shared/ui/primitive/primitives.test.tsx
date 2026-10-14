@@ -4,9 +4,7 @@
 // (keyboard, reducers) is covered by each model's own `*.test.ts`; this
 // file is anatomy only.
 
-import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { StaticRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import { byRole, countRole, describedBy, hasPart, isChecked, isExpanded, isPressed, isSelected, textContent } from "../../../test/markup";
@@ -20,11 +18,9 @@ import { HubCheckbox, HubCheckboxGroup } from "./HubCheckbox";
 import { HubChoiceCards, isChoiceCardReactivation } from "./HubChoiceCards";
 import { HubCopyField } from "./HubCopyField";
 import { HubDisclosure } from "./HubDisclosure";
-import { HubDivider } from "./HubDivider";
 import { HubEmptyState } from "./HubEmptyState";
 import { HubField } from "./HubField";
 import { HubFileTrigger } from "./HubFileTrigger";
-import { HubLink } from "./HubLink";
 import { HubListRow } from "./HubListRow";
 import { HubNumberField } from "./HubNumberField";
 import { HubProgress } from "./HubProgress";
@@ -44,10 +40,6 @@ import { HubSurface } from "./HubSurface";
 import { HubSwitch } from "./HubSwitch";
 import { HubTabs } from "./HubTabs";
 import { HubTextField } from "./HubTextField";
-
-function withRouter(node: ReactElement): ReactElement {
-  return <StaticRouter location="/">{node}</StaticRouter>;
-}
 
 describe("HubButton", () => {
   it("marks the idle, busy and done states, and never loses aria-pressed for a toggle", () => {
@@ -319,17 +311,11 @@ describe("HubDisclosure / HubAccordion", () => {
   });
 });
 
-describe("HubBadge / HubDivider / HubStepper / HubCallout / HubStatus", () => {
+describe("HubBadge / HubStepper / HubCallout / HubStatus", () => {
   it("HubBadge is always aria-hidden and carries data-kind", () => {
     const html = renderToStaticMarkup(<HubBadge kind="count" value={3} />);
     expect(html).toContain('aria-hidden="true"');
     expect(html).toContain('data-kind="count"');
-  });
-
-  it("HubDivider with a label is a labelled separator", () => {
-    const html = renderToStaticMarkup(<HubDivider variant="date" label="Bugün" />);
-    expect(byRole(html, "separator")).not.toBeNull();
-    expect(html).toContain("Bugün");
   });
 
   it("HubStepper marks the current step with aria-current=step", () => {
@@ -420,7 +406,7 @@ describe("HubAvatar", () => {
   });
 });
 
-describe("HubListRow / HubLink / HubSurface", () => {
+describe("HubListRow / HubSurface", () => {
   it("HubListRow sets aria-current=page for the open item", () => {
     const html = renderToStaticMarkup(<HubListRow label="Genel" current />);
     expect(html).toContain('aria-current="page"');
@@ -431,11 +417,6 @@ describe("HubListRow / HubLink / HubSurface", () => {
     expect(selected).toMatch(/style="transform-origin:0 0"[^>]*data-part="selection"/u);
     expect(renderToStaticMarkup(<HubListRow label="Genel" layoutId="channels" />)).not.toContain('data-part="selection"');
     expect(renderToStaticMarkup(<HubListRow label="Genel" selected />)).not.toContain('data-part="selection"');
-  });
-
-  it("HubLink renders an internal route anchor", () => {
-    const html = renderToStaticMarkup(withRouter(<HubLink to="/spaces">Alanlar</HubLink>));
-    expect(byRole(html, "link", "Alanlar")).not.toBeNull();
   });
 
   it("HubSurface renders its header/body/footer parts only when given", () => {

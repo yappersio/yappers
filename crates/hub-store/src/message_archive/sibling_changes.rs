@@ -353,8 +353,9 @@ pub(super) fn suppressed_in_write(
         .map_err(StoreError::from)?
         .map(|value| value.value());
     if floor.is_some_and(|floor| floor > observed_now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)) {
-        // A previously poisoned cutoff has no trustworthy historic value to recover. Omit it
-        // instead of inventing one or blocking fresh own sends for an entire skew window.
+        // A cutoff written before this device's clock was set back has no trustworthy value to
+        // recover. Omit it instead of inventing one or blocking fresh own sends until the clock
+        // catches up.
         write
             .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
             .map_err(StoreError::from)?

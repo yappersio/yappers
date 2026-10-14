@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Scoped-protocol bridge: channel messages (ADR 0055 plan slice S7b2a).
 // Mirrors the `scoped_*` Tauri commands registered from
 // `src-tauri/src/scoped_commands.rs` whose own state methods live in
@@ -203,7 +204,7 @@ export async function scopedSendMessage(
   assertOptionalScopedId(replyTo, "replyTo");
   // P-PRESENCE-SCALE D4: the accounts the mention picker picked, each told of the message.
   assertScopedMentions(mentions);
-  if (requestId !== null && !isSendRequestId(requestId)) throw new Error("requestId is invalid");
+  if (requestId !== null && !isSendRequestId(requestId)) throw new BridgeValidationError("requestId is invalid");
   return invoke<unknown>("scoped_send_message", {
     spaceId,
     channelId,

@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 // The invite dialog (test round 1, wave 3, T41; two tabs since T69): the Friends tab that sends
 // each friend their own invite as a message, the view that follows each person's invite, the
 // summary it returns with, "Invites you sent", and the Link or code tab with the Space's own code.
@@ -10,8 +11,8 @@ import type {
   SentInviteDelivery,
   SentInviteState,
 } from "../../../features/scopedSpaces/sentInvites";
-import { platformVaultErrorMessage } from "./feedback";
-import { shortCodeErrorMessage } from "./shortCodes";
+
+
 
 /** One friend the picker left out when Invite was pressed, and why. */
 interface LeftOut {
@@ -95,48 +96,7 @@ export const inviteFlowMessages = {
     retryAll: "Retry failed",
     back: "Back",
     progress: (done: number, total: number) => `${done} of ${total} done`,
-    failure: (code: string): string => {
-      switch (code) {
-        case "invite_already_member":
-          return "They joined this Space in the meantime.";
-        case "invite_blocked":
-          return "You blocked them, so no invite was sent.";
-        case "invite_not_friend":
-          return "They are no longer your friend.";
-        case "invite_revoked":
-          return "You revoked this invite before it was sent.";
-        case "scoped_not_found":
-          return "This Space is gone.";
-        case "scoped_not_member":
-          return "You are no longer in this Space.";
-        case "scoped_rejected":
-          return "You can't invite people to this Space any more.";
-        case "scoped_invalid_input":
-          return "That invite isn't valid.";
-        case "scoped_network_unavailable":
-          return "The network isn't ready. Try again in a moment.";
-        case "packet_payload_too_large":
-          return "The invite is too long to send.";
-        case "packet_network_unavailable":
-        case "packet_delivery_failed":
-          return "The message couldn't be queued on this device.";
-        case "delivery_failed":
-          return "The message couldn't be delivered.";
-        case "delivery_expired":
-          return "The message expired before it was delivered.";
-        case "delivery_unavailable":
-          return "They couldn't be reached.";
-        case "delivery_ignored":
-        case "delivery_blocked":
-          return "They can't receive it.";
-        default:
-          return (
-            platformVaultErrorMessage(code) ??
-            shortCodeErrorMessage(code) ??
-            "The invite couldn't be sent."
-          );
-      }
-    },
+    failure: (code: string): string => commandErrorMessage("en", code, "inviteFlow.failure"),
   },
 
   // What the picker says when a run ends, and the toast when it ended with the dialog closed.

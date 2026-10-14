@@ -18,7 +18,6 @@ import {
   resumeAccountBackup,
   type AppSnapshot,
 } from "../../bridge/backend";
-import { safeDiagnosticCode } from "../feedback/feedbackModel";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
@@ -284,11 +283,6 @@ export function OnboardingRoute({
                 </HubButton>
               }
             >
-              <span data-scope="onboarding" data-part="code" data-type="micro"
-                className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-code"
-              >
-                {copy.diagnosticCode(safeDiagnosticCode(failure))}
-              </span>
             </HubCallout>
           ) : undefined
         }

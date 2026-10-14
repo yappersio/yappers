@@ -11,25 +11,13 @@ import type { EncodedPhoto } from "../../shared/ui/photo/photoEncoding";
 
 /** The lines a refused icon change says for the two ways the reader's standing can change under them. */
 export interface SpaceIconRefusals {
-  /** The permission is gone (`manage_space` was taken away, or the Space rejected the change). */
-  notAllowed: string;
-  /** The Space is gone: deleted, or this account left or was removed. */
-  gone: string;
-  /** Any other code. */
+  /** Central code-based copy. A broad rejection proves no particular permission or target loss. */
   other(code: string): string;
 }
 
 /** What to tell the reader when the backend refused the icon change with `code`. */
 export function spaceIconRefusal(code: string, lines: SpaceIconRefusals): string {
-  switch (code) {
-    case "scoped_rejected":
-      return lines.notAllowed;
-    case "scoped_not_found":
-    case "scoped_not_member":
-      return lines.gone;
-    default:
-      return lines.other(code);
-  }
+  return lines.other(code);
 }
 
 export interface SpaceIconApplyDeps {

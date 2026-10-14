@@ -47,7 +47,7 @@ describe("Help relay calls and streams", () => {
     expect(write).toHaveBeenCalledWith(false);
     answer(false);
     await changing;
-    expect(state()).toEqual({ value: false, requested: null, failed: false });
+    expect(state()).toEqual({ value: false, requested: null, failed: false, errorCode: null });
   });
 
   it("shows the backend's answer when it holds something else than was asked", async () => {
@@ -79,9 +79,9 @@ describe("Help relay calls and streams", () => {
     });
     await help.load();
     await help.set(false);
-    expect(state()).toEqual({ value: true, requested: null, failed: true });
+    expect(state()).toEqual({ value: true, requested: null, failed: true, errorCode: "screen_share_settings_unavailable" });
     await help.set(false);
-    expect(state()).toEqual({ value: false, requested: null, failed: false });
+    expect(state()).toEqual({ value: false, requested: null, failed: false, errorCode: null });
     expect(write).toHaveBeenCalledTimes(2);
   });
 

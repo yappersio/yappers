@@ -224,7 +224,10 @@ mod desktop {
             }
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|error| {
+            tracing::warn!(%error, "App update installer task failed");
+            "update_internal".to_owned()
+        })?
     }
 }
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

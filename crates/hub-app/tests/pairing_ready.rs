@@ -596,6 +596,8 @@ struct Fixture {
     second: DeviceKeyBundle,
     governance: Vec<GovernanceEnvelope>,
     bundle: PairingBootstrapBundle,
+    /// The approver's manifest the transcript names, as the joiner verified and stored it.
+    first_manifest: hub_core::manifest::DeviceManifest,
     first_endpoint: IrohEndpointId,
     second_endpoint: IrohEndpointId,
     transcript: PairingPreAuthorizationTranscript,
@@ -771,6 +773,7 @@ impl Fixture {
             second,
             governance,
             bundle,
+            first_manifest,
             first_endpoint,
             second_endpoint,
             transcript,
@@ -876,8 +879,13 @@ impl Fixture {
             &mut PatternEntropy(39),
         )
         .unwrap();
-        let paired =
-            PairedIdentity::new(vault, self.transcript.clone(), self.proposal.clone()).unwrap();
+        let paired = PairedIdentity::new_with_verified_approver_manifest(
+            vault,
+            self.transcript.clone(),
+            self.proposal.clone(),
+            self.first_manifest.clone(),
+        )
+        .unwrap();
         app.store()
             .begin_pairing_attempt(paired.transcript().offer.session_id)
             .unwrap();

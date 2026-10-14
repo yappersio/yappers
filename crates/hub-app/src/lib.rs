@@ -386,9 +386,7 @@ pub use message_history::{
     DirectMessageDraft, DirectMessageSharedContentPage, DirectMessageSharedEntry,
     DirectMessageSharedItem, MessageHistoryError, MessageHistoryUseCases,
 };
-pub use pairing_admission::{
-    PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,
-};
+pub use pairing_admission::{PairingApproverAdmissionError, VerifiedPairingApproverProof};
 pub use pairing_approval::{
     AuthorizedPairingDevice, PairingApprovalError, PairingApprovalUseCases, PairingBootstrapReport,
     PreparedPairingAuthorization, PreparedPairingBootstrapDelivery, ReceivedPairingAuthorization,
@@ -401,7 +399,7 @@ pub use pairing_catch_up::{
 };
 pub use pairing_confirmation::{
     AuthenticatedPairingClaim, PairingConfirmationError, PreparedPairingClaim,
-    abort_pairing_confirmation, prepare_pairing_confirmation,
+    abort_pairing_confirmation,
 };
 pub use pairing_joiner::{
     DevicePairingError, DevicePairingProgress, DevicePairingReport, PairingRecoveryError,
@@ -548,22 +546,6 @@ pub use stream_runtime::{
     StreamSessionInitiatorAuthService, StreamSessionResponderAuthService,
     prepare_stream_session_resume, prepare_stream_session_start,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BackendStatus {
-    pub durable_storage: bool,
-    pub network_transport: bool,
-    pub ui_bridge: bool,
-}
-
-#[must_use]
-pub const fn backend_status() -> BackendStatus {
-    BackendStatus {
-        durable_storage: true,
-        network_transport: false,
-        ui_bridge: false,
-    }
-}
 
 pub(crate) fn canonical_governance_set_matches(
     expected: &[hub_core::governance::GovernanceEnvelope],

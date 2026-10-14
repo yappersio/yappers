@@ -9,6 +9,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
+import { commandErrorCode } from "../../../bridge/commandErrors";
+import { commandErrorMessage } from "../../../i18n/commandErrors";
 import { HubButton } from "../primitive/HubButton";
 import { HubField } from "../primitive/HubField";
 import { HubTextField } from "../primitive/HubTextField";
@@ -60,7 +62,7 @@ function ConfirmDialog({
   subscribeInvalidation?(listener: () => void): () => void;
   portal: boolean;
 }) {
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
   const { request } = entry;
   const [typed, setTyped] = useState("");
   const [busy, setBusyState] = useState(false);
@@ -118,7 +120,7 @@ function ConfirmDialog({
     setBusy(true);
     setFailure(null);
     const result = await request.action(abort.signal).catch(
-      (error: unknown): { ok: false; message: string } => ({ ok: false, message: String(error) }),
+      (error: unknown): { ok: false; message: string } => ({ ok: false, message: commandErrorMessage(locale, commandErrorCode(error)) }),
     );
     if (abort.signal.aborted) return;
     controller.current = null;

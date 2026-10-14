@@ -215,7 +215,7 @@ export function AttachmentViewer({
   focusFallback,
   received = true,
 }: AttachmentViewerProps) {
-  const { localeTag, messages } = useI18n();
+  const { localeTag, messages, locale } = useI18n();
   const confirm = useConfirm();
   const text = messages.viewer;
   const layoutInfo = useMemo(
@@ -327,7 +327,8 @@ export function AttachmentViewer({
             {text.save}
           </HubButton>}
           {!isMobileRuntime() && savedDestination !== null && <HubButton variant="secondary" size="sm" icon={<FolderOpen aria-hidden="true" />}
-            onClick={() => { void revealAttachmentSafely({ source, destination: savedDestination, confirm, text: text.safety, dangerous, target }).then((shown) => { if (shown === false && target.isCurrent()) setNote({ tone: "danger", text: text.safety.revealFailed }); }); }}>
+            onClick={() => { void revealAttachmentSafely({ source, destination: savedDestination, confirm, text: text.safety, dangerous, target, locale,
+              onFailure: (message) => { if (target.isCurrent()) setNote({ tone: "danger", text: message }); } }); }}>
             {text.safety.reveal}
           </HubButton>}
         </>)

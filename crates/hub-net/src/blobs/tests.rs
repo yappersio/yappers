@@ -563,10 +563,10 @@ async fn exact_pin_collection_blocks_repin_until_completion_guard_drops() {
         .unwrap();
 
     let completion = store
-        .collect_exact_content_pin(ContentPin {
-            content_id,
-            hash: first.hash,
-        })
+        .collect_exact_physical_blob(
+            PhysicalBlobHash::from_bytes(first.hash.into_bytes()),
+            vec![PhysicalBlobPin::Content(content_id)],
+        )
         .await
         .unwrap();
     let repin_store = store.clone();

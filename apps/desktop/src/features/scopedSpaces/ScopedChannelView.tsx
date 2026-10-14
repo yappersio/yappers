@@ -33,7 +33,6 @@ import type { ChatSecurityWording } from "./ChatSecurityNote";
 import { ScopedChannelStart } from "./ScopedChannelStart";
 import { ScopedChannelTimeline } from "./ScopedChannelTimeline";
 import { ScopedComposer } from "./ScopedComposer";
-import { ScopedErrorCode } from "./ScopedSpacesEmpty";
 import {
   attachScopedChannelNewest,
   keepScopedRows,
@@ -386,7 +385,6 @@ export const ScopedChannelView = memo(function ScopedChannelView({
             description={text.errorMessage(entry?.errorCode ?? null)}
             actions={
               <>
-                <ScopedErrorCode code={entry?.errorCode ?? null} />
                 <HubButton variant="secondary" icon={<RotateCcw aria-hidden="true" size={16} />} onClick={retry}>
                   {text.retry}
                 </HubButton>

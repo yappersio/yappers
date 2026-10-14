@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { ContentResourceSettings } from "../../../bridge/backend";
 import type { MessageCatalog } from "../../types";
 
@@ -11,7 +12,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupImportLeft: "Bazı kayıtlar arkadaşlarınız veya cihazlarınız eşitlendikçe görünür.",
   accountBackupImportOlder: "Bu kopya en yeni yedeğinizden eski; ayarlarınız korundu.",
   accountBackupImportRestart: "Ayarları uygulamak için yeniden başlat",
-  accountBackupImportFailed: (code: string) => code.startsWith("account_export_") ? "Uygulamanın kilidini açın ve gerekiyorsa parolanızı girin." : code === "account_import_owner_mismatch" ? "Bu yedek başka bir hesaba ait." : code === "account_import_conflict" ? "Bu kopya en yeni yedeğinizle çakışıyor. Başka bir dosya seçin." : code === "account_import_file_changed" ? "Dosya okunurken değişti. Yeniden seçin." : code === "account_import_too_large" ? "Bu dosya bir yedek için fazla büyük." : code === "account_import_unsupported" ? "Bu yedek için uygulamanın daha yeni bir sürümü gerekiyor." : "Bu dosya içe aktarılamadı. Hesabınız değişmedi.",
+  accountBackupImportFailed: (code: string) => commandErrorMessage("tr", code, "settings.accountBackupImportFailed"),
   accountBackupPendingImport: "Bir yedek içe aktarımının tamamlanması bekleniyor.",
   accountBackupFinishImport: "İçe aktarımı tamamla",
   accountBackupFriendsToggle: "Güvendiğim arkadaşları koru: yedekleri sakla ve gönder",
@@ -33,7 +34,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupStopTitle: (name: string) => `${name} için güven kaldırılsın mı?`,
   accountBackupStopDescription: "Onun yedeğini saklamayı bırakırsınız, o da sizinkini saklamayı bırakır.",
   accountBackupStopConfirm: "Güveni kaldır",
-  accountBackupBuddyFailed: (code: string) => code === "backup_buddy_not_friend" ? "Yalnızca arkadaşlar yedek arkadaşı olabilir." : code.startsWith("account_export_") ? "Uygulamanın kilidini açın ve gerekiyorsa parolanızı girin." : "Kaydedilemedi. Yeniden deneyin.",
+  accountBackupBuddyFailed: (code: string) => commandErrorMessage("tr", code, "settings.accountBackupBuddyFailed"),
   accountBackupBackUpNow: "Şimdi arkadaşlara yedekle",
   accountBackupBackingUp: "Yedekleniyor…",
   accountBackupLast: (when: string) => `Son yedek ${when}`,
@@ -49,7 +50,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupSaving: "Dışa aktarılıyor…",
   accountBackupSaved: (destination: string) => `Hesap yedeği kaydedildi: ${destination}`,
   accountBackupDurabilityUnconfirmed: (destination: string) => `Yedek yazıldı: ${destination}; diske kalıcı yazıldığı doğrulanamadı.`,
-  accountBackupFailed: (code: string) => code === "account_export_protected_path" ? "Uygulamanın veri klasörü dışında bir yedek dosyası seçin. Hesabınız ve önceki yedeğiniz korundu." : code === "account_export_root_unavailable" ? "Dışa aktarım için bu cihazda hesap yönetici erişimi gerekiyor. Cihazlar bölümünden açın veya yönetici cihazından dışa aktarın." : code === "account_export_unlock_unavailable" ? "Hesap anahtarının kilidi açılamadı. Bu cihazın anahtar deposunu kontrol edip yeniden deneyin." : code === "account_export_waiting_unlock" ? "Yedek için kilidin açılması bekleniyor. Uygulamanın kilidini açın ve gerekiyorsa parolanızı girin." : code === "account_export_stale" ? "Dışa aktarım sırasında hesabınız değişti. Yeniden deneyin." : code === "account_export_too_large" ? "Bu yedek teknik boyut sınırını aşıyor. Önceki yedeğiniz korundu." : code === "account_export_incomplete" ? "İlişki kanıtları eksik. Önceki yedeğiniz korundu." : "Hesap yedeği kaydedilemedi. Önceki yedeğiniz korundu.",
+  accountBackupFailed: (code: string) => commandErrorMessage("tr", code, "settings.accountBackupFailed"),
 
   routeTitle: "Ayarlar",
   mobileMediaTitle: "Medya indirmeleri",
@@ -272,12 +273,5 @@ export const settingsMessages: MessageCatalog["settings"] = {
         return "Durdu: eşzamanlı aktarımlar 0";
     }
   },
-  error: (code: string): string => {
-    if (code === "content_resource_policy_refresh_pending") {
-      return "Ayarlar kaydedildi, ancak geçerli durum okunamadı.";
-    }
-    return code === "content_resource_policy_failed"
-      ? "Kaynak ilkesi kaydedilemedi."
-      : "İçerik ayarları yüklenemedi.";
-  },
+  error: (code: string): string => commandErrorMessage("tr", code, "settings.error"),
 };
