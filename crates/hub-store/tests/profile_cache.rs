@@ -312,12 +312,11 @@ fn restart_rebuilds_a_corrupt_profile_cache_keeping_the_own_card() {
     );
 }
 
-/// P-FORWARD-COMPAT: a card cached in the layout from before the extension region -- its device
-/// signature after the unsigned card -- is a cache in an old layout. The store opens, the checks
-/// after open drop it, and the publication rows go with it, so this device sends its card to every
-/// contact again; nothing of it is fatal.
+/// A cached card that no longer decodes (here its device signature sits after the unsigned card)
+/// is only a stale cache. The store opens, the checks after open drop it, and the publication rows
+/// go with it, so this device sends its card to every contact again; nothing of it is fatal.
 #[test]
-fn restart_drops_a_card_cached_in_the_old_layout_and_publishes_again() {
+fn restart_drops_an_undecodable_cached_card_and_publishes_again() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
     let account_id = fixture.root.account_id();

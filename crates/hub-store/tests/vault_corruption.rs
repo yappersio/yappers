@@ -7,7 +7,7 @@ const PHRASE: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 #[test]
-fn store_corruption_windows() {
+fn corrupt_vault_files_fail_typed_and_the_store_still_opens() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mnemonic = AccountMnemonic::import(PHRASE).expect("mnemonic");
     let record = VaultRecord::seal_root_password(

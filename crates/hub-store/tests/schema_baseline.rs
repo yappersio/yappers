@@ -291,7 +291,7 @@ const EXPECTED_TABLES: [&str; 222] = [
 ];
 
 #[test]
-fn fresh_baseline_reopens_with_plain_table_names() {
+fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
     assert_eq!(CURRENT_SCHEMA_VERSION, 127);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
@@ -387,52 +387,19 @@ fn other_schema_version_is_refused_without_touching_the_store() {
     }
 }
 
-/// A store a pre-v1 build wrote holds that build's table set: schema 125 had neither sibling
-/// carrier table and kept the retired content provider books. It is refused by its table set
-/// before its version is read, untouched.
-#[test]
-fn previous_prerelease_table_set_is_refused_without_touching_the_store() {
-    let temp = tempfile::tempdir().unwrap();
-    let database = store_at_version(temp.path(), 125);
-    let write = database.begin_write().unwrap();
-    for name in ["dm_sibling_carrier", "dm_sibling_carrier_order"] {
-        assert!(
-            write
-                .delete_table(TableDefinition::<&[u8], &[u8]>::new(name))
-                .unwrap()
-        );
-    }
-    write
-        .open_table(TableDefinition::<&[u8], &[u8]>::new(
-            "content_provider_books",
-        ))
-        .unwrap();
-    write.commit().unwrap();
-    drop(database);
-    write_markers(temp.path());
-    let before = schema_snapshot(temp.path());
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::TableSetMismatch)
-    ));
-    assert_eq!(schema_snapshot(temp.path()), before);
-    assert_markers(temp.path());
-}
-
+/// A store missing a table or holding an extra one is refused by its table set, before its
+/// version is read (here a newer one), repeatedly, and neither the database nor the identity
+/// and vault files beside it change.
 #[test]
 fn missing_or_extra_table_is_rejected_without_repair() {
     for extra in [false, true] {
         let temp = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(temp.path())).unwrap();
-        let path = store.database_path();
-        drop(store);
-
-        let database = redb::Database::open(path).unwrap();
+        let database = store_at_version(temp.path(), CURRENT_SCHEMA_VERSION + 1);
         let write = database.begin_write().unwrap();
         let table = TableDefinition::<&[u8], &[u8]>::new(if extra {
             "outbox_v1"
         } else {
-            "local_diagnostics"
+            "dm_sibling_carrier"
         });
         if extra {
             write.open_table(table).unwrap();
@@ -441,11 +408,16 @@ fn missing_or_extra_table_is_rejected_without_repair() {
         }
         write.commit().unwrap();
         drop(database);
-
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::TableSetMismatch)
-        ));
+        write_markers(temp.path());
+        let before = schema_snapshot(temp.path());
+        for _ in 0..2 {
+            assert!(matches!(
+                Store::open(Some(temp.path())),
+                Err(StoreError::TableSetMismatch)
+            ));
+            assert_eq!(schema_snapshot(temp.path()), before);
+            assert_markers(temp.path());
+        }
     }
 }
 
