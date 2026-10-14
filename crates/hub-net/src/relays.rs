@@ -188,10 +188,9 @@ impl RelayChoice {
 }
 
 /// The operator's relays the build ships with (plan milestone M15): the
-/// project's own `iroh-relay` 1.3.0 on its VPS, under a free sslip.io name
-/// until the project picks a domain. Each serves HTTPS on 443 and QUIC
-/// address discovery on the default port.
-pub const BUNDLED_RELAY_URLS: &[&str] = &["https://relay.example.net"];
+/// project's own `iroh-relay` 1.3.0 on its VPS, under the project's domain.
+/// Each serves HTTPS on 443 and QUIC address discovery on the default port.
+pub const BUNDLED_RELAY_URLS: &[&str] = &["https://relay1.yappers.io"];
 
 /// The operator's pkarr relays the build ships with: the project's own
 /// `iroh-dns-server` 1.3.0 on the same VPS, serving pkarr over HTTPS on port
@@ -201,7 +200,7 @@ pub const BUNDLED_RELAY_URLS: &[&str] = &["https://relay.example.net"];
 /// record for 30 days and takes two writes from one IP address at once, then
 /// one every four seconds. Each URL ends without a slash: iroh's client
 /// appends the record key as one more path segment.
-pub const BUNDLED_PKARR_RELAY_URLS: &[&str] = &["https://relay.example.net:8443/pkarr"];
+pub const BUNDLED_PKARR_RELAY_URLS: &[&str] = &["https://relay1.yappers.io:8443/pkarr"];
 
 /// [`BUNDLED_PKARR_RELAY_URLS`], parsed, the most preferred first: the pkarr
 /// relays every public endpoint and every short-code registry uses. Only a

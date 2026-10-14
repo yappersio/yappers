@@ -1504,7 +1504,7 @@ fn running_card(
     };
     let relays = || {
         RelayUrls::new(vec![
-            BoundedString::new("https://relay.example.net/".to_owned()).unwrap(),
+            BoundedString::new("https://relay1.yappers.io/".to_owned()).unwrap(),
         ])
         .unwrap()
     };

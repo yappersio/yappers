@@ -108,7 +108,7 @@ export function latestRelayStatus(held: RelayStatus | null, received: RelayStatu
 }
 
 /** Hub's own relay, the first default one: mirrors hub-net's `BUNDLED_RELAY_URLS`. */
-export const BUNDLED_RELAY_HOST = "relay.example.net";
+export const BUNDLED_RELAY_HOST = "relay1.yappers.io";
 
 /** What the status line says, before its wording. */
 export type RelayStatusLine =

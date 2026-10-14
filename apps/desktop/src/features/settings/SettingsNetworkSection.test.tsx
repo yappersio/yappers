@@ -135,9 +135,9 @@ describe("NetworkSettingsView", () => {
 
   it("says the default relays are Yappers's own", () => {
     const html = render();
-    expect(option(html, "default")).toContain("Yappers&#x27;s own relay (relay.example.net).");
+    expect(option(html, "default")).toContain("Yappers&#x27;s own relay (relay1.yappers.io).");
     expect(option(render({ locale: "tr" }), "default")).toContain(
-      "Yappers&#x27;ın kendi sunucusu (relay.example.net).",
+      "Yappers&#x27;ın kendi sunucusu (relay1.yappers.io).",
     );
   });
 
