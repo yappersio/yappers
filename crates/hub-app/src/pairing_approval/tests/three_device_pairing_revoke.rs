@@ -145,7 +145,7 @@ impl Joiner {
 }
 
 #[tokio::test]
-async fn abc_blind_pair_sync_revoke() {
+async fn three_blind_paired_devices_sync_and_a_revoked_one_is_frozen_out() {
     let fixture = Fixture::new();
     let approver_directory = tempfile::tempdir().unwrap();
     let approver_app = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());

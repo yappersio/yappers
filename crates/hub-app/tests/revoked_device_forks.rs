@@ -21,7 +21,7 @@ const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 #[test]
-fn abc_sync_revoke() {
+fn revoked_device_forks_keep_only_its_accepted_prefix_in_any_order() {
     let fixture = Fixture::new();
 
     let pre_forward = fixture.pre_reduction(false);

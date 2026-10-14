@@ -826,7 +826,7 @@ async fn a_viewer_gets_the_stream_in_order_from_a_keyframe_within_a_second() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn fifty_viewers_with_capacity_eight_land_within_depth_three() {
+async fn fifty_live_viewers_with_capacity_eight_get_frames_within_depth_three() {
     let sharer = Node::new(0, relay(WIDE_UPLOAD));
     let viewers: Vec<Node> = (1..=50)
         .map(|index| Node::new(index, relay(WIDE_UPLOAD)))
