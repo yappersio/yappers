@@ -1,3 +1,4 @@
+import { joinGroupConversationCall } from "./groupVoice";
 import { scopedSetOnScreen } from "../../bridge/scopedSpacesBridge";
 import { placeOfSpace } from "../../app/shell/spaceTravel";
 import { GroupPhoto } from "./GroupPhoto";
@@ -5,7 +6,7 @@ import { Phone, Users, ArrowLeft } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import type { ContactSnapshot } from "../../bridge/backend";
-import { groupInfo, joinGroupCall, type GroupInfo } from "../../bridge/groupsBridge";
+import { groupInfo, type GroupInfo } from "../../bridge/groupsBridge";
 import { productLocationState } from "../../app/router/routeDescriptors";
 import { NavSlot, StageHeaderSlot } from "../../app/shell/RegionSlots";
 import { MobileHeaderPrimary } from "../../mobile/MobileHeaderPrimary";
@@ -70,7 +71,7 @@ export function GroupChatPage({accountId,contacts,localName}:{accountId:string;c
     }
     return result;
   },[accountId,info?.groupId,info?.textChannelId]);
-  async function join() { if(!info || busy) return; setBusy(true);setError(null); try {await joinGroupCall(info.groupId); if(current()) refreshGroups();} catch {if(current())setError(copy.callBusy);}finally {if(current())setBusy(false);} }
+  async function join() { if(!info || busy) return; setBusy(true);setError(null); try {const joined=await joinGroupConversationCall(info);if(current()){if(!joined)setError(copy.failed);refreshGroups();}} catch {if(current())setError(copy.callBusy);}finally {if(current())setBusy(false);} }
   const members=memberEntry?.kind==="members" ? memberEntry.members : null;
   const owner=members?.find(m=>m.isOwner)?.accountId ?? (info?.isOwner ? accountId : null);
   const channel=channels?.kind==="channels" ? channels.channels.find(c=>c.channelId===info?.textChannelId&&c.channelType==="text") : null;

@@ -3,7 +3,7 @@ import type { InvalidationScope } from "./stateEvents";
 import { invoke } from "@tauri-apps/api/core";
 import type { ScopedJoinLinkResponse } from "./scopedJoinBridge";
 import { scopedJoinLinks, scopedRevokeJoinLink, scopedJoinLinkText, scopedPendingJoinRequests, scopedApproveJoinRequest, scopedDenyJoinRequest } from "./scopedJoinBridge";
-import type { ScopedVoiceState } from "./scopedVoiceBridge";
+import { parseScopedVoiceState, type ScopedVoiceState } from "./scopedVoiceBridge";
 import type { ScopedSpaceMembersPage } from "./scopedSpacesBridge";
 
 export interface GroupInfo {
@@ -46,7 +46,7 @@ export const inviteToGroup = (groupId: string, accountId: string): Promise<Group
 export const groupAction = (groupId: string, action: GroupAdminAction, accountId: string | null = null): Promise<{ kind: "one"; result: { operationId: string } } | { kind: "many"; result: { operationIds: string[] } }> => invoke("scoped_group_action", { groupId, action, accountId });
 export const setGroupSettings = (groupId: string, everyoneInvites: boolean, everyoneEdits: boolean, approval: boolean, fullHistory: boolean): Promise<void> => invoke("scoped_group_settings", { groupId, everyoneInvites, everyoneEdits, approval, fullHistory });
 export const groupCall = async (groupId: string): Promise<GroupCall> => {const call=parseGroupCall(await invoke("scoped_group_call", { groupId }));if(call.groupId!==groupId)throw new Error("Group call target changed");return call;};
-export const joinGroupCall = (groupId: string): Promise<ScopedVoiceState> => invoke("scoped_join_group_call", { groupId });
+export const joinGroupCall = (groupId: string): Promise<ScopedVoiceState> => invoke("scoped_join_group_call", { groupId }).then(parseScopedVoiceState);
 export const declineGroupCall = (groupId: string): Promise<void> => invoke("scoped_decline_group_call", { groupId });
 export const setGroupCallAttention = (groupId: string, muted: boolean, dnd: boolean): Promise<void> => invoke("scoped_group_call_attention", { groupId, muted, dnd });
 

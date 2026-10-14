@@ -94,6 +94,7 @@ export async function joinScopedVoiceChannel(
   spaceId: string,
   channelId: string,
   arbiter: CallArbiter = callArbiter,
+  join: () => Promise<ScopedVoiceState> = () => scopedVoiceJoin(spaceId, channelId),
 ): Promise<void> {
   const previous = store.getState().voice?.channel ?? null;
   if (previous?.spaceId === spaceId && previous.channelId === channelId) return;
@@ -104,7 +105,7 @@ export async function joinScopedVoiceChannel(
       const result = await arbiter.run(
         { kind: "joinVoice", spaceId, channelId },
         voiceSideOf(store, queryStore),
-        () => (current() ? scopedVoiceJoin(spaceId, channelId) : Promise.resolve(null)),
+        () => (current() ? join() : Promise.resolve(null)),
         current,
       );
       return result.status === "done" ? result.value : null;
