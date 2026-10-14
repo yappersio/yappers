@@ -1266,7 +1266,7 @@ fn owner_and_admin_roles_survive_admin_demotion_in_app_queries() {
 }
 
 #[test]
-fn legacy_role_unassignment_without_owner_read_survives_reopen_and_owner_transfer() {
+fn a_role_unassignment_without_an_owner_read_survives_reopen_and_owner_transfer() {
     use hub_core::room_scoped_governance::{SpaceField, SubjectKey, decode_governance_record};
 
     let owner = TestAccount::create("t54-reopen-owner");
@@ -1346,10 +1346,8 @@ fn legacy_role_unassignment_without_owner_read_survives_reopen_and_owner_transfe
     } = owner;
     drop(unlocked);
     drop(app);
-    let reopened = Arc::new(
-        HubApp::open(Some(directory.path()))
-            .expect("legacy signed header opens without a format migration"),
-    );
+    let reopened =
+        Arc::new(HubApp::open(Some(directory.path())).expect("the signed header opens as stored"));
     assert_eq!(
         reopened
             .store()

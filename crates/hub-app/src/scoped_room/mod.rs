@@ -112,10 +112,10 @@ mod epoch_rotation;
 #[cfg(test)]
 mod epoch_rotation_tests;
 #[cfg(test)]
-mod g1_scenario_tests;
-#[cfg(test)]
 mod g2_scale_tests;
 mod history_backfill;
+#[cfg(test)]
+mod hostile_receiver_tests;
 mod key_bundle;
 mod key_bundle_sources;
 // ADR 0055 plan slices M11c and M11d, owner decision 36: live fan-out by
@@ -189,7 +189,7 @@ mod metrics;
 mod moderation;
 mod moderation_log;
 #[cfg(test)]
-mod moderation_scale_tests;
+mod moderation_pacing_tests;
 // P-MODERATION-SCALE: slow mode, the new-member wait and the rate limit as an
 // honest client keeps them, and a member's purge and a channel's prune.
 mod pacing;

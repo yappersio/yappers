@@ -22,7 +22,7 @@ use super::authority_exchange_tests::joined_space;
 use super::*;
 
 /// The handshake reader's page bound before the contract, in envelopes.
-const OLD_ENVELOPE_BOUND: usize = 64 * 512;
+const PRE_CONTRACT_ENVELOPE_BOUND: usize = 64 * 512;
 
 /// `account`'s stored closure grown to exactly `total` envelopes by devices
 /// authorized and revoked, root-signed and never stored, in commitment
@@ -245,11 +245,11 @@ async fn handshake_with(
 /// store caches at most 1,024 records of a Space member's closure, R-SYNC-6,
 /// and skips a larger one with a warning, the session going on.)
 #[tokio::test(start_paused = true)]
-async fn a_closure_past_the_old_page_bound_crosses_the_handshake() {
+async fn a_closure_of_more_than_32768_envelopes_crosses_the_handshake() {
     let owner = TestAccount::create("net02-wide-owner");
     let member = TestAccount::create("net02-wide-member");
     let room_id = joined_space(&owner, &member);
-    let closure = wide_closure(&member, OLD_ENVELOPE_BOUND + 1);
+    let closure = wide_closure(&member, PRE_CONTRACT_ENVELOPE_BOUND + 1);
     let authority = branch_authority(&member, room_id, closure);
     let pages = pages_of_512(authority.governance_envelopes());
     assert_eq!(pages.len(), 65);

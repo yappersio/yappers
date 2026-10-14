@@ -199,7 +199,7 @@ fn moderation_log_uses_original_creation_time_not_later_tombstone_time_for_histo
 }
 
 #[test]
-fn moderation_log_old_index_is_partial_and_never_rebuilt_by_a_read() {
+fn moderation_log_of_a_stale_index_is_partial_and_never_rebuilds_it() {
     let owner = TestAccount::create("audit-stale-owner");
     let member = TestAccount::create("audit-stale-member");
     let (room, channel) = room_with_member(&owner, &member, &[]);

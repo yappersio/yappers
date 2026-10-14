@@ -2,9 +2,7 @@
 //! two-account end-to-end test, including partition, heal, restart and
 //! delivery permutations." These tests run multiple full
 //! [`ScopedRoomSessionRuntime`]s over `hub_net::scoped_link::MemoryNetwork`
-//! with a paused clock -- the exact shape `session_runtime_tests.rs`'s own
-//! `two_runtimes_converge_a_message_end_to_end` already proves for a single
-//! live message, extended here to interleaved multi-author convergence, a
+//! with a paused clock: interleaved multi-author convergence, a
 //! cold join, partition/heal, a mid-test runtime restart, and a
 //! visibility-gated delivery permutation. No test drives a session by hand
 //! (calling `scoped_session_initiate`/`scoped_session_accept`/
@@ -185,8 +183,7 @@ impl TestAccount {
 /// `owner`'s own point of view -- copied from `session_runtime_tests.rs`'s
 /// own `join_space` of the same shape. Every test in this file except
 /// [`invitee_joins_over_the_runtimes_and_receives_history`] uses this to
-/// bootstrap Space membership *before* spawning either runtime, exactly
-/// like `two_runtimes_converge_a_message_end_to_end` already does: the two
+/// bootstrap Space membership *before* spawning either runtime: the two
 /// runtimes' own reconciliation loops only ever dial a peer they already
 /// locally consider a fellow Space member
 /// (`session_runtime.rs::reconcile_targets`), so membership itself is never
@@ -379,7 +376,7 @@ async fn settle() {
     }
 }
 
-async fn g1_wait_without_peers(
+async fn wait_without_peers(
     runtime: &ScopedRoomSessionRuntime,
     room_id: RoomId,
     excluded: &[AccountId],
@@ -394,15 +391,15 @@ async fn g1_wait_without_peers(
         }
     })
     .await
-    .expect("G1 removed or partitioned peers stop having accepted sessions");
+    .expect("removed or partitioned peers stop having accepted sessions");
 }
 
-/// G1 has five live clients: two Admins and three ordinary members. The
+/// Five live clients: two Admins and three ordinary members. The
 /// bootstrap Owner is a distinct sixth identity/store and runs no transport.
 /// After bootstrap all message, kick, return and catch-up delivery uses the
 /// five production session runtimes, never a hand-fed sync stream.
 #[tokio::test(start_paused = true)]
-async fn g1_five_clients_two_offline_admins_kick_and_fresh_rejoin_converge() {
+async fn five_runtimes_converge_after_offline_admins_a_kick_and_a_fresh_rejoin() {
     init_test_logging();
     let owner = TestAccount::create("g1-bootstrap-owner").await;
     let admin_one = TestAccount::create("g1-admin-one").await;
@@ -516,12 +513,12 @@ async fn g1_five_clients_two_offline_admins_kick_and_fresh_rejoin_converge() {
     network.partition(admins[0], admins[1]);
     let all_accounts: Vec<_> = clients.iter().map(|client| client.account_id()).collect();
     for runtime in &runtimes[..2] {
-        g1_wait_without_peers(runtime, room_id, &all_accounts).await;
+        wait_without_peers(runtime, room_id, &all_accounts).await;
         assert!(runtime.connected_peers(room_id).await.is_empty());
     }
     let admin_accounts = [admin_one.account_id(), admin_two.account_id()];
     for runtime in &runtimes[2..] {
-        g1_wait_without_peers(runtime, room_id, &admin_accounts).await;
+        wait_without_peers(runtime, room_id, &admin_accounts).await;
     }
     let offline_texts = [
         "g1-offline-member-one",
@@ -591,7 +588,7 @@ async fn g1_five_clients_two_offline_admins_kick_and_fresh_rejoin_converge() {
     })
     .await;
     for index in [0, 2, 3] {
-        g1_wait_without_peers(&runtimes[index], room_id, &[kicked_account]).await;
+        wait_without_peers(&runtimes[index], room_id, &[kicked_account]).await;
     }
     tokio::time::sleep(Duration::from_secs(10)).await;
     for index in [0, 2, 3] {
