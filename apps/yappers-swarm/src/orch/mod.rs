@@ -6,6 +6,7 @@ mod chaos;
 mod exec;
 mod faults;
 mod ledger;
+mod moderation;
 mod plan;
 mod procs;
 mod report;
@@ -184,6 +185,8 @@ struct Run {
     faults: Option<Arc<faults::Faults>>,
     /// The chaos episodes, when `chaos.enabled`.
     chaos: Option<Arc<chaos::Chaos>>,
+    /// The moderation step, when the plan has one (`moderation.enabled`).
+    moderation: Option<Arc<moderation::Moderation>>,
 }
 
 #[derive(Default)]
@@ -350,6 +353,24 @@ async fn run(args: SwarmArgs) -> ExitCode {
         plan.space_msgs.len(),
         plan.churn.len()
     );
+    for moderation in &plan.moderation {
+        println!(
+            "moderation: {} with {} probes ({} approvals, {} edits), rule by {}",
+            moderation.space,
+            moderation.probes.len(),
+            moderation
+                .probes
+                .iter()
+                .filter(|probe| probe.approve.is_some())
+                .count(),
+            moderation
+                .probes
+                .iter()
+                .filter(|probe| probe.edit.is_some())
+                .count(),
+            moderation.setter
+        );
+    }
     if args.plan_only {
         return ExitCode::SUCCESS;
     }
@@ -521,6 +542,8 @@ async fn run(args: SwarmArgs) -> ExitCode {
         )
     });
     let chaos = chaos_plan.map(|chaos_plan| chaos::Chaos::new(config.clone(), chaos_plan));
+    let moderation = (!plan.moderation.is_empty())
+        .then(|| moderation::Moderation::new(config.clone(), plan.moderation.clone()));
     let run = Arc::new(Run {
         config: config.clone(),
         plan: plan.clone(),
@@ -534,6 +557,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
         spam,
         faults,
         chaos,
+        moderation,
     });
     let exec = Exec::new(config, plan, Arc::clone(&fleet), Arc::clone(&ledger), log);
     let interrupted = tokio::select! {
@@ -644,6 +668,11 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
         .chaos
         .as_ref()
         .map(|chaos| tokio::spawn(Arc::clone(chaos).run(Arc::clone(exec))));
+    // So does the moderation step.
+    let moderation_run = run
+        .moderation
+        .as_ref()
+        .map(|moderation| tokio::spawn(Arc::clone(moderation).run(Arc::clone(exec))));
     exec.activity().await;
     if let Some(faults_run) = faults_run {
         phase("faults");
@@ -652,6 +681,10 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     if let Some(chaos_run) = chaos_run {
         phase("chaos");
         let _ = chaos_run.await;
+    }
+    if let Some(moderation_run) = moderation_run {
+        phase("moderation");
+        let _ = moderation_run.await;
     }
     if let (Some(spam), Some(setup)) = (&run.spam, spam_setup) {
         let _ = setup.await;
@@ -800,8 +833,13 @@ async fn converge(run: &Arc<Run>, _exec: &Arc<Exec>) {
             .faults
             .as_ref()
             .map_or(0, |faults| faults.verify_bots(&run.config, &dumps));
+        // The moderation step's checks, on the same views.
+        let moderation_hard = run.moderation.as_ref().map_or(0, |moderation| {
+            let ledger = ledger::lock(&run.ledger);
+            moderation.verify_round(&ledger, &run.plan, &dumps)
+        });
         println!(
-            "[{}] convergence round {rounds}: {hard} hard findings ({} total){} after {}s",
+            "[{}] convergence round {rounds}: {hard} hard findings ({} total){}{} after {}s",
             clock(),
             verification.findings.len(),
             if run.faults.is_some() {
@@ -809,9 +847,14 @@ async fn converge(run: &Arc<Run>, _exec: &Arc<Exec>) {
             } else {
                 String::new()
             },
+            if run.moderation.is_some() {
+                format!(", {moderation_hard} hard in moderation")
+            } else {
+                String::new()
+            },
             started.elapsed().as_secs()
         );
-        if hard == 0 && bot_hard == 0 {
+        if hard == 0 && bot_hard == 0 && moderation_hard == 0 {
             let mut outcome = run
                 .outcome
                 .lock()
@@ -1165,6 +1208,14 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
     if let Some(faults_report) = &faults_report {
         extra.extend(faults_report.findings.iter().cloned());
     }
+    // So are the moderation step's.
+    let moderation_report = run
+        .moderation
+        .as_ref()
+        .map(|moderation| moderation::analysis::analyze(moderation, &ledger));
+    if let Some(moderation_report) = &moderation_report {
+        extra.extend(moderation_report.findings.iter().cloned());
+    }
     let (mut pass, mut json_report, mut markdown) = report::build(&report::ReportInput {
         config: &run.config,
         plan: &run.plan,
@@ -1202,6 +1253,30 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
         for fault in &faults_report.faults {
             println!("[{}] fault {}: {}", clock(), fault.kind, fault.verdict);
         }
+    }
+    if let (Some(moderation), Some(moderation_report)) = (&run.moderation, &moderation_report) {
+        moderation::analysis::attach(
+            moderation_report,
+            &mut pass,
+            &mut json_report,
+            &mut markdown,
+        );
+        write_json(
+            &run.run_dir.join("moderation-ledger.json"),
+            &moderation.records(),
+        );
+        println!(
+            "[{}] moderation: {} ({} false positives, {} false negatives, {} findings)",
+            clock(),
+            if moderation_report.pass {
+                "PASS"
+            } else {
+                "FAIL"
+            },
+            moderation_report.false_positives,
+            moderation_report.false_negatives,
+            moderation_report.findings.len()
+        );
     }
     if let (Some(chaos), Some(chaos_report)) = (&run.chaos, &chaos_report) {
         chaos::analysis::attach(chaos_report, &mut pass, &mut json_report, &mut markdown);

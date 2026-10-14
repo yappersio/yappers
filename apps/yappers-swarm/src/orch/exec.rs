@@ -107,6 +107,7 @@ fn permanent(code: &str) -> bool {
             | "packet_payload_too_large"
             | "scoped_invalid_input"
             | "pairing_device_limit"
+            | "held_revision_changed"
     ) || code.starts_with("invalid_")
         || code.ends_with("_too_long")
 }
@@ -308,7 +309,7 @@ impl Exec {
         Duration::from_secs(seconds)
     }
 
-    fn command_timeout(&self) -> Duration {
+    pub(super) fn command_timeout(&self) -> Duration {
         Self::secs(self.config.timeouts.command_s)
     }
 
@@ -320,11 +321,11 @@ impl Exec {
             .expect("plan account")
     }
 
-    fn real_account(&self, id: &str) -> Option<String> {
+    pub(super) fn real_account(&self, id: &str) -> Option<String> {
         ledger::lock(&self.ledger).account_id(id)
     }
 
-    fn progress(&self, message: &str) {
+    pub(super) fn progress(&self, message: &str) {
         let line = format!("[{}] {message}", crate::orch::clock());
         println!("{line}");
         self.log
@@ -357,7 +358,7 @@ impl Exec {
     /// person sends from a device that lists the conversation. Answers the
     /// device (none when none did within `wait`), the wait, and whether the
     /// preferred device was the one.
-    async fn qualified_device(
+    pub(super) async fn qualified_device(
         &self,
         account: &str,
         pref: u32,
@@ -1104,14 +1105,14 @@ impl Exec {
         }
     }
 
-    fn space_id(&self, space: &str) -> Option<String> {
+    pub(super) fn space_id(&self, space: &str) -> Option<String> {
         ledger::lock(&self.ledger)
             .spaces
             .get(space)
             .and_then(|record| record.space_id.clone())
     }
 
-    fn is_member_now(&self, space: &PlanSpace, account: &str) -> bool {
+    pub(super) fn is_member_now(&self, space: &PlanSpace, account: &str) -> bool {
         let ledger = ledger::lock(&self.ledger);
         let Some(record) = ledger.spaces.get(&space.id) else {
             return false;
@@ -1541,7 +1542,7 @@ impl Exec {
         self.progress("activity window done");
     }
 
-    async fn wait_until(&self, wait: Duration, check: impl Fn() -> bool) -> bool {
+    pub(super) async fn wait_until(&self, wait: Duration, check: impl Fn() -> bool) -> bool {
         let deadline = Instant::now() + wait;
         loop {
             if check() {
@@ -3012,7 +3013,7 @@ impl Exec {
 
 /// What a sending device must already show.
 #[derive(Clone, Copy, Debug)]
-enum Probe<'a> {
+pub(super) enum Probe<'a> {
     Friend(&'a str),
     Space(&'a str),
 }

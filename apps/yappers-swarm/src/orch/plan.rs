@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+pub use super::moderation::plan::PlanModeration;
 use crate::{config::Config, nonce, prng::Rng};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -28,6 +29,10 @@ pub struct Plan {
     pub space_msgs: Vec<PlanSpaceMsg>,
     pub churn: Vec<PlanChurn>,
     pub voice: Vec<PlanVoice>,
+    /// The moderation step's Spaces (`orch::moderation`): moderators, the
+    /// word filter and its changes, the probe messages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moderation: Vec<PlanModeration>,
 }
 
 /// Voice in one Space (see `config::VoiceConfig`): the voice channels in use
@@ -1053,7 +1058,7 @@ pub fn generate(config: &Config) -> Plan {
         churn.sort_by_key(|event| event.at_ms);
     }
 
-    Plan {
+    let mut plan = Plan {
         seed,
         activity_ms,
         persons,
@@ -1067,7 +1072,10 @@ pub fn generate(config: &Config) -> Plan {
         space_msgs,
         churn,
         voice,
-    }
+        moderation: Vec::new(),
+    };
+    plan.moderation = super::moderation::plan::generate(config, &plan);
+    plan
 }
 
 /// The voice plan: the Spaces with the most members that stay throughout,
