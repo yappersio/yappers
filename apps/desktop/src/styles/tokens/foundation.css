@@ -62,3 +62,169 @@
   /* device pixel ratio; the boot script overrides it inline on <html> (design-system 2.1) */
   --hub-dpr: 1;
 }
+/*
+ Fixed frame geometry and local paint recipes. These preserve the approved art geometry across looks; experience role tokens continue to supply themed radii and motion. Scoped recipes retain per-instance inputs such as folder hue.
+ */
+:root {
+  --hub-paint-mobile-mobile-spaces-dashboard-3: rgb(0 0 0 / 0.62);
+  --hub-paint-shared-experiences-horizon-mobile-mobile-4: rgba(12, 24, 48, 0.72);
+  --hub-paint-shared-experiences-horizon-mobile-mobile-5: linear-gradient(180deg, rgba(11, 21, 42, 0.82), rgba(8, 16, 34, 0.94));
+  --hub-paint-shared-experiences-horizon-mobile-mobile-6: radial-gradient(closest-side, rgba(255, 242, 214, 0.22), rgba(143, 209, 255, 0.08) 60%, transparent);
+  --hub-paint-shared-experiences-horizon-mobile-mobile-7: linear-gradient(180deg, rgba(4, 12, 30, 0.28) 0, rgba(4, 12, 30, 0.5) 34%, rgba(4, 12, 30, 0.8) 72%, rgba(4, 12, 30, 0.9) 100%);
+  --hub-paint-shared-experiences-horizon-mobile-mobile-9: linear-gradient(180deg, transparent 40%, rgba(4, 12, 30, 0.78));
+  --hub-paint-shared-experiences-horizon-mobile-mobile-10: linear-gradient(180deg, #0b1630 0, #13254a 58%, #0a1530 100%);
+  --hub-paint-shared-experiences-horizon-mobile-mobile-11: radial-gradient(60% 50% at 50% 70%, rgba(143, 209, 255, 0.16), rgba(255, 242, 214, 0.05) 50%, transparent 80%);
+  --hub-paint-shared-experiences-horizon-mobile-mobile-12: rgba(4, 12, 30, 0.62);
+  --hub-paint-shared-experiences-sky-mobile-mobile-13: linear-gradient(180deg,transparent 44%,#000 90%);
+  --hub-paint-app-shell-14: rgb(0 0 0 / 0.1);
+  --hub-paint-features-screen-share-16: #000;
+  --hub-paint-features-screen-share-17: #fff;
+  --hub-paint-features-screen-share-18: linear-gradient(rgba(0, 0, 0, 0.6), transparent);
+  --hub-paint-features-screen-share-19: 0 1px 2px rgba(0, 0, 0, 0.8);
+  --hub-paint-features-spaces-channel-20: rgb(0 0 0 / 0.5);
+  --hub-paint-features-spaces-channel-21: #ffffff;
+  --hub-paint-features-spaces-channel-22: rgb(255 255 255 / 0.84);
+  --hub-paint-features-spaces-channel-23: rgb(255 255 255 / 0.7);
+  --hub-paint-features-spaces-channel-24: 0 1px 2px rgb(0 0 0 / 0.45);
+  --hub-paint-skins-message-body-25: #fff3cf;
+  --hub-paint-skins-message-body-26: #eba21c;
+  --hub-paint-skins-message-body-27: rgba(235, 162, 28, 0.14);
+  --hub-paint-skins-message-body-28: rgba(150, 180, 255, 0.09);
+  --hub-paint-skins-message-body-29: repeating-linear-gradient(
+    0deg,
+    rgba(150, 180, 255, 0.22) 0 1px,
+    rgba(150, 180, 255, 0.07) 1px 3px
+  );
+  --hub-paint-skins-message-body-30: inset 0 0 0 1px rgba(69, 227, 255, 0.38);
+  --hub-paint-skins-message-body-31: rgba(255, 255, 255, 0.22);
+  --hub-paint-skins-message-body-32: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+  --hub-paint-skins-message-body-33: rgba(212, 255, 0, 0.12);
+  --hub-paint-skins-message-body-34: linear-gradient(
+    90deg,
+    rgba(212, 255, 0, 0.075),
+    rgba(212, 255, 0, 0.015) 70%,
+    rgba(212, 255, 0, 0)
+  );
+  --hub-shadow-skins-screen-share-36: 0 1px 2px rgba(0, 0, 0, 0.18);
+  --hub-paint-skins-shell-horizon-37: linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+  --hub-paint-skins-shell-horizon-38: linear-gradient(180deg, #000 calc(100% - 28px), transparent);
+  --hub-paint-skins-shell-horizon-39: linear-gradient(180deg, transparent, rgba(6, 14, 32, 0.78));
+  --hub-paint-skins-shell-horizon-40: linear-gradient(90deg, transparent 0, #000 92px);
+  --hub-paint-skins-shell-horizon-41: linear-gradient(270deg, transparent 0, #000 92px);
+  --hub-paint-skins-shell-pixel-42: linear-gradient(#000 0 0) top / 100% calc(100% - 24px) no-repeat,
+    linear-gradient(#000 0 0) left bottom 20px / 100% 4px no-repeat,
+    repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 8px) left bottom 12px / 8px 8px repeat-x,
+    repeating-linear-gradient(90deg, transparent 0 4px, #000 4px 8px) left bottom 8px / 8px 4px repeat-x,
+    repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 8px) left bottom 4px / 8px 4px repeat-x;
+  --hub-paint-skins-switcher-scroll-52: linear-gradient(to right, transparent 0 8px, rgb(0 0 0 / 0.5) 8px 16px, #000 16px);
+  --hub-paint-skins-switcher-scroll-53: linear-gradient(to left, transparent 0 8px, rgb(0 0 0 / 0.5) 8px 16px, #000 16px);
+  --hub-paint-skins-switcher-scroll-54: linear-gradient(
+      to right,
+      transparent 0 8px,
+      rgb(0 0 0 / 0.5) 8px 16px,
+      #000 16px calc(100% - 16px),
+      rgb(0 0 0 / 0.5) calc(100% - 16px) calc(100% - 8px),
+      transparent calc(100% - 8px)
+    );
+  --hub-radius-fixed-12: 12px;
+  --hub-radius-fixed-4: 4px;
+  --hub-radius-fixed-24: 24px;
+  --hub-radius-fixed-8: 8px;
+  --hub-radius-fixed-2: 2px;
+  --hub-radius-fixed-26: 26px;
+  --hub-radius-fixed-999: 999px;
+  --hub-radius-fixed-14: 14px;
+  --hub-radius-fixed-10: 10px;
+  --hub-radius-fixed-16: 16px;
+  --hub-radius-fixed-6: 6px;
+  --hub-radius-fixed-22: 22px;
+  --hub-radius-fixed-18: 18px;
+  --hub-radius-fixed-28: 28px;
+  --hub-radius-fixed-1-5: 1.5px;
+  --hub-radius-fixed-20: 20px;
+  --hub-radius-fixed-7: 7px;
+  --hub-radius-fixed-9: 9px;
+  --hub-radius-fixed-5: 5px;
+  --hub-radius-fixed-15: 15px;
+  --hub-radius-fixed-3: 3px;
+  --hub-radius-fixed-13: 13px;
+  --hub-radius-fixed-9999: 9999px;
+  --hub-radius-fixed-1: 1px;
+  --hub-motion-fixed-480: 480ms;
+  --hub-motion-fixed-80: 80ms;
+  --hub-motion-fixed-100: 100ms;
+  --hub-motion-fixed-120: 120ms;
+  --hub-motion-fixed-400: 400ms;
+  --hub-motion-fixed-125: 125ms;
+  --hub-motion-fixed-200: 200ms;
+  --hub-motion-fixed-1600: 1600ms;
+  --hub-motion-fixed-45: 45ms;
+  --hub-motion-fixed-360: 360ms;
+  --hub-motion-fixed-640: 640ms;
+  --hub-motion-fixed-240: 240ms;
+  --hub-motion-fixed-160: 160ms;
+  --hub-motion-fixed-55: 55ms;
+  --hub-motion-fixed-1400: 1400ms;
+  --hub-motion-fixed-140: 140ms;
+  --hub-motion-fixed-1500: 1500ms;
+  --hub-motion-fixed-180: 180ms;
+  --hub-motion-fixed-150: 150ms;
+  --hub-motion-fixed-60: 60ms;
+  --hub-motion-fixed-1000: 1000ms;
+  --hub-motion-fixed-50: 50ms;
+  --hub-motion-fixed-1300: 1300ms;
+  --hub-motion-fixed-130: 130ms;
+  --hub-motion-fixed-630: 630ms;
+  --hub-motion-fixed-260: 260ms;
+  --hub-motion-fixed-1: 1ms;
+}
+.hub-scope-switcher-folder-frame.hub-part-frame {
+  --hub-paint-features-dock-folder-art-1: hsl(var(--folder-hue, 210) 55% 55% / 0.2);
+  }
+.hub-scope-folder-art.hub-part-root[data-grid] {
+  --hub-paint-features-dock-folder-art-2: hsl(var(--folder-hue, 210) 55% 50% / 0.34);
+  }
+:root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-hero {
+  --hub-shadow-shared-experiences-horizon-mobile-mobile-8: var(--horizon-card-edge), 0 18px 36px -18px rgba(2, 9, 26, 0.8);
+  }
+.hub-scope-photo-crop.hub-part-guide {
+  --hub-shadow-features-photos-15: 0 0 0 100vmax rgb(0 0 0 / 0.5),
+    inset 0 0 0 var(--hub-line-width) rgb(255 255 255 / 0.85);
+}
+.hub-scope-pixel-building-picker.hub-part-art {
+  --hub-paint-skins-pixel-buildings-35: linear-gradient(to bottom, var(--pixel-stage-1, #8fc0ea), var(--pixel-stage-3, #b8d7f3));
+}
+.hub-exp-horizon .hub-scope-switcher-folder-frame.hub-part-frame {
+  --hub-paint-skins-switcher-folders-43: hsl(var(--folder-hue, 210) 50% 60% / 0.16);
+}
+.hub-exp-pixel .hub-scope-switcher-folder-frame.hub-part-frame {
+  --hub-paint-skins-switcher-folders-44: hsl(var(--folder-hue, 210) 55% 55% / 0.24);
+  --hub-shadow-skins-switcher-folders-45: 0 calc(-1 * var(--hub-px, 2px)) 0 hsl(var(--folder-hue, 210) 55% 55% / 0.24),
+    0 var(--hub-px, 2px) 0 hsl(var(--folder-hue, 210) 55% 55% / 0.24);
+}
+[data-scroller]:not([data-orientation="vertical"])[data-scroll-before]:not([data-scroll-after]) {
+  --hub-paint-skins-switcher-scroll-46: linear-gradient(to right, transparent, #000 var(--_fade));
+}
+[data-scroller]:not([data-orientation="vertical"])[data-scroll-after]:not([data-scroll-before]) {
+  --hub-paint-skins-switcher-scroll-47: linear-gradient(to left, transparent, #000 var(--_fade));
+}
+[data-scroller]:not([data-orientation="vertical"])[data-scroll-before][data-scroll-after] {
+  --hub-paint-skins-switcher-scroll-48: linear-gradient(to right, transparent, #000 var(--_fade), #000 calc(100% - var(--_fade)), transparent);
+}
+[data-scroller][data-orientation="vertical"][data-scroll-before]:not([data-scroll-after]) {
+  --hub-paint-skins-switcher-scroll-49: linear-gradient(to bottom, transparent, #000 var(--_fade));
+}
+[data-scroller][data-orientation="vertical"][data-scroll-after]:not([data-scroll-before]) {
+  --hub-paint-skins-switcher-scroll-50: linear-gradient(to top, transparent, #000 var(--_fade));
+}
+[data-scroller][data-orientation="vertical"][data-scroll-before][data-scroll-after] {
+  --hub-paint-skins-switcher-scroll-51: linear-gradient(to bottom, transparent, #000 var(--_fade), #000 calc(100% - var(--_fade)), transparent);
+}
+.hub-exp-pixel .hub-scope-voice-tile.hub-part-root {
+  --hub-shadow-skins-voice-55: 0 calc(var(--hub-px) * -1) 0 var(--hub-text-primary),
+    0 var(--hub-px) 0 var(--hub-text-primary),
+    calc(var(--hub-px) * -1) 0 0 var(--hub-text-primary),
+    var(--hub-px) 0 0 var(--hub-text-primary),
+    0 calc(2 * var(--hub-px)) 0 rgba(13, 33, 48, 0.25);
+}

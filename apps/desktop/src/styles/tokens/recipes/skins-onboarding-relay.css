@@ -1,0 +1,30 @@
+/* Scoped recipes consumed by styles/skins/onboarding-relay.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-relay {
+  .hub-scope-shell.hub-part-window-strip[data-pre-product] {
+
+    --hub-shadow-skins-onboarding-relay-1: inset 0 calc(-1 * var(--hub-line-width)) 0 var(--hub-line-subtle);
+  }
+
+  .hub-scope-onboarding-card .hub-scope-combobox.hub-part-input {
+
+    &:focus-visible {
+
+      --hub-shadow-skins-onboarding-relay-2: inset 0 0 0 1px var(--hub-accent);
+    }
+  }
+
+  .hub-scope-onboarding.hub-part-choice[data-kind="create"] {
+
+    --hub-shadow-skins-onboarding-relay-3: inset 3px 0 0 var(--hub-accent);
+  }
+  .hub-scope-onboarding.hub-part-word-cell {
+
+    --hub-shadow-skins-onboarding-relay-4: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  }
+
+  .hub-scope-onboarding.hub-part-profile-preview {
+
+    --hub-shadow-skins-onboarding-relay-4: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  }
+}

@@ -1,3 +1,4 @@
+@import url("../tokens/recipes/skins-shell-pixel.css") layer(hub.tokens);
 /*
  * P2-pixel import manifest (design-system 2.5): the Pixel City shell skin.
  * The package has no pre-existing stylesheets.

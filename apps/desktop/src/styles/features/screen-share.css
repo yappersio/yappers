@@ -104,7 +104,7 @@
 .hub-scope-live-badge[data-mode="watching"] {
   background: transparent;
   color: var(--hub-danger-ink);
-  box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-danger);
+  box-shadow: var(--hub-shadow-features-screen-share-1);
 }
 
 .hub-scope-live-badge.hub-part-eye {
@@ -131,7 +131,7 @@
   position: absolute;
   inset-inline: 0;
   inset-block-end: -10px;
-  z-index: 1;
+  z-index: var(--hub-layer-local-raised);
   display: flex;
   justify-content: center;
   pointer-events: none;
@@ -383,7 +383,7 @@
   padding: var(--hub-space-2);
   border-radius: var(--hub-radius-md);
   background: var(--_tint);
-  box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--_edge);
+  box-shadow: var(--hub-shadow-features-screen-share-2);
   color: var(--_fg);
 }
 
@@ -423,8 +423,8 @@
   overflow: hidden;
   aspect-ratio: 16 / 9;
   border-radius: var(--hub-radius-sm);
-  background: #000;
-  box-shadow: 0 0 0 var(--hub-line-width, 1px) var(--hub-line-default);
+  background: var(--hub-paint-features-screen-share-16);
+  box-shadow: var(--hub-shadow-features-screen-share-3);
 }
 
 .hub-scope-share-preview.hub-part-video {
@@ -588,9 +588,9 @@
   min-inline-size: 0;
   overflow: hidden;
   border-radius: var(--hub-radius-lg);
-  background: #000;
-  box-shadow: 0 0 0 var(--hub-line-width, 1px) var(--hub-line-default), var(--hub-shadow-panel);
-  color: #fff;
+  background: var(--hub-paint-features-screen-share-16);
+  box-shadow: var(--hub-shadow-features-screen-share-4);
+  color: var(--hub-paint-features-screen-share-17);
 }
 
 .hub-scope-stream-stage.hub-part-viewport {
@@ -620,7 +620,7 @@
 
 .hub-scope-stream-stage:is(.hub-part-connecting, .hub-part-ended) {
   position: relative;
-  z-index: 1;
+  z-index: var(--hub-layer-local-raised);
   display: grid;
   justify-items: center;
   gap: var(--hub-space-3);
@@ -640,15 +640,15 @@
   position: absolute;
   inset-block-start: 0;
   inset-inline: 0;
-  z-index: 2;
+  z-index: var(--hub-layer-local-overlay);
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
   min-width: 0;
   padding: var(--hub-space-3) var(--hub-space-3) var(--hub-space-6);
-  background: linear-gradient(rgba(0, 0, 0, 0.6), transparent);
+  background: var(--hub-paint-features-screen-share-18);
   pointer-events: none;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+  text-shadow: var(--hub-paint-features-screen-share-19);
 }
 
 .hub-scope-stream-stage.hub-part-name {
@@ -666,24 +666,24 @@
   position: absolute;
   inset-block-start: var(--hub-space-12, 3rem);
   inset-inline: 0;
-  z-index: 2;
+  z-index: var(--hub-layer-local-overlay);
   inline-size: fit-content;
   max-inline-size: calc(100% - var(--hub-space-6));
   margin: 0 auto;
   padding: var(--hub-space-1-5) var(--hub-space-3);
   border-radius: var(--hub-radius-pill);
   background: var(--hub-warning-soft);
-  box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-warning);
+  box-shadow: var(--hub-shadow-features-screen-share-5);
   color: var(--hub-warning-ink);
   font: var(--hub-type-meta);
-  backdrop-filter: blur(6px);
+  backdrop-filter: var(--hub-material-features-screen-share-6);
 }
 
 .hub-scope-stream-stage.hub-part-bar {
   position: absolute;
   inset-block-end: var(--hub-space-3);
   inset-inline: 0;
-  z-index: 2;
+  z-index: var(--hub-layer-local-overlay);
   inline-size: fit-content;
   margin: 0 auto;
   display: flex;
@@ -757,7 +757,7 @@
   position: absolute;
   inset: 0;
   display: grid;
-  background: #000;
+  background: var(--hub-paint-features-screen-share-16);
   outline: none;
 }
 
@@ -803,7 +803,7 @@
   padding: var(--hub-space-1-5) var(--hub-space-2-5) var(--hub-space-1-5) var(--hub-space-1-5);
   border-radius: var(--hub-radius-pill);
   background: var(--hub-surface-raised);
-  box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-line-subtle);
+  box-shadow: var(--hub-shadow-features-screen-share-7);
 }
 
 /* The badge takes its room from the name, not the other way round. */
@@ -812,7 +812,7 @@
 }
 
 .hub-scope-voice-strip.hub-part-item[data-speaking] {
-  box-shadow: inset 0 0 0 2px var(--hub-voice-speaking);
+  box-shadow: var(--hub-shadow-features-screen-share-8);
 }
 
 .hub-scope-voice-strip.hub-part-name {
@@ -862,7 +862,7 @@
   padding: var(--hub-space-2-5) var(--hub-space-3);
   border-radius: var(--hub-radius-lg);
   background: var(--hub-surface-raised);
-  box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-line-subtle);
+  box-shadow: var(--hub-shadow-features-screen-share-7);
 }
 
 .hub-scope-peer-stream.hub-part-text {

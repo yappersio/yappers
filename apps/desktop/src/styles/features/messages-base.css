@@ -321,7 +321,7 @@
   padding: var(--hub-space-4) var(--hub-space-3) var(--hub-space-3);
   border-radius: var(--hub-radius-panel);
   background: var(--hub-surface-raised);
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  box-shadow: var(--hub-shadow-features-messages-base-1);
   color: var(--hub-text-primary);
   text-align: center;
   text-decoration: none;
@@ -721,7 +721,7 @@
 }
 
 .hub-scope-messages-canvas.hub-part-resize-handle:focus-visible::after {
-  box-shadow: 0 0 0 var(--hub-focus-width) var(--hub-focus-ring);
+  box-shadow: var(--hub-shadow-features-messages-base-2);
 }
 
 .hub-scope-messages-canvas.hub-part-resize-handle:disabled {

@@ -140,7 +140,7 @@
     padding: 0 10px;
     border-radius: var(--hub-radius-md);
     background: var(--hub-field-bg);
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-spaces-1);
     color: var(--hub-text-tertiary);
   }
 
@@ -558,8 +558,7 @@
     border-radius: var(--hub-radius-avatar);
     background: var(--night-stop-bg, var(--hub-surface-sunken));
     box-shadow:
-      inset 0 0 0 2.5px var(--space-accent, var(--hub-accent)),
-      var(--night-header-stop-glow, 0 0 0 transparent);
+      var(--hub-shadow-skins-spaces-2);
     color: var(--space-accent, var(--hub-accent));
     stroke-width: 2.6;
   }
@@ -635,7 +634,7 @@
     .hub-scope-timeline.hub-part-date-divider .hub-part-divider-label {
       padding: 5px 10px 4px;
       border-radius: var(--hub-radius-sm);
-      box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+      box-shadow: var(--hub-shadow-skins-spaces-3);
       font: 600 11.5px/1 var(--hub-font-display);
       letter-spacing: 0.16em;
       text-transform: uppercase;
@@ -936,8 +935,8 @@
     gap: 16px;
     padding: 0 14px 0 20px;
     background: var(--lens-header-frost, var(--hub-surface-overlay));
-    box-shadow: 0 var(--hub-line-width) 0 var(--hub-line-subtle);
-    backdrop-filter: blur(18px) saturate(1.6);
+    box-shadow: var(--hub-shadow-skins-spaces-4);
+    backdrop-filter: var(--hub-material-skins-spaces-5);
   }
 
   .hub-scope-channel-header.hub-part-heading {
@@ -1350,8 +1349,8 @@
     inset-inline-start: -8px;
     inline-size: 4px;
     block-size: 10px;
-    border-start-end-radius: 3px;
-    border-end-end-radius: 3px;
+    border-start-end-radius: var(--hub-radius-fixed-3);
+    border-end-end-radius: var(--hub-radius-fixed-3);
     background: var(--horizon-sun, var(--hub-text-primary));
     box-shadow: var(--horizon-sun-glow, none);
   }
@@ -1403,7 +1402,7 @@
     padding: 0 12px;
     border-radius: var(--hub-radius-pill);
     background: var(--hub-field-bg);
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--horizon-search-edge, var(--hub-line-subtle));
+    box-shadow: var(--hub-shadow-skins-spaces-6);
     color: var(--hub-text-tertiary);
   }
 
@@ -1833,10 +1832,7 @@
     --_fc: var(--hub-surface-nav-hover);
     background: var(--hub-surface-nav-hover);
     box-shadow:
-      0 calc(-1 * var(--hub-px)) 0 var(--_fc),
-      0 var(--hub-px) 0 var(--_fc),
-      calc(-1 * var(--hub-px)) 0 0 var(--_fc),
-      var(--hub-px) 0 0 var(--_fc);
+      var(--hub-shadow-skins-spaces-7);
     color: var(--hub-text-primary);
   }
 
@@ -1860,11 +1856,7 @@
     margin: 2px 2px 4px;
     background: var(--hub-surface-raised);
     box-shadow:
-      0 calc(-1 * var(--hub-px)) 0 var(--_fc),
-      0 var(--hub-px) 0 var(--_fc),
-      calc(-1 * var(--hub-px)) 0 0 var(--_fc),
-      var(--hub-px) 0 0 var(--_fc),
-      var(--pixel-shelf-row, var(--hub-shadow-raised));
+      var(--hub-shadow-skins-spaces-8);
     color: var(--hub-text-primary);
   }
 
@@ -1944,10 +1936,7 @@
     padding: 0 8px 0 6px;
     border-radius: 0;
     box-shadow:
-    0 calc(-1 * var(--hub-px)) 0 var(--_fc),
-    0 var(--hub-px) 0 var(--_fc),
-    calc(-1 * var(--hub-px)) 0 0 var(--_fc),
-    var(--hub-px) 0 0 var(--_fc);
+    var(--hub-shadow-skins-spaces-7);
     font: 600 12px/1 var(--hub-font-ui);
   }
 
@@ -1961,10 +1950,7 @@
     --_fc: var(--hub-accent-soft);
     background: var(--hub-accent-soft);
     box-shadow:
-      0 calc(-1 * var(--hub-px)) 0 var(--_fc),
-      0 var(--hub-px) 0 var(--_fc),
-      calc(-1 * var(--hub-px)) 0 0 var(--_fc),
-      var(--hub-px) 0 0 var(--_fc);
+      var(--hub-shadow-skins-spaces-7);
     color: var(--hub-accent-ink);
   }
 
@@ -1987,10 +1973,7 @@
     border-radius: 0;
     background: var(--hub-surface-raised);
     box-shadow:
-      0 calc(-1 * var(--hub-px)) 0 var(--_fc),
-      0 var(--hub-px) 0 var(--_fc),
-      calc(-1 * var(--hub-px)) 0 0 var(--_fc),
-      var(--hub-px) 0 0 var(--_fc);
+      var(--hub-shadow-skins-spaces-7);
     color: var(--hub-text-tertiary);
   }
 
@@ -2051,11 +2034,7 @@
     border-radius: 0;
     background: var(--pixel-plate, var(--hub-surface-raised));
     box-shadow:
-      0 calc(-1 * var(--hub-px)) 0 var(--_fc),
-      0 var(--hub-px) 0 var(--_fc),
-      calc(-1 * var(--hub-px)) 0 0 var(--_fc),
-      var(--hub-px) 0 0 var(--_fc),
-      var(--hub-shadow-raised);
+      var(--hub-shadow-skins-spaces-9);
     color: var(--hub-text-body);
   }
 
@@ -2141,7 +2120,7 @@
       padding: 0 4px;
       border-radius: 0;
       background: var(--hub-attention-soft);
-      box-shadow: calc(-1 * var(--hub-px)) 0 0 var(--_fc), var(--hub-px) 0 0 var(--_fc);
+      box-shadow: var(--hub-shadow-skins-spaces-10);
       color: var(--hub-attention-ink);
       font: 600 11px/16px var(--hub-font-label);
       font-stretch: 87.5%;
@@ -2217,10 +2196,7 @@
       border-radius: 0;
       background: var(--hub-attention-soft);
       box-shadow:
-        0 calc(-1 * var(--hub-px)) 0 var(--_fc),
-        0 var(--hub-px) 0 var(--_fc),
-        calc(-1 * var(--hub-px)) 0 0 var(--_fc),
-        var(--hub-px) 0 0 var(--_fc);
+        var(--hub-shadow-skins-spaces-7);
       color: var(--hub-attention-ink);
     }
 
@@ -2319,11 +2295,7 @@
       background: var(--hub-action-primary-bg);
       color: var(--hub-action-primary-fg);
       box-shadow:
-        0 calc(-1 * var(--hub-px)) 0 var(--_fc),
-        0 var(--hub-px) 0 var(--_fc),
-        calc(-1 * var(--hub-px)) 0 0 var(--_fc),
-        var(--hub-px) 0 0 var(--_fc),
-        var(--pixel-shelf-send, var(--hub-shadow-raised));
+        var(--hub-shadow-skins-spaces-11);
     }
 
     .hub-scope-composer.hub-part-send::before {
@@ -2762,7 +2734,7 @@
       block-size: 42px;
       border-radius: 0;
       background: none;
-      box-shadow: inset 0 0 0 var(--hub-line-width) var(--relay-line-lime, var(--hub-line-accent));
+      box-shadow: var(--hub-shadow-skins-spaces-12);
       color: var(--hub-accent);
     }
 
@@ -2779,7 +2751,7 @@
 
     .hub-scope-attachment-card.hub-part-action {
       align-self: stretch;
-      box-shadow: inset var(--hub-line-width) 0 0 var(--hub-line-subtle);
+      box-shadow: var(--hub-shadow-skins-spaces-13);
     }
 
     .hub-scope-attachment-card.hub-part-action .hub-scope-icon-button.hub-part-root {
@@ -2964,9 +2936,9 @@
   /* .react: 26 px pill, padding 0 8, gap 5, 13 px, sky-50 on a line-1 ring; b 12/600 in ink-2 */
   .hub-scope-reaction:is(.hub-part-chip, .hub-part-add) {
     padding: 0 8px;
-    border-radius: 999px;
+    border-radius: var(--hub-radius-fixed-999);
     background: var(--sky-react-bg, var(--hub-surface-sunken));
-    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-spaces-14);
     color: var(--hub-text-secondary);
     font: 600 12px/1 var(--hub-font-ui);
   }
@@ -2978,7 +2950,7 @@
   /* .react.is-mine: sky-100 on a sky-300 ring, the count in sky-700 */
   .hub-scope-reaction.hub-part-chip[data-mine] {
     background: var(--hub-accent-soft);
-    box-shadow: inset 0 0 0 1px var(--sky-react-mine-edge, var(--hub-line-accent));
+    box-shadow: var(--hub-shadow-skins-spaces-15);
     color: var(--hub-accent-ink);
   }
 
@@ -2995,9 +2967,9 @@
     gap: 6px;
     block-size: 24px;
     padding: 0 8px 0 7px;
-    border-radius: 12px;
+    border-radius: var(--hub-radius-fixed-12);
     background: var(--night-react-bg, var(--hub-surface-sunken));
-    box-shadow: inset 0 0 0 1px var(--hub-line-default);
+    box-shadow: var(--hub-shadow-skins-spaces-16);
     color: var(--hub-text-secondary);
     font: 600 12.5px/1 var(--hub-font-label);
     font-stretch: 87.5%;
@@ -3010,7 +2982,7 @@
   /* .react.is-mine: cyan glass, a cyan ring, neon-2 text */
   .hub-scope-reaction.hub-part-chip[data-mine] {
     background: var(--night-react-mine-bg, var(--hub-accent-soft));
-    box-shadow: inset 0 0 0 1px var(--night-react-mine-edge, var(--hub-line-accent));
+    box-shadow: var(--hub-shadow-skins-spaces-17);
     color: var(--hub-accent-ink);
   }
 }
@@ -3024,9 +2996,9 @@
   /* .react: 26 px, radius 13, padding 0 9 0 7, gap 5, 600 12 in ink-2 on the sheet with a hair-2 ring */
   .hub-scope-reaction:is(.hub-part-chip, .hub-part-add) {
     padding: 0 9px 0 7px;
-    border-radius: 13px;
+    border-radius: var(--hub-radius-fixed-13);
     background: var(--hub-surface-raised);
-    box-shadow: 0 0 0 1px var(--hub-line-default);
+    box-shadow: var(--hub-shadow-skins-spaces-18);
     color: var(--hub-text-secondary);
     font: 600 12px/1 var(--hub-font-ui);
   }
@@ -3034,7 +3006,7 @@
   /* .react.is-mine: accent-soft, a 32 % accent ring, accent ink */
   .hub-scope-reaction.hub-part-chip[data-mine] {
     background: var(--hub-accent-soft);
-    box-shadow: 0 0 0 1px var(--lens-react-mine-edge, var(--hub-line-accent));
+    box-shadow: var(--hub-shadow-skins-spaces-19);
     color: var(--hub-accent-ink);
   }
 
@@ -3049,16 +3021,16 @@
   /* .chip: 26 px pill, padding 0 10 0 8, gap 5, caption type in text-2 on a 6 % white glass ring */
   .hub-scope-reaction:is(.hub-part-chip, .hub-part-add) {
     padding: 0 10px 0 8px;
-    border-radius: 999px;
+    border-radius: var(--hub-radius-fixed-999);
     background: var(--hub-surface-interactive);
-    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-spaces-14);
     color: var(--hub-text-secondary);
     font: 400 12px/1 var(--hub-font-ui);
   }
 
   .hub-scope-reaction.hub-part-chip[data-mine] {
     background: var(--hub-accent-soft);
-    box-shadow: inset 0 0 0 1px var(--hub-line-accent);
+    box-shadow: var(--hub-shadow-skins-spaces-20);
     color: var(--hub-accent-ink);
   }
 }
@@ -3078,10 +3050,7 @@
     border-radius: 0;
     background: var(--hub-surface-raised);
     box-shadow:
-      0 calc(-1 * var(--hub-px, 2px)) 0 var(--_fc),
-      0 var(--hub-px, 2px) 0 var(--_fc),
-      calc(-1 * var(--hub-px, 2px)) 0 0 var(--_fc),
-      var(--hub-px, 2px) 0 0 var(--_fc);
+      var(--hub-shadow-skins-spaces-21);
     color: var(--hub-text-secondary);
     font: 400 13px/1 var(--hub-font-ui);
   }
@@ -3113,20 +3082,20 @@
     padding: 0 8px;
     border-radius: 0;
     background: var(--hub-surface-raised);
-    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-spaces-14);
     color: var(--hub-text-secondary);
     font: 500 11px/1 var(--hub-font-mono);
   }
 
   /* .rx:hover: the line-2 ring */
   .hub-scope-reaction:is(.hub-part-chip, .hub-part-add):hover {
-    box-shadow: inset 0 0 0 1px var(--hub-line-default);
+    box-shadow: var(--hub-shadow-skins-spaces-16);
   }
 
   /* .rx.is-mine: lime ghost, a lime ring, lime text */
   .hub-scope-reaction.hub-part-chip[data-mine] {
     background: var(--hub-accent-soft);
-    box-shadow: inset 0 0 0 1px var(--relay-line-lime, var(--hub-line-accent));
+    box-shadow: var(--hub-shadow-skins-spaces-22);
     color: var(--hub-accent);
   }
 }

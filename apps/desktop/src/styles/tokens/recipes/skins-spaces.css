@@ -1,0 +1,202 @@
+/* Scoped recipes consumed by styles/skins/spaces.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-sky {
+
+  .hub-scope-space-search-field.hub-part-trigger {
+
+    --hub-shadow-skins-spaces-1: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  }
+}
+
+.hub-exp-night {
+
+  .hub-scope-channel-header.hub-part-icon {
+
+    --hub-shadow-skins-spaces-2: inset 0 0 0 2.5px var(--space-accent, var(--hub-accent)),
+      var(--night-header-stop-glow, 0 0 0 transparent);
+  }
+
+  [data-chat-surface] {
+
+    .hub-scope-timeline.hub-part-date-divider .hub-part-divider-label {
+
+      --hub-shadow-skins-spaces-3: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+    }
+  }
+}
+
+.hub-exp-lens {
+  .hub-scope-channel-header.hub-part-root {
+
+    --hub-shadow-skins-spaces-4: 0 var(--hub-line-width) 0 var(--hub-line-subtle);
+  }
+}
+
+.hub-exp-horizon {
+
+  .hub-scope-space-search-field.hub-part-trigger {
+
+    --hub-shadow-skins-spaces-6: inset 0 0 0 var(--hub-line-width) var(--horizon-search-edge, var(--hub-line-subtle));
+  }
+}
+
+.hub-exp-pixel {
+
+  .hub-scope-channel-row.hub-part-link:hover {
+
+    --hub-shadow-skins-spaces-7: 0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+      0 var(--hub-px) 0 var(--_fc),
+      calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+      var(--hub-px) 0 0 var(--_fc);
+  }
+  .hub-scope-channel-row.hub-part-link[aria-current="page"] {
+
+    --hub-shadow-skins-spaces-8: 0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+      0 var(--hub-px) 0 var(--_fc),
+      calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+      var(--hub-px) 0 0 var(--_fc),
+      var(--pixel-shelf-row, var(--hub-shadow-raised));
+  }
+  .hub-scope-channel-header.hub-part-e2ee {
+
+    --hub-shadow-skins-spaces-7: 0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+    0 var(--hub-px) 0 var(--_fc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+    var(--hub-px) 0 0 var(--_fc);
+  }
+
+  .hub-scope-channel-header.hub-part-tool .hub-scope-icon-button.hub-part-root[data-pressed] {
+
+    --hub-shadow-skins-spaces-7: 0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+      0 var(--hub-px) 0 var(--_fc),
+      calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+      var(--hub-px) 0 0 var(--_fc);
+  }
+
+  .hub-scope-space-search-field.hub-part-trigger {
+
+    --hub-shadow-skins-spaces-7: 0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+      0 var(--hub-px) 0 var(--_fc),
+      calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+      var(--hub-px) 0 0 var(--_fc);
+  }
+
+  .hub-scope-space-nav.hub-part-actions .hub-scope-icon-button.hub-part-root {
+
+    --hub-shadow-skins-spaces-9: 0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+      0 var(--hub-px) 0 var(--_fc),
+      calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+      var(--hub-px) 0 0 var(--_fc),
+      var(--hub-shadow-raised);
+  }
+
+  [data-chat-surface] {
+    .hub-scope-message-group.hub-part-role {
+
+      --hub-shadow-skins-spaces-10: calc(-1 * var(--hub-px)) 0 0 var(--_fc), var(--hub-px) 0 0 var(--_fc);
+    }
+
+    .hub-scope-attachment-card.hub-part-icon {
+
+      --hub-shadow-skins-spaces-7: 0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+        0 var(--hub-px) 0 var(--_fc),
+        calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+        var(--hub-px) 0 0 var(--_fc);
+    }
+
+    .hub-scope-composer.hub-part-send {
+
+      --hub-shadow-skins-spaces-11: 0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+        0 var(--hub-px) 0 var(--_fc),
+        calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+        var(--hub-px) 0 0 var(--_fc),
+        var(--pixel-shelf-send, var(--hub-shadow-raised));
+    }
+  }
+}
+
+.hub-exp-relay {
+
+  [data-chat-surface] {
+
+    .hub-scope-attachment-card.hub-part-icon {
+
+      --hub-shadow-skins-spaces-12: inset 0 0 0 var(--hub-line-width) var(--relay-line-lime, var(--hub-line-accent));
+    }
+
+    .hub-scope-attachment-card.hub-part-action {
+
+      --hub-shadow-skins-spaces-13: inset var(--hub-line-width) 0 0 var(--hub-line-subtle);
+    }
+  }
+}
+
+.hub-exp-sky [data-chat-surface] {
+  .hub-scope-reaction:is(.hub-part-chip, .hub-part-add) {
+
+    --hub-shadow-skins-spaces-14: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+  .hub-scope-reaction.hub-part-chip[data-mine] {
+
+    --hub-shadow-skins-spaces-15: inset 0 0 0 1px var(--sky-react-mine-edge, var(--hub-line-accent));
+  }
+}
+
+.hub-exp-night [data-chat-surface] {
+  .hub-scope-reaction:is(.hub-part-chip, .hub-part-add) {
+
+    --hub-shadow-skins-spaces-16: inset 0 0 0 1px var(--hub-line-default);
+  }
+  .hub-scope-reaction.hub-part-chip[data-mine] {
+
+    --hub-shadow-skins-spaces-17: inset 0 0 0 1px var(--night-react-mine-edge, var(--hub-line-accent));
+  }
+}
+
+.hub-exp-lens [data-chat-surface] {
+  .hub-scope-reaction:is(.hub-part-chip, .hub-part-add) {
+
+    --hub-shadow-skins-spaces-18: 0 0 0 1px var(--hub-line-default);
+  }
+  .hub-scope-reaction.hub-part-chip[data-mine] {
+
+    --hub-shadow-skins-spaces-19: 0 0 0 1px var(--lens-react-mine-edge, var(--hub-line-accent));
+  }
+}
+
+.hub-exp-horizon [data-chat-surface] {
+  .hub-scope-reaction:is(.hub-part-chip, .hub-part-add) {
+
+    --hub-shadow-skins-spaces-14: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+
+  .hub-scope-reaction.hub-part-chip[data-mine] {
+
+    --hub-shadow-skins-spaces-20: inset 0 0 0 1px var(--hub-line-accent);
+  }
+}
+
+.hub-exp-pixel [data-chat-surface] {
+  .hub-scope-reaction:is(.hub-part-chip, .hub-part-add) {
+
+    --hub-shadow-skins-spaces-21: 0 calc(-1 * var(--hub-px, 2px)) 0 var(--_fc),
+      0 var(--hub-px, 2px) 0 var(--_fc),
+      calc(-1 * var(--hub-px, 2px)) 0 0 var(--_fc),
+      var(--hub-px, 2px) 0 0 var(--_fc);
+  }
+}
+
+.hub-exp-relay [data-chat-surface] {
+  .hub-scope-reaction:is(.hub-part-chip, .hub-part-add) {
+
+    --hub-shadow-skins-spaces-14: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+  .hub-scope-reaction:is(.hub-part-chip, .hub-part-add):hover {
+
+    --hub-shadow-skins-spaces-16: inset 0 0 0 1px var(--hub-line-default);
+  }
+  .hub-scope-reaction.hub-part-chip[data-mine] {
+
+    --hub-shadow-skins-spaces-22: inset 0 0 0 1px var(--relay-line-lime, var(--hub-line-accent));
+  }
+}

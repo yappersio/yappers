@@ -32,7 +32,7 @@
     --_arrive: translateY(20px) scale(0.985);
     --_row-from: translateY(10px) scale(0.98);
     --_motif: invite-sky-bob var(--hub-motion-breathe) ease-in-out infinite;
-    --_motif-step: 160ms;
+    --_motif-step: var(--hub-motion-fixed-160);
   }
 
   .hub-scope-dialog.hub-part-content:is([data-invite-flow="sending"], [data-invite-flow="returned"]) {
@@ -43,7 +43,7 @@
     width: 10px;
     height: 10px;
     background: var(--hub-surface-raised);
-    box-shadow: 0 0 0 2px var(--hub-accent), var(--hub-shadow-raised);
+    box-shadow: var(--hub-shadow-skins-invite-flow-1);
   }
 }
 
@@ -66,9 +66,9 @@
     --_leave: translateX(-30px);
     --_arrive: translateX(36px);
     --_row-from: translateX(26px);
-    --_row-step: 55ms;
-    --_motif: invite-night-run 1400ms ease-in-out infinite;
-    --_motif-step: 140ms;
+    --_row-step: var(--hub-motion-fixed-55);
+    --_motif: invite-night-run var(--hub-motion-fixed-1400) ease-in-out infinite;
+    --_motif-step: var(--hub-motion-fixed-140);
   }
 
   .hub-scope-dialog.hub-part-content:is([data-invite-flow="sending"], [data-invite-flow="returned"]) {
@@ -102,8 +102,8 @@
     --_leave: scale(0.94);
     --_arrive: scale(1.05);
     --_row-from: scale(0.96);
-    --_motif: invite-lens-iris 1500ms ease-out infinite;
-    --_motif-step: 180ms;
+    --_motif: invite-lens-iris var(--hub-motion-fixed-1500) ease-out infinite;
+    --_motif-step: var(--hub-motion-fixed-180);
   }
 
   .hub-scope-dialog.hub-part-content:is([data-invite-flow="sending"], [data-invite-flow="returned"]) {
@@ -137,7 +137,7 @@
     --_arrive: translateY(18px) rotate(0.5deg) scale(0.985);
     --_row-from: translateY(12px) rotate(0.4deg);
     --_motif: invite-horizon-wave var(--hub-motion-breathe) ease-in-out infinite;
-    --_motif-step: 150ms;
+    --_motif-step: var(--hub-motion-fixed-150);
   }
 
   .hub-scope-dialog.hub-part-content:is([data-invite-flow="sending"], [data-invite-flow="returned"]) {
@@ -147,7 +147,7 @@
   .hub-scope-invite-flow.hub-part-motif > i {
     width: 9px;
     height: 9px;
-    box-shadow: var(--hub-rim), 0 0 12px var(--hub-accent-soft);
+    box-shadow: var(--hub-shadow-skins-invite-flow-2);
   }
 }
 
@@ -170,9 +170,9 @@
     --_leave: translateY(calc(var(--hub-px) * -4));
     --_arrive: translateY(calc(var(--hub-px) * 4));
     --_row-from: translateY(calc(var(--hub-px) * 4));
-    --_row-step: 60ms;
-    --_motif: invite-pixel-blink 1000ms steps(1, end) infinite;
-    --_motif-step: 200ms;
+    --_row-step: var(--hub-motion-fixed-60);
+    --_motif: invite-pixel-blink var(--hub-motion-fixed-1000) steps(1, end) infinite;
+    --_motif-step: var(--hub-motion-fixed-200);
   }
 
   .hub-scope-dialog.hub-part-content:is([data-invite-flow="sending"], [data-invite-flow="returned"]) {
@@ -206,9 +206,9 @@
     --_leave: translateX(-18px);
     --_arrive: translateX(22px);
     --_row-from: translateX(-16px);
-    --_row-step: 50ms;
-    --_motif: invite-relay-packet 1300ms linear infinite;
-    --_motif-step: 130ms;
+    --_row-step: var(--hub-motion-fixed-50);
+    --_motif: invite-relay-packet var(--hub-motion-fixed-1300) linear infinite;
+    --_motif-step: var(--hub-motion-fixed-130);
   }
 
   .hub-scope-dialog.hub-part-content:is([data-invite-flow="sending"], [data-invite-flow="returned"]) {
@@ -231,7 +231,7 @@
   --_leave: none;
   --_arrive: none;
   --_row-from: none;
-  --_row-step: 0ms;
+  --_row-step: var(--hub-motion-instant);
   --_motif: none;
   animation: none;
 }

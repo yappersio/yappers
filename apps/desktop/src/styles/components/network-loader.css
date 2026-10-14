@@ -49,7 +49,7 @@
   fill: var(--hub-accent);
   opacity: 0.2;
   animation: hub-network-pixel-cell 2s step-end infinite;
-  animation-delay: calc(var(--i, 0) * 125ms);
+  animation-delay: calc(var(--i, 0) * var(--hub-motion-fixed-125));
 }
 
 .hub-scope-network-loader[data-look="pixel"] .hub-part-block-lit {

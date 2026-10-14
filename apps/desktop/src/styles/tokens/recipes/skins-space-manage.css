@@ -1,0 +1,8 @@
+/* Scoped recipes consumed by styles/skins/space-manage.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-night {
+  .hub-scope-unread-count.hub-part-root {
+
+    --hub-shadow-skins-space-manage-1: 0 0 9px color-mix(in srgb, var(--hub-accent) 55%, transparent);
+  }
+}

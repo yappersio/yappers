@@ -1,0 +1,22 @@
+/* Scoped recipes consumed by styles/skins/shell-relay.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door]:focus-visible::after {
+    --hub-shadow-skins-shell-relay-1: inset 0 0 0 2px var(--hub-focus-ring), inset 0 0 0 4px var(--hub-surface-chrome-solid);
+}
+.hub-exp-relay .hub-scope-link-map.hub-part-root {
+    --hub-shadow-skins-shell-relay-2: inset 0 0 0 1px var(--hub-line-subtle);
+}
+.hub-exp-relay .hub-scope-avatar.hub-part-ring {
+    --hub-shadow-skins-shell-relay-3: 0 0 0 var(--hub-voice-speaking-width) var(--hub-voice-speaking), 0 0 10px var(--hub-voice-speaking-glow);
+}
+
+.hub-exp-relay .hub-scope-avatar.hub-part-ring[data-stage] {
+    --hub-shadow-skins-shell-relay-4: 0 0 0 var(--hub-voice-speaking-width-stage) var(--hub-voice-speaking), 0 0 28px var(--hub-voice-speaking-glow);
+}
+
+.hub-exp-relay .hub-scope-avatar.hub-part-ring-outer {
+    --hub-shadow-skins-shell-relay-5: 0 0 0 1px var(--hub-voice-speaking);
+}
+
+.hub-exp-relay .hub-scope-home-hero.hub-part-art {
+    --hub-shadow-skins-shell-relay-6: inset 0 0 0 1px var(--hub-line-default);
+}

@@ -1,0 +1,4 @@
+/* Scoped recipes consumed by styles/features/shared-content.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+.hub-scope-shared-item.hub-part-state-glyph {
+    --hub-shadow-features-shared-content-1: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+}

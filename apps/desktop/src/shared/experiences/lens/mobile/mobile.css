@@ -13,28 +13,28 @@
     .mobile-lens-header::after { content:""; position:absolute; inset:0; background:linear-gradient(90deg,color-mix(in srgb,var(--lens-graphite) 82%,transparent),color-mix(in srgb,var(--lens-graphite) 55%,transparent)); }
     .mobile-lens-header-picture { inline-size:100%; block-size:100%; object-fit:cover; }
     .mobile-shell[data-platform="mobile"] .mobile-header-search { --hub-text-body:var(--m-card-body); --hub-text-primary:var(--m-card-ink); --hub-text-secondary:var(--m-card-secondary); --hub-text-placeholder:var(--m-card-secondary); --hub-focus-ring:var(--hub-accent); }
-    .mobile-lens-header-scale { position:absolute; inset-inline:8px; inset-block-end:0; block-size:3px; z-index:1; opacity:.5; background:repeating-linear-gradient(90deg,var(--lens-mark-glyph) 0 1px,transparent 1px 8px); }
-    .mobile-lens-window { position: relative; display: block; inline-size: 100%; block-size: 100%; border-radius: 999px; overflow: hidden; background: var(--lens-window-sky); box-shadow: var(--lens-window-ring); }
+    .mobile-lens-header-scale { position:absolute; inset-inline:8px; inset-block-end:0; block-size:3px; z-index:var(--hub-layer-local-raised); opacity:.5; background:repeating-linear-gradient(90deg,var(--lens-mark-glyph) 0 1px,transparent 1px 8px); }
+    .mobile-lens-window { position: relative; display: block; inline-size: 100%; block-size: 100%; border-radius: var(--hub-radius-fixed-999); overflow: hidden; background: var(--lens-window-sky); box-shadow: var(--lens-window-ring); }
     .mobile-lens-picture { position: absolute; inset: 0; }
     .mobile-lens-picture img { inline-size: 100%; block-size: 100%; object-fit: cover; }
     .mobile-lens-window::after { content: ""; position: absolute; inset: 0; background: var(--lens-glass-hi); box-shadow: var(--lens-glass-hi-rim); border-radius: inherit; }
 
     /* One sheet, with the frame visible on all four sides. Chat keeps opaque paper. */
-    .mobile-stage { margin: 8px; border-radius: 14px; box-shadow: var(--hub-shadow-panel); background:transparent; border:1px solid var(--hub-line-default); }
+    .mobile-stage { margin: 8px; border-radius: var(--hub-radius-fixed-14); box-shadow: var(--hub-shadow-panel); background:transparent; border:1px solid var(--hub-line-default); }
     .mobile-lens-backdrop, .mobile-lens-backdrop canvas { position:absolute; inset:0; inline-size:100%; block-size:100%; object-fit:cover; }
     .mobile-lens-reading-glass { opacity:.9; }
     .mobile-shell[data-channel="open"] .mobile-stage::after { content:""; position:absolute; inset-block:12px; inset-inline-end:0; inline-size:4px; pointer-events:none; background:repeating-linear-gradient(180deg,var(--hub-line-strong) 0 1px,transparent 1px 8px); }
-    .mobile-main-list { position:relative; z-index:1; }
+    .mobile-main-list { position:relative; z-index:var(--hub-layer-local-raised); }
     .mobile-shell :is(.mobile-stage-content,.mobile-main-list,.mobile-home,.mobile-dm-surface,.mobile-channel-view,.mobile-message-view,.hub-scope-timeline.hub-part-viewport) { background:transparent; }
     .mobile-shell[data-backdrop]:not([data-overview]) .mobile-stage-content { background:color-mix(in srgb,var(--hub-surface-reading-solid) 95%,transparent); }
-    .mobile-shell .hub-scope-empty-state.hub-part-root { padding:16px; border:1px solid var(--hub-line-default); border-radius:12px; background:color-mix(in srgb,var(--hub-surface-reading-solid) 95%,transparent); }
+    .mobile-shell .hub-scope-empty-state.hub-part-root { padding:16px; border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-fixed-12); background:color-mix(in srgb,var(--hub-surface-reading-solid) 95%,transparent); }
     .mobile-home { padding:12px; gap:12px; }
-    .mobile-home-section { padding:12px; border:1px solid var(--hub-line-default); border-radius:12px; background:color-mix(in srgb,var(--hub-surface-reading-solid) 94%,transparent); }
+    .mobile-home-section { padding:12px; border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-fixed-12); background:color-mix(in srgb,var(--hub-surface-reading-solid) 94%,transparent); }
     .mobile-home-section :is(.mobile-home-dm,.mobile-home-row) { border-radius:0; box-shadow:none; background:transparent; border-block-end:1px solid var(--hub-line-default); padding-inline:0; }
     .mobile-home-section :is(.mobile-home-dm,.mobile-home-row):last-child { border-block-end:0; }
     .mobile-home-section-heading h2 { font:600 12px/18px "Hub Bahnschrift",sans-serif; font-stretch:80%; letter-spacing:.08em; text-transform:uppercase; }
     .mobile-dm-list { padding:4px; }
-    .mobile-dm-list > ul { border:1px solid var(--hub-line-default); border-radius:12px; overflow:hidden; background:color-mix(in srgb,var(--hub-surface-reading-solid) 92%,transparent); }
+    .mobile-dm-list > ul { border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-fixed-12); overflow:hidden; background:color-mix(in srgb,var(--hub-surface-reading-solid) 92%,transparent); }
     .mobile-dm-link > .hub-scope-avatar { box-shadow:var(--lens-drop); outline:2px solid var(--hub-line-strong); outline-offset:2px; }
     .mobile-dm-name { font:600 16px/22px var(--hub-font-display); letter-spacing:-.02em; }
     .mobile-dm-meta { font:400 10px/16px var(--hub-font-mono); }
@@ -57,7 +57,7 @@
     .mobile-lens-index { position: absolute; inset-inline-start: calc(50% - 2px); inset-block-end: -5px; inline-size: 4px; block-size: 4px; border-radius: 50%; background: var(--lens-index); visibility: hidden; }
     .mobile-lens-dock[data-current] .mobile-lens-index { visibility: visible; }
 
-    .mobile-lens-hero { position:relative; flex:none; display:flex; align-items:end; min-block-size:184px; overflow:hidden; border:3px solid var(--hub-line-strong); border-radius:12px; background:var(--lens-graphite); box-shadow:var(--lens-drop); }
+    .mobile-lens-hero { position:relative; flex:none; display:flex; align-items:end; min-block-size:184px; overflow:hidden; border:3px solid var(--hub-line-strong); border-radius:var(--hub-radius-fixed-12); background:var(--lens-graphite); box-shadow:var(--lens-drop); }
     .mobile-lens-hero-art { position:absolute; inset:0; }
     .mobile-lens-hero-art .mobile-lens-window { border-radius:0; box-shadow:none; }
     .mobile-lens-hero-art canvas { inline-size:100%; block-size:100%; object-fit:cover; object-position:center 58%; }
@@ -69,12 +69,12 @@
     .mobile-lens-hero-content h1 { font:600 23px/28px var(--hub-font-display); letter-spacing:-.025em; }
     .mobile-lens-hero-content .mobile-home-caption { font:600 11px/16px "Hub Bahnschrift",sans-serif; font-stretch:80%; letter-spacing:.06em; text-transform:uppercase; }
     .mobile-lens-hero-content :is(.mobile-home-caption,.mobile-home-status,h1,.hub-scope-icon-button) { color:var(--hub-text-on-art); }
-    :is(.mobile-home-request, .mobile-home-code) { border-radius: 10px; border:1px solid var(--hub-line-default); box-shadow: var(--hub-shadow-raised); }
-    .mobile-shell .hub-scope-spaces-dashboard.hub-part-card { border-radius: 14px; background: var(--hub-surface-reading-solid); box-shadow: var(--hub-shadow-raised); color: var(--m-card-ink); text-shadow: none; --hub-text-primary:var(--m-card-ink); --hub-text-body:var(--m-card-body); --hub-text-secondary:var(--m-card-secondary); --hub-text-tertiary:var(--m-card-meta); }
+    :is(.mobile-home-request, .mobile-home-code) { border-radius: var(--hub-radius-fixed-10); border:1px solid var(--hub-line-default); box-shadow: var(--hub-shadow-raised); }
+    .mobile-shell .hub-scope-spaces-dashboard.hub-part-card { border-radius: var(--hub-radius-fixed-14); background: var(--hub-surface-reading-solid); box-shadow: var(--hub-shadow-raised); color: var(--m-card-ink); text-shadow: none; --hub-text-primary:var(--m-card-ink); --hub-text-body:var(--m-card-body); --hub-text-secondary:var(--m-card-secondary); --hub-text-tertiary:var(--m-card-meta); }
     .mobile-shell .hub-scope-spaces-dashboard.hub-part-card .hub-part-banner { display: none; }
-    .mobile-shell .hub-scope-composer.hub-part-root { margin-inline: 8px; margin-block-end: 8px; border-radius: 16px; box-shadow: var(--lens-composer-shadow); }
+    .mobile-shell .hub-scope-composer.hub-part-root { margin-inline: 8px; margin-block-end: 8px; border-radius: var(--hub-radius-fixed-16); box-shadow: var(--lens-composer-shadow); }
     .mobile-shell .hub-scope-composer .hub-part-send { border:2px solid var(--hub-line-strong); border-radius:50%; background:var(--lens-metal); box-shadow:var(--lens-drop); }
-    .mobile-menu-sheet { border-radius: 16px 16px 0 0; box-shadow: var(--hub-shadow-dialog); }
+    .mobile-menu-sheet { border-radius: var(--hub-radius-fixed-16) var(--hub-radius-fixed-16) 0 0; box-shadow: var(--hub-shadow-dialog); }
     .mobile-menu-group { font-family: "Hub Bahnschrift", sans-serif; font-stretch: 80%; letter-spacing: .14em; text-transform: uppercase; }
 
     /* The desktop's baked depth of field and glass lenses, fitted to the phone's two columns. */
@@ -84,10 +84,10 @@
     :is(.mobile-voice-view[data-kit-stage], .mobile-dm-call-view[data-kit-stage]) .mobile-voice-person { border: 0; background: transparent; padding: 12px 4px; }
     :is(.mobile-voice-view[data-kit-stage], .mobile-dm-call-view[data-kit-stage]) .mobile-voice-avatar { padding: 4px; background: var(--lens-metal); box-shadow: var(--lens-voice-drop); }
     :is(.mobile-voice-view[data-kit-stage], .mobile-dm-call-view[data-kit-stage]) .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size: 88px; block-size: 88px; }
-    :is(.mobile-voice-view[data-kit-stage], .mobile-dm-call-view[data-kit-stage]) .mobile-voice-person strong { max-inline-size: 100%; padding: 4px 8px; border-radius: 999px; background: var(--hub-surface-reading-solid); font: 600 14px/20px var(--hub-font-ui); }
-    .mobile-voice-person-flags:not(:empty) { padding: 4px 8px; border-radius: 999px; background: var(--hub-surface-reading-solid); }
-    .mobile-voice-path { padding: 2px 8px; border-radius: 999px; background: var(--hub-surface-reading-solid); }
-    .mobile-voice-summary, .mobile-voice-section-heading { position: relative; padding: 12px; border: 0; border-radius: 14px; background: var(--hub-surface-reading-solid); }
+    :is(.mobile-voice-view[data-kit-stage], .mobile-dm-call-view[data-kit-stage]) .mobile-voice-person strong { max-inline-size: 100%; padding: 4px 8px; border-radius: var(--hub-radius-fixed-999); background: var(--hub-surface-reading-solid); font: 600 14px/20px var(--hub-font-ui); }
+    .mobile-voice-person-flags:not(:empty) { padding: 4px 8px; border-radius: var(--hub-radius-fixed-999); background: var(--hub-surface-reading-solid); }
+    .mobile-voice-path { padding: 2px 8px; border-radius: var(--hub-radius-fixed-999); background: var(--hub-surface-reading-solid); }
+    .mobile-voice-summary, .mobile-voice-section-heading { position: relative; padding: 12px; border: 0; border-radius: var(--hub-radius-fixed-14); background: var(--hub-surface-reading-solid); }
     .mobile-dm-call-view[data-kit-stage] { position: relative; isolation: isolate; background: var(--lens-stage-base); }
     &[data-hub-material="solid"] {
       .mobile-shell[data-backdrop]:not([data-overview]) .mobile-stage-content,
@@ -98,5 +98,5 @@
   .hub-exp-lens .mobile-lens-switch-cover { position: absolute; inset: 0; background: var(--hub-surface-chrome-solid); }
   .hub-exp-lens .mobile-lens-switch-cover canvas { inline-size: 100%; block-size: 100%; object-fit: cover; opacity: .45; }
   .hub-exp-lens .mobile-lens-switch-iris { position: absolute; inset: 0 auto auto 0; inline-size: 96px; block-size: 96px; }
-  .hub-exp-lens .mobile-lens-switch-caption { position: absolute; inset-inline: 16px; inset-block-start: 64%; padding: 12px 16px; border-radius: 999px; text-align: center; background: var(--hub-surface-overlay-solid); color: var(--hub-text-primary); font: 600 20px/28px var(--hub-font-display); overflow-wrap: anywhere; }
+  .hub-exp-lens .mobile-lens-switch-caption { position: absolute; inset-inline: 16px; inset-block-start: 64%; padding: 12px 16px; border-radius: var(--hub-radius-fixed-999); text-align: center; background: var(--hub-surface-overlay-solid); color: var(--hub-text-primary); font: 600 20px/28px var(--hub-font-display); overflow-wrap: anywhere; }
 }

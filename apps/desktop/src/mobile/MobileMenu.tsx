@@ -1,6 +1,7 @@
+import { CloseIcon } from "../shared/ui/icons/HubIcons";
 import { cloneElement, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type PointerEvent, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, ChevronRight, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight } from "lucide-react";
 import { useMobileCopy } from "./mobileCopy";
 import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
 import { HubSlider } from "../shared/ui/primitive/HubSlider";
@@ -182,7 +183,7 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
     <button className="mobile-menu-scrim" type="button" aria-label={copy.close} tabIndex={-1} onClick={close} />
     <div ref={surface} id={id} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} className="mobile-menu-sheet" aria-busy={busy !== null || undefined}>
       <button type="button" className="mobile-menu-handle" aria-label={copy.close} onPointerDown={dragStart} onPointerMove={dragMove} onPointerUp={event => dragEnd(false, event)} onPointerCancel={event => dragEnd(true, event)} onClick={(event) => { if (event.detail === 0 && performance.now() >= suppressHandleClick.current) close(); }}><span /></button>
-      <header>{path.length > 0 && <HubIconButton label={copy.back} onClick={back}><ArrowLeft size={22} /></HubIconButton>}<h2>{title}</h2><HubIconButton label={copy.close} onClick={close}><X size={22} /></HubIconButton></header>
+      <header>{path.length > 0 && <HubIconButton label={copy.back} onClick={back}><ArrowLeft size={22} /></HubIconButton>}<h2>{title}</h2><HubIconButton label={copy.close} onClick={close}><CloseIcon size={22} /></HubIconButton></header>
       {entries.some((entry) => (entry.kind === undefined || entry.kind === "item") && entry.quickActions?.length) &&
         <div className="mobile-menu-reactions" role="group" aria-label={title}>
           {entries.flatMap((entry) => entry.kind === undefined || entry.kind === "item" ? entry.quickActions ?? [] : []).map((action) =>

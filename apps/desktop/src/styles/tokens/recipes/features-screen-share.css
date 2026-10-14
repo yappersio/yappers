@@ -1,0 +1,32 @@
+/* Scoped recipes consumed by styles/features/screen-share.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+.hub-scope-live-badge[data-mode="watching"] {
+    --hub-shadow-features-screen-share-1: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-danger);
+}
+
+.hub-scope-share-live.hub-part-root {
+    --hub-shadow-features-screen-share-2: inset 0 0 0 var(--hub-line-width, 1px) var(--_edge);
+}
+
+.hub-scope-share-live.hub-part-preview {
+    --hub-shadow-features-screen-share-3: 0 0 0 var(--hub-line-width, 1px) var(--hub-line-default);
+}
+
+.hub-scope-stream-stage.hub-part-root {
+    --hub-shadow-features-screen-share-4: 0 0 0 var(--hub-line-width, 1px) var(--hub-line-default), var(--hub-shadow-panel);
+}
+
+.hub-scope-stream-stage.hub-part-notice {
+    --hub-shadow-features-screen-share-5: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-warning);
+}
+
+.hub-scope-voice-strip.hub-part-item {
+    --hub-shadow-features-screen-share-7: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-line-subtle);
+}
+
+.hub-scope-voice-strip.hub-part-item[data-speaking] {
+    --hub-shadow-features-screen-share-8: inset 0 0 0 2px var(--hub-voice-speaking);
+}
+
+.hub-scope-peer-stream.hub-part-root {
+    --hub-shadow-features-screen-share-7: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-line-subtle);
+}

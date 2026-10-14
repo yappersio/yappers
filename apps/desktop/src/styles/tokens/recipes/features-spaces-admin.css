@@ -1,0 +1,24 @@
+/* Scoped recipes consumed by styles/features/spaces-admin.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-scope-space-members.hub-part-row:focus-visible {
+
+  --hub-shadow-features-spaces-admin-1: inset 0 0 0 var(--hub-focus-width) var(--hub-focus-ring);
+}
+
+.hub-scope-space-members.hub-part-offline-faces > .hub-scope-avatar {
+
+  --hub-shadow-features-spaces-admin-2: 0 0 0 2px var(--hub-surface-sunken);
+}
+
+@media (forced-colors: active) {
+
+  .hub-scope-space-members.hub-part-presence {
+
+    --hub-shadow-features-spaces-admin-3: 0 0 0 1px CanvasText;
+  }
+
+  .hub-scope-space-members.hub-part-presence[data-presence="offline"] {
+
+    --hub-shadow-features-spaces-admin-4: inset 0 0 0 2px GrayText, 0 0 0 1px CanvasText;
+  }
+}

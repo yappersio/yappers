@@ -21,8 +21,8 @@
   --_arrive: translateY(14px) scale(0.985);
   /* Where a row of the sending view comes from, and how late each follows the one before. */
   --_row-from: translateY(8px);
-  --_row-delay: 120ms;
-  --_row-step: 45ms;
+  --_row-delay: var(--hub-motion-fixed-120);
+  --_row-step: var(--hub-motion-fixed-45);
 }
 
 .hub-scope-invite-flow.hub-part-titles {
@@ -373,7 +373,7 @@
   .hub-part-motif
   > i {
   animation: var(--_motif, none);
-  animation-delay: calc(var(--n, 0) * var(--_motif-step, 120ms));
+  animation-delay: calc(var(--n, 0) * var(--_motif-step, var(--hub-motion-fixed-120)));
 }
 
 .hub-scope-dialog.hub-part-content[data-invite-flow][data-status="close"]

@@ -1,0 +1,41 @@
+/* Scoped recipes consumed by styles/skins/onboarding-pixel.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-pixel {
+  .hub-scope-onboarding-card.hub-part-topline {
+
+    --hub-shadow-skins-onboarding-pixel-1: inset 0 calc(-1 * var(--hub-px)) 0 var(--hub-line-default);
+  }
+
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-marker {
+
+    --hub-shadow-skins-onboarding-pixel-2: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+  }
+  .hub-scope-onboarding-card
+    :is(.hub-scope-text-field, .hub-scope-secret-field).hub-part-control {
+    &::before,
+    &:hover::before {
+
+      --hub-shadow-skins-onboarding-pixel-3: inset 0 0 0 var(--hub-px) var(--_frame),
+        var(--pixel-shelf-composer);
+    }
+  }
+  .hub-scope-onboarding.hub-part-choice {
+
+    --hub-shadow-skins-onboarding-pixel-4: inset 0 0 0 var(--hub-px) var(--hub-line-strong),
+      0 calc(var(--hub-px) * 2) 0 0 var(--hub-line-strong);
+  }
+
+  .hub-scope-onboarding.hub-part-choice-icon {
+
+    --hub-shadow-skins-onboarding-pixel-2: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+  }
+  .hub-scope-onboarding.hub-part-word-cell {
+
+    --hub-shadow-skins-onboarding-pixel-5: inset 0 0 0 var(--hub-px) var(--hub-line-default);
+  }
+
+  .hub-scope-onboarding.hub-part-profile-preview {
+
+    --hub-shadow-skins-onboarding-pixel-5: inset 0 0 0 var(--hub-px) var(--hub-line-default);
+  }
+}

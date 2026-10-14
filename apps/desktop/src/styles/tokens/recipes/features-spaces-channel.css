@@ -1,0 +1,14 @@
+/* Scoped recipes consumed by styles/features/spaces-channel.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-scope-reaction:is(.hub-part-chip, .hub-part-add) {
+
+    --hub-shadow-features-spaces-channel-1: inset 0 0 0 1px var(--hub-line-subtle);
+}
+
+.hub-scope-reaction.hub-part-chip[data-mine] {
+
+    --hub-shadow-features-spaces-channel-2: inset 0 0 0 1px var(--hub-line-accent);
+}
+.hub-scope-spaces-dashboard.hub-part-space-link:hover {
+
+    --hub-shadow-features-spaces-channel-3: inset 0 0 0 var(--hub-focus-width) var(--hub-line-accent); }

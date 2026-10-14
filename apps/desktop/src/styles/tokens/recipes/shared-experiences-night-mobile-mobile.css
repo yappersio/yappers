@@ -1,0 +1,11 @@
+/* Scoped recipes consumed by shared/experiences/night/mobile/mobile.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+  :root.hub-exp-night[data-mobile-runtime] {
+    .mobile-night-beacon {
+        --hub-shadow-shared-experiences-night-mobile-mobile-1: 0 0 8px var(--hub-attention-soft); }
+    .mobile-navigation-marker {
+        --hub-shadow-shared-experiences-night-mobile-mobile-2: inset 0 0 0 1px var(--hub-accent); }
+    .mobile-night-station[data-current] {
+        --hub-shadow-shared-experiences-night-mobile-mobile-3: 0 0 0 3px var(--hub-surface-selected),0 0 12px var(--hub-accent-soft); }
+  }
+  .hub-exp-night .mobile-night-switch-ring {
+    --hub-shadow-shared-experiences-night-mobile-mobile-4: 0 0 0 7px var(--hub-accent-soft); }

@@ -1,0 +1,27 @@
+/* Scoped recipes consumed by styles/skins/word-filter.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-sky {
+  .hub-scope-word-filter.hub-part-chip {
+
+    --hub-shadow-skins-word-filter-1: 0 1px 0 var(--hub-line-subtle);
+  }
+}
+
+.hub-exp-lens {
+  .hub-scope-word-filter.hub-part-chip {
+
+    --hub-shadow-skins-word-filter-2: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-line-subtle);
+  }
+}
+
+.hub-exp-pixel {
+  .hub-scope-word-filter.hub-part-chip {
+
+    --hub-shadow-skins-word-filter-3: var(--hub-px) var(--hub-px) 0 var(--hub-line-subtle);
+  }
+
+  .hub-scope-review-note.hub-part-root {
+
+    --hub-shadow-skins-word-filter-3: var(--hub-px) var(--hub-px) 0 var(--hub-line-subtle);
+  }
+}

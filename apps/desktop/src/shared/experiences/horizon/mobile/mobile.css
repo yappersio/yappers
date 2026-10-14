@@ -1,3 +1,4 @@
+@import url("../../../../styles/tokens/recipes/shared-experiences-horizon-mobile-mobile.css") layer(hub.tokens);
 /*
  * Horizon on the phone (the mobile kit's stylesheet, loaded with the kit). hub.mobile-skins, under
  * the Horizon experience and the mobile runtime only. Colours are the look's tokens and the pack
@@ -7,9 +8,9 @@
 @layer hub.mobile-skins {
   :root.hub-exp-horizon[data-mobile-runtime] {
     --m-card-radius: 18px;
-    --m-card-surface: rgba(12, 24, 48, 0.72);
+    --m-card-surface: var(--hub-paint-shared-experiences-horizon-mobile-mobile-4);
     --m-tabbar-pad-top: 18px;
-    --m-dock-surface: linear-gradient(180deg, rgba(11, 21, 42, 0.82), rgba(8, 16, 34, 0.94));
+    --m-dock-surface: var(--hub-paint-shared-experiences-horizon-mobile-mobile-5);
   }
 
   /* ---- the app bar: the limb along its foot, the sun at the crown, the glint ---- */
@@ -17,7 +18,7 @@
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-header { position: absolute; inset: 0; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-header-sun {
     position: absolute; inset-inline: 20%; inset-block-end: -22px; block-size: 44px;
-    background: radial-gradient(closest-side, rgba(255, 242, 214, 0.22), rgba(143, 209, 255, 0.08) 60%, transparent);
+    background: var(--hub-paint-shared-experiences-horizon-mobile-mobile-6);
   }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-header-limb {
     position: absolute; inset-inline: 0; inset-block-end: 0; inline-size: 100%; block-size: 22px; overflow: visible;
@@ -28,7 +29,7 @@
   /* The limb's sag is 10 px over half the phone: its centre is about 1900 px below the crown. */
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-glint {
     position: absolute; inset-inline-start: calc(50% - 45px); inset-block-end: 9px; inline-size: 90px; block-size: 3px;
-    border-radius: 2px; opacity: 0; transform-origin: 45px 1900px;
+    border-radius: var(--hub-radius-fixed-2); opacity: 0; transform-origin: 45px 1900px;
     background: linear-gradient(90deg, transparent, var(--horizon-glint), transparent);
   }
 
@@ -66,13 +67,13 @@
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-lens {
     position: absolute; inset: 5px; display: grid; place-items: center; overflow: hidden; border-radius: 50%;
     background: var(--hub-surface-overlay-solid); color: var(--hub-text-primary);
-    box-shadow: 0 0 0 1.5px var(--horizon-lens-ring), 0 6px 14px -4px var(--horizon-lens-drop);
+    box-shadow: var(--hub-shadow-shared-experiences-horizon-mobile-mobile-1);
   }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-lens::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--horizon-lens-gloss); }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-lens img { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: cover; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-lens-code { font: 700 12px/1 var(--hub-font-ui); letter-spacing: 0.02em; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-lens-beacon[data-current] .mobile-horizon-lens {
-    box-shadow: 0 0 0 2px var(--horizon-lens-ring-focus), 0 6px 14px -4px var(--horizon-lens-drop);
+    box-shadow: var(--hub-shadow-shared-experiences-horizon-mobile-mobile-2);
   }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-lens-beacon[data-current]::before {
     content: ""; position: absolute; inset: -14px; border-radius: 50%; background: var(--horizon-beacon-halo); opacity: 0.7;
@@ -84,12 +85,12 @@
   /* ---- the backdrop: the Home place's world under a reading veil ---- */
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-backdrop { position: absolute; inset: 0; background: var(--horizon-world); }
   :root.hub-exp-horizon[data-mobile-runtime] :is(.mobile-horizon-world, .mobile-horizon-hero-world) {
-    position: absolute; inset-inline-start: 0; opacity: 0; transition: opacity 480ms var(--hub-ease-standard);
+    position: absolute; inset-inline-start: 0; opacity: 0; transition: opacity var(--hub-motion-fixed-480) var(--hub-ease-standard);
   }
   :root.hub-exp-horizon[data-mobile-runtime] :is(.mobile-horizon-world, .mobile-horizon-hero-world)[data-ready] { opacity: 1; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-veil {
     position: absolute; inset: 0;
-    background: linear-gradient(180deg, rgba(4, 12, 30, 0.28) 0, rgba(4, 12, 30, 0.5) 34%, rgba(4, 12, 30, 0.8) 72%, rgba(4, 12, 30, 0.9) 100%);
+    background: var(--hub-paint-shared-experiences-horizon-mobile-mobile-7);
   }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-shell[data-backdrop] :is(.mobile-stage, .mobile-stage-content) { background: transparent; }
   /* Cards over the world: smoked glass, baked (a tint and a rim), never a live blur. */
@@ -103,13 +104,13 @@
   /* ---- Home's hero: the world band, the limb, the coordinates ---- */
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-home[data-kit-hero] { padding-block-start: 12px; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-hero {
-    flex: none; overflow: hidden; border-radius: 26px; background: var(--m-card-surface); box-shadow: var(--horizon-card-edge), 0 18px 36px -18px rgba(2, 9, 26, 0.8);
+    flex: none; overflow: hidden; border-radius: var(--hub-radius-fixed-26); background: var(--m-card-surface); box-shadow: var(--hub-shadow-shared-experiences-horizon-mobile-mobile-8);
   }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-hero-art { position: relative; block-size: 148px; background: var(--horizon-world); }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-hero-world { inset-block-start: 0; inline-size: 100%; block-size: 100%; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-hero-limb { position: absolute; inset-inline: 0; inset-block-start: 44px; inline-size: 100%; block-size: 20px; overflow: visible; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-hero-shade {
-    position: absolute; inset: 0; background: linear-gradient(180deg, transparent 40%, rgba(4, 12, 30, 0.78));
+    position: absolute; inset: 0; background: var(--hub-paint-shared-experiences-horizon-mobile-mobile-9);
   }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-hero-place {
     position: absolute; inset-inline: 16px; inset-block-end: 10px; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
@@ -120,21 +121,21 @@
 
   /* ---- the voice room: the floor glow and the bowed horizon under smoked tiles ---- */
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-voice-view[data-kit-stage] {
-    background: linear-gradient(180deg, #0b1630 0, #13254a 58%, #0a1530 100%);
+    background: var(--hub-paint-shared-experiences-horizon-mobile-mobile-10);
   }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-voice-floor { position: absolute; inset: 0; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-voice-glow {
     position: absolute; inset-inline: -20%; inset-block: 40% 0;
-    background: radial-gradient(60% 50% at 50% 70%, rgba(143, 209, 255, 0.16), rgba(255, 242, 214, 0.05) 50%, transparent 80%);
+    background: var(--hub-paint-shared-experiences-horizon-mobile-mobile-11);
   }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-voice-limb { position: absolute; inset-inline: 0; inset-block-end: 14%; inline-size: 100%; block-size: 90px; overflow: visible; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-voice-view[data-kit-stage] .mobile-voice-person {
-    border: 0; border-radius: 26px; background: var(--horizon-card), var(--m-card-surface); box-shadow: var(--horizon-card-edge);
+    border: 0; border-radius: var(--hub-radius-fixed-26); background: var(--horizon-card), var(--m-card-surface); box-shadow: var(--horizon-card-edge);
   }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-voice-view[data-kit-stage] :is(.mobile-voice-summary, .mobile-voice-controls) { border-color: var(--horizon-tab-rule); }
 
   /* ---- the Space switch: the beacon rises, the world opens from the crown ---- */
-  :root.hub-exp-horizon .mobile-horizon-switch-veil { position: absolute; inset: 0; background: rgba(4, 12, 30, 0.62); }
+  :root.hub-exp-horizon .mobile-horizon-switch-veil { position: absolute; inset: 0; background: var(--hub-paint-shared-experiences-horizon-mobile-mobile-12); }
   :root.hub-exp-horizon .mobile-horizon-switch-reveal { position: absolute; inset: 0; overflow: hidden; }
   :root.hub-exp-horizon .mobile-horizon-switch-sky { position: absolute; inset: 0; background: var(--horizon-world); }
   :root.hub-exp-horizon .mobile-horizon-switch-world { position: absolute; inset-inline-start: 0; }

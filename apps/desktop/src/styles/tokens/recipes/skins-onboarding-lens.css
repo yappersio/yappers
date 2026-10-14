@@ -1,0 +1,32 @@
+/* Scoped recipes consumed by styles/skins/onboarding-lens.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-lens {
+  .hub-scope-shell.hub-part-window-strip[data-pre-product] {
+
+    --hub-shadow-skins-onboarding-lens-1: inset 0 calc(-1 * var(--hub-line-width)) 0 var(--hub-line-subtle);
+  }
+  .hub-scope-onboarding-card
+    :is(.hub-scope-text-field, .hub-scope-secret-field).hub-part-control {
+
+    &::before,
+    &:hover::before {
+
+      --hub-shadow-skins-onboarding-lens-2: inset 0 -1px 0 0 var(--hub-check-border),
+        var(--_ring),
+        var(--lens-composer-shadow);
+    }
+  }
+
+  .hub-scope-onboarding-card .hub-scope-combobox.hub-part-input {
+
+    --hub-shadow-skins-onboarding-lens-3: inset 0 -1px 0 0 var(--hub-check-border),
+      var(--lens-composer-shadow);
+
+    &:focus-visible {
+
+      --hub-shadow-skins-onboarding-lens-4: 0 0 0 1px color-mix(in srgb, var(--hub-focus-ring) 60%, transparent),
+        0 0 0 4px color-mix(in srgb, var(--hub-focus-ring) 12%, transparent),
+        var(--lens-composer-shadow);
+    }
+  }
+}

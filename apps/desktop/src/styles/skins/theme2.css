@@ -113,7 +113,7 @@ html .hub-scope-space-channel .hub-scope-channel-start.hub-part-mark {
   width: 16px;
   height: 16px;
   border-width: 3px;
-  box-shadow: 0 0 10px var(--night-line);
+  box-shadow: var(--hub-shadow-skins-theme2-1);
 }
 
 .hub-exp-horizon .hub-scope-space-channel .hub-scope-channel-start.hub-part-motif {
@@ -132,7 +132,7 @@ html .hub-scope-space-channel .hub-scope-channel-start.hub-part-mark {
   top: 4px;
   width: 20px;
   height: 20px;
-  box-shadow: 0 0 0 1.5px var(--horizon-lens-ring-focus), 0 0 10px var(--horizon-sun);
+  box-shadow: var(--hub-shadow-skins-theme2-2);
 }
 
 .hub-exp-pixel .hub-scope-space-channel .hub-scope-channel-start.hub-part-art {

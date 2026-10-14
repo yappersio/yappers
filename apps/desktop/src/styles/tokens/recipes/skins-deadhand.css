@@ -1,0 +1,29 @@
+/* Scoped recipes consumed by styles/skins/deadhand.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-night {
+  .hub-scope-panic.hub-part-root > .hub-scope-onboarding-card.hub-part-root::before {
+
+    --hub-shadow-skins-deadhand-1: 0 0 10px color-mix(in srgb, var(--hub-danger) 60%, transparent);
+  }
+}
+
+.hub-exp-lens {
+  .hub-scope-panic.hub-part-root > .hub-scope-onboarding-card.hub-part-root::before {
+
+    --hub-shadow-skins-deadhand-2: 0 3px 0 var(--hub-danger);
+  }
+}
+
+.hub-exp-horizon {
+  .hub-scope-panic.hub-part-root > .hub-scope-onboarding-card.hub-part-root::before {
+
+    --hub-shadow-skins-deadhand-3: 0 0 12px color-mix(in srgb, var(--hub-danger) 45%, transparent);
+  }
+}
+
+.hub-exp-pixel {
+  .hub-scope-panic.hub-part-root > .hub-scope-onboarding-card.hub-part-root::before {
+
+    --hub-shadow-skins-deadhand-4: 0 var(--hub-px) 0 var(--hub-line-subtle);
+  }
+}

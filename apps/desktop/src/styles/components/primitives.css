@@ -357,8 +357,7 @@
   color: var(--hub-text-primary);
   font: var(--hub-type-body);
   box-shadow:
-    inset 0 -1px 0 0 var(--hub-check-border),
-    inset 0 0 0 1px var(--hub-field-border);
+    var(--hub-shadow-components-primitives-1);
   user-select: text;
   transition: background var(--hub-motion-control) var(--hub-ease-standard);
 }
@@ -374,8 +373,7 @@
 }
 .hub-scope-field.hub-part-root[data-invalid] .hub-part-control > :is(input, textarea, select):not(.hub-has-part) {
   box-shadow:
-    inset 0 -1px 0 0 var(--hub-danger),
-    inset 0 0 0 1px var(--hub-field-border);
+    var(--hub-shadow-components-primitives-2);
 }
 .hub-scope-field.hub-part-control > :is(input, textarea, select):not(.hub-has-part):disabled {
   opacity: 0.6;
@@ -414,8 +412,7 @@
   border-radius: var(--hub-radius-control);
   background: var(--hub-field-bg);
   box-shadow:
-    inset 0 -1px 0 0 var(--hub-check-border),
-    inset 0 0 0 1px var(--hub-field-border);
+    var(--hub-shadow-components-primitives-1);
   transition: background var(--hub-motion-control) var(--hub-ease-standard);
 }
 .hub-scope-text-field.hub-part-control:hover::before,
@@ -425,8 +422,7 @@
 .hub-scope-text-area.hub-part-control:hover::before {
   background: var(--hub-field-bg-hover);
   box-shadow:
-    inset 0 -1px 0 0 var(--hub-check-border),
-    inset 0 0 0 1px var(--hub-field-border-hover);
+    var(--hub-shadow-components-primitives-3);
 }
 .hub-scope-text-field.hub-part-control[data-invalid]::before,
 .hub-scope-secret-field.hub-part-control[data-invalid]::before,
@@ -434,8 +430,7 @@
 .hub-scope-number-field.hub-part-control[data-invalid]::before,
 .hub-scope-text-area.hub-part-control[data-invalid]::before {
   box-shadow:
-    inset 0 -1px 0 0 var(--hub-danger),
-    inset 0 0 0 1px var(--hub-danger);
+    var(--hub-shadow-components-primitives-4);
 }
 .hub-scope-text-field.hub-part-control[data-focus]::before,
 .hub-scope-secret-field.hub-part-control[data-focus]::before,
@@ -450,7 +445,7 @@
 .hub-scope-search-field.hub-part-control[data-invalid][data-focus]::before,
 .hub-scope-number-field.hub-part-control[data-invalid]:focus-within::before,
 .hub-scope-text-area.hub-part-control[data-invalid]:focus-within::before {
-  box-shadow: inset 0 0 0 2px var(--hub-danger);
+  box-shadow: var(--hub-shadow-components-primitives-5);
 }
 /* Sizes (6.11): one height per size class, from the component tokens a
    surface may set (onboarding sets roomier ones). */
@@ -609,7 +604,7 @@
   display: grid;
   place-items: center;
   border-radius: var(--hub-radius-xs);
-  box-shadow: inset 0 0 0 1px var(--hub-check-border);
+  box-shadow: var(--hub-shadow-components-primitives-6);
   color: var(--hub-check-on-fg);
   transition: background var(--hub-motion-control) var(--hub-ease-standard);
 }
@@ -624,7 +619,7 @@
   box-shadow: none;
 }
 .hub-scope-checkbox.hub-part-root[data-invalid] .hub-part-control {
-  box-shadow: inset 0 0 0 1px var(--hub-danger);
+  box-shadow: var(--hub-shadow-components-primitives-7);
 }
 .hub-scope-checkbox.hub-part-indicator path {
   stroke-dasharray: 20;
@@ -671,13 +666,13 @@
   block-size: var(--hub-space-4);
   margin-block-start: calc((1lh - var(--hub-space-4)) / 2);
   border-radius: var(--hub-radius-avatar);
-  box-shadow: inset 0 0 0 1px var(--hub-check-border);
+  box-shadow: var(--hub-shadow-components-primitives-6);
 }
 .hub-scope-radio-group.hub-part-item[data-state="checked"] .hub-part-item-control {
-  box-shadow: inset 0 0 0 5px var(--hub-check-on-bg), inset 0 0 0 1px var(--hub-check-on-bg);
+  box-shadow: var(--hub-shadow-components-primitives-8);
 }
 .hub-scope-radio-group.hub-part-root[data-invalid] .hub-part-item-control {
-  box-shadow: inset 0 0 0 1px var(--hub-danger);
+  box-shadow: var(--hub-shadow-components-primitives-7);
 }
 .hub-scope-radio-group.hub-part-item-label { color: var(--hub-text-primary); grid-column: 2; }
 /* A badge beside the label text ("Recommended") keeps a gap from it. */
@@ -708,7 +703,7 @@
   padding: var(--hub-space-3);
   border-radius: var(--hub-radius-lg);
   background: var(--hub-surface-raised);
-  box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+  box-shadow: var(--hub-shadow-components-primitives-9);
   cursor: pointer;
   transition: transform var(--hub-motion-micro) var(--hub-ease-standard);
 }
@@ -754,7 +749,7 @@
   inset: 0;
   z-index: var(--hub-layer-local-behind);
   border-radius: var(--hub-radius-lg);
-  box-shadow: inset 0 0 0 2px var(--hub-accent);
+  box-shadow: var(--hub-shadow-components-primitives-10);
   pointer-events: none;
 }
 .hub-scope-choice-cards.hub-part-message { color: var(--hub-danger-ink); }
@@ -833,7 +828,7 @@
   block-size: 20px;
   border-radius: var(--hub-radius-pill);
   background: var(--hub-switch-track);
-  box-shadow: inset 0 0 0 1px var(--hub-switch-edge);
+  box-shadow: var(--hub-shadow-components-primitives-11);
   transition: background var(--hub-motion-control) var(--hub-ease-standard);
 }
 .hub-scope-switch.hub-part-root[data-size="sm"] .hub-part-track { inline-size: 28px; block-size: 16px; }
@@ -851,7 +846,7 @@
   place-items: center;
   border-radius: var(--hub-radius-avatar);
   background: var(--hub-switch-thumb);
-  box-shadow: inset 0 0 0 1px var(--hub-switch-edge);
+  box-shadow: var(--hub-shadow-components-primitives-11);
   transition: transform var(--hub-motion-control) var(--hub-ease-settle), background var(--hub-motion-control) var(--hub-ease-standard);
 }
 .hub-scope-switch.hub-part-root[data-size="sm"] .hub-part-thumb { inline-size: 12px; block-size: 12px; }
@@ -1049,7 +1044,7 @@
 }
 .hub-scope-badge.hub-part-root[data-emphasis="outline"] {
   background: none;
-  box-shadow: inset 0 0 0 1px currentColor;
+  box-shadow: var(--hub-shadow-components-primitives-12);
   color: var(--hub-text-secondary);
 }
 .hub-scope-badge.hub-part-root[data-size="xs"] { block-size: 16px; }
@@ -1540,14 +1535,14 @@
   z-index: var(--hub-layer-local-raised);
   pointer-events: none;
   border-radius: var(--hub-radius-avatar);
-  box-shadow: 0 0 0 var(--hub-voice-speaking-width, 2px) var(--hub-voice-speaking, transparent);
+  box-shadow: var(--hub-shadow-components-primitives-13);
   opacity: 0;
   transition: opacity var(--hub-motion-micro) linear;
 }
 .hub-scope-avatar.hub-part-ring[data-state="on"] { opacity: 1; }
 .hub-scope-avatar.hub-part-ring[data-stage] {
   inset: -4px;
-  box-shadow: 0 0 0 var(--hub-voice-speaking-width-stage, 3px) var(--hub-voice-speaking, transparent);
+  box-shadow: var(--hub-shadow-components-primitives-14);
 }
 .hub-scope-avatar.hub-part-badge {
   position: absolute;
@@ -1575,7 +1570,7 @@
   block-size: max(8px, 28%);
   border-radius: var(--hub-radius-avatar);
   background: var(--hub-text-tertiary);
-  box-shadow: 0 0 0 2px var(--hub-avatar-presence-ring, var(--hub-surface-raised));
+  box-shadow: var(--hub-shadow-components-primitives-15);
   pointer-events: none;
 }
 .hub-scope-avatar.hub-part-presence[data-presence="online"] { background: var(--hub-positive); }
@@ -1617,7 +1612,7 @@
     forced-color-adjust: none;
     background: Canvas;
     color: HighlightText;
-    box-shadow: inset 0 0 0 1px CanvasText;
+    box-shadow: var(--hub-shadow-components-primitives-16);
   }
   .hub-scope-checkbox.hub-part-root:is([data-state="checked"], [data-state="indeterminate"]) .hub-part-control {
     background: Highlight;
@@ -1625,7 +1620,7 @@
   }
   .hub-scope-radio-group.hub-part-item[data-state="checked"] .hub-part-item-control {
     background: Highlight;
-    box-shadow: inset 0 0 0 4px Canvas, inset 0 0 0 5px Highlight;
+    box-shadow: var(--hub-shadow-components-primitives-17);
   }
   .hub-scope-choice-cards.hub-part-item,
   .hub-scope-segmented.hub-part-root {
@@ -1642,7 +1637,7 @@
   .hub-scope-meter.hub-part-track {
     forced-color-adjust: none;
     background: Canvas;
-    box-shadow: inset 0 0 0 1px CanvasText;
+    box-shadow: var(--hub-shadow-components-primitives-16);
   }
   .hub-scope-slider.hub-part-range,
   .hub-scope-progress.hub-part-range,

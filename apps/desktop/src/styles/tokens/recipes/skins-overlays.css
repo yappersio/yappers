@@ -1,0 +1,9 @@
+/* Scoped recipes consumed by styles/skins/overlays.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+.hub-exp-pixel {
+
+  .hub-scope-toast.hub-part-root,
+  .hub-scope-sheet.hub-part-content[data-presentation="overlay"] {
+    --hub-shadow-skins-overlays-1: 0 0 0 var(--hub-px) var(--hub-text-primary),
+      0 calc(var(--hub-px) * 2) 0 var(--hub-px) var(--hub-line-strong);
+  }
+}

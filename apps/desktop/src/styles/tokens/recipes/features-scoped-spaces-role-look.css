@@ -1,0 +1,21 @@
+/* Scoped recipes consumed by features/scopedSpaces/roleLook.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+  .hub-scope-role-preview.hub-part-sample {
+    --hub-shadow-features-scoped-spaces-role-look-1: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+  .hub-scope-role-color.hub-part-swatch-fill {
+    --hub-shadow-features-scoped-spaces-role-look-2: inset 0 0 0 1px var(--hub-line-default);
+  }
+  .hub-scope-role-color.hub-part-swatch[data-state="checked"] {
+    --hub-shadow-features-scoped-spaces-role-look-3: 0 0 0 var(--hub-space-0-5) var(--hub-accent);
+  }
+  .hub-scope-role-color.hub-part-chip {
+    --hub-shadow-features-scoped-spaces-role-look-2: inset 0 0 0 1px var(--hub-line-default);
+  }
+  .hub-scope-icon-field.hub-part-preview {
+    --hub-shadow-features-scoped-spaces-role-look-1: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+  @media (forced-colors: active) {
+    .hub-scope-role-color.hub-part-swatch[data-state="checked"] {
+        --hub-shadow-features-scoped-spaces-role-look-4: 0 0 0 2px Highlight;
+    }
+  }

@@ -62,7 +62,7 @@
 
   .hub-scope-activity-traffic[data-look="lens"] .hub-part-pulse {
     transform: translateX(calc(8px + var(--traffic-slot, 0) * 28px));
-    animation: hub-lens-index-in 360ms var(--hub-ease-settle) 1 both;
+    animation: hub-lens-index-in var(--hub-motion-fixed-360) var(--hub-ease-settle) 1 both;
   }
 }
 
@@ -102,7 +102,7 @@
     background: var(--pixel-go);
     offset-path: path("M 24 20 H 80 V 28 H 160 V 20 H 216");
     offset-rotate: 0deg;
-    animation: hub-pairing-travel 640ms steps(8, jump-none) 1;
+    animation: hub-pairing-travel var(--hub-motion-fixed-640) steps(8, jump-none) 1;
   }
 
   .hub-scope-activity-traffic[data-look="pixel"] .hub-part-wire {
@@ -139,7 +139,7 @@
     border-radius: 0;
     background: var(--hub-accent-strong);
     transform-origin: left;
-    animation: hub-relay-tick-in 240ms linear 1 both;
+    animation: hub-relay-tick-in var(--hub-motion-fixed-240) linear 1 both;
   }
 }
 

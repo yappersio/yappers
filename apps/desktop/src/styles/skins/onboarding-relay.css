@@ -21,7 +21,7 @@
   /* ---- the strip: black, the slash mark, "HUB" ---- */
   .hub-scope-shell.hub-part-window-strip[data-pre-product] {
     background: var(--hub-bg-window);
-    box-shadow: inset 0 calc(-1 * var(--hub-line-width)) 0 var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-onboarding-relay-1);
   }
 
   /* ---- the composition: the panel's column, the poster's column ---- */
@@ -116,7 +116,7 @@
 
     &:focus-visible {
       border-color: var(--hub-accent);
-      box-shadow: inset 0 0 0 1px var(--hub-accent);
+      box-shadow: var(--hub-shadow-skins-onboarding-relay-2);
     }
     &[data-invalid] {
       border-color: var(--hub-danger);
@@ -139,7 +139,7 @@
   }
 
   .hub-scope-onboarding.hub-part-choice[data-kind="create"] {
-    box-shadow: inset 3px 0 0 var(--hub-accent);
+    box-shadow: var(--hub-shadow-skins-onboarding-relay-3);
   }
 
   .hub-scope-onboarding.hub-part-choice-icon {
@@ -159,7 +159,7 @@
   .hub-scope-onboarding.hub-part-word-cell {
     border-radius: 0;
     background: var(--hub-surface-sunken);
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-onboarding-relay-4);
   }
 
   .hub-scope-onboarding.hub-part-word-index {
@@ -169,7 +169,7 @@
   .hub-scope-onboarding.hub-part-profile-preview {
     border-radius: 0;
     background: var(--hub-surface-sunken);
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-onboarding-relay-4);
   }
 
   /* ---- the pairing motif: two doors on a line, a lime packet crossing, a hazard strip ---- */

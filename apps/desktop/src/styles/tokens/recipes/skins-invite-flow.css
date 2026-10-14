@@ -1,0 +1,17 @@
+/* Scoped recipes consumed by styles/skins/invite-flow.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-sky {
+
+  .hub-scope-invite-flow.hub-part-motif > i {
+
+    --hub-shadow-skins-invite-flow-1: 0 0 0 2px var(--hub-accent), var(--hub-shadow-raised);
+  }
+}
+
+.hub-exp-horizon {
+
+  .hub-scope-invite-flow.hub-part-motif > i {
+
+    --hub-shadow-skins-invite-flow-2: var(--hub-rim), 0 0 12px var(--hub-accent-soft);
+  }
+}
