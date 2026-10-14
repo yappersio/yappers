@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Yappers self-host: one relay (n0's iroh-relay), one mailbox (hub-mailbox) and, with
-# --with-pkarr, one pkarr server (n0's iroh-dns-server) on one Debian 12/13 or Ubuntu
-# 22.04/24.04 host, x86_64 or aarch64. Re-run it to upgrade: it keeps endpoint.key, the stores
-# and the options of the last run. See deploy/selfhost/README.md.
+# Yappers self-host: one relay (iroh-relay), one mailbox (hub-mailbox) and, with --with-pkarr,
+# one pkarr server (iroh-dns-server) on one Debian 12/13 or Ubuntu 22.04/24.04 host, x86_64 or
+# aarch64, all three from one Yappers release. Re-run it to upgrade: it keeps endpoint.key, the
+# stores and the options of the last run. See deploy/selfhost/README.md.
 #
 #   curl -fsSL https://raw.githubusercontent.com/yappersio/yappers/main/deploy/selfhost/install.sh \
 #     | sudo bash -s -- --domain relay.example.org --email you@example.org
@@ -12,18 +12,11 @@
 set -Eeuo pipefail
 umask 022
 
-# -- Pinned versions --------------------------------------------------------------------------
+# -- Release ----------------------------------------------------------------------------------
 
-# n0's relay and pkarr server, from https://github.com/n0-computer/iroh/releases. The checksums
-# are of the release archives `<name>-v<version>-<arch>-unknown-linux-musl.tar.gz`; the release
-# workflow checks them against n0's release (see README.md, "Maintainers").
-IROH_VERSION="1.3.0"
-IROH_RELAY_SHA256_X86_64=""
-IROH_RELAY_SHA256_AARCH64=""
-IROH_DNS_SERVER_SHA256_X86_64=""
-IROH_DNS_SERVER_SHA256_AARCH64=""
-
-# Where hub-mailbox comes from: the latest release of this repository, or --version.
+# Where the binaries come from: the latest release of this repository, or --version. Each
+# release carries hub-mailbox, iroh-relay and iroh-dns-server for Linux x86_64 and aarch64, built
+# by its release workflow (which pins the relay's version), and SHA256SUMS over its files.
 RELEASES_REPO="${YAPPERS_RELEASES_REPO:-yappersio/yappers}"
 
 # -- Layout -----------------------------------------------------------------------------------
@@ -106,7 +99,7 @@ Installs or upgrades a Yappers relay and mailbox on this server.
   --with-pkarr           Also run a pkarr server for address lookup on TCP 8443.
   --no-pkarr             Stop running the pkarr server.
   --mailbox-budget SIZE  The mailbox queue's disk budget, such as 40G or 500M (max 64G).
-  --version TAG          Install hub-mailbox from this release instead of the latest.
+  --version TAG          Install from this Yappers release instead of the latest.
   --yes                  Do not ask before changing anything.
   -h, --help             Show this help.
 
@@ -658,43 +651,7 @@ sha256_of() {
 
 # -- Binaries ---------------------------------------------------------------------------------
 
-# Installs n0's NAME (iroh-relay or iroh-dns-server) at the pinned version, its archive checked
-# against PINNED.
-install_iroh_binary() {
-    local name=$1 pinned=$2 target archive url dir="$OPT_DIR/iroh/$IROH_VERSION"
-    target="$ARCH-unknown-linux-musl"
-    [[ -x $dir/$name ]] && return 0
-    [[ -n $pinned ]] || die "this installer pins no checksum for $name $IROH_VERSION ($ARCH), so it
-       will not install it. Use an installer from a published Yappers release."
-    archive="$name-v$IROH_VERSION-$target.tar.gz"
-    url="https://github.com/n0-computer/iroh/releases/download/v$IROH_VERSION/$archive"
-    say "Downloading $name $IROH_VERSION"
-    fetch "$url" "$WORK_DIR/$archive"
-    if [[ $(sha256_of "$WORK_DIR/$archive") != "$pinned" ]]; then
-        die "$archive does not match its pinned checksum; nothing was installed"
-    fi
-    mkdir -p "$WORK_DIR/$name"
-    tar -xzf "$WORK_DIR/$archive" -C "$WORK_DIR/$name"
-    [[ -f $WORK_DIR/$name/$name ]] || die "$archive holds no $name"
-    install -D -m 0755 -o root -g root "$WORK_DIR/$name/$name" "$dir/$name"
-}
-
-install_iroh() {
-    local relay_pin dns_pin
-    if [[ $ARCH == x86_64 ]]; then
-        relay_pin=$IROH_RELAY_SHA256_X86_64
-        dns_pin=$IROH_DNS_SERVER_SHA256_X86_64
-    else
-        relay_pin=$IROH_RELAY_SHA256_AARCH64
-        dns_pin=$IROH_DNS_SERVER_SHA256_AARCH64
-    fi
-    install_iroh_binary iroh-relay "$relay_pin"
-    [[ $WITH_PKARR == 1 ]] && install_iroh_binary iroh-dns-server "$dns_pin"
-    ln -sfn "$IROH_VERSION" "$OPT_DIR/iroh/current.new"
-    mv -Tf "$OPT_DIR/iroh/current.new" "$OPT_DIR/iroh/current"
-}
-
-# The release tag to install hub-mailbox from: --version, else the latest published release.
+# The release tag to install from: --version, else the latest published release.
 release_tag() {
     local url
     if [[ -n $OPT_VERSION ]]; then
@@ -720,26 +677,29 @@ release_file() {
     printf '%s\n' "$WORK_DIR/$name"
 }
 
-MAILBOX_TAG=""
+RELEASE_TAG=""
+RELEASE_DIR=""
 MAILBOX_PREVIOUS=""
 MAILBOX_UNIT_FILE=""
 MAILBOX_POLICY_EXAMPLE=""
 
-install_mailbox() {
-    local tag binary dir
-    tag=$(release_tag)
-    [[ $tag =~ ^v[0-9A-Za-z.+-]+$ ]] || die "'$tag' is no release tag such as v0.1.0"
-    MAILBOX_TAG=$tag
-    say "Fetching hub-mailbox $tag"
-    fetch "https://github.com/$RELEASES_REPO/releases/download/$tag/SHA256SUMS" \
+# Installs the release's binaries this server runs into /opt/yappers/releases/<tag>, each
+# checked against the release's SHA256SUMS, with the mailbox's unit and example policy.
+install_release() {
+    local name binary names=(hub-mailbox iroh-relay)
+    [[ $WITH_PKARR == 1 ]] && names+=(iroh-dns-server)
+    RELEASE_DIR="$OPT_DIR/releases/$RELEASE_TAG"
+    say "Fetching Yappers $RELEASE_TAG for $ARCH"
+    fetch "https://github.com/$RELEASES_REPO/releases/download/$RELEASE_TAG/SHA256SUMS" \
         "$WORK_DIR/SHA256SUMS"
-    MAILBOX_UNIT_FILE=$(release_file "$tag" hub-mailbox.service)
-    MAILBOX_POLICY_EXAMPLE=$(release_file "$tag" hub-mailbox.example.toml)
-    dir="$OPT_DIR/releases/$tag"
-    if [[ ! -x $dir/hub-mailbox ]]; then
-        binary=$(release_file "$tag" "hub-mailbox-linux-$ARCH")
-        install -D -m 0755 -o root -g root "$binary" "$dir/hub-mailbox"
-    fi
+    MAILBOX_UNIT_FILE=$(release_file "$RELEASE_TAG" hub-mailbox.service)
+    MAILBOX_POLICY_EXAMPLE=$(release_file "$RELEASE_TAG" hub-mailbox.example.toml)
+    for name in "${names[@]}"; do
+        if [[ ! -x $RELEASE_DIR/$name ]]; then
+            binary=$(release_file "$RELEASE_TAG" "$name-linux-$ARCH")
+            install -D -m 0755 -o root -g root "$binary" "$RELEASE_DIR/$name"
+        fi
+    done
     MAILBOX_PREVIOUS=$(readlink "$OPT_DIR/current" 2>/dev/null || true)
 }
 
@@ -767,7 +727,7 @@ Wants=network-online.target
 Type=simple
 User=$RELAY_USER
 Group=$RELAY_USER
-ExecStart=$OPT_DIR/iroh/current/iroh-relay --config-path $RELAY_CONF
+ExecStart=$RELEASE_DIR/iroh-relay --config-path $RELAY_CONF
 Environment=RUST_LOG=info
 Restart=always
 RestartSec=5s
@@ -851,7 +811,7 @@ Wants=network-online.target
 Type=simple
 User=$PKARR_USER
 Group=$PKARR_USER
-ExecStart=$OPT_DIR/iroh/current/iroh-dns-server --config $PKARR_CONF
+ExecStart=$RELEASE_DIR/iroh-dns-server --config $PKARR_CONF
 Environment=RUST_LOG=info
 Environment=IROH_DNS_DATA_DIR=$PKARR_DATA
 Restart=always
@@ -1040,9 +1000,7 @@ mailbox_ready() {
 }
 
 start_relay() {
-    local restart=""
-    [[ -n ${IROH_UPGRADED:-} ]] && restart=restart
-    start_unit "$RELAY_UNIT" "$restart"
+    start_unit "$RELAY_UNIT"
     say "Waiting for the relay's certificate and HTTPS (up to 3 minutes)"
     if ! wait_for 180 relay_healthy; then
         journalctl -u "$RELAY_UNIT" -n 30 --no-pager >&2 || true
@@ -1054,9 +1012,7 @@ start_relay() {
 }
 
 start_pkarr() {
-    local restart=""
-    [[ -n ${IROH_UPGRADED:-} ]] && restart=restart
-    start_unit "$PKARR_UNIT" "$restart"
+    start_unit "$PKARR_UNIT"
     if ! wait_for 60 pkarr_healthy; then
         journalctl -u "$PKARR_UNIT" -n 30 --no-pager >&2 || true
         die "the pkarr server does not answer on https://$DOMAIN:$PKARR_PORT"
@@ -1067,7 +1023,7 @@ start_pkarr() {
 # v1) puts the previous release back, so the mailbox keeps running, and says what to do; the
 # data is never touched.
 start_mailbox() {
-    local target="releases/$MAILBOX_TAG" restart=""
+    local target="releases/$RELEASE_TAG" restart=""
     [[ $MAILBOX_PREVIOUS != "$target" ]] && restart=restart
     switch_mailbox "$target"
     start_unit "$MAILBOX_UNIT" "$restart"
@@ -1081,7 +1037,7 @@ start_mailbox() {
             systemctl restart "$MAILBOX_UNIT" || true
             note "The mailbox keeps running on ${MAILBOX_PREVIOUS#releases/}."
         fi
-        die "hub-mailbox $MAILBOX_TAG cannot open the mailbox store of the previous release
+        die "hub-mailbox $RELEASE_TAG cannot open the mailbox store of the previous release
        (there are no store migrations before v1). To upgrade, give up the queued messages:
          systemctl stop $MAILBOX_UNIT
          mv $MAILBOX_DATA/mailbox.redb $MAILBOX_DATA/mailbox.redb.old
@@ -1090,6 +1046,18 @@ start_mailbox() {
     fi
     journalctl -u "$MAILBOX_UNIT" -n 30 --no-pager >&2 || true
     die "the mailbox is not ready (http://$MAILBOX_HEALTH/health/ready)"
+}
+
+# Removes the binaries of releases older than the one before this one; the mailbox may go back
+# to the one before (see start_mailbox). Binaries only: no data lives there.
+prune_releases() {
+    local dir name keep_previous=${MAILBOX_PREVIOUS#releases/}
+    for dir in "$OPT_DIR"/releases/*/; do
+        [[ -d $dir ]] || continue
+        name=$(basename "$dir")
+        [[ $name == "$RELEASE_TAG" || $name == "$keep_previous" ]] && continue
+        rm -rf -- "${dir%/}"
+    done
 }
 
 save_state() {
@@ -1140,10 +1108,14 @@ main() {
     check_ports
     check_disk
 
-    say "About to set up on $DOMAIN:"
-    note "relay (iroh-relay $IROH_VERSION): TCP 80, 443 and UDP $QUIC_PORT"
+    RELEASE_TAG=$(release_tag)
+    [[ $RELEASE_TAG =~ ^v[0-9A-Za-z.+-]+$ ]] ||
+        die "'$RELEASE_TAG' is no release tag such as v0.1.0"
+
+    say "About to set up Yappers $RELEASE_TAG on $DOMAIN:"
+    note "relay (iroh-relay): TCP 80, 443 and UDP $QUIC_PORT"
     note "mailbox (hub-mailbox): UDP $MAILBOX_PORT, budget $(format_size "$MAILBOX_BUDGET")"
-    [[ $WITH_PKARR == 1 ]] && note "pkarr server (iroh-dns-server $IROH_VERSION): TCP $PKARR_PORT"
+    [[ $WITH_PKARR == 1 ]] && note "pkarr server (iroh-dns-server): TCP $PKARR_PORT"
     if [[ $TLS_MODE == acme ]]; then
         note "TLS: the relay gets its Let's Encrypt certificate itself"
     else
@@ -1153,11 +1125,7 @@ main() {
     confirm "Go ahead?" || die "nothing was changed"
 
     prepare_accounts
-    local iroh_before
-    iroh_before=$(readlink "$OPT_DIR/iroh/current" 2>/dev/null || true)
-    install_iroh
-    [[ $iroh_before != "$IROH_VERSION" ]] && IROH_UPGRADED=1
-    install_mailbox
+    install_release
     save_state
     write_relay
     write_mailbox
@@ -1174,6 +1142,7 @@ main() {
     start_relay
     [[ $WITH_PKARR == 1 ]] && start_pkarr
     start_mailbox
+    prune_releases
     print_result
 }
 

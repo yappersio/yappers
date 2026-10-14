@@ -32,8 +32,9 @@ to have a contact address. Other options: `--with-pkarr` (an address lookup serv
 `--yes` to skip the question before it changes anything. `install.sh --help` lists them.
 
 The installer checks the system, that the name points at this server and that the ports are
-free; downloads `iroh-relay` (n0's release, pinned, checksum checked) and `hub-mailbox` (this
-repository's latest release, checked against its `SHA256SUMS`); gets a Let's Encrypt
+free; downloads `iroh-relay`, `hub-mailbox` and, with `--with-pkarr`, `iroh-dns-server` from
+this repository's latest release (or `--version`), each checked against its `SHA256SUMS`, and
+keeps the release before for the mailbox to fall back to; gets a Let's Encrypt
 certificate and keeps it renewed; writes the configuration to `/etc/yappers` and hardened
 systemd services (`yappers-relay`, `yappers-mailbox`, `yappers-pkarr`); and checks that they
 answer. At the end it prints the relay URL, the mailbox route and one **server link**:
@@ -78,7 +79,8 @@ previous store (there are no store migrations before v1) is not switched to: the
 running on the old release, and the installer tells you to move `mailbox.redb` aside (keeping
 `endpoint.key` and `service.mode`) if you want the upgrade; queued messages are lost then,
 devices register again by themselves, and senders resend what they still hold. The installer
-never deletes data itself.
+never deletes data itself; of the binaries in `/opt/yappers/releases` it keeps the running
+release and the one before.
 
 ## Back up
 
@@ -116,22 +118,13 @@ long-term use, use your own domain.
 
 ## Maintainers
 
-`install.sh` pins `IROH_VERSION` and the SHA-256 of n0's release archives
-`iroh-relay-v<version>-<arch>-unknown-linux-musl.tar.gz` and
-`iroh-dns-server-v<version>-<arch>-unknown-linux-musl.tar.gz` for x86_64 and aarch64; with an
-empty pin it refuses to install. After changing the version, fill the pins with:
-
-```bash
-v=1.3.0
-base=https://github.com/n0-computer/iroh/releases/download/v$v
-for name in iroh-relay iroh-dns-server; do for arch in x86_64 aarch64; do
-  printf '%s %s ' "$name" "$arch"
-  curl -fsSL "$base/$name-v$v-$arch-unknown-linux-musl.tar.gz" | sha256sum
-done; done
-```
-
-The release workflow checks the pins against n0's release on every tag. Its release carries
-`hub-mailbox-linux-x86_64`, `hub-mailbox-linux-aarch64`, `hub-mailbox.service` (this
-repository's `deploy/systemd/hub-mailbox.service`), `hub-mailbox.example.toml`
-(`deploy/hub-mailbox/config.example.toml`) and `SHA256SUMS` over every asset, which the
-installer reads.
+Every release of this repository carries the three server binaries for Linux x86_64 and aarch64,
+built by `.github/workflows/release.yml` on Ubuntu 22.04 (glibc 2.35) runners:
+`hub-mailbox-linux-<arch>` from the tagged source, and `iroh-relay-linux-<arch>` and
+`iroh-dns-server-linux-<arch>` with `cargo install --locked` at `IROH_SERVERS_VERSION`, the one
+place their version is pinned. The workflow refuses a value other than the app's `iroh-relay`
+in `Cargo.lock`, so a new iroh brings its relay along. Each binary has a `.sha256` file;
+`hub-mailbox.service` (`deploy/systemd/hub-mailbox.service`), `hub-mailbox.example.toml`
+(`deploy/hub-mailbox/config.example.toml`) and `SHA256SUMS` over every file but `latest.json`
+go with them. The installer fetches everything from one release and checks it against that
+`SHA256SUMS`.
