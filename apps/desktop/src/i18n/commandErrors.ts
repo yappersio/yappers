@@ -17,7 +17,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["root_seed_mismatch", "These recovery words belong to another account. Use this account's words.", "Bu kurtarma sözcükleri başka bir hesaba ait. Bu hesabın sözcüklerini kullanın."],
   ["backup_not_pending", "There is no backup to finish. Refresh the account view.", "Tamamlanacak yedek yok. Hesap görünümünü yenileyin."],
   ["backup_input_invalid backup_verification_failed", "The backup check did not match. Check the numbered words and try again.", "Yedek doğrulaması eşleşmedi. Numaralı sözcükleri kontrol edip yeniden deneyin."],
-  ["account_export_waiting_unlock app_locked", "Yappers is locked. Unlock it, then try again.", "Yappers kilitli. Kilidini açıp yeniden deneyin."],
+  ["app_locked", "Yappers is locked. Unlock it, then try again.", "Yappers kilitli. Kilidini açıp yeniden deneyin."],
   ["account_export_stale account_import_selection_changed", "The account or backup changed. Refresh the view and choose the backup again.", "Hesap veya yedek değişti. Görünümü yenileyip yedeği yeniden seçin."],
   ["account_export_root_unavailable device_admin_required", "This needs account-admin access. Enable it in Devices or use an admin device.", "Bu işlem hesap yöneticisi erişimi gerektiriyor. Cihazlar'dan etkinleştirin veya yönetici cihazı kullanın."],
   ["account_export_protected_path", "The backup cannot go in Yappers' data folder. Choose another folder.", "Yedek Yappers'ın veri klasörüne kaydedilemez. Başka bir klasör seçin."],
@@ -245,7 +245,8 @@ export const unclassifiedCommandCodes: ReadonlySet<string> = new Set([
   "space_attachment_staging_unavailable", "dm_attachment_invalid_input", "dm_attachment_internal", "dm_attachment_storage_unavailable",
   "dm_call_unavailable", "app_password_failed", "deadhand_failed", "mailbox_settings_unavailable", "relay_settings_unavailable",
   "presence_settings_unavailable", "screen_share_sound_unavailable", "screen_share_settings_unavailable", "screen_share_capture_failed",
-  "account_export_write_failed", "account_export_authority", "account_export_unlock_unavailable", "account_export_preferences_invalid",
+  // Export's "waiting unlock" also covers a throttled/wrong root password and a failed clock read.
+  "account_export_waiting_unlock", "account_export_write_failed", "account_export_authority", "account_export_unlock_unavailable", "account_export_preferences_invalid",
   "account_export_preferences_unavailable", "account_import_failed", "backup_buddy_failed", "backup_status_unavailable",
   "link_image_unavailable", "update_invalid", "update_installer", "update_install_permission", "update_internal",
   "invalid_account_id", "invalid_request_id", "invalid_delivery_id", "invalid_archive_sequence", "invalid_device_id",

@@ -45,10 +45,11 @@ describe("EN/TR command error presentation", () => {
   });
 
   it("does not infer permission loss, successful rollback or an ended call from broad failures", () => {
-    for (const code of ["scoped_rejected", "dm_call_unavailable", "account_export_write_failed", "deadhand_failed"]) {
+    for (const code of ["scoped_rejected", "dm_call_unavailable", "account_export_write_failed", "account_export_waiting_unlock", "deadhand_failed"]) {
       expect(presentCommandError("en", code).detailCode).toBe(code);
       expect(commandErrorMessage("en", code)).not.toMatch(/permission|Nothing.*changed|unchanged|ended/);
     }
+    expect(commandErrorMessage("en", "account_export_waiting_unlock")).not.toContain("is locked");
     expect(commandErrorMessage("en", "dm_call_invalid_id")).not.toContain("ended");
     expect(commandErrorMessage("en", "scoped_not_member")).not.toContain("You are");
   });
