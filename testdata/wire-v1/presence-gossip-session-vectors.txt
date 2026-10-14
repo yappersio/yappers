@@ -1,4 +1,4 @@
-# P-PRESENCE-SCALE scoped session frames: independently assembled Postcard. The
+# Presence gossip scoped session frames: independently assembled Postcard. The
 # Space topic and channel topic are those of room-scoped-session-vectors.txt.
 # presence_push carries state.signed of presence-state-vectors.txt at round 3;
 # presence_ihave and presence_graft name the gossip id 0x11 x32 at round 2;

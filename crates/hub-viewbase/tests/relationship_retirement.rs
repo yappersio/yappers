@@ -781,7 +781,7 @@ fn retirement_of_a_rejected_relationship_head_stays_rejected() {
 }
 
 #[test]
-fn retirement_maps_survive_build_and_checkpoint_without_changing_legacy_bytes() {
+fn retirement_maps_survive_build_and_checkpoint_without_changing_checkpoint_bytes() {
     let local = Actor::new(10);
     let peer = Actor::new(30);
     let (request, accepted, removed) = friendship(&local, &peer);

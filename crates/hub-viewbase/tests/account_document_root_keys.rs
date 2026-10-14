@@ -6,7 +6,7 @@ use hub_viewbase::{
 };
 
 #[test]
-fn current_account_document_reader_rejects_unknown_dock_folder_keys() {
+fn account_document_reader_rejects_unknown_root_keys() {
     for generation in [1, 2] {
         let descriptor = AccountDocumentDescriptor::account_core_generation(
             AccountId::from_bytes([91; 32]),

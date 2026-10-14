@@ -284,7 +284,7 @@ fn unknown_voice_state_flag_bits_are_kept_and_ignored() {
 }
 
 #[test]
-fn voice_state_ext_round_trips_and_an_old_shape_reads_capacity_as_zero() {
+fn voice_state_ext_round_trips_and_a_bare_state_reads_capacity_as_zero() {
     // A state without a region is a mesh-only build: no features, capacity
     // 0, not forwarding.
     let old = decode_canonical_body::<VoiceStateUnsigned>(&vector("state.unsigned")).unwrap();

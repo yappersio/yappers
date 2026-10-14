@@ -274,7 +274,7 @@ fn body_with_a_reply_trails_the_reference_after_the_payload() {
 /// the exact bytes it had before replies existed, so every stored message
 /// still decodes, and re-encodes, unchanged.
 #[test]
-fn body_without_a_reply_is_the_pre_reply_payload_byte_for_byte() {
+fn body_without_a_reply_is_its_bare_payload_byte_for_byte() {
     for name in ["text_only", "attachment_only", "both", "maximum"] {
         let raw = vector(&format!("payload.{name}"));
         let body = ChannelMessageBody::decode(&raw).unwrap();
