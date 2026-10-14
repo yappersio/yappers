@@ -142,9 +142,9 @@ pub struct ScopedJoinPreviewLink {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopedJoinLinkKind {
-    /// A `hubinvite1:` link, which joins at once.
+    /// A `yapinvite1:` link, which joins at once.
     Invite,
-    /// A `hubjoin1:` link, which asks to join under the Space's policy.
+    /// A `yapjoin1:` link, which asks to join under the Space's policy.
     Join,
 }
 

@@ -32,10 +32,10 @@ function lab() {
   add("aiko", 384, "The route map: https://images.example.com/kamakura-route.png");
   add("kenji", 380, "For the train https://www.youtube.com/watch?v=dQw4w9WgXcQ");
   add("sofia", 376, "Harbour timelapse https://media.example.com/harbour-timelapse.mp4");
-  add("mert", 372, "Our other crew: hubinvite1:OPENkamakuratrip0001AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
-  add("elif", 368, "hubjoin1:MEMBERtokyo0002BBBB");
-  add("elif", 367, "Older links, for the states: hubinvite1:EXPIREDnightowls03CCCC hubinvite1:REVOKEDbookclub04DDDD hubinvite1:NOTFORYOU05EEEE");
-  add("kenji", 360, "hubinvite1:UNREACHABLEfilmclub06FFFF");
+  add("mert", 372, "Our other crew: yapinvite1:OPENkamakuratrip0001AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+  add("elif", 368, "yapjoin1:MEMBERtokyo0002BBBB");
+  add("elif", 367, "Older links, for the states: yapinvite1:EXPIREDnightowls03CCCC yapinvite1:REVOKEDbookclub04DDDD yapinvite1:NOTFORYOU05EEEE");
+  add("kenji", 360, "yapinvite1:UNREACHABLEfilmclub06FFFF");
   add("noah", 350, "@Deniz can you check the booking? and @Aiko Tanaka too");
   const mine = add("deniz", 340, "Booked for 7, under Tanaka");
   add("aiko", 336, "Thanks! Seven works for everyone", { replyTo: mine });
@@ -67,8 +67,8 @@ export const MESSAGE_LAB_DM = {
     ["out", 58, "Nice. And code: `npm run dev`\n```sh\ncargo check --workspace\n```"],
     ["in", 56, "> quoted line\nand my answer under it"],
     ["out", 54, "Here is the map https://images.example.com/kamakura-route.png"],
-    ["in", 52, "hubinvite1:OPENkamakuratrip0001AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
-    ["in", 50, "and a lot of others: hubjoin1:MEMBERtokyo0002BBBB hubinvite1:EXPIREDnightowls03CCCC"],
+    ["in", 52, "yapinvite1:OPENkamakuratrip0001AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
+    ["in", 50, "and a lot of others: yapjoin1:MEMBERtokyo0002BBBB yapinvite1:EXPIREDnightowls03CCCC"],
     ["out", 48, "Got it, thanks"],
     ["in", 46, "@Deniz did you see the timetable? https://timetable.example.com/shonan", null, null],
     ["out", 44, "Yes, checking it now", null, 7],

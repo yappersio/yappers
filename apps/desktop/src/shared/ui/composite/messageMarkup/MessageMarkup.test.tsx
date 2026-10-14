@@ -13,7 +13,7 @@ import type { TextAtom } from "./markupTypes";
 
 const parser = createMarkupParser({
   findAtoms(text): TextAtom[] {
-    const found = /hubinvite1:[A-Za-z0-9_-]+/u.exec(text);
+    const found = /yapinvite1:[A-Za-z0-9_-]+/u.exec(text);
     if (found === null) return [];
     return [{ start: found.index, end: found.index + found[0].length, tag: "invite" }];
   },
@@ -235,7 +235,7 @@ describe("MessageMarkup trailing content", () => {
 
 describe("MessageMarkup atoms", () => {
   it("draws an atom by its owner's rule, and as text without one", () => {
-    const text = "join hubinvite1:AB_CD";
+    const text = "join yapinvite1:AB_CD";
     const chip = render(text, {
       renderAtom: (atom) => (
         <i data-scope="probe" data-part="chip">
@@ -248,14 +248,14 @@ describe("MessageMarkup atoms", () => {
   });
 
   it("finds the atoms of a message and tells whether it is one alone", () => {
-    const invites = collectAtoms(parser.parse("x hubinvite1:AAA"), "invite");
-    expect(invites.map((atom) => atom.text)).toEqual(["hubinvite1:AAA"]);
-    expect(collectAtoms(parser.parse("x hubinvite1:AAA"), "join")).toEqual([]);
-    expect(collectAtoms(parser.parse("||hubinvite1:AAA||"), "invite")).toEqual([]);
-    expect(isOnlyAtom(parser.parse("hubinvite1:AAA"), "invite")).toBe(true);
-    expect(isOnlyAtom(parser.parse("  hubinvite1:AAA  \n"), "invite")).toBe(true);
-    expect(isOnlyAtom(parser.parse("look hubinvite1:AAA"), "invite")).toBe(false);
-    expect(isOnlyAtom(parser.parse("hubinvite1:AAA"), "join")).toBe(false);
+    const invites = collectAtoms(parser.parse("x yapinvite1:AAA"), "invite");
+    expect(invites.map((atom) => atom.text)).toEqual(["yapinvite1:AAA"]);
+    expect(collectAtoms(parser.parse("x yapinvite1:AAA"), "join")).toEqual([]);
+    expect(collectAtoms(parser.parse("||yapinvite1:AAA||"), "invite")).toEqual([]);
+    expect(isOnlyAtom(parser.parse("yapinvite1:AAA"), "invite")).toBe(true);
+    expect(isOnlyAtom(parser.parse("  yapinvite1:AAA  \n"), "invite")).toBe(true);
+    expect(isOnlyAtom(parser.parse("look yapinvite1:AAA"), "invite")).toBe(false);
+    expect(isOnlyAtom(parser.parse("yapinvite1:AAA"), "join")).toBe(false);
     expect(isOnlyAtom(parser.parse(""), "invite")).toBe(false);
   });
 });

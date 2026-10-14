@@ -102,7 +102,7 @@ fn delivery_path(
         } else {
             "own_device_offline"
         }
-    } else if joined_after.is_some() {
+    } else if joined_after.is_some() && ran_throughout {
         "history_backfill"
     } else if !ledger.online_at(device, from) {
         if item.kind == "dm" {
@@ -652,9 +652,10 @@ pub fn build(input: &ReportInput<'_>) -> (bool, Value, String) {
     );
     let _ = writeln!(
         md,
-        "Network: `{}`, mailbox: `{}`. Items sent: {} of {} planned. Convergence: {} after {} rounds. Hard findings: **{hard}**, soft: {}.\n",
+        "Network: `{}`, mailbox: `{}`, pkarr: `{}`. Items sent: {} of {} planned. Convergence: {} after {} rounds. Hard findings: **{hard}**, soft: {}.\n",
         input.config.network.mode,
         input.config.network.mailbox,
+        input.config.network.pkarr,
         ledger
             .items
             .values()
@@ -694,7 +695,7 @@ pub fn build(input: &ReportInput<'_>) -> (bool, Value, String) {
     }
     let _ = writeln!(
         md,
-        "\n## Latency (send to first seen)\n\nPaths: `direct`/`mailbox` are the DM sender's delivery path and `online` a Space member, each for a device that ran from the send until it showed the item; `offline_*` a device that was down at send time, `offline_after_send` one that went down before it showed the item, `history_backfill` a member that joined after the send (measured from the join), `own_device` / `own_device_offline` the sender's other devices (ran throughout / did not). Edits are measured from the edit.\n\n| item | path | n | never seen | p50 | p95 | p99 | max |\n|---|---|---|---|---|---|---|---|"
+        "\n## Latency (send to first seen)\n\nPaths: `direct`/`mailbox` are the DM sender's delivery path and `online` a Space member, each for a device that ran from the send until it showed the item; `offline_*` a device that was down at send time, `offline_after_send` one that went down before it showed the item, `history_backfill` a member that joined after the send and ran until it showed the item (measured from the join; a device down at the join counts as `offline_member`), `own_device` / `own_device_offline` the sender's other devices (ran throughout / did not). Edits are measured from the edit.\n\n| item | path | n | never seen | p50 | p95 | p99 | max |\n|---|---|---|---|---|---|---|---|"
     );
     // A run that chose transports per device splits every row by the
     // receiving device's transport.
@@ -961,5 +962,12 @@ mod tests {
         );
         assert_eq!(path("a00-d2", Some(120)), ("own_device".to_owned(), 100));
         assert_eq!(path("a03-d1", None), ("offline_after_send".to_owned(), 100));
+        // A member whose device was down when another device of its account joined.
+        ledger.devices.get_mut("a02-d1").unwrap().online = vec![(0, Some(250)), (400, None)];
+        let path = |device: &str, seen| delivery_path(&ledger, &item, device, 100, seen);
+        assert_eq!(
+            path("a02-d1", Some(401)),
+            ("offline_member".to_owned(), 300)
+        );
     }
 }

@@ -480,3 +480,95 @@ async fn a_strangers_offer_is_refused_before_its_file_is_read() {
     bounded(server.shutdown()).await;
     bounded(mailbox.close()).await;
 }
+
+/// LOW-5 (TH-32): a request's standing is judged within the protocol's work permits. While
+/// other answers hold them all, a stranger's offer is read and then waits, nothing refused or
+/// held yet; once one is free the offer is judged and refused as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_offer_waits_for_the_holders_work_permits() {
+    use hub_core::{
+        account_backup::MAX_ACCOUNT_BACKUP_BYTES,
+        account_backup_buddy::{BackupBuddyRequest, BackupTrustUnsigned, SignedBackupTrust},
+        wire::{BackupBuddyRequestKind, Ed25519Signature},
+    };
+    let (holder, _holder_directory) = account();
+    let mailbox = bounded(
+        hub_net::EndpointConfig::new(
+            iroh::SecretKey::from_bytes(&[0x37; 32]),
+            hub_net::EndpointMode::LocalOnly,
+        )
+        .bind(),
+    )
+    .await
+    .unwrap();
+    let route = crate::DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+    let server = bounded(BuddyServer::start(Arc::clone(&holder), &route)).await;
+    let stranger_account = AccountId::from_bytes([0x38; 32]);
+    let stranger = bounded(
+        hub_net::EndpointConfig::new(
+            iroh::SecretKey::from_bytes(&[0x39; 32]),
+            hub_net::EndpointMode::LocalOnly,
+        )
+        .bind(),
+    )
+    .await
+    .unwrap();
+    let held = holder
+        .responder_work
+        .hold_all_for_test(crate::responder_work::ResponderProtocol::AccountBackup);
+    let connection = bounded(
+        hub_net::HubDialer::new(hub_net::HubProtocol::AccountBackup)
+            .connect(&stranger, server.node.endpoint().addr()),
+    )
+    .await
+    .unwrap();
+    let mut stream = connection.open_bi().await.unwrap();
+    let request = BackupBuddyRequest {
+        version: hub_core::wire::WireVersion::new(),
+        kind: BackupBuddyRequestKind::OFFER,
+        trust: Some(SignedBackupTrust {
+            version: hub_core::wire::WireVersion::new(),
+            unsigned: BackupTrustUnsigned {
+                version: hub_core::wire::WireVersion::new(),
+                grantor: stranger_account,
+                grantee: server.account(),
+                sequence: 1,
+                granted: true,
+                ext: OpaqueExtensions::default(),
+            },
+            root_signature: Ed25519Signature::from_bytes([1; 64]),
+        }),
+        nonce: [2; 32],
+        file_len: MAX_ACCOUNT_BACKUP_BYTES as u32,
+        retrieve: None,
+        ext: OpaqueExtensions::default(),
+    };
+    hub_net::write_wire_body(stream.send_mut(), &request, Duration::from_secs(5))
+        .await
+        .unwrap();
+    let answer = stream.recv_mut().read_to_end(1);
+    tokio::pin!(answer);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut answer)
+            .await
+            .is_err(),
+        "the offer waits for a work permit"
+    );
+    drop(held);
+    let refused = tokio::time::timeout(Duration::from_secs(3), answer)
+        .await
+        .expect("the offer is judged once a permit is free");
+    assert!(refused.is_err(), "a refusal, not an answer: {refused:?}");
+    assert_eq!(
+        holder
+            .store()
+            .backup_buddies()
+            .held(stranger_account)
+            .unwrap(),
+        None
+    );
+    connection.close(0u8.into(), b"done");
+    bounded(stranger.close()).await;
+    bounded(server.shutdown()).await;
+    bounded(mailbox.close()).await;
+}

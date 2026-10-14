@@ -151,7 +151,7 @@ fn future_message_cannot_poison_local_clear_or_drop_fresh_own_sends() {
 }
 
 #[test]
-fn imported_clock_bounds_and_legacy_poisoned_markers_are_tolerant() {
+fn imported_clock_bounds_and_out_of_range_stored_floors_are_tolerated() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     let device = test_device(183);

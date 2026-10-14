@@ -41,10 +41,8 @@ impl DesktopNetwork {
         let invite = self
             .full_supervisor_mut()
             .ok_or(DesktopShortCodeNetworkError::Unconfigured)?
-            .prepare_friend_invite(now_ms)
-            .await
-            .map_err(AccountShortCodeError::from)?
-            .friend_invite;
+            .prepare_code_invite(now_ms)
+            .await?;
         Ok((invite, client))
     }
 }

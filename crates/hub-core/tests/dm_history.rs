@@ -134,9 +134,9 @@ fn edit_record(text: &str) -> DmHistoryEdit {
 }
 
 #[test]
-fn optional_edit_direction_preserves_legacy_wire_and_unknown_even_fields() {
+fn edit_direction_is_an_ignorable_field_older_readers_keep_byte_equal() {
     #[derive(Serialize, Deserialize)]
-    struct LegacyEdit {
+    struct OlderReaderEdit {
         target: DeliveryId,
         edit_delivery_id: DeliveryId,
         edit_packet_id: PacketId,
@@ -154,7 +154,7 @@ fn optional_edit_direction_preserves_legacy_wire_and_unknown_even_fields() {
     let opaque: hub_core::codec::OpaqueExtensions = postcard::from_bytes(&[3, 6, 1, 9]).unwrap();
     hinted.ext.unknown = opaque.unknown;
     let encoded = encode_canonical_body(&hinted).unwrap();
-    let old_reader: LegacyEdit = postcard::from_bytes(&encoded).unwrap();
+    let old_reader: OlderReaderEdit = postcard::from_bytes(&encoded).unwrap();
     assert_eq!(
         old_reader
             .ext

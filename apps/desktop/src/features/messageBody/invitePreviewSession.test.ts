@@ -4,7 +4,7 @@ import { createInvitePreviewCache } from "./invitePreviewCache";
 import type { ScopedJoinPreview } from "../../bridge/linkPreviewBridge";
 
 const answer: ScopedJoinPreview = { status: "alreadyMember", spaceId: "a".repeat(64),
-  linkKind: "join", linkText: "hubjoin1:AAAA", hintedName: "Private club", details: null };
+  linkKind: "join", linkText: "yapjoin1:AAAA", hintedName: "Private club", details: null };
 function setup() {
   let identity: { key: string; accountId: string } | null = { key: "A:device:1", accountId: "A" };
   let listener = () => {};

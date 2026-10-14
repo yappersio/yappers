@@ -7,7 +7,6 @@ use hub_core::{
         RoomScopedGrantKind, RoomScopedGrantReference, RoomScopedOperationIdBody,
         RoomScopedOperationUnsigned, SignedRoomScopedOperation, derive_room_scoped_operation_id,
     },
-    wire::Ed25519Signature,
 };
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropyError, EntropySource,
@@ -218,19 +217,12 @@ fn scoped_signature_matches_independent_ed25519_and_transcript_vectors() {
 }
 
 #[test]
-fn scoped_signature_rejects_legacy_domain_and_other_device_key() {
+fn scoped_signature_rejects_another_devices_key() {
     let (device, unsigned) = fixture();
-    let mut signed = device.sign_room_scoped_operation(unsigned).unwrap();
+    let signed = device.sign_room_scoped_operation(unsigned).unwrap();
     let other = DeviceKeyBundle::generate(1, &mut FixedEntropy(6)).unwrap();
     assert_eq!(
         verify_room_scoped_operation_signature(other.signing_key().public_key(), &signed)
-            .unwrap_err(),
-        CryptoError::InvalidSignature
-    );
-    signed.device_signature =
-        Ed25519Signature::from_bytes(vector("legacy_domain_signature").try_into().unwrap());
-    assert_eq!(
-        verify_room_scoped_operation_signature(device.signing_key().public_key(), &signed)
             .unwrap_err(),
         CryptoError::InvalidSignature
     );

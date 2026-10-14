@@ -24,6 +24,7 @@ import { HubMenu } from "../../../ui/primitive/HubMenu";
 import { HubSpinner } from "../../../ui/primitive/HubSpinner";
 import { lineColor } from "../palettes";
 import { NightPlace } from "./WorldBackdrop";
+import { isMobileRuntime } from "../../../platform/mobileRuntime";
 
 /**
  * A Space's line code, two characters as the mockup's badges (TK, IS): unique
@@ -57,7 +58,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
       <div data-scope="space-header" data-part="banner" aria-hidden="true"
         className="hub-has-scope hub-scope-space-header hub-has-part hub-part-banner"
       >
-        <NightPlace place={place} use="banner" live />
+        <NightPlace place={place} use="banner" live={!isMobileRuntime()} />
         <SpaceHeaderPhoto spaceId={space.id} />
       </div>
       <div data-scope="space-header" data-part="shade" aria-hidden="true"
@@ -67,10 +68,12 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
         className="hub-has-scope hub-scope-space-header hub-has-part hub-part-top"
       >
         <span data-scope="space-header" data-part="e2ee"
+          role="img"
+          aria-label={messages.experienceNight.spaceCard.e2ee}
           className="hub-has-scope hub-scope-space-header hub-has-part hub-part-e2ee"
         >
           <ShieldCheck size={13} aria-hidden="true" />
-          {messages.experienceNight.spaceCard.e2ee}
+          {isMobileRuntime() ? messages.scopedSpaces.e2eeShort : messages.experienceNight.spaceCard.e2ee}
         </span>
         <div data-scope="space-header" data-part="acts"
           className="hub-has-scope hub-scope-space-header hub-has-part hub-part-acts"

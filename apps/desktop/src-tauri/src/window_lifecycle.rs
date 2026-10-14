@@ -208,6 +208,8 @@ pub fn reveal_main_window(app: AppHandle, red: u8, green: u8, blue: u8) {
     {
         let _ = window.show();
         let _ = window.eval("window.dispatchEvent(new Event('yappers-main-visible'))");
+        #[cfg(windows)]
+        let _ = crate::windows_update::configuration_ready(&app);
     }
 }
 

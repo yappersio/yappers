@@ -118,6 +118,32 @@ impl Identity {
     ) -> AccountViewCheckpoint {
         let manifest = self.manifest().manifest().clone();
         let account = self.account;
+        // Each contact's relationship document and peer governance, as its evidence frontier
+        // names them.
+        let mut documents = contacts
+            .iter()
+            .map(|contact| {
+                let descriptor = hub_core::document::SyncDocumentDescriptor::relationship(
+                    hub_core::document::RelationshipDocumentIdBody {
+                        version: WireVersion::new(),
+                        owner_account: account,
+                        peer_account: contact.peer_account,
+                        generation: 1,
+                    },
+                );
+                hub_core::account_view::AccountDocumentFrontier {
+                    document_id: descriptor.derive_document_id().unwrap(),
+                    descriptor,
+                    revision: 1,
+                    heads: BoundedVec::new(Vec::new()).unwrap(),
+                }
+            })
+            .collect::<Vec<_>>();
+        documents.sort_by_key(|document| document.document_id);
+        let peer_governance = contacts
+            .iter()
+            .map(|contact| empty_peer_frontier(account, contact.peer_account).unwrap())
+            .collect::<Vec<_>>();
         let id_body = AccountViewIdBody {
             version: WireVersion::new(),
             account_id: account,
@@ -140,8 +166,8 @@ impl Identity {
                 .unwrap(),
                 source_heads: BoundedVec::new(Vec::new()).unwrap(),
                 quarantine: RelationshipQuarantineFrontier::empty(account).unwrap(),
-                documents: BoundedVec::new(Vec::new()).unwrap(),
-                peer_governance: AccountPeerGovernanceFrontiers::new(Vec::new()).unwrap(),
+                documents: BoundedVec::new(documents).unwrap(),
+                peer_governance: AccountPeerGovernanceFrontiers::new(peer_governance).unwrap(),
             },
             snapshot: AccountViewSnapshot {
                 version: WireVersion::new(),
@@ -435,4 +461,100 @@ fn space_member_governance_leaves_the_view_current() {
         .unwrap();
     assert_eq!(revision(&store, identity.account), before);
     assert_eq!(current(&store, identity.account), Some(checkpoint));
+}
+
+/// An Accepted contact of `peer` in `local`'s view.
+fn accepted(local: AccountId, peer: AccountId) -> ContactView {
+    let provenance = |marker: u8, event_account| hub_core::view::RelationshipEventProvenance {
+        version: WireVersion::new(),
+        event_id: hub_core::ids::RelationshipEventId::from_bytes([marker; 32]),
+        event_account,
+        author_manifest_id: ManifestId::from_bytes([marker; 32]),
+        governance_heads: hub_core::view::RelationshipGovernanceHeads::new(Vec::new()).unwrap(),
+        freeze_governance_ids: hub_core::view::RelationshipFreezeGovernanceIds::new(Vec::new())
+            .unwrap(),
+    };
+    ContactView {
+        version: WireVersion::new(),
+        peer_account: peer,
+        state: hub_core::wire::ContactState::ACCEPTED,
+        request_id: Some(hub_core::ids::FriendRequestId::from_bytes([3; 16])),
+        requested: Some(provenance(4, peer)),
+        accepted: Some(provenance(5, local)),
+        private_policy_operation_id: None,
+    }
+}
+
+/// MEDIUM-4: a burst of evidence writes for another relationship peer drops the stored view, and
+/// no view publishes while it lasts. A send to a contact the last published view accepted, whose
+/// pair none of those writes touched, is still authorized in its write; a send to the peer they
+/// touched is not, and neither is any send once the account's own evidence changes -- the
+/// relationship document a removal lands in among it.
+#[test]
+fn other_peers_evidence_leaves_an_untouched_accepted_contact_authorized_in_write() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let identity = Identity::new(1);
+    let friend = Identity::new(120);
+    let mut other = Identity::new(140);
+    identity.install(&store);
+    reserve(&store, identity.account, friend.account);
+    reserve(&store, identity.account, other.account);
+    let mut contacts = vec![
+        accepted(identity.account, friend.account),
+        accepted(identity.account, other.account),
+    ];
+    contacts.sort_by_key(|contact| contact.peer_account);
+    identity.publish_checkpoint_with_contacts(&store, contacts.clone());
+    let authorized = |peer: AccountId| {
+        let write = store.database().begin_write().unwrap();
+        require_accepted_contact_in_write(&write, identity.account, peer)
+    };
+    let unavailable = |peer: AccountId| {
+        matches!(
+            authorized(peer),
+            Err(AcceptedContactInWriteError::AccountViewUnavailable)
+        )
+    };
+    authorized(friend.account).unwrap();
+
+    for marker in 0..8 {
+        other.authorize(200 + marker);
+        store
+            .peer_governance()
+            .merge_verified_closure(identity.account, other.account, &other.operations)
+            .unwrap();
+        store.manifests().put_trusted(&other.manifest()).unwrap();
+        assert!(current(&store, identity.account).is_none());
+        authorized(friend.account).expect("the untouched friend stays authorized");
+        assert!(
+            unavailable(other.account),
+            "the touched peer waits for a view"
+        );
+    }
+
+    store
+        .documents()
+        .compare_and_replace(
+            &account_document(identity.account, DocumentKind::NOTE, 1),
+            None,
+            &[],
+            b"note",
+        )
+        .unwrap();
+    assert!(
+        unavailable(friend.account),
+        "the account's own evidence changed"
+    );
+
+    identity.publish_checkpoint_with_contacts(&store, contacts);
+    authorized(friend.account).unwrap();
+    store
+        .peer_governance()
+        .merge_verified_closure(identity.account, friend.account, &friend.operations)
+        .unwrap();
+    assert!(
+        unavailable(friend.account),
+        "the friend's own evidence changed"
+    );
 }

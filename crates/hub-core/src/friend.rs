@@ -20,6 +20,7 @@ use crate::{
     manifest_authority::derive_receipt_authority_subject_id,
     message::MessageType,
     packet::PacketEnvelope,
+    profile_avatar::inspect_request_preview,
     receipt::Receipt,
     relationship::{
         RelationshipContactAccepted, RelationshipContactRemoved, RelationshipContactRequested,
@@ -77,6 +78,8 @@ pub struct ReceiptBody {
 }
 
 pub type FriendDisplayName = BoundedString<DISPLAY_NAME_BYTES>;
+/// A friend request's preview of its sender's photo, a thumbnail
+/// (`crate::profile_avatar::inspect_request_preview`).
 pub type FriendSmallAvatar = BoundedBytes<FRIEND_SMALL_AVATAR_BYTES>;
 
 extensions! {
@@ -270,6 +273,13 @@ impl FriendRequestPayload {
         {
             return Err(FriendPayloadError::ProfilePreviewMismatch);
         }
+        if self
+            .small_avatar
+            .as_ref()
+            .is_some_and(|preview| inspect_request_preview(preview.as_slice()).is_err())
+        {
+            return Err(FriendPayloadError::InvalidProfilePreview);
+        }
         Ok(())
     }
 
@@ -410,6 +420,8 @@ pub enum FriendPayloadError {
     RequestIdMismatch,
     #[error("friend request profile preview differs from the signed target event")]
     ProfilePreviewMismatch,
+    #[error("friend request photo preview is no still image within its bounds")]
+    InvalidProfilePreview,
     #[error("friend return HubCard is invalid")]
     InvalidHubCard,
     #[error("friend inline HubCard exceeds 64 KiB")]

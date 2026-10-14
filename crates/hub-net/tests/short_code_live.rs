@@ -1,19 +1,17 @@
-//! Live checks of the short-code registry on the public pkarr relays (plan
-//! slice FF1): a record published under a fresh key reads back byte for
-//! byte through the operator's relay and through n0's, each alone and
-//! together, and a record only one of them holds still resolves through the
-//! default pair. Ignored by default; they need the network and the
-//! operator's relay.
+//! Live checks of the short-code registry on the operator's pkarr relay
+//! (plan slice FF1): a record published under a fresh key reads back byte
+//! for byte, and a whole code's records published back to back all land
+//! beside the endpoint's own address record, within the relay's limit on
+//! writes from one address. Ignored by default; they need the network and
+//! the operator's relay.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hub_net::{
     EndpointConfig, EndpointMode, IrohEndpoint,
-    relays::BUNDLED_PKARR_RELAY_URLS,
     short_code_registry::{PkarrShortCodeRegistry, ShortCodeRegistry},
 };
-use iroh::{SecretKey, address_lookup::N0_DNS_PKARR_RELAY_PROD};
-use url::Url;
+use iroh::SecretKey;
 
 async fn bind(key: u8) -> IrohEndpoint {
     EndpointConfig::new(SecretKey::from_bytes(&[key; 32]), EndpointMode::Public)
@@ -22,15 +20,10 @@ async fn bind(key: u8) -> IrohEndpoint {
         .unwrap()
 }
 
-/// The registry on the relays `urls` name, and only them.
-fn registry_on(endpoint: &IrohEndpoint, urls: &[&str]) -> PkarrShortCodeRegistry {
-    let relays: Vec<Url> = urls.iter().map(|url| Url::parse(url).unwrap()).collect();
-    PkarrShortCodeRegistry::with_relays(endpoint, &relays).unwrap()
-}
-
-/// A fresh record key each run, so an earlier run's record never answers.
-fn fresh_seed() -> [u8; 32] {
-    let mut seed = [0_u8; 32];
+/// A fresh record key each run, so an earlier run's record never answers;
+/// `index` tells a code's records apart.
+fn fresh_seed(index: u8) -> [u8; 32] {
+    let mut seed = [index; 32];
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -47,23 +40,28 @@ fn full_chunk() -> Vec<u8> {
 }
 
 /// Publishes `payload` under `seed` through `registry` and prints how long
-/// it took and which relays missed it.
-async fn publish(registry: &PkarrShortCodeRegistry, seed: &[u8; 32], payload: &[u8]) {
-    let started = Instant::now();
+/// it took since `started` and which relays missed it.
+async fn publish(
+    registry: &PkarrShortCodeRegistry,
+    seed: &[u8; 32],
+    payload: &[u8],
+    started: Instant,
+) {
     let report = registry
         .publish(seed, payload)
         .await
-        .expect("publish a full chunk to a public relay");
+        .expect("publish a full chunk to the operator's pkarr relay");
     eprintln!(
-        "pkarr relays: published {} bytes in {} ms, missed by {:?}",
+        "pkarr relay: published {} bytes at {} ms, missed by {:?}",
         payload.len(),
         started.elapsed().as_millis(),
         report.failed_relays
     );
+    assert!(report.failed_relays.is_empty());
 }
 
 /// Resolves `seed` through `registry` and checks it carries `payload`,
-/// giving a relay a moment to serve a record just published.
+/// giving the relay a moment to serve a record just published.
 async fn read_back(registry: &PkarrShortCodeRegistry, seed: &[u8; 32], payload: &[u8]) {
     let started = Instant::now();
     let mut resolved = None;
@@ -71,7 +69,7 @@ async fn read_back(registry: &PkarrShortCodeRegistry, seed: &[u8; 32], payload: 
         if let Some(found) = registry
             .resolve(seed)
             .await
-            .expect("resolve from a public relay")
+            .expect("resolve from the operator's pkarr relay")
         {
             resolved = Some(found);
             break;
@@ -79,47 +77,42 @@ async fn read_back(registry: &PkarrShortCodeRegistry, seed: &[u8; 32], payload: 
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     eprintln!(
-        "pkarr relays: resolved in {} ms",
+        "pkarr relay: resolved in {} ms",
         started.elapsed().as_millis()
     );
     assert_eq!(resolved.as_deref(), Some(payload));
 }
 
 #[tokio::test]
-#[ignore = "requires the operator's and n0's public pkarr relays"]
+#[ignore = "requires the operator's public pkarr relay"]
 async fn a_short_code_record_round_trips_through_the_default_relays() {
     let endpoint = bind(97).await;
     let registry = PkarrShortCodeRegistry::new(&endpoint).unwrap();
-    let (seed, payload) = (fresh_seed(), full_chunk());
+    let (seed, payload) = (fresh_seed(0), full_chunk());
 
-    publish(&registry, &seed, &payload).await;
+    publish(&registry, &seed, &payload, Instant::now()).await;
     read_back(&registry, &seed, &payload).await;
     endpoint.close().await;
 }
 
+/// Four full records back to back, as a code's records go, from a public
+/// endpoint that publishes its own address record to the same relay from
+/// the same address meanwhile: every publish succeeds, paced to the relay's
+/// limit, and every record reads back.
 #[tokio::test]
 #[ignore = "requires the operator's public pkarr relay"]
-async fn a_record_only_the_operator_relay_holds_still_resolves_through_the_default_relays() {
+async fn a_whole_code_lands_beside_the_address_record() {
     let endpoint = bind(98).await;
-    let ours = registry_on(&endpoint, BUNDLED_PKARR_RELAY_URLS);
-    let default = PkarrShortCodeRegistry::new(&endpoint).unwrap();
-    let (seed, payload) = (fresh_seed(), full_chunk());
+    let registry = PkarrShortCodeRegistry::new(&endpoint).unwrap();
+    let seeds: Vec<[u8; 32]> = (0..4).map(fresh_seed).collect();
+    let payload = full_chunk();
 
-    publish(&ours, &seed, &payload).await;
-    read_back(&ours, &seed, &payload).await;
-    read_back(&default, &seed, &payload).await;
-    endpoint.close().await;
-}
-
-#[tokio::test]
-#[ignore = "requires n0's public pkarr relay and the operator's"]
-async fn a_record_only_n0_holds_still_resolves_through_the_default_relays() {
-    let endpoint = bind(99).await;
-    let n0 = registry_on(&endpoint, &[N0_DNS_PKARR_RELAY_PROD]);
-    let default = PkarrShortCodeRegistry::new(&endpoint).unwrap();
-    let (seed, payload) = (fresh_seed(), full_chunk());
-
-    publish(&n0, &seed, &payload).await;
-    read_back(&default, &seed, &payload).await;
+    let started = Instant::now();
+    for seed in &seeds {
+        publish(&registry, seed, &payload, started).await;
+    }
+    for seed in &seeds {
+        read_back(&registry, seed, &payload).await;
+    }
     endpoint.close().await;
 }

@@ -1,5 +1,4 @@
 use std::{
-    io::Cursor,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -16,28 +15,23 @@ use hub_app::{
     NetworkActivityState, RetryPolicy, StateInvalidationScope,
 };
 use hub_core::{
-    bounded::{BoundedBytes, BoundedVec},
+    bounded::BoundedBytes,
     codec::encode_canonical_body,
-    content::{CONTENT_OFFER_CONTENT_TYPE, ContentFileName, ContentOffer},
     frame::FrameHeader,
     friend::{
         FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendPacketBody, FriendPayloadError,
-        FriendRequestBody, FriendRequestPayload, ReceiptBody,
+        FriendRequestBody, FriendRequestPayload, FriendSmallAvatar, ReceiptBody,
     },
     governance::{
         DocumentIdBody, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOpUnsigned,
         derive_document_id, derive_operation_id, derive_scope_id,
     },
     hub_card::HubCardUnsigned,
-    ids::{
-        AccountId, CiphertextBlobHash, DeliveryId, DeviceId, FriendRequestId, IrohEndpointId,
-        MailboxInboxId,
-    },
+    ids::{AccountId, DeliveryId, DeviceId, FriendRequestId, IrohEndpointId, MailboxInboxId},
     mailbox::derive_friend_submission_capability_id,
     manifest::{
-        DeviceRouteDirectAddresses, DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned,
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls,
+        DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, DirectAddresses,
+        GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes, RelayUrls,
     },
     message::MessageType,
     receipt::ReceiptUnsignedExt,
@@ -59,11 +53,11 @@ use hub_core::{
     },
 };
 use hub_crypto::{
-    AccountMnemonic, ContentOfferParameters, DeviceKeyBundle, EntropyError, EntropySource,
-    IrohEndpointSecret, LocalMessageDirection, PacketMetadata, RootSigningKey, VaultPassword,
-    VaultRecord, WorkEvaluator, WorkParams, decrypt_packet, encrypt_content_container,
-    encrypt_packet, encrypt_packet_with_nonce, friend_request_work_challenge, open_local_message,
-    seal_content_offer, solve_work, verify_hub_card, verify_receipt_for_manifest,
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
+    LocalMessageDirection, PacketMetadata, RootSigningKey, VaultPassword, VaultRecord,
+    WorkEvaluator, WorkParams, decrypt_packet, encrypt_packet, encrypt_packet_with_nonce,
+    friend_request_work_challenge, open_local_message, solve_work, verify_hub_card,
+    verify_receipt_for_manifest,
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FriendControlBody,
@@ -131,27 +125,6 @@ impl PrepareTestFriendPacket for hub_store::OutboxDelivery {
             delivery: self,
         }
     }
-}
-
-fn endpoint_only_route(
-    device: &DeviceKeyBundle,
-    account_id: AccountId,
-    route_generation: u64,
-) -> DeviceRouteEnvelope {
-    device
-        .sign_device_route(DeviceRouteUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            route_generation,
-            issued_at_ms: 1,
-            expires_at_ms: 600_001,
-            hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
-            direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap()
 }
 
 struct AccountFixture {
@@ -375,13 +348,40 @@ fn request_payload_with_preview_at(
     packet_display_name: &str,
     created_at_ms: u64,
 ) -> FriendRequestPayload {
+    request_payload_carrying_at(
+        sender,
+        receiver,
+        signed_display_name,
+        packet_display_name,
+        created_at_ms,
+        None,
+    )
+}
+
+/// A request whose signed event says it carries `small_avatar`, and does.
+fn request_payload_carrying(
+    sender: &AccountFixture,
+    receiver: &AccountFixture,
+    small_avatar: Option<FriendSmallAvatar>,
+) -> FriendRequestPayload {
+    request_payload_carrying_at(sender, receiver, "Sender", "Sender", 1_000, small_avatar)
+}
+
+fn request_payload_carrying_at(
+    sender: &AccountFixture,
+    receiver: &AccountFixture,
+    signed_display_name: &str,
+    packet_display_name: &str,
+    created_at_ms: u64,
+    small_avatar: Option<FriendSmallAvatar>,
+) -> FriendRequestPayload {
     let request_id = FriendRequestId::from_bytes([41; 16]);
     let event_body = RelationshipContactRequested {
         version: WireVersion::new(),
         request_id,
         peer_account: receiver.root.account_id(),
         display_name: FriendDisplayName::new(signed_display_name.to_owned()).unwrap(),
-        avatar_included: false,
+        avatar_included: small_avatar.is_some(),
     };
     let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
@@ -416,7 +416,7 @@ fn request_payload_with_preview_at(
         proof,
         return_hub_card: sender.card(),
         display_name: FriendDisplayName::new(packet_display_name.to_owned()).unwrap(),
-        small_avatar: None,
+        small_avatar,
         ext: Default::default(),
     }
 }
@@ -536,64 +536,6 @@ fn generic_body_with_metadata(
         authority: sender.authority(&packet),
         packet,
     }
-}
-
-fn content_offer_body(
-    sender: &AccountFixture,
-    receiver: &AccountFixture,
-) -> (FriendPacketBody, ContentOffer) {
-    let plaintext = b"content offer ingress";
-    let mut ciphertext = Cursor::new(Vec::new());
-    let encrypted = encrypt_content_container(
-        &mut Cursor::new(plaintext),
-        plaintext.len() as u64,
-        &mut ciphertext,
-        &mut PatternEntropy(70),
-    )
-    .unwrap();
-    let provider = endpoint_only_route(&sender.device, sender.root.account_id(), 1);
-    let offer = seal_content_offer(
-        &encrypted,
-        ContentOfferParameters {
-            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([71; 32]),
-            revision: 1,
-            expires_at_ms: Some(10_000),
-            provider_hints: BoundedVec::new(vec![provider]).unwrap(),
-            file_name: ContentFileName::new("offer.bin".to_owned()).unwrap(),
-            media_type: None,
-        },
-        &receiver.proof.manifest,
-        &mut PatternEntropy(80),
-    )
-    .unwrap();
-    let payload = encode_canonical_body(&offer).unwrap();
-    let packet = encrypt_packet(
-        &sender.device,
-        &sender.proof.manifest,
-        &receiver.proof.manifest,
-        PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([65; 16]),
-            delivery_revision: 0,
-            packet_seq: 3,
-            created_at_ms: 1_500,
-            expires_at_ms: None,
-            kind: PacketKind::GENERIC,
-            content_type: ContentType::new(CONTENT_OFFER_CONTENT_TYPE.to_owned()).unwrap(),
-            schema_version: 1,
-            payload_class: PayloadClass::CONTENT_REF,
-        },
-        &payload,
-        &mut PatternEntropy(90),
-    )
-    .unwrap();
-    (
-        FriendPacketBody {
-            version: WireVersion::new(),
-            authority: sender.authority(&packet),
-            packet,
-        },
-        offer,
-    )
 }
 
 fn fixed_time() -> u64 {
@@ -1040,6 +982,56 @@ fn friend_request_rejects_avatar_presence_not_bound_to_signed_event() {
         payload.validate_shape(),
         Err(FriendPayloadError::ProfilePreviewMismatch)
     );
+}
+
+/// A still JPEG container of `width` x `height` and exactly `total` bytes, a
+/// comment segment its padding: a preview's checks read the container only.
+fn padded_jpeg(width: u16, height: u16, total: usize) -> Vec<u8> {
+    let mut frame = vec![0xff, 0xc0, 0x00, 0x0b, 0x08];
+    frame.extend_from_slice(&height.to_be_bytes());
+    frame.extend_from_slice(&width.to_be_bytes());
+    frame.extend_from_slice(&[0x01, 0x01, 0x11, 0x00]);
+    let scan = [0xff, 0xda, 0x00, 0x02, 0xff, 0xd9];
+    let comment = total - 2 - 4 - frame.len() - scan.len();
+    let mut encoded = vec![0xff, 0xd8, 0xff, 0xfe];
+    encoded.extend_from_slice(&u16::try_from(comment + 2).unwrap().to_be_bytes());
+    encoded.extend(std::iter::repeat_n(0x5a, comment));
+    encoded.extend_from_slice(&frame);
+    encoded.extend_from_slice(&scan);
+    assert_eq!(encoded.len(), total);
+    encoded
+}
+
+/// Owner 2026-10-13: a request's preview is a thumbnail, a still image of at
+/// most 4,096 bytes and 96 pixels a side. A byte past it is no preview at
+/// all; a pixel past it, or bytes of no image, are refused.
+#[test]
+fn friend_request_preview_is_bounded_to_a_thumbnail() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 11);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 31);
+    let carrying = |preview: Vec<u8>| {
+        request_payload_carrying(
+            &sender,
+            &receiver,
+            Some(FriendSmallAvatar::new(preview).unwrap()),
+        )
+    };
+
+    assert_eq!(
+        carrying(padded_jpeg(96, 96, 4_096)).validate_shape(),
+        Ok(())
+    );
+    assert!(FriendSmallAvatar::new(padded_jpeg(96, 96, 4_097)).is_err());
+    for preview in [
+        padded_jpeg(97, 96, 600),
+        padded_jpeg(96, 97, 600),
+        b"no image".to_vec(),
+    ] {
+        assert_eq!(
+            carrying(preview).validate_shape(),
+            Err(FriendPayloadError::InvalidProfilePreview)
+        );
+    }
 }
 
 #[test]
@@ -1502,77 +1494,6 @@ async fn friend_packet_ingress_rejects_known_metadata_mismatch_before_effects() 
             0
         );
     }
-}
-
-#[tokio::test]
-async fn retired_content_offer_is_rejected_without_receipt() {
-    let sender = AccountFixture::new(SENDER_MNEMONIC, 23);
-    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
-    let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
-    let sender_account = sender.root.account_id();
-    let receiver_proof = receiver.proof_bytes();
-    let receiver_card = receiver.card();
-    let request = request_body(&sender, &receiver);
-    let (body, _) = content_offer_body(&sender, &receiver);
-    let packet_id = body.packet.packet_id;
-    let directory = tempfile::tempdir().unwrap();
-    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 43);
-    let receiver_device = Arc::new(receiver.device);
-    FriendRequestIngress::with_clock(
-        Arc::clone(&app),
-        Arc::clone(&receiver_device),
-        receiver_proof.clone(),
-        fixed_time,
-    )
-    .unwrap()
-    .receive_test(live.peer(), FriendControlBody::Request(request))
-    .unwrap();
-    app.friend_authoring()
-        .accept(
-            Arc::clone(&receiver_device),
-            receiver_proof.clone(),
-            &receiver_card,
-            sender_account,
-            FriendRequestId::from_bytes([41; 16]),
-            2_500,
-            &mut PatternEntropy(93),
-        )
-        .unwrap();
-
-    let ingress = FriendPacketIngress::with_clock(
-        Arc::clone(&app),
-        Arc::clone(&receiver_device),
-        receiver_proof,
-        later_time,
-    )
-    .unwrap();
-    assert!(matches!(
-        ingress.receive_test(live.peer(), body.clone()),
-        Err(FriendPacketIngressError::UnsupportedFriendPacketContent)
-    ));
-    assert!(matches!(
-        ingress.receive_test(live.peer(), body),
-        Err(FriendPacketIngressError::UnsupportedFriendPacketContent)
-    ));
-    assert!(
-        app.store()
-            .inbox()
-            .lookup_receipt(packet_id)
-            .unwrap()
-            .is_none()
-    );
-    drop(ingress);
-    drop(app);
-    let reopened = HubApp::open(Some(directory.path())).unwrap();
-    assert!(
-        reopened
-            .store()
-            .inbox()
-            .lookup_receipt(packet_id)
-            .unwrap()
-            .is_none()
-    );
 }
 
 #[test]

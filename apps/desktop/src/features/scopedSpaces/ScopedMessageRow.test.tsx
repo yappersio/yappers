@@ -386,7 +386,7 @@ describe("a pending row (a send the queue still holds, MC3 finding F2)", () => {
 describe("ScopedMessageRow text (test round 1, wave 4)", () => {
   const SELF = "Selin";
   const PEOPLE: People = { names: [SELF, "Mira"], selfNames: [SELF] };
-  const INVITE = `hubinvite1:${"A".repeat(40)}`;
+  const INVITE = `yapinvite1:${"A".repeat(40)}`;
 
   const withText = (text: string | null, overrides: Partial<ScopedMessage> = {}) =>
     message({ content: { kind: "available", text, attachments: [] }, ...overrides });

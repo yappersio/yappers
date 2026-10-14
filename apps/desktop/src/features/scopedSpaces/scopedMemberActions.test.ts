@@ -47,7 +47,7 @@ beforeEach(() => {
 describe("createScopedInviteAction", () => {
   it("calls the bridge with the Space id and target account id", async () => {
     vi.mocked(scopedCreateInviteLink).mockResolvedValue({
-      linkText: "hubinvite1:Abc",
+      linkText: "yapinvite1:Abc",
       inviteOperationId: INVITE_OPERATION_ID,
     });
 
@@ -56,7 +56,7 @@ describe("createScopedInviteAction", () => {
     expect(scopedCreateInviteLink).toHaveBeenCalledWith(SPACE_ID, TARGET_ACCOUNT_ID);
     expect(result).toEqual({
       ok: true,
-      linkText: "hubinvite1:Abc",
+      linkText: "yapinvite1:Abc",
       inviteOperationId: INVITE_OPERATION_ID,
     });
   });
@@ -87,7 +87,7 @@ describe("redeemScopedLinkAction", () => {
     let current = true;
     vi.mocked(scopedRedeemInviteLink).mockImplementation(() => new Promise((done) => { resolve = done; }));
     const store = createScopedSpaceQueryStore();
-    const pending = redeemScopedLinkAction(store, "hubinvite1:Abc", null, null, () => current);
+    const pending = redeemScopedLinkAction(store, "yapinvite1:Abc", null, null, () => current);
     current = false; resolve({ spaceId: SPACE_ID });
     await pending;
     expect(scopedListSpaces).not.toHaveBeenCalled();
@@ -115,7 +115,7 @@ describe("redeemScopedLinkAction", () => {
     });
     const store = createScopedSpaceQueryStore();
 
-    const result = await redeemScopedLinkAction(store, "hubinvite1:Abc", null, null);
+    const result = await redeemScopedLinkAction(store, "yapinvite1:Abc", null, null);
 
     expect(result).toEqual({ outcome: "joined", spaceId: SPACE_ID });
     expect(scopedListSpaces).toHaveBeenCalledTimes(1);
@@ -130,7 +130,7 @@ describe("redeemScopedLinkAction", () => {
     });
     const store = createScopedSpaceQueryStore();
 
-    const result = await redeemScopedLinkAction(store, "hubjoin1:Abc", "Display Name", null);
+    const result = await redeemScopedLinkAction(store, "yapjoin1:Abc", "Display Name", null);
 
     expect(result).toEqual({ outcome: "requestPending", spaceId: SPACE_ID });
     expect(scopedListSpaces).not.toHaveBeenCalled();

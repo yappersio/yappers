@@ -1142,7 +1142,7 @@ fn reproved_cleanup_rechecks_actual_peer_frontier_in_the_retirement_writer() {
 }
 
 #[test]
-fn v2_same_epoch_provenance_renewal_is_not_removed_by_a_partial_old_observation() {
+fn same_epoch_provenance_renewal_is_not_removed_by_a_partial_old_observation() {
     let (_dir, store, epoch) = fixture();
     let source = snapshot(&store);
     store

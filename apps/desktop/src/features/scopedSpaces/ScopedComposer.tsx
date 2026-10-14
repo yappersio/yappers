@@ -1,5 +1,6 @@
 import { ArrowUp, CirclePlus, Paperclip, Plus } from "lucide-react";
 import { useMergeRefs } from "@floating-ui/react";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
 import { useSpacePresence } from "../../app/shell/spacePresence";
@@ -753,7 +754,7 @@ export function ScopedComposer({
         attachBusy={picking || adding}
         maxLength={SCOPED_MESSAGE_MAX_LENGTH}
         counter={{ showFrom: COUNTER_FROM }}
-        placeholder={text.composerPlaceholder(channelName)}
+        placeholder={isMobileRuntime() ? messages.messages.mobileComposerPlaceholder : text.composerPlaceholder(channelName)}
         label={text.composerLabel(channelName)}
         onEditLast={editing === null && selection === null ? onEditLast : undefined}
         hint={

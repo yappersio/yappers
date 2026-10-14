@@ -71,7 +71,6 @@ impl EntropySource for TwoFillEntropy {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) struct ConstantEntropy(pub(crate) u8);
 
 impl EntropySource for ConstantEntropy {

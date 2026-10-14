@@ -93,14 +93,14 @@ describe("InviteCodeView: the code to share yourself", () => {
     const html = view();
     const toggle = byRole(html, "button", "Show full link");
     expect(toggle?.attrs["aria-expanded"]).toBe("false");
-    expect(html).not.toContain("hubjoin1:");
+    expect(html).not.toContain("yapjoin1:");
   });
 
   it("opens the link in a copy field once it is made, and says when it is being made", () => {
-    const made: LinkState = { phase: "ready", text: "hubjoin1:ABCDEF" };
+    const made: LinkState = { phase: "ready", text: "yapjoin1:ABCDEF" };
     const open = view({ linkOpen: true, link: made });
     expect(byRole(open, "button", "Hide full link")?.attrs["aria-expanded"]).toBe("true");
-    expect(open).toContain("hubjoin1:ABCDEF");
+    expect(open).toContain("yapjoin1:ABCDEF");
     const making = view({ linkOpen: true, link: { phase: "loading" } });
     expect(making).toContain("Making the link");
   });

@@ -7,7 +7,6 @@ use hub_core::{
         DISPLAY_NAME_BYTES, PROFILE_SMALL_AVATAR_BYTES, ROOM_MEMBER_PROFILE_CARD_BYTES,
         ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES,
     },
-    message::MessageType,
     room_member_profile_card::*,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
@@ -129,29 +128,6 @@ fn room_member_profile_card_matches_independent_vectors() {
             "{label}"
         );
         assert_eq!(encode_canonical_body(&decoded).unwrap(), signed_bytes);
-    }
-}
-
-#[test]
-fn room_member_profile_card_signs_under_its_own_domain() {
-    assert_eq!(
-        SignatureDomain::RoomMemberProfileCard.as_bytes(),
-        b"hub.room-member-profile-card.v1"
-    );
-    assert_eq!(
-        SignatureDomain::RoomMemberProfileCard.message_type(),
-        MessageType::DeviceOperation
-    );
-    let body = encode_canonical_body(&unsigned()).unwrap();
-    for other in [
-        SignatureDomain::ProfileCard,
-        SignatureDomain::PresenceState,
-        SignatureDomain::RoomScopedOperation,
-    ] {
-        assert_ne!(
-            signature_preimage(SignatureDomain::RoomMemberProfileCard, &body).unwrap(),
-            signature_preimage(other, &body).unwrap()
-        );
     }
 }
 

@@ -222,7 +222,7 @@ fn inline_payload_limit_round_trips_through_durable_bytes() {
 }
 
 #[test]
-fn decoder_rejects_pre_commitment_record_magic() {
+fn decoder_rejects_a_foreign_record_magic() {
     let device = make_device(1, 1);
     let sealed = seal_outbox_payload(
         &device,

@@ -381,7 +381,7 @@ fn reaction_quarantine_collision_preserves_existing_value_and_active_original_so
 }
 
 #[test]
-fn legacy_raw_quarantine_collision_preserves_reaction_original_and_active_legacy_original() {
+fn record_quarantine_collision_preserves_quarantined_reaction_and_active_record() {
     let (_dir, store, device, account, peer, target) = fixture();
     let row = prepared(
         &store, &device, account, peer, target, account, "👍", true, 1000, 10,

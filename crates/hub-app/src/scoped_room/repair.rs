@@ -74,7 +74,12 @@
 //! topic go ahead, and another session may pull it instead. How much a
 //! window brings does not matter, so a slow pull of large operations keeps
 //! its claim, and while the room's pending buffer takes nothing no claim
-//! ages ([`RepairSession::pull_paused`]).
+//! ages ([`RepairSession::pull_paused`]). Every claim given back -- a pull
+//! that ended, or one whose session ended with it running, as a double
+//! dial's losing link does -- tells the room's sessions at once
+//! ([`RepairSession::claims_returned`]): the heads they parked behind it go
+//! ahead then, not at their next frame or anti-entropy round, which a quiet
+//! session sees only an interval later.
 //!
 //! ## Bounds
 //!
@@ -84,14 +89,22 @@
 //! fails more than [`REPAIR_MAX_ATTEMPTS`] times is given up, remembering the
 //! peers that failed it ([`RepairState::holds`]). A peer outside them showing
 //! the gap, by a push or a heads round, opens it again at once, and so does
-//! any progress of its chain admitted, such as a digest's topic pull brings;
-//! else it stays shut for [`REPAIR_ABANDON_HOLD`], and past that only to the
-//! peers that failed it, for [`REPAIR_ABANDON_RECALL`]. While a chain's range
-//! stays shut, what lies far past its tip waits in the pending buffer rather
-//! than for the range. One driver task per room with a session fires the
-//! timeouts, sleeping until the earliest and woken when an earlier one is
-//! set; it ends with the room's last session. Nothing here ever closes a
-//! session.
+//! any progress of its chain admitted, such as a digest's topic pull brings,
+//! which also forgets that it was given up. Else it stays shut for a hold
+//! that doubles with each time it was given up while remembered:
+//! [`REPAIR_ABANDON_HOLD`], then twice, four times that, at most
+//! [`REPAIR_ABANDON_RECALL`] ([`abandon_hold`]). Past its hold, a want only the
+//! peers that failed it showed opens it again for one more round of
+//! requests: an honest peer that was slow -- a joiner's sessions under its
+//! cold join, say -- brings the gap an interval later, not minutes later,
+//! while a position nobody holds, a forged one's, costs one round per hold,
+//! rising to one per [`REPAIR_ABANDON_RECALL`]. A repair given up is forgotten
+//! [`REPAIR_ABANDON_RECALL`] after its hold ended without its being given up
+//! again. While a chain's range stays shut, what lies far past its tip waits
+//! in the pending buffer rather than for the range. One driver task per room
+//! with a session fires the timeouts, sleeping until the earliest and woken
+//! when an earlier one is set; it ends with the room's last session. Nothing
+//! here ever closes a session.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
@@ -112,7 +125,10 @@ use hub_core::{
     room_scoped_session::{RoomScopedNotHeld, derive_room_scoped_gossip_topic},
 };
 use hub_store::{LANE_CHAIN_KEY_BYTES, Store, lane_chain_key};
-use tokio::{sync::Notify, time::Instant};
+use tokio::{
+    sync::{Notify, watch},
+    time::Instant,
+};
 
 use super::{
     ScopedRoomError,
@@ -174,17 +190,29 @@ const REPAIR_FAILED_MEMORY: usize = 8;
 /// up: every candidate once, and two more.
 const REPAIR_MAX_ATTEMPTS: u32 = REPAIR_MAX_CANDIDATES as u32 + 2;
 
-/// SR-A1: how long a repair given up stays shut to every want but one a
-/// peer that did not fail it showed: one anti-entropy interval
-/// (`super::sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`), after which the next
-/// heads round may open it again.
+/// SR-A1: how long a repair given up for the first time while remembered
+/// stays shut to every want but one a peer that did not fail it showed: one
+/// anti-entropy interval (`super::sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`),
+/// after which the next heads round may open it again. Each further give-up
+/// doubles it ([`abandon_hold`]).
 const REPAIR_ABANDON_HOLD: Duration = sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL;
 
-/// SR-A1: how long a repair given up remembers the peers that failed it,
-/// and stays shut to a want only they showed: ten anti-entropy intervals,
-/// so a position nobody holds -- a forged one's, say -- costs a few requests
-/// every five minutes rather than without end.
+/// SR-A1: the longest hold of a repair given up ([`abandon_hold`]), and how
+/// long past its hold one is remembered -- the peers that failed it, and how
+/// often it was given up -- without being given up again: ten anti-entropy
+/// intervals, so a position nobody holds -- a forged one's, say -- costs one
+/// round of requests every five minutes at most rather than without end.
 const REPAIR_ABANDON_RECALL: Duration = Duration::from_secs(300);
+
+/// SR-A1: how long a repair given up for the `given_up`-th time while
+/// remembered stays shut to the peers that failed it: [`REPAIR_ABANDON_HOLD`],
+/// doubled for each give-up before it, at most [`REPAIR_ABANDON_RECALL`] --
+/// 30, 60, 120, 240 and then 300 seconds.
+pub(super) fn abandon_hold(given_up: u32) -> Duration {
+    REPAIR_ABANDON_HOLD
+        .saturating_mul(1 << given_up.saturating_sub(1).min(16))
+        .min(REPAIR_ABANDON_RECALL)
+}
 
 /// SR-A1: a session's timeout before any of its round trips was timed.
 const REPAIR_TIMEOUT_INITIAL: Duration = Duration::from_secs(2);
@@ -260,6 +288,29 @@ fn reorder_grace(srtt: Option<Duration>) -> Duration {
 enum RepairKey {
     Lane([u8; LANE_CHAIN_KEY_BYTES]),
     Operation(RoomOperationId),
+}
+
+impl RepairKey {
+    /// What it repairs, as the log lines name it.
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Lane(_) => "lane",
+            Self::Operation(_) => "operation",
+        }
+    }
+}
+
+/// An id as the log lines name it: its first four bytes in hexadecimal, as
+/// `crate::latency_trace::Short` writes them, or `-` for none.
+struct ShortId<'a>(Option<&'a [u8; 32]>);
+
+impl std::fmt::Display for ShortId<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(id) => crate::latency_trace::Short(id).fmt(formatter),
+            None => formatter.write_str("-"),
+        }
+    }
 }
 
 /// One writer-lane chain: its lane's scope id, the author's device and that
@@ -689,11 +740,34 @@ impl RepairPeer {
     }
 }
 
-/// One repair given up: when, and the peers whose sessions its requests
-/// made no progress on.
+/// One repair given up: when last, the peers whose sessions the requests of
+/// its last round made no progress on, how many times it was given up while
+/// remembered, how many wants its hold has kept shut since, and whether a
+/// want opened it again past that hold.
 struct Abandoned {
     since: Instant,
     failed: BTreeSet<AccountId>,
+    given_up: u32,
+    refused: u32,
+    reopened: bool,
+}
+
+impl Abandoned {
+    /// How long it stays shut to the peers that failed it ([`abandon_hold`]).
+    fn hold(&self) -> Duration {
+        abandon_hold(self.given_up)
+    }
+
+    /// Whether its hold still runs at `now`.
+    fn holding(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.since) < self.hold()
+    }
+
+    /// Whether it is forgotten at `now`: [`REPAIR_ABANDON_RECALL`] passed
+    /// since its hold ended, and it was not given up again meanwhile.
+    fn forgotten(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.since) >= self.hold() + REPAIR_ABANDON_RECALL
+    }
 }
 
 /// One topic pull's claim: the session pulling, how many of its windows are
@@ -770,6 +844,9 @@ pub(super) enum PullClaim {
 struct RepairState {
     #[cfg(feature = "scale-lab")]
     lab_reported: std::cell::RefCell<BTreeSet<(SessionKey, RoomOperationId)>>,
+    /// The room, which its log lines name; `None` for a state a unit test
+    /// builds alone.
+    room_id: Option<RoomId>,
     sessions: BTreeMap<SessionKey, RepairPeer>,
     next_session: SessionKey,
     repairs: BTreeMap<RepairKey, Repair>,
@@ -781,8 +858,8 @@ struct RepairState {
     /// The repair each operation id names -- a range's bound, the position a
     /// request of it names, an operation -- so a want of it joins that one.
     named: HashMap<RoomOperationId, RepairKey>,
-    /// The repairs given up within [`REPAIR_ABANDON_RECALL`], and when, the
-    /// oldest first ([`Self::holds`]).
+    /// The repairs given up and not forgotten yet ([`Abandoned::forgotten`]),
+    /// and when each was last, the oldest first ([`Self::holds`]).
     abandoned: BTreeMap<RepairKey, Abandoned>,
     abandoned_order: VecDeque<(Instant, RepairKey)>,
     next_created: u64,
@@ -790,6 +867,9 @@ struct RepairState {
     operations: u64,
     /// The topics pulled, each by one session.
     pulls: BTreeMap<RoomScopeId, PullHold>,
+    /// A claim of `pulls` was given back since the state was last changed:
+    /// the room's sessions must hear of it.
+    returned: bool,
     /// A driver task runs.
     driver: bool,
     /// The deadline the driver sleeps until, as it last looked.
@@ -806,6 +886,11 @@ fn queue_place(repair: &Repair) -> (bool, u64) {
 }
 
 impl RepairState {
+    /// The room, as the log lines name it.
+    fn room_label(&self) -> ShortId<'_> {
+        ShortId(self.room_id.as_ref().map(RoomId::as_bytes))
+    }
+
     /// Notes a deadline at `at`, waking the driver when it sleeps longer.
     fn arm(&mut self, at: Instant) {
         if self.armed.is_none_or(|armed| at < armed) {
@@ -815,23 +900,18 @@ impl RepairState {
     }
 
     /// Whether a want of `key` that the sessions `advertisers` showed stays
-    /// shut at `now`: `key` was given up within [`REPAIR_ABANDON_RECALL`], no
-    /// advertiser's peer is outside those that failed it, and either
-    /// [`REPAIR_ABANDON_HOLD`] has not passed or only such peers showed it.
+    /// shut at `now`: `key` was given up and is not forgotten, its hold
+    /// ([`abandon_hold`]) still runs, and no advertiser's peer is outside
+    /// those that failed it.
     fn holds(&self, key: &RepairKey, now: Instant, advertisers: &[SessionKey]) -> bool {
         let Some(abandoned) = self.abandoned.get(key) else {
             return false;
         };
-        let age = now.saturating_duration_since(abandoned.since);
-        if age >= REPAIR_ABANDON_RECALL {
+        if abandoned.forgotten(now) {
             return false;
         }
-        let heard_anew = advertisers.iter().any(|advertiser| {
-            self.sessions
-                .get(advertiser)
-                .is_some_and(|session| !abandoned.failed.contains(&session.peer))
-        });
-        let held = !heard_anew && (age < REPAIR_ABANDON_HOLD || !advertisers.is_empty());
+        let heard_anew = self.heard_anew(abandoned, advertisers);
+        let held = !heard_anew && abandoned.holding(now);
         #[cfg(feature = "swarm-hooks")]
         if crate::swarm_hooks::sync_trace_enabled() {
             let context = self
@@ -844,7 +924,7 @@ impl RepairState {
                 "repair_hold_decision",
                 &(
                     key,
-                    age.as_millis(),
+                    now.saturating_duration_since(abandoned.since).as_millis(),
                     &abandoned.failed,
                     advertisers,
                     heard_anew,
@@ -855,23 +935,88 @@ impl RepairState {
         held
     }
 
+    /// Whether one of `advertisers` is a session whose peer did not fail
+    /// `abandoned`.
+    fn heard_anew(&self, abandoned: &Abandoned, advertisers: &[SessionKey]) -> bool {
+        advertisers.iter().any(|advertiser| {
+            self.sessions
+                .get(advertiser)
+                .is_some_and(|session| !abandoned.failed.contains(&session.peer))
+        })
+    }
+
     /// Whether a want of `key` that `advertisers` showed stays shut
-    /// ([`Self::holds`]); one that does not lifts `key`'s hold. Forgets what
-    /// was given up longer than [`REPAIR_ABANDON_RECALL`] ago.
+    /// ([`Self::holds`]). One that does not opens it again, remembering it
+    /// was given up, so a further give-up holds it for longer
+    /// ([`abandon_hold`]); one forgotten is dropped. Forgets, oldest first,
+    /// what [`Abandoned::forgotten`] says is.
     fn held_back(&mut self, key: &RepairKey, now: Instant, advertisers: &[SessionKey]) -> bool {
-        while let Some((since, oldest)) = self.abandoned_order.front().copied()
-            && now.saturating_duration_since(since) >= REPAIR_ABANDON_RECALL
-        {
-            self.abandoned_order.pop_front();
-            if self.abandoned.get(&oldest).map(|abandoned| abandoned.since) == Some(since) {
-                self.abandoned.remove(&oldest);
+        while let Some((since, oldest)) = self.abandoned_order.front().copied() {
+            match self.abandoned.get(&oldest) {
+                Some(abandoned) if abandoned.since == since => {
+                    if !abandoned.forgotten(now) {
+                        break;
+                    }
+                    self.abandoned.remove(&oldest);
+                }
+                // Given up again since, or opened by progress.
+                _ => {}
             }
+            self.abandoned_order.pop_front();
         }
         if self.holds(key, now, advertisers) {
+            if let Some(abandoned) = self.abandoned.get_mut(key) {
+                abandoned.refused = abandoned.refused.saturating_add(1);
+            }
             return true;
         }
-        self.abandoned.remove(key);
+        let Some(abandoned) = self.abandoned.get(key) else {
+            return false;
+        };
+        if abandoned.forgotten(now) {
+            self.abandoned.remove(key);
+            return false;
+        }
+        if !abandoned.reopened {
+            let why = if self.heard_anew(abandoned, advertisers) {
+                "advertised_anew"
+            } else {
+                "hold_ended"
+            };
+            // Joiner visibility (2026-10-13): how long a hold kept a gap shut
+            // and how many wants it refused, which nothing told before.
+            tracing::info!(
+                room = %self.room_label(),
+                kind = key.kind(),
+                why,
+                given_up = abandoned.given_up,
+                held_ms = now.saturating_duration_since(abandoned.since).as_millis(),
+                refused = abandoned.refused,
+                "scoped repair: a repair given up opens again"
+            );
+        }
+        if let Some(abandoned) = self.abandoned.get_mut(key) {
+            abandoned.reopened = true;
+            abandoned.refused = 0;
+        }
         false
+    }
+
+    /// Forgets that `key` was given up, since its gap moved: `why` names the
+    /// progress, logged with how long its hold lasted and how many wants it
+    /// kept shut.
+    fn lift(&mut self, key: &RepairKey, now: Instant, why: &'static str) {
+        if let Some(abandoned) = self.abandoned.remove(key) {
+            tracing::info!(
+                room = %self.room_label(),
+                kind = key.kind(),
+                why,
+                given_up = abandoned.given_up,
+                held_ms = now.saturating_duration_since(abandoned.since).as_millis(),
+                refused = abandoned.refused,
+                "scoped repair: a repair given up is forgotten, its gap moved"
+            );
+        }
     }
 
     /// The sessions whose peer is `origin`.
@@ -968,26 +1113,45 @@ impl RepairState {
     /// Gives `key`'s repair up, holding it back from opening again with the
     /// peers that failed it ([`Self::holds`]).
     fn abandon(&mut self, key: RepairKey, now: Instant) {
-        match key {
-            RepairKey::Lane(chain) => tracing::debug!(
-                ?chain,
-                "scoped repair: giving a chain's range up, no peer brought it"
-            ),
-            RepairKey::Operation(operation) => tracing::debug!(
-                ?operation,
-                "scoped repair: giving an operation up, no peer brought it"
-            ),
-        }
         let Some(repair) = self.remove(&key) else {
             return;
         };
-        let failed = repair
+        let failed: BTreeSet<AccountId> = repair
             .failed
             .iter()
             .filter_map(|session| self.sessions.get(session))
             .map(|session| session.peer)
             .collect();
-        self.abandoned.insert(key, Abandoned { since: now, failed });
+        // Given up again while remembered: its next hold doubles.
+        let given_up = self
+            .abandoned
+            .get(&key)
+            .filter(|abandoned| !abandoned.forgotten(now))
+            .map_or(1, |abandoned| abandoned.given_up.saturating_add(1));
+        // Joiner visibility (2026-10-13): a repair given up holds its gap shut
+        // against the peers that failed it (`Self::holds`), which nothing at
+        // info level told before.
+        tracing::info!(
+            room = %self.room_label(),
+            kind = key.kind(),
+            topic = %ShortId(repair.topic.as_ref().map(RoomScopeId::as_bytes)),
+            attempts = repair.attempts,
+            given_up,
+            hold_ms = abandon_hold(given_up).as_millis(),
+            failed_peers = failed.len(),
+            sessions = self.sessions.len(),
+            "scoped repair: giving a repair up, no peer brought it"
+        );
+        self.abandoned.insert(
+            key,
+            Abandoned {
+                since: now,
+                failed,
+                given_up,
+                refused: 0,
+                reopened: false,
+            },
+        );
         #[cfg(feature = "swarm-hooks")]
         if crate::swarm_hooks::sync_trace_enabled() {
             let context = self
@@ -1334,9 +1498,11 @@ impl RepairState {
         let mut closed = Vec::new();
         let mut moved = BTreeSet::new();
         for (chain, seq, operation_id) in positions {
-            self.abandoned.remove(&RepairKey::Operation(*operation_id));
-            if let Some(chain) = chain {
-                self.abandoned.remove(&RepairKey::Lane(*chain));
+            if !self.abandoned.is_empty() {
+                self.lift(&RepairKey::Operation(*operation_id), now, "admitted");
+                if let Some(chain) = chain {
+                    self.lift(&RepairKey::Lane(*chain), now, "progressed");
+                }
             }
             if let Some(key @ RepairKey::Operation(_)) = self.named.get(operation_id).copied() {
                 closed.push(key);
@@ -1533,7 +1699,21 @@ impl RepairState {
     /// `session` ended: its requests in flight wait for another session,
     /// nothing counted against them, and its pulls end.
     fn leave(&mut self, now: Instant, session: SessionKey) {
+        let claims = self.pulls.len();
         self.pulls.retain(|_, hold| hold.session != session);
+        if self.pulls.len() < claims {
+            self.returned = true;
+            // Joiner visibility (2026-10-13): a pull cut short by its
+            // session's end -- a double dial's losing link, say -- is what the
+            // room's other sessions then take on.
+            tracing::info!(
+                room = %self.room_label(),
+                pulls = claims - self.pulls.len(),
+                sessions = self.sessions.len().saturating_sub(1),
+                "scoped repair: a session ended with topic pulls running; the room's other \
+                 sessions take their topics on"
+            );
+        }
         let flying: Vec<RepairKey> = self
             .repairs
             .iter()
@@ -2058,8 +2238,10 @@ impl RepairState {
     /// room runs its most pulls; stale claims ([`PullHold::is_stale`]) go
     /// first.
     fn claim_pull(&mut self, session: SessionKey, topic: RoomScopeId, now: Instant) -> PullClaim {
+        let claims = self.pulls.len();
         self.pulls
             .retain(|_, hold| !hold.is_stale(now, &self.sessions));
+        self.returned |= self.pulls.len() < claims;
         match self.pulls.get(&topic) {
             Some(hold) if hold.session == session => PullClaim::Granted,
             Some(_) => PullClaim::Elsewhere,
@@ -2096,29 +2278,51 @@ struct WantFrame {
     keys: Vec<(RepairKey, (u64, u64))>,
 }
 
-/// One room's [`RepairState`], and the notification its driver waits on.
-#[derive(Default)]
+/// One room's [`RepairState`], the notification its driver waits on, and how
+/// many topic pull claims were given back, which the room's sessions follow
+/// ([`RepairSession::claims_returned`]).
 struct RoomRepairs {
     state: Mutex<RepairState>,
     wake: Notify,
+    returned: watch::Sender<u64>,
 }
 
 impl RoomRepairs {
+    fn new(room_id: RoomId) -> Self {
+        Self {
+            state: Mutex::new(RepairState {
+                room_id: Some(room_id),
+                ..RepairState::default()
+            }),
+            wake: Notify::new(),
+            returned: watch::Sender::new(0),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, RepairState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Runs `change` over the state now, then wakes the driver when the
-    /// change set a deadline earlier than it sleeps until.
+    /// change set a deadline earlier than it sleeps until, and the room's
+    /// sessions when it gave a pull's claim back.
     fn change<R>(&self, change: impl FnOnce(&mut RepairState, Instant) -> R) -> R {
         let now = Instant::now();
-        let (result, wake) = {
+        let (result, wake, returned) = {
             let mut state = self.lock();
             let result = change(&mut state, now);
-            (result, std::mem::take(&mut state.wake))
+            (
+                result,
+                std::mem::take(&mut state.wake),
+                std::mem::take(&mut state.returned),
+            )
         };
         if wake {
             self.wake.notify_one();
+        }
+        if returned {
+            self.returned
+                .send_modify(|count| *count = count.wrapping_add(1));
         }
         result
     }
@@ -2167,7 +2371,11 @@ impl Repairs {
     }
 
     fn room(&self, room_id: RoomId) -> Arc<RoomRepairs> {
-        Arc::clone(self.rooms().entry(room_id).or_default())
+        Arc::clone(
+            self.rooms()
+                .entry(room_id)
+                .or_insert_with(|| Arc::new(RoomRepairs::new(room_id))),
+        )
     }
 
     fn existing(&self, room_id: RoomId) -> Option<Arc<RoomRepairs>> {
@@ -2753,6 +2961,7 @@ impl RepairSession {
             }
             if hold.is_stale(now, &state.sessions) {
                 state.pulls.remove(topic);
+                state.returned = true;
                 return false;
             }
             true
@@ -2810,8 +3019,18 @@ impl RepairSession {
                 .is_some_and(|hold| hold.session == session)
             {
                 state.pulls.remove(topic);
+                state.returned = true;
             }
         });
+    }
+
+    /// Follows the topic pull claims the room gives back from now on -- a
+    /// pull that ended, or one whose session ended with it -- which changes
+    /// at each: the heads this session parked behind another session's pull
+    /// go ahead then ([`Self::pulls_elsewhere`]). Never closes while this
+    /// session lives, which holds the room's sender.
+    pub(super) fn claims_returned(&self) -> watch::Receiver<u64> {
+        self.room.returned.subscribe()
     }
 
     /// The topics other sessions of the room pull now; a stale claim

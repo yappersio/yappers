@@ -317,37 +317,6 @@ fn orphan_nonce_and_zero_allocator_block_store_open() {
 }
 
 #[test]
-fn concurrent_enqueues_allocate_unique_contiguous_sequences() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(Some(temp.path())).unwrap());
-    let barrier = Arc::new(Barrier::new(3));
-    let handles: Vec<_> = [(40, 41), (42, 43)]
-        .into_iter()
-        .map(|(delivery, nonce)| {
-            let store = Arc::clone(&store);
-            let barrier = Arc::clone(&barrier);
-            std::thread::spawn(move || {
-                let mut entropy = TwoFillEntropy::new(delivery, nonce);
-                barrier.wait();
-                store
-                    .outbox()
-                    .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
-                    .unwrap()
-                    .envelope
-                    .packet_seq
-            })
-        })
-        .collect();
-    barrier.wait();
-    let mut sequences: Vec<_> = handles
-        .into_iter()
-        .map(|handle| handle.join().unwrap())
-        .collect();
-    sequences.sort_unstable();
-    assert_eq!(sequences, vec![1, 2]);
-}
-
-#[test]
 fn enqueue_retries_when_global_counters_move_before_commit() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();

@@ -1315,7 +1315,6 @@ impl Drop for ScopedCompletion {
 #[derive(Debug)]
 pub struct ScopedSyncHandle {
     opening: Opening,
-    opening_peer: AccountId,
     cancel: CancellationToken,
     task: tokio::task::JoinHandle<Result<(), ScopedSyncError>>,
     /// Test round 1, N2: this session's writer queue, to cut should its peer
@@ -1344,39 +1343,25 @@ pub struct ScopedSyncHandle {
 /// Local close accounting only; this does not grant transport authority.
 pub(super) struct OpeningCompletionGuard {
     opening: Opening,
-    peer: AccountId,
 }
 impl OpeningCompletionGuard {
-    pub(super) fn complete_at(&self, app: &Arc<HubApp>, room: RoomId) -> bool {
-        current_opening_status(&self.opening, self.peer, app, room) == OpeningStatus::Complete
+    pub(super) fn exchanged(&self) -> bool {
+        exchange_status(&self.opening) == OpeningStatus::Complete
     }
 }
 
-fn current_opening_status(
-    opening: &Opening,
-    peer: AccountId,
-    app: &Arc<HubApp>,
-    room: RoomId,
-) -> OpeningStatus {
-    let status = opening.status();
-    if status != OpeningStatus::Complete {
-        return status;
-    }
-    let snapshot = opening.local_snapshot();
-    let current = visible_scopes_for_peer(app, room, peer)
-        .map_err(ScopedSyncError::from)
-        .and_then(|scopes| scope_topics(&scopes));
-    let valid = current.is_ok_and(|topics| {
-        topics.len() == snapshot.len()
-            && topics.iter().all(|topic| {
-                topic_heads_digest(app.store(), room, *topic).ok() == snapshot.get(topic).copied()
-            })
-    });
-    if !valid {
-        opening.request_refresh();
-        OpeningStatus::Advertised
+/// A visit's view of its opening: complete once the session exchanged what
+/// its opening set out to ([`Opening::exchanged`]) -- or its current round
+/// did -- however the heads moved since. What was authored or admitted after
+/// a round is the live path's -- this session's own gossip and the room's
+/// persistent sessions -- and an activity revision the next maintenance
+/// round covers, never a reason to hold a visit open until a round matches
+/// heads that keep moving.
+fn exchange_status(opening: &Opening) -> OpeningStatus {
+    if opening.exchanged() {
+        OpeningStatus::Complete
     } else {
-        status
+        opening.status()
     }
 }
 
@@ -1384,15 +1369,15 @@ impl ScopedSyncHandle {
     pub(crate) fn opening_status(&self) -> OpeningStatus {
         self.opening.status()
     }
-    pub(crate) fn opening_status_at(&self, app: &Arc<HubApp>, room: RoomId) -> OpeningStatus {
-        current_opening_status(&self.opening, self.opening_peer, app, room)
+    /// The opening as a visit counts it ([`exchange_status`]).
+    pub(crate) fn exchange_status(&self) -> OpeningStatus {
+        exchange_status(&self.opening)
     }
 
     /// Retains the live opening state across the consuming `stop` await.
     pub(super) fn opening_completion_guard(&self) -> OpeningCompletionGuard {
         OpeningCompletionGuard {
             opening: self.opening.clone(),
-            peer: self.opening_peer,
         }
     }
     #[cfg(test)]
@@ -1524,7 +1509,6 @@ pub fn spawn_scoped_sync(
     session: EstablishedScopedSession,
     device: Arc<DeviceKeyBundle>,
 ) -> ScopedSyncHandle {
-    let peer_account_id = session.peer_account_id;
     let opening = Opening::default();
     let task_opening = opening.clone();
     let cancel = CancellationToken::new();
@@ -1561,7 +1545,6 @@ pub fn spawn_scoped_sync(
     });
     ScopedSyncHandle {
         opening,
-        opening_peer: peer_account_id,
         cancel,
         task,
         writer,
@@ -1674,7 +1657,6 @@ pub(super) fn spawn_from_established_stream(
     });
     ScopedSyncHandle {
         opening,
-        opening_peer: peer_account_id,
         cancel,
         task,
         writer,
@@ -1866,6 +1848,10 @@ enum LoopStep {
     /// Plan slice S44e: topics the peer may read now and could not before
     /// (`gossip::PeerTopicsWatch`).
     TopicsGained(BTreeSet<RoomScopeId>),
+    /// SR-A1: the room gave a topic pull's claim back
+    /// ([`RepairSession::claims_returned`]); `false` once the room's sender
+    /// is gone.
+    ClaimsReturned(bool),
 }
 
 /// Runs the ordinary sync loop to completion over an already-established
@@ -2081,6 +2067,11 @@ async fn run_scoped_sync_loop_body(
     // session starts -- a device joining a Space starts this session before
     // it holds the Space's state, so its peer reads nothing there yet.
     let mut peer_topics = gossip.watch_peer_topics();
+    // SR-A1: the claims the room gives back, at which the heads this session
+    // parked behind another session's pull go ahead -- a pull cut short by
+    // its session's end included, which no frame of this one tells of.
+    let mut claims_returned = repair.claims_returned();
+    let mut claims_open = true;
     // Plan slice V4: the states of every voice channel both sides read.
     voice.request_channels(queue)?;
     // Plan slice S44e: this device's presence state, and a request for the
@@ -2212,6 +2203,11 @@ async fn run_scoped_sync_loop_body(
                 // Never ready once its watch's sender is gone, which the
                 // watch itself keeps alive, so this arm cannot spin.
                 gained = peer_topics.gained() => LoopStep::TopicsGained(gained),
+                // Disabled once its sender is gone, so a closed watch cannot
+                // spin the loop.
+                returned = claims_returned.changed(), if claims_open => {
+                    LoopStep::ClaimsReturned(returned.is_ok())
+                }
                 // Fair work selection: continuously ready peer frames cannot
                 // starve topic access gains or caller permit commands. Terminal
                 // cancellation/link/writer failures retain outer priority.
@@ -2438,6 +2434,11 @@ async fn run_scoped_sync_loop_body(
                 // holds nothing of them.
                 open_gained_topics(app, room_id, queue, gossip, &mut peer, &gained)?;
                 advance_pulls(app, room_id, queue, &repair, &mut peer)?;
+            }
+            LoopStep::ClaimsReturned(open) => {
+                claims_open = open;
+                advance_pulls(app, room_id, queue, &repair, &mut peer)?;
+                release_parked_heads(app, gossip, &repair, &mut peer)?;
             }
         }
         let before = peer.opening.status();

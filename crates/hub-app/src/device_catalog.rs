@@ -355,6 +355,13 @@ impl DeviceCatalogService for DeviceCatalogIngress {
         manifest_authority: ManifestAuthorityCarrier,
         authority_pages: Vec<ManifestAuthorityPage>,
     ) -> Result<Vec<CatalogPage>, DeviceCatalogServiceError> {
+        // LOW-5 (TH-32): the request's work runs within the protocol's work permits.
+        let _work = self
+            .app
+            .responder_work
+            .admit(crate::responder_work::ResponderProtocol::DeviceCatalog)
+            .await
+            .ok_or(DeviceCatalogServiceError::Rejected)?;
         let pages = self
             .pages(peer, &request, &manifest_authority, &authority_pages)
             .map_err(|error| {

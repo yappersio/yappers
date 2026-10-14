@@ -47,9 +47,7 @@ use hub_net::{
     scoped_link::{MemoryStreamWrite, MemoryWriteTap},
     write_frame_generic,
 };
-use hub_store::{
-    LANE_CHAIN_KEY_BYTES, LocalIdentity, RoomScopedAdmissionObject, RoomScopedRoomOrigin,
-};
+use hub_store::{LANE_CHAIN_KEY_BYTES, LocalIdentity, RoomScopedAdmissionObject};
 
 use crate::{HubApp, InitialVaultProtector};
 
@@ -57,7 +55,7 @@ use super::{
     EstablishedScopedSession, ScopedInviteTicket, ScopedMessageContent, ScopedMessagePageRequest,
     admission::ScopedLaneGap,
     authoring, governance, index, join, objects,
-    repair::{PullClaim, RepairSession},
+    repair::{self, PullClaim, RepairSession},
     scoped_session_accept, scoped_session_initiate, sync,
 };
 
@@ -1041,6 +1039,199 @@ async fn a_newcomer_pulls_its_channel_in_windows_over_the_join_session() {
     }
 }
 
+/// Every writer lane of `channels` that `holder` holds, with its tip there.
+fn lane_tips(
+    holder: &TestAccount,
+    room_id: RoomId,
+    channels: &[RoomChannelId],
+    authors: &[AccountId],
+) -> Vec<(RoomScopeId, (u64, RoomOperationId))> {
+    let mut tips = Vec::new();
+    for channel_id in channels {
+        for author in authors {
+            let lane = derive_room_scope_id(&lane_scope(holder, room_id, *channel_id, *author))
+                .expect("the lane's scope id");
+            tips.push((lane, lane_tip(holder, lane).expect("the lane has a tip")));
+        }
+    }
+    tips
+}
+
+/// Joiner visibility (chaos swarm 2026-10-13, s7): a newcomer's join session
+/// ends while its topic pulls run -- a double dial resolved against it -- and
+/// the sessions it opened with two other members meanwhile, which left the
+/// channels to that pull and parked the heads they were shown behind it, ask
+/// for the rest the moment the pull's claim comes back: well within one
+/// anti-entropy interval, though no frame reaches them in the meantime.
+#[tokio::test(start_paused = true)]
+async fn the_other_sessions_finish_what_a_cut_join_session_pulled() {
+    const MESSAGES: u64 = 200;
+    let owner = TestAccount::create("joinvis-owner").await;
+    let first_member = TestAccount::create("joinvis-first").await;
+    let second_member = TestAccount::create("joinvis-second").await;
+    let newcomer = TestAccount::create("joinvis-newcomer").await;
+    let members = [&first_member, &second_member];
+    let (room_id, first) = join_space_with_members(&owner, &members, 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let second = rooms
+        .create_channel(&owner.device, room_id, "second", 1_500)
+        .expect("create the second channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, second, 1_510)
+        .expect("open the owner's second lane");
+    for (index, member) in members.iter().enumerate() {
+        rooms
+            .grant_channel_access(
+                &owner.device,
+                room_id,
+                second,
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: membership(&owner, room_id, member.account_id()),
+                },
+                RoomChannelAccessMode::READ_WRITE,
+                1_520 + index as u64,
+            )
+            .expect("grant the second channel");
+    }
+    let channels = [first, second];
+    // The members take the Space, the channels and the owner's lanes, which
+    // seal them the channels' epoch keys.
+    for member in members {
+        import_scope(&owner, member, room_id, authoring::space_scope(room_id));
+        for channel_id in channels {
+            import_scope(
+                &owner,
+                member,
+                room_id,
+                authoring::channel_scope(room_id, channel_id),
+            );
+            import_scope(
+                &owner,
+                member,
+                room_id,
+                lane_scope(&owner, room_id, channel_id, owner.account_id()),
+            );
+        }
+    }
+    let everyone = [&owner, &first_member, &second_member];
+    for (index, author) in everyone.iter().enumerate() {
+        let author_rooms = author.app.scoped_rooms();
+        for channel_id in channels {
+            author_rooms
+                .ensure_writer_lane(&author.device, room_id, channel_id, 1_600 + index as u64)
+                .expect("open the author's lane");
+            for message in 0..MESSAGES {
+                author_rooms
+                    .send_text(
+                        &author.device,
+                        room_id,
+                        channel_id,
+                        &format!("{index} {message}"),
+                        3_000 + message * 10_000 + index as u64,
+                    )
+                    .expect("the author sends");
+            }
+        }
+    }
+    let ticket = rooms
+        .invite(&owner.device, room_id, newcomer.account_id(), 1_900)
+        .expect("invite the newcomer");
+    // Every member holds every lane: what the join session leaves out, the
+    // newcomer's other sessions can bring.
+    let share_lanes = || {
+        for author in everyone {
+            for holder in everyone {
+                if author.account_id() == holder.account_id() {
+                    continue;
+                }
+                for channel_id in channels {
+                    import_scope(
+                        author,
+                        holder,
+                        room_id,
+                        lane_scope(author, room_id, channel_id, author.account_id()),
+                    );
+                }
+            }
+        }
+    };
+    share_lanes();
+
+    // A slow reader, so the join session's pulls run for seconds.
+    let network = MemoryNetwork::new().with_link_delay(Duration::from_millis(40));
+    network.throttle_reads(newcomer.endpoint_id(), 200_000);
+    let (join_session, owner_join_session) =
+        join_over_session(&network, &newcomer, &owner, room_id, &ticket, (50, 51)).await;
+    // The members learn of the join, and of the epoch keys the owner sealed
+    // the newcomer with it, as gossip would bring them.
+    for member in members {
+        import_scope(&owner, member, room_id, authoring::space_scope(room_id));
+    }
+    share_lanes();
+    let ((first_session, first_member_session), (second_session, second_member_session)) = tokio::join!(
+        session_with_owner(&network, &newcomer, &first_member, room_id, (52, 53)),
+        session_with_owner(&network, &newcomer, &second_member, room_id, (54, 55)),
+    );
+    let authors: Vec<AccountId> = everyone
+        .iter()
+        .map(|account| account.account_id())
+        .collect();
+    let tips = lane_tips(&owner, room_id, &channels, &authors);
+    let positions = |account: &TestAccount| {
+        tips.iter()
+            .map(|(lane, _)| lane_tip(account, *lane).map_or(0, |tip| tip.0))
+            .sum::<u64>()
+    };
+    let all: u64 = tips.iter().map(|(_, tip)| tip.0).sum();
+    // The cut: three quarters of the channels' positions arrived.
+    assert!(
+        until(
+            || positions(&newcomer) * 4 >= all * 3,
+            &[&join_session, &owner_join_session]
+        )
+        .await,
+        "the join session never brought most of the channels"
+    );
+    assert!(
+        positions(&newcomer) < all,
+        "the join session was cut before it brought every lane"
+    );
+    let _ = join_session.stop().await;
+    let _ = owner_join_session.stop().await;
+    let cut_at = tokio::time::Instant::now();
+
+    let sessions = [
+        &first_session,
+        &first_member_session,
+        &second_session,
+        &second_member_session,
+    ];
+    assert!(
+        until(
+            || tips
+                .iter()
+                .all(|(lane, tip)| holds(&newcomer, *lane, tip.1)),
+            &sessions
+        )
+        .await,
+        "the newcomer never held every lane"
+    );
+    let took = cut_at.elapsed();
+    assert!(
+        took < sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL / 3,
+        "the other sessions finished the cut pulls only after {took:?}"
+    );
+    for session in [
+        first_session,
+        first_member_session,
+        second_session,
+        second_member_session,
+    ] {
+        let _ = session.stop().await;
+    }
+}
+
 /// Design test 10 (ADR 0055 plan slice S46g): `owner` sends `messages`
 /// messages in a channel a member reads and holds nothing of; one session
 /// later the member holds every one, pulled in windows of at most 256
@@ -1094,21 +1285,21 @@ async fn cold_pull_of(messages: u64, label: &str) {
     let _ = owner_session.stop().await;
 }
 
-/// Design test 10, debug size: a cold pull of 5,000 messages.
+/// A cold pull of 5,000 messages arrives in bounded windows.
 #[tokio::test(start_paused = true)]
-async fn design_test_10_cold_pull_of_five_thousand_messages() {
+async fn a_cold_pull_of_five_thousand_messages() {
     cold_pull_of(5_000, "s46g-cold-5k").await;
 }
 
-/// Design test 10, release size: a cold pull of 100,000 messages. Run alone,
+/// A cold pull of 100,000 messages, a release-mode measurement. Run alone,
 /// in release mode:
 ///
 /// ```text
-/// cargo test --release -p hub-app --lib -- --ignored --exact --nocapture scoped_room::pull_tests::design_test_10_cold_pull_of_one_hundred_thousand_messages
+/// cargo test --release -p hub-app --lib -- --ignored --exact --nocapture scoped_room::pull_tests::a_cold_pull_of_one_hundred_thousand_messages
 /// ```
 #[tokio::test(start_paused = true)]
 #[ignore = "release-mode measurement; run alone with --ignored"]
-async fn design_test_10_cold_pull_of_one_hundred_thousand_messages() {
+async fn a_cold_pull_of_one_hundred_thousand_messages() {
     cold_pull_of(100_000, "s46g-cold-100k").await;
 }
 
@@ -1161,21 +1352,21 @@ async fn governance_transfer_of(members: usize, label: &str) {
     let _ = owner_session.stop().await;
 }
 
-/// Design test 10's governance transfer, debug size: 24 members.
+/// A newcomer receives a 24-member Space's whole governance in one session.
 #[tokio::test(start_paused = true)]
-async fn design_test_10_governance_transfer_of_a_space() {
+async fn governance_transfer_of_a_24_member_space() {
     governance_transfer_of(24, "s46g-gov-24").await;
 }
 
-/// Design test 10's governance transfer, release size: a 500-member Space.
+/// The same transfer for a 500-member Space, a release-mode measurement.
 /// Run alone, in release mode:
 ///
 /// ```text
-/// cargo test --release -p hub-app --lib -- --ignored --exact --nocapture scoped_room::pull_tests::design_test_10_governance_transfer_of_a_500_member_space
+/// cargo test --release -p hub-app --lib -- --ignored --exact --nocapture scoped_room::pull_tests::governance_transfer_of_a_500_member_space
 /// ```
 #[tokio::test(start_paused = true)]
 #[ignore = "release-mode measurement; run alone with --ignored"]
-async fn design_test_10_governance_transfer_of_a_500_member_space() {
+async fn governance_transfer_of_a_500_member_space() {
     governance_transfer_of(500, "s46g-gov-500").await;
 }
 
@@ -2005,7 +2196,7 @@ async fn a_joined_space_keeps_its_unread_counts_through_a_real_session() {
         .room_scoped_room_origin(room_id)
         .expect("read the origin");
     assert!(
-        origin.is_none_or(|record| record.origin != RoomScopedRoomOrigin::Synced),
+        origin.is_none_or(|record| record.origin != hub_store::RoomScopedRoomOrigin::Synced),
         "an ordinary join is never recorded as Synced"
     );
     assert_eq!(
@@ -2056,7 +2247,7 @@ async fn a_synced_devices_first_pull_bounds_its_badge() {
     sibling
         .app
         .scoped_rooms()
-        .record_space_origin(room_id, RoomScopedRoomOrigin::Synced);
+        .record_space_origin(room_id, hub_store::RoomScopedRoomOrigin::Synced);
     let channel_id = owner
         .app
         .scoped_rooms()
@@ -2091,7 +2282,7 @@ async fn a_synced_devices_first_pull_bounds_its_badge() {
         .expect("an origin is recorded");
     assert_eq!(
         origin.origin,
-        RoomScopedRoomOrigin::Synced,
+        hub_store::RoomScopedRoomOrigin::Synced,
         "the ordinary join must not have overwritten it"
     );
     for index in 0..MESSAGES {
@@ -2452,8 +2643,12 @@ async fn a_range_is_requested_once_and_reassigned_after_a_timeout() {
 
 /// SR-A1: a range the one session of a room kept failing, given up.
 struct GivenUp {
+    owner: TestAccount,
     member: TestAccount,
     room_id: RoomId,
+    /// The owner's lane, and its chain in order.
+    lane_id: RoomScopeId,
+    chain: Vec<SignedRoomScopedOperation>,
     gap: ScopedLaneGap,
     /// The ids a request of the range names.
     named: Vec<RoomOperationId>,
@@ -2520,8 +2715,11 @@ async fn a_range_given_up_by_its_lone_candidate(name: &str) -> GivenUp {
     let stats = repairs.stats(room_id);
     assert_eq!((stats.timeouts, stats.given_up), (7, 1));
     GivenUp {
+        owner,
         member,
         room_id,
+        lane_id: derive_room_scope_id(&lane).expect("the lane's scope id"),
+        chain,
         gap,
         named,
         lone,
@@ -2531,28 +2729,133 @@ async fn a_range_given_up_by_its_lone_candidate(name: &str) -> GivenUp {
 }
 
 /// SR-A1: a range whose one candidate keeps failing is given up; wanted
-/// again by that same peer, within the hold and past it, it stays given up,
-/// asking nobody, while no peer that did not fail it shows the gap.
+/// again by that same peer within its hold, it stays given up, asking
+/// nobody, while no peer that did not fail it shows the gap. Past the hold,
+/// that same peer showing it again opens it for one more round, asked of it
+/// at once.
 #[tokio::test(start_paused = true)]
 async fn a_lone_failing_candidate_is_given_up_and_held_back() {
     let mut given_up = a_range_given_up_by_its_lone_candidate("sr-a1-lone").await;
     let repairs = given_up.member.app.scoped_room_runtime.repairs();
     let opened = repairs.stats(given_up.room_id).opened;
     let store = given_up.member.app.store();
-    // Within the hold, then past it: the peer that failed the range showing
-    // its gap again does not open it.
-    for _ in 0..2 {
+    // Given up 78 seconds into the helper's 100: 22 seconds of its 30 held.
+    given_up
+        .lone
+        .want_lanes(store, &[&given_up.gap], |_| true, |_| false)
+        .expect("want the range again");
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert!(
+        wants_written(&mut given_up.frames).is_empty(),
+        "a range given up lately is not asked for again within its hold"
+    );
+    assert_eq!(repairs.stats(given_up.room_id).opened, opened);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    given_up
+        .lone
+        .want_lanes(store, &[&given_up.gap], |_| true, |_| false)
+        .expect("want the range past the hold");
+    assert_eq!(
+        wants_written(&mut given_up.frames),
+        vec![given_up.named.clone()],
+        "past its hold the peer that failed the range is asked for it again"
+    );
+    assert_eq!(repairs.stats(given_up.room_id).opened, opened + 1);
+}
+
+/// Joiner visibility (chaos swarm 2026-10-13, s7): a range a joiner gave up
+/// while the peer that showed it was too slow to answer -- a cut, throttled
+/// cold join -- opens again to that same peer once its hold ends. The peer,
+/// slow no more, shows the gap at each anti-entropy round and answers what
+/// it is asked: the range arrives within about one hold after the hold
+/// ended, with no session of a new peer, rather than after
+/// `REPAIR_ABANDON_RECALL`.
+#[tokio::test(start_paused = true)]
+async fn a_range_given_up_by_a_slow_peer_opens_again_to_it_after_its_hold() {
+    let mut given_up = a_range_given_up_by_its_lone_candidate("joinvis-hold").await;
+    let store = given_up.member.app.store();
+    let wanted = given_up.chain[9].unsigned.operation_id;
+    let started = tokio::time::Instant::now();
+    let mut arrived = None;
+    while started.elapsed() <= Duration::from_secs(330) {
         given_up
             .lone
             .want_lanes(store, &[&given_up.gap], |_| true, |_| false)
-            .expect("want the range again");
-        tokio::time::sleep(Duration::from_secs(20)).await;
+            .expect("the peer's heads round shows the gap");
+        if !wants_written(&mut given_up.frames).is_empty() {
+            import_as_is(
+                &given_up.owner,
+                &given_up.member,
+                given_up.room_id,
+                given_up.chain[3..10].to_vec(),
+            );
+        }
+        if holds(&given_up.member, given_up.lane_id, wanted) {
+            arrived = Some(started.elapsed());
+            break;
+        }
+        tokio::time::sleep(sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL).await;
+    }
+    let took = arrived.expect("the range never arrived");
+    assert!(
+        took <= 2 * repair::abandon_hold(1),
+        "the range given up arrived only after {took:?}"
+    );
+}
+
+/// SR-A1: a position nobody holds -- a forged one's -- that its one peer
+/// shows every few seconds is asked for one round of requests past each
+/// hold, given up again and held twice as long as before: over ten minutes
+/// after its first give-up, rounds after holds of 30, 60 and 120 seconds,
+/// never more often.
+#[tokio::test(start_paused = true)]
+async fn a_forged_position_is_asked_for_again_only_as_its_hold_doubles() {
+    let mut given_up = a_range_given_up_by_its_lone_candidate("sr-a1-forged").await;
+    let store = given_up.member.app.store();
+    let started = tokio::time::Instant::now();
+    let mut asked: Vec<Duration> = Vec::new();
+    while started.elapsed() < Duration::from_secs(600) {
+        given_up
+            .lone
+            .want_lanes(store, &[&given_up.gap], |_| true, |_| false)
+            .expect("the peer shows the gap");
+        for _ in 0..5 {
+            for _ in wants_written(&mut given_up.frames) {
+                asked.push(started.elapsed());
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+    // A round's requests follow one another within a timeout (16 s); a hold
+    // parts two rounds.
+    let mut rounds: Vec<Vec<Duration>> = Vec::new();
+    for at in asked {
+        match rounds.last_mut() {
+            Some(round)
+                if at - *round.last().expect("a round has a request")
+                    <= Duration::from_secs(20) =>
+            {
+                round.push(at);
+            }
+            _ => rounds.push(vec![at]),
+        }
+    }
+    assert_eq!(
+        rounds.iter().map(Vec::len).collect::<Vec<_>>(),
+        vec![7, 7, 7],
+        "one round of requests past each of three holds: {rounds:?}"
+    );
+    // The helper's round was the first; the first seen here is the second,
+    // given up once more before each later one.
+    for (index, pair) in rounds.windows(2).enumerate() {
+        let quiet = pair[1][0] - *pair[0].last().expect("a round has a request");
+        let hold = repair::abandon_hold(u32::try_from(index).expect("a few rounds") + 2);
         assert!(
-            wants_written(&mut given_up.frames).is_empty(),
-            "a range given up lately is not asked for again"
+            quiet >= hold,
+            "round {} came {quiet:?} after the one before, within its hold of {hold:?}",
+            index + 3
         );
     }
-    assert_eq!(repairs.stats(given_up.room_id).opened, opened);
 }
 
 /// SR-A1: a range given up opens again the moment a peer that did not fail
@@ -3923,7 +4226,7 @@ async fn a_refused_history_request_records_no_shared_nonce_cursor_or_phase() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn ranged_history_waits_for_actual_7f_permission_work_without_recording_a_request() {
+async fn ranged_history_waits_for_pending_permission_reconciliation_without_recording_a_request() {
     let owner = TestAccount::create("rh7f-pending-owner").await;
     let member = TestAccount::create("rh7f-pending-member").await;
     let (room, channel) = join_space_with_members(&owner, &[&member], 1000);

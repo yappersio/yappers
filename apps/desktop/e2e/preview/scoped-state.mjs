@@ -21,6 +21,7 @@ import {
 /** Every assignable permission, ascending (`SCOPED_PERMISSIONS` in `scopedValidation.ts`). */
 export const ALL_PERMISSIONS = [
   "add_reactions",
+  "attach_files",
   "ban",
   "delete_others_messages",
   "invite",
@@ -30,8 +31,10 @@ export const ALL_PERMISSIONS = [
   "manage_roles",
   "manage_space",
   "moderate_messages",
+  "pin_messages",
   "send_message",
   "speak",
+  "stream",
   "unban",
   "view_channel",
 ];

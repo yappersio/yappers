@@ -716,6 +716,147 @@ fn a_rejected_record_leaves_the_evaluator_and_decides_nothing() {
     assert_eq!(view_of(&reloaded, &accounts), view_of(&live, &accounts));
 }
 
+/// SW-16: has `account`'s store open its database again in place, as after
+/// a disk that was full for a moment: a write that waits for the disk fails,
+/// and the next store use opens the file again as the last durable commit
+/// left it.
+fn reopen_after_a_full_disk(account: &TestAccount) {
+    let store = account.app.store();
+    let reopens = store.database_reopens();
+    store.set_disk_full_for_test(true);
+    assert!(
+        store.sync_room_scoped_last_seen().is_err(),
+        "the disk is full"
+    );
+    store.set_disk_full_for_test(false);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while store.database_reopens() == reopens {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the database never opened again: {:?}",
+            store.database_reopen_error()
+        );
+        let _ = store.relayed_dirty_since();
+        let _ = store.database_generation();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// SW-16: the store opens its database again in place after an I/O error,
+/// losing every relayed commit not on disk yet -- here a governance record
+/// the receiver admitted from a peer. The room's evaluator is loaded again
+/// from the store, as at a restart, once, on its next use: a record resting
+/// on the lost one is judged against what the store holds, so it waits on
+/// it unstored, and both are admitted once the lost record comes back, as
+/// sync brings it.
+#[test]
+fn a_store_reopen_reloads_governance_without_the_records_it_lost() {
+    let owner = TestAccount::create("sw16-gov-owner");
+    let receiver = TestAccount::create("sw16-gov-receiver");
+    let room_id = space_with_member(&owner, &receiver, 1_000);
+    receiver
+        .app
+        .store()
+        .flush_relayed_admissions()
+        .expect("put the receiver's Space on disk");
+    let mut authored = author(&owner, room_id, &[role(1), role(2)], 1_100);
+    let dependent = authored.pop().expect("the second role");
+    let lost = authored.pop().expect("the first role");
+    let (lost_id, dependent_id) = (lost.unsigned.operation_id, dependent.unsigned.operation_id);
+    assert_eq!(
+        dependent.unsigned.id_body.previous_operation_id,
+        Some(lost_id),
+        "the second role rests on the first"
+    );
+    let space = authoring::space_scope(room_id);
+
+    let report = admit(&owner, &receiver, room_id, vec![lost.clone()]);
+    assert_eq!(report.admitted, vec![lost_id], "{report:?}");
+    assert!(space_state(&receiver, room_id).is_effective(lost_id));
+    reopen_after_a_full_disk(&receiver);
+    assert!(
+        !holds(&receiver, space, lost_id),
+        "the reopen lost the relayed record"
+    );
+
+    let loads = governance::loads(&receiver.app);
+    let report = admit(&owner, &receiver, room_id, vec![dependent]);
+    assert!(
+        report.admitted.is_empty(),
+        "a record resting on the lost one was judged against it: {report:?}"
+    );
+    assert!(
+        report
+            .pending
+            .iter()
+            .any(|pending| pending.operation_id == dependent_id),
+        "{report:?}"
+    );
+    assert!(!holds(&receiver, space, dependent_id));
+    assert!(!space_state(&receiver, room_id).is_admitted(lost_id));
+    assert_eq!(
+        governance::loads(&receiver.app),
+        loads + 1,
+        "the evaluator is loaded again once, from the store"
+    );
+
+    admit(&owner, &receiver, room_id, vec![lost]);
+    assert!(holds(&receiver, space, lost_id));
+    assert!(holds(&receiver, space, dependent_id));
+    let live = space_state(&receiver, room_id);
+    assert!(live.is_effective(lost_id));
+    assert!(live.is_effective(dependent_id));
+    let accounts = [owner.account_id(), receiver.account_id()];
+    governance::reload(&receiver.app, room_id);
+    assert_eq!(
+        view_of(&space_state(&receiver, room_id), &accounts),
+        view_of(&live, &accounts)
+    );
+}
+
+/// SW-16: a writer whose changes to the room's evaluator have not landed
+/// when the store opens its database again in place cannot go on with them:
+/// each later use of its own is refused, never served by an evaluator
+/// loaded afresh without them, and once it lets go of the room's lock the
+/// next use loads the room from the store, holding nothing of them.
+#[test]
+fn a_store_reopen_refuses_a_writers_changes_that_did_not_land() {
+    let owner = TestAccount::create("sw16-writer-owner");
+    let member = TestAccount::create("sw16-writer-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let lock = owner
+        .app
+        .scoped_rooms()
+        .room_owner(room_id)
+        .expect("the room's lock");
+    let held = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let signed = sign_space(&owner, room_id, &[role(1)], 1_100)
+        .pop()
+        .expect("one role");
+    reopen_after_a_full_disk(&owner);
+    for _ in 0..2 {
+        assert!(
+            matches!(
+                governance::state(&owner.app, room_id),
+                Err(super::ScopedRoomError::StoreReopened)
+            ),
+            "the writer goes on with changes resting on a lost generation"
+        );
+    }
+    drop(held);
+    let loads = governance::loads(&owner.app);
+    let state = space_state(&owner, room_id);
+    assert_eq!(governance::loads(&owner.app), loads + 1);
+    assert!(!state.is_admitted(signed.unsigned.operation_id));
+    assert!(!holds(
+        &owner,
+        authoring::space_scope(room_id),
+        signed.unsigned.operation_id
+    ));
+}
+
 /// The evaluator's removal and the rejection budget (ADR 0055 plan slice
 /// S46m): a member floods the owner, over its session, with 1,000 signed
 /// governance records the owner's evaluator rejects for their clocks. Each

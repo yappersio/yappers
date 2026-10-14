@@ -121,6 +121,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
   const tabIndex = tabbable ? 0 : -1;
 
   function openMenuFromPointer(event: MouseEvent<HTMLElement>) {
+    if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
     if (items.length === 0) return;
     event.preventDefault();
     event.currentTarget.focus({ preventScroll: true });
@@ -158,6 +159,9 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
         onContextMenu={openMenuFromPointer}
         onKeyDown={openMenuFromKeyboard}
         onClick={(event) => {
+          // Portalled role controls bubble through the React row, but do not
+          // belong to its DOM. They must not open a profile behind the popover.
+          if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
           // The row's own buttons (More, the extra roles) act on their own.
           if (event.target instanceof Element && event.target.closest("button") !== null) return;
           openPersonProfile(view.accountId);

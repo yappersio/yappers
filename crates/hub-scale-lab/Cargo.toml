@@ -3,7 +3,7 @@ name = "hub-scale-lab"
 version = "0.1.0"
 publish = false
 edition.workspace = true
-license.workspace = true
+license = "AGPL-3.0-only"
 rust-version.workspace = true
 
 # Dev-only measurement crate (docs/design/proposals/P-SCALE-LAB.md): it builds

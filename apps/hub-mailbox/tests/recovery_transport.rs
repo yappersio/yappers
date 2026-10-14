@@ -419,7 +419,7 @@ async fn no_sibling_word_restore_publishes_a_descendant_card_and_fetches_its_old
     let fixture =
         ResolverFixture::new(WORDS, 1, inbox).with_historical_and_active_devices(100, 1, 20, 140);
     let secret = FriendSubmissionSecret::from_bytes([81; 16]);
-    let old = fixture.c20_validated_for_mailbox_addr(0, 7, secret, &address);
+    let old = fixture.validated_for_mailbox_addr(0, 7, secret, &address);
     service.store().put_resolver(&old).unwrap();
     let old_heads = old.manifest().id_body.governance_heads.clone();
     let sender = ResolverFixture::new(

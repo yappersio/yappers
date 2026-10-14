@@ -2,7 +2,8 @@
 //
 //   - the marks: what this device knows of each account's photo without reading it -- whether it
 //     has one, and at which profile revision. They come from what the app already holds: the
-//     account snapshot (the local account and its contacts) and the Space member lists
+//     account snapshot (the local account, its contacts, and the preview a pending request
+//     carried) and the Space member lists
 //     (`ScopedSpaceMember.hasAvatar`/`profileRevision`), so a list of hundreds of members costs no
 //     read per row. The newest revision seen wins, as `HubApp::profile_avatar` picks its source.
 //   - the loader: one shared, cached read per account, keyed by the mark's revision
@@ -52,7 +53,17 @@ export function publishPhotoMarks(entries: Iterable<readonly [string, PhotoMark]
   if (next !== null) photoMarks.setState({ marks: next });
 }
 
-/** The marks the account snapshot holds: the local account's, and every accepted contact's. */
+/**
+ * A pending request's mark: the preview its request carried (owner 2026-10-13), a thumbnail the
+ * backend holds with no revision of its own. It ranks below every card, so the friend's own photo
+ * replaces it once the request is accepted.
+ */
+const REQUEST_PREVIEW_REVISION = 0;
+
+/**
+ * The marks the account snapshot holds: the local account's, every accepted contact's, and a
+ * pending request's preview.
+ */
 export function marksOfSnapshot(snapshot: AppSnapshot): [string, PhotoMark][] {
   const account = snapshot.account;
   if (account.state !== "ready") return [];
@@ -65,8 +76,15 @@ export function marksOfSnapshot(snapshot: AppSnapshot): [string, PhotoMark][] {
   }
   for (const contact of account.contacts ?? []) {
     const peer = contact.profile;
-    // A pending request states presence only, with no revision: its photo is not held.
-    if (peer == null || peer.revision == null) continue;
+    if (peer == null) continue;
+    if (peer.revision == null) {
+      // A pending request has no card: only the preview its request carried shows.
+      if (contact.state === "pending" && peer.hasAvatar) {
+        const preview = { hasAvatar: true, revision: REQUEST_PREVIEW_REVISION, spaceId: null };
+        marks.push([contact.accountId, preview]);
+      }
+      continue;
+    }
     marks.push([contact.accountId, { hasAvatar: peer.hasAvatar, revision: peer.revision, spaceId: null }]);
   }
   return marks;

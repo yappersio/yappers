@@ -63,7 +63,7 @@ desktop from a graphical login with an available, unlocked keyring; it does not
 fall back to plaintext or password storage when Secret Service is unavailable.
 
 ```bash
-export HUB_DATA_DIR="$PWD/.hub-data/linux-desktop"
+export HUB_DATA_DIR="$PWD/.yappers-data/linux-desktop"
 npm --prefix apps/desktop ci
 ./scripts/dev-desktop-linux.sh
 ```
@@ -83,7 +83,7 @@ always wins. See Tauri's [official Linux graphics troubleshooting guide](https:/
 not a default set by the binary.
 
 To install a source build for the current user, with a launcher entry, icon
-and the `iroh-hub://` link handler (for distributions without deb or rpm,
+and the `yappers://` link handler (for distributions without deb or rpm,
 such as Arch), run:
 
 ```bash
@@ -126,14 +126,14 @@ Service baseline. Its result is current-host evidence only.
 For local multi-client runs, give every process a distinct data directory:
 
 ```bash
-export HUB_DATA_DIR="$PWD/.hub-data/client-a"
+export HUB_DATA_DIR="$PWD/.yappers-data/client-a"
 cargo run -p dev-cli -- store status
 cargo run -p dev-cli -- account create
 cargo run -p dev-cli -- account status
 ```
 
 In PowerShell, set the same variable with
-`$env:HUB_DATA_DIR = "$PWD/.hub-data/client-a"`.
+`$env:HUB_DATA_DIR = "$PWD/.yappers-data/client-a"`.
 
 `account import` reads the mnemonic from a hidden terminal prompt, or from
 bounded stdin when automated. Mnemonics are never accepted as command-line

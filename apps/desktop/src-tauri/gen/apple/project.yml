@@ -51,11 +51,12 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        CFBundleDisplayName: Yappers
         CFBundleShortVersionString: 0.1.0
         CFBundleVersion: "0.1.0"
         CFBundleURLTypes:
           - CFBundleURLName: io.yappers.app
-            CFBundleURLSchemes: [iroh-hub, hubjoin1]
+            CFBundleURLSchemes: [yappers, yapjoin1]
         NSMicrophoneUsageDescription: Yappers uses your microphone for voice calls.
         NSCameraUsageDescription: Yappers uses your camera to scan QR codes.
         NSPhotoLibraryAddUsageDescription: Yappers saves photos you choose to share.

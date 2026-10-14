@@ -6,6 +6,7 @@ import { PIXEL_ART_VERSION } from "./artVersion";
 import { PIXEL_MOTION } from "./motionProfile";
 import { PIXEL_DARK_PALETTE, PIXEL_LIGHT_PALETTE } from "./palettes";
 import { PreviewArt } from "./PreviewArt";
+import { PhonePreviewArt } from "./PhonePreviewArt";
 
 export const pixelPack = definePack({
   id: "pixel",
@@ -44,6 +45,7 @@ export const pixelPack = definePack({
     };
   },
   previewArt: PreviewArt,
+  phonePreviewArt: PhonePreviewArt,
   mobile: () => import("./mobile").then((module) => module.pixelMobileKit),
   // The concept's #voice gives the stage the whole width: no context column beside a voice channel.
   voiceContext: "none",

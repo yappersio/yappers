@@ -6,7 +6,7 @@ use hub_core::{
 };
 
 #[test]
-fn recovery_unsigned_binding_has_additive_exact_wire_bytes_and_rejects_unsafe_cursor() {
+fn recovery_unsigned_binding_has_exact_wire_bytes_and_rejects_unsafe_cursor() {
     let value = RecoveryReadUnsigned {
         version: WireVersion::new(),
         request_id: MailboxRequestId::from_bytes([1; 16]),

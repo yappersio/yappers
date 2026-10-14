@@ -93,9 +93,10 @@
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-brand {
-  width: var(--_doors-w);
+  width: max-content;
+  min-inline-size: var(--_doors-w);
   gap: 6px;
-  padding: 0 0 0 12px;
+  padding: 0 var(--hub-space-3);
   border-right: 1px solid var(--hub-line-subtle);
 }
 
@@ -388,12 +389,17 @@
   margin-inline-start: auto;
 }
 
-/* Below 1024 px the search is its icon alone: a 38 px square like the gear beside it. */
-@container hub-shell (width < 1024px) {
+/* The full wordmark and translated tabs need room before the window controls.
+ * Tighten search with the tabs, including the default 1060 px window. */
+@container hub-shell (width < 1180px) {
   .hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-root {
     justify-content: center;
     width: 38px;
     padding: 0;
+  }
+  .hub-exp-relay [data-layout="relay"] .hub-scope-search-pill
+    :is(.hub-part-placeholder, .hub-part-kbd) {
+    display: none;
   }
 }
 

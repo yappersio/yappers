@@ -28,7 +28,7 @@ function answer(
       status,
       spaceId: SPACE,
       linkKind: "invite",
-      linkText: "hubinvite1:AAAA",
+      linkText: "yapinvite1:AAAA",
       hintedName: null,
       details: DETAILS,
       ...patch,

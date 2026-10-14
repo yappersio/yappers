@@ -76,7 +76,7 @@ describe("offline link player previews", () => {
 describe("the preview's Space invitation answers (test round 1, T7)", () => {
   it("answers an invite link with the Space's details, as the bridge reads them", async () => {
     install();
-    const preview = await scopedPreviewJoin(`hubinvite1:${"A".repeat(40)}`);
+    const preview = await scopedPreviewJoin(`yapinvite1:${"A".repeat(40)}`);
     expect(preview).toMatchObject({
       status: "open",
       linkKind: "invite",
@@ -92,7 +92,7 @@ describe("the preview's Space invitation answers (test round 1, T7)", () => {
 
   it("answers a join link as one that needs approval, with no end", async () => {
     install();
-    const preview = await scopedPreviewJoin(`hubjoin1:${"B".repeat(40)}`);
+    const preview = await scopedPreviewJoin(`yapjoin1:${"B".repeat(40)}`);
     expect(preview).toMatchObject({
       status: "open",
       linkKind: "join",
@@ -103,8 +103,8 @@ describe("the preview's Space invitation answers (test round 1, T7)", () => {
 
   it("reads the link out of a deep link", async () => {
     install();
-    const link = `hubinvite1:${"C".repeat(40)}`;
-    const preview = await scopedPreviewJoin(`iroh-hub://spaces/join?link=${link}`);
+    const link = `yapinvite1:${"C".repeat(40)}`;
+    const preview = await scopedPreviewJoin(`yappers://spaces/join?link=${link}`);
     expect(preview.linkText).toBe(link);
     expect(preview.linkKind).toBe("invite");
   });
@@ -112,7 +112,7 @@ describe("the preview's Space invitation answers (test round 1, T7)", () => {
   it("picks a state from a marker in the link", async () => {
     install();
     const status = async (marker: string) =>
-      (await scopedPreviewJoin(`hubinvite1:${marker}xxxx`)).status;
+      (await scopedPreviewJoin(`yapinvite1:${marker}xxxx`)).status;
     expect(await status("MEMBER")).toBe("alreadyMember");
     expect(await status("EXPIRED")).toBe("expired");
     expect(await status("REVOKED")).toBe("revoked");
@@ -123,12 +123,12 @@ describe("the preview's Space invitation answers (test round 1, T7)", () => {
 
   it("gives a member the details of the Space, and an expired link only its name", async () => {
     install();
-    const member = await scopedPreviewJoin("hubjoin1:MEMBERxxxx");
+    const member = await scopedPreviewJoin("yapjoin1:MEMBERxxxx");
     expect(member.details?.spaceName).toBe("Tokyo Crew");
-    const expired = await scopedPreviewJoin("hubinvite1:EXPIREDxxxx");
+    const expired = await scopedPreviewJoin("yapinvite1:EXPIREDxxxx");
     expect(expired.details).toBeNull();
     expect(expired.hintedName).toBe("Night Owls");
-    const invalid = await scopedPreviewJoin("hubinvite1:INVALIDxxxx");
+    const invalid = await scopedPreviewJoin("yapinvite1:INVALIDxxxx");
     expect(invalid).toEqual({
       status: "invalid",
       spaceId: null,
@@ -142,7 +142,7 @@ describe("the preview's Space invitation answers (test round 1, T7)", () => {
   it("holds a marked link back until the scheduled wait is over", async () => {
     const { runScheduled } = install();
     let landed = false;
-    const pending = scopedPreviewJoin("hubinvite1:SLOWxxxx").then((preview) => {
+    const pending = scopedPreviewJoin("yapinvite1:SLOWxxxx").then((preview) => {
       landed = true;
       return preview;
     });

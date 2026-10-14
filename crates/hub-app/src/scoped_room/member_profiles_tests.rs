@@ -754,6 +754,95 @@ async fn lost_member_profile_cache_is_refetched_after_restart_over_an_authentica
     peer.stop().await;
 }
 
+/// SW-16: has `account`'s store open its database again in place, as after a
+/// disk that was full for a moment: a write that waits for the disk fails,
+/// and the next store use opens the file again as the last durable commit
+/// left it.
+fn reopen_after_a_full_disk(account: &TestAccount, room_id: RoomId) {
+    let store = account.app.store();
+    let reopens = store.database_reopens();
+    store.set_disk_full_for_test(true);
+    assert!(
+        store.sync_room_scoped_last_seen().is_err(),
+        "the disk is full"
+    );
+    store.set_disk_full_for_test(false);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while store.database_reopens() == reopens {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the database never opened again: {:?}",
+            store.database_reopen_error()
+        );
+        let _ = store.room_scoped_last_seen(room_id);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// SW-16: a reopen of the store's database after an I/O error loses the
+/// member profile cards not on disk yet -- modeled here by deleting the
+/// member's card and putting that on disk before the reopen. The names the
+/// owner kept go once the reopen is handled, so its member list reads the
+/// store again, and its next session asks for the lost card as at a
+/// restart.
+#[tokio::test(start_paused = true)]
+async fn a_store_reopen_forgets_the_kept_names_and_asks_for_the_lost_card() {
+    let owner = TestAccount::create("sw16-cards-owner", "Owner").await;
+    let member = TestAccount::create("sw16-cards-member", "Member").await;
+    let (room_id, ticket) = space_inviting(&owner, &member);
+    let member_id = member.account_id();
+    let network = MemoryNetwork::new();
+    let (owner_session, member_session) =
+        fresh_join(&network, &owner, &member, room_id, &ticket, (114, 115)).await;
+    assert!(
+        eventually(LIVE_BOUND, || name_of(&owner, room_id, member_id)
+            .as_deref()
+            == Some("Member"))
+        .await
+    );
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+
+    let store = owner.app.store();
+    assert_eq!(
+        store
+            .delete_room_scoped_member_profiles(room_id, &[member_id])
+            .unwrap(),
+        1
+    );
+    store
+        .sync_room_scoped_last_seen()
+        .expect("put the deletion on disk");
+    reopen_after_a_full_disk(&owner, room_id);
+    assert!(!stores_card_of(&owner, room_id, member_id));
+    super::relayed_flush::publish_durable(&owner.app);
+    assert_eq!(
+        name_of(&owner, room_id, member_id),
+        None,
+        "the kept names went with the reopen"
+    );
+
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (116, 117)).await;
+    peer.start(cards_request(room_id, vec![(owner.account_id(), 0)]))
+        .await;
+    let wanted = peer
+        .next_frame(LIVE_BOUND, |kind| match kind {
+            RoomScopedFrameKind::MemberCardsRequest { wanted, .. } => {
+                Some(wanted.as_slice().to_vec())
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        wanted,
+        Some(vec![RoomScopedWantedCard {
+            account_id: member_id,
+            held_revision: 0
+        }])
+    );
+    peer.stop().await;
+}
+
 /// Plan slice S47b: a member that renames itself announces its new card to
 /// its sessions (what the profile publication runtime does when the profile
 /// revision moves), and its peer shows the new name.

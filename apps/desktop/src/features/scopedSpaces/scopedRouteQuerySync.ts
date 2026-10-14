@@ -9,6 +9,7 @@
 // actually changes.
 
 import { useEffect } from "react";
+import { useStore } from "zustand";
 
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
@@ -31,6 +32,7 @@ export function useScopedRouteQuerySync(
   store: ScopedSpaceQueryStore,
   selection: ScopedRouteSelection,
 ): void {
+  const accountId = useStore(store, state => state.accountId);
   const spaceId =
     selection.kind === "space" || selection.kind === "channel"
       ? selection.spaceId
@@ -38,11 +40,14 @@ export function useScopedRouteQuerySync(
   const channelId = selection.kind === "channel" ? selection.channelId : null;
 
   useEffect(() => {
+    // Query results from before account binding are deliberately discarded. Wait for binding,
+    // and retry on a binding change even when the route itself stayed on the same channel.
+    if (accountId === null) return;
     triggerScopedRouteFetches(store, selection);
     // `selection` itself is not a dependency: `spaceId`/`channelId` already
     // capture every change that should trigger a new fetch, and `selection`
     // is a fresh object every render (`resolveScopedRouteSelection` is
     // called anew each time), which would otherwise refetch on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store, spaceId, channelId]);
+  }, [store, spaceId, channelId, accountId]);
 }

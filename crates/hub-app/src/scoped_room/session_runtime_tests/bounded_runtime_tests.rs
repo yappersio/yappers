@@ -954,8 +954,13 @@ async fn thirty_real_rooms_complete_bidirectional_visits_with_actual_budget_and_
     acceptor.abort();
 }
 
+/// What a visit counts: once the opening's exchange is done, a new local
+/// operation does not undo it. The operation reaches the peer over the same
+/// live session, and the completion a closed session leaves stays what it
+/// exchanged; the room's activity revision, never the visit, keeps such an
+/// operation for the next maintenance round.
 #[tokio::test(start_paused = true)]
-async fn a_real_completed_catalog_cannot_close_after_a_new_local_operation() {
+async fn a_completed_exchange_stays_complete_after_a_new_local_operation() {
     let owner = TestAccount::create("b2-stale-round-owner").await;
     let member = TestAccount::create("b2-stale-round-member").await;
     let (room, _) = join_space(&owner, &member, test_now_ms());
@@ -963,20 +968,16 @@ async fn a_real_completed_catalog_cannot_close_after_a_new_local_operation() {
     let receiver = start_inbound_runtime(&member, &network);
     let handle = establish_inbound_member(&member, &owner, &network, &receiver, room).await;
     wait_for(|| handle.opening_status() == sync::OpeningStatus::Complete).await;
-    assert_eq!(
-        handle.opening_status_at(&owner.app, room),
-        sync::OpeningStatus::Complete
-    );
-    // No await separates this committed mutation from the production close guard.
+    assert_eq!(handle.exchange_status(), sync::OpeningStatus::Complete);
     owner
         .app
         .scoped_rooms()
         .rename_space(&owner.device, room, "New after round", test_now_ms())
         .unwrap();
     assert_eq!(
-        handle.opening_status_at(&owner.app, room),
-        sync::OpeningStatus::Advertised,
-        "old peer ACK cannot authorize closing; the new local snapshot starts an incomplete catalog"
+        handle.exchange_status(),
+        sync::OpeningStatus::Complete,
+        "a new local operation does not undo what the opening exchanged"
     );
     wait_for(|| {
         governance::state(&member.app, room)
@@ -985,18 +986,17 @@ async fn a_real_completed_catalog_cannot_close_after_a_new_local_operation() {
             .unwrap_or(false)
     })
     .await;
-    wait_for(|| handle.opening_status_at(&owner.app, room) == sync::OpeningStatus::Complete).await;
     let completion = handle.opening_completion_guard();
     handle.stop().await.unwrap();
-    assert!(completion.complete_at(&owner.app, room));
+    assert!(completion.exchanged());
     owner
         .app
         .scoped_rooms()
-        .rename_space(&owner.device, room, "After stop proof", test_now_ms())
+        .rename_space(&owner.device, room, "After stop", test_now_ms())
         .unwrap();
     assert!(
-        !completion.complete_at(&owner.app, room),
-        "a retained clean-close proof must recheck current local heads after the stop await"
+        completion.exchanged(),
+        "a closed session's completion is what it exchanged, not the heads now"
     );
     receiver.shutdown().await.unwrap();
 }
@@ -1122,4 +1122,90 @@ async fn a_targeted_session_at_zero_fanout_serves_a_pending_permit_and_then_expi
     );
     runtime.shutdown().await.unwrap();
     server.abort();
+}
+
+/// A maintenance visit in a busy Space: the owner keeps two persistent
+/// sessions of its three members and authors one message every second, so
+/// its round visits the third member while new operations keep coming. The
+/// visit completes once each side holds what the other advertised at its
+/// opening -- well before the visit's 60 s cutoff -- and the round ends
+/// complete; the operations authored meanwhile are the live path's, never
+/// a reason to hold the visit open.
+#[tokio::test(start_paused = true)]
+async fn a_maintenance_visit_under_steady_traffic_completes_before_its_cutoff() {
+    let owner = TestAccount::create("maint-traffic-owner").await;
+    let member_1 = TestAccount::create("maint-traffic-member-1").await;
+    let member_2 = TestAccount::create("maint-traffic-member-2").await;
+    let member_3 = TestAccount::create("maint-traffic-member-3").await;
+    let members = [&member_1, &member_2, &member_3];
+    let base_ms = test_now_ms();
+    let (room, channel) = join_space_with_members(&owner, &members, base_ms);
+    owner.app.scoped_rooms().set_on_screen(None, None).unwrap();
+    let network = MemoryNetwork::new();
+    let dials = Arc::new(AtomicUsize::new(0));
+    let acceptors: Vec<_> = members
+        .iter()
+        .map(|member| {
+            spawn_manual_acceptor(
+                Arc::clone(&member.app),
+                Arc::clone(&member.device),
+                network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN)
+                    as Arc<dyn ScopedListener>,
+                Arc::clone(&dials),
+            )
+        })
+        .collect();
+    let runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    while runtime.connected_peers(room).await.len() < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the owner never held its two persistent sessions"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let started = tokio::time::Instant::now();
+    let mut seconds = 0_u64;
+    let snapshot = loop {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room,
+                channel,
+                &format!("tick {seconds}"),
+                base_ms + 1_000 + seconds * 1_000,
+            )
+            .expect("the owner sends its message of the second");
+        seconds += 1;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let snapshot = runtime.session_budget_snapshot(Some(room)).await;
+        if snapshot.completed_visits > 0 || seconds >= 45 {
+            break snapshot;
+        }
+    };
+    let diagnostics = runtime.opening_diagnostics(room).await;
+    assert!(
+        snapshot.completed_visits > 0,
+        "no visit completed under one operation a second after {seconds} s: \
+         snapshot={snapshot:?}, openings={diagnostics:?}"
+    );
+    assert_eq!(snapshot.failed_visits, 0, "{snapshot:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "the visit completed only after {:?}",
+        started.elapsed()
+    );
+    runtime.shutdown().await.unwrap();
+    for acceptor in acceptors {
+        acceptor.abort();
+    }
 }

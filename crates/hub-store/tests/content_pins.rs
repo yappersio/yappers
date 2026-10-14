@@ -356,7 +356,7 @@ fn removing_final_live_reference_prunes_expired_floor_and_reopens() {
 }
 
 #[test]
-fn legacy_lease_holds_physical_owner_until_final_release_and_restart() {
+fn content_pin_lease_holds_physical_owner_until_final_release_and_restart() {
     for restart in [false, true] {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();

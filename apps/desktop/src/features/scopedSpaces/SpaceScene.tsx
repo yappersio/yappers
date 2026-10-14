@@ -47,6 +47,8 @@ import { buildSpaceChannelRoute, productLocationState } from "../../app/router/r
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { leaveSpaceMenuEntry } from "./leaveSpaceMenuEntry";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { HorizonDockMotionContext } from "../../app/shell/dockMotionContext";
 import { useHubMotion } from "../../shared/ui/motion/useHubMotion";
@@ -249,6 +251,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   onSnapshot,
 }: SpaceSceneProps) {
   const { messages } = useI18n();
+  const confirm = useConfirm();
   const text = messages.scopedSpaces;
   const navigate = useNavigate();
   const travel = useSpaceTravel();
@@ -645,6 +648,9 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     onSelect: () => setBackdropOpen(true),
   });
   menuEntries.push(mirrorMenuEntry(mirror, text.mirrorOnDevice));
+  if (space?.isMember && !space.isOwner && !space.archived) {
+    menuEntries.push({ kind: "separator", id: "leave-separator" }, leaveSpaceMenuEntry(spaceId, messages, confirm));
+  }
 
   const status =
     channelsEntry === null || channelsPhase === "loading"

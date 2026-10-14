@@ -5,6 +5,7 @@ import type {
   RelayListError,
   RelayUrlError,
 } from "../../../features/settings/relaySettingsModel";
+import type { ServerLinkError } from "../../../features/settings/serverLinkModel";
 import type { MessageCatalog } from "../../types";
 
 export const networkMessages: MessageCatalog["network"] = {
@@ -16,8 +17,7 @@ export const networkMessages: MessageCatalog["network"] = {
   choicesLabel: "Aktarma sunucularını seç",
   defaultRelays: "Varsayılan aktarma sunucuları",
   defaultRelaysHint: (host: string) =>
-    `Önce Yappers'ın sunucusu (${host}), yedek olarak n0'ın herkese açık sunucuları. ` +
-    "Kurman gereken bir şey yok.",
+    `Yappers'ın kendi sunucusu (${host}). Kurman gereken bir şey yok.`,
   ownRelays: "Kendi aktarma sunucuların",
   ownRelaysHint: "Kendi işlettiğin en fazla üç sunucu.",
   statusOff: "Ağ çalışmadığı için aktarma sunucuları kapalı.",
@@ -94,4 +94,49 @@ export const networkMessages: MessageCatalog["network"] = {
       : `${host} sunucun yanıt vermiyor. Yappers varsayılan sunuculara geçti.`,
   toastRecovered: (host: string) =>
     `${host} sunucun yeniden yanıt veriyor. Yappers artık onu kullanıyor.`,
+  serverTitle: "Sunucunu ekle",
+  serverHint:
+    "Sunucundaki kurulumun verdiği bağlantıyı yapıştır. Aktarma sunucunu ve posta kutunu birlikte ayarlar.",
+  serverLinkLabel: "Sunucu bağlantısı",
+  serverLinkPlaceholder: "yappers-server:...",
+  serverUse: "Bu sunucuyu kullan",
+  serverApplied: "Sunucun kullanılıyor.",
+  serverConfirmTitle: "Bu sunucu kullanılsın mı?",
+  serverConfirmDescription: "Bu cihaz bundan sonra onun aktarma sunucusunu ve posta kutusunu kullanır.",
+  serverConfirmRelays: (hosts: string) => `Aktarma sunucusu: ${hosts}`,
+  serverConfirmMailbox: (hosts: string) => `Posta kutusu: ${hosts}`,
+  serverRelayRefused: (host: string) =>
+    `${host} aktarma sunucusu yanıt vermedi, bu yüzden hiçbir şey değişmedi.`,
+  serverRelayConnected: (host: string, time: string) =>
+    `${host} aktarma sunucusu ${time} ms içinde bağlandı.`,
+  serverRelayFailed: (host: string, error: RelayTestError): string => {
+    switch (error) {
+      case "invalid_url":
+        return `${host}, Yappers'ın kullanabileceği bir sunucu adresi değil.`;
+      case "unreachable":
+        return `${host} aktarma sunucusu yanıt vermedi.`;
+      case "unavailable":
+        return `${host} aktarma sunucusu şu an denenemiyor.`;
+    }
+  },
+  serverLinkError: (error: ServerLinkError): string => {
+    switch (error) {
+      case "empty":
+        return "Bir sunucu bağlantısı yapıştır.";
+      case "too_long":
+        return "Bu, bir sunucu bağlantısı olamayacak kadar uzun.";
+      case "malformed":
+        return "Bu bir sunucu bağlantısı değil. yappers-server: ile başlayan satırın tamamını kopyala.";
+      case "version":
+        return "Bu bağlantı Yappers'ın daha yeni bir sürümü için. Yappers'ı güncelleyip yeniden dene.";
+      case "relays":
+        return "Bağlantıdaki aktarma sunucusu adresleri kullanılamıyor.";
+      case "mailbox":
+        return "Bağlantıdaki posta kutusu kullanılamıyor.";
+      case "pkarr":
+        return "Bağlantıdaki adres arama sunucusu kullanılamıyor.";
+      case "unavailable":
+        return "Bağlantı şu an okunamıyor. Birazdan yeniden dene.";
+    }
+  },
 };

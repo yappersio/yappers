@@ -24,7 +24,7 @@ const REQUESTER_ACCOUNT_ID = "2".repeat(64);
 const OPERATION_ID = "3".repeat(64);
 const INVITE_OPERATION_ID = "4".repeat(64);
 const LINK_OPERATION_ID = "6".repeat(64);
-const JOIN_LINK = `hubjoin1:${"B".repeat(40)}`;
+const JOIN_LINK = `yapjoin1:${"B".repeat(40)}`;
 const LINK_OPTIONS = { expiresInMs: 3_600_000, maxUses: 10, requiresApproval: true };
 const LINK_SUMMARY = {
   linkOperationId: LINK_OPERATION_ID,
@@ -82,7 +82,7 @@ describe("scopedCreateJoinLink/scopedJoinLinkText", () => {
 
   it("rejects a response carrying an invite link's prefix instead", async () => {
     vi.mocked(invoke).mockResolvedValue({
-      linkText: `hubinvite1:${"B".repeat(40)}`,
+      linkText: `yapinvite1:${"B".repeat(40)}`,
       linkOperationId: LINK_OPERATION_ID,
     });
     await expect(scopedCreateJoinLink(SPACE_ID, LINK_OPTIONS)).rejects.toThrow();

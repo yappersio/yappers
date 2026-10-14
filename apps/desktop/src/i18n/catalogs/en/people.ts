@@ -67,10 +67,10 @@ export const peopleMessages = {
   noSearchResults: "No matching people in this group.",
   profileRequiredForRequest:
     "Set an account profile before sending a friend request.",
-  requestPending: "Submitting durable friend request",
+  requestPending: "Sending request…",
   requestPendingDetail:
-    "The attempt may queue even when the network service is not ready.",
-  requestFailed: "Friend request attempt failed",
+    "It may wait on this device until the network is ready.",
+  requestFailed: "Couldn't send the request",
   requestOutcomeTitle: (
     kind:
       | "direct_verified"
@@ -106,14 +106,14 @@ export const peopleMessages = {
       case "mailbox_submitted":
         return "Submitted and queued for retrieval. Recipient delivery is not verified.";
       case "deferred":
-        return "Local retry responsibility remains active.";
+        return "This device will try again. Keep Yappers running.";
       case "retry_later":
         return "Their request list is full. Yappers sends yours again later.";
       case "degraded":
-        return "The attempt returned with degraded or incomplete state.";
+        return "Some request details couldn't be checked. See below.";
     }
   },
-  durableOutboxPending: "The durable outbox still has pending work.",
+  durableOutboxPending: "A request is still waiting on this device.",
   requestIssue: (
     issue:
       | "receipt_unverified"

@@ -1337,7 +1337,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dm_history_adds_tag_twenty_without_reusing_old_or_reserved_tags() {
+    fn protocol_tags_are_stable_and_retired_tags_stay_refused() {
         let old = [
             (LocalDiagnosticProtocol::FriendRequest, 1),
             (LocalDiagnosticProtocol::FriendPacket, 2),
@@ -1357,8 +1357,15 @@ mod tests {
             assert_eq!(protocol_tag(protocol), tag);
             assert_eq!(decode_protocol(tag).unwrap(), protocol);
         }
+        // Tags 10-12 and 17-19 belonged to retired room protocols: they stay
+        // refused and are never reassigned.
         for reserved in [10, 11, 12, 17, 18, 19] {
-            assert!(decode_protocol(reserved).is_err());
+            assert!(matches!(
+                decode_protocol(reserved),
+                Err(LocalDiagnosticStoreError::Corrupt(
+                    "diagnostic protocol is invalid"
+                ))
+            ));
         }
         assert_eq!(protocol_tag(LocalDiagnosticProtocol::DmHistory), 20);
         assert_eq!(protocol_tag(LocalDiagnosticProtocol::ProfilePhoto), 21);
@@ -1630,49 +1637,5 @@ mod tests {
     fn refresh_checksum(encoded: &mut [u8; RECORD_BYTES]) {
         let checksum = blake3::derive_key(CHECKSUM_CONTEXT, &encoded[..RECORD_BODY_BYTES]);
         encoded[RECORD_BODY_BYTES..].copy_from_slice(&checksum);
-    }
-
-    #[test]
-    fn extended_protocol_tags_are_stable() {
-        assert_eq!(protocol_tag(LocalDiagnosticProtocol::ContentProvider), 13);
-        assert_eq!(protocol_tag(LocalDiagnosticProtocol::ByteStream), 14);
-        assert_eq!(protocol_tag(LocalDiagnosticProtocol::LiveAudio), 15);
-        assert_eq!(protocol_tag(LocalDiagnosticProtocol::AccountRecovery), 16);
-        assert_eq!(
-            decode_protocol(13).unwrap(),
-            LocalDiagnosticProtocol::ContentProvider
-        );
-        assert_eq!(
-            decode_protocol(14).unwrap(),
-            LocalDiagnosticProtocol::ByteStream
-        );
-        assert_eq!(
-            decode_protocol(15).unwrap(),
-            LocalDiagnosticProtocol::LiveAudio
-        );
-        assert_eq!(
-            decode_protocol(16).unwrap(),
-            LocalDiagnosticProtocol::AccountRecovery
-        );
-    }
-
-    /// Tags 10-12 and 17-19 belonged to the legacy (non-scoped) room
-    /// protocols' own `LocalDiagnosticProtocol` variants, deleted along with
-    /// those protocols (see the enum's own doc comment); they must keep
-    /// decoding to "invalid" rather than ever being reassigned to a protocol
-    /// added later.
-    #[test]
-    fn retired_room_protocol_tags_stay_reserved() {
-        for tag in [10, 11, 12, 17, 18, 19] {
-            assert!(
-                matches!(
-                    decode_protocol(tag),
-                    Err(LocalDiagnosticStoreError::Corrupt(
-                        "diagnostic protocol is invalid"
-                    ))
-                ),
-                "tag {tag} was retired with the legacy room protocols and must stay reserved"
-            );
-        }
     }
 }

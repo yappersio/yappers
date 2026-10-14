@@ -3,7 +3,7 @@ import type { ScopedJoinPreview } from "../../bridge/linkPreviewBridge";
 import { createScopedJoinPreview, joinPreviewInput } from "./scopedJoinPreview";
 
 const answer = (name: string): ScopedJoinPreview => ({ status: "open", spaceId: "a".repeat(64),
-  linkKind: "join", linkText: "hubjoin1:AAAA", hintedName: null,
+  linkKind: "join", linkText: "yapjoin1:AAAA", hintedName: null,
   details: { spaceName: name, memberCount: 7, onlineCount: null, inviterName: "Ada",
     admission: "approval", expiresAtMs: null } });
 function setup(input = "7K2P9-QXMAB") {
@@ -20,9 +20,9 @@ describe("join dialog preview ownership", () => {
   it("does not fetch incomplete or empty codes; groups a complete code", () => {
     for (const text of ["", "7K2P", "abc"]) expect(joinPreviewInput(text)).toBeNull();
     expect(joinPreviewInput("7k2p9qxmab")).toBe("7K2P9-QXMAB");
-    expect(joinPreviewInput("hubjoin1:AAAA")).toBe("hubjoin1:AAAA");
-    const link = `hubjoin1:${"A".repeat(40)}`;
-    expect(joinPreviewInput(`iroh-hub://spaces/join?link=${encodeURIComponent(link)}`)).toBe(link);
+    expect(joinPreviewInput("yapjoin1:AAAA")).toBe("yapjoin1:AAAA");
+    const link = `yapjoin1:${"A".repeat(40)}`;
+    expect(joinPreviewInput(`yappers://spaces/join?link=${encodeURIComponent(link)}`)).toBe(link);
     expect(joinPreviewInput("x".repeat(16_385))).toBeNull();
   });
   it("debounces input without redeeming or fetching partial text", async () => {

@@ -4,7 +4,10 @@
 //!
 //! - the local account's, from its own profile;
 //! - an accepted contact's, from the profile card it sent
-//!   (`crate::profile_publication`).
+//!   (`crate::profile_publication`);
+//! - a waiting request's, the preview of its sender's photo the request
+//!   carried (`crate::friend_request_preview`), which also stands in for a
+//!   newly accepted contact's until its own photo is here.
 //!
 //! A fellow member's photo in a Space is read per Space, from the content
 //! store (`crate::ScopedRoomUseCases::member_photo`, P-PRESENCE-SCALE
@@ -114,20 +117,38 @@ impl HubApp {
                 .ok_or(ProfileAvatarError::PhotoPending)?;
             return read_referenced_photo(self, account_id, reference);
         }
-        let accepted = view.contacts.as_slice().iter().any(|contact| {
-            contact.peer_account == account_id && contact.state == ContactState::ACCEPTED
-        });
-        if !accepted {
+        let Some(contact) = view
+            .contacts
+            .as_slice()
+            .iter()
+            .find(|contact| contact.peer_account == account_id)
+        else {
+            return Ok(None);
+        };
+        let preview = || self.contact_request_preview(local_account, contact);
+        if contact.state == ContactState::PENDING {
+            return Ok(preview());
+        }
+        if contact.state != ContactState::ACCEPTED {
             return Ok(None);
         }
-        let snapshot = self
+        let Some(snapshot) = self
             .store()
             .profile_cache()
-            .get(local_account, account_id)?;
-        let reference = snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.card().unsigned.ext.small_avatar_ref);
-        read_referenced_photo(self, account_id, reference)
+            .get(local_account, account_id)?
+        else {
+            return Ok(preview());
+        };
+        match read_referenced_photo(
+            self,
+            account_id,
+            snapshot.card().unsigned.ext.small_avatar_ref,
+        ) {
+            Err(ProfileAvatarError::PhotoPending) => {
+                preview().map(Some).ok_or(ProfileAvatarError::PhotoPending)
+            }
+            photo => photo,
+        }
     }
 }
 

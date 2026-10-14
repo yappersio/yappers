@@ -28,7 +28,7 @@ fn vectors() -> BTreeMap<&'static str, Vec<u8>> {
 }
 
 #[test]
-fn additive_retirement_vectors_pin_body_and_both_direction_parent_envelopes() {
+fn retirement_vectors_pin_body_and_both_direction_parent_envelopes() {
     let vectors = vectors();
     assert_eq!(vectors.len(), 5);
     let body = RelationshipRetired {

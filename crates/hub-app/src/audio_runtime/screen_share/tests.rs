@@ -23,7 +23,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll},
     time::Duration,
@@ -61,7 +61,6 @@ use super::{
     carrier::{CarrierError, CarrierFuture, CarrierPeer, FrameLane, StreamCarrier, StreamInbox},
     frame::ShareFrame,
     keys::{LinkKeys, VideoSealer},
-    sender::LinkSender,
 };
 use crate::audio_runtime::runtime_time_ms;
 
@@ -826,7 +825,7 @@ async fn a_viewer_gets_the_stream_in_order_from_a_keyframe_within_a_second() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn fifty_viewers_with_capacity_eight_land_within_depth_three() {
+async fn fifty_live_viewers_with_capacity_eight_get_frames_within_depth_three() {
     let sharer = Node::new(0, relay(WIDE_UPLOAD));
     let viewers: Vec<Node> = (1..=50)
         .map(|index| Node::new(index, relay(WIDE_UPLOAD)))
@@ -2410,7 +2409,12 @@ async fn a_links_sound_lane_keeps_the_newest_500_ms_even_while_paused() {
         VideoSealer::new(keys, 1, runtime_time_ms().expect("a clock")).expect("a video key");
     let (controls, _controls) = mpsc::channel(8);
     let carrier: Arc<dyn StreamCarrier> = end.clone();
-    let sender = LinkSender::spawn(carrier, sealer, Arc::new(AtomicU32::new(2)), controls);
+    let sender = super::sender::LinkSender::spawn(
+        carrier,
+        sealer,
+        Arc::new(std::sync::atomic::AtomicU32::new(2)),
+        controls,
+    );
     let sound = |sequence: u64| {
         let encoded = EncodedVideoFrame {
             keyframe: false,

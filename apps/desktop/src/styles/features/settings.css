@@ -532,6 +532,59 @@ span.hub-scope-settings-page.hub-part-home-place-thumb {
   color: var(--hub-state-danger-text);
 }
 
+/* -- Network: "Add your server", the pasted server link -- */
+
+.hub-scope-settings-network.hub-part-server-link {
+  min-width: 0;
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+/* One unbroken token: it wraps at any character, not at its one hyphen. */
+.hub-scope-settings-network.hub-part-server-link .hub-scope-text-area.hub-part-input {
+  font-family: var(--hub-font-mono);
+  word-break: break-all;
+}
+
+.hub-scope-settings-network.hub-part-server-link-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+/* The hosts a link names, in the question before it applies. */
+.hub-scope-settings-network.hub-part-server-link-hosts {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+/* One line per relay of the link, then its mailbox. */
+.hub-scope-settings-network.hub-part-server-link-results {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hub-scope-settings-network.hub-part-server-link-result {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-settings-network.hub-part-server-link-result[data-tone="success"] {
+  color: var(--hub-accent-primary);
+}
+
+.hub-scope-settings-network.hub-part-server-link-result[data-tone="error"] {
+  color: var(--hub-state-danger-text);
+}
+
 /* -- Mailbox: the pasted route -- */
 
 .hub-scope-settings-mailbox.hub-part-form .hub-scope-text-area.hub-part-input {

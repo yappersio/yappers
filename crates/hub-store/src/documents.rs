@@ -2576,7 +2576,7 @@ mod tests {
     }
 
     #[test]
-    fn origin_guard_refuses_preparation_without_limiting_legacy_writes() {
+    fn origin_guard_refuses_preparation_without_limiting_ordinary_writes() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
         let account = AccountId::from_bytes([72; 32]);

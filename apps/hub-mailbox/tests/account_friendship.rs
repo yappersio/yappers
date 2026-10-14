@@ -1223,6 +1223,75 @@ async fn a_burst_to_an_offline_friend_reaches_its_mailbox_while_the_sender_is_go
     .expect("the burst to an offline friend must not hang");
 }
 
+/// Owner 2026-10-13 (the mailbox's budget): an inbox whose owner stayed away
+/// past the mailbox's inactivity loses its record once it holds nothing. The
+/// returning client's network start publishes its route and registers the
+/// inbox again, by itself; a friend request sent while it is away once more
+/// then reaches it through the mailbox.
+#[tokio::test]
+async fn an_expired_inbox_registers_again_when_its_owner_returns() {
+    const PAST_INACTIVITY_MS: u64 = 31 * 86_400_000;
+    tokio::time::timeout(Duration::from_secs(240), async {
+        let mailbox_directory = tempfile::tempdir().unwrap();
+        let mailbox = start_mailbox(mailbox_directory.path()).await;
+        let route = DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+        let directory_a = tempfile::tempdir().unwrap();
+        let directory_b = tempfile::tempdir().unwrap();
+        let (app_a, account_a) = import_account(directory_a.path(), ACCOUNT_A_MNEMONIC);
+        let (app_b, account_b) = import_account(directory_b.path(), ACCOUNT_B_MNEMONIC);
+        let mut network_b = start_network(&app_b, &route, prompt_config()).await;
+        let invite_b = network_b
+            .prepare_friend_invite(current_time_ms())
+            .await
+            .unwrap()
+            .friend_invite;
+        network_b.shutdown().await.unwrap();
+        assert_eq!(mailbox.store().health_snapshot().unwrap().resolver_count, 1);
+
+        // B stays away past the inactivity: the sweep removes its record.
+        while !mailbox
+            .store()
+            .expire_idle_resolvers(current_time_ms() + PAST_INACTIVITY_MS)
+            .unwrap()
+        {}
+        let expired = mailbox.store().health_snapshot().unwrap();
+        assert_eq!(expired.resolver_count, 0);
+        assert_eq!(expired.budget.expired_inboxes, 1);
+
+        // B comes back: its network start registers the inbox again.
+        let network_b = start_network(&app_b, &route, prompt_config()).await;
+        tokio::time::timeout(CONTACT_WAIT, async {
+            while mailbox.store().health_snapshot().unwrap().resolver_count == 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the returning client publishes its route at network start");
+        network_b.shutdown().await.unwrap();
+
+        // A friend request sent while B is away again reaches it.
+        let mut network_a = start_network(&app_a, &route, prompt_config()).await;
+        let requested = network_a
+            .request_friend_invite(invite_b, display_name("Account A"), None, current_time_ms())
+            .await
+            .unwrap();
+        assert_eq!(
+            requested.delivery.path,
+            FriendDeliveryPath::MailboxSubmitted
+        );
+        network_a.shutdown().await.unwrap();
+        let network_b = start_network(&app_b, &route, prompt_config()).await;
+        let pending =
+            wait_for_contact(&app_b, account_b, account_a, AccountContactState::Pending).await;
+        assert_eq!(pending.request_id, Some(requested.delivery.request_id));
+
+        network_b.shutdown().await.unwrap();
+        mailbox.shutdown().await.unwrap();
+    })
+    .await
+    .expect("the returning inbox flow must not hang");
+}
+
 async fn start_mailbox(directory: &std::path::Path) -> MailboxService {
     MailboxService::start(
         MailboxServiceConfig::load_or_create(Some(directory), EndpointMode::LocalOnly).unwrap(),

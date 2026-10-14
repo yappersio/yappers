@@ -139,8 +139,18 @@ impl DmHistoryHandler {
         let served = timeout(self.config.session_timeout, async {
             self.config.validate()?;
             let peer = hub_net::AuthenticatedTransportPeer::from_connection(&connection);
+            // LOW-5 (TH-32): any endpoint gets this far, so the account's authority is checked
+            // within the protocol's work permits, released before the session's own admission
+            // and its double-dial tie-break (`gate`).
+            let work = self
+                .app
+                .responder_work
+                .admit(crate::responder_work::ResponderProtocol::DmHistory)
+                .await
+                .ok_or(DmHistoryError::Busy)?;
             let context = authorization::authorize(&self.app, self.identity, &self.device,
                 peer.endpoint_id(), None)?;
+            drop(work);
             let mut reservation = self.app.dm_history_sessions.reserve(
                 (context.peer_device_id(), context.peer_device_generation()), self.identity.device_id(),
                 context.peer_device_id())?;

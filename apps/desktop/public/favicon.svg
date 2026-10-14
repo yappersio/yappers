@@ -1,0 +1,6 @@
+<!-- Static version of the approved silhouette in shared/ui/brand/BrandBird.tsx. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="6 20 120 100">
+  <path fill="#2f70c4" d="M18.39 67.57C21.17 87.37 14 104 8 118Q28 108 43.02 99.09A40 40 0 1 0 18.39 67.57Z"/>
+  <path fill="#df9a43" d="M124 50L85.07 37.18L91.19 59.37ZM118 66L90.89 74.06L92.1 60.11Z"/>
+  <circle fill="white" cx="76" cy="48" r="4.6"/>
+</svg>

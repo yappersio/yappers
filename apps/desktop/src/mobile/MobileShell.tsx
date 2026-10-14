@@ -28,8 +28,8 @@ import type { MobileDestination } from "../shared/theme/mobileKit";
 import { MobileRouteDeck } from "./MobileRouteDeck";
 import { useSwitcherPrefetch } from "../app/shell/switcherPrefetch";
 import { MobileHeaderBackContext } from "./MobileHeaderBack";
-import { homePlace } from "../app/shell/spaceTravel";
-import { useMobileSlot } from "../shared/theme/mobileKit";
+import { homePlace, placeOfSpace, spaceIdOfPath } from "../app/shell/spaceTravel";
+import { useMobileKit, useMobileSlot } from "../shared/theme/mobileKit";
 
 function createHosts(): RegionHosts {
   return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary"].map((key) => {
@@ -87,9 +87,11 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const homeOpen = path === productRoutePaths.home;
   const spacesList = path === productRoutePaths.spaces;
   const topLevel = homeOpen || messagesList || spacesList || path === productRoutePaths.activity;
-  // The look's still place behind Home and the Spaces list; chat and lists keep solid surfaces.
+  // The kit owns where its world belongs; feature content keeps its own reading surfaces.
+  const kit = useMobileKit();
   const Backdrop = useMobileSlot("MobileBackdrop");
-  const backdrop = Backdrop !== null && (homeOpen || spacesList);
+  const backdrop = Backdrop !== null && (kit.backdrop === "stage" || homeOpen || spacesList);
+  const stageSpace = spaceIdOfPath(path);
   const settingsIndex = path === productRoutePaths.settings;
   const page = path.startsWith("/settings") || path.startsWith("/devices") || path.startsWith("/people");
   const featureTitleVisible = channelOpen || page || (path.startsWith("/messages/") && !messagesList);
@@ -191,6 +193,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
     <MobileVoiceContext.Provider value={voiceOwner}>
       <div data-platform="mobile" data-mobile-shell="" data-channel={channelOpen ? "open" : "none"}
         data-page={page ? "open" : undefined} data-list={messagesList ? "messages" : spacesList ? "spaces" : undefined}
+        data-overview={homeOpen || spacesList ? "" : undefined}
         data-drawer={drawer.side ?? "closed"} data-backdrop={backdrop ? "" : undefined} data-scope="shell" data-part="root"
         className="mobile-shell hub-scope-shell hub-part-root" {...drawer.gestureProps}>
         <div className="mobile-main" inert={drawer.side !== null || undefined}>
@@ -216,7 +219,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
           {headerBack === null && <div className="mobile-global-call-strip"><MobileVoiceBar /></div>}
           <div ref={mountHost(hosts.stageNotice)} className="mobile-notice" />
           <main className="hub-scope-shell hub-part-stage mobile-stage" data-scope="shell" data-part="stage" data-region="stage">
-            {backdrop && Backdrop !== null && <div className="mobile-backdrop" aria-hidden="true"><Backdrop place={homePlace()} /></div>}
+            {backdrop && Backdrop !== null && <div className="mobile-backdrop" aria-hidden="true"><Backdrop place={stageSpace ? placeOfSpace(stageSpace) : homePlace()} /></div>}
             <div ref={list} className="mobile-main-list" hidden={!messagesList} inert={!messagesList || undefined}
               onScroll={event => { if (messagesList) listScroll.current = event.currentTarget.scrollTop; }} />
             <div ref={stage} data-scope="shell" data-part="stage-content" className="product-view hub-scope-shell hub-part-stage-content mobile-stage-content">

@@ -480,7 +480,7 @@ mod tests {
         assert_eq!(
             entry,
             hex(include_str!(
-                "../../../testdata/wire-v1/governance-checkpoint-stub-v2-entry.hex"
+                "../../../testdata/wire-v1/governance-checkpoint-stub-entry.hex"
             ))
         );
         assert_eq!(

@@ -77,17 +77,23 @@ export function MobileVoiceView({accountId,spaceId,channelId,channelName,onInvit
         {(joined||local)&&<div className="mobile-voice-person" role="listitem" data-self="true" data-speaking={!muted&&audio.localSpeaking||undefined}>
           <div className="mobile-voice-avatar"><HubAvatar seed={accountId} name={selfName??copy.you} size="xl" standalone={false}/></div>
           <strong dir="auto">{selfName??copy.you}</strong><span className="mobile-voice-self-label">{copy.you}</span>
-          <span className="mobile-voice-person-flags">{muted&&<MicOff size={18} aria-label={messages.voice.muted}/>} {voice?.channel?.deafened&&<HeadphoneOff size={18} aria-label={messages.voice.deafened}/>}</span>
+          <span className="mobile-voice-path" data-path="self">{messages.voice.pathSelf}</span>
+          {(muted||voice?.channel?.deafened)&&<span className="mobile-voice-person-flags">{muted&&<MicOff size={18} aria-label={messages.voice.muted}/>} {voice?.channel?.deafened&&<HeadphoneOff size={18} aria-label={messages.voice.deafened}/>}</span>}
         </div>}
         {!loading&&others.map(person=>{
         const author=scopedAuthor(person.accountId,naming);const name=author.kind==="id"?copy.participant:author.name;
         const personMuted=person.isLocal&&joined?muted:person.muted;
         const personDeafened=person.isLocal&&joined?voice.channel!.deafened:person.deafened;
         const speaks=!personMuted&&knownSpeaking&&speaking.speakers.some(row=>row.accountId===person.accountId&&row.deviceId===person.deviceId);
+        const link=person.link;
+        const path=link?.state==="connected"?link.path:link?.state;
+        const pathLabel=path==="direct"?messages.voice.pathDirect:path==="relayed"?messages.voice.pathRelayed:
+          path==="retrying"?messages.voice.linkReconnecting:path==="dialing"||path==="awaiting_peer"?messages.voice.linkConnecting:null;
         return <div key={`${person.accountId}:${person.deviceId}`} className="mobile-voice-person" role="listitem" data-speaking={speaks||undefined}>
           <MobileVoicePeer key={`${accountId}:${person.accountId}`} accountId={accountId} peerAccountId={person.accountId} name={name} className="mobile-voice-avatar"><HubAvatar seed={person.accountId} name={name} size="xl" standalone={false}/></MobileVoicePeer>
           <strong dir="auto">{name}</strong>
-          <span className="mobile-voice-person-flags">{personMuted&&<MicOff size={18} aria-label={messages.voice.muted}/>} {personDeafened&&<HeadphoneOff size={18} aria-label={messages.voice.deafened}/>}</span>
+          {pathLabel&&<span className="mobile-voice-path" data-path={path??undefined}>{pathLabel}</span>}
+          {(personMuted||personDeafened)&&<span className="mobile-voice-person-flags">{personMuted&&<MicOff size={18} aria-label={messages.voice.muted}/>} {personDeafened&&<HeadphoneOff size={18} aria-label={messages.voice.deafened}/>}</span>}
           {!person.isLocal&&liveStreams.has(`${person.accountId}:${person.deviceId}`)&&<HubButton variant="secondary" onClick={()=>watchVoiceTile(spaceId,channelId,person)}>{messages.screenShare.watch}</HubButton>}
         </div>;
       })}

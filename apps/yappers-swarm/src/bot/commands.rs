@@ -184,7 +184,10 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             Some(result) => result,
             None => match super::faults::dispatch(bot, other, &args).await {
                 Some(result) => result,
-                None => Err(CmdError::new("unknown_command", cmd)),
+                None => match super::moderation::dispatch(bot, other, &args).await {
+                    Some(result) => result,
+                    None => Err(CmdError::new("unknown_command", cmd)),
+                },
             },
         },
     }
@@ -820,8 +823,8 @@ async fn voice_join(bot: &Bot, a: &Args<'_>) -> CmdResult {
 
 /// Everything this device shows that the verification reads: the account
 /// snapshot, every conversation with `peers` and the contacts, and every
-/// Space with its channels' whole history, members, roles and history
-/// policy. A part that fails carries its error code instead.
+/// Space with its channels' whole history, members, roles, history and join
+/// policy and word filter. A part that fails carries its error code instead.
 async fn dump(bot: &Bot, a: &Args<'_>) -> CmdResult {
     let started = now_ms();
     let snapshot = to_json(&bot.state.snapshot()?)?;
@@ -917,6 +920,10 @@ async fn space_detail(bot: &Bot, space: &str) -> Value {
     match bot.state.scoped_join_policy(space.to_owned()).await {
         Ok(policy) => detail["joinPolicy"] = to_json(&policy).unwrap_or_default()["policy"].clone(),
         Err(error) => detail["joinPolicyError"] = json!(CmdError::from(error).code),
+    }
+    match bot.state.scoped_word_filter(space.to_owned()).await {
+        Ok(filter) => detail["wordFilter"] = to_json(&filter).unwrap_or_default(),
+        Err(error) => detail["wordFilterError"] = json!(CmdError::from(error).code),
     }
     detail
 }

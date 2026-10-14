@@ -81,7 +81,10 @@ pub(crate) async fn send_friend_request_on_endpoint(
     let local = app
         .prepared_local_hub_card(now_ms)?
         .ok_or(FriendControlOutboundError::LocalHubCardUnavailable)?;
-    let local_authority = app.current_manifest_authority(local.card().unsigned.account_id)?;
+    let local_account = local.card().unsigned.account_id;
+    let local_authority = app.current_manifest_authority(local_account)?;
+    // Owner 2026-10-13: a thumbnail of the sender's photo, made once per photo.
+    let preview = app.friend_request_preview(local_account);
     let mut entropy = OsEntropy;
     let authored = app.friend_authoring().request_with_work(
         device,
@@ -89,7 +92,7 @@ pub(crate) async fn send_friend_request_on_endpoint(
         local.card(),
         peer_card,
         display_name,
-        None,
+        preview,
         work,
         now_ms,
         &mut entropy,

@@ -321,6 +321,19 @@ impl Store {
         database
     }
 
+    /// The generation of the database this store uses now (SW-16): 0 as it
+    /// opened, one more each time it opened the database again in place
+    /// after an I/O error, reading the file as the last durable commit left
+    /// it. By the time this returns, the store forgot what it kept in memory
+    /// of the commits an earlier generation lost
+    /// ([`Self::forget_what_a_reopen_lost`]); a caller that keeps in memory
+    /// what it read of an earlier generation reads it again. The same number
+    /// as [`crate::RelayedCommitCounts::epoch`].
+    #[must_use]
+    pub fn database_generation(&self) -> u64 {
+        self.database().generation()
+    }
+
     /// SW-16 (review HIGH-1): the database was opened again in place as
     /// `generation`, from the file as the last durable commit left it, so
     /// every `Durability::None` commit since then is gone. What this store

@@ -6,12 +6,22 @@ import {
   accountFingerprint,
   friendCodeLookup,
   friendCodeToLookUp,
+  friendRequestInviteText,
   previewStillShown,
 } from "./friendCodePreview";
 
 const OWN = "1".repeat(64);
 const AYLA = "ab12cd34".padEnd(64, "0");
-const PERMANENT = `hubcode1:${"Yp".repeat(35)}`;
+const PERMANENT = `yapcode1:${"Yp".repeat(35)}`;
+
+describe("pasted friend invite links", () => {
+  it("unwraps only a validated add-friend destination", () => {
+    expect(friendRequestInviteText("yappers://people/add?invite=hubfriend2%3AAbc_123")).toBe("hubfriend2:Abc_123");
+    for (const text of ["hubfriend2:Abc_123", PERMANENT, "yappers://spaces/join?link=yapjoin1:Abc", "yappers://user@people/add?invite=hubfriend2:Abc", "yappers://people/add?invite=hubfriend2:Abc&extra=1"]) {
+      expect(friendRequestInviteText(text)).toBe(text);
+    }
+  });
+});
 
 describe("what Add person looks up first (R-FRIEND-1)", () => {
   it("looks up a short code and a permanent code, and sends a long invite as before", () => {

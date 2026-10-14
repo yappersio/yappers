@@ -364,7 +364,8 @@ fn a_permanent_code_with_a_bad_prefix_length_or_checksum_is_refused() {
     for bad in [
         String::new(),
         body.to_owned(),
-        format!("hubcode2:{body}"),
+        format!("hubcode1:{body}"),
+        format!("yapcode2:{body}"),
         format!("{PERMANENT_CODE_PREFIX}{}", &body[1..]),
         format!("{PERMANENT_CODE_PREFIX}{body}A"),
         format!("{PERMANENT_CODE_PREFIX}{flipped}"),

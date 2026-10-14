@@ -188,6 +188,9 @@ impl ProfilePhotoHandler {
             return Err(ProfilePhotoError::Unauthorized);
         }
         let remote = IrohEndpointId::from_bytes(*connection.remote_id().as_bytes());
+        // LOW-5 (TH-32): the requester's standing is judged, and the photo read, within the
+        // protocol's work permits, none held while the requester's bytes are awaited.
+        let work = self.admit_work().await?;
         authorize(
             &self.app,
             self.owner,
@@ -195,7 +198,9 @@ impl ProfilePhotoHandler {
             request.requester_account,
             remote,
         )?;
+        drop(work);
         stream.require_request_end(PROVIDER_TIMEOUT).await?;
+        let work = self.admit_work().await?;
         let photo = read_photo(&self.app, self.owner, &request.photo)?;
         #[cfg(test)]
         {
@@ -214,6 +219,7 @@ impl ProfilePhotoHandler {
             request.requester_account,
             remote,
         )?;
+        drop(work);
         let response = ProfilePhotoResponse {
             version: WireVersion::new(),
             photo,
@@ -222,6 +228,15 @@ impl ProfilePhotoHandler {
         write_wire_body(stream.send_mut(), &response, PROVIDER_TIMEOUT).await?;
         stream.finish_response(PROVIDER_TIMEOUT).await?;
         Ok(())
+    }
+
+    /// One of the protocol's work permits (`crate::responder_work`).
+    async fn admit_work(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ProfilePhotoError> {
+        self.app
+            .responder_work
+            .admit(crate::responder_work::ResponderProtocol::ProfilePhoto)
+            .await
+            .ok_or(ProfilePhotoError::Transport)
     }
 }
 impl HubProtocolHandler for ProfilePhotoHandler {
@@ -264,6 +279,8 @@ pub async fn fetch_profile_photo(
         {
             let attempt = tokio::time::timeout(PROVIDER_TIMEOUT, async {
                 let address = provider_address(app, local, owner, provider)?;
+                #[cfg(test)]
+                note_photo_dial(app);
                 let connection = HubDialer::new(HubProtocol::ProfilePhoto)
                     .connect(endpoint, address)
                     .await?;
@@ -306,6 +323,8 @@ pub async fn fetch_profile_photo(
     if retain {
         let newly_available = !matches!(read_photo(app, owner, reference), Ok(Some(_)));
         store_photo(app, owner, &photo)?;
+        // A newly accepted friend's request preview stood in for this photo until now.
+        app.prune_request_previews(local);
         if newly_available {
             app.notify_profile_photo_ready(owner);
         }

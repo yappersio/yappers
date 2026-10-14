@@ -395,6 +395,39 @@ async fn sibling_wakes_pull_at_once_spaced_per_route_and_never_lost() {
     assert_eq!(take(&mut pending, &routes, &active), vec![route(1)]);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_sibling_wake_right_after_an_own_pass_pulls_at_once_but_a_failed_route_waits() {
+    let routes = initial_route_map(vec![route(1)]).unwrap();
+    let key = route(1).key();
+    let active = BTreeSet::new();
+    let mut pending = PendingRoutes::default();
+    // This device's own pass on the route has just run; the sibling then pushes what this
+    // device can only take by pulling. The pull is not spaced from the own pass.
+    pending.wake(key, Instant::now(), AccountSyncTrigger::AccountMutation);
+    tokio::time::advance(WAKE_DEBOUNCE).await;
+    assert_eq!(take(&mut pending, &routes, &active), vec![route(1)]);
+    let generation = pending.activity_generation(key);
+    pending.completed(key, generation, true, Duration::from_secs(30));
+    pending.wake(key, Instant::now(), AccountSyncTrigger::SiblingAhead);
+    tokio::time::advance(WAKE_DEBOUNCE).await;
+    assert_eq!(take(&mut pending, &routes, &active), vec![route(1)]);
+    // A route whose own pass failed, long after any sibling's, holds a sibling's wake to the
+    // failure spacing (its own failure retry may still come sooner).
+    let generation = pending.activity_generation(key);
+    pending.completed(key, generation, true, Duration::from_secs(30));
+    tokio::time::advance(SIBLING_WAKE_SPACING).await;
+    pending.wake(key, Instant::now(), AccountSyncTrigger::AccountMutation);
+    tokio::time::advance(WAKE_DEBOUNCE).await;
+    assert_eq!(take(&mut pending, &routes, &active), vec![route(1)]);
+    let started = Instant::now();
+    pending.failed(key);
+    pending.wake(key, Instant::now(), AccountSyncTrigger::SiblingAhead);
+    assert_eq!(
+        pending.woken.get(&key).map(|wake| wake.at),
+        Some(started + FAILED_ROUTE_WAKE_SPACING)
+    );
+}
+
 #[test]
 fn sync_failures_have_fixed_redacted_classes() {
     assert_eq!(

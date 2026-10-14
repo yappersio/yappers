@@ -2120,6 +2120,23 @@ impl ScopedSpacePresence {
         effects
     }
 
+    /// SW-16: the store opened its database again in place, from the disk,
+    /// losing the last seen and tombstones not on it yet. Each book that
+    /// read the stored ones holds what the store should: every row of its
+    /// Space is cleared, so no erasure the reopen lost comes back, each one
+    /// the book holds is stored again, and the disk catches up with its
+    /// tombstones after.
+    fn store_reopened(&self) -> Effects {
+        let mut effects = Effects::default();
+        let book = self.state();
+        for (room_id, room) in book.rooms.iter().filter(|(_, room)| room.loaded) {
+            effects.clear.push(*room_id);
+            effects.persist.extend(room.last_seen.values().cloned());
+            effects.sync = true;
+        }
+        effects
+    }
+
     /// Every account `room_id`'s book holds anything of.
     fn accounts(&self, room_id: RoomId) -> BTreeSet<AccountId> {
         self.state()
@@ -3320,6 +3337,17 @@ fn weak_session_queues(
         .into_iter()
         .map(|(peer, queue)| (peer, queue.downgrade()))
         .collect()
+}
+
+/// SW-16: the store opened its database again in place after an I/O error,
+/// losing the last seen and tombstones not on disk yet: every book that
+/// read the stored ones stores again what it holds
+/// ([`ScopedSpacePresence::store_reopened`]).
+pub(super) fn store_reopened(app: &HubApp) {
+    app.scoped_room_runtime
+        .space_presence()
+        .store_reopened()
+        .apply(app);
 }
 
 /// Reads `room_id`'s stored last seen into its book once per book -- as its

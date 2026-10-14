@@ -12,8 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hub_core::ids::ContentId;
-use hub_net::{EndpointConfig, EndpointMode, FilesystemBlobStore, HubRouterBuilder, IrohEndpoint};
+use hub_net::{EndpointConfig, EndpointMode, HubRouterBuilder, IrohEndpoint};
 use iroh::{
     EndpointAddr, SecretKey,
     endpoint::{Accepting, Connection, VarInt},
@@ -124,10 +123,10 @@ async fn a_large_blob_still_crosses_at_full_speed() {
     std::fs::write(&source, &bytes).unwrap();
     drop(bytes);
 
-    let sender_store = FilesystemBlobStore::load(root.path().join("sender"))
+    let sender_store = hub_net::FilesystemBlobStore::load(root.path().join("sender"))
         .await
         .unwrap();
-    let content_id = ContentId::from_bytes([0x93; 32]);
+    let content_id = hub_core::ids::ContentId::from_bytes([0x93; 32]);
     let stored = sender_store
         .import_pinned_ciphertext(&source, content_id)
         .await
@@ -137,7 +136,7 @@ async fn a_large_blob_still_crosses_at_full_speed() {
         .unwrap()
         .spawn()
         .unwrap();
-    let receiver_store = FilesystemBlobStore::load(root.path().join("receiver"))
+    let receiver_store = hub_net::FilesystemBlobStore::load(root.path().join("receiver"))
         .await
         .unwrap();
     let receiver = local_endpoint(0x95).await;

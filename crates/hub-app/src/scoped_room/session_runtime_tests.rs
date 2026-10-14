@@ -23,12 +23,9 @@
 //! an independent count of dials no runtime API exposes, for the timing
 //! assertions `runtime_waits_out_a_busy_peers_retry_after`/
 //! `runtime_reconnects_after_a_session_ends`/
-//! `redeemed_session_keeps_syncing_without_a_further_dial` need. Only the
-//! end-to-end test and [`redeem_invite_joins_the_space_with_pre_join_history`]
-//! run two full runtimes with no manual session call at all -- the latter
-//! because ADR 0055 plan slice S15's own requirement is specifically that
-//! redeeming an invite works over a genuine, fully self-scheduled invitee
-//! runtime, exactly as `redeem_invite`'s own doc comment says.
+//! `redeemed_session_keeps_syncing_without_a_further_dial` need. Two full
+//! runtimes with no manual session call at all, invite redemption over a
+//! fully self-scheduled invitee runtime included, are `end_to_end_tests.rs`.
 //!
 //! The `redeem_invite_*`/`redeemed_session_*` tests below (S15) and ADR
 //! 0055 plan slice S27c's own tests author against [`test_now_ms`] rather
@@ -1165,9 +1162,9 @@ where
         remote.push(accepting.await.unwrap());
     }
     wait_for(|| {
-        local.iter().all(|(_, handle)| {
-            handle.opening_status_at(&owner.app, room) == sync::OpeningStatus::Complete
-        })
+        local
+            .iter()
+            .all(|(_, handle)| handle.exchange_status() == sync::OpeningStatus::Complete)
     })
     .await;
     check(Arc::clone(&owner.app), room, local).await;
@@ -1459,85 +1456,6 @@ async fn runtime_stops_cleanly_on_shutdown() {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn two_runtimes_converge_a_message_end_to_end() {
-    let owner = TestAccount::create("s11c-owner-6").await;
-    let member = TestAccount::create("s11c-member-6").await;
-    let owner_account = owner.account_id();
-    let member_account = member.account_id();
-    let (room_id, accept_operation_id) = join_space(&owner, &member, 1_000);
-
-    let channel_id = owner
-        .app
-        .scoped_rooms()
-        .create_channel(&owner.device, room_id, "general", 1_040)
-        .expect("create channel");
-    owner
-        .app
-        .scoped_rooms()
-        .grant_channel_access(
-            &owner.device,
-            room_id,
-            channel_id,
-            RoomChannelAccessGrantee::Member {
-                account_id: member_account,
-                membership_operation_id: accept_operation_id,
-            },
-            RoomChannelAccessMode::READ_WRITE,
-            1_050,
-        )
-        .expect("grant member channel access");
-    owner
-        .app
-        .scoped_rooms()
-        .ensure_writer_lane(&owner.device, room_id, channel_id, 1_060)
-        .expect("open owner's writer lane");
-
-    let network = MemoryNetwork::new();
-    let owner_runtime = ScopedRoomSessionRuntime::spawn(
-        Arc::clone(&owner.app),
-        owner.identity,
-        Arc::clone(&owner.device),
-        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
-        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
-    );
-    let member_runtime = ScopedRoomSessionRuntime::spawn(
-        Arc::clone(&member.app),
-        member.identity,
-        Arc::clone(&member.device),
-        network.dialer(member.endpoint_id()) as Arc<dyn ScopedDialer>,
-        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
-    );
-
-    // No manual session call anywhere in this test: both sides' own
-    // runtimes must discover each other, dial, handshake and sync entirely
-    // on their own.
-    wait_for(|| {
-        owner
-            .app
-            .store()
-            .peer_governance()
-            .snapshot(owner_account, member_account)
-            .unwrap_or(None)
-            .is_some()
-    })
-    .await;
-    // Let the initial (empty) catch-up round settle before authoring
-    // anything, so the assertion below is unambiguously about live push.
-    settle().await;
-
-    owner
-        .app
-        .scoped_rooms()
-        .send_text(&owner.device, room_id, channel_id, "hello from s11c", 2_000)
-        .expect("owner sends text");
-
-    wait_for(|| has_message_text(&member, room_id, channel_id, "hello from s11c")).await;
-
-    let _ = owner_runtime.shutdown().await;
-    let _ = member_runtime.shutdown().await;
-}
-
 /// Creates a Space, a channel and one pre-join message as `owner`, then
 /// issues `invitee_account` an invite ticket carrying `owner`'s own endpoint
 /// hint ([`loopback_endpoint_hint`]) -- copied from `join_tests.rs`'s
@@ -1602,59 +1520,6 @@ fn loopback_endpoint_hint(endpoint_id: IrohEndpointId) -> ScopedEndpointHint {
         .expect("an account's endpoint id is a valid key")
         .with_ip_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 4_433)));
     ScopedEndpointHint::from_endpoint_addr(&address).expect("a loopback hint")
-}
-
-/// ADR 0055 plan slice S15, requirement 1: redeeming a ticket over the
-/// invitee's own runtime -- started with *no* rooms at all, exactly the
-/// "holds nothing but a ticket" starting point `redeem_invite` exists for --
-/// must return the room id the ticket names and leave the invitee a local
-/// Space member holding the issuer's pre-join history, with both runtimes
-/// genuinely running and no manual session call anywhere (mirrors
-/// `two_runtimes_converge_a_message_end_to_end`'s own "two full runtimes,
-/// nothing hand-driven" shape).
-#[tokio::test(start_paused = true)]
-async fn redeem_invite_joins_the_space_with_pre_join_history() {
-    let base = test_now_ms();
-    let owner = TestAccount::create("s15-owner-1").await;
-    let invitee = TestAccount::create("s15-invitee-1").await;
-    let invitee_account = invitee.account_id();
-
-    let (room_id, channel_id, ticket) =
-        owner_creates_space_with_history_and_invite(&owner, invitee_account, base);
-
-    let network = MemoryNetwork::new();
-    let owner_runtime = ScopedRoomSessionRuntime::spawn(
-        Arc::clone(&owner.app),
-        owner.identity,
-        Arc::clone(&owner.device),
-        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
-        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
-    );
-    let invitee_runtime = ScopedRoomSessionRuntime::spawn(
-        Arc::clone(&invitee.app),
-        invitee.identity,
-        Arc::clone(&invitee.device),
-        network.dialer(invitee.endpoint_id()) as Arc<dyn ScopedDialer>,
-        network.listen(invitee.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
-    );
-
-    let redeemed_room_id = invitee_runtime
-        .redeem_invite(ticket)
-        .await
-        .expect("redeeming the ticket succeeds");
-    assert_eq!(redeemed_room_id, room_id);
-
-    wait_for(|| has_message_text(&invitee, room_id, channel_id, "before you joined")).await;
-
-    let invitee_state =
-        governance::state(&invitee.app, room_id).expect("invitee reads its own Space's governance");
-    assert!(
-        invitee_state.is_member(invitee_account),
-        "invitee's own store must consider it a Space member after redeeming the ticket"
-    );
-
-    let _ = owner_runtime.shutdown().await;
-    let _ = invitee_runtime.shutdown().await;
 }
 
 /// ADR 0055 plan slice S15, requirement 2: the session a successful
@@ -1998,8 +1863,7 @@ async fn bounded_fanout_still_converges_a_message_to_every_member() {
 
     // Authored before any session exists: this must still reach every
     // member entirely through each runtime's own ordinary catch-up sync,
-    // exactly `redeem_invite_joins_the_space_with_pre_join_history`'s own
-    // "pre-join history" proof, never a manual import.
+    // never a manual import.
     owner
         .app
         .scoped_rooms()

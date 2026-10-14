@@ -12,13 +12,22 @@
 //! header, and that the container is whole, with no trailing byte and no
 //! animation. It never decodes pixels; the webview that shows the picture
 //! does that.
+//!
+//! Owner 2026-10-13: a friend request's preview of its sender's photo
+//! (`crate::friend::FriendSmallAvatar`) is a small avatar of at most
+//! [`FRIEND_SMALL_AVATAR_BYTES`] bytes and
+//! [`FRIEND_SMALL_AVATAR_MAX_DIMENSION`] pixels a side, which
+//! [`inspect_request_preview`] checks the same way.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     codec::CanonicalShapeError,
     ids::ProfilePhotoHash,
-    limits::{PROFILE_SMALL_AVATAR_BYTES, PROFILE_SMALL_AVATAR_MAX_DIMENSION},
+    limits::{
+        FRIEND_SMALL_AVATAR_BYTES, FRIEND_SMALL_AVATAR_MAX_DIMENSION, PROFILE_SMALL_AVATAR_BYTES,
+        PROFILE_SMALL_AVATAR_MAX_DIMENSION,
+    },
 };
 
 /// An immutable small avatar, named by the BLAKE3 hash of its image bytes.
@@ -90,10 +99,35 @@ pub struct SmallAvatarImage {
 /// Checks that `encoded` is a small avatar (see the module doc) and returns
 /// its type and pixel size.
 pub fn inspect_small_avatar(encoded: &[u8]) -> Result<SmallAvatarImage, SmallAvatarError> {
+    inspect_still_image(
+        encoded,
+        PROFILE_SMALL_AVATAR_BYTES,
+        PROFILE_SMALL_AVATAR_MAX_DIMENSION,
+    )
+}
+
+/// Checks that `encoded` is a friend request's preview -- a small avatar
+/// within the preview's bounds (see the module doc) -- and returns its type
+/// and pixel size.
+pub fn inspect_request_preview(encoded: &[u8]) -> Result<SmallAvatarImage, SmallAvatarError> {
+    inspect_still_image(
+        encoded,
+        FRIEND_SMALL_AVATAR_BYTES,
+        FRIEND_SMALL_AVATAR_MAX_DIMENSION,
+    )
+}
+
+/// A still image of at most `max_bytes` bytes and `max_dimension` pixels a
+/// side (see the module doc).
+fn inspect_still_image(
+    encoded: &[u8],
+    max_bytes: usize,
+    max_dimension: u32,
+) -> Result<SmallAvatarImage, SmallAvatarError> {
     if encoded.is_empty() {
         return Err(SmallAvatarError::Empty);
     }
-    if encoded.len() > PROFILE_SMALL_AVATAR_BYTES {
+    if encoded.len() > max_bytes {
         return Err(SmallAvatarError::TooLarge);
     }
     let (media_type, (pixel_width, pixel_height)) = if encoded.starts_with(PNG_SIGNATURE) {
@@ -105,7 +139,7 @@ pub fn inspect_small_avatar(encoded: &[u8]) -> Result<SmallAvatarImage, SmallAva
     } else {
         return Err(SmallAvatarError::UnsupportedType);
     };
-    let side = 1..=PROFILE_SMALL_AVATAR_MAX_DIMENSION;
+    let side = 1..=max_dimension;
     if !side.contains(&pixel_width) || !side.contains(&pixel_height) {
         return Err(SmallAvatarError::Dimensions);
     }
@@ -423,6 +457,41 @@ mod tests {
         let over = png(16, 16, PROFILE_SMALL_AVATAR_BYTES - 56);
         assert_eq!(inspect_small_avatar(&over), Err(SmallAvatarError::TooLarge));
         assert_eq!(inspect_small_avatar(&[]), Err(SmallAvatarError::Empty));
+    }
+
+    /// Owner 2026-10-13: a request's preview is a small avatar within its
+    /// own, smaller bounds; past either it is refused.
+    #[test]
+    fn a_request_preview_is_bounded_to_a_thumbnail() {
+        let side = FRIEND_SMALL_AVATAR_MAX_DIMENSION;
+        let at_limit = png(side, side, FRIEND_SMALL_AVATAR_BYTES - 57);
+        assert_eq!(at_limit.len(), FRIEND_SMALL_AVATAR_BYTES);
+        assert_eq!(
+            inspect_request_preview(&at_limit),
+            Ok(image(SmallAvatarMediaType::Png, side, side))
+        );
+        let over = png(16, 16, FRIEND_SMALL_AVATAR_BYTES - 56);
+        assert_eq!(
+            inspect_request_preview(&over),
+            Err(SmallAvatarError::TooLarge)
+        );
+        assert!(inspect_small_avatar(&over).is_ok());
+        for encoded in [
+            png(side + 1, 16, 8),
+            webp(&[(b"VP8 ", vp8(16, 97))]),
+            jpeg(97, 97),
+        ] {
+            assert_eq!(
+                inspect_request_preview(&encoded),
+                Err(SmallAvatarError::Dimensions)
+            );
+            assert!(inspect_small_avatar(&encoded).is_ok());
+        }
+        assert_eq!(
+            inspect_request_preview(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"),
+            Err(SmallAvatarError::UnsupportedType)
+        );
+        assert_eq!(inspect_request_preview(&[]), Err(SmallAvatarError::Empty));
     }
 
     #[test]

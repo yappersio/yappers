@@ -2,11 +2,10 @@
 //! 6e E1 (join links as records): approval joins' session half, over
 //! `hub_net::scoped_link::MemoryNetwork` with a paused clock. Every test here runs two full
 //! [`ScopedRoomSessionRuntime`]s with no manual session call anywhere --
-//! mirroring `session_runtime_tests.rs`'s own
-//! `redeem_invite_joins_the_space_with_pre_join_history`, per that file's
-//! own doc comment about why: S15/S25b2 alike need the redeeming side's
-//! runtime to genuinely self-schedule the dial from a cold start ("holds
-//! nothing but a link"), never a hand-driven acceptor.
+//! mirroring `end_to_end_tests.rs`'s
+//! `invitee_joins_over_the_runtimes_and_receives_history`: S15/S25b2 alike
+//! need the redeeming side's runtime to genuinely self-schedule the dial from
+//! a cold start ("holds nothing but a link"), never a hand-driven acceptor.
 //!
 //! `TestAccount`/`wait_for`/`settle`/`has_message_text`/`test_now_ms` are
 //! trimmed, adapted copies of `session_runtime_tests.rs`'s own helpers of

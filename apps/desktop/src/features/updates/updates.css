@@ -1,0 +1,6 @@
+@layer hub.features {
+  .hub-update-notes { display: grid; gap: var(--hub-space-3, 12px); }
+  /* HubDialog.body owns the bounded scroll; release notes must not nest another scroller. */
+  .hub-update-notes p { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .hub-update-progress { display: grid; gap: var(--hub-space-3, 12px); margin-block-start: var(--hub-space-4, 16px); }
+}

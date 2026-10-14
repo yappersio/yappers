@@ -16,7 +16,7 @@
 // flow; the targeted "invite one account" flow
 // (`scoped_create_invite_link`/`scoped_redeem_invite_link`) is
 // `scopedInvitesBridge.ts`'s own command family, since the two produce
-// different, mutually-unrecognisable link text (`hubjoin1:`/`hubinvite1:`).
+// different, mutually-unrecognisable link text (`yapjoin1:`/`yapinvite1:`).
 //
 // Every response is flat and carries no room revision -- the scoped
 // protocol has none, see `state/scoped_spaces.rs`'s own doc.
@@ -41,7 +41,7 @@ import {
 } from "./scopedValidation";
 
 /** `hub_app::SCOPED_JOIN_LINK_PREFIX` (`crates/hub-app/src/scoped_join_link.rs`). */
-const SCOPED_JOIN_LINK_PREFIX = "hubjoin1:";
+const SCOPED_JOIN_LINK_PREFIX = "yapjoin1:";
 /** `hub_app::scoped_join_link::SCOPED_JOIN_LINK_VISIBLE_CHARS`: the link carries its record id and key (6e E1), its device's addresses (ADR 0055 plan slice S17b) and a signed Space name (test round 1, T8). */
 const SCOPED_JOIN_LINK_MAX_CHARS = 5_941;
 

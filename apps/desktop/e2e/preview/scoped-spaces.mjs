@@ -18,7 +18,7 @@ import {
   spaceSummary,
 } from "./scoped-state.mjs";
 
-const INVITE_LINK_PREFIX = "hubinvite1:";
+const INVITE_LINK_PREFIX = "yapinvite1:";
 /** `ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS`. */
 const INVITE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1_000;
 
@@ -33,7 +33,7 @@ export function previewInvite(context, targetAccountId) {
     cancelled: false,
   };
 }
-const JOIN_LINK_PREFIX = "hubjoin1:";
+const JOIN_LINK_PREFIX = "yapjoin1:";
 const MAX_SPACE_MEMBERS = 3_000;
 
 function refuseFullSpace(space) {
@@ -109,6 +109,12 @@ export function spaceHandlers(context) {
   }
 
   return {
+    scoped_choose_join_history(args) {
+      if (!['last_7_days','last_30_days','all'].includes(args.history)) refuse('scoped_invalid_input');
+      state.joinHistoryChoices ??= new Map();
+      state.joinHistoryChoices.set(args.spaceId,args.history);
+      return null;
+    },
     // T18: labelled in-memory local summary, distinct from the frozen base Space list DTO.
     scoped_spaces_dashboard() {
       const local = context.localAccountId();

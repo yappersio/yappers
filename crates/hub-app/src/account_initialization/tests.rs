@@ -183,7 +183,7 @@ fn existing_identity_rejects_second_account_initialization() {
 }
 
 #[test]
-fn legacy_independent_same_seed_starts_form_distinct_devices_on_one_convergent_genesis() {
+fn independent_same_seed_starts_form_distinct_devices_on_one_convergent_genesis() {
     let first_directory = tempfile::tempdir().unwrap();
     let second_directory = tempfile::tempdir().unwrap();
     let first = HubApp::open(Some(first_directory.path())).unwrap();

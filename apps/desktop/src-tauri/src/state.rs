@@ -170,6 +170,8 @@ pub(crate) use relay_settings::RelayStatusDto;
 pub use relay_settings::{RelaySetting, RelaySettingsResponse, RelayTestResponse};
 mod pending_sends;
 pub use pending_sends::PendingSendSnapshot;
+mod server_link;
+pub use server_link::{ServerLink, ServerLinkAppliedResponse, ServerLinkError, ServerLinkResponse};
 mod scoped_attachments;
 mod scoped_channel_access;
 mod scoped_channel_permissions;
@@ -872,6 +874,13 @@ pub enum DesktopStateError {
     /// A custom relay list breaks the relay URL rules (plan slice N1).
     RelayUrlsInvalid(hub_net::CustomRelaysError),
     RelaySettingsUnavailable,
+    /// A pasted server link does not decode, or names unusable relays or
+    /// mailbox (`state/server_link.rs`).
+    ServerLinkInvalid(ServerLinkError),
+    /// The relay at `index` of a server link did not answer its probe.
+    ServerLinkRelayUnreachable {
+        index: usize,
+    },
     /// The presence settings could not be saved (plan slice S44f).
     PresenceSettingsUnavailable,
     Scoped(ScopedErrorKind),

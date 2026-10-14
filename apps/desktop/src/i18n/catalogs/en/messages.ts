@@ -279,6 +279,7 @@ export const messagesMessages = {
 
   // Composer.
   composerPlaceholder: (name: string) => `Message ${name}`,
+  mobileComposerPlaceholder: "Message…",
   composerLabel: (name: string) => `Message to ${name}`,
   enterToSend: "Enter to send",
   // The encryption statement, where the looks draw it: the content is end-to-end encrypted; a

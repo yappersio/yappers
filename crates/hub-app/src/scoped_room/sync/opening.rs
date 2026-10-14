@@ -40,6 +40,12 @@ struct State {
     local_round: Option<hub_core::room_scoped_session::RoomScopedAuthorityRequestNonce>,
     peer_ack: bool,
     ack_sent: bool,
+    /// The peer acknowledged a whole catalog this session sent, the current
+    /// one or a superseded one: it holds every head that catalog advertised.
+    peer_holds_local: bool,
+    /// This side acknowledged a whole catalog of the peer's: it holds every
+    /// head that catalog advertised.
+    holds_peer: bool,
     work_pending: bool,
     capacity_fallback: bool,
     round: Option<hub_core::room_scoped_session::RoomScopedAuthorityRequestNonce>,
@@ -231,6 +237,60 @@ mod tests {
         );
         assert_eq!(opening.status(), OpeningStatus::Invalid);
     }
+    /// Under steady traffic each side keeps sending newer catalogs, so a
+    /// round's own completion may never line up with the next one's: the
+    /// exchange is kept once the peer acknowledged any whole catalog this
+    /// side sent -- a superseded one included -- and this side acknowledged
+    /// a whole catalog of the peer's.
+    #[test]
+    fn an_exchange_is_kept_across_newer_rounds() {
+        let opening = Opening::default();
+        let digest = RoomScopedHeadsDigest::from_bytes([4; 32]);
+        let topic = RoomScopeId::from_bytes([2; 32]);
+        let entries = vec![RoomScopedOpeningEntry { topic, digest }];
+        let first_local = RoomScopedAuthorityRequestNonce::from_bytes([7; 32]);
+        assert!(opening.local_round(first_local, &entries));
+        let page = RoomScopedOpeningCatalogPage {
+            round: RoomScopedAuthorityRequestNonce::from_bytes([1; 32]),
+            page: 0,
+            last: true,
+            entries: BoundedVec::new(entries.clone()).unwrap(),
+        };
+        assert!(opening.page(&page));
+        opening.matched(topic, digest);
+        opening.work_pending(false);
+        assert_eq!(opening.acknowledgement(), Some(page.round));
+        opening.acknowledgement_sent();
+        assert!(!opening.exchanged(), "the peer acknowledged nothing yet");
+        // A newer local round goes out before the first one's ACK arrives.
+        let second_local = RoomScopedAuthorityRequestNonce::from_bytes([8; 32]);
+        assert!(opening.local_round(second_local, &entries));
+        assert!(opening.acknowledge(first_local));
+        assert_ne!(opening.status(), OpeningStatus::Complete);
+        assert!(
+            opening.exchanged(),
+            "the peer holds every head the superseded round advertised"
+        );
+        // A newer peer catalog starts a round of its own; the exchange stays.
+        let mut newer = page.clone();
+        newer.round = RoomScopedAuthorityRequestNonce::from_bytes([3; 32]);
+        assert!(opening.page(&newer));
+        opening.request_refresh();
+        assert_ne!(opening.status(), OpeningStatus::Complete);
+        assert!(opening.exchanged());
+        // An invalid opening proves nothing, kept exchange or not.
+        opening.invalidate();
+        assert!(!opening.exchanged());
+
+        // Each direction is needed: the peer's ACK alone is not this side's
+        // holding of the peer's catalog.
+        let one_way = Opening::default();
+        assert!(one_way.local_round(first_local, &entries));
+        assert!(one_way.acknowledge(first_local));
+        assert!(one_way.page(&page));
+        assert!(!one_way.exchanged());
+    }
+
     #[test]
     fn whole_catalog_end_and_each_match_or_pull_are_required() {
         let opening = Opening::default();
@@ -415,6 +475,8 @@ impl Default for Opening {
                 local_round: None,
                 peer_ack: false,
                 ack_sent: false,
+                peer_holds_local: false,
+                holds_peer: false,
                 work_pending: true,
                 capacity_fallback: false,
                 next_page: 0,
@@ -582,13 +644,16 @@ impl Opening {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.local_round != Some(round) {
             if state.local_rounds.contains(&round) {
-                // A superseded authenticated round's ACK cannot prove the current one.
+                // A superseded authenticated round's ACK cannot prove the current one,
+                // but the peer holds every head that round advertised.
+                state.peer_holds_local = true;
                 return true;
             }
             state.invalid = true;
             return false;
         }
         state.peer_ack = true;
+        state.peer_holds_local = true;
         true
     }
     pub(super) fn acknowledgement(
@@ -616,10 +681,26 @@ impl Opening {
             .work_pending = pending;
     }
     pub(super) fn acknowledgement_sent(&self) {
-        self.0
+        let mut state = self
+            .0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .ack_sent = true;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.ack_sent = true;
+        state.holds_peer = true;
+    }
+    /// Whether this session exchanged what an opening sets out to: the peer
+    /// acknowledged a whole catalog this side sent, so it holds every head
+    /// that catalog advertised, and this side acknowledged a whole catalog
+    /// of the peer's, so it holds every head that one advertised. Kept for
+    /// the session once true: later rounds advertise later traffic, which
+    /// is the live path's, so a visit is never held open waiting for a
+    /// round that matches heads that keep moving.
+    pub(super) fn exchanged(&self) -> bool {
+        let state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !state.invalid && !state.capacity_fallback && state.peer_holds_local && state.holds_peer
     }
     #[cfg(test)]
     fn page(&self, page: &RoomScopedOpeningCatalogPage) -> bool {

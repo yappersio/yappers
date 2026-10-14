@@ -12,6 +12,8 @@ mod diagnostics;
 pub mod endpoint;
 pub mod frame_io;
 pub mod live_audio;
+#[cfg(any(test, feature = "swarm-hooks"))]
+pub mod local_pkarr;
 mod mailbox_probe;
 pub mod peer_protocol;
 pub mod protocols;
@@ -66,8 +68,8 @@ pub use diagnostics::{
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,
 };
 pub use endpoint::{
-    EndpointConfig, EndpointHintError, EndpointMode, endpoint_addr_from_device_route,
-    endpoint_addr_from_hints, endpoint_addr_from_id,
+    ADDRESS_RECORD_REPUBLISH_EVERY, EndpointConfig, EndpointHintError, EndpointMode,
+    endpoint_addr_from_device_route, endpoint_addr_from_hints, endpoint_addr_from_id,
 };
 pub use frame_io::{
     AuthorityExchangeFrameBudget, FrameIoError, GenericFrameIoError,

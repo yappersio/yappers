@@ -11,10 +11,10 @@ use std::{
 
 use clap::Parser;
 use hub_mailbox::{
-    DEFAULT_MAILBOX_OBSERVABILITY_ADDR, MailboxAbusePolicy, MailboxObservabilityServer,
-    MailboxRouteFile, MailboxService, MailboxServiceConfig,
+    DEFAULT_MAILBOX_OBSERVABILITY_ADDR, MailboxObservabilityServer, MailboxRouteFile,
+    MailboxService, MailboxServiceConfig, load_mailbox_policy,
 };
-use hub_net::EndpointMode;
+use hub_net::{CustomRelays, EndpointMode, RelayChoice};
 
 const PUBLIC_ENDPOINT_ONLINE_TIMEOUT: Duration = Duration::from_secs(30);
 /// The environment variable that gives the UDP port to bind when
@@ -42,11 +42,22 @@ struct Cli {
     /// Open the port in the firewall. Defaults to HUB_MAILBOX_BIND_PORT, else a random port.
     #[arg(long, value_name = "PORT", value_parser = parse_bind_port)]
     bind_port: Option<NonZeroU16>,
+    /// Home the endpoint on this relay instead of the build's default relays, so the client
+    /// config names it: a mailbox beside its operator's own relay. Up to three, each an https
+    /// URL as the app's custom relay setting takes it.
+    #[arg(long = "relay-url", value_name = "URL")]
+    relay_urls: Vec<String>,
     /// Write Hub client endpoint JSON after the Iroh endpoint becomes dialable.
     #[arg(long)]
     write_client_config: Option<PathBuf>,
-    /// Ask proof of work of first-contact deliveries once 60 arrived in a minute
-    /// (backlog item 7h). Clients solve it when asked; the per-endpoint rate limits stay.
+    /// The operator policy file (TOML, a `[policy]` table): quotas, the store's budget,
+    /// stranger caps, inactivity, rates and work. Without it the defaults run;
+    /// deploy/hub-mailbox/config.example.toml lists every key. An invalid file refuses the
+    /// start.
+    #[arg(long, value_name = "PATH")]
+    config: Option<PathBuf>,
+    /// Ask proof of work of strangers' submissions even when the policy file turns it off
+    /// (backlog item 7h; the default policy asks it already). Clients solve it when asked.
     #[arg(long)]
     first_contact_work: bool,
 }
@@ -70,18 +81,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         EndpointMode::Public
     };
     let bind_port = resolve_bind_port(cli.bind_port, std::env::var_os(BIND_PORT_ENV).as_deref())?;
-    let config = MailboxServiceConfig::load_or_create(cli.data_dir.as_deref(), endpoint_mode)?;
+    let relays = relay_choice(&cli.relay_urls)?;
+    // The policy is read before anything else is touched: an invalid file starts nothing.
+    let policy = load_mailbox_policy(cli.config.as_deref(), cli.first_contact_work)?;
+    let config = MailboxServiceConfig::load_or_create(cli.data_dir.as_deref(), endpoint_mode)?
+        .with_policy(policy)
+        .with_relays(relays);
     let config = match bind_port {
         Some(port) => config.with_bind_port(port),
         None => config,
     };
     let config = if cli.drain_only {
         config.enter_drain_only()?
-    } else {
-        config
-    };
-    let config = if cli.first_contact_work {
-        config.with_abuse_policy(MailboxAbusePolicy::default().with_first_contact_work())
     } else {
         config
     };
@@ -103,6 +114,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!("mailbox_endpoint_id={}", service.endpoint_id());
     println!("mailbox_data_dir={}", service.data_dir().display());
     println!("mailbox_mode={}", service.mode().as_str());
+    match &cli.config {
+        Some(path) => println!("mailbox_policy={}", path.display()),
+        None => println!("mailbox_policy=defaults"),
+    }
     let observability =
         MailboxObservabilityServer::start(service.health(), cli.health_bind).await?;
     println!("mailbox_observability_addr={}", observability.local_addr());
@@ -134,6 +149,17 @@ fn resolve_bind_port(
         .map_err(|message| format!("{BIND_PORT_ENV}: {message}"))
 }
 
+/// The relays `--relay-url` names, checked as the app's custom relays are;
+/// the build's default relays without any.
+fn relay_choice(urls: &[String]) -> Result<RelayChoice, String> {
+    if urls.is_empty() {
+        return Ok(RelayChoice::Default);
+    }
+    CustomRelays::parse(urls)
+        .map(RelayChoice::Custom)
+        .map_err(|error| format!("--relay-url: {error}"))
+}
+
 /// A UDP port number from 1 to 65535.
 fn parse_bind_port(value: &str) -> Result<NonZeroU16, String> {
     value
@@ -146,7 +172,13 @@ fn write_client_config(
     address: &iroh::EndpointAddr,
     require_relay: bool,
 ) -> Result<(), std::io::Error> {
-    let route = MailboxRouteFile::from_endpoint_addr(address);
+    // A public route goes out with every link: only the mailbox's public
+    // addresses, as many as a client takes.
+    let route = if require_relay {
+        MailboxRouteFile::public_from_endpoint_addr(address)
+    } else {
+        MailboxRouteFile::from_endpoint_addr(address)
+    };
     if require_relay && route.relay_urls.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotConnected,
@@ -171,6 +203,9 @@ mod tests {
         assert!(defaults.data_dir.is_none());
         assert!(defaults.bind_port.is_none());
         assert!(defaults.write_client_config.is_none());
+        assert!(defaults.config.is_none());
+        assert!(!defaults.first_contact_work);
+        assert!(defaults.relay_urls.is_empty());
         assert_eq!(
             defaults.health_bind,
             DEFAULT_MAILBOX_OBSERVABILITY_ADDR
@@ -190,6 +225,11 @@ mod tests {
             "4433",
             "--write-client-config",
             "mailbox-client.json",
+            "--config",
+            "hub-mailbox.toml",
+            "--first-contact-work",
+            "--relay-url",
+            "https://relay.example.org",
         ])
         .unwrap();
         assert!(configured.local_only);
@@ -201,6 +241,27 @@ mod tests {
             configured.write_client_config,
             Some(PathBuf::from("mailbox-client.json"))
         );
+        assert_eq!(configured.config, Some(PathBuf::from("hub-mailbox.toml")));
+        assert!(configured.first_contact_work);
+        assert_eq!(configured.relay_urls, vec!["https://relay.example.org"]);
+    }
+
+    #[test]
+    fn relay_urls_follow_the_custom_relay_rules() {
+        assert_eq!(relay_choice(&[]), Ok(RelayChoice::Default));
+        let urls = ["https://relay.example.org".to_owned()];
+        assert_eq!(
+            relay_choice(&urls),
+            Ok(RelayChoice::Custom(CustomRelays::parse(&urls).unwrap()))
+        );
+        for bad in [
+            vec!["ftp://relay.example.org".to_owned()],
+            vec!["https://relay.example.org/relay".to_owned()],
+            vec!["https://a.example.org".to_owned(); 4],
+        ] {
+            let error = relay_choice(&bad).unwrap_err();
+            assert!(error.starts_with("--relay-url: "), "{error}");
+        }
     }
 
     #[test]

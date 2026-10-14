@@ -6,7 +6,7 @@ use hub_core::{
 
 #[test]
 fn permission_registry_matches_fixed_bit_and_byte_vectors() {
-    let vectors: [(RoomPermissions, u64, &[u8]); 21] = [
+    let vectors: [(RoomPermissions, u64, &[u8]); 20] = [
         (RoomPermissions::NONE, 0, &[0]),
         (RoomPermissions::VIEW_CHANNEL, 1, &[1]),
         (RoomPermissions::SEND_MESSAGE, 2, &[2]),
@@ -20,16 +20,13 @@ fn permission_registry_matches_fixed_bit_and_byte_vectors() {
         (RoomPermissions::MANAGE_CHANNELS, 512, &[0x80, 4]),
         (RoomPermissions::MANAGE_ROLES, 1024, &[0x80, 8]),
         (RoomPermissions::MANAGE_SPACE, 2048, &[0x80, 16]),
-        // ADR 0055 plan slice S42a: bit 12.
         (RoomPermissions::ADD_REACTIONS, 4096, &[0x80, 32]),
-        // Test round 1, T34: bit 13.
         (RoomPermissions::MODERATE_MESSAGES, 8192, &[0x80, 64]),
         (RoomPermissions::from_bits(0x3fff), 16383, &[0xff, 0x7f]),
         (RoomPermissions::ATTACH_FILES, 16384, &[0x80, 0x80, 1]),
         (RoomPermissions::PIN_MESSAGES, 32768, &[0x80, 0x80, 2]),
         (RoomPermissions::STREAM, 65536, &[0x80, 0x80, 4]),
-        (RoomPermissions::EDIT_INFO, 131072, &[0x80, 0x80, 8]),
-        (RoomPermissions::ALL_ASSIGNABLE, 262143, &[0xff, 0xff, 15]),
+        (RoomPermissions::ALL_ASSIGNABLE, 131071, &[0xff, 0xff, 7]),
     ];
     for (permission, bits, encoded) in vectors {
         assert_eq!(permission.bits(), bits);
@@ -46,31 +43,13 @@ fn permission_registry_matches_fixed_bit_and_byte_vectors() {
     assert!(!chat.contains(RoomPermissions::SPEAK));
 }
 
-/// ADR 0055 plan slice S42a: `add_reactions` is the thirteenth assignable
-/// bit, and test round 1, T34's `moderate_messages` the fourteenth; a full
-/// mask holds both.
-#[test]
-fn full_permission_mask_includes_add_reactions_and_moderate_messages() {
-    let full = RoomPermissions::ALL_ASSIGNABLE;
-    assert_eq!(full.bits(), 0x3ffff);
-    assert!(full.contains(RoomPermissions::ATTACH_FILES));
-    assert!(full.contains(RoomPermissions::PIN_MESSAGES));
-    assert!(full.contains(RoomPermissions::STREAM));
-    let legacy = RoomPermissions::from_bits(0x3fff);
-    assert!(!legacy.contains(RoomPermissions::ATTACH_FILES));
-    assert!(!legacy.contains(RoomPermissions::PIN_MESSAGES));
-    assert!(!legacy.contains(RoomPermissions::STREAM));
-    assert!(full.contains(RoomPermissions::ADD_REACTIONS));
-    assert!(full.contains(RoomPermissions::MODERATE_MESSAGES));
-}
-
 /// P-FORWARD-COMPAT D8: a mask keeps every bit a newer build set, so a
 /// mask a `u16` wrote reads unchanged and one with a bit this build does not
 /// know re-encodes byte for byte; containment reads the known bits only, so
 /// such a bit grants nothing and asks for nothing.
 #[test]
 fn permission_mask_keeps_unknown_bits_which_grant_nothing() {
-    for bit in [18, 19, 40, 63] {
+    for bit in [17, 18, 40, 63] {
         for known in [0, RoomPermissions::ALL_ASSIGNABLE.bits()] {
             let bits = (1_u64 << bit) | known;
             let mask = RoomPermissions::from_bits(bits);

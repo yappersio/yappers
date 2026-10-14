@@ -14,7 +14,7 @@ describe("open-intent coordinator", () => {
     const coordinator = new OpenIntentCoordinator(true);
     const handlers = handlerFixture();
     coordinator.registerHandlers(handlers);
-    const first: AppOpenIntent = { kind: "join-space", link: "hubjoin1:first" };
+    const first: AppOpenIntent = { kind: "join-space", link: "yapjoin1:first" };
     expect(coordinator.accept(first, 100)).toBe("queued");
     for (const mode of ["uninitialized", "backup-pending", "recovery"] as const) {
       coordinator.setGate({ mode });
@@ -26,19 +26,19 @@ describe("open-intent coordinator", () => {
     expect(handlers.onIntent).toHaveBeenCalledTimes(1);
     expect(handlers.onIntent).toHaveBeenLastCalledWith(first);
     coordinator.setGate({ mode: "launching" });
-    const bound: AppOpenIntent = { kind: "join-space", link: "hubjoin1:bound" };
+    const bound: AppOpenIntent = { kind: "join-space", link: "yapjoin1:bound" };
     expect(coordinator.accept(bound, 102)).toBe("queued");
     coordinator.setGate({ mode: "ready", accountId: "owner-b", contacts: [] });
     expect(handlers.onIntent).toHaveBeenCalledTimes(1);
     coordinator.setGate({ mode: "uninitialized" });
-    const unbound: AppOpenIntent = { kind: "join-space", link: "hubjoin1:unbound" };
+    const unbound: AppOpenIntent = { kind: "join-space", link: "yapjoin1:unbound" };
     expect(coordinator.accept(unbound, 103)).toBe("queued");
     coordinator.setGate({ mode: "backup-pending" });
     coordinator.setGate({ mode: "recovery" });
     coordinator.setGate({ mode: "ready", accountId: "owner-c", contacts: [] });
     expect(handlers.onIntent).toHaveBeenLastCalledWith(unbound);
     coordinator.setGate({ mode: "launching" });
-    coordinator.accept({ kind: "join-space", link: "hubjoin1:reset" }, 104);
+    coordinator.accept({ kind: "join-space", link: "yapjoin1:reset" }, 104);
     coordinator.reset();
     expect(coordinator.pendingCount()).toBe(0);
   });
@@ -74,7 +74,7 @@ describe("open-intent coordinator", () => {
   it("holds a link that arrives while the app is locked, and dispatches it once unlocked", () => {
     const { coordinator, handlers } = readyCoordinator();
     coordinator.setGate({ mode: "launching" });
-    const invite: AppOpenIntent = { kind: "join-space", link: "iroh-hub://join/abc" };
+    const invite: AppOpenIntent = { kind: "join-space", link: "yappers://join/abc" };
     expect(coordinator.accept(invite, 100)).toBe("queued");
     expect(handlers.onIntent).not.toHaveBeenCalled();
     expect(coordinator.pendingCount()).toBe(1);

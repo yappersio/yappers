@@ -89,7 +89,8 @@ impl DesktopState {
     }
 
     /// Test round 1, T9: the small profile photo this device holds of
-    /// `account_id` -- the local account's, a friend's or a Space member's
+    /// `account_id` -- the local account's, a friend's or a Space member's,
+    /// or the preview a waiting friend request carried
     /// (`hub_app::HubApp::profile_avatar`) -- as its encoded bytes; empty
     /// when it holds none. Reads the store only: no device unlock, no
     /// operation lock.

@@ -289,6 +289,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
 
   // Composer.
   composerPlaceholder: (name: string) => `${name} kişisine mesaj`,
+  mobileComposerPlaceholder: "Mesaj yaz…",
   composerLabel: (name: string) => `${name} kişisine mesaj`,
   enterToSend: "Göndermek için Enter",
   e2eeStatement: "Uçtan uca şifreli",

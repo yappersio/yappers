@@ -214,19 +214,19 @@ describe("markup parser: addresses and atoms", () => {
 
   it("keeps the text of an atom whole, whatever marks its letters hold", () => {
     const atoms = (text: string): TextAtom[] => {
-      const start = text.indexOf("hubinvite1:");
+      const start = text.indexOf("yapinvite1:");
       return start < 0 ? [] : [{ start, end: text.length, tag: "invite" }];
     };
     const withAtoms = createMarkupParser({ findAtoms: atoms });
-    const ticket = "hubinvite1:AB_CD-_x__y**z";
+    const ticket = "yapinvite1:AB_CD-_x__y**z";
     expect(show(withAtoms.parse(`join ${ticket}`))).toBe(
       `p("join " atom:invite(${JSON.stringify(ticket)}))`,
     );
     // Code wins: an atom that starts inside a code span is not one.
-    expect(show(withAtoms.parse("`hubinvite1:AAA`"))).toBe('p(code("hubinvite1:AAA"))');
+    expect(show(withAtoms.parse("`yapinvite1:AAA`"))).toBe('p(code("yapinvite1:AAA"))');
     // An atom inside a mark stays inside it.
-    expect(show(withAtoms.parse("**hubinvite1:AAA**"))).toBe(
-      'p("**" atom:invite("hubinvite1:AAA**"))',
+    expect(show(withAtoms.parse("**yapinvite1:AAA**"))).toBe(
+      'p("**" atom:invite("yapinvite1:AAA**"))',
     );
   });
 });

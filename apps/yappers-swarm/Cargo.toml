@@ -3,7 +3,7 @@ name = "yappers-swarm"
 version = "0.1.0"
 publish = false
 edition.workspace = true
-license.workspace = true
+license = "AGPL-3.0-only"
 rust-version.workspace = true
 description = "Real-network bot swarm test: headless Yappers bots and their orchestrator"
 
@@ -27,7 +27,9 @@ path = "src/bin/yappers-swarm.rs"
 clap.workspace = true
 hub-desktop = { path = "../desktop/src-tauri", features = ["swarm-hooks"] }
 hub-mailbox = { path = "../hub-mailbox" }
-hub-net.workspace = true
+# `swarm-hooks`: the run's own pkarr relay (`hub_net::local_pkarr`) and the
+# override that points this process at it.
+hub-net = { workspace = true, features = ["swarm-hooks"] }
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 sha2.workspace = true

@@ -109,7 +109,7 @@ describe("the photo marks", () => {
       snapshot(profile(4, true), [
         contact(ADA, "accepted", { hasAvatar: true, revision: 2 }),
         contact(BOB, "accepted", { hasAvatar: false, revision: 5 }),
-        // A pending request states presence only: no revision, no photo held.
+        // A pending request that carried no preview: no revision, no photo held.
         contact(CAL, "pending", { hasAvatar: false, revision: null }),
       ]),
     );
@@ -118,6 +118,24 @@ describe("the photo marks", () => {
       [ADA, { hasAvatar: true, revision: 2, spaceId: null }],
       [BOB, { hasAvatar: false, revision: 5, spaceId: null }],
     ]);
+  });
+
+  it("mark a pending request's preview below every card, so the accepted friend's photo replaces it", () => {
+    const pending = marksOfSnapshot(
+      snapshot(profile(1, false), [
+        contact(ADA, "pending", { hasAvatar: true, revision: null }),
+        contact(BOB, "pending", { hasAvatar: false, revision: null }),
+        contact(CAL, "ignored", { hasAvatar: true, revision: null }),
+      ]),
+    );
+    expect(pending).toEqual([
+      [ME, { hasAvatar: false, revision: 1, spaceId: null }],
+      [ADA, { hasAvatar: true, revision: 0, spaceId: null }],
+    ]);
+    publishPhotoMarks(pending);
+    const accepted = snapshot(profile(1, false), [contact(ADA, "accepted", { hasAvatar: true, revision: 1 })]);
+    publishPhotoMarks(marksOfSnapshot(accepted));
+    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: true, revision: 1, spaceId: null });
   });
 
   it("skip an account with no profile yet and a snapshot with no ready account", () => {

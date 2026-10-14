@@ -12,7 +12,7 @@ use hub_net::{
     MailboxProtocolHandler, MailboxProtocolRequest, MailboxProtocolResponse,
     MailboxProtocolService, MailboxProtocolServiceError, RelayChoice, probe_mailbox,
 };
-use iroh::{EndpointAddr, PublicKey, RelayUrl, SecretKey};
+use iroh::{EndpointAddr, SecretKey};
 
 /// A mailbox that finds no account for any friend secret.
 #[derive(Debug)]
@@ -91,7 +91,7 @@ async fn a_route_nothing_listens_on_is_unreachable() {
 #[tokio::test]
 #[ignore = "requires the project's public mailbox"]
 async fn the_operator_mailbox_answers_the_probe() {
-    let id: PublicKey = std::env::var("HUB_TEST_MAILBOX_ID")
+    let id: iroh::PublicKey = std::env::var("HUB_TEST_MAILBOX_ID")
         .unwrap_or_else(|_| {
             "abd141685abefc435267567209e68cda473515dc23c0445d4c25ceb7b81ce332".to_owned()
         })
@@ -101,7 +101,7 @@ async fn the_operator_mailbox_answers_the_probe() {
         .unwrap_or_else(|_| "203.0.113.10:7843".to_owned())
         .parse()
         .unwrap();
-    let relay: RelayUrl = "https://relay.example.net/".parse().unwrap();
+    let relay: iroh::RelayUrl = "https://relay1.yappers.io/".parse().unwrap();
 
     let took = probe_mailbox(
         EndpointAddr::new(id)

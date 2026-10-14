@@ -94,7 +94,7 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
     case "takeOpenUrls":
       var urls = openURLs
       openURLs.removeAll()
-      if openOverflow { urls.append("iroh-hub://invalid"); openOverflow = false }
+      if openOverflow { urls.append("yappers://invalid"); openOverflow = false }
       reply(Self.ok(urls))
     case "files.save", "files.view", "files.discard": files.handle(method, args: args, reply: reply)
     case "qr.scan", "qr.cancel": qr.handle(method, args: args, reply: reply)
@@ -128,10 +128,10 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
 
   func acceptOpenURL(_ raw: String) {
     guard raw.utf8.count <= 9_000, let url = URL(string: raw),
-      let scheme = url.scheme?.lowercased(), scheme == "iroh-hub" || scheme == "hubjoin1" else { return }
+      let scheme = url.scheme?.lowercased(), scheme == "yappers" || scheme == "yapjoin1" else { return }
     let queryValue = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-    let normalized = scheme == "hubjoin1"
-      ? "iroh-hub://spaces/join?link=" + (raw.addingPercentEncoding(withAllowedCharacters: queryValue) ?? "")
+    let normalized = scheme == "yapjoin1"
+      ? "yappers://spaces/join?link=" + (raw.addingPercentEncoding(withAllowedCharacters: queryValue) ?? "")
       : raw
     if openURLs.count >= 8 { openOverflow = true } else { openURLs.append(normalized) }
     webView?.evaluateJavaScript("window.dispatchEvent(new Event('hub:open-url'))")

@@ -62,6 +62,7 @@ mod scoped_word_filter_commands;
 mod screen_share_commands;
 #[cfg(target_os = "macos")]
 mod screen_share_native_commands;
+mod server_link_commands;
 mod short_code_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
@@ -75,6 +76,7 @@ pub mod swarm_hooks;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod system_notification;
 mod typing_events;
+mod update_commands;
 mod voice_audio;
 #[cfg(any(target_os = "android", test))]
 mod voice_idle;
@@ -84,6 +86,8 @@ mod window_lifecycle;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_lifecycle;
 mod windows_startup;
+#[cfg(windows)]
+mod windows_update;
 
 use tauri::{AppHandle, Manager};
 
@@ -108,6 +112,10 @@ pub extern "C" fn hub_ios_register_native_hooks(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    if windows_update::handle_helper() {
+        return;
+    }
     #[cfg(target_os = "ios")]
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -152,6 +160,11 @@ pub fn run() {
         }
     }
     let builder = tauri::Builder::default();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .manage(update_commands::DesktopUpdateState::default());
     #[cfg(target_os = "ios")]
     let builder = builder.plugin(
         tauri::plugin::Builder::<tauri::Wry>::new("ios-runtime")
@@ -244,6 +257,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            update_commands::update_configuration,
+            update_commands::download_update,
+            update_commands::cancel_update,
+            update_commands::install_update,
             windows_startup::get_start_with_windows,
             windows_startup::set_start_with_windows,
             mobile_audio_commands::mobile_audio_state,
@@ -542,6 +559,8 @@ pub fn run() {
             relay_commands::relay_settings,
             relay_commands::set_relay_settings,
             relay_commands::test_relay,
+            server_link_commands::read_server_link,
+            server_link_commands::apply_server_link,
             short_code_commands::current_friend_short_code,
             short_code_commands::friend_short_code,
             short_code_commands::rotate_friend_short_code,
@@ -654,7 +673,7 @@ fn forward_ios_open_url(url: &str) {
     }
 }
 
-/// A deb or rpm install registers the `iroh-hub` scheme through its desktop
+/// A deb or rpm install registers the `yappers` scheme through its desktop
 /// entry; an AppImage has none, so it registers its current path at startup.
 /// A failed registration costs only deep links, never startup.
 #[cfg(target_os = "linux")]

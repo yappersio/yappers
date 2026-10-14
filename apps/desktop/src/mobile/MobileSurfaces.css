@@ -25,6 +25,11 @@
   :root[data-mobile-runtime] { overscroll-behavior-x: none; }
   :root[data-mobile-runtime] body { overscroll-behavior-x: none; }
   :root[data-mobile-runtime] :is(button, a, label, input, textarea, [role="button"], [role="radio"]) { -webkit-tap-highlight-color: transparent; }
+  /* Desktop controls may tween paint recipes. On phones those changes are immediate;
+     only their transform/opacity transitions join the kit's compositor motion. */
+  :root[data-mobile-runtime] :where([data-scope], button, input, textarea),
+  :root[data-mobile-runtime] :where([data-scope], button, input, textarea)::before,
+  :root[data-mobile-runtime] :where([data-scope], button, input, textarea)::after { transition-property: transform, opacity; }
   :root[data-mobile-runtime] :is(.hub-scope-button, .hub-scope-icon-button, .hub-scope-nav-item):active {
     background: var(--hub-surface-pressed);
   }

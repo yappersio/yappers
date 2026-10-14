@@ -38,9 +38,9 @@ import { joinSpaceByCode } from "../../bridge/shortCodesBridge";
 import { parseInviteInput } from "../shortCodes/shortCode";
 
 /** `hub_app::SCOPED_INVITE_LINK_PREFIX` -- see this file's own top doc. */
-const SCOPED_INVITE_LINK_PREFIX = "hubinvite1:";
+const SCOPED_INVITE_LINK_PREFIX = "yapinvite1:";
 /** `hub_app::SCOPED_JOIN_LINK_PREFIX` -- see this file's own top doc. */
-const SCOPED_JOIN_LINK_PREFIX = "hubjoin1:";
+const SCOPED_JOIN_LINK_PREFIX = "yapjoin1:";
 
 export type ScopedLinkRedemptionResult =
   | { outcome: "joined"; spaceId: string }

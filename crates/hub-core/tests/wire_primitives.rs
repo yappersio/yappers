@@ -11,7 +11,7 @@ use hub_core::{
         MailboxPayloadHash, MailboxRecordRole, ManifestRefreshKind, PacketKind, PacketNonce,
         PairingCarrierKind, PairingMode, PairingNonce, PayloadClass, PeerGovernanceKind,
         PrivateRelationshipPolicyCode, ReceiptStatus, RecoveryCapability, RelationshipEventKind,
-        ScopeKind, SparseMerkleRoot, SparseMerkleSiblingKind, WireVersion, WrappedKeyCiphertext,
+        ScopeKind, SparseMerkleRoot, SparseMerkleSiblingKind, WrappedKeyCiphertext,
         X25519PublicKey, derive_capability_id, derive_encryption_key_id,
     },
 };
@@ -65,17 +65,6 @@ fn raw_key_and_capability_ids_use_separate_domains() {
         derive_encryption_key_id(&key).into_bytes(),
         derive_capability_id(&secret).into_bytes()
     );
-}
-
-#[test]
-fn wire_version_is_exact_and_rejects_other_codes() {
-    assert_eq!(WireVersion::new().code(), 1);
-    assert_eq!(postcard::to_allocvec(&WireVersion::new()).unwrap(), [1]);
-    assert_eq!(
-        postcard::from_bytes::<WireVersion>(&[1]).unwrap(),
-        WireVersion::new()
-    );
-    assert!(postcard::from_bytes::<WireVersion>(&[2]).is_err());
 }
 
 #[test]

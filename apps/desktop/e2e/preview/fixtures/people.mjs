@@ -86,21 +86,32 @@ export const LOCAL_DEVICE_ID = deviceId(LOCAL_KEY);
 export const LOCAL_ENDPOINT_ID = hexId("endpoint:deniz:desktop");
 
 /**
+ * Owner 2026-10-13: the preview a pending request carried -- a thumbnail of the requester's photo,
+ * which the backend keeps while the request waits and answers through `profile_avatar`, with no
+ * card revision of its own. Sam's request carries one.
+ */
+const REQUEST_PREVIEW_SPECS = {
+  sam: { from: [120, 180, 255], to: [60, 90, 200], skin: [236, 196, 160], cloth: [200, 70, 60] },
+};
+
+/**
  * The profile photos the default fixtures hold (test round 1, T9), by account id: the profile
- * revision they came with and the PNG as base64, what `profile_avatar` answers as bytes. The
- * friends without one keep their initials.
+ * revision they came with and the PNG as base64, what `profile_avatar` answers as bytes; a pending
+ * request's preview has no revision. The friends without one keep their initials.
  */
 export function previewPhotos() {
-  return Object.fromEntries(
-    Object.entries(PHOTO_SPECS).map(([key, spec]) => [
+  const photos = (specs, revision) =>
+    Object.entries(specs).map(([key, spec]) => [
       accountId(key),
-      { revision: 2, base64: bytesToBase64(photoPng(spec)) },
-    ]),
-  );
+      { revision, base64: bytesToBase64(photoPng(spec)) },
+    ]);
+  return Object.fromEntries([...photos(PHOTO_SPECS, 2), ...photos(REQUEST_PREVIEW_SPECS, null)]);
 }
 
 function contactFor(key) {
   const person = PEOPLE[key];
+  const pending = person.friend === "pending";
+  // A pending request shows what its signed request said, and the preview it carried: no card yet.
   const profile =
     person.friend === "blocked"
       ? null
@@ -108,11 +119,10 @@ function contactFor(key) {
           displayName: person.displayName,
           about: person.about,
           status: person.status,
-          hasAvatar: Object.hasOwn(PHOTO_SPECS, key),
+          hasAvatar: Object.hasOwn(pending ? REQUEST_PREVIEW_SPECS : PHOTO_SPECS, key),
           banner: person.banner ?? null,
-          revision: 2,
+          revision: pending ? null : 2,
         };
-  const pending = person.friend === "pending";
   return {
     accountId: accountId(key),
     state: person.friend,

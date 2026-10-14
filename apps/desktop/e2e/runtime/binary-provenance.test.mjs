@@ -124,7 +124,7 @@ await assert.rejects(
 
 const directory = await mkdtemp(path.join(os.tmpdir(), "hub-binary-provenance-"));
 try {
-  const executable = path.join(directory, "hub-desktop.exe");
+  const executable = path.join(directory, "yappers.exe");
   const manifestFile = `${executable}.provenance.json`;
   await writeFile(executable, executableBytes);
   await assert.rejects(
@@ -152,7 +152,7 @@ try {
     expectedBinarySha256: binarySha256,
   });
   assert.equal(staged.binarySha256, binarySha256);
-  assert.equal(staged.executable, path.join(directory, "runtime-good", "bin", "hub-desktop.exe"));
+  assert.equal(staged.executable, path.join(directory, "runtime-good", "bin", "yappers.exe"));
   await assert.rejects(
     stageRuntimeBinary({
       sourceFile: executable,
@@ -167,7 +167,7 @@ try {
   );
   await writeFile(executable, executableBytes);
   const occupiedRoot = path.join(directory, "runtime-occupied");
-  const occupiedBinary = path.join(occupiedRoot, "bin", "hub-desktop.exe");
+  const occupiedBinary = path.join(occupiedRoot, "bin", "yappers.exe");
   await mkdir(path.dirname(occupiedBinary), { recursive: true });
   await writeFile(occupiedBinary, "occupied", "utf8");
   await assert.rejects(

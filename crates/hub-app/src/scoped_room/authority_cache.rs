@@ -218,6 +218,13 @@ impl AuthorityCache {
         self.lock().entries.remove(&account_id);
     }
 
+    /// SW-16: the store opened its database again in place, from the disk;
+    /// every entry goes, so each authority is built again from what the
+    /// store holds now.
+    pub(super) fn forget_what_the_store_lost(&self) {
+        self.lock().entries.clear();
+    }
+
     /// Test-only: how many resolves have built an authority so far.
     #[cfg(test)]
     pub(super) fn builds(&self) -> u64 {

@@ -26,7 +26,7 @@ fn override_action(
 }
 
 #[test]
-fn permission_body_codecs_have_exact_golden_bytes_and_keep_old_wide_masks() {
+fn permission_body_codecs_have_exact_golden_bytes() {
     assert_eq!(SPACE_EVERYONE_PERMISSIONS_SET_KIND_CODE, 41);
     assert_eq!(CHANNEL_PERMISSION_OVERRIDE_SET_KIND_CODE, 43);
     assert_eq!(SPACE_EVERYONE_PERMISSIONS_SET_KIND_CODE % 2, 1);
@@ -44,15 +44,6 @@ fn permission_body_codecs_have_exact_golden_bytes_and_keep_old_wide_masks() {
         0x3ffff,
         "the current permission registry includes EDIT_INFO"
     );
-    for old in 0..=0x3fff_u16 {
-        let old_bytes = postcard::to_allocvec(&old).unwrap();
-        let mask = RoomPermissions::from_bits(u64::from(old));
-        assert_eq!(encode_canonical_body(&mask).unwrap(), old_bytes);
-        assert_eq!(
-            decode_canonical_body::<RoomPermissions>(&old_bytes).unwrap(),
-            mask
-        );
-    }
     let everyone = RoomSpaceEveryonePermissionsSetAction {
         version: WireVersion::new(),
         permissions: RoomPermissions::from_bits(0x1ffff),
@@ -196,7 +187,7 @@ fn permission_body_bounds_count_actual_u64_fields_and_whole_extension_region() {
 }
 
 #[test]
-fn learned_permission_subjects_keep_the_old_opaque_length_prefixed_wire_bytes() {
+fn learned_permission_subjects_use_the_opaque_length_prefixed_wire_form() {
     use hub_core::{
         bounded::BoundedBytes, ids::RoomChannelId, limits::UNKNOWN_SUBJECT_BODY_BYTES,
         room_scoped_governance::SubjectKey,

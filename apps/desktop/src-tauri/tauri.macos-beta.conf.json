@@ -1,0 +1,12 @@
+{
+  "identifier": "io.yappers.app.beta",
+  "bundle": {
+    "macOS": {
+      "hardenedRuntime": true,
+      "entitlements": "Entitlements.beta.plist",
+      "files": {
+        "embedded.provisionprofile": "signing/Yappers_Beta_Developer_ID.provisionprofile"
+      }
+    }
+  }
+}

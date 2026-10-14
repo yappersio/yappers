@@ -1115,31 +1115,15 @@ fn scoped_control_partition_checks_keep_bans_public_and_cutoffs_private() {
 
 #[test]
 fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
-    // 10 is CHANNEL_KEY_EPOCH since owner decision 20; 11-14 are
-    // CATEGORY_CREATED/CATEGORY_UPDATED/CATEGORY_ARCHIVED/
-    // CHANNEL_PLACEMENT_SET since plan slice S20; 15 is SPACE_AVATAR_SET
-    // since plan slice S24a; 16 is SPACE_JOIN_POLICY_SET since plan slice
-    // S25a; 17 was CHANNEL_KEY_EPOCH_SEALED from plan slice S27b1 until
-    // S46a retired it; 18-24 are the role and Admin controls since plan slice
-    // S33a, owner decision 30; 25 is CHANNEL_ACCESS_REVOKED since plan slice
-    // S34c, owner decision 32; 26 is SPACE_MAILBOX_ROUTE since plan milestone
-    // M07; 27 is SPACE_HISTORY_POLICY_SET since plan slice S35; 28-33 are
-    // the channel and Space settings and pins since plan slice S41a; 34 is
-    // DEVICE_REVOKED since plan slice S37g, owner decision 88; 35 is
-    // OWNERSHIP_TRANSFERRED since plan slice S38; 36-38 are the word filter
-    // and its approvals since test round 1, T34; 39 is the first unassigned
-    // code.
+    // 39 is the first unassigned code; the reserved 17 has its own test
+    // (retired_channel_key_epoch_sealed_code_seventeen_is_reserved).
     for code in [0, 39, u16::MAX] {
         assert!(matches!(
             RoomScopedControlKind::from_code(code),
             Err(RoomScopedControlShapeError::UnknownKind(unknown)) if unknown == code
         ));
     }
-    assert!(matches!(
-        RoomScopedControlKind::from_code(17),
-        Err(RoomScopedControlShapeError::ReservedKind(17))
-    ));
-    // 3 is MEMBER_LEFT since ADR 0055 owner decision 28.
+    // 3 is MEMBER_LEFT.
     for code in [0, 4, u16::MAX] {
         assert!(RoomScopedDenialKind::from_code(code).is_err());
     }

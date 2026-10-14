@@ -205,7 +205,7 @@ mod tests {
             room_id: RoomId::from_bytes([0xAB; 32]),
             kind,
             hinted_name: Some("Book club".to_owned()),
-            link_text: "hubjoin1:AAAA".to_owned(),
+            link_text: "yapjoin1:AAAA".to_owned(),
         }
     }
 
@@ -234,7 +234,7 @@ mod tests {
                 "status": "open",
                 "spaceId": "ab".repeat(32),
                 "linkKind": "join",
-                "linkText": "hubjoin1:AAAA",
+                "linkText": "yapjoin1:AAAA",
                 "hintedName": "Book club",
                 "details": {
                     "spaceName": "Book club",

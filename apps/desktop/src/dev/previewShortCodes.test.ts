@@ -147,7 +147,7 @@ describe("the preview's direct message for an invite", () => {
 
   it("queues it in the outbox and steps it to received when the friend is reachable", async () => {
     const { run, entryFor } = install();
-    const response = await sendDirectMessage(AIKO, "hubinvite1:abc");
+    const response = await sendDirectMessage(AIKO, "yapinvite1:abc");
     expect(response.peerAccountId).toBe(AIKO);
     expect(response.receiptVerified).toBe(false);
     expect(entryFor(AIKO)?.state).toBe("pending");
@@ -157,7 +157,7 @@ describe("the preview's direct message for an invite", () => {
 
   it("leaves it retrying for a friend who is away: queued, never received", async () => {
     const { run, entryFor } = install();
-    const response = await sendDirectMessage(MERT, "hubinvite1:abc");
+    const response = await sendDirectMessage(MERT, "yapinvite1:abc");
     expect(response.deliveryPath).toBe("deferred");
     expect(response.outboxPending).toBe(true);
     expect(entryFor(MERT)?.state).toBe("retrying");

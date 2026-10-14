@@ -49,7 +49,7 @@ pub struct FriendShortCodeResponse {
     code: String,
 }
 
-/// The permanent friend code: `hubcode1:` and its body, shared by QR, link
+/// The permanent friend code: `yapcode1:` and its body, shared by QR, link
 /// or copy.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -1,0 +1,297 @@
+//! Run the verified NSIS installer outside the app process, preserving the old install.
+//! The helper lives in app cache beside the install backup, so the installed executable can be
+//! replaced or restored and a restore brings no helper into the install folder.
+use serde::{Deserialize, Serialize};
+use std::os::windows::process::CommandExt;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Manager};
+use windows::Win32::{
+    Foundation::{CloseHandle, WAIT_OBJECT_0},
+    System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+};
+
+#[derive(Serialize, Deserialize)]
+struct Transaction {
+    parent: u32,
+    executable: PathBuf,
+    installer_hash: String,
+    version: String,
+}
+const SWITCH: &str = "--yappers-update-helper";
+const READY: &str = "--yappers-update-ready";
+const HELPER: &str = "yappers-update-helper.exe";
+
+/// Where the helper runs from in an update's cache `root`: beside the backup of the install, never
+/// inside it, so restoring the backup over the install folder brings no helper along.
+fn helper_path(root: &Path) -> PathBuf {
+    root.join(HELPER)
+}
+
+/// Whether `helper`, the running helper's resolved path, is the one staged in `root` (resolved).
+fn helper_staged_in(helper: &Path, root: &Path) -> bool {
+    helper == helper_path(root) && root.join("backup").is_dir()
+}
+
+fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Err(std::io::Error::other("Install contains a symbolic link"));
+        }
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), destination.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+fn prune_completed(cache: &Path) {
+    let Ok(cache) = cache.canonicalize() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(&cache) else {
+        return;
+    };
+    let mut completed: Vec<_> = entries
+        .flatten()
+        .filter_map(|e| {
+            if !e.file_type().ok()?.is_dir() {
+                return None;
+            }
+            let path = e.path().canonicalize().ok()?;
+            (path.starts_with(&cache) && path.join("result.json").is_file()).then_some(path)
+        })
+        .collect();
+    completed.sort();
+    for path in completed.iter().take(completed.len().saturating_sub(2)) {
+        // Resolved absolute paths are checked against this app's explicitly named cache root.
+        let _ = fs::remove_dir_all(path);
+    }
+}
+
+pub fn stage(app: &AppHandle, bytes: &[u8], version: &str) -> Result<(), String> {
+    let executable = std::env::current_exe().map_err(|_| "update_disk")?;
+    let cache = app
+        .path()
+        .app_cache_dir()
+        .map_err(|_| "update_disk")?
+        .join("app-updates");
+    prune_completed(&cache);
+    let id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "update_disk")?
+        .as_nanos();
+    let root = cache.join(id.to_string());
+    fs::create_dir_all(&root).map_err(|_| "update_disk")?;
+    // Everything that can fail before handoff is done while the current app is still running.
+    copy_tree(
+        executable.parent().ok_or("update_disk")?,
+        &root.join("backup"),
+    )
+    .map_err(|_| "update_disk")?;
+    let staged_helper = helper_path(&root);
+    fs::copy(&executable, &staged_helper).map_err(|_| "update_disk")?;
+    let mut file = fs::File::create(root.join("installer.exe")).map_err(|_| "update_disk")?;
+    use std::io::Write;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|_| "update_disk")?;
+    let transaction = Transaction {
+        parent: std::process::id(),
+        executable,
+        installer_hash: blake3::hash(bytes).to_hex().to_string(),
+        version: version.into(),
+    };
+    fs::write(
+        root.join("transaction.json"),
+        serde_json::to_vec(&transaction).map_err(|_| "update_invalid")?,
+    )
+    .map_err(|_| "update_disk")?;
+    let mut helper = Command::new(staged_helper)
+        .arg(SWITCH)
+        .arg(&root)
+        .spawn()
+        .map_err(|_| "update_installer")?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !root.join("helper.ready").is_file() {
+        if helper.try_wait().map_err(|_| "update_installer")?.is_some() || Instant::now() > deadline
+        {
+            let _ = helper.kill();
+            return Err("update_installer".into());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    app.exit(0);
+    Ok(())
+}
+
+pub fn handle_helper() -> bool {
+    let args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_none_or(|a| a != SWITCH) {
+        return false;
+    }
+    if let Some(root) = args.get(2) {
+        if let Err(error) = run_helper(Path::new(root)) {
+            let _ = fs::write(Path::new(root).join("helper-error.txt"), error.to_string());
+        }
+    }
+    true
+}
+
+fn run_helper(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    // Reject direct invocation elsewhere; the helper and transaction must share this cache directory.
+    let helper = std::env::current_exe()?.canonicalize()?;
+    let root = root.canonicalize()?;
+    if !helper_staged_in(&helper, &root) {
+        return Err("Invalid updater helper location".into());
+    }
+    let transaction: Transaction =
+        serde_json::from_slice(&fs::read(root.join("transaction.json"))?)?;
+    if blake3::hash(&fs::read(root.join("installer.exe"))?)
+        .to_hex()
+        .as_str()
+        != transaction.installer_hash
+    {
+        return Err("Staged installer changed".into());
+    }
+    let parent = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, transaction.parent)? };
+    fs::write(root.join("helper.ready"), b"ready")?;
+    let stopped = unsafe { WaitForSingleObject(parent, 30_000) };
+    let _ = unsafe { CloseHandle(parent) };
+    if stopped != WAIT_OBJECT_0 {
+        return Err("Current app did not exit".into());
+    }
+    let install_dir = transaction
+        .executable
+        .parent()
+        .ok_or("Invalid install directory")?;
+    // No /R: this helper owns restart, including a startup health acknowledgment.
+    let outcome = Command::new(root.join("installer.exe"))
+        .args(["/P", "/UPDATE"])
+        // NSIS requires its final /D= argument to remain unquoted, even for Program Files.
+        .raw_arg(format!("/D={}", install_dir.display()))
+        .status();
+    let marker = root.join("app.ready");
+    let mut healthy = false;
+    if outcome.is_ok_and(|s| s.success()) {
+        if let Ok(mut candidate) = Command::new(&transaction.executable)
+            .arg(READY)
+            .arg(&marker)
+            .spawn()
+        {
+            let deadline = Instant::now() + Duration::from_secs(45);
+            loop {
+                if fs::read_to_string(&marker).is_ok_and(|v| v == transaction.version) {
+                    healthy = true;
+                    break;
+                }
+                if candidate.try_wait()?.is_some() || Instant::now() > deadline {
+                    let _ = candidate.kill();
+                    let _ = candidate.wait();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    let failure = root
+        .parent()
+        .ok_or("Missing cache root")?
+        .join("last-failure");
+    if healthy {
+        let _ = fs::remove_file(&failure);
+    } else {
+        // Restore old files over a partial install; the account store is outside this directory.
+        let _ = fs::write(&failure, b"update_installer");
+        let restored = copy_tree(&root.join("backup"), install_dir).is_ok();
+        let old_executable = if restored {
+            transaction.executable.clone()
+        } else {
+            root.join("backup").join(
+                transaction
+                    .executable
+                    .file_name()
+                    .ok_or("Missing executable name")?,
+            )
+        };
+        // Even if a full disk prevents copying back, the preserved version can run from backup.
+        Command::new(old_executable)
+            .arg("--yappers-update-failed")
+            .spawn()?;
+    }
+    // Keep the transaction as recovery evidence until the next update prunes old completed attempts.
+    fs::write(
+        root.join("result.json"),
+        serde_json::to_vec(
+            &serde_json::json!({ "version": transaction.version, "healthy": healthy, "restored": !healthy }),
+        )?,
+    )?;
+    Ok(())
+}
+
+pub fn configuration_ready(app: &AppHandle) -> Option<String> {
+    let cache = app.path().app_cache_dir().ok()?.join("app-updates");
+    let args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|a| a == "--yappers-update-failed") {
+        return Some("update_installer".into());
+    }
+    if args.get(1).is_some_and(|a| a == READY) {
+        if let Some(path) = args.get(2).map(PathBuf::from) {
+            // The parent directory must be an existing transaction below this app's cache.
+            let parent = path.parent()?.canonicalize().ok()?;
+            let resolved_cache = cache.canonicalize().ok()?;
+            if path.file_name().is_some_and(|n| n == "app.ready")
+                && parent.starts_with(&resolved_cache)
+                && parent.join("transaction.json").is_file()
+            {
+                let _ = fs::write(path, app.package_info().version.to_string());
+            }
+        }
+    }
+    fs::read_to_string(cache.join("last-failure")).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The helper is staged beside the backup: restoring the backup over the install folder
+    /// brings back the installed files and nothing else.
+    #[test]
+    fn restoring_the_backup_leaves_no_helper_in_the_install() {
+        let directory = tempfile::tempdir().unwrap();
+        let install = directory.path().join("install");
+        fs::create_dir_all(install.join("resources")).unwrap();
+        fs::write(install.join("yappers.exe"), b"app").unwrap();
+        fs::write(install.join("resources").join("data.bin"), b"data").unwrap();
+        let root = directory.path().join("cache").join("1");
+        copy_tree(&install, &root.join("backup")).unwrap();
+        fs::copy(install.join("yappers.exe"), helper_path(&root)).unwrap();
+
+        let resolved = root.canonicalize().unwrap();
+        let helper = helper_path(&root).canonicalize().unwrap();
+        assert!(helper_staged_in(&helper, &resolved));
+        assert!(!helper_staged_in(
+            &resolved.join("backup").join(HELPER),
+            &resolved
+        ));
+
+        fs::remove_dir_all(&install).unwrap();
+        copy_tree(&root.join("backup"), &install).unwrap();
+        let mut restored = fs::read_dir(&install)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        restored.sort();
+        assert_eq!(restored, ["resources", "yappers.exe"]);
+    }
+}

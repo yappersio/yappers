@@ -6,6 +6,7 @@ mod chaos;
 mod exec;
 mod faults;
 mod ledger;
+mod moderation;
 mod plan;
 mod procs;
 mod report;
@@ -77,6 +78,10 @@ pub struct SwarmArgs {
     /// Overrides `network.mode`: `public` or `local_only`.
     #[arg(long)]
     pub network: Option<String>,
+    /// Overrides `network.pkarr`: `local` (the run's own pkarr relay, the
+    /// default) or `public` (the operator's).
+    #[arg(long, value_parser = ["local", "public"])]
+    pub pkarr: Option<String>,
     /// Where run directories go; defaults to `target/swarm` beside the binary.
     #[arg(long)]
     pub out: Option<PathBuf>,
@@ -180,6 +185,8 @@ struct Run {
     faults: Option<Arc<faults::Faults>>,
     /// The chaos episodes, when `chaos.enabled`.
     chaos: Option<Arc<chaos::Chaos>>,
+    /// The moderation step, when the plan has one (`moderation.enabled`).
+    moderation: Option<Arc<moderation::Moderation>>,
 }
 
 #[derive(Default)]
@@ -230,6 +237,16 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if let Some(network) = &args.network {
         config.network.mode.clone_from(network);
     }
+    if let Some(pkarr) = &args.pkarr {
+        config.network.pkarr.clone_from(pkarr);
+    }
+    let local_pkarr = match config.local_pkarr() {
+        Ok(local) => local && !config.local_only(),
+        Err(error) => {
+            eprintln!("yappers-swarm: {error}");
+            return ExitCode::from(2);
+        }
+    };
     let mut plan = plan::generate(&config);
     let fault_plan = config.faults.enabled.then(|| {
         let fault_plan = faults::plan::generate(&config, &plan);
@@ -336,9 +353,45 @@ async fn run(args: SwarmArgs) -> ExitCode {
         plan.space_msgs.len(),
         plan.churn.len()
     );
+    for moderation in &plan.moderation {
+        println!(
+            "moderation: {} with {} probes ({} approvals, {} edits), rule by {}",
+            moderation.space,
+            moderation.probes.len(),
+            moderation
+                .probes
+                .iter()
+                .filter(|probe| probe.approve.is_some())
+                .count(),
+            moderation
+                .probes
+                .iter()
+                .filter(|probe| probe.edit.is_some())
+                .count(),
+            moderation.setter
+        );
+    }
     if args.plan_only {
         return ExitCode::SUCCESS;
     }
+
+    // The pkarr relay the bots name, and this process's in-process mailbox
+    // with them: the run's own, before anything here binds an endpoint.
+    let local_pkarr = if local_pkarr {
+        match hub_net::local_pkarr::LocalPkarrRelay::start().await {
+            Ok(relay) => {
+                hub_net::swarm_hooks::set_pkarr_relays(vec![relay.url().clone()]);
+                println!("pkarr: local relay {}", relay.url());
+                Some(relay)
+            }
+            Err(error) => {
+                eprintln!("yappers-swarm: local pkarr relay: {error}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        None
+    };
 
     // The mailbox the bots name.
     let mut local_mailbox = None;
@@ -405,6 +458,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
     }
     if config.network.trace_latency {
         env.push(("HUB_TRACE_LATENCY".to_owned(), "1".to_owned()));
+    }
+    if let Some(relay) = &local_pkarr {
+        env.push((
+            hub_net::swarm_hooks::PKARR_RELAYS_ENV.to_owned(),
+            relay.url().to_string(),
+        ));
     }
     let (events_sender, events) = tokio::sync::mpsc::unbounded_channel();
     let devices = plan
@@ -483,6 +542,8 @@ async fn run(args: SwarmArgs) -> ExitCode {
         )
     });
     let chaos = chaos_plan.map(|chaos_plan| chaos::Chaos::new(config.clone(), chaos_plan));
+    let moderation = (!plan.moderation.is_empty())
+        .then(|| moderation::Moderation::new(config.clone(), plan.moderation.clone()));
     let run = Arc::new(Run {
         config: config.clone(),
         plan: plan.clone(),
@@ -496,6 +557,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
         spam,
         faults,
         chaos,
+        moderation,
     });
     let exec = Exec::new(config, plan, Arc::clone(&fleet), Arc::clone(&ledger), log);
     let interrupted = tokio::select! {
@@ -510,6 +572,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
     }
     if let Some(service) = local_mailbox {
         let _ = tokio::time::timeout(Duration::from_secs(10), service.shutdown()).await;
+    }
+    if let Some(relay) = &local_pkarr {
+        println!(
+            "pkarr: the local relay held {} records",
+            relay.record_count()
+        );
     }
     finish(&run, interrupted)
 }
@@ -600,6 +668,11 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
         .chaos
         .as_ref()
         .map(|chaos| tokio::spawn(Arc::clone(chaos).run(Arc::clone(exec))));
+    // So does the moderation step.
+    let moderation_run = run
+        .moderation
+        .as_ref()
+        .map(|moderation| tokio::spawn(Arc::clone(moderation).run(Arc::clone(exec))));
     exec.activity().await;
     if let Some(faults_run) = faults_run {
         phase("faults");
@@ -608,6 +681,10 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     if let Some(chaos_run) = chaos_run {
         phase("chaos");
         let _ = chaos_run.await;
+    }
+    if let Some(moderation_run) = moderation_run {
+        phase("moderation");
+        let _ = moderation_run.await;
     }
     if let (Some(spam), Some(setup)) = (&run.spam, spam_setup) {
         let _ = setup.await;
@@ -756,8 +833,13 @@ async fn converge(run: &Arc<Run>, _exec: &Arc<Exec>) {
             .faults
             .as_ref()
             .map_or(0, |faults| faults.verify_bots(&run.config, &dumps));
+        // The moderation step's checks, on the same views.
+        let moderation_hard = run.moderation.as_ref().map_or(0, |moderation| {
+            let ledger = ledger::lock(&run.ledger);
+            moderation.verify_round(&ledger, &run.plan, &dumps)
+        });
         println!(
-            "[{}] convergence round {rounds}: {hard} hard findings ({} total){} after {}s",
+            "[{}] convergence round {rounds}: {hard} hard findings ({} total){}{} after {}s",
             clock(),
             verification.findings.len(),
             if run.faults.is_some() {
@@ -765,9 +847,14 @@ async fn converge(run: &Arc<Run>, _exec: &Arc<Exec>) {
             } else {
                 String::new()
             },
+            if run.moderation.is_some() {
+                format!(", {moderation_hard} hard in moderation")
+            } else {
+                String::new()
+            },
             started.elapsed().as_secs()
         );
-        if hard == 0 && bot_hard == 0 {
+        if hard == 0 && bot_hard == 0 && moderation_hard == 0 {
             let mut outcome = run
                 .outcome
                 .lock()
@@ -1121,6 +1208,14 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
     if let Some(faults_report) = &faults_report {
         extra.extend(faults_report.findings.iter().cloned());
     }
+    // So are the moderation step's.
+    let moderation_report = run
+        .moderation
+        .as_ref()
+        .map(|moderation| moderation::analysis::analyze(moderation, &ledger));
+    if let Some(moderation_report) = &moderation_report {
+        extra.extend(moderation_report.findings.iter().cloned());
+    }
     let (mut pass, mut json_report, mut markdown) = report::build(&report::ReportInput {
         config: &run.config,
         plan: &run.plan,
@@ -1158,6 +1253,30 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
         for fault in &faults_report.faults {
             println!("[{}] fault {}: {}", clock(), fault.kind, fault.verdict);
         }
+    }
+    if let (Some(moderation), Some(moderation_report)) = (&run.moderation, &moderation_report) {
+        moderation::analysis::attach(
+            moderation_report,
+            &mut pass,
+            &mut json_report,
+            &mut markdown,
+        );
+        write_json(
+            &run.run_dir.join("moderation-ledger.json"),
+            &moderation.records(),
+        );
+        println!(
+            "[{}] moderation: {} ({} false positives, {} false negatives, {} findings)",
+            clock(),
+            if moderation_report.pass {
+                "PASS"
+            } else {
+                "FAIL"
+            },
+            moderation_report.false_positives,
+            moderation_report.false_negatives,
+            moderation_report.findings.len()
+        );
     }
     if let (Some(chaos), Some(chaos_report)) = (&run.chaos, &chaos_report) {
         chaos::analysis::attach(chaos_report, &mut pass, &mut json_report, &mut markdown);
@@ -1217,6 +1336,19 @@ mod tests {
 
     fn parse(flags: &[&str]) -> Result<SwarmArgs, clap::Error> {
         SwarmArgs::try_parse_from(std::iter::once("yappers-swarm").chain(flags.iter().copied()))
+    }
+
+    #[test]
+    fn the_pkarr_flag_takes_local_or_public() {
+        assert_eq!(parse(&[]).unwrap().pkarr, None);
+        for value in ["local", "public"] {
+            assert_eq!(
+                parse(&["--pkarr", value]).unwrap().pkarr.as_deref(),
+                Some(value)
+            );
+        }
+        let error = parse(&["--pkarr", "n0"]).expect_err("refused");
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
     #[test]

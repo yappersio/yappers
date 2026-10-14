@@ -59,8 +59,10 @@ use crate::{
 use super::{
     ScopedEndpointHint, ScopedInviteTicket, ScopedMessagePageRequest, ScopedRoomSessionRuntime,
     ScopedSessionError, ScopedSyncingState, admission, authoring, governance, index, projection,
+    registry::ScopedRuntimeEvent,
     scoped_session_accept, scoped_session_initiate,
     session_runtime::ScopedJoinLinkRedemption,
+    space_directory,
     sweep::{SweepTarget, SweptChannels},
     sync,
 };
@@ -331,6 +333,13 @@ fn revoke(on: &Device, target: &Device) {
 /// among them, appended to `to`'s document, which then rebuilds its view and
 /// tells its runtime, as account sync does.
 fn sync_account_core(from: &Device, to: &Device) {
+    append_account_core(from, to);
+    to.app.notify_account_projection_changed(from.account_id());
+}
+
+/// [`sync_account_core`] up to the rebuilt view: what account sync has
+/// committed by the time it tells the runtime.
+fn append_account_core(from: &Device, to: &Device) {
     let account_id = from.account_id();
     let descriptor = AccountDocumentDescriptor::account_core(account_id).expect("descriptor");
     let selector = SourceSelector {
@@ -364,7 +373,6 @@ fn sync_account_core(from: &Device, to: &Device) {
     to.app
         .rebuild_account_view(account_id)
         .expect("rebuild the account view");
-    to.app.notify_account_projection_changed(account_id);
 }
 
 /// Keeps `device`'s account's Space directory from its own Space states, as
@@ -1032,6 +1040,99 @@ async fn a_new_third_device_fetches_a_space_from_a_sibling() {
 
     let _ = c_runtime.shutdown().await;
     let _ = b_runtime.shutdown().await;
+}
+
+/// The chaos swarm's `sibling_pair_rejoin` Space case (seed 7, episode e05):
+/// a device returns after its account joined a Space on a sibling, and its
+/// runtime has made its first pass when account sync brings the Space's
+/// directory record. A pass for another Space reads the directory before the
+/// account's projection change reaches the runtime; the Space is fetched from
+/// a sibling all the same. The siblings dialed the device for it while it was
+/// away and do not again, so only its own directory brings it. That pass used
+/// to take the new directory without marking the Space, which then was in no
+/// pass and no audit until the runtime restarted, minutes later in the swarm.
+#[tokio::test(start_paused = true)]
+async fn a_directory_record_a_pass_read_first_still_has_its_space_fetched() {
+    let seed = fresh_seed();
+    let a = Device::import("s37-read-first-a", &seed).await;
+    let b = Device::import("s37-read-first-b", &seed).await;
+    let c = Device::import("s37-read-first-c", &seed).await;
+    pair_all(&[&a, &b, &c]);
+    let base = test_now_ms() - 60_000;
+    // The returning device's own Space, which its runtime holds from the start.
+    let own = b
+        .app
+        .scoped_rooms()
+        .create_space(&b.device, "Own", base)
+        .expect("create the returning device's Space")
+        .room_id;
+    // The Space the account joined on the first device while the second was
+    // away; the third device holds it too.
+    let rooms = a.app.scoped_rooms();
+    let joined = rooms
+        .create_space(&a.device, "Joined while away", base + 10)
+        .expect("create the Space")
+        .room_id;
+    let channel_id = rooms
+        .create_channel(&a.device, joined, "general", base + 20)
+        .expect("create a channel");
+    send(
+        &a,
+        joined,
+        channel_id,
+        "while the second device was away",
+        base + 30,
+    );
+    import_room(&a, &c, joined, channel_id);
+    record_directory(&a);
+    sync_account_core(&a, &c);
+
+    // The first and third devices run while the second is away: their dials
+    // to it for the Space fail, and they keep their session with each other.
+    let network = MemoryNetwork::new();
+    let a_runtime = spawn_runtime(&a, &network);
+    let c_runtime = spawn_runtime(&c, &network);
+    wait_for_sibling(&a_runtime, joined, c.device_id(), true).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+
+    // The second device returns: its runtime's first pass records its own
+    // Space; account sync has not brought the first device's records yet.
+    let b_runtime = spawn_runtime(&b, &network);
+    wait_for(|| {
+        b.app
+            .scoped_rooms()
+            .space_directory()
+            .is_ok_and(|directory| space_directory::directory_lists(&directory, own))
+    })
+    .await;
+    assert!(!lists_space(&b, joined));
+
+    // Account sync commits the first device's records, and a pass for the
+    // second device's own Space reads the directory before account sync
+    // tells the runtime.
+    append_account_core(&a, &b);
+    b.app
+        .scoped_room_runtime
+        .runtime_events()
+        .publish(ScopedRuntimeEvent::Room(own));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    b.app.notify_account_projection_changed(b.account_id());
+
+    assert!(
+        holds_within(Duration::from_secs(30), || shows_text(
+            &b,
+            joined,
+            channel_id,
+            "while the second device was away"
+        ))
+        .await,
+        "the returning device never fetched the Space its directory lists"
+    );
+    assert!(lists_space(&b, joined));
+
+    let _ = b_runtime.shutdown().await;
+    let _ = c_runtime.shutdown().await;
+    let _ = a_runtime.shutdown().await;
 }
 
 /// ADR 0055 plan slice S37d (C3-3): a device with no state of a Space pulls

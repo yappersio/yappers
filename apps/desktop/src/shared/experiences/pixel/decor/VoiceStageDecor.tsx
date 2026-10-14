@@ -38,7 +38,7 @@ const PLANTS_START = [14, 26] as const;
 const PLANTS_END = [36, 22] as const;
 
 /** The rooftop for a stage `cols` cells wide (the mockup's `voiceBackdrop`, seed 21). */
-function rooftop(cols: number, look: PixelLook): PixelGrid {
+export function rooftop(cols: number, look: PixelLook): PixelGrid {
   const grid = new PixelGrid(cols, ROOF_ROWS);
   const colours = ROOF[look];
   const random = lcg(21);

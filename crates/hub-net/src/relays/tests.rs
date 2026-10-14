@@ -91,23 +91,35 @@ fn custom_relay_lists_hold_one_to_three_distinct_urls() {
 }
 
 #[test]
-fn the_default_relays_are_the_bundled_ones_then_n0s() {
+fn the_default_relays_are_the_bundled_ones_only() {
     let map = default_relay_map();
-    for url in BUNDLED_RELAY_URLS {
-        assert!(
-            map.contains(&url.parse::<RelayUrl>().unwrap()),
-            "{url} is bundled"
-        );
+    // The map keeps its relays sorted.
+    let mut bundled: Vec<RelayUrl> = BUNDLED_RELAY_URLS
+        .iter()
+        .map(|url| url.parse().unwrap())
+        .collect();
+    bundled.sort();
+    assert_eq!(map.urls::<Vec<_>>(), bundled);
+    for url in RelayMode::Default.relay_map().urls::<Vec<_>>() {
+        assert!(!map.contains(&url), "n0's {url} is not a default relay");
     }
-    let n0 = RelayMode::Default.relay_map();
-    for url in n0.urls::<Vec<_>>() {
-        assert!(map.contains(&url), "n0's {url} stays as a fallback");
-    }
-    assert_eq!(map.len(), BUNDLED_RELAY_URLS.len() + n0.len());
     assert_eq!(
         RelayChoice::Default.relay_mode(),
         Some(RelayMode::Custom(default_relay_map()))
     );
+}
+
+#[test]
+fn the_bundled_pkarr_relays_parse_without_a_trailing_slash() {
+    let relays = bundled_pkarr_relays();
+    assert_eq!(relays.len(), BUNDLED_PKARR_RELAY_URLS.len());
+    for (url, bundled) in relays.iter().zip(BUNDLED_PKARR_RELAY_URLS) {
+        assert_eq!(url.as_str(), *bundled);
+        // iroh's client appends the record key as one more path segment, so
+        // a trailing slash would leave an empty one.
+        assert!(!url.path().ends_with('/'), "{url}");
+        assert_eq!(url.scheme(), "https", "{url}");
+    }
 }
 
 #[test]

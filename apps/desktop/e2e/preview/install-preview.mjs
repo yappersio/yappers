@@ -12,6 +12,7 @@ import { createDeadhandBackend, readDeadhandParams } from "./deadhand-backend.mj
 import { createDirectMessageBackend } from "./dm-backend.mjs";
 import { BASE_TIME_MS } from "./ids.mjs";
 import { createPairingBackend } from "./pairing-backend.mjs";
+import { createPendingSendsBackend } from "./pending-sends-backend.mjs";
 import { buildPreviewWorld } from "./scenarios.mjs";
 import { createScopedBackend } from "./scoped-backend.mjs";
 import { installScreenShareFakes } from "./screen-share-page.mjs";
@@ -93,6 +94,7 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
   // from the scoped backend's events).
   const directMessages = createDirectMessageBackend(world, host, window.__HUB_TEST__);
   const pairing = createPairingBackend();
+  const pendingSends = createPendingSendsBackend();
   // The device's app password and lock (test round 1, T30); `?lock=` picks where it starts.
   const appLock = createAppLockBackend({
     emit: host.emit,
@@ -114,6 +116,7 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
   const internals = window.__TAURI_INTERNALS__;
   const mockInvoke = internals.invoke;
   internals.invoke = async (command, args = {}) => {
+    if (pendingSends.handles(command)) return pendingSends.invoke(command,args);
     if (world.delayMs > 0 && !isInstant(command)) {
       await new Promise((resolve) => window.setTimeout(resolve, world.delayMs));
     }
@@ -127,9 +130,13 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
       return args.target.kind === "directMessage"
         ? directMessages.invoke(command, args) : scoped.invoke(command, args);
     }
-    return directMessages.handles(command)
+    const result = await (directMessages.handles(command)
       ? directMessages.invoke(command, args)
-      : mockInvoke(command, args);
+      : mockInvoke(command, args));
+    if ((command === 'send_direct_message' || command === 'scoped_send_message' || command === 'dm_send_attachments' || command === 'scoped_send_attachments') && args.requestId) {
+      pendingSends.committed(args.requestId);
+    }
+    return result;
   };
   window.setInterval(() => scoped.tick(), SPEAKING_TICK_MS);
   // `network-cold-start` (C27): the stopped first snapshot's network runs after a while.

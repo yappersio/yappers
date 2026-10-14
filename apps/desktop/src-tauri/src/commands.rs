@@ -44,6 +44,7 @@ impl From<DesktopStateError> for CommandError {
         }
         let entry = match &error {
             DesktopStateError::RelayUrlsInvalid(error) => error.index(),
+            DesktopStateError::ServerLinkRelayUnreachable { index } => Some(*index),
             _ => None,
         };
         let retry_at_ms = match &error {
@@ -196,6 +197,8 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::MailboxSettingsUnavailable => "mailbox_settings_unavailable",
             DesktopStateError::RelayUrlsInvalid(error) => relay_urls_code(error),
             DesktopStateError::RelaySettingsUnavailable => "relay_settings_unavailable",
+            DesktopStateError::ServerLinkInvalid(error) => error.code(),
+            DesktopStateError::ServerLinkRelayUnreachable { .. } => "server_link_relay_unreachable",
             DesktopStateError::PresenceSettingsUnavailable => "presence_settings_unavailable",
             DesktopStateError::Scoped(kind) => kind.code(),
             DesktopStateError::DmCall(kind) => kind.code(),
@@ -1623,6 +1626,10 @@ mod tests {
         assert_eq!(
             capability["permissions"],
             serde_json::json!([
+                // Signed updates: check, close the update resource, relaunch after install.
+                "updater:allow-check",
+                "core:resources:allow-close",
+                "process:allow-restart",
                 "core:event:allow-listen",
                 "core:event:allow-unlisten",
                 "core:image:allow-new",

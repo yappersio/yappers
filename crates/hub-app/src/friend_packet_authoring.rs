@@ -506,13 +506,22 @@ pub(crate) fn require_accepted_contact(
     // restart) drops the stored view until it is rebuilt; a send joins or
     // runs that rebuild, for a while, instead of failing at once or reading
     // the stale view. MEDIUM-1: work holding a lock others wait on reads the
-    // stored view only (`with_stored_account_view`).
-    let checkpoint = if crate::account_view_publication::stored_account_view_only() {
-        app.store()
-            .account_views()
-            .load_current_checkpoint(local_account)?
-    } else {
-        app.current_account_view_within(local_account, ACCOUNT_VIEW_WAIT)?
+    // stored view only (`with_stored_account_view`). MEDIUM-4: with no
+    // current view, a contact the last published view accepted stands while
+    // neither the account's own evidence nor the pair's has changed since --
+    // a burst of other peers' evidence writes leaves no view to publish, and
+    // no rebuild can end it; anything else needs the current view, as before.
+    let views = app.store().account_views();
+    let checkpoint = match views.load_current_checkpoint(local_account)? {
+        Some(checkpoint) => Some(checkpoint),
+        None if views
+            .accepted_contact_since_published(local_account, peer_account)
+            .map_err(hub_store::AccountViewCheckpointStoreError::Store)? =>
+        {
+            return Ok(());
+        }
+        None if crate::account_view_publication::stored_account_view_only() => None,
+        None => app.current_account_view_within(local_account, ACCOUNT_VIEW_WAIT)?,
     }
     .ok_or(FriendPacketAuthoringError::AccountViewUnavailable)?;
     let accepted = checkpoint

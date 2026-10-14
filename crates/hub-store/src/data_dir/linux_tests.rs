@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn linux_data_dir_ignores_empty_and_relative_xdg() {
     let home = tempfile::tempdir().unwrap();
-    let expected = home.path().join(".local/share/iroh-hub");
+    let expected = home.path().join(".local/share/yappers");
     for xdg in [None, Some(Path::new("")), Some(Path::new("relative/data"))] {
         assert_eq!(
             linux_default_data_dir(xdg, Some(home.path())).unwrap(),
@@ -19,7 +19,7 @@ fn linux_data_dir_uses_absolute_xdg() {
     let base = tempfile::tempdir().unwrap();
     assert_eq!(
         linux_default_data_dir(Some(base.path()), None).unwrap(),
-        base.path().join("iroh-hub")
+        base.path().join("yappers")
     );
 }
 

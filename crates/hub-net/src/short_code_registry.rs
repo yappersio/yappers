@@ -6,11 +6,9 @@
 //!
 //! [`PkarrShortCodeRegistry`] publishes and resolves them through pkarr
 //! relays with iroh's own `PkarrRelayClient`, over the running endpoint's
-//! TLS configuration and DNS resolver: the operator's own relay first
-//! ([`BUNDLED_PKARR_RELAY_URLS`]), then the one iroh itself uses for address
-//! lookup (n0's `N0_DNS_PKARR_RELAY_PROD`) as the fallback, so a code that
-//! lapsed at one relay while its owner was offline still resolves from the
-//! other.
+//! TLS configuration and DNS resolver: the operator's own
+//! ([`crate::relays::BUNDLED_PKARR_RELAY_URLS`]), which iroh's address
+//! lookup uses too, and no others.
 //!
 //! A publish goes to every relay at once and succeeds while any takes it;
 //! the [`ShortCodePublishReport`] names the relays that did not. A lookup
@@ -23,14 +21,21 @@
 //! other.
 //!
 //! A relay may limit how fast one address writes: iroh-dns-server, our own,
-//! takes two writes in a row and then one every four seconds, while a short
-//! code is several records published back to back. A relay that answers
-//! "too many requests" is not counted as failed: the record waits in that
-//! relay's line and is tried again once per refill
-//! ([`RATE_LIMIT_RETRY_DELAY`], at most [`RATE_LIMIT_RETRIES`] times), in
-//! the background. The publish returns as soon as every relay gave its first
-//! answer and one of them took the record, so the code is usable at once;
-//! only when none took it does the publish wait for the line.
+//! takes [`RELAY_WRITE_BURST`] writes at once and then one every
+//! [`RELAY_WRITE_REFILL`], while a short code is several records published
+//! back to back. Each relay's writes from this process are paced to that
+//! limit (`WritePacer`): the first records go at once and the rest one per
+//! refill, in the order they were asked for, rather than all at once to
+//! collect "too many requests". Other writers behind the same address --
+//! iroh's address publisher, the other devices of a household or an office
+//! -- spend the same budget, so the relay can still answer "too many
+//! requests". Such a relay is not counted as failed: the record waits in
+//! that relay's line and is tried again at its next turn, in the
+//! background, until it is taken or [`RATE_LIMIT_PATIENCE`] has passed
+//! since the publish asked. The publish returns as soon as every relay gave
+//! its first answer, at its turn, and one of them took the record; when none
+//! took it, as with the one bundled relay, it waits for the line, so a
+//! publish that succeeded always means a relay holds the record.
 //!
 //! A record is one pkarr signed packet: TXT strings under
 //! [`SHORT_CODE_RECORD_NAME`] that together carry the chunk in base64url,
@@ -51,7 +56,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, LazyLock, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -61,13 +66,14 @@ use data_encoding::BASE64URL_NOPAD;
 use hub_crypto::SHORT_CODE_CHUNK_BYTES;
 use iroh::{
     SecretKey,
-    address_lookup::{N0_DNS_PKARR_RELAY_PROD, PkarrError, PkarrRelayClient},
+    address_lookup::{PkarrError, PkarrRelayClient},
 };
 use iroh_dns::pkarr::SignedPacket;
 use n0_future::{FuturesUnordered, StreamExt, join_all};
+use tokio::time::Instant;
 use url::Url;
 
-use crate::{IrohEndpoint, relays::BUNDLED_PKARR_RELAY_URLS};
+use crate::{IrohEndpoint, relays::bundled_pkarr_relays};
 
 /// The DNS name, under the record's key, whose TXT strings carry a chunk.
 pub const SHORT_CODE_RECORD_NAME: &str = "_hub";
@@ -77,13 +83,19 @@ pub const SHORT_CODE_RECORD_TTL_S: u32 = 300;
 /// by side.
 pub const SHORT_CODE_REGISTRY_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long a relay that answered "too many requests" is left alone before
-/// the record is tried again: iroh-dns-server refills one write per address
-/// every four seconds.
-pub const RATE_LIMIT_RETRY_DELAY: Duration = Duration::from_secs(4);
-/// How many times a rate-limited record is tried again before that relay is
-/// given up on.
-pub const RATE_LIMIT_RETRIES: usize = 6;
+/// How many writes from one address iroh-dns-server takes at once.
+pub const RELAY_WRITE_BURST: u32 = 2;
+/// How often iroh-dns-server gives one address another write once the burst
+/// is spent.
+pub const RELAY_WRITE_REFILL: Duration = Duration::from_secs(4);
+/// What a write's turn adds to the refill, so the jitter on the way to the
+/// relay never brings two writes closer together than the relay allows.
+const RELAY_WRITE_MARGIN: Duration = Duration::from_millis(500);
+/// How long a record may wait in a relay's line, from the publish that asked
+/// for it, before that relay is given up on: about thirty writes at one per
+/// refill, for a household or an office behind one address publishing at
+/// once.
+pub const RATE_LIMIT_PATIENCE: Duration = Duration::from_secs(2 * 60);
 
 /// The longest TXT string DNS allows.
 const TXT_STRING_CHARS: usize = 255;
@@ -246,16 +258,84 @@ impl PkarrRelay for HttpPkarrRelay {
     }
 }
 
+/// One write's turn at a relay: the refill and the margin.
+const WRITE_TURN: Duration = RELAY_WRITE_REFILL.saturating_add(RELAY_WRITE_MARGIN);
+/// How far ahead of now the next turn may be for a write to go at once: the
+/// rest of the burst.
+const WRITE_BURST_AHEAD: Duration = WRITE_TURN.saturating_mul(RELAY_WRITE_BURST - 1);
+
+/// This process's writes to one relay, paced to the relay's limit on one
+/// address the way the relay counts it, by the generic cell rate algorithm:
+/// a write goes once the next turn is at most [`WRITE_BURST_AHEAD`] from
+/// now, and moves it on by one [`WRITE_TURN`]. Turns are given in the order
+/// they were asked for, so the pacer is also the relay's line.
+#[derive(Debug)]
+struct WritePacer {
+    /// The writes waiting for their turn, first come first served.
+    line: tokio::sync::Mutex<()>,
+    /// When the next turn falls due, the burst aside.
+    next: Mutex<Instant>,
+}
+
+impl WritePacer {
+    fn new() -> Self {
+        Self {
+            line: tokio::sync::Mutex::new(()),
+            next: Mutex::new(Instant::now()),
+        }
+    }
+
+    /// Waits for the next turn to write and takes it; dropped while it
+    /// waits, it takes none.
+    async fn turn(&self) {
+        let _first_in_line = self.line.lock().await;
+        loop {
+            let now = Instant::now();
+            let at = {
+                let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
+                let due = (*next).max(now);
+                match due.checked_sub(WRITE_BURST_AHEAD) {
+                    Some(at) if at > now => at,
+                    _ => {
+                        *next = due + WRITE_TURN;
+                        return;
+                    }
+                }
+            };
+            // A refusal meanwhile can move the turn on: look again.
+            tokio::time::sleep_until(at).await;
+        }
+    }
+
+    /// The relay answered "too many requests": its budget for this address
+    /// is spent, by this process or by another writer behind the address,
+    /// so the next turn is one refill away whatever this process counted.
+    fn spent(&self) {
+        let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
+        *next = (*next).max(Instant::now() + WRITE_TURN + WRITE_BURST_AHEAD);
+    }
+}
+
+/// The pacer of the relay at `url`, one per relay in the process: every
+/// registry on it writes from the same address, so they share its budget.
+fn shared_pacer(url: &str) -> Arc<WritePacer> {
+    static PACERS: LazyLock<Mutex<HashMap<String, Arc<WritePacer>>>> =
+        LazyLock::new(Mutex::default);
+    let mut pacers = PACERS.lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(
+        pacers
+            .entry(url.to_owned())
+            .or_insert_with(|| Arc::new(WritePacer::new())),
+    )
+}
+
 /// One relay of a [`PkarrShortCodeRegistry`], with the URL that names it in a
 /// [`ShortCodePublishReport`].
 #[derive(Clone, Debug)]
 struct RegistryRelay {
     url: String,
     relay: Arc<dyn PkarrRelay>,
-    /// The line of records this relay rate-limited: each is tried again only
-    /// after the one before it, so the retries come one per refill and in the
-    /// order the records were published.
-    retry_line: Arc<tokio::sync::Mutex<()>>,
+    pacer: Arc<WritePacer>,
 }
 
 /// A relay's first answer to a publish.
@@ -269,21 +349,27 @@ enum FirstAnswer {
 }
 
 impl RegistryRelay {
-    fn new(url: String, relay: Arc<dyn PkarrRelay>) -> Self {
-        Self {
-            url,
-            relay,
-            retry_line: Arc::default(),
-        }
+    fn new(url: String, relay: Arc<dyn PkarrRelay>, pacer: Arc<WritePacer>) -> Self {
+        Self { url, relay, pacer }
     }
 
-    /// [`PkarrRelay::publish`], given up on after
-    /// [`SHORT_CODE_REGISTRY_TIMEOUT`]; a rate-limited record joins the line.
+    /// [`PkarrRelay::publish`] at this process's next turn to write there,
+    /// given up on after [`SHORT_CODE_REGISTRY_TIMEOUT`]; a rate-limited
+    /// record joins the line until [`RATE_LIMIT_PATIENCE`] from now, and a
+    /// turn that does not come by then refuses it.
     async fn publish(&self, packet: &SignedPacket) -> FirstAnswer {
+        let deadline = Instant::now() + RATE_LIMIT_PATIENCE;
+        if tokio::time::timeout_at(deadline, self.pacer.turn())
+            .await
+            .is_err()
+        {
+            return FirstAnswer::Refused;
+        }
         match self.try_publish(packet).await {
             Ok(()) => FirstAnswer::Taken,
             Err(RelayRefusal::RateLimited) => {
-                FirstAnswer::Retrying(self.retry_later(packet.clone()))
+                self.pacer.spent();
+                FirstAnswer::Retrying(self.retry_later(packet.clone(), deadline))
             }
             Err(RelayRefusal::Failed) => FirstAnswer::Refused,
         }
@@ -295,13 +381,17 @@ impl RegistryRelay {
             .unwrap_or(Err(RelayRefusal::Failed))
     }
 
-    /// Tries `packet` again in the background, behind the relay's earlier
-    /// rate-limited records.
-    fn retry_later(&self, packet: SignedPacket) -> tokio::sync::oneshot::Receiver<bool> {
+    /// Tries `packet` again in the background, at the relay's next turns,
+    /// until `deadline`.
+    fn retry_later(
+        &self,
+        packet: SignedPacket,
+        deadline: Instant,
+    ) -> tokio::sync::oneshot::Receiver<bool> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let relay = self.clone();
         tokio::spawn(async move {
-            let taken = relay.wait_in_line(&packet).await;
+            let taken = relay.wait_in_line(&packet, deadline).await;
             if !taken {
                 tracing::warn!(
                     relay = %relay.url,
@@ -313,19 +403,22 @@ impl RegistryRelay {
         receiver
     }
 
-    /// Whether the relay took `packet` within [`RATE_LIMIT_RETRIES`] tries,
-    /// one per [`RATE_LIMIT_RETRY_DELAY`].
-    async fn wait_in_line(&self, packet: &SignedPacket) -> bool {
-        let _turn = self.retry_line.lock().await;
-        for _ in 0..RATE_LIMIT_RETRIES {
-            tokio::time::sleep(RATE_LIMIT_RETRY_DELAY).await;
+    /// Whether the relay took `packet`, tried again at each of the relay's
+    /// turns before `deadline` while it answers "too many requests".
+    async fn wait_in_line(&self, packet: &SignedPacket, deadline: Instant) -> bool {
+        loop {
+            if tokio::time::timeout_at(deadline, self.pacer.turn())
+                .await
+                .is_err()
+            {
+                return false;
+            }
             match self.try_publish(packet).await {
                 Ok(()) => return true,
-                Err(RelayRefusal::RateLimited) => {}
+                Err(RelayRefusal::RateLimited) => self.pacer.spent(),
                 Err(RelayRefusal::Failed) => return false,
             }
         }
-        false
     }
 
     /// [`PkarrRelay::resolve`], given up on after
@@ -340,18 +433,7 @@ impl RegistryRelay {
     }
 }
 
-/// The build's pkarr relays, the most preferred first: the bundled operator
-/// relays, then n0's production relay.
-fn default_pkarr_relays() -> Vec<Url> {
-    BUNDLED_PKARR_RELAY_URLS
-        .iter()
-        .copied()
-        .chain([N0_DNS_PKARR_RELAY_PROD])
-        .map(|url| Url::parse(url).expect("a pkarr relay URL is a valid URL"))
-        .collect()
-}
-
-/// Short codes on pkarr relays, the operator's first (see the module doc).
+/// Short codes on pkarr relays, the operator's (see the module doc).
 #[derive(Clone, Debug)]
 pub struct PkarrShortCodeRegistry {
     /// The relays, the most preferred first.
@@ -378,6 +460,9 @@ impl PkarrShortCodeRegistry {
                 }
             }
         }
+        // A relay that took the record makes the code usable; the
+        // rate-limited ones finish in the background. Without one, the
+        // publish waits for the first line to take it.
         while !taken {
             match lines.next().await {
                 Some((_, true)) => taken = true,
@@ -421,17 +506,18 @@ impl PkarrShortCodeRegistry {
         }
     }
 
-    /// The registry on the build's pkarr relays -- the bundled operator
-    /// relays ([`BUNDLED_PKARR_RELAY_URLS`]), then n0's -- reached with
+    /// The registry on the build's pkarr relays, the bundled operator ones
+    /// ([`crate::relays::BUNDLED_PKARR_RELAY_URLS`]), reached with
     /// `endpoint`'s TLS configuration and DNS resolver; refused
     /// [`ShortCodeRegistryError::Unreachable`] once the endpoint is closed.
     pub fn new(endpoint: &IrohEndpoint) -> Result<Self, ShortCodeRegistryError> {
-        Self::with_relays(endpoint, &default_pkarr_relays())
+        Self::with_relays(endpoint, &bundled_pkarr_relays())
     }
 
     /// The registry on the pkarr relays at `relays`, the most preferred
-    /// first; refused [`ShortCodeRegistryError::Unreachable`] when there are
-    /// none or the endpoint is closed.
+    /// first, paced together with every other registry of the process on
+    /// the same relay; refused [`ShortCodeRegistryError::Unreachable`] when
+    /// there are none or the endpoint is closed.
     pub fn with_relays(
         endpoint: &IrohEndpoint,
         relays: &[Url],
@@ -455,6 +541,7 @@ impl PkarrShortCodeRegistry {
                             dns_resolver.clone(),
                         ),
                     }),
+                    shared_pacer(url.as_str()),
                 )
             })
             .collect();
@@ -508,31 +595,7 @@ impl ShortCodeRegistry for PkarrShortCodeRegistry {
     ) -> ShortCodeRegistryFuture<'a, Result<ShortCodePublishReport, ShortCodeRegistryError>> {
         Box::pin(async move {
             let packet = short_code_packet(seed, payload)?;
-            let answers = join_all(self.relays.iter().map(|relay| relay.publish(&packet))).await;
-            let mut taken = false;
-            let mut failed_relays = Vec::new();
-            let mut lines = FuturesUnordered::new();
-            for (relay, answer) in self.relays.iter().zip(answers) {
-                match answer {
-                    FirstAnswer::Taken => taken = true,
-                    FirstAnswer::Refused => failed_relays.push(relay.url.clone()),
-                    FirstAnswer::Retrying(outcome) => {
-                        let url = relay.url.clone();
-                        lines.push(async move { (url, outcome.await.unwrap_or(false)) });
-                    }
-                }
-            }
-            // A relay that took the record at once makes the code usable; the
-            // rate-limited ones finish in the background. Without one, the
-            // publish waits for the first line to take it.
-            while !taken {
-                match lines.next().await {
-                    Some((_, true)) => taken = true,
-                    Some((url, false)) => failed_relays.push(url),
-                    None => return Err(ShortCodeRegistryError::Unreachable),
-                }
-            }
-            Ok(ShortCodePublishReport { failed_relays })
+            self.publish_signed(&packet).await
         })
     }
 
@@ -736,9 +799,212 @@ pub enum ShortCodeRegistryError {
     Unreachable,
 }
 
+/// A simulated pkarr relay for this crate's tests and other crates' (the
+/// `test-support` feature, which no shipped build enables): records in
+/// memory, a chosen health, forced "too many requests" answers, and
+/// iroh-dns-server's limit on writes from one address.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+    };
+
+    use iroh_dns::pkarr::SignedPacket;
+
+    use super::{
+        PkarrRelay, PkarrShortCodeRegistry, RELAY_WRITE_BURST, RELAY_WRITE_REFILL, RegistryRelay,
+        RelayRefusal, ShortCodeRegistryError, ShortCodeRegistryFuture, WritePacer, record_key,
+    };
+
+    /// How a simulated relay answers.
+    #[derive(Clone, Copy, Debug)]
+    pub enum Health {
+        /// Every call is answered at once.
+        Up,
+        /// Every call fails, as a relay that is down.
+        Down,
+        /// No call is ever answered, as a relay that hangs.
+        Silent,
+    }
+
+    /// A pkarr relay in memory.
+    #[derive(Debug)]
+    pub struct SimulatedRelay {
+        packets: Mutex<HashMap<iroh::PublicKey, SignedPacket>>,
+        health: Mutex<Health>,
+        /// How many of the next publishes it answers "too many requests".
+        rate_limited: Mutex<usize>,
+        /// iroh-dns-server's limit on the one address every write here
+        /// comes from, once set: when its next write falls due, the burst
+        /// aside.
+        limit: Mutex<Option<tokio::time::Instant>>,
+        /// How many publishes it answered "too many requests".
+        refusals: Mutex<usize>,
+        /// Each record it took, with when.
+        taken: Mutex<Vec<(iroh::PublicKey, tokio::time::Instant)>>,
+    }
+
+    impl SimulatedRelay {
+        pub fn new(health: Health) -> Arc<Self> {
+            Arc::new(Self {
+                packets: Mutex::default(),
+                health: Mutex::new(health),
+                rate_limited: Mutex::default(),
+                limit: Mutex::default(),
+                refusals: Mutex::default(),
+                taken: Mutex::default(),
+            })
+        }
+
+        /// Limits writes as iroh-dns-server does, every one from the same
+        /// address: [`RELAY_WRITE_BURST`] at once, then one per
+        /// [`RELAY_WRITE_REFILL`] exactly.
+        pub fn limited() -> Arc<Self> {
+            let relay = Self::new(Health::Up);
+            *relay.limit.lock().unwrap() = Some(tokio::time::Instant::now());
+            relay
+        }
+
+        /// Another writer behind the same address spends the whole burst.
+        pub fn spend_budget(&self) {
+            let mut limit = self.limit.lock().unwrap();
+            let next = limit.expect("a limited relay");
+            let now = tokio::time::Instant::now();
+            *limit = Some(next.max(now) + RELAY_WRITE_REFILL * RELAY_WRITE_BURST);
+        }
+
+        /// Another writer behind the same address writes once, as iroh's
+        /// address publisher does when the network comes up; whether the
+        /// relay took it.
+        pub fn other_write(&self) -> bool {
+            self.admits()
+        }
+
+        /// Whether the limit lets a write in now, counting it if so.
+        fn admits(&self) -> bool {
+            let mut limit = self.limit.lock().unwrap();
+            let Some(next) = *limit else {
+                return true;
+            };
+            let now = tokio::time::Instant::now();
+            let due = next.max(now);
+            if due - now > RELAY_WRITE_REFILL * (RELAY_WRITE_BURST - 1) {
+                return false;
+            }
+            *limit = Some(due + RELAY_WRITE_REFILL);
+            true
+        }
+
+        pub fn refusals(&self) -> usize {
+            *self.refusals.lock().unwrap()
+        }
+
+        pub fn set_health(&self, health: Health) {
+            *self.health.lock().unwrap() = health;
+        }
+
+        /// Answers the next `publishes` publishes "too many requests".
+        pub fn rate_limit(&self, publishes: usize) {
+            *self.rate_limited.lock().unwrap() = publishes;
+        }
+
+        pub fn taken(&self) -> Vec<(iroh::PublicKey, tokio::time::Instant)> {
+            self.taken.lock().unwrap().clone()
+        }
+
+        /// Keeps `packet` unless the relay holds a newer one, as a relay does.
+        pub fn store(&self, packet: &SignedPacket) {
+            let mut packets = self.packets.lock().unwrap();
+            let newer = packets
+                .get(&packet.public_key())
+                .is_none_or(|held| packet.more_recent_than(held));
+            if newer {
+                packets.insert(packet.public_key(), packet.clone());
+            }
+        }
+
+        /// The packet the relay holds for `seed`'s record, if any.
+        pub fn holds(&self, seed: &[u8; 32]) -> Option<SignedPacket> {
+            self.packets.lock().unwrap().get(&record_key(seed)).cloned()
+        }
+
+        /// Answers as its health allows: at once, with a failure, or never.
+        async fn answer(&self) -> Result<(), ShortCodeRegistryError> {
+            let health = *self.health.lock().unwrap();
+            match health {
+                Health::Up => Ok(()),
+                Health::Down => Err(ShortCodeRegistryError::Unreachable),
+                Health::Silent => std::future::pending().await,
+            }
+        }
+    }
+
+    impl PkarrRelay for SimulatedRelay {
+        fn publish<'a>(
+            &'a self,
+            packet: &'a SignedPacket,
+        ) -> ShortCodeRegistryFuture<'a, Result<(), RelayRefusal>> {
+            Box::pin(async move {
+                self.answer().await.map_err(|_| RelayRefusal::Failed)?;
+                {
+                    let mut rate_limited = self.rate_limited.lock().unwrap();
+                    if *rate_limited > 0 || !self.admits() {
+                        *rate_limited = rate_limited.saturating_sub(1);
+                        *self.refusals.lock().unwrap() += 1;
+                        return Err(RelayRefusal::RateLimited);
+                    }
+                }
+                self.store(packet);
+                self.taken
+                    .lock()
+                    .unwrap()
+                    .push((packet.public_key(), tokio::time::Instant::now()));
+                Ok(())
+            })
+        }
+
+        fn resolve<'a>(
+            &'a self,
+            key: iroh::PublicKey,
+        ) -> ShortCodeRegistryFuture<'a, Result<Option<SignedPacket>, ShortCodeRegistryError>>
+        {
+            Box::pin(async move {
+                self.answer().await?;
+                Ok(self.packets.lock().unwrap().get(&key).cloned())
+            })
+        }
+    }
+
+    impl PkarrShortCodeRegistry {
+        /// A registry over the simulated `relays`, the most preferred first,
+        /// named `relay 0`, `relay 1` and so on, each with a pacer of its own.
+        #[must_use]
+        pub fn over_simulated(relays: &[&Arc<SimulatedRelay>]) -> Self {
+            Self {
+                relays: relays
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(index, relay)| {
+                        RegistryRelay::new(
+                            format!("relay {index}"),
+                            Arc::clone(relay) as Arc<dyn PkarrRelay>,
+                            Arc::new(WritePacer::new()),
+                        )
+                    })
+                    .collect(),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        test_support::{Health, SimulatedRelay as FakeRelay},
+        *,
+    };
 
     /// A restore locator lives under the words-derived locator key, never the
     /// account id: looking the account id up finds nothing, and the record
@@ -881,145 +1147,45 @@ mod tests {
         assert!(!relay_answered_without_record(&down));
     }
 
-    #[test]
-    fn the_default_relays_are_ours_first_and_n0s_last() {
-        let relays = default_pkarr_relays();
-        assert_eq!(relays.len(), BUNDLED_PKARR_RELAY_URLS.len() + 1);
-        for (url, bundled) in relays.iter().zip(BUNDLED_PKARR_RELAY_URLS) {
-            assert_eq!(url.as_str(), *bundled);
+    /// The registry the app builds is on the operator's pkarr relays and no
+    /// other, and its relays share the process's pacers.
+    #[tokio::test]
+    async fn the_default_registry_is_on_our_pkarr_relays_alone() {
+        let endpoint = crate::EndpointConfig::new(
+            SecretKey::from_bytes(&[0xa8; 32]),
+            crate::EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let registry = PkarrShortCodeRegistry::new(&endpoint).unwrap();
+        let urls: Vec<&str> = registry
+            .relays
+            .iter()
+            .map(|relay| relay.url.as_str())
+            .collect();
+        assert_eq!(urls, crate::relays::BUNDLED_PKARR_RELAY_URLS);
+        let again = PkarrShortCodeRegistry::new(&endpoint).unwrap();
+        for (relay, same) in registry.relays.iter().zip(&again.relays) {
+            assert!(Arc::ptr_eq(&relay.pacer, &same.pacer));
         }
-        assert_eq!(
-            relays.last().map(Url::as_str),
-            Some(N0_DNS_PKARR_RELAY_PROD)
-        );
-        // iroh's client appends the record key as one more path segment, so
-        // a trailing slash would leave an empty one.
-        assert!(relays.iter().all(|url| !url.path().ends_with('/')));
+        endpoint.close().await;
     }
 
-    /// How a fake relay answers.
-    #[derive(Clone, Copy, Debug)]
-    enum Health {
-        /// Every call is answered at once.
-        Up,
-        /// Every call fails, as a relay that is down.
-        Down,
-        /// No call is ever answered, as a relay that hangs.
-        Silent,
-    }
-
-    /// A pkarr relay in memory.
-    #[derive(Debug)]
-    struct FakeRelay {
-        packets: Mutex<HashMap<iroh::PublicKey, SignedPacket>>,
-        health: Mutex<Health>,
-        /// How many of the next publishes it answers "too many requests".
-        rate_limited: Mutex<usize>,
-        /// Each record it took, with when.
-        taken: Mutex<Vec<(iroh::PublicKey, tokio::time::Instant)>>,
-    }
-
-    impl FakeRelay {
-        fn new(health: Health) -> Arc<Self> {
-            Arc::new(Self {
-                packets: Mutex::default(),
-                health: Mutex::new(health),
-                rate_limited: Mutex::default(),
-                taken: Mutex::default(),
-            })
+    /// Publishes a record under each of `seeds` through `registry`, one
+    /// after the other as a short code's records go; the time each publish
+    /// returned.
+    async fn publish_code(
+        registry: &PkarrShortCodeRegistry,
+        seeds: &[[u8; 32]],
+    ) -> Vec<tokio::time::Instant> {
+        let mut returned = Vec::new();
+        for seed in seeds {
+            let report = registry.publish(seed, b"chunk").await.unwrap();
+            assert_eq!(report, ShortCodePublishReport::default());
+            returned.push(tokio::time::Instant::now());
         }
-
-        fn set_health(&self, health: Health) {
-            *self.health.lock().unwrap() = health;
-        }
-
-        /// Answers the next `publishes` publishes "too many requests".
-        fn rate_limit(&self, publishes: usize) {
-            *self.rate_limited.lock().unwrap() = publishes;
-        }
-
-        fn taken(&self) -> Vec<(iroh::PublicKey, tokio::time::Instant)> {
-            self.taken.lock().unwrap().clone()
-        }
-
-        /// Keeps `packet` unless the relay holds a newer one, as a relay does.
-        fn store(&self, packet: &SignedPacket) {
-            let mut packets = self.packets.lock().unwrap();
-            let newer = packets
-                .get(&packet.public_key())
-                .is_none_or(|held| packet.more_recent_than(held));
-            if newer {
-                packets.insert(packet.public_key(), packet.clone());
-            }
-        }
-
-        /// The packet the relay holds for `seed`'s record, if any.
-        fn holds(&self, seed: &[u8; 32]) -> Option<SignedPacket> {
-            self.packets.lock().unwrap().get(&record_key(seed)).cloned()
-        }
-
-        /// Answers as its health allows: at once, with a failure, or never.
-        async fn answer(&self) -> Result<(), ShortCodeRegistryError> {
-            let health = *self.health.lock().unwrap();
-            match health {
-                Health::Up => Ok(()),
-                Health::Down => Err(ShortCodeRegistryError::Unreachable),
-                Health::Silent => std::future::pending().await,
-            }
-        }
-    }
-
-    impl PkarrRelay for FakeRelay {
-        fn publish<'a>(
-            &'a self,
-            packet: &'a SignedPacket,
-        ) -> ShortCodeRegistryFuture<'a, Result<(), RelayRefusal>> {
-            Box::pin(async move {
-                self.answer().await.map_err(|_| RelayRefusal::Failed)?;
-                {
-                    let mut rate_limited = self.rate_limited.lock().unwrap();
-                    if *rate_limited > 0 {
-                        *rate_limited -= 1;
-                        return Err(RelayRefusal::RateLimited);
-                    }
-                }
-                self.store(packet);
-                self.taken
-                    .lock()
-                    .unwrap()
-                    .push((packet.public_key(), tokio::time::Instant::now()));
-                Ok(())
-            })
-        }
-
-        fn resolve<'a>(
-            &'a self,
-            key: iroh::PublicKey,
-        ) -> ShortCodeRegistryFuture<'a, Result<Option<SignedPacket>, ShortCodeRegistryError>>
-        {
-            Box::pin(async move {
-                self.answer().await?;
-                Ok(self.packets.lock().unwrap().get(&key).cloned())
-            })
-        }
-    }
-
-    /// A registry over `relays`, the most preferred first, named `relay 0`,
-    /// `relay 1` and so on.
-    fn registry_over(relays: &[&Arc<FakeRelay>]) -> PkarrShortCodeRegistry {
-        PkarrShortCodeRegistry {
-            relays: relays
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(index, relay)| {
-                    RegistryRelay::new(
-                        format!("relay {index}"),
-                        Arc::clone(relay) as Arc<dyn PkarrRelay>,
-                    )
-                })
-                .collect(),
-        }
+        returned
     }
 
     /// Whether `elapsed` is one timeout: the relays ran side by side.
@@ -1031,12 +1197,14 @@ mod tests {
     async fn a_publish_reaches_every_relay() {
         let ours = FakeRelay::new(Health::Up);
         let theirs = FakeRelay::new(Health::Up);
-        let registry = registry_over(&[&ours, &theirs]);
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
 
         let report = registry.publish(&seed(4), b"both").await.unwrap();
         assert_eq!(report, ShortCodePublishReport::default());
         let on_ours = ours.holds(&seed(4)).expect("our relay holds the record");
-        let on_theirs = theirs.holds(&seed(4)).expect("n0's relay holds the record");
+        let on_theirs = theirs
+            .holds(&seed(4))
+            .expect("the other relay holds the record");
         assert_eq!(on_ours, on_theirs);
         assert_eq!(short_code_payload(&on_ours).unwrap(), b"both");
 
@@ -1050,7 +1218,7 @@ mod tests {
     async fn a_publish_succeeds_while_one_relay_takes_it_and_names_the_others() {
         let ours = FakeRelay::new(Health::Down);
         let theirs = FakeRelay::new(Health::Up);
-        let registry = registry_over(&[&ours, &theirs]);
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
 
         let report = registry.publish(&seed(5), b"one").await.unwrap();
         assert_eq!(report.failed_relays, vec!["relay 0".to_owned()]);
@@ -1074,7 +1242,7 @@ mod tests {
         let ours = FakeRelay::new(Health::Up);
         let theirs = FakeRelay::new(Health::Up);
         theirs.store(&short_code_packet(&seed(6), b"fallback").unwrap());
-        let registry = registry_over(&[&ours, &theirs]);
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
 
         assert_eq!(
             registry.resolve(&seed(6)).await.unwrap(),
@@ -1095,7 +1263,7 @@ mod tests {
 
         let ours = FakeRelay::new(Health::Up);
         let theirs = FakeRelay::new(Health::Up);
-        let registry = registry_over(&[&ours, &theirs]);
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
         ours.store(&older);
         theirs.store(&newer);
         assert_eq!(
@@ -1105,7 +1273,7 @@ mod tests {
 
         let ours = FakeRelay::new(Health::Up);
         let theirs = FakeRelay::new(Health::Up);
-        let registry = registry_over(&[&ours, &theirs]);
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
         ours.store(&newer);
         theirs.store(&older);
         assert_eq!(
@@ -1118,7 +1286,7 @@ mod tests {
     async fn a_lookup_finds_no_record_only_when_every_relay_answered_none() {
         let ours = FakeRelay::new(Health::Up);
         let theirs = FakeRelay::new(Health::Up);
-        let registry = registry_over(&[&ours, &theirs]);
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
         assert_eq!(registry.resolve(&seed(8)).await.unwrap(), None);
 
         // A relay that did not answer may hold the record.
@@ -1140,7 +1308,7 @@ mod tests {
         let ours = FakeRelay::new(Health::Silent);
         let theirs = FakeRelay::new(Health::Up);
         theirs.store(&short_code_packet(&seed(9), b"there").unwrap());
-        let registry = registry_over(&[&ours, &theirs]);
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
 
         let started = tokio::time::Instant::now();
         assert_eq!(
@@ -1174,22 +1342,108 @@ mod tests {
         assert!(is_one_timeout(started.elapsed()));
     }
 
+    /// A short code's records at our relay alone, rate limited as
+    /// iroh-dns-server is: the first two go at once and the rest one per
+    /// refill, and the relay never has to answer "too many requests".
+    #[tokio::test(start_paused = true)]
+    async fn a_codes_records_go_out_as_the_relay_takes_them() {
+        let ours = FakeRelay::limited();
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours]);
+        let seeds = [seed(20), seed(21), seed(22), seed(23)];
+
+        let started = tokio::time::Instant::now();
+        let returned = publish_code(&registry, &seeds).await;
+        assert_eq!(ours.refusals(), 0);
+        for seed in &seeds {
+            assert!(ours.holds(seed).is_some());
+        }
+        let taken: Vec<_> = ours.taken().iter().map(|(_, at)| *at - started).collect();
+        assert_eq!(taken[..2], [Duration::ZERO, Duration::ZERO]);
+        for pair in taken.windows(2).skip(1) {
+            assert!(pair[1] - pair[0] >= RELAY_WRITE_REFILL, "{taken:?}");
+        }
+        // Each publish returned once the relay held its record.
+        for (returned, taken) in returned.iter().zip(ours.taken()) {
+            assert!(*returned >= taken.1);
+        }
+        assert!(
+            started.elapsed() < 3 * WRITE_TURN,
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    /// Another writer behind the same address spent the budget: the first
+    /// record is refused once and waits in the line, and the code's other
+    /// records follow at the relay's pace without another refusal.
+    #[tokio::test(start_paused = true)]
+    async fn a_line_after_too_many_requests_drains() {
+        let ours = FakeRelay::limited();
+        ours.spend_budget();
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours]);
+        let seeds = [seed(24), seed(25), seed(26), seed(27)];
+
+        let started = tokio::time::Instant::now();
+        publish_code(&registry, &seeds).await;
+        assert_eq!(ours.refusals(), 1);
+        for seed in &seeds {
+            assert!(ours.holds(seed).is_some());
+        }
+        assert!(
+            started.elapsed() < 5 * WRITE_TURN,
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    /// Three devices behind one address publish a code each at once, each
+    /// pacing only its own writes: the relay refuses them often, yet every
+    /// line drains well within its patience.
+    #[tokio::test(start_paused = true)]
+    async fn a_household_behind_one_address_gets_every_record_in() {
+        let ours = FakeRelay::limited();
+        let devices: Vec<_> = (0..3)
+            .map(|_| PkarrShortCodeRegistry::over_simulated(&[&ours]))
+            .collect();
+        let codes: Vec<Vec<[u8; 32]>> = (0..3_u8)
+            .map(|device| (0..4).map(|index| seed(30 + device * 4 + index)).collect())
+            .collect();
+
+        let started = tokio::time::Instant::now();
+        join_all(
+            devices
+                .iter()
+                .zip(&codes)
+                .map(|(registry, seeds)| publish_code(registry, seeds)),
+        )
+        .await;
+        assert!(ours.refusals() > 0);
+        for seed in codes.iter().flatten() {
+            assert!(ours.holds(seed).is_some());
+        }
+        assert!(
+            started.elapsed() < RATE_LIMIT_PATIENCE,
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_rate_limited_relay_takes_the_record_later_without_delaying_the_publish() {
         let ours = FakeRelay::new(Health::Up);
         let theirs = FakeRelay::new(Health::Up);
         ours.rate_limit(1);
-        let registry = registry_over(&[&ours, &theirs]);
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
 
         let started = tokio::time::Instant::now();
         let report = registry.publish(&seed(11), b"soon").await.unwrap();
         // The rate-limited relay is not counted as failed, and nobody waited.
         assert_eq!(report, ShortCodePublishReport::default());
-        assert!(started.elapsed() < RATE_LIMIT_RETRY_DELAY);
+        assert!(started.elapsed() < RELAY_WRITE_REFILL);
         assert!(ours.holds(&seed(11)).is_none());
         assert!(theirs.holds(&seed(11)).is_some());
 
-        tokio::time::sleep(RATE_LIMIT_RETRY_DELAY + Duration::from_millis(1)).await;
+        tokio::time::sleep(WRITE_TURN + Duration::from_millis(1)).await;
         assert_eq!(
             short_code_payload(&ours.holds(&seed(11)).unwrap()).unwrap(),
             b"soon"
@@ -1197,38 +1451,17 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn rate_limited_records_wait_in_line_one_per_refill() {
-        let ours = FakeRelay::new(Health::Up);
-        let theirs = FakeRelay::new(Health::Up);
-        ours.rate_limit(3);
-        let registry = registry_over(&[&ours, &theirs]);
-
-        let seeds = [seed(12), seed(13), seed(14)];
-        for seed in &seeds {
-            registry.publish(seed, b"chunk").await.unwrap();
-        }
-        tokio::time::sleep(RATE_LIMIT_RETRY_DELAY * 4).await;
-
-        let taken = ours.taken();
-        let keys: Vec<_> = taken.iter().map(|(key, _)| *key).collect();
-        assert_eq!(keys, seeds.iter().map(record_key).collect::<Vec<_>>());
-        for pair in taken.windows(2) {
-            assert!(pair[1].1 - pair[0].1 >= RATE_LIMIT_RETRY_DELAY);
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn with_only_a_rate_limited_relay_the_publish_waits_for_its_line() {
         let ours = FakeRelay::new(Health::Up);
         let theirs = FakeRelay::new(Health::Down);
         ours.rate_limit(1);
-        let registry = registry_over(&[&ours, &theirs]);
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
 
         let started = tokio::time::Instant::now();
         let report = registry.publish(&seed(15), b"later").await.unwrap();
         assert_eq!(report.failed_relays, vec!["relay 1".to_owned()]);
-        assert!(started.elapsed() >= RATE_LIMIT_RETRY_DELAY);
-        assert!(started.elapsed() < 2 * RATE_LIMIT_RETRY_DELAY);
+        assert!(started.elapsed() >= RELAY_WRITE_REFILL);
+        assert!(started.elapsed() < 2 * WRITE_TURN);
         assert!(ours.holds(&seed(15)).is_some());
     }
 
@@ -1237,15 +1470,15 @@ mod tests {
         let ours = FakeRelay::new(Health::Up);
         let theirs = FakeRelay::new(Health::Down);
         ours.rate_limit(usize::MAX);
-        let registry = registry_over(&[&ours, &theirs]);
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
 
         let started = tokio::time::Instant::now();
         assert_eq!(
             registry.publish(&seed(16), b"never").await.unwrap_err(),
             ShortCodeRegistryError::Unreachable
         );
-        let retries = u32::try_from(RATE_LIMIT_RETRIES).unwrap();
-        assert!(started.elapsed() >= RATE_LIMIT_RETRY_DELAY * retries);
+        assert!(started.elapsed() >= RATE_LIMIT_PATIENCE - WRITE_TURN);
+        assert!(started.elapsed() <= RATE_LIMIT_PATIENCE);
         assert!(ours.holds(&seed(16)).is_none());
     }
 
@@ -1287,7 +1520,7 @@ mod tests {
         let started = std::time::Instant::now();
         let report = registry.publish(&seed(17), b"over http").await.unwrap();
         assert_eq!(report, ShortCodePublishReport::default());
-        assert!(started.elapsed() < RATE_LIMIT_RETRY_DELAY);
+        assert!(started.elapsed() < RELAY_WRITE_REFILL);
         endpoint.close().await;
     }
 
@@ -1300,7 +1533,7 @@ mod tests {
     #[ignore = "real network: writes four records to the operator's pkarr relay"]
     async fn a_real_rate_limited_relay_takes_a_whole_code() {
         let url: Url = std::env::var("HUB_PKARR_PROBE_URL")
-            .unwrap_or_else(|_| BUNDLED_PKARR_RELAY_URLS[0].to_owned())
+            .unwrap_or_else(|_| crate::relays::BUNDLED_PKARR_RELAY_URLS[0].to_owned())
             .parse()
             .unwrap();
         let endpoint = crate::EndpointConfig::new(
@@ -1392,8 +1625,16 @@ mod tests {
                 .unwrap();
             let task = tokio::spawn(async move {
                 while let Ok((mut stream, _)) = listener.accept().await {
-                    let mut request = [0_u8; 4096];
-                    stream.read(&mut request).await.unwrap();
+                    // The request's head, over as many reads as it takes; a GET has no body.
+                    let mut request = Vec::new();
+                    let mut chunk = [0_u8; 4096];
+                    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        let read = stream.read(&mut chunk).await.unwrap();
+                        if read == 0 {
+                            break;
+                        }
+                        request.extend_from_slice(&chunk[..read]);
+                    }
                     let header = format!(
                         "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()

@@ -14,7 +14,7 @@ export const onboardingMessages = {
   stepPair: "Pair",
   // Pick your experience (10.13.1).
   experienceTitle: "Pick your experience",
-  experienceSubtitle: "Six ways to see the same Yappers. You can change this any time in Settings.",
+  experienceSubtitle: "You can change your look in Settings.",
   continue: "Continue",
   // Entry (10.13.2).
   welcomeTitle: "Welcome to Yappers",
@@ -23,7 +23,7 @@ export const onboardingMessages = {
   createAccount: "Create an account",
   createTitle: "I\u2019m new to Yappers",
   createDescription:
-    "Start a new identity on this device. You\u2019ll write down 12 recovery words next.",
+    "Create an account and save its 12 recovery words.",
   existingTitle: "I already have Yappers",
   existingDescription: "Bring your account to this device.",
   importWithSeed: "Import with my recovery words",
@@ -38,6 +38,7 @@ export const onboardingMessages = {
   seedWords: "Recovery words",
   hideWords: "Hide words",
   hideWordsShort: "Hide",
+  showWordsShort: "Show",
   backedUp: "I\u2019ve written them down",
   returnToWords: "Back to the words",
   verifyTitle: "Check your backup",
@@ -52,7 +53,7 @@ export const onboardingMessages = {
   // Import (10.13.4).
   importTitle: "Import with recovery words",
   importSecurityNote:
-    "Import restores identity and root administrator authority on this device. Account history still requires an existing device or backup.",
+    "Restores your account and admin access. Recovery words don't contain message history.",
   importSpacesNote:
     "Your Spaces come back from your other devices as they sync. If none of them is online, open an invite link from any member of a Space to get it back.",
   seedWordLabel: (position: number) => `Word ${position}`,

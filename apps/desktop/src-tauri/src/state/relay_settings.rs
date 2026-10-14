@@ -37,6 +37,8 @@ use hub_net::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::network::DesktopNetwork;
+
 use super::settings_file::{read_settings_file, write_settings_file};
 use super::{DesktopState, DesktopStateError};
 
@@ -94,6 +96,10 @@ fn changed_choice(current: &RelayChoice, next: RelayChoice) -> Option<RelayChoic
 pub(super) struct DesktopRelaySettings {
     path: PathBuf,
     choice: Mutex<RelayChoice>,
+    /// The relays a test's probes find silent; every other one answers. No
+    /// probe leaves the machine while it is set.
+    #[cfg(test)]
+    stubbed_silent: Mutex<Option<Vec<String>>>,
 }
 
 impl DesktopRelaySettings {
@@ -116,7 +122,34 @@ impl DesktopRelaySettings {
         Self {
             path,
             choice: Mutex::new(choice),
+            #[cfg(test)]
+            stubbed_silent: Mutex::new(None),
         }
+    }
+
+    /// Has every later probe answer, but of the relays in `silent`.
+    #[cfg(test)]
+    pub(super) fn stub_probes(&self, silent: &[&str]) {
+        *self
+            .stubbed_silent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some(silent.iter().map(|url| (*url).to_owned()).collect());
+    }
+
+    #[cfg(test)]
+    fn stubbed_probe(&self, url: &str) -> Option<RelayTestResponse> {
+        let silent = self
+            .stubbed_silent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        silent.as_ref().map(|silent| {
+            if silent.iter().any(|entry| entry == url) {
+                RelayTestResponse::failed("unreachable")
+            } else {
+                RelayTestResponse::connected(Duration::from_millis(42))
+            }
+        })
     }
 
     pub(super) fn choice(&self) -> RelayChoice {
@@ -132,6 +165,21 @@ impl DesktopRelaySettings {
             .map_err(|_| DesktopStateError::RelaySettingsUnavailable)?;
         *self.choice.lock().unwrap_or_else(PoisonError::into_inner) = choice;
         Ok(())
+    }
+
+    /// Persists `choice` and hands it to `network` when it differs from the
+    /// current one; whether it did. Restarting the network is the caller's.
+    pub(super) fn apply_changed(
+        &self,
+        choice: RelayChoice,
+        network: &mut DesktopNetwork,
+    ) -> Result<bool, DesktopStateError> {
+        let Some(choice) = changed_choice(&self.choice(), choice) else {
+            return Ok(false);
+        };
+        self.save(choice.clone())?;
+        network.set_relay_choice(choice);
+        Ok(true)
     }
 }
 
@@ -168,27 +216,24 @@ impl DesktopState {
         let restarted = {
             let _transition = self.network_owner_transition.lock().await;
             let mut network = self.network.lock().await;
-            match changed_choice(&self.relay_settings.choice(), choice) {
-                None => false,
-                Some(choice) => {
-                    if self.shutting_down.load(Ordering::Acquire) {
-                        return Err(DesktopStateError::RelaySettingsUnavailable);
-                    }
-                    self.relay_settings.save(choice.clone())?;
-                    network.set_relay_choice(choice);
-                    // The local-only network uses no relays; the choice
-                    // applies once a public one starts.
-                    let restarted = network.endpoint_mode() != EndpointMode::LocalOnly
-                        && self
-                            .restart_network_for_settings(&mut network, generation)
-                            .await;
-                    if restarted {
-                        // The start may have moved the card to a mailbox
-                        // chosen while the network was down.
-                        self.note_mailbox_applied(&network);
-                    }
-                    restarted
+            if self.shutting_down.load(Ordering::Acquire) {
+                return Err(DesktopStateError::RelaySettingsUnavailable);
+            }
+            if self.relay_settings.apply_changed(choice, &mut network)? {
+                // The local-only network uses no relays; the choice applies
+                // once a public one starts.
+                let restarted = network.endpoint_mode() != EndpointMode::LocalOnly
+                    && self
+                        .restart_network_for_settings(&mut network, generation)
+                        .await;
+                if restarted {
+                    // The start may have moved the card to a mailbox chosen
+                    // while the network was down.
+                    self.note_mailbox_applied(&network);
                 }
+                restarted
+            } else {
+                false
             }
         };
         if restarted {
@@ -210,6 +255,10 @@ impl DesktopState {
         else {
             return RelayTestResponse::failed("invalid_url");
         };
+        #[cfg(test)]
+        if let Some(stubbed) = self.relay_settings.stubbed_probe(url.as_str()) {
+            return stubbed;
+        }
         match probe_relay(&url, RELAY_TEST_TIMEOUT).await {
             Ok(connect_time) => RelayTestResponse::connected(connect_time),
             Err(error @ RelayProbeError::Unreachable { .. }) => {
@@ -303,6 +352,11 @@ impl RelayTestResponse {
             connect_ms: Some(u64::try_from(connect_time.as_millis()).unwrap_or(u64::MAX)),
             error: None,
         }
+    }
+
+    /// Whether the relay answered.
+    pub(super) const fn connected_ok(&self) -> bool {
+        self.ok
     }
 
     const fn failed(error: &'static str) -> Self {

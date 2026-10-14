@@ -41,7 +41,7 @@ use crate::{
     },
 };
 
-mod hard_milestone;
+mod three_device_pairing_revoke;
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";

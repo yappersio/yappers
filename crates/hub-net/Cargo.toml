@@ -3,14 +3,18 @@ name = "hub-net"
 version = "0.1.0"
 publish = false
 edition.workspace = true
-license.workspace = true
+license = "AGPL-3.0-only"
 rust-version.workspace = true
 
 [features]
 # Test-only network faults for the bot swarm (`src/swarm_hooks.rs`): a deny set
-# of peers, duplicated and delayed sends. Off until the swarm sets them; no
-# shipped crate enables the feature.
-swarm-hooks = []
+# of peers, duplicated and delayed sends, and the run's own pkarr relays
+# (`src/local_pkarr.rs`). Off until the swarm sets them; no shipped crate
+# enables the feature.
+swarm-hooks = ["tokio/net"]
+# A simulated pkarr relay for other crates' tests
+# (`short_code_registry::test_support`). No shipped crate enables it.
+test-support = []
 
 [dependencies]
 bytes = "=1.12.1"
@@ -38,4 +42,4 @@ zune-jpeg.workspace = true
 iroh = { workspace = true, features = ["test-utils"] }
 postcard.workspace = true
 tempfile = "=3.20.0"
-tokio = { workspace = true, features = ["io-util", "test-util"] }
+tokio = { workspace = true, features = ["io-util", "net", "test-util"] }

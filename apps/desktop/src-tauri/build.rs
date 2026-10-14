@@ -171,6 +171,17 @@ fn emit_executable_input_reruns(repo_root: &Path, manifest_dir: &Path) {
 }
 
 fn git_source_sha(repo_root: &Path) -> String {
+    // A release export has no Git metadata. Its source commit is a build input.
+    if !repo_root.join(".git").exists() {
+        let sha = fs::read_to_string(repo_root.join(".source-commit"))
+            .expect("source archive requires .source-commit");
+        let sha = sha.trim().to_owned();
+        assert!(
+            sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "source archive commit is invalid"
+        );
+        return sha;
+    }
     let output = Command::new("git")
         .args(["-C"])
         .arg(repo_root)
@@ -193,6 +204,9 @@ fn git_source_sha(repo_root: &Path) -> String {
 }
 
 fn git_worktree_state(repo_root: &Path) -> &'static str {
+    if !repo_root.join(".git").exists() {
+        return "exported";
+    }
     let output = Command::new("git")
         .args(["-C"])
         .arg(repo_root)
@@ -211,6 +225,13 @@ fn git_worktree_state(repo_root: &Path) -> &'static str {
 }
 
 fn emit_git_reruns(repo_root: &Path) {
+    if !repo_root.join(".git").exists() {
+        println!(
+            "cargo:rerun-if-changed={}",
+            repo_root.join(".source-commit").display()
+        );
+        return;
+    }
     let dot_git = repo_root.join(".git");
     let git_dir = if dot_git.is_dir() {
         dot_git

@@ -78,6 +78,7 @@ mod friend_packet_outbound;
 mod friend_private_decision;
 mod friend_request_outbound;
 mod friend_request_policy;
+mod friend_request_preview;
 mod friends;
 mod hub_card_bootstrap_import;
 mod inbox_processing_runtime;
@@ -120,6 +121,7 @@ mod relationship_delivery;
 mod relationship_publication;
 mod relationship_publication_runtime;
 mod relationship_publication_settlement;
+mod responder_work;
 mod retrieve;
 mod route_publication_runtime;
 mod scoped_attachment_fetch;
@@ -621,6 +623,8 @@ pub struct HubApp {
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
     relationship_publication_settlement:
         relationship_publication_settlement::RelationshipPublicationSettlement,
+    /// LOW-5 (TH-32): each inbound protocol's work permits.
+    responder_work: responder_work::ResponderWork,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
     network_route_changes: network_route_changes::NetworkRouteChanges,
     action_slots: Arc<action_limits::ActionSlots>,
@@ -690,6 +694,9 @@ pub struct HubApp {
             ),
         >,
     >,
+    /// Owner 2026-10-13: the previews friend requests carry, the local account's own and the
+    /// ones received ([`friend_request_preview`]).
+    request_previews: friend_request_preview::RequestPreviews,
     /// R-SYNC-3: the targets peer-governance summaries name, by closure.
     summary_targets: device_catalog::SummaryTargetCache,
     /// Plan slice FF1: the short codes this device shares, read from disk
@@ -790,6 +797,7 @@ impl HubApp {
                 relationship_publication_runtime::RelationshipPublicationWakeRegistry::default(),
             ),
             relationship_publication_settlement: Default::default(),
+            responder_work: Default::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
             network_route_changes: network_route_changes::NetworkRouteChanges::default(),
             action_slots: Arc::new(action_limits::ActionSlots::default()),
@@ -823,6 +831,7 @@ impl HubApp {
             account_core_targets: Mutex::new(BTreeMap::new()),
             profile_banners: Mutex::new(BTreeMap::new()),
             profile_avatar_refs: Mutex::new(BTreeMap::new()),
+            request_previews: friend_request_preview::RequestPreviews::default(),
             summary_targets: device_catalog::SummaryTargetCache::default(),
             short_codes: short_codes::ShortCodeState::default(),
             app_password: app_password::AppPasswordState::default(),

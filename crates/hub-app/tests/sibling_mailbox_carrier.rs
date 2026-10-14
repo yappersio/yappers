@@ -9,6 +9,8 @@
 //!   `sibling_pair_rejoin` case, made deterministic.
 //! - Online siblings take sent DMs over live DM history, and the author puts no copy into the
 //!   mailbox.
+//! - A Space the account joined on one device while another was away is listed on the returning
+//!   device within seconds: the swarm's `sibling_pair_rejoin` Space case.
 //!
 //! The author's `dm sibling copy: submitted` traces with `accepted` are counted; the tests run one
 //! at a time, so each count is its own. `SIBLING_CARRIER_LOG=<filter>` prints the traces too.
@@ -24,12 +26,12 @@ use std::{
 
 use hub_app::{
     AccountNetworkSupervisor, ConversationHistoryPage, DefaultMailboxRoute, HubApp,
-    InitialVaultProtector, PendingDevicePairing, StateInvalidation, StateInvalidationScope,
-    UnlockedLocalDevice, enqueue_friend_packet_for_retry,
+    InitialVaultProtector, PendingDevicePairing, ScopedInviteTicket, StateInvalidation,
+    StateInvalidationScope, UnlockedLocalDevice, enqueue_friend_packet_for_retry,
 };
 use hub_core::{
     friend::FriendDisplayName,
-    ids::{AccountId, DeliveryId, DeviceId},
+    ids::{AccountId, DeliveryId, DeviceId, RoomId},
     pairing_code::decode_pairing_qr,
     wire::ContactState,
 };
@@ -41,6 +43,9 @@ use tracing_subscriber::{Layer, filter::Targets, layer::SubscriberExt, util::Sub
 /// How long a change may take to show on a sibling: a returning one polls the mailbox at start,
 /// an online one syncs live.
 const SIBLING_BOUND: Duration = Duration::from_secs(15);
+/// How long a returning sibling may take to list a Space its account joined while it was away:
+/// its first account sync passes and one Space session with a sibling.
+const RETURNING_SPACE_BOUND: Duration = Duration::from_secs(10);
 /// The author's grace before a mailbox copy (5 s), with room for the live confirmation and the
 /// worker's round.
 const QUIET_AFTER_SEND: Duration = Duration::from_secs(15);
@@ -217,6 +222,42 @@ impl Device {
             .unwrap_or(0)
     }
 
+    /// Every contact this device's account view holds, as `peer prefix:state`.
+    fn contact_states(&self) -> String {
+        let Some(checkpoint) = self
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(self.account())
+            .ok()
+            .flatten()
+        else {
+            return "unreadable".to_owned();
+        };
+        checkpoint
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .map(|contact| {
+                format!(
+                    "{:02x?}:{:?}:card={}",
+                    &contact.peer_account.as_bytes()[..2],
+                    contact.state,
+                    self.app
+                        .store()
+                        .hub_cards()
+                        .current(contact.peer_account)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     fn contact(&self, peer: AccountId) -> Option<ContactState> {
         self.app
             .store()
@@ -231,6 +272,29 @@ impl Device {
             .iter()
             .find(|contact| contact.peer_account == peer)
             .map(|contact| contact.state)
+    }
+
+    /// Whether the Space list shows `room` joined, as the desktop's list does.
+    fn lists_joined_space(&self, room: RoomId) -> bool {
+        self.app.scoped_rooms().list_spaces().is_ok_and(|spaces| {
+            spaces
+                .iter()
+                .any(|space| space.room_id == room && space.is_member)
+        })
+    }
+
+    /// The Spaces this device lists joined, and those it shows syncing, as `joined/syncing`.
+    fn space_counts(&self) -> String {
+        let rooms = self.app.scoped_rooms();
+        format!(
+            "{}/{}",
+            rooms
+                .list_spaces()
+                .map_or(usize::MAX, |spaces| spaces.len()),
+            rooms
+                .syncing_spaces()
+                .map_or(usize::MAX, |spaces| spaces.len())
+        )
     }
 
     fn holds(&self, delivery: DeliveryId) -> bool {
@@ -324,11 +388,13 @@ impl Device {
     /// The conversation with `peer` as one line, for a failure message.
     fn summary(&self, peer: AccountId) -> String {
         let mut line = format!(
-            "{} up={} devices={} intents={}",
+            "{} up={} devices={} spaces={} intents={} contacts=[{}]",
             self.name,
             self.network.is_some(),
             self.active_devices(),
+            self.space_counts(),
             self.carrier_intents(),
+            self.contact_states(),
         );
         if self.unlocked.is_none() {
             return line;
@@ -866,4 +932,121 @@ async fn online_siblings_get_sent_dms_live_without_a_mailbox_copy() {
     })
     .await
     .expect("live sibling sync must not hang");
+}
+
+/// The swarm's `sibling_pair_rejoin` Space case end to end (chaos seed 7, episode e05): d1 joins
+/// the friend's Space by an invite while d2 is away, and the returning d2 lists it within
+/// [`RETURNING_SPACE_BOUND`]. In the swarm d2's session runtime read the Space's directory record
+/// before account sync announced it, and fetched the Space only once it restarted; that
+/// interleaving is pinned by the session runtime's
+/// `a_directory_record_a_pass_read_first_still_has_its_space_fetched`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_returning_sibling_lists_a_space_its_account_joined_while_it_was_away() {
+    init_tracing();
+    let _serial = SERIAL.lock().await;
+    tokio::time::timeout(Duration::from_secs(300), async {
+        let mailbox = Mailbox::start().await;
+        let [mut d1, mut d2, mut d3, mut friend] = three_siblings_and_a_friend(&mailbox).await;
+        let account = d1.account();
+        let friend_account = friend.account();
+        let room = friend
+            .app
+            .scoped_rooms()
+            .create_space(friend.keys(), "Joined while away", now_ms())
+            .unwrap()
+            .room_id;
+        // A Space every device holds, whose sessions start again as d2 returns, while its
+        // account sync runs: as in the swarm, its session runtime is busy then.
+        let held = d1
+            .app
+            .scoped_rooms()
+            .create_space(d1.keys(), "Held by every device", now_ms())
+            .unwrap()
+            .room_id;
+        until(
+            &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+            friend_account,
+            "the account's own Space on every device",
+            SIBLING_BOUND,
+            |devices| {
+                devices[..3]
+                    .iter()
+                    .all(|device| device.lists_joined_space(held))
+            },
+        )
+        .await;
+
+        // The swarm's `sibling_pair_rejoin` order: d3 and d1 leave; d2, alone, sends a DM and
+        // leaves too; d1 and d3 return while d2 is away, and d1 joins the friend's Space by an
+        // invite, which d3 lists too.
+        d3.stop().await;
+        d1.stop().await;
+        let alone = d2.send_text(friend_account, "sent by d2 alone");
+        until(
+            &mut [&mut d2, &mut friend],
+            friend_account,
+            "d2's DM at the friend",
+            SIBLING_BOUND,
+            |devices| devices[1].holds(alone),
+        )
+        .await;
+        d2.stop().await;
+        d1.start(&mailbox.route).await;
+        d3.start(&mailbox.route).await;
+        until(
+            &mut [&mut d1, &mut d3, &mut friend],
+            friend_account,
+            "d2's DM on the returning d1 and d3",
+            SIBLING_BOUND,
+            |devices| devices[..2].iter().all(|device| device.holds(alone)),
+        )
+        .await;
+        let ticket = friend
+            .app
+            .scoped_rooms()
+            .invite(friend.keys(), room, account, now_ms())
+            .unwrap();
+        let hint = friend.network().scoped_endpoint_hint().unwrap().unwrap();
+        let joined = d1
+            .network()
+            .redeem_scoped_invite(ScopedInviteTicket {
+                issuer_endpoint_hint: Some(hint),
+                ..ticket
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(joined, room);
+        until(
+            &mut [&mut d1, &mut d3, &mut friend],
+            friend_account,
+            "the Space joined on the online siblings",
+            SIBLING_BOUND,
+            |devices| {
+                devices[..2]
+                    .iter()
+                    .all(|device| device.lists_joined_space(room))
+            },
+        )
+        .await;
+
+        // As in the swarm, d2 comes back well after its siblings' dials to it for the Space
+        // failed: each keeps its session with the other and dials d2 no more.
+        drive_for(&mut [&mut d1, &mut d3, &mut friend], Duration::from_secs(5)).await;
+
+        // d2 returns and lists it as its siblings do.
+        d2.start(&mailbox.route).await;
+        until(
+            &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+            friend_account,
+            "the Space on the returning sibling",
+            RETURNING_SPACE_BOUND,
+            |devices| devices[1].lists_joined_space(room),
+        )
+        .await;
+
+        shut_down([d1, d2, d3, friend], mailbox).await;
+    })
+    .await
+    .expect("a returning sibling's Space catch-up must not hang");
 }

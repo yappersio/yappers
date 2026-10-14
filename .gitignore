@@ -1,11 +1,13 @@
 # Rust build output
 /target/
+/public/THIRD-PARTY-NOTICES.md
 /fuzz/target/
 /fuzz/artifacts/
 /fuzz/coverage/
 
 # Local Hub state and secrets
 /.hub-data/
+/.yappers-data/
 /data/
 *.db
 *.db-lock
@@ -45,3 +47,10 @@ Thumbs.db
 coverage/
 lcov.info
 .archive/
+
+# Apple signing material stays local (docs/operations/macos-signing.md).
+/apps/desktop/src-tauri/signing/
+*.provisionprofile
+*.mobileprovision
+*.p12
+*.p8

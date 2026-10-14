@@ -2,7 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -45,13 +44,18 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="iroh-hub" />
-                <data android:scheme="hubjoin1" />
+                <data android:scheme="yappers" />
+                <data android:scheme="yapjoin1" />
             </intent-filter>
         </activity>
 
         <activity android:name=".QrScannerActivity" android:exported="false"
             android:theme="@style/Theme.hub_desktop" />
+
+        <provider android:name="androidx.core.content.FileProvider"
+          android:authorities="${applicationId}.updates" android:exported="false" android:grantUriPermissions="true">
+          <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
+        </provider>
 
         <provider android:name=".MobileExportFileProvider"
           android:authorities="${applicationId}.mobileexports" android:exported="false" android:grantUriPermissions="true">

@@ -855,7 +855,12 @@ impl DesktopState {
 // -- Error mapping --
 
 pub(super) fn map_scoped_room_error(error: ScopedRoomError) -> DesktopStateError {
-    DesktopStateError::Scoped(scoped_room_error_kind(&error))
+    let kind = scoped_room_error_kind(&error);
+    if kind == ScopedErrorKind::Internal {
+        // The UI shows one generic message for these; the log names the cause.
+        tracing::warn!(?error, "scoped operation failed");
+    }
+    DesktopStateError::Scoped(kind)
 }
 
 pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind {
@@ -863,6 +868,11 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
     match error {
         E::SpaceLimitReached { .. } => ScopedErrorKind::SpaceLimitReached,
         E::ActionAdmissionUnavailable => ScopedErrorKind::ActionChanged,
+        // A rotated channel key this device has not received yet (after a kick or ban) or a
+        // channel whose first epoch has not arrived: the send waits for it; try again shortly.
+        E::NoChannelKeyEpoch { .. } | E::ChannelEpochKeyUnavailable { .. } => {
+            ScopedErrorKind::ActionChanged
+        }
         E::HostileChainCapacity { .. } => ScopedErrorKind::StorageUnavailable,
         E::AccountNotInitialized | E::AccountAuthorityUnavailable => ScopedErrorKind::Internal,
         E::SpaceNotFound { .. }
@@ -885,8 +895,6 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::RoomLockUnavailable
         | E::AuthorSequenceExhausted
         | E::GrantSequenceExhausted
-        | E::NoChannelKeyEpoch { .. }
-        | E::ChannelEpochKeyUnavailable { .. }
         | E::InviteExpiryOverflow
         | E::OrderKeyBoundReached { .. }
         | E::UnknownChannelNeighbor { .. }
@@ -930,6 +938,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::AttachmentPermit(_)
         | E::ContentStaging(_)
         | E::SpaceDirectoryUnavailable
+        | E::StoreReopened
         | E::RoomOrigin(_) => ScopedErrorKind::StorageUnavailable,
         E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
@@ -1509,6 +1518,7 @@ impl DesktopState {
                     )
                     .map(|done| (done.sent, true));
             }
+            scoped.refuse_unsendable_text(room_id, &text, now)?;
             scoped.ensure_writer_lane(signing, room_id, channel_id, now)?;
             match reply_to {
                 Some(target) => scoped

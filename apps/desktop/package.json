@@ -9,6 +9,9 @@
     "dev:web": "vite --configLoader runner --host 127.0.0.1 --port 1420",
     "dev:preview": "vite --configLoader runner --mode preview --host 127.0.0.1",
     "build": "tauri build",
+    "build:local": "tauri build --no-sign",
+    "build:android-play": "node scripts/build-android-play.mjs",
+    "build:macos-beta": "node -e \"process.env.APPLE_SIGNING_IDENTITY || (console.error('Set APPLE_SIGNING_IDENTITY to the Developer ID Application identity first.'), process.exit(1))\" && tauri build --config src-tauri/tauri.macos-beta.conf.json",
     "build:web": "tsc && vite build --configLoader runner",
     "check": "tsc --noEmit",
     "preview:capture": "node e2e/preview/capture.mjs",
@@ -36,6 +39,8 @@
     "test:staging-mailbox": "node e2e/staging-mailbox-smoke.mjs"
   },
   "dependencies": {
+    "@tauri-apps/plugin-updater": "2.10.1",
+    "@tauri-apps/plugin-process": "2.3.1",
     "@floating-ui/react": "0.27.20",
     "@iconify-json/twemoji": "1.2.5",
     "@tanstack/react-virtual": "3.14.13",
@@ -82,5 +87,6 @@
     "typescript": "7.0.2",
     "vite": "8.1.4",
     "vitest": "4.1.11"
-  }
+  },
+  "license": "AGPL-3.0-only"
 }

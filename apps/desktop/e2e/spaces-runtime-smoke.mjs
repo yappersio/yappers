@@ -1,5 +1,5 @@
 // Scoped Space runtime smoke (owner + member, ADR 0055 scoped protocol):
-// two real hub-desktop.exe processes, each on its own data directory and
+// two real yappers.exe processes, each on its own data directory and
 // both on the local-only network mode e2e/messages-runtime-smoke.mjs uses,
 // driven entirely through the `scoped_*` Tauri commands
 // (`src-tauri/src/scoped_commands.rs`/`scoped_moderation_commands.rs`, whose
@@ -39,7 +39,7 @@ const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
 const desktopExecutable =
   process.env.HUB_DESKTOP_EXE ??
-  path.join(repoRoot, "target", "release", "hub-desktop.exe");
+  path.join(repoRoot, "target", "release", "yappers.exe");
 const artifacts = path.join(repoRoot, "target", "desktop-spaces-runtime-smoke");
 
 const startupTimeoutMs = 60_000;
@@ -55,7 +55,7 @@ const messageBody = "Scoped space runtime smoke message";
 const replyBody = "Scoped space runtime smoke reply";
 const postKickBody = "Scoped space runtime smoke post-kick message";
 
-const SCOPED_INVITE_LINK_PREFIX = "hubinvite1:";
+const SCOPED_INVITE_LINK_PREFIX = "yapinvite1:";
 const ACCEPTABLE_POST_KICK_CODES = new Set([
   "scoped_not_member",
   "scoped_no_channel_access",

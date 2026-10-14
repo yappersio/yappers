@@ -34,8 +34,9 @@
 //! reconciliation resolves a peer to a bare endpoint id and dials
 //! `endpoint_addr_from_device_route(endpoint_id, None)` -- an address with
 //! no direct addresses and no relay. That only ever resolves in production
-//! because the desktop binds `EndpointMode::Public`, whose `presets::N0`
-//! wires up real Iroh DNS discovery; `EndpointMode::LocalOnly` binds
+//! because the desktop binds `EndpointMode::Public`, whose address lookup
+//! tries the dialer's own relays and asks the operator's pkarr relay
+//! (`hub_net::EndpointMode`); `EndpointMode::LocalOnly` binds
 //! `presets::Minimal`, which has no discovery at all, so a bare endpoint id
 //! is unresolvable here *by design*. Supplying the address explicitly is
 //! therefore the right shape for a `LocalOnly` test, not a workaround --
@@ -466,7 +467,7 @@ fn flow_control_message_text(index: usize) -> String {
 /// ADR 0055 plan slice S14. Owner creates a Space and a channel, invites a
 /// second account, and the invitee joins over a real Iroh link through the
 /// genuine S11b2 join exchange, receiving the owner's pre-join history
-/// (mirrors `join_tests.rs::invitee_joins_over_session_and_receives_history`
+/// (mirrors `join_tests.rs::joined_member_continues_in_the_same_session`
 /// and `session_runtime_tests.rs`'s own S15 join tests, over real iroh
 /// instead of `MemoryNetwork`). Both accounts then author a message and
 /// both converge on the other's. Finally, the owner pushes

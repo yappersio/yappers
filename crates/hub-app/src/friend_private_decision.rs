@@ -517,11 +517,8 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .local_identity()?
             .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
             .account_id();
-        // The friendships are read from the current view, which a relationship publication in
-        // flight leaves unpublished until it completes.
-        self.app.behind_relationship_publications(account_id, || {
-            self.app.action_projection(account_id)
-        })?;
+        // The friendships are read from the current view once any relationship publication in
+        // flight settles (`standing_friendships`), here and again in the removal itself.
         if standing_friendships(self.app, account_id, peer_account)
             .map_err(end_friendship_error)?
             .is_empty()
@@ -536,6 +533,8 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .app
             .current_manifest_authority(account_id)
             .map_err(|error| end_friendship_error(error.into()))?;
+        #[cfg(test)]
+        crate::relationship_publication_settlement::run_between_reads_hook();
         self.app
             .friend_authoring()
             .end_friendship(
