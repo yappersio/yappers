@@ -1,7 +1,6 @@
 //! The incoming tip's budget tests (schema 98, ADR 0056 rules 1 and 6): a read marker decodes a
 //! constant number of rows however much sibling history the conversation holds, a mark of an
-//! older message still computes the exact watermark, a clear keeps the tip exact, and an
-//! upgrade to schema 98 decodes no record at open.
+//! older message still computes the exact watermark, and a clear keeps the tip exact.
 
 use super::super::{CopiedArchiveMessage, MessageArchiveInsertOutcome, keys::conversation_key};
 use super::*;

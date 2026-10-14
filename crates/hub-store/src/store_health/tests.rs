@@ -181,7 +181,7 @@ fn a_cancelled_deferred_pass_stops_and_is_not_done() {
 /// 10,000 pins): the store opens, its checks pass, and over budget only the
 /// least recently used copies of other people's files are released.
 #[test]
-fn a_store_past_the_old_count_caps_opens_and_evicts_only_the_cache() {
+fn a_store_past_ten_thousand_pins_opens_and_evicts_only_the_cache() {
     const OWN: u32 = 10_001;
     const COPIES: u32 = 2_300;
     const OWN_BYTES: u64 = 10;

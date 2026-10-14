@@ -51,7 +51,7 @@ fn insert_files(
 }
 
 #[test]
-fn archive_keeps_every_message_past_the_old_caps() {
+fn archive_keeps_every_message_with_no_count_cap() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     let device = test_device(170);
