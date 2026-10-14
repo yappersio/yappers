@@ -105,7 +105,6 @@ pub mod room_scoped_writer;
 pub mod room_scoped_writer_transition;
 pub mod room_target_join;
 pub mod sender_authority;
-pub mod space_attachment_grant;
 pub mod space_blob_get;
 pub mod sparse_merkle;
 pub mod stream;
