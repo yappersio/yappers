@@ -430,7 +430,7 @@ async fn client_reads_complete_refresh_and_binds_authenticated_peer() {
 }
 
 #[tokio::test]
-async fn manifest_refresh_delayed_pages_outlive_scaled_legacy_deadline() {
+async fn manifest_refresh_delayed_pages_outlive_the_fixed_frame_deadline() {
     let server_key = SecretKey::from_bytes(&[71; 32]);
     let client_key = SecretKey::from_bytes(&[72; 32]);
     let (request, pages) = fixture(endpoint_id(&client_key), endpoint_id(&server_key));
@@ -464,7 +464,7 @@ async fn manifest_refresh_delayed_pages_outlive_scaled_legacy_deadline() {
         .bind()
         .await
         .unwrap();
-    let legacy_ceiling = Duration::from_millis(60);
+    let fixed_frame_ceiling = Duration::from_millis(60);
     let policy = AuthorityExchangePolicy::new(
         128 * 1024 * 1024,
         Duration::from_millis(100),
@@ -477,7 +477,7 @@ async fn manifest_refresh_delayed_pages_outlive_scaled_legacy_deadline() {
         .fetch(&client, router.endpoint().addr(), &request)
         .await
         .unwrap();
-    assert!(started.elapsed() > legacy_ceiling);
+    assert!(started.elapsed() > fixed_frame_ceiling);
     assert_eq!(received.pages(), pages);
 
     client.close().await;

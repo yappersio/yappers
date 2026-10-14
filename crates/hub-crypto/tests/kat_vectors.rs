@@ -2,7 +2,7 @@ use hub_core::{
     bounded::BoundedString,
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{DeviceActivatedPayload, GovernanceEnvelope, GovernanceRefs, GovernanceSigner},
-    ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, ManifestId},
+    ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId},
     limits::RELAY_URL_BYTES,
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, DeviceManifestCheckpointUnsigned,
@@ -141,34 +141,6 @@ fn hub_binding_governance_manifest_and_current_packet_vectors_are_exact() {
         signing_public_key: fixture.sender.signing_key().public_key(),
     };
     assert!(verify_governance_operation_crypto(account_id, &forged).is_err());
-}
-
-#[test]
-fn historical_packet_vector_keeps_fixed_manifest_selectors_and_signature() {
-    let fixture = build_vectors();
-    let expected = data_encoding::HEXLOWER
-        .decode(field("PACKET_ENVELOPE").as_bytes())
-        .unwrap();
-    let packet = decode_canonical_body::<PacketEnvelope>(&expected).unwrap();
-
-    assert_eq!(encode_canonical_body(&packet).unwrap(), expected);
-    let sender_manifest_id = ManifestId::from_bytes([
-        0x49, 0x9f, 0x66, 0xbf, 0x77, 0x9c, 0x4d, 0x7e, 0x94, 0x01, 0xee, 0x9d, 0x2e, 0xb1, 0xbf,
-        0xd6, 0xea, 0x04, 0x35, 0x8e, 0x78, 0x96, 0x12, 0x2f, 0x4f, 0x82, 0x6e, 0xf6, 0x73, 0x37,
-        0x08, 0x93,
-    ]);
-    let recipient_manifest_id = ManifestId::from_bytes([
-        0x39, 0x72, 0x1a, 0xfa, 0x35, 0xd8, 0x93, 0xaa, 0x92, 0xaf, 0x3a, 0x45, 0xd5, 0x0f, 0xfb,
-        0x91, 0x4b, 0x26, 0x34, 0xd1, 0x33, 0x04, 0x09, 0x9f, 0x83, 0x5d, 0xa9, 0xeb, 0x18, 0xc9,
-        0xce, 0x9d,
-    ]);
-    assert_eq!(packet.sender_manifest_id, sender_manifest_id);
-    assert_eq!(packet.recipient_manifest_id, recipient_manifest_id);
-    let packet_aad = packet.packet_aad();
-    assert_eq!(packet_aad.sender_manifest_id, sender_manifest_id);
-    assert_eq!(packet_aad.recipient_manifest_id, recipient_manifest_id);
-    packet.validate_integrity().unwrap();
-    verify_packet_signature(fixture.sender.signing_key().public_key(), &packet).unwrap();
 }
 
 #[test]

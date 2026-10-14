@@ -3012,4 +3012,4 @@ mod tests {
 }
 
 #[cfg(test)]
-pub(crate) mod c20_regression_tests;
+pub(crate) mod sibling_failover_tests;

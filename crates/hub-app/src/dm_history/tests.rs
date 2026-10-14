@@ -1909,8 +1909,7 @@ async fn send_unknown_history_page(
 }
 
 #[tokio::test]
-async fn real_unknown_history_page_parks_exact_sealed_bytes_then_restart_replays_legacy_known_kind()
-{
+async fn unknown_history_page_parks_sealed_bytes_and_replays_once_its_kind_is_known() {
     use hub_core::{
         bounded::BoundedBytes,
         dm_history::{DecodedDmHistoryEntry, DmHistoryEntry, DmHistoryEntryKind},

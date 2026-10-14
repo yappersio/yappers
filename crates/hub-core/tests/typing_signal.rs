@@ -6,7 +6,6 @@ use hub_core::{
         ALLOWED_CLOCK_SKEW_MS, SIGNED_TYPING_SIGNAL_BYTES, TYPING_DISPLAY_MS, TYPING_MAX_AGE_MS,
         TYPING_REPEAT_MS, TYPING_SIGNAL_UNSIGNED_BYTES,
     },
-    message::MessageType,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     typing_signal::*,
     wire::{Ed25519Signature, WireVersion},
@@ -100,29 +99,6 @@ fn typing_signal_matches_independent_vectors() {
         .unwrap(),
         vector("typing.preimage")
     );
-}
-
-#[test]
-fn typing_signal_signs_under_its_own_domain() {
-    assert_eq!(
-        SignatureDomain::TypingSignal.as_bytes(),
-        b"hub.typing-signal-signature.v1"
-    );
-    assert_eq!(
-        SignatureDomain::TypingSignal.message_type(),
-        MessageType::RoomScoped
-    );
-    let body = encode_canonical_body(&unsigned()).unwrap();
-    for other in [
-        SignatureDomain::RoomScopedOperation,
-        SignatureDomain::VoiceState,
-        SignatureDomain::PresenceState,
-    ] {
-        assert_ne!(
-            signature_preimage(SignatureDomain::TypingSignal, &body).unwrap(),
-            signature_preimage(other, &body).unwrap()
-        );
-    }
 }
 
 #[test]

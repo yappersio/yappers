@@ -2208,7 +2208,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn retired_policy_work_charges_bytes_before_its_first_poll_denies_it() {
+    async fn cancelled_policy_work_charges_bytes_before_its_first_poll_denies_it() {
         let fixture = setup_scoped_attachment_fixture().await;
         change_policy(&fixture, |policy| policy.max_upload_bytes_per_second = 10);
         let (_tx, rx) = live_signals();

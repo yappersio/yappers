@@ -162,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_code_and_non_ascii_are_rejected() {
+    fn a_friend_code_and_non_ascii_input_are_not_invites() {
         assert_eq!(
             FriendInvite::parse("hub1-yret-nret-nret-nret-nret-nret-nre1-1da"),
             Err(FriendInviteError::InvalidPrefix)

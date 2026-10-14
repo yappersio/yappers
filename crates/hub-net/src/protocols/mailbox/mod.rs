@@ -2318,7 +2318,7 @@ mod resolver_governance_tests {
     }
 
     #[tokio::test]
-    async fn outcome_response_can_start_after_legacy_one_second_header_window() {
+    async fn outcome_response_may_start_after_more_than_one_second() {
         let (request, card, pages) = fixture();
         let (router, client) = delayed_mailbox_endpoints(74, 75).await;
         let outcome = MailboxClient::new()
@@ -2433,7 +2433,7 @@ mod resolver_governance_tests {
     }
 
     #[tokio::test]
-    async fn fetch_response_can_start_after_legacy_one_second_header_window() {
+    async fn fetch_response_may_start_after_more_than_one_second() {
         let (router, client) = delayed_mailbox_endpoints(76, 77).await;
         let response = MailboxClient::new()
             .fetch(&client, router.endpoint().addr(), &fetch_request())

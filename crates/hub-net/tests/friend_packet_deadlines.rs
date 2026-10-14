@@ -355,7 +355,7 @@ async fn endpoints(
 }
 
 #[tokio::test]
-async fn paged_request_and_receipt_outlive_scaled_legacy_deadline() {
+async fn paged_request_and_receipt_outlive_the_fixed_frame_deadline() {
     let sender = AccountFixture::with_operation_count(61, PAGED_OPERATIONS);
     let receiver = AccountFixture::with_operation_count(62, PAGED_OPERATIONS);
     let (packet, packet_plan, response_body, response_plan) =
@@ -411,12 +411,12 @@ async fn friend_packet_handler_accepts_delayed_paged_request_and_returns_paged_r
     let receiver = AccountFixture::with_operation_count(66, PAGED_OPERATIONS);
     let (packet, packet_plan, response_body, response_plan) =
         proofless_exchange(&sender, &receiver);
-    let legacy_ceiling = Duration::from_millis(60);
+    let fixed_frame_ceiling = Duration::from_millis(60);
     let page_delay = Duration::from_millis(40);
     let policy = AuthorityExchangePolicy::new(
         AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND,
         Duration::from_millis(100),
-        legacy_ceiling,
+        fixed_frame_ceiling,
         Duration::from_secs(5),
     )
     .unwrap();
@@ -453,7 +453,7 @@ async fn friend_packet_handler_accepts_delayed_paged_request_and_returns_paged_r
             read_wire_body(stream.recv_mut(), IO_TIMEOUT).await.unwrap();
     }
     stream.require_response_end(IO_TIMEOUT).await.unwrap();
-    assert!(started.elapsed() > legacy_ceiling);
+    assert!(started.elapsed() > fixed_frame_ceiling);
     assert_eq!(receipt_body, response_body);
     connection.close(0u8.into(), b"deadline test complete");
     client.close().await;
@@ -540,7 +540,7 @@ async fn stalled_receipt_body_fails_at_frame_deadline() {
     router.shutdown().await.unwrap();
 }
 #[tokio::test]
-async fn small_inline_friend_packet_behavior_is_unchanged() {
+async fn small_inline_friend_packet_round_trips_on_default_deadlines() {
     let sender = AccountFixture::new(91);
     let receiver = AccountFixture::new(92);
     let (packet, packet_plan) = packet_body(&sender, &receiver, true);

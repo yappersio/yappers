@@ -11,7 +11,9 @@ use hub_core::governance::{GovernanceEnvelope, GovernanceRefs};
 use hub_net::IrohSecretKey;
 
 use super::*;
-use crate::account_network_runtime::c20_regression_tests::{Identity, Seeded, accept_pair, clock};
+use crate::account_network_runtime::sibling_failover_tests::{
+    Identity, Seeded, accept_pair, clock,
+};
 
 /// A refresh that counts its calls: the local one rebuilds the callee's own
 /// authority and view as the app's does, the peer one runs `on_peer`, which

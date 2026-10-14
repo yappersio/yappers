@@ -8,7 +8,7 @@ use hub_core::{
         FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestBody, FriendRequestPayload,
     },
     hub_card::HubCardUnsigned,
-    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId},
+    ids::{DeliveryId, FriendRequestId, IrohEndpointId},
     manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
     relationship::{
         RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
@@ -30,14 +30,6 @@ use hub_crypto::{PacketMetadata, encrypt_packet};
 use hub_net::FriendControlBody;
 
 use super::{LocalAccount, PatternEntropy, SECOND_MNEMONIC, support};
-
-#[allow(dead_code)]
-pub async fn establish_accepted_peer(app: &Arc<HubApp>, local: &LocalAccount) -> AccountId {
-    establish_accepted_peer_account(app, local)
-        .await
-        .root
-        .account_id()
-}
 
 pub(super) async fn establish_accepted_peer_account(
     app: &Arc<HubApp>,

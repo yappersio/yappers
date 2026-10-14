@@ -816,7 +816,7 @@ async fn catalog_client_reads_terminal_page_over_alpn() {
 }
 
 #[tokio::test]
-async fn catalog_delayed_pages_outlive_scaled_legacy_deadline() {
+async fn catalog_delayed_pages_outlive_the_fixed_frame_deadline() {
     let server_key = SecretKey::from_bytes(&[111; 32]);
     let client_key = SecretKey::from_bytes(&[112; 32]);
     let request = request(&client_key, &server_key, 113);
@@ -847,7 +847,7 @@ async fn catalog_delayed_pages_outlive_scaled_legacy_deadline() {
         .bind()
         .await
         .unwrap();
-    let legacy_ceiling = Duration::from_millis(60);
+    let fixed_frame_ceiling = Duration::from_millis(60);
     let policy = AuthorityExchangePolicy::new(
         128 * 1024 * 1024,
         Duration::from_millis(100),
@@ -866,7 +866,7 @@ async fn catalog_delayed_pages_outlive_scaled_legacy_deadline() {
         )
         .await
         .unwrap();
-    assert!(started.elapsed() > legacy_ceiling);
+    assert!(started.elapsed() > fixed_frame_ceiling);
     assert_eq!(received, pages);
 
     client.close().await;
@@ -1057,7 +1057,7 @@ async fn catalog_stalled_header_and_body_fail_promptly() {
 }
 
 #[tokio::test]
-async fn peer_governance_delayed_pages_outlive_scaled_legacy_deadline() {
+async fn peer_governance_delayed_pages_outlive_the_fixed_frame_deadline() {
     let server_key = SecretKey::from_bytes(&[121; 32]);
     let client_key = SecretKey::from_bytes(&[122; 32]);
     let request = peer_governance_request(&client_key, &server_key, 123);
@@ -1088,7 +1088,7 @@ async fn peer_governance_delayed_pages_outlive_scaled_legacy_deadline() {
         .bind()
         .await
         .unwrap();
-    let legacy_ceiling = Duration::from_millis(60);
+    let fixed_frame_ceiling = Duration::from_millis(60);
     let policy = AuthorityExchangePolicy::new(
         128 * 1024 * 1024,
         Duration::from_millis(100),
@@ -1107,7 +1107,7 @@ async fn peer_governance_delayed_pages_outlive_scaled_legacy_deadline() {
         )
         .await
         .unwrap();
-    assert!(started.elapsed() > legacy_ceiling);
+    assert!(started.elapsed() > fixed_frame_ceiling);
     assert_eq!(received, pages);
 
     client.close().await;

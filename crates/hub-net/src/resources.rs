@@ -1730,7 +1730,7 @@ mod authority_transfer_tests {
     }
 
     #[test]
-    fn inline_authority_keeps_legacy_short_deadlines() {
+    fn inline_authority_uses_the_protocol_connection_timeout() {
         let inline = authority(1, 1, true);
         assert_eq!(
             manifest_authority_exchange_timeout(

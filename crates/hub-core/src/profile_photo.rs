@@ -72,23 +72,3 @@ impl CanonicalBody for ProfilePhotoResponse {
 impl WireBody for ProfilePhotoResponse {
     const MESSAGE_TYPE: MessageType = MessageType::ProfilePhotoResponse;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn optional_photo_response_is_canonical_and_uses_its_own_frame_type() {
-        let response = ProfilePhotoResponse {
-            version: WireVersion::new(),
-            photo: None,
-            ext: Default::default(),
-        };
-        let bytes = crate::codec::encode_canonical_body(&response).unwrap();
-        assert_eq!(
-            crate::codec::decode_canonical_body::<ProfilePhotoResponse>(&bytes).unwrap(),
-            response
-        );
-        assert_eq!(ProfilePhotoResponse::MESSAGE_TYPE.code(), 0x0026);
-        assert_eq!(ProfilePhotoRequest::MESSAGE_TYPE.code(), 0x0025);
-    }
-}

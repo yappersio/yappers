@@ -222,9 +222,9 @@ fn owner_creates_space_with_history_and_invites(
 }
 
 #[tokio::test(start_paused = true)]
-async fn invitee_joins_over_session_and_receives_history() {
-    let owner = TestAccount::create("s11b2-owner-1").await;
-    let member = TestAccount::create("s11b2-member-1").await;
+async fn joined_member_continues_in_the_same_session() {
+    let owner = TestAccount::create("s11b2-owner-2").await;
+    let member = TestAccount::create("s11b2-member-2").await;
     let member_account = member.account_id();
 
     let (room_id, channel_id, ticket) =
@@ -274,71 +274,13 @@ async fn invitee_joins_over_session_and_receives_history() {
         wait_for(|| has_message_text(&member, room_id, channel_id, "before you joined")),
     )
     .await
-    .expect("member converged on the owner's pre-existing history within 30 virtual seconds");
-
+    .expect("member converged on pre-existing history within 30 virtual seconds");
     let member_state =
         governance::state(&member.app, room_id).expect("member reads its own Space's governance");
     assert!(
         member_state.is_member(member_account),
         "member's own store must consider it a Space member after joining"
     );
-
-    let _ = member_handle.stop().await;
-    let _ = owner_handle.stop().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn joined_member_continues_in_the_same_session() {
-    let owner = TestAccount::create("s11b2-owner-2").await;
-    let member = TestAccount::create("s11b2-member-2").await;
-    let member_account = member.account_id();
-
-    let (room_id, channel_id, ticket) =
-        owner_creates_space_with_history_and_invites(&owner, member_account, 1_000);
-
-    let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) =
-        dial_between(&network, member.endpoint_id(), owner.endpoint_id()).await;
-    let (init, acc) = tokio::join!(
-        scoped_session_initiate(
-            &member.app,
-            dialer_link.clone(),
-            room_id,
-            member.device(),
-            2_000
-        ),
-        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
-    );
-    let member_session = init.expect("member initiates the handshake");
-    let owner_session = acc.expect("owner accepts the handshake");
-
-    let (member_result, owner_result) = tokio::join!(
-        join::establish_and_join_scoped_session(
-            Arc::clone(&member.app),
-            dialer_link,
-            member_session,
-            Arc::clone(&member.device),
-            Some(&ticket),
-            2_100,
-        ),
-        join::establish_and_join_scoped_session(
-            Arc::clone(&owner.app),
-            acceptor_link,
-            owner_session,
-            Arc::clone(&owner.device),
-            None,
-            2_100,
-        ),
-    );
-    let member_handle = member_result.expect("member joins over the session");
-    let owner_handle = owner_result.expect("owner admits the join");
-
-    tokio::time::timeout(
-        Duration::from_secs(30),
-        wait_for(|| has_message_text(&member, room_id, channel_id, "before you joined")),
-    )
-    .await
-    .expect("member converged on pre-existing history within 30 virtual seconds");
 
     // A live message sent *after* the join, over the exact same session
     // (no reconnect anywhere in this test): must arrive through the same

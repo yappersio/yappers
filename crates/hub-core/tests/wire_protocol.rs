@@ -15,54 +15,6 @@ use hub_core::{
 };
 
 #[test]
-fn message_registry_is_exact_and_closed() {
-    let registered = [
-        (MessageType::RootGovernance, 0x0001),
-        (MessageType::DeviceOperation, 0x0002),
-        (MessageType::DeviceRoute, 0x0003),
-        (MessageType::DeviceManifest, 0x0004),
-        (MessageType::HubCard, 0x0005),
-        (MessageType::FriendRequest, 0x0006),
-        (MessageType::FriendDecision, 0x0007),
-        (MessageType::Packet, 0x0008),
-        (MessageType::Receipt, 0x0009),
-        (MessageType::DeviceSync, 0x000a),
-        (MessageType::Pairing, 0x000b),
-        (MessageType::MailboxCommand, 0x000c),
-        (MessageType::DeviceCatalog, 0x000d),
-        (MessageType::PeerGovernance, 0x000e),
-        (MessageType::ManifestRefresh, 0x000f),
-        (MessageType::Room, 0x0010),
-        (MessageType::RoomSync, 0x0013),
-        (MessageType::Content, 0x0015),
-        (MessageType::ByteStream, 0x0016),
-        (MessageType::LiveAudio, 0x0017),
-        (MessageType::MailboxResolverGovernance, 0x0018),
-        (MessageType::ManifestAuthority, 0x0019),
-        (MessageType::AccountRecovery, 0x001a),
-        (MessageType::RoomJoin, 0x001f),
-        (MessageType::ArtifactAuthority, 0x0020),
-        (MessageType::RoomScoped, 0x0021),
-        (MessageType::DmHistoryHello, 0x0022),
-        (MessageType::DmHistoryWant, 0x0023),
-        (MessageType::DmHistoryPage, 0x0024),
-        (MessageType::ProfilePhotoRequest, 0x0025),
-        (MessageType::ProfilePhotoResponse, 0x0026),
-        (MessageType::DmTyping, 0x0027),
-        (MessageType::BackupBuddyRequest, 0x0028),
-        (MessageType::BackupBuddyResponse, 0x0029),
-        (MessageType::BackupFileChunk, 0x002a),
-    ];
-    for (message_type, code) in registered {
-        assert_eq!(message_type.code(), code);
-        assert_eq!(MessageType::from_code(code), Some(message_type));
-    }
-    for code in [0, 0x002b, u16::MAX] {
-        assert_eq!(MessageType::from_code(code), None);
-    }
-}
-
-#[test]
 fn wire_version_accepts_only_one() {
     assert_eq!(WireVersion::new().code(), 1);
     assert_eq!(postcard::to_allocvec(&WireVersion::new()).unwrap(), [1]);

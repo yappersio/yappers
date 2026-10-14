@@ -3316,12 +3316,11 @@ fn forked_old_invite_stays_valid() {
     assert_eq!(evaluator.membership(MEMBER), Some(joined));
 }
 
-/// Regression B2 of the r4 check (erratum E2): a revoked device's fork is
-/// cut exactly as today -- the loss keeps only what its causal past holds,
-/// whatever sequence the fork claims -- what the device signs after the
+/// A revoked device's fork is cut: the loss keeps only what its causal past
+/// holds, whatever sequence the fork claims -- what the device signs after the
 /// loss is cut, and a record skipping positions of its chain is rejected.
 #[test]
-fn revoked_device_fork_and_gap_are_cut_as_today() {
+fn revoked_device_fork_and_chain_gap_are_cut() {
     let cast = cast();
     let mut story = Story::new(&cast, 22, member_bits());
     let (member, _) = join_both(&mut story);
@@ -3782,8 +3781,8 @@ fn device_loss_does_not_rest_on_the_acceptance_it_cuts() {
     }
 }
 
-/// T54: compare the production judgment with the independent fold oracle.
-fn assert_t54_verdict(
+/// Compares the production judgment with the independent fold oracle.
+fn assert_verdict_matches_fold(
     evaluator: &GovernanceEvaluator,
     state: &ScopedSpaceState,
     operation: RoomOperationId,
@@ -3798,12 +3797,12 @@ fn assert_t54_verdict(
         GovernanceVerdict::Reject(GovernanceRejectReason::Rule(reason)) => {
             assert_eq!(state.rejection_reason(operation), Some(&reason));
         }
-        _ => panic!("unexpected T54 fixture verdict"),
+        _ => panic!("unexpected fixture verdict"),
     }
 }
 
 #[test]
-fn t54_owner_and_admin_roles_survive_admin_demotion() {
+fn owner_and_admin_roles_survive_admin_demotion() {
     let cast = cast();
     let mut story = Story::new(&cast, 540, member_bits());
     let (member, third) = join_both(&mut story);
@@ -3820,7 +3819,7 @@ fn t54_owner_and_admin_roles_survive_admin_demotion() {
     let evaluator = assert_order_independent(&story, 540);
     let state = fold(&story);
     for operation in [role, owner_role, appointment, admin_role, removal] {
-        assert_t54_verdict(&evaluator, &state, operation, GovernanceVerdict::Effective);
+        assert_verdict_matches_fold(&evaluator, &state, operation, GovernanceVerdict::Effective);
     }
     assert_eq!(
         evaluator.state().member_roles(OWNER),
@@ -3845,7 +3844,7 @@ fn t54_owner_and_admin_roles_survive_admin_demotion() {
 }
 
 #[test]
-fn t54_role_subject_hierarchy_uses_admin_class_not_a_full_mask() {
+fn role_subject_hierarchy_uses_admin_class_not_a_full_mask() {
     let cast = cast();
     let mut story = Story::new(&cast, 541, member_bits());
     let (member, third) = join_both(&mut story);
@@ -3877,7 +3876,7 @@ fn t54_role_subject_hierarchy_uses_admin_class_not_a_full_mask() {
         admin_assigns_owner,
         admin_removes_owner,
     ] {
-        assert_t54_verdict(
+        assert_verdict_matches_fold(
             &evaluator,
             &state,
             operation,
@@ -3889,7 +3888,7 @@ fn t54_role_subject_hierarchy_uses_admin_class_not_a_full_mask() {
         admin_removes_admin,
         owner_removes_owner,
     ] {
-        assert_t54_verdict(&evaluator, &state, operation, GovernanceVerdict::Effective);
+        assert_verdict_matches_fold(&evaluator, &state, operation, GovernanceVerdict::Effective);
     }
     // A malicious full-mask manager cannot hide the target's known Admin
     // class by dropping an optional read from an otherwise valid header.
@@ -3926,7 +3925,7 @@ fn t54_role_subject_hierarchy_uses_admin_class_not_a_full_mask() {
 }
 
 #[test]
-fn t54_self_assignment_and_held_role_update_use_only_current_held_bits() {
+fn self_assignment_and_held_role_update_use_only_current_held_bits() {
     let cast = cast();
     let mut story = Story::new(&cast, 542, member_bits());
     let (member, third) = join_both(&mut story);
@@ -3963,7 +3962,7 @@ fn t54_self_assignment_and_held_role_update_use_only_current_held_bits() {
     let evaluator = assert_order_independent(&story, 542);
     let state = fold(&story);
     for operation in [self_assignment, within_update] {
-        assert_t54_verdict(&evaluator, &state, operation, GovernanceVerdict::Effective);
+        assert_verdict_matches_fold(&evaluator, &state, operation, GovernanceVerdict::Effective);
     }
     for (operation, label) in [
         (beyond_update, "beyond update"),
@@ -3974,14 +3973,14 @@ fn t54_self_assignment_and_held_role_update_use_only_current_held_bits() {
             no_effect(ScopedRejectReason::RoleGrantExceedsAuthor),
             "{label}"
         );
-        assert_t54_verdict(
+        assert_verdict_matches_fold(
             &evaluator,
             &state,
             operation,
             no_effect(ScopedRejectReason::RoleGrantExceedsAuthor),
         );
     }
-    assert_t54_verdict(
+    assert_verdict_matches_fold(
         &evaluator,
         &state,
         no_management,
@@ -3992,7 +3991,7 @@ fn t54_self_assignment_and_held_role_update_use_only_current_held_bits() {
 }
 
 #[test]
-fn t54_concurrent_revocation_cuts_self_assignment_and_held_role_update() {
+fn concurrent_revocation_cuts_self_assignment_and_held_role_update() {
     let cast = cast();
     for update in [false, true] {
         let seed = 543 + u64::from(update);
@@ -4019,8 +4018,8 @@ fn t54_concurrent_revocation_cuts_self_assignment_and_held_role_update() {
         let removal = story.unassign(1, source, vec![target]);
         let evaluator = assert_order_independent(&story, seed);
         let state = fold(&story);
-        assert_t54_verdict(&evaluator, &state, removal, GovernanceVerdict::Effective);
-        assert_t54_verdict(
+        assert_verdict_matches_fold(&evaluator, &state, removal, GovernanceVerdict::Effective);
+        assert_verdict_matches_fold(
             &evaluator,
             &state,
             use_of_bit,
@@ -4043,7 +4042,7 @@ fn t54_concurrent_revocation_cuts_self_assignment_and_held_role_update() {
 }
 
 #[test]
-fn t54_concurrent_admin_removal_cuts_class_even_when_role_keeps_every_bit() {
+fn concurrent_admin_removal_cuts_class_even_when_role_keeps_every_bit() {
     let cast = cast();
     let mut story = Story::new(&cast, 545, member_bits());
     let (member, third) = join_both(&mut story);
@@ -4056,8 +4055,8 @@ fn t54_concurrent_admin_removal_cuts_class_even_when_role_keeps_every_bit() {
     let removal = story.remove_admin(1, issuer_admin, vec![role]);
     let evaluator = assert_order_independent(&story, 545);
     let state = fold(&story);
-    assert_t54_verdict(&evaluator, &state, removal, GovernanceVerdict::Effective);
-    assert_t54_verdict(
+    assert_verdict_matches_fold(&evaluator, &state, removal, GovernanceVerdict::Effective);
+    assert_verdict_matches_fold(
         &evaluator,
         &state,
         assignment,
@@ -4071,7 +4070,7 @@ fn t54_concurrent_admin_removal_cuts_class_even_when_role_keeps_every_bit() {
 }
 
 #[test]
-fn t54_legacy_unassignment_without_owner_read_is_valid_and_protects_transferred_owner() {
+fn unassignment_without_owner_read_is_valid_and_protects_transferred_owner() {
     let cast = cast();
     for transferred in [false, true] {
         let seed = 546 + u64::from(transferred);
@@ -4108,7 +4107,7 @@ fn t54_legacy_unassignment_without_owner_read_is_valid_and_protects_transferred_
         assert_eq!(verdict(&evaluator, unassignment), expected);
         inputs.reverse();
         assert_eq!(verdict(&evaluate(&inputs), unassignment), expected);
-        assert_t54_verdict(&evaluator, &fold(&story), unassignment, expected);
+        assert_verdict_matches_fold(&evaluator, &fold(&story), unassignment, expected);
     }
 }
 
@@ -5939,8 +5938,7 @@ fn channel_line_is_judged_at_the_anchor() {
     );
 }
 
-// Pending MC2 behavior contracts, preserved until the causal invite-race and legacy-pruned-past decisions are authoritative.
-// Reinsert these blocks into governance/tests.rs; their Story/cast helpers remain there.
+// Member cap: joins past the cap have no effect, in any delivery order.
 
 fn evaluate_with_member_cap(inputs: &[GovernanceInput], cap: usize) -> GovernanceEvaluator {
     let room = inputs[0].operation.unsigned.id_body.scope.room_id;
@@ -6141,10 +6139,10 @@ fn the_3001st_join_has_no_effect_at_the_real_cap() {
 }
 #[path = "join_link_tests.rs"]
 mod join_link_tests;
-#[path = "member_cap_followup_tests.rs"]
-mod member_cap_followup_tests;
-#[path = "member_cap_legacy_tests.rs"]
-mod member_cap_legacy_tests;
+#[path = "member_cap_convergence_tests.rs"]
+mod member_cap_convergence_tests;
+#[path = "member_cap_uncounted_stub_tests.rs"]
+mod member_cap_uncounted_stub_tests;
 
 #[test]
 fn no_checkpoint_member_queries_only_union_changed_account_paths() {
@@ -7447,20 +7445,20 @@ fn purge_of_the_owner_or_of_an_admin_by_an_admin_has_no_effect() {
     let by_admin = purge_record(&mut story, 2, THIRD, vec![by_owner]);
     let evaluator = assert_order_independent(&story, 451);
     let state = fold(&story);
-    assert_t54_verdict(
+    assert_verdict_matches_fold(
         &evaluator,
         &state,
         of_owner,
         no_effect(ScopedRejectReason::OwnerCannotBePurged),
     );
-    assert_t54_verdict(
+    assert_verdict_matches_fold(
         &evaluator,
         &state,
         of_admin,
         no_effect(ScopedRejectReason::PrivilegedSubject),
     );
-    assert_t54_verdict(&evaluator, &state, by_owner, GovernanceVerdict::Effective);
-    assert_t54_verdict(&evaluator, &state, by_admin, GovernanceVerdict::Effective);
+    assert_verdict_matches_fold(&evaluator, &state, by_owner, GovernanceVerdict::Effective);
+    assert_verdict_matches_fold(&evaluator, &state, by_admin, GovernanceVerdict::Effective);
     let governance = evaluator.state();
     let moderation = governance.moderation();
     assert!(moderation.purges_of(OWNER).is_empty());
@@ -7519,26 +7517,26 @@ fn moderation_records_need_their_permissions() {
     let evaluator = assert_order_independent(&story, 452);
     let state = fold(&story);
     let rejected = |reason| GovernanceVerdict::Reject(GovernanceRejectReason::Rule(reason));
-    assert_t54_verdict(
+    assert_verdict_matches_fold(
         &evaluator,
         &state,
         denied_purge,
         rejected(ScopedRejectReason::PurgePermissionDenied),
     );
-    assert_t54_verdict(
+    assert_verdict_matches_fold(
         &evaluator,
         &state,
         denied_wait,
         rejected(ScopedRejectReason::NewMemberWaitPermissionDenied),
     );
-    assert_t54_verdict(
+    assert_verdict_matches_fold(
         &evaluator,
         &state,
         denied_prune,
         rejected(ScopedRejectReason::PrunePermissionDenied),
     );
     for effective in [owner_wait, owner_slow, owner_prune] {
-        assert_t54_verdict(&evaluator, &state, effective, GovernanceVerdict::Effective);
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
     }
     let governance = evaluator.state();
     let moderation = governance.moderation();

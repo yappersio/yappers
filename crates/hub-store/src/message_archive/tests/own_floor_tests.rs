@@ -13,7 +13,7 @@ fn raw_cursor(store: &Store, account: AccountId, peer: AccountId) -> Option<u64>
 }
 
 #[test]
-fn own_query_floor_reads_exact_prefix_without_writing_an_old_reader_invalid_outgoing_cursor() {
+fn own_query_floor_reads_exact_prefix_without_writing_the_outgoing_cursor() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     let device = test_device(120);

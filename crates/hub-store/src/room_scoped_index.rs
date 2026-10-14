@@ -2400,8 +2400,7 @@ mod tests {
     }
 
     #[test]
-    fn bounded_upgrade_range_refuses_oversized_rows_and_cumulative_pages_without_consuming_cursor()
-    {
+    fn bounded_index_range_refuses_oversized_rows_and_cumulative_pages_without_consuming_cursor() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let room = RoomId::from_bytes([0x6f; 32]);

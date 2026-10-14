@@ -152,17 +152,10 @@ fn remembered_waits_stay_bounded() {
 }
 
 #[test]
-fn an_unreadable_old_or_stretched_wait_file_is_tolerated() {
+fn an_unreadable_torn_or_stretched_wait_file_is_tolerated() {
     let now_ms = 50_000_000;
     assert_eq!(
         ProbeSchedule::decode(b"not a schedule", now_ms),
-        ProbeSchedule::default()
-    );
-    let mut version_one = b"HUBFRP1\0".to_vec();
-    version_one.extend_from_slice(peer(3).as_bytes());
-    version_one.extend_from_slice(&(now_ms + 1).to_be_bytes());
-    assert_eq!(
-        ProbeSchedule::decode(&version_one, now_ms),
         ProbeSchedule::default()
     );
     let mut stretched = PROBES_MAGIC.to_vec();

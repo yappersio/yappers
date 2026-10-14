@@ -921,9 +921,9 @@ fn presence_request_kind(with_last_seen: bool) -> RoomScopedFrameKind {
 
 // ---- P-PRESENCE-SCALE fixtures. ----
 
-fn scale_vector(name: &str) -> Vec<u8> {
+fn presence_gossip_vector(name: &str) -> Vec<u8> {
     bytes(
-        include_str!("../../../testdata/wire-v1/presence-scale-session-vectors.txt"),
+        include_str!("../../../testdata/wire-v1/presence-gossip-session-vectors.txt"),
         name,
     )
 }
@@ -1026,7 +1026,7 @@ fn mention_notice_kind() -> RoomScopedFrameKind {
 }
 
 /// Every P-PRESENCE-SCALE frame kind with its vector's name.
-fn presence_scale_kinds() -> Vec<(RoomScopedFrameKind, &'static str)> {
+fn presence_gossip_kinds() -> Vec<(RoomScopedFrameKind, &'static str)> {
     vec![
         (presence_push_kind(), "presence_push"),
         (presence_ihave_kind(), "presence_ihave"),
@@ -1291,7 +1291,7 @@ fn frame_round_trips_every_tag() {
     ];
     let kinds = kinds
         .into_iter()
-        .chain(presence_scale_kinds().into_iter().map(|(kind, _)| kind));
+        .chain(presence_gossip_kinds().into_iter().map(|(kind, _)| kind));
     for kind in kinds {
         let value = frame(kind);
         value.validate_shape().unwrap();
@@ -3077,7 +3077,7 @@ fn member_profile_frame_tag_is_thirty_one_and_thirty_two_stays_unknown() {
 
     // 32 named the whole-Space card request, gone with P-PRESENCE-SCALE: a
     // frame of it is unknown, as any tag this build does not know.
-    let mut retired = scale_vector("presence_prune");
+    let mut retired = presence_gossip_vector("presence_prune");
     retired[1] = 32;
     assert!(matches!(
         decode_canonical_body::<RoomScopedFrame>(&retired),
@@ -3207,16 +3207,16 @@ fn member_profile_frames_reject_zero_topics() {
 }
 
 // ---------------------------------------------------------------------------
-// P-PRESENCE-SCALE: presence gossip, paged and named presence, viewing, card
+// Presence gossip, paged and named presence, viewing, card
 // and mention frames.
 // ---------------------------------------------------------------------------
 
 #[test]
-fn presence_scale_frames_match_independent_vectors() {
-    for (kind, name) in presence_scale_kinds() {
+fn presence_gossip_frames_match_independent_vectors() {
+    for (kind, name) in presence_gossip_kinds() {
         let value = frame(kind);
         let encoded = encode_canonical_body(&value).unwrap();
-        assert_eq!(encoded, scale_vector(name), "{name}");
+        assert_eq!(encoded, presence_gossip_vector(name), "{name}");
         assert_eq!(
             decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
             value,
@@ -3233,8 +3233,8 @@ fn presence_scale_frames_match_independent_vectors() {
 }
 
 #[test]
-fn presence_scale_frame_tags_are_thirty_six_to_forty_seven() {
-    let tags: Vec<u8> = presence_scale_kinds()
+fn presence_gossip_frame_tags_are_thirty_six_to_forty_seven() {
+    let tags: Vec<u8> = presence_gossip_kinds()
         .into_iter()
         .map(|(kind, _)| encode_canonical_body(&frame(kind)).unwrap()[1])
         .collect();
@@ -3245,7 +3245,7 @@ fn presence_scale_frame_tags_are_thirty_six_to_forty_seven() {
 }
 
 #[test]
-fn presence_scale_frames_meet_their_exact_bounds() {
+fn presence_gossip_frames_meet_their_exact_bounds() {
     let widest_state = |account: u8| {
         signed_presence_state(PresenceStateUnsigned {
             device_generation: u32::MAX,
@@ -3334,7 +3334,7 @@ fn presence_scale_frames_meet_their_exact_bounds() {
 }
 
 #[test]
-fn presence_scale_frames_need_sorted_unique_nonzero_selectors() {
+fn presence_gossip_frames_need_sorted_unique_nonzero_selectors() {
     for kind in [
         presence_query_kind(Vec::new()),
         member_cards_request_kind(Vec::new()),

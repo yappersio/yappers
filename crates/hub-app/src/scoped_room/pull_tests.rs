@@ -47,9 +47,7 @@ use hub_net::{
     scoped_link::{MemoryStreamWrite, MemoryWriteTap},
     write_frame_generic,
 };
-use hub_store::{
-    LANE_CHAIN_KEY_BYTES, LocalIdentity, RoomScopedAdmissionObject, RoomScopedRoomOrigin,
-};
+use hub_store::{LANE_CHAIN_KEY_BYTES, LocalIdentity, RoomScopedAdmissionObject};
 
 use crate::{HubApp, InitialVaultProtector};
 
@@ -1287,21 +1285,21 @@ async fn cold_pull_of(messages: u64, label: &str) {
     let _ = owner_session.stop().await;
 }
 
-/// Design test 10, debug size: a cold pull of 5,000 messages.
+/// A cold pull of 5,000 messages arrives in bounded windows.
 #[tokio::test(start_paused = true)]
-async fn design_test_10_cold_pull_of_five_thousand_messages() {
+async fn a_cold_pull_of_five_thousand_messages() {
     cold_pull_of(5_000, "s46g-cold-5k").await;
 }
 
-/// Design test 10, release size: a cold pull of 100,000 messages. Run alone,
+/// A cold pull of 100,000 messages, a release-mode measurement. Run alone,
 /// in release mode:
 ///
 /// ```text
-/// cargo test --release -p hub-app --lib -- --ignored --exact --nocapture scoped_room::pull_tests::design_test_10_cold_pull_of_one_hundred_thousand_messages
+/// cargo test --release -p hub-app --lib -- --ignored --exact --nocapture scoped_room::pull_tests::a_cold_pull_of_one_hundred_thousand_messages
 /// ```
 #[tokio::test(start_paused = true)]
 #[ignore = "release-mode measurement; run alone with --ignored"]
-async fn design_test_10_cold_pull_of_one_hundred_thousand_messages() {
+async fn a_cold_pull_of_one_hundred_thousand_messages() {
     cold_pull_of(100_000, "s46g-cold-100k").await;
 }
 
@@ -1354,21 +1352,21 @@ async fn governance_transfer_of(members: usize, label: &str) {
     let _ = owner_session.stop().await;
 }
 
-/// Design test 10's governance transfer, debug size: 24 members.
+/// A newcomer receives a 24-member Space's whole governance in one session.
 #[tokio::test(start_paused = true)]
-async fn design_test_10_governance_transfer_of_a_space() {
+async fn governance_transfer_of_a_24_member_space() {
     governance_transfer_of(24, "s46g-gov-24").await;
 }
 
-/// Design test 10's governance transfer, release size: a 500-member Space.
+/// The same transfer for a 500-member Space, a release-mode measurement.
 /// Run alone, in release mode:
 ///
 /// ```text
-/// cargo test --release -p hub-app --lib -- --ignored --exact --nocapture scoped_room::pull_tests::design_test_10_governance_transfer_of_a_500_member_space
+/// cargo test --release -p hub-app --lib -- --ignored --exact --nocapture scoped_room::pull_tests::governance_transfer_of_a_500_member_space
 /// ```
 #[tokio::test(start_paused = true)]
 #[ignore = "release-mode measurement; run alone with --ignored"]
-async fn design_test_10_governance_transfer_of_a_500_member_space() {
+async fn governance_transfer_of_a_500_member_space() {
     governance_transfer_of(500, "s46g-gov-500").await;
 }
 
@@ -2198,7 +2196,7 @@ async fn a_joined_space_keeps_its_unread_counts_through_a_real_session() {
         .room_scoped_room_origin(room_id)
         .expect("read the origin");
     assert!(
-        origin.is_none_or(|record| record.origin != RoomScopedRoomOrigin::Synced),
+        origin.is_none_or(|record| record.origin != hub_store::RoomScopedRoomOrigin::Synced),
         "an ordinary join is never recorded as Synced"
     );
     assert_eq!(
@@ -2249,7 +2247,7 @@ async fn a_synced_devices_first_pull_bounds_its_badge() {
     sibling
         .app
         .scoped_rooms()
-        .record_space_origin(room_id, RoomScopedRoomOrigin::Synced);
+        .record_space_origin(room_id, hub_store::RoomScopedRoomOrigin::Synced);
     let channel_id = owner
         .app
         .scoped_rooms()
@@ -2284,7 +2282,7 @@ async fn a_synced_devices_first_pull_bounds_its_badge() {
         .expect("an origin is recorded");
     assert_eq!(
         origin.origin,
-        RoomScopedRoomOrigin::Synced,
+        hub_store::RoomScopedRoomOrigin::Synced,
         "the ordinary join must not have overwritten it"
     );
     for index in 0..MESSAGES {
@@ -4228,7 +4226,7 @@ async fn a_refused_history_request_records_no_shared_nonce_cursor_or_phase() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn ranged_history_waits_for_actual_7f_permission_work_without_recording_a_request() {
+async fn ranged_history_waits_for_pending_permission_reconciliation_without_recording_a_request() {
     let owner = TestAccount::create("rh7f-pending-owner").await;
     let member = TestAccount::create("rh7f-pending-member").await;
     let (room, channel) = join_space_with_members(&owner, &[&member], 1000);

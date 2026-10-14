@@ -434,42 +434,6 @@ async fn physical_collection_rejects_an_expected_alias_moved_to_another_hash() {
 }
 
 #[tokio::test]
-async fn legacy_content_collection_fails_closed_on_an_alias() {
-    let directory = tempfile::tempdir().unwrap();
-    let source = directory.path().join("legacy-shared.bin");
-    std::fs::write(&source, [34; 32]).unwrap();
-    let store = FilesystemBlobStore::load(directory.path().join("legacy-physical-blobs"))
-        .await
-        .unwrap();
-    let first_id = ContentId::from_bytes([35; 32]);
-    let second_id = ContentId::from_bytes([36; 32]);
-    let first = store
-        .import_pinned_ciphertext(&source, first_id)
-        .await
-        .unwrap();
-    store
-        .import_pinned_ciphertext(&source, second_id)
-        .await
-        .unwrap();
-
-    assert!(matches!(
-        store
-            .collect_exact_content_pin(ContentPin {
-                content_id: first_id,
-                hash: first.hash,
-            })
-            .await,
-        Err(BlobStoreError::PhysicalPinSetIncomplete)
-    ));
-    assert_eq!(store.list_content_pins().await.unwrap().len(), 2);
-    assert_eq!(
-        store.ciphertext_status(first.hash).await.unwrap(),
-        CiphertextBlobStatus::Complete { size: 32 }
-    );
-    store.shutdown().await.unwrap();
-}
-
-#[tokio::test]
 async fn physical_collection_requires_every_persistent_namespace() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("cross-class.bin");

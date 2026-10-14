@@ -467,7 +467,7 @@ fn flow_control_message_text(index: usize) -> String {
 /// ADR 0055 plan slice S14. Owner creates a Space and a channel, invites a
 /// second account, and the invitee joins over a real Iroh link through the
 /// genuine S11b2 join exchange, receiving the owner's pre-join history
-/// (mirrors `join_tests.rs::invitee_joins_over_session_and_receives_history`
+/// (mirrors `join_tests.rs::joined_member_continues_in_the_same_session`
 /// and `session_runtime_tests.rs`'s own S15 join tests, over real iroh
 /// instead of `MemoryNetwork`). Both accounts then author a message and
 /// both converge on the other's. Finally, the owner pushes
