@@ -21,10 +21,11 @@
 @layer hub.a11y {
   :root[data-mobile-runtime] .hub-scope-button.hub-part-root { min-block-size: 48px; }
   :root[data-mobile-font="large"] .mobile-shell[data-platform="mobile"] .mobile-header {
-    flex-basis: calc(40px * var(--hub-mobile-font-scale, 1.5) + 16px);
-    block-size: calc(40px * var(--hub-mobile-font-scale, 1.5) + 16px);
-    min-block-size: calc(40px * var(--hub-mobile-font-scale, 1.5) + 16px);
-    max-block-size: calc(40px * var(--hub-mobile-font-scale, 1.5) + 16px);
+    /* Grow the text lane while retaining each kit's decorative band. */
+    flex-basis: calc(var(--m-header-h, 56px) + 40px * (var(--hub-mobile-font-scale, 1.5) - 1));
+    block-size: calc(var(--m-header-h, 56px) + 40px * (var(--hub-mobile-font-scale, 1.5) - 1));
+    min-block-size: calc(var(--m-header-h, 56px) + 40px * (var(--hub-mobile-font-scale, 1.5) - 1));
+    max-block-size: calc(var(--m-header-h, 56px) + 40px * (var(--hub-mobile-font-scale, 1.5) - 1));
   }
   :root[data-mobile-font="large"] .mobile-shell[data-platform="mobile"] .mobile-header-title { max-block-size: calc(40px * var(--hub-mobile-font-scale, 1.5) + 4px); }
   :root[data-mobile-font="large"] .mobile-shell[data-platform="mobile"] :is(.mobile-header-primary,.mobile-header-primary > [data-mobile-host],.mobile-channel-identity,.mobile-message-person) {

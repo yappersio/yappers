@@ -13,6 +13,10 @@
     --m-header-h: 64px;
     --m-card-radius: var(--hub-radius-control);
     --m-card-surface: var(--hub-surface-reading-solid);
+    --m-card-ink: var(--hub-text-primary);
+    --m-card-body: var(--hub-text-body);
+    --m-card-secondary: var(--hub-text-secondary);
+    --m-card-meta: var(--hub-text-tertiary);
     --m-tabbar-pad-top: 8px;
     --m-dock-surface: var(--hub-surface-sunken);
     --hub-hit-min: var(--mobile-hit);

@@ -5,6 +5,7 @@ import { definePack } from "../../theme/themePack";
 import { RELAY_MOTION } from "./motionProfile";
 import { RELAY_DARK_PALETTE } from "./palettes";
 import { PreviewArt } from "./PreviewArt";
+import { PhonePreviewArt } from "./PhonePreviewArt";
 
 export const relayPack = definePack({
   id: "relay",
@@ -46,6 +47,7 @@ export const relayPack = definePack({
     };
   },
   previewArt: PreviewArt,
+  phonePreviewArt: PhonePreviewArt,
   mobile: () => import("./mobile").then((module) => module.relayMobileKit),
   // The concept's #voice keeps the session's context column (link map, peers).
   voiceContext: "session",

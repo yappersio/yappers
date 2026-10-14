@@ -20,21 +20,21 @@
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card > article { block-size: auto; min-inline-size: 0; }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-space-link { min-block-size: 64px; }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-identity {
-    min-inline-size: 0; grid-template-columns: auto minmax(0, 1fr); padding: var(--hub-space-2); gap: var(--hub-space-2);
+    min-inline-size: 0; grid-template-columns: auto minmax(0, 1fr) auto; padding: var(--hub-space-2); gap: var(--hub-space-2);
   }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-identity h2 {
     font: var(--mobile-title, var(--hub-type-panel-title)); display: block; -webkit-line-clamp: unset; -webkit-box-orient: unset;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-identity > .hub-part-badges { grid-column: 2; justify-self: start; }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-identity > .hub-part-badges { position: static; grid-column: 3; grid-row: 1; justify-self: end; }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-identity > .hub-part-badges:empty { display: none; }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard:is(.hub-part-facts, .hub-part-activity, .hub-part-mentions-note) { overflow-wrap: anywhere; }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard:is(.hub-part-recent, .hub-part-voice-channels) { flex: 0 0 auto; min-inline-size: 0; }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard:is(.hub-part-recent, .hub-part-voice-channels) > ul {
-    flex: 0 1 auto; min-inline-size: 0; max-block-size: min(18rem, 42dvh); overflow-y: auto; overflow-x: hidden;
+    flex: 0 1 auto; min-inline-size: 0; max-block-size: 112px; overflow-y: auto; overflow-x: hidden;
     overscroll-behavior: contain; scrollbar-gutter: auto;
   }
-  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-recent > ul { max-block-size: min(15rem, 38dvh); }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-recent > ul { max-block-size: 96px; }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-channel-link { min-block-size: 48px; padding: var(--hub-space-2); }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-channel-name { min-inline-size: 0; flex: 1; overflow-wrap: anywhere; }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-voice-channel > .hub-scope-button.hub-part-root,

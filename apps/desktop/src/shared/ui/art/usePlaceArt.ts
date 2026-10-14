@@ -30,7 +30,7 @@ import { svgUrl } from "./artRaster";
 import { derivePlace, placeKey } from "./placeModel";
 import { pictureUrls, useActiveArtKit } from "./useAvatarArt";
 
-export type PlaceArtKind = "world" | "thumb" | "porthole";
+export type PlaceArtKind = "world" | "glass" | "thumb" | "porthole";
 
 /** Thumbnails render at this edge; portholes and lenses reuse them (design-system 11.6). */
 export const THUMB_PX = 256;
@@ -66,7 +66,7 @@ const noSubscription = () => () => undefined;
  * (once a resize settles), the world and its glass copy are pinned against
  * eviction while shown, and either one missing is baked resident.
  */
-function useWorld(place: PlaceRef, enabled: boolean): PlaceArt {
+function useWorld(place: PlaceRef, enabled: boolean, glass: boolean): PlaceArt {
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
   const size = useSyncExternalStore(
@@ -102,6 +102,7 @@ function useWorld(place: PlaceRef, enabled: boolean): PlaceArt {
     queueWorldBakes([place], { look, dpr, width, height }, "resident");
   }, [key, place, ready, glassReady, look, dpr, width, height]);
   if (key === null) return NONE;
+  if (glass) return glassReady && glassKey !== null ? { status: "bitmap", key: glassKey } : PENDING;
   return ready ? { status: "bitmap", key } : PENDING;
 }
 
@@ -109,10 +110,11 @@ export function usePlaceArt({ place, kind, size }: PlaceArtInput): PlaceArt {
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const kit = useActiveArtKit();
   const catalog = catalogThumb(place,look);
-  const world = useWorld(place, kind === "world" && (place.kind === "catalog" || kit !== null));
-  if (place.kind === "catalog") return kind === "world" ? world : catalog;
+  const isWorld = kind === "world" || kind === "glass";
+  const world = useWorld(place, isWorld && (place.kind === "catalog" || kit !== null), kind === "glass");
+  if (place.kind === "catalog") return isWorld ? world : catalog;
   if (kit === null) return NONE;
-  if (kind === "world") return world;
+  if (isWorld) return world;
   const px = Math.max(THUMB_PX, Math.round(size));
   const url = pictureUrls.get(pictureKey(look, "thumb", placeKey(place), px), () =>
     svgUrl(kit.renderThumb(derivePlace(place), look, px)),

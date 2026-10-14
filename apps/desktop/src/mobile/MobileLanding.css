@@ -24,6 +24,5 @@
 }
 
 @layer hub.mobile-skins {
-  .hub-exp-pixel .mobile-friends-collections button { border: 2px solid var(--hub-line-strong); }
   .hub-exp-relay .mobile-friends-collections button { font-family: var(--hub-font-display); text-transform: uppercase; }
 }

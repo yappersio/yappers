@@ -8,6 +8,7 @@ import { LENS_ART_VERSION } from "./artVersion";
 import { LENS_MOTION } from "./motionProfile";
 import { LENS_PALETTES } from "./palettes";
 import { PreviewArt } from "./PreviewArt";
+import { PhonePreviewArt } from "./PhonePreviewArt";
 
 async function loadArt(): Promise<ArtKit> {
   const [place, thumb, avatar, empty] = await Promise.all([
@@ -50,6 +51,8 @@ export const lensPack = definePack({
   decor: (): Promise<DecorKit> => import("./decor").then((module) => module.lensDecor),
   portals: loadPortals,
   previewArt: PreviewArt,
+  phonePreviewArt: PhonePreviewArt,
+  mobile: () => import("./mobile").then((module) => module.lensMobileKit),
   // The concept's #voice keeps a context column: the voice session (connection, audio).
   voiceContext: "session",
   artVersion: LENS_ART_VERSION,

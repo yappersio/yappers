@@ -34,6 +34,5 @@
 }
 
 @layer hub.mobile-skins {
-  .hub-exp-pixel .mobile-profile-header { border: 2px solid var(--hub-line-strong); box-shadow: 2px 2px var(--hub-line-strong); }
   .hub-exp-relay .mobile-profile-name { text-transform: uppercase; letter-spacing: .04em; }
 }

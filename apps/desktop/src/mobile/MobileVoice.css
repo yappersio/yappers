@@ -11,10 +11,12 @@
   .mobile-voice-avatar { border-radius:50%; padding:4px; border:2px solid transparent; }
   .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size:64px; block-size:64px; }
   .mobile-voice-person[data-speaking] .mobile-voice-avatar { border-color:var(--hub-voice-speaking); box-shadow:0 0 0 3px var(--hub-voice-speaking-glow); animation:mobile-speaking-ring 1s ease-in-out infinite alternate; }
-  @keyframes mobile-speaking-ring { from { box-shadow:0 0 0 2px var(--hub-accent-soft); } to { box-shadow:0 0 0 5px var(--hub-accent-soft); } }
+  @keyframes mobile-speaking-ring { from { transform:scale(1); opacity:.8; } to { transform:scale(1.04); opacity:1; } }
   @media (prefers-reduced-motion:reduce) { .mobile-voice-person[data-speaking] .mobile-voice-avatar { animation:none; } }
   :root[data-hub-motion="reduced"] .mobile-voice-person[data-speaking] .mobile-voice-avatar { animation:none; }
   .mobile-voice-person-flags { display:flex; gap:var(--hub-space-2); min-block-size:20px; color:var(--hub-text-secondary); }
+  .mobile-voice-path { min-block-size:16px; max-inline-size:100%; font:var(--mobile-caption); color:var(--hub-text-secondary); text-align:center; overflow-wrap:anywhere; }
+  .mobile-voice-path[data-path="relayed"] { color:var(--hub-warning-ink); }
   .mobile-voice-person-flags:empty { display:none; }
   .mobile-voice-person[data-self] { border-color:var(--hub-line-strong); }
   .mobile-voice-self-label { padding:2px 8px; border-radius:var(--hub-radius-control); font:var(--mobile-caption); color:var(--hub-accent-ink); background:var(--hub-surface-selected); }
@@ -56,7 +58,7 @@
   .mobile-voice-peer-volume input { inline-size:100%; min-inline-size:0; min-block-size:48px; }
   .mobile-voice-stream-invite { display:grid; gap:8px; min-inline-size:0; }
   :is(.mobile-native-voice-bar,.mobile-voice-controls) button[data-mobile-voice-leave] { background:var(--hub-danger-fill); color:var(--hub-danger-fill-fg); }
-  .mobile-voice-controls { padding-block-end:max(8px,env(safe-area-inset-bottom)); box-sizing:border-box; }
+  .mobile-voice-controls { padding-block-end:max(8px,var(--hub-mobile-safe-bottom,env(safe-area-inset-bottom))); box-sizing:border-box; }
   .mobile-native-voice-bar-name { flex:1; min-inline-size:0; min-block-size:48px; display:flex; flex-direction:column; align-items:flex-start; justify-content:center; padding:0 var(--hub-space-1); border:0; background:transparent; color:var(--hub-text-body); text-align:start; }
   .mobile-native-voice-bar-name strong, .mobile-native-voice-bar-name small { max-inline-size:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .mobile-native-voice-bar-name strong { font:var(--mobile-section); }

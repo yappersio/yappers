@@ -6,7 +6,7 @@
 // - `slots`: art the shell renders in fixed places (the app bar's band, the tab bar's bed, marker
 //   and glyphs, a dock item, a backdrop crop, the Home hero, the voice stage, the profile banner).
 // - `motion`: route push and pop, the tab change, the sheet entry and the release spring. Keyframes
-//   may only animate transform, opacity and clip-path; reduced motion skips them.
+//   may only animate transform and opacity; reduced motion skips them.
 // - `spaceSwitch`: a short (400 to 600 ms) switch played over the shell; the route changes at
 //   `coverAt`. Runs only when the destination's channel list is cached.
 // - `fonts`: custom properties naming font stacks, set on the root while the kit is applied (a
@@ -28,15 +28,15 @@ export type MobileDestination = "home" | "messages" | "spaces" | "activity";
 
 export interface MobileSlotProps {
   /** A band behind the app bar's content; drawn under its title and buttons. */
-  MobileHeaderArt: Record<string, never>;
+  MobileHeaderArt: { place: PlaceRef; surface: "place" | "system" };
   /** The tab bar's bed, behind its stops. `index` is the current tab (0 to `count` - 1). */
   MobileTabBed: { index: number; count: number };
   /** The current tab's marker; the shell positions it on the current stop. */
   MobileTabMarker: { index: number; count: number };
   /** One tab's glyph, 24 to 30 px. */
   MobileTabGlyph: { id: MobileDestination };
-  /** A Space in the drawer's dock, at most 48 x 48 px; badges are the shell's. */
-  MobileDockItem: { item: SwitcherSpaceItem; current: boolean };
+  /** A Space in the drawer's dock (pack-sized) or a compact summary; badges are the shell's. */
+  MobileDockItem: { item: SwitcherSpaceItem; current: boolean; index?: number };
   /** A still crop of a place behind a screen's content, baked once per place and size. */
   MobileBackdrop: { place: PlaceRef };
   /** Home's top band around the greeting (`children`). */
@@ -86,6 +86,8 @@ export type MobileHapticKind = "longPress" | "send" | "toggle" | "error";
 
 export interface MobileKit {
   slots?: MobileSlots;
+  /** A pack may carry its still world through every route, under its reading surfaces. */
+  backdrop?: "stage";
   motion?: Partial<MobileMotion>;
   spaceSwitch?: (ctx: MobileSpaceSwitchContext) => MobileSpaceSwitch;
   fonts?: Readonly<Record<`--${string}`, string>>;
@@ -132,9 +134,9 @@ export function activeMobileMotion(): MobileMotion {
   return motion === undefined ? DEFAULT_MOBILE_MOTION : { ...DEFAULT_MOBILE_MOTION, ...motion };
 }
 
-const MOTION_PROPERTIES = new Set(["transform", "opacity", "clipPath", "offset", "easing", "composite"]);
+const MOTION_PROPERTIES = new Set(["transform", "opacity", "offset", "easing", "composite"]);
 
-/** Whether keyframes animate only transform, opacity and clip-path (compositor-friendly). */
+/** Whether keyframes animate only transform and opacity. Masks and clips must stay static. */
 export function compositorOnly(keyframes: readonly Keyframe[]): boolean {
   return keyframes.every((frame) => Object.keys(frame).every((key) => MOTION_PROPERTIES.has(key)));
 }

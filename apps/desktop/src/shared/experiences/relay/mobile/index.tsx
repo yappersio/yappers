@@ -1,8 +1,11 @@
-// Relay's phone kit: the door dock and the stroke tab glyphs. Loaded lazily, only by the mobile
-// runtime (shared/theme/mobileKit.ts).
+// Relay's phone kit: poster doors, terminal chrome, voice tiles and a split-door trip.
+// Loaded lazily, only by the mobile runtime (shared/theme/mobileKit.ts).
 
 import type { MobileKit, MobileSlotProps } from "../../../theme/mobileKit";
-import { DoorArt } from "../decor/SpaceSwitcher";
+import { DockItem, HeaderArt, HomeHero, TabBed, VoiceStage } from "./slots";
+import { spaceSwitch } from "./spaceSwitch";
+import { RELAY_MOTION } from "../motionProfile";
+import "./mobile.css";
 
 function TabGlyph({ id }: MobileSlotProps["MobileTabGlyph"]) {
   return (
@@ -17,14 +20,15 @@ function TabGlyph({ id }: MobileSlotProps["MobileTabGlyph"]) {
   );
 }
 
-function DockItem({ item }: MobileSlotProps["MobileDockItem"]) {
-  return (
-    <span className="mobile-space-art mobile-space-art-relay" aria-hidden="true">
-      <DoorArt item={item} still />
-    </span>
-  );
-}
-
 export const relayMobileKit: MobileKit = {
-  slots: { MobileTabGlyph: TabGlyph, MobileDockItem: DockItem },
+  slots: { MobileTabGlyph: TabGlyph, MobileDockItem: DockItem, MobileHeaderArt: HeaderArt,
+    MobileHomeHero: HomeHero, MobileVoiceStage: VoiceStage, MobileTabBed: TabBed },
+  fonts: { "--hub-font-ui":'"Inter",system-ui,sans-serif', "--hub-font-display":'"Hub Bahnschrift","Inter",sans-serif' },
+  motion: {
+    push:[{transform:"translate3d(16%,0,0)",opacity:0},{transform:"translate3d(0,0,0)",opacity:1}],
+    pop:[{transform:"translate3d(-6%,0,0)",opacity:.5},{transform:"translate3d(0,0,0)",opacity:1}],
+    tab:[{transform:"translateY(6px)",opacity:0},{transform:"translateY(0)",opacity:1}],
+    sheet:[{transform:"translateY(100%)"},{transform:"translateY(0)"}],
+    durations:{route:220,tab:160,sheet:220},easing:"cubic-bezier(.16,1,.3,1)",spring:RELAY_MOTION.springs.standard,
+  },spaceSwitch,haptics:{tab:"toggle",switch:"toggle"},
 };
