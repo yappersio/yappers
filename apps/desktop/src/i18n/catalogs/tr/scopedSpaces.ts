@@ -336,6 +336,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Rolleri yönet";
       case "manage_space":
         return "Space'i yönet";
+      case "edit_info":
+        return "Space bilgilerini düzenle";
       case "moderate_messages":
         return "Mesajları denetle";
       case "pin_messages":

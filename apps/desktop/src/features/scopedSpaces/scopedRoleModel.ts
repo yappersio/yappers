@@ -48,7 +48,7 @@ export const SCOPED_PERMISSION_GROUPS: readonly ScopedPermissionGroup[] = [
       "unban",
     ],
   },
-  { id: "management", permissions: ["invite", "manage_channels", "manage_roles", "manage_space"] },
+  { id: "management", permissions: ["invite", "edit_info", "manage_channels", "manage_roles", "manage_space"] },
 ];
 
 /** Every permission in display order: the groups' own order, flattened. */

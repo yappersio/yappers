@@ -360,6 +360,8 @@ export const scopedSpacesMessages = {
         return "Manage roles";
       case "manage_space":
         return "Manage Space";
+      case "edit_info":
+        return "Edit Space details";
       case "moderate_messages":
         return "Moderate messages";
       case "pin_messages":

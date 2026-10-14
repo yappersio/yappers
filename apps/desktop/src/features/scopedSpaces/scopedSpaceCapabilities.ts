@@ -41,6 +41,7 @@ const NONE: ScopedSpaceCapabilities = {
  */
 const MANAGEMENT_PERMISSIONS: ReadonlySet<ScopedPermission> = new Set<ScopedPermission>([
   "ban",
+  "edit_info",
   "invite",
   "kick",
   "manage_channels",
