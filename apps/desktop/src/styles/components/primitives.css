@@ -267,18 +267,6 @@
   inset-inline-end: -2px;
 }
 
-/* Link (6.9) */
-.hub-scope-link.hub-part-root {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-1-5);
-  color: var(--hub-action-ghost-fg);
-  text-decoration: none;
-  cursor: pointer;
-}
-.hub-scope-link.hub-part-root:hover { color: var(--hub-accent); }
-.hub-scope-link.hub-part-icon { display: grid; place-items: center; }
-
 /* ---------------------------------------------------------------------- */
 /* Field (6.10): the label with the counter at its end, the control, then
    the reserved message line (the description, or the error that replaces
@@ -1327,28 +1315,6 @@
 }
 
 /* ---------------------------------------------------------------------- */
-/* Divider (6.35) */
-
-.hub-scope-divider.hub-part-root {
-  border: 0;
-  border-block-start: 1px solid var(--hub-line-subtle);
-}
-.hub-scope-divider.hub-part-root[data-variant="strong"] { border-color: var(--hub-line-strong); }
-div.hub-scope-divider.hub-part-root {
-  display: flex;
-  align-items: center;
-  gap: var(--hub-space-2);
-  border-block-start: none;
-}
-div.hub-scope-divider.hub-part-root::before,
-div.hub-scope-divider.hub-part-root::after {
-  content: "";
-  flex: 1;
-  block-size: 1px;
-  background: var(--hub-line-subtle);
-}
-.hub-scope-divider.hub-part-label { color: var(--hub-text-tertiary); white-space: nowrap; }
-
 /* ListRow / NavItem (6.36) */
 .hub-scope-list-row.hub-part-root,
 .hub-scope-nav-item.hub-part-root {
@@ -1439,9 +1405,6 @@ div.hub-scope-divider.hub-part-root::after {
   animation: hub-primitive-fade-in var(--hub-motion-control) var(--hub-ease-standard);
 }
 .hub-scope-status.hub-part-action { margin-inline-start: var(--hub-space-1); }
-
-/* Timer (6.40) */
-.hub-scope-timer.hub-part-root { display: inline-block; min-inline-size: 4ch; color: var(--hub-text-secondary); }
 
 /* CopyField (6.41) */
 .hub-scope-copy-field.hub-part-root {
