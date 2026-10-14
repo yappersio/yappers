@@ -1,6 +1,7 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { MessageCatalog } from "../../types";
 
-import { platformVaultErrorMessage } from "./feedback";
+
 
 export const messagesMessages: MessageCatalog["messages"] = {
   mobileUnreadAtLeast: (count: number) => `En az ${count} okunmamış mesaj`,
@@ -209,9 +210,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   deleteCanvasFailed: (
     code: "ui_layout_write_failed" | "ui_layout_delete_unavailable",
   ) =>
-    code === "ui_layout_write_failed"
-      ? "Tuval bu cihazın düzeninden silinemedi."
-      : "Silme artık kullanılamıyor. Pencereyi kapatıp yeniden dene.",
+    commandErrorMessage("tr", code),
 
   // The classic view.
   choosePerson: "Konuşacak birini seç",
@@ -232,12 +231,12 @@ export const messagesMessages: MessageCatalog["messages"] = {
   loadingOlder: "Eski mesajlar yükleniyor…",
   retryOlder: "Yeniden dene",
   olderFailed: (code: string) =>
-    platformVaultErrorMessage(code) ?? "Eski mesajlar yüklenemedi.",
+    commandErrorMessage("tr", code),
   historyFailedTitle: "Bu konuşma yüklenemedi",
   historyFailed: (code: string) =>
-    platformVaultErrorMessage(code) ?? "Bu cihazdaki geçmiş okunamadı.",
+    commandErrorMessage("tr", code),
   historyRefreshFailed: (code: string) =>
-    platformVaultErrorMessage(code) ?? "Buradaki mesajlar hâlâ kullanılabilir.",
+    commandErrorMessage("tr", code),
   retryHistory: "Yeniden dene",
   historySyncing: (percent: string) => `Geçmiş diğer cihazlarından eşitleniyor… ${percent}`,
   today: "Bugün",
@@ -262,30 +261,11 @@ export const messagesMessages: MessageCatalog["messages"] = {
   deleteMessageTitle: "Bu mesaj silinsin mi?",
   deleteMessageDetail:
     "Herkesin cihazına silme ulaştıkça kaldırılır. Değiştirilmiş bir uygulama kopyasını saklayabilir.",
-  changeError: (code: string) => {
-    const platformVaultError = platformVaultErrorMessage(code);
-    if (platformVaultError !== null) return platformVaultError;
-    switch (code) {
-      case "direct_message_change_unavailable":
-        return "Yalnızca kendi mesajlarını değiştirebilirsin.";
-      case "direct_message_edit_empty":
-        return "Mesaj boş olamaz.";
-      case "packet_payload_too_large":
-        return "Mesaj çok uzun.";
-      default:
-        return "Birazdan yeniden dene.";
-    }
-  },
+  changeError: (code: string) => commandErrorMessage("tr", code),
 
   reactionFailed: "Tepki değiştirilemedi",
   reactionQueued: "Tepki sıraya alındı",
-  reactionError: (code: string) => {
-    const vault = platformVaultErrorMessage(code);
-    if (vault !== null) return vault;
-    if (code === "direct_message_reaction_at_capacity") return "Bir mesajda en fazla 20 farklı emoji kullanabilirsin. Yenisi için birini kaldır.";
-    if (code === "direct_message_reaction_unavailable") return "Bu mesaj artık bu cihazda bulunmuyor.";
-    return "Birazdan yeniden dene.";
-  },
+  reactionError: (code: string) => commandErrorMessage("tr", code),
 
   // Composer.
   composerPlaceholder: (name: string) => `${name} kişisine mesaj`,
@@ -303,22 +283,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   sent: "Gönderildi",
   retrySend: "Tekrar gönder",
   discardMessage: "Vazgeç",
-  sendFailed: (code: string) => {
-    const platformVaultError = platformVaultErrorMessage(code);
-    if (platformVaultError !== null) return platformVaultError;
-    switch (code) {
-      case "packet_payload_too_large":
-        return "Mesaj çok büyük.";
-      case "packet_network_unavailable":
-        return "Mesaj bu cihazda sıraya alınamadı.";
-      case "pending_sends_full":
-        return "Gönderilmeyi bekleyen çok fazla mesaj var. Önce bazılarını gönder ya da sil.";
-      case "packet_delivery_failed":
-        return "Mesajın gönderilemedi; taslağın hâlâ burada.";
-      default:
-        return "Mesajın gönderilemedi; taslağın hâlâ burada.";
-    }
-  },
+  sendFailed: (code: string) => commandErrorMessage("tr", code),
 
   // Delivery (design-system 6.48: never "read"; DM-7: one label per real state).
   deliveryTickLabel: (
@@ -435,5 +400,5 @@ export const messagesMessages: MessageCatalog["messages"] = {
   blockDetail:
     "Artık sana mesaj gönderemez ve profil değişikliklerini göremez. Engeli daha sonra Kişiler'den kaldırabilirsin.",
   controlFailed: (code: string) =>
-    platformVaultErrorMessage(code) ?? "Bu işlem tamamlanamadı.",
+    commandErrorMessage("tr", code),
 };

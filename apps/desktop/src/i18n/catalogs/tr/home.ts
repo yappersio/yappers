@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { ActivityItemSnapshot, AppSnapshot } from "../../../bridge/backend";
 import type { MessageCatalog } from "../../types";
 
@@ -43,7 +44,7 @@ export const homeMessages: MessageCatalog["home"] = {
   recentActivityTitle: "Son etkinlik",
   recentActivityLoading: "Son etkinlik yükleniyor…",
   recentActivityEmpty: "Son etkinlik yok.",
-  recentActivityFailed: (_code: string) => "Son etkinlik yüklenemedi.",
+  recentActivityFailed: (_code: string) => commandErrorMessage("tr", _code),
   activityState: (state: ActivityItemSnapshot["state"]): string => {
     switch (state) {
       case "sent":
@@ -94,6 +95,6 @@ export const homeMessages: MessageCatalog["home"] = {
   pendingRelationshipsDetail: "Kişiler'de kabul et veya yok say.",
   contentStorageDegraded: "İçerik deposu bakım gerektiriyor.",
   contentStorageDegradedDetail: "Ayarlar'dan yer aç veya sınırları değiştir.",
-  refreshFailed: (_code: string) => "Ana sayfa yenilenemedi.",
+  refreshFailed: (_code: string) => commandErrorMessage("tr", _code),
   refreshFailedDetail: "Bu başarılı olana kadar buradaki bazı bilgiler güncel olmayabilir.",
 };

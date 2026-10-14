@@ -1,4 +1,7 @@
 import type { MessageCatalog } from "../../../i18n/types";
+import type { Locale } from "../../../i18n/locale";
+import { commandErrorMessage } from "../../../i18n/commandErrors";
+import { commandErrorCode } from "../../../bridge/commandErrors";
 import { revealSavedAttachment } from "../../../bridge/attachmentSafetyBridge";
 import { canonicalStore } from "../../../state/canonical/canonicalStore";
 import { attachmentMetadataKey, attachmentMetadataSnapshot, attachmentNeedsSaveConfirm, dangerousAttachmentName, visibleAttachmentName, type AttachmentSafety, type ExpectedAttachmentMetadata } from "../../files/attachmentSafety";
@@ -13,8 +16,8 @@ export function attachmentSavedNotice(saved: string, trust: string, received: bo
   return received ? `${saved}. ${trust}` : saved;
 }
 
-export function attachmentSaveError(code: string, fallback: string, text: SafetyCopy): string {
-  return code === "attachment_protection_failed" ? text.protectionFailed : code === "attachment_save_intent_changed" ? text.targetChanged : fallback;
+export function attachmentSaveError(_code: string, fallback: string, _text: SafetyCopy): string {
+  return fallback;
 }
 
 /** Current account is checked at the press, after inspection, at confirm and immediately before IPC. */
@@ -74,6 +77,8 @@ export async function revealAttachmentSafely(options: {
   source: ViewerSource; destination: string; confirm: Confirm; text: SafetyCopy; dangerous: boolean;
   target?: AttachmentActionTarget;
   reveal?(destination: string): Promise<void>;
+  locale?: Locale;
+  onFailure?(message: string): void;
 }): Promise<boolean | null> {
   const { source, destination, text } = options;
   const target = options.target ?? source.actionTarget;
@@ -81,11 +86,15 @@ export async function revealAttachmentSafely(options: {
   const run = async () => {
     if (!current()) return { ok: false as const, message: text.targetChanged };
     try { await (options.reveal ?? revealSavedAttachment)(destination); }
-    catch { return { ok: false as const, message: text.revealFailed }; }
+    catch (error) { return { ok: false as const, message: commandErrorMessage(options.locale ?? "en", commandErrorCode(error)) }; }
     return current() ? { ok: true as const } : { ok: false as const, message: text.targetChanged };
   };
   if (!current()) return false;
-  if (!options.dangerous) return (await run()).ok;
+  if (!options.dangerous) {
+    const result = await run();
+    if (!result.ok) options.onFailure?.(result.message);
+    return result.ok;
+  }
   const answer = await options.confirm({
     title: text.revealTitle(visibleAttachmentName(source.fileName), source.senderName ?? text.sender),
     description: text.dangerTrust, confirmLabel: text.reveal, tone: "danger", initialFocus: "cancel",

@@ -49,6 +49,7 @@ export interface PresenceSettingsState {
   pending: PresenceSettings | null;
   /** How the last save failed; cleared by the next change. */
   saveFailure: PresenceSaveFailure | null;
+  saveErrorCode?: string | null;
   /** Reads the settings (again, when they were read before). */
   load(): Promise<void>;
   /** Changes some of the choices and saves them. Ignored until the first read. */
@@ -86,7 +87,8 @@ export function createPresenceSettingsStore(
           let saved: PresenceSettings;
           try {
             saved = await dependencies.write(request);
-          } catch {
+          } catch (error) {
+            set({ saveErrorCode: commandErrorCode(error) });
             dependencies.changed();
             await failed();
             return;
@@ -154,7 +156,7 @@ export function createPresenceSettingsStore(
         };
         if (same(base, next)) return;
         reads += 1;
-        set({ pending: next, saveFailure: null });
+        set({ pending: next, saveFailure: null, saveErrorCode: null });
         void save();
       },
     };

@@ -79,6 +79,7 @@ const DRAG_THRESHOLD_PX = 6;
 export interface SwitcherData {
   items: SwitcherItem[];
   status: SwitcherStatus;
+  errorCode?: string | null;
 }
 
 /** The switcher's items for the signed-in account (the shell's shortcuts walk the same list). */
@@ -95,6 +96,7 @@ export function useSwitcherItems({
   const syncingName = messages.shell.switcher.syncingSpace;
   const listEntry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
   const syncing = listEntry?.kind === "spaceList" ? listEntry.syncing : NO_SYNCING;
+  const errorCode = listEntry?.kind === "spaceList" ? listEntry.errorCode : null;
   const dock = useUiLayoutStore((state) => state.document?.dock ?? null);
   const art = useStore(spaceArtStore, (state) => state.entries);
   const look=useStore(appliedAppearanceStore,(state)=>state.effective.look);
@@ -122,8 +124,8 @@ export function useSwitcherItems({
       places: (spaceId) => placeForLook(art[spaceId]??null,spaceId,look),
       codes,
     });
-    return { items, status: listStatus };
-  }, [art, look,dock, entries, listStatus, spaces, syncing, syncingName, voiceSpaceId]);
+    return { items, status: listStatus, errorCode };
+  }, [art, look,dock, entries, listStatus, errorCode, spaces, syncing, syncingName, voiceSpaceId]);
 }
 
 const NO_SYNCING: readonly ScopedSyncingSpace[] = [];
@@ -652,6 +654,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
     orientation,
     label: messages.shell.regions.switcher,
     status,
+    errorCode: data.errorCode,
     onRetry: () => void fetchScopedSpaceList(scopedSpaceQueryStore),
     onActivate: (item, origin, viaKeyboard) => activate(item, origin, viaKeyboard, null),
     onPrepare: (item, origin) => {

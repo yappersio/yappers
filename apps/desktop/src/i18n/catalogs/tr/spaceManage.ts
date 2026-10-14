@@ -1,8 +1,9 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Turkish catalog mirror of ../en/spaceManage.ts (see that file's own doc).
 
 import type { MessageCatalog } from "../../types";
 
-import { scopedSpacesMessages } from "./scopedSpaces";
+
 
 export const spaceManageMessages: MessageCatalog["spaceManage"] = {
   spaceNameSave: "Adı kaydet",
@@ -50,14 +51,5 @@ export const spaceManageMessages: MessageCatalog["spaceManage"] = {
 
   unreadInCategory: (display: string) => `Bu kategoride ${display} okunmamış`,
 
-  errorMessage: (code: string | null): string => {
-    switch (code) {
-      case "scoped_rejected":
-        return "Bunu yapma iznin yok.";
-      case "scoped_not_found":
-        return "Bu zaten silinmiş.";
-      default:
-        return scopedSpacesMessages.errorMessage(code);
-    }
-  },
+  errorMessage: (code: string | null): string => commandErrorMessage("tr", code),
 };

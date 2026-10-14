@@ -1,3 +1,4 @@
+import { BridgeValidationError, commandErrorCode, commandErrorNumber } from "./commandErrors";
 // App password and app lock bridge (test round 1, T30), as Telegram Desktop's local passcode
 // works. Mirrors the five Tauri commands registered from `src-tauri/src/app_lock_commands.rs` --
 // `app_password_status`, `app_password_set`, `app_password_remove`, `app_unlock`, `app_lock` --
@@ -72,7 +73,7 @@ export function parseAppLockStatus(value: unknown, context = "App lock status"):
   const consistent =
     (status.passwordSet || (!status.locked && !status.keysSealed)) &&
     (!status.keysSealed || status.locked);
-  if (!consistent) throw new Error(`${context} is invalid`);
+  if (!consistent) throw new BridgeValidationError(`${context} is invalid`);
   return {
     passwordSet: status.passwordSet,
     locked: status.locked,
@@ -84,21 +85,14 @@ export function parseAppLockStatus(value: unknown, context = "App lock status"):
 
 /** The code and backoff of an app lock command's rejection. */
 export function appLockRefusal(error: unknown): AppLockRefusal {
-  if (typeof error !== "object" || error === null || !("code" in error)) {
-    return { code: "backend_unavailable", retryAtMs: null };
-  }
-  const { code, retryAtMs } = error as { code: unknown; retryAtMs?: unknown };
   return {
-    code: String(code),
-    retryAtMs:
-      typeof retryAtMs === "number" && Number.isSafeInteger(retryAtMs) && retryAtMs >= 0
-        ? retryAtMs
-        : null,
+    code: commandErrorCode(error),
+    retryAtMs: commandErrorNumber(error, "retryAtMs"),
   };
 }
 
 function passwordArgument(value: string, field: string): string {
-  if (typeof value !== "string") throw new Error(`${field} is invalid`);
+  if (typeof value !== "string") throw new BridgeValidationError(`${field} is invalid`);
   return value;
 }
 

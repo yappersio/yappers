@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Mailbox settings bridge (plan slice M07i, owner decision 58): which
 // mailbox the account's HubCard names, so friends and Space members reach
 // this account while it is offline. Mirrors the three Tauri commands
@@ -71,7 +72,7 @@ export type MailboxTestError = (typeof MAILBOX_TEST_ERRORS)[number];
 /** One mailbox test: answered after `connectMs` (a throwaway connection's whole setup, never a bare round trip), or refused with `error`. */
 export type MailboxTestResult =
   | { ok: true; connectMs: number; error: null }
-  | { ok: false; connectMs: null; error: MailboxTestError };
+  | { ok: false; connectMs: null; error: MailboxTestError; code?: string };
 
 /** One mailbox route file: the mailbox's endpoint id and its address hints. */
 export interface MailboxRoute {
@@ -102,7 +103,7 @@ const ENDPOINT_ID_PATTERN = /^[0-9a-f]{64}$/u;
 
 function assertEndpointId(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || !ENDPOINT_ID_PATTERN.test(value)) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -128,7 +129,7 @@ function assertOptionalSafeCount(value: unknown, field: string): asserts value i
 function stringList(value: unknown, field: string): string[] {
   return array(value, field).map((entry) => {
     if (typeof entry !== "string" || entry.length === 0) {
-      throw new Error(`${field} is invalid`);
+      throw new BridgeValidationError(`${field} is invalid`);
     }
     return entry;
   });
@@ -168,13 +169,13 @@ export function parseMailboxSettings(value: unknown): MailboxSettings {
       ? null
       : parseMailboxRoute(settings.customRoute, `${context} customRoute`);
   if ((settings.choice === "custom") !== (customRoute !== null)) {
-    throw new Error(`${context} customRoute is invalid`);
+    throw new BridgeValidationError(`${context} customRoute is invalid`);
   }
   assertBoolean(settings.operatorAvailable, `${context} operatorAvailable`);
   assertOptionalClosedValue(settings.effective, MAILBOX_EFFECTIVE_KINDS, `${context} effective`);
   assertOptionalEndpointId(settings.effectiveEndpointId, `${context} effectiveEndpointId`);
   if ((settings.effective === null) !== (settings.effectiveEndpointId === null)) {
-    throw new Error(`${context} effective is invalid`);
+    throw new BridgeValidationError(`${context} effective is invalid`);
   }
   assertOptionalClosedValue(
     settings.fallbackReason,
@@ -200,10 +201,10 @@ function parseMailboxTestResult(value: unknown): MailboxTestResult {
   assertBoolean(result.ok, `${context} ok`);
   if (result.ok) {
     assertSafeCount(result.connectMs, `${context} connectMs`);
-    if (result.error !== null) throw new Error(`${context} error is invalid`);
+    if (result.error !== null) throw new BridgeValidationError(`${context} error is invalid`);
     return { ok: true, connectMs: result.connectMs, error: null };
   }
-  if (result.connectMs !== null) throw new Error(`${context} connectMs is invalid`);
+  if (result.connectMs !== null) throw new BridgeValidationError(`${context} connectMs is invalid`);
   assertClosedValue(result.error, MAILBOX_TEST_ERRORS, `${context} error`);
   return { ok: false, connectMs: null, error: result.error };
 }

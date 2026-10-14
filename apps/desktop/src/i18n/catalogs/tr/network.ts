@@ -1,3 +1,4 @@
+import { commandErrorMessage, serverLinkErrorCode } from "../../commandErrors";
 // Turkish catalog mirror of ../en/network.ts (see that file's own doc).
 
 import type { RelayTestError } from "../../../bridge/relaySettingsBridge";
@@ -36,44 +37,10 @@ export const networkMessages: MessageCatalog["network"] = {
   test: "Dene",
   testing: "Deneniyor...",
   connected: (time: string) => `${time} ms içinde bağlandı`,
-  testFailed: (error: RelayTestError): string => {
-    switch (error) {
-      case "invalid_url":
-        return "Bu, Yappers'ın kullanabileceği bir sunucu adresi değil.";
-      case "unreachable":
-        return "Sunucu yanıt vermedi.";
-      case "unavailable":
-        return "Sunucu şu an denenemiyor. Birazdan yeniden dene.";
-    }
-  },
-  urlError: (error: RelayUrlError): string => {
-    switch (error) {
-      case "invalid":
-        return "https://relay.example.org gibi, sunucu adı ve bağlantı noktasından sonra başka bir şey içermeyen bir adres gir.";
-      case "scheme":
-        return "https:// ile başlayan bir adres kullan. http:// yalnızca bu bilgisayardaki bir sunucu için geçerli.";
-      case "too_long":
-        return "Bu adres fazla uzun.";
-      case "duplicate":
-        return "Bu sunucu listede zaten var.";
-    }
-  },
-  listError: (error: RelayListError): string => {
-    switch (error) {
-      case "empty":
-        return "En az bir sunucu ekle.";
-      case "too_many":
-        return "Yappers en fazla üç sunucu kabul ediyor.";
-    }
-  },
-  refusal: (code: string): string => {
-    switch (code) {
-      case "relay_settings_unavailable":
-        return "Ağ ayarları şu an değiştirilemiyor. Birazdan yeniden dene.";
-      default:
-        return "Ağ ayarları kaydedilemedi. Yeniden dene.";
-    }
-  },
+  testFailed: (error: RelayTestError, code?: string): string => commandErrorMessage("tr", code ?? "relay_test_" + error),
+  urlError: (error: RelayUrlError): string => commandErrorMessage("tr", "relay_url_" + error),
+  listError: (error: RelayListError): string => commandErrorMessage("tr", "relay_urls_" + error),
+  refusal: (code: string): string => commandErrorMessage("tr", code),
   save: "Kaydet",
   saved: "Ağ ayarları kaydedildi.",
   dropCustomTitle: "Varsayılan sunucular kullanılsın mı?",
@@ -109,34 +76,6 @@ export const networkMessages: MessageCatalog["network"] = {
     `${host} aktarma sunucusu yanıt vermedi, bu yüzden hiçbir şey değişmedi.`,
   serverRelayConnected: (host: string, time: string) =>
     `${host} aktarma sunucusu ${time} ms içinde bağlandı.`,
-  serverRelayFailed: (host: string, error: RelayTestError): string => {
-    switch (error) {
-      case "invalid_url":
-        return `${host}, Yappers'ın kullanabileceği bir sunucu adresi değil.`;
-      case "unreachable":
-        return `${host} aktarma sunucusu yanıt vermedi.`;
-      case "unavailable":
-        return `${host} aktarma sunucusu şu an denenemiyor.`;
-    }
-  },
-  serverLinkError: (error: ServerLinkError): string => {
-    switch (error) {
-      case "empty":
-        return "Bir sunucu bağlantısı yapıştır.";
-      case "too_long":
-        return "Bu, bir sunucu bağlantısı olamayacak kadar uzun.";
-      case "malformed":
-        return "Bu bir sunucu bağlantısı değil. yappers-server: ile başlayan satırın tamamını kopyala.";
-      case "version":
-        return "Bu bağlantı Yappers'ın daha yeni bir sürümü için. Yappers'ı güncelleyip yeniden dene.";
-      case "relays":
-        return "Bağlantıdaki aktarma sunucusu adresleri kullanılamıyor.";
-      case "mailbox":
-        return "Bağlantıdaki posta kutusu kullanılamıyor.";
-      case "pkarr":
-        return "Bağlantıdaki adres arama sunucusu kullanılamıyor.";
-      case "unavailable":
-        return "Bağlantı şu an okunamıyor. Birazdan yeniden dene.";
-    }
-  },
+  serverRelayFailed: (_host: string, error: RelayTestError, code?: string): string => commandErrorMessage("tr", code ?? "relay_test_" + error),
+  serverLinkError: (error: ServerLinkError): string => commandErrorMessage("tr", serverLinkErrorCode(error)),
 };

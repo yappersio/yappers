@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Catalog for Space voice (plan 7.11, design-system 10.3): voice channels
 // and their participants in the channel list, the voice stage (header,
 // tiles, stage bar, not joined and empty), the voice session in the context
@@ -192,24 +193,8 @@ export const voiceMessages = {
         return "Reconnecting audio\u2026";
     }
   },
-  mediaError: (code: ScopedVoiceMediaError): string => {
-    switch (code) {
-      case "unsupported":
-        return "Voice isn't supported on this device yet.";
-      case "device_unavailable":
-        return "Your microphone or speaker isn't available. Choose another device.";
-      case "permission_denied":
-        return "Yappers isn't allowed to use your microphone. Allow microphone access in your system's privacy settings, then try again.";
-      case "device_busy":
-        return "Another app is using your audio device. Close it or choose another device.";
-      case "audio_failed":
-        return "Audio stopped working. Try again or choose another device.";
-      case "session_busy":
-        return "A call is using your audio. End the call, then try again.";
-      case "media_ended":
-        return "Voice audio stopped. Try again to reconnect your devices.";
-    }
-  },
+  mediaError: (code: ScopedVoiceMediaError): string => commandErrorMessage("en", code),
+  actionError: (code: string): string => commandErrorMessage("en", code),
 
   // Devices and push-to-talk (settings popover and settings section).
   inputDevice: "Input device",

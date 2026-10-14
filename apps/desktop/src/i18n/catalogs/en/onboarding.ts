@@ -1,5 +1,6 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { PairingFailure } from "../../../bridge/backend";
-import { platformVaultErrorMessage } from "./feedback";
+
 
 export const onboardingMessages = {
   // The pre-product frame and the stepper (design-system 10.13).
@@ -180,63 +181,6 @@ export const onboardingMessages = {
         return "Pairing could not be completed";
     }
   },
-  failureDetail: (reason: PairingFailure): string => {
-    switch (reason) {
-      case "timed_out":
-        return "Try again with a new code.";
-      case "source_unavailable":
-        return "Keep a device with your account online and try again.";
-      case "device_limit":
-        return "Remove a device on one of your other devices, then try again.";
-      case "interrupted":
-        return "The connection was lost. You can start again safely.";
-      case "failed":
-        return "Check the connection and try again.";
-    }
-  },
-  error: (code: string): string => {
-    const platformVaultError = platformVaultErrorMessage(code);
-    if (platformVaultError !== null) return platformVaultError;
-    switch (code) {
-      case "invalid_seed_phrase":
-        return "These recovery words are not valid.";
-      case "seed_input_too_long":
-        return "The pasted text is too long.";
-      case "backup_input_invalid":
-      case "backup_verification_failed":
-        return "The requested words did not match.";
-      case "backup_not_pending":
-        return "This backup step is no longer pending.";
-      case "backup_resume_failed":
-        return "Recovery words could not be reopened.";
-      case "backup_response_invalid":
-        return "The backup check could not be opened safely.";
-      case "invalid_display_name":
-        return "Enter a display name.";
-      case "display_name_too_long":
-        return "The display name is too long.";
-      case "profile_text_too_long":
-        return "Profile text is too long.";
-      case "invalid_profile_status":
-        return "Profile status cannot contain line breaks or control characters.";
-      case "profile_status_too_long":
-        return "Profile status must be 15 characters or fewer.";
-      case "profile_status_uncommitted":
-        return "Choose the custom status from the list before saving.";
-      case "profile_refresh_pending":
-        return "The profile may be saved, but its current view has not refreshed.";
-      case "account_exists":
-        return "An account already exists on this device.";
-      case "pairing_in_progress":
-        return "Pairing is already in progress.";
-      case "pairing_recovery_required":
-        return "Resume the interrupted sync first.";
-      case "pairing_not_active":
-        return "Pairing is no longer active.";
-      case "pairing_start_failed":
-        return "Pairing could not be started.";
-      default:
-        return "The account could not be prepared.";
-    }
-  },
+  failureDetail: (reason: PairingFailure): string => commandErrorMessage("en", "pairing_" + reason),
+  error: (code: string): string => commandErrorMessage("en", code),
 } as const;

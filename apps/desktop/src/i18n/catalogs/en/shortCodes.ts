@@ -1,32 +1,11 @@
+import { commandErrorMessage } from "../../commandErrors";
 /**
  * The words for a short-code failure (plan slice FF1), or null for any other
  * code; People's and Spaces' error messages ask this first.
  */
 export function shortCodeErrorMessage(code: string): string | null {
-  switch (code) {
-    case "code_malformed":
-      return "That isn't a code. A code has 10 letters and digits, like 4XH2K-9MQ7R.";
-    case "code_not_found":
-      return "No one shares this code. Check it and try again.";
-    case "code_expired":
-      return "This code has expired. Ask for a new one.";
-    case "code_unreachable":
-      return "The code registry can't be reached right now. Try again.";
-    case "code_wrong_kind":
-      return "This code is for something else: friend codes go in Add person, Space codes in Join.";
-    case "own_friend_code":
-      return "That's your own code.";
-    case "code_target_changed":
-      return "This code now leads somewhere else. Look it up again.";
-    case "space_codes_full":
-      return "You share too many invite codes. Revoke one you no longer need.";
-    case "member_friend_code_unavailable":
-      return "They can't get a friend request from here right now.";
-    case "short_code_failed":
-      return "The code couldn't be used. Try again.";
-    default:
-      return null;
-  }
+  return code.startsWith("code_") || ["own_friend_code", "space_codes_full", "member_friend_code_unavailable", "short_code_failed"].includes(code)
+    ? commandErrorMessage("en", code) : null;
 }
 
 export const shortCodesMessages = {

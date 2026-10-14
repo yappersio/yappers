@@ -6,6 +6,8 @@ import {
   type FriendRequestSources,
 } from "../../bridge/friendRequestSourcesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { commandErrorCode } from "../../bridge/commandErrors";
+import { commandErrorMessage } from "../../i18n/commandErrors";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
@@ -25,15 +27,17 @@ export function SettingsFriendRequestsGroup() {
   const [sources, setSources] = useState<FriendRequestSources | null>(null);
   const [pending, setPending] = useState<FriendRequestSources | null>(null);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
 
   function load() {
     setPhase("loading");
+    setErrorCode(null);
     friendRequestSources().then(
       (kept) => {
         setSources(kept);
         setPhase("ready");
       },
-      () => setPhase("error"),
+      (error: unknown) => { setPhase("error"); setErrorCode(commandErrorCode(error)); },
     );
   }
 
@@ -44,14 +48,16 @@ export function SettingsFriendRequestsGroup() {
     const next = { ...sources, ...patch };
     setPending(next);
     setSaveFailed(false);
+    setErrorCode(null);
     setFriendRequestSources(next).then(
       (kept) => {
         setSources(kept);
         setPending(null);
       },
-      () => {
+      (error: unknown) => {
         setPending(null);
         setSaveFailed(true);
+        setErrorCode(commandErrorCode(error));
       },
     );
   }
@@ -63,6 +69,7 @@ export function SettingsFriendRequestsGroup() {
       saving={pending}
       saved={sources}
       saveFailed={saveFailed}
+      errorCode={errorCode}
       onChange={change}
       onRetry={load}
     />
@@ -76,6 +83,7 @@ export function FriendRequestsView({
   saving,
   saved,
   saveFailed,
+  errorCode,
   onChange,
   onRetry,
 }: {
@@ -84,10 +92,11 @@ export function FriendRequestsView({
   saving: FriendRequestSources | null;
   saved: FriendRequestSources | null;
   saveFailed: boolean;
+  errorCode?: string | null;
   onChange(patch: Partial<FriendRequestSources>): void;
   onRetry(): void;
 }) {
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
   const text = messages.people.requestSources;
   const busy = (field: keyof FriendRequestSources) =>
     saving !== null && saved !== null && saving[field] !== saved[field];
@@ -105,7 +114,7 @@ export function FriendRequestsView({
         )}
         {shown === null && phase === "error" && (
           <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
-            <strong>{text.loadFailed}</strong>
+            <span data-selectable="">{commandErrorMessage(locale, errorCode)}</span>
             <HubButton variant="secondary" size="sm" onClick={onRetry}>
               {messages.common.retry}
             </HubButton>
@@ -132,7 +141,7 @@ export function FriendRequestsView({
       </SettingsGroup>
       {saveFailed && (
         <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
-          {text.saveFailed}
+          {commandErrorMessage(locale, errorCode)}
         </SettingsResult>
       )}
     </>

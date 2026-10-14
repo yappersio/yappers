@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { MessageCatalog } from "../../types";
 
 export const recoveryMessages: MessageCatalog["recovery"] = {
@@ -23,14 +24,7 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   freshStartConfirm: "Taşı ve yeniden başlat",
   freshStartWord: "sıfırdan başla",
   freshStartTypePrompt: (word: string) => `Devam etmek için ${word} yaz.`,
-  freshStartFailed: (code: string): string => {
-    switch (code) {
-      case "startup_fresh_start_failed":
-        return "Veri klasörü taşınamadı. Onu kullanan programları kapatıp yeniden dene.";
-      default:
-        return "Sıfırdan başlamak şu anda kullanılamıyor.";
-    }
-  },
+  freshStartFailed: (code: string): string => commandErrorMessage("tr", code),
   accountRequired: "Bu cihazın kurtarılması gerekiyor",
   accountDetail: "Yappers, bu cihazın geçerli durumundan normal hesap işlemlerini yetkilendiremiyor.",
   normalActionsBlocked:
@@ -39,7 +33,7 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   refreshFailed: "Hesap durumu yenilenemedi.",
   restoreAddBackup: "Yedek dosyası ekle",
   restoreBackupAdded: "Yedek dosyası eklendi. Geri yükleme bitince içe aktarımı Ayarlar, Gizlilik bölümünde tamamlayın.",
-  restoreBackupFailed: (code: string) => code === "account_import_owner_mismatch" ? "Bu yedek başka bir hesaba ait." : code === "account_import_file_changed" ? "Dosya okunurken değişti. Yeniden seçin." : code === "account_import_selection_changed" ? "Mevcut yedek değişti. En yeni kopyayı tutun ya da eski dosyayı yeniden seçip inceleyin." : code === "account_import_conflict" ? "Bu kopya aynı sürümdeki bir yedekle çelişiyor. Mevcut seçim korundu." : "Bu dosya eklenemedi.",
+  restoreBackupFailed: (code: string) => commandErrorMessage("tr", code),
   restoreBackupNewestDefault: "Varsayılan olarak en yeni doğrulanmış yedek seçilir. Daha eski dosya için onayınız gerekir.",
   restoreBackupNewestKept: "Bu geri yükleme için en yeni doğrulanmış yedek korundu.",
   restoreBackupOlderTitle: "Bu eski yedek dosyası kullanılsın mı?",
@@ -58,27 +52,10 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   startOverTitle: "Geri yükleme baştan başlasın mı?",
   startOverDetail:
     "Bu cihaz girdiğin kurtarma kelimelerini unutur. Hesabında hiçbir şey değişmez.",
-  startOverFailed: (code: string): string => {
-    switch (code) {
-      case "account_exists":
-        return "Bu geri yükleme cihazı zaten kurdu, baştan başlatılamaz.";
-      default:
-        return "Baştan başlatılamadı. Tekrar dene.";
-    }
-  },
+  startOverFailed: (code: string): string => commandErrorMessage("tr", code),
   mailboxRecoveryRetrying: "Posta kutusu kurtarması tamamlanmadı, yeniden deneniyor",
   mailboxRecoveryIncomplete: "Posta kutusu kurtarması tamamlanmadı",
-  restoreReason: (reason: string | null): string => {
-    switch (reason) {
-      case "mailbox_unavailable": return "Posta kutusuna ulaşılamıyor.";
-      case "history_not_found": return "Hesabın geçmişi henüz bulunamadı.";
-      case "unsupported": return "Posta kutusu henüz hesap geri yüklemeyi desteklemiyor.";
-      case "invalid_history": return "Hesabın geçmişi doğrulanamadı.";
-      case "discovery_unavailable": return "Diğer cihazlara veya güvenilen arkadaşlara henüz ulaşılamıyor.";
-      case "activation_failed": return "Geri yüklenen hesap henüz etkinleştirilemedi.";
-      default: return "Hesabın geçmişi kurtarılmaya devam ediyor.";
-    }
-  },
+  restoreReason: (reason: string | null): string => commandErrorMessage("tr", reason === null ? "account_restore_pending" : "account_restore_" + reason),
   wordsCopy: "Kopyala",
   wordsCopyLabel: "Kurtarma kelimelerini kopyala",
   wordsCopied: "Kopyalandı",
@@ -89,20 +66,7 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   wordsCopyFailed: "Kelimeler kopyalanamadı. Onları seçip kendin kopyala.",
   wordsSaved: (destination: string) =>
     `${destination} konumuna kaydedildi. Dosyayı çevrimdışı tut.`,
-  wordsSaveFailed: (code: string): string => {
-    switch (code) {
-      case "save_file_busy":
-        return "Bir kaydetme penceresi zaten açık. Önce onu bitir, sonra yeniden dene.";
-      case "save_file_write_failed":
-        return "Dosya yazılamadı. Kaydedebileceğin bir yer seç, örneğin Belgeler klasörü.";
-      case "save_file_unavailable":
-        return "Burada dosya kaydetme kullanılamıyor.";
-      case "recovery_words_invalid":
-        return "Bu kelimeler geçerli bir kurtarma ifadesi olmadığı için kaydedilemez.";
-      default:
-        return "Kelimeler kaydedilemedi. Yeniden dene.";
-    }
-  },
+  wordsSaveFailed: (code: string): string => commandErrorMessage("tr", code),
   wordsFileHeader:
     "Yappers kurtarma kelimeleri. Bu dosyayı güvende tut ve kimseyle paylaşma: bu kelimelere sahip olan herkes hesabını ele geçirebilir.",
 };

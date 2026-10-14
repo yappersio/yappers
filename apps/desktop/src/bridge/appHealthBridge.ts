@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // App health bridge (R-STORE-8): mirrors `get_app_health`, registered from
 // `src-tauri/src/lib.rs` and defined in `src-tauri/src/app_health_commands.rs`
 // (the shape in `src-tauri/src/state/app_health.rs`). What the store's checks
@@ -56,7 +57,7 @@ export interface AppHealth {
 }
 
 function assertString(value: unknown, field: string): asserts value is string {
-  if (typeof value !== "string") throw new Error(`${field} is invalid`);
+  if (typeof value !== "string") throw new BridgeValidationError(`${field} is invalid`);
 }
 
 function parseTable(value: unknown): StoreTableHealth {

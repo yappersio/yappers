@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { MessageCatalog } from "../../types";
 
 // Turkish catalog mirror of ../en/lock.ts.
@@ -36,40 +37,7 @@ export const lockMessages: MessageCatalog["lock"] = {
   unreadableTitle: "Yappers uygulama kilidini denetleyemedi",
   unreadableLead: "Denetleyene kadar hiçbir şey gösterilmez. Verilerin değişmedi.",
 
-  refusal: (code: string): string => {
-    switch (code) {
-      case "app_password_wrong":
-        return "Bu parola doğru değil.";
-      case "app_password_throttled":
-        return "Çok fazla yanlış parola girildi.";
-      case "app_password_current_required":
-        return "Şu anki parolanı gir.";
-      case "app_password_empty":
-        return "Bir parola gir.";
-      case "app_password_too_long":
-        return "Bu parola çok uzun. En fazla 1.024 bayt (yaklaşık 1.000 karakter) kullan.";
-      case "app_locked":
-        return "Yappers bu sırada kilitlendi. Kilidini aç, sonra tekrar dene.";
-      case "app_password_not_set":
-        return "Bu cihazda uygulama parolası ayarlanmamış.";
-      case "app_password_no_account":
-        return "Bu cihazda henüz bir hesap yok.";
-      case "app_password_keystore_unavailable":
-        return "Bu bilgisayarın güvenli depolaması şu anda kullanılamıyor. Hiçbir şey değişmedi.";
-      case "app_password_keystore_failed":
-        return "Bu bilgisayarın güvenli depolaması değişikliği reddetti. Hiçbir şey değişmedi.";
-      case "app_password_conflict":
-        return "Sen işlem yaparken bu cihazın anahtarları değişti. Hiçbir şey değişmedi; tekrar dene.";
-      case "app_password_restore_pending":
-        return "Hesabın hâlâ geri yükleniyor. Bitince tekrar dene.";
-      case "app_password_same_as_duress":
-        return "Bu parola Yappers'da başka bir amaç için zaten kullanılıyor. Farklı bir parola seç.";
-      case "backend_unavailable":
-        return "Yappers'ın hizmeti yanıt vermiyor. Biraz sonra tekrar dene.";
-      default:
-        return "Yappers bunu yapamadı. Hiçbir şey değişmedi.";
-    }
-  },
+  refusal: (code: string): string => commandErrorMessage("tr", code),
   retryIn: (minutes: number, seconds: number) => `${wait(minutes, seconds)} sonra tekrar dene.`,
 
   lockNow: "Yappers'ı kilitle",

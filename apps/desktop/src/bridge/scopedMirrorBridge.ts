@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 import { parseNativeSessionBinding, type NativeSessionBinding } from "./sessionBinding";
 import { array, assertBoolean, assertScopedId, exactKeys, record } from "./scopedValidation";
@@ -9,11 +10,11 @@ function parse(value: unknown): MirrorSpacesSnapshot {
   const binding = parseNativeSessionBinding(data.binding);
   assertBoolean(data.saved, "Mirror preferences saved");
   const ids = array(data.spaceIds, "Mirrored spaces");
-  if (ids.length > 256) throw new Error("Mirrored spaces exceed their bound");
+  if (ids.length > 256) throw new BridgeValidationError("Mirrored spaces exceed their bound");
   const seen = new Set<string>();
   const spaceIds = ids.map(id => {
     assertScopedId(id, "Mirrored Space");
-    if (id === "0".repeat(64) || seen.has(id)) throw new Error("Mirrored Space is invalid");
+    if (id === "0".repeat(64) || seen.has(id)) throw new BridgeValidationError("Mirrored Space is invalid");
     seen.add(id); return id;
   });
   return { binding, spaceIds, saved: data.saved };
@@ -23,7 +24,7 @@ export async function readMirrorSpaces(): Promise<MirrorSpacesSnapshot> {
 }
 export async function writeMirrorSpace(binding: NativeSessionBinding, spaceId: string, enabled: boolean): Promise<MirrorSpacesSnapshot> {
   parseNativeSessionBinding(binding); assertScopedId(spaceId, "Mirror Space");
-  if (spaceId === "0".repeat(64)) throw new Error("Mirror Space is invalid");
+  if (spaceId === "0".repeat(64)) throw new BridgeValidationError("Mirror Space is invalid");
   assertBoolean(enabled, "Mirror enabled");
   return parse(await invoke("scoped_set_mirror_space", { request: { binding, spaceId, enabled } }));
 }

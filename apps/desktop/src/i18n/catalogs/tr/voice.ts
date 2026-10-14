@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Turkish catalog mirror of ../en/voice.ts (see that file's own doc).
 
 import type {
@@ -166,24 +167,8 @@ export const voiceMessages: MessageCatalog["voice"] = {
         return "Ses yeniden bağlanıyor…";
     }
   },
-  mediaError: (code: ScopedVoiceMediaError): string => {
-    switch (code) {
-      case "unsupported":
-        return "Bu cihazda sesli sohbet henüz desteklenmiyor.";
-      case "device_unavailable":
-        return "Mikrofonun veya hoparlörün kullanılamıyor. Başka bir cihaz seç.";
-      case "permission_denied":
-        return "Yappers'ın mikrofonunu kullanma izni yok. Sistemin gizlilik ayarlarından mikrofon erişimine izin ver, sonra yeniden dene.";
-      case "device_busy":
-        return "Ses cihazını başka bir uygulama kullanıyor. O uygulamayı kapat veya başka bir cihaz seç.";
-      case "audio_failed":
-        return "Ses çalışmayı durdurdu. Yeniden dene veya başka bir cihaz seç.";
-      case "session_busy":
-        return "Sesini bir arama kullanıyor. Aramayı bitir, sonra yeniden dene.";
-      case "media_ended":
-        return "Sesli sohbetin sesi durdu. Cihazlarını yeniden bağlamak için yeniden dene.";
-    }
-  },
+  mediaError: (code: ScopedVoiceMediaError): string => commandErrorMessage("tr", code),
+  actionError: (code: string): string => commandErrorMessage("tr", code),
 
   // Devices and push-to-talk (settings popover and settings section).
   inputDevice: "Giriş cihazı",

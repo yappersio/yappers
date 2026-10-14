@@ -68,7 +68,7 @@ export function ScopedSpaceAvatarEditor({
   }
 
   const errorLine = (code: string) =>
-    spaceIconRefusal(code, { notAllowed: photos.spaceNotAllowed, gone: photos.spaceGone, other: text.errorMessage });
+    spaceIconRefusal(code, { other: text.errorMessage });
 
   async function save(photo: EncodedPhoto): Promise<PhotoApplyResult> {
     const encoding = encodeScopedSpaceAvatar(photo.bytes, photo.mediaType);

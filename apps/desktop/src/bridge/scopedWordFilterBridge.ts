@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Scoped-protocol bridge: the Space's word filter and its review queue (test
 // round 1, T34). Mirrors the five `scoped_*` Tauri commands registered from
 // `src-tauri/src/scoped_word_filter_commands.rs` whose own state methods live
@@ -186,7 +187,7 @@ function parseScopedWordFilter(value: unknown): ScopedWordFilter {
   );
   assertBoolean(response.canModerate, "Scoped word filter canModerate");
   if (entries.length > SCOPED_WORD_FILTER_MAX_ENTRIES || response.holdDays === 0) {
-    throw new Error("Scoped word filter response is invalid");
+    throw new BridgeValidationError("Scoped word filter response is invalid");
   }
   return { entries, presets, holdDays: response.holdDays, canModerate: response.canModerate };
 }
@@ -212,7 +213,7 @@ function parseScopedHeldMessages(value: unknown): ScopedHeldMessage[] {
     assertScopedId(held.channelId, "channelId");
     const message = parseScopedMessage(held.message);
     if (message.review == null) {
-      throw new Error("Scoped held message is invalid");
+      throw new BridgeValidationError("Scoped held message is invalid");
     }
     return { channelId: held.channelId, message };
   });
@@ -237,10 +238,10 @@ function parseScopedOutgoingTextCheck(value: unknown): ScopedOutgoingTextCheck {
 /** Checks `rule` as the backend will, before invoking (see this module's own doc). */
 function assertScopedWordFilterRule(rule: ScopedWordFilterRule): void {
   if (rule.entries.length > SCOPED_WORD_FILTER_MAX_ENTRIES) {
-    throw new Error("entries is invalid");
+    throw new BridgeValidationError("entries is invalid");
   }
   for (const entry of rule.entries) {
-    if (!isScopedWordFilterEntryText(entry.text)) throw new Error("entry text is invalid");
+    if (!isScopedWordFilterEntryText(entry.text)) throw new BridgeValidationError("entry text is invalid");
     assertClosedValue(entry.matchMode, SCOPED_WORD_FILTER_MATCHES, "entry matchMode");
     assertClosedValue(entry.action, SCOPED_WORD_FILTER_ACTIONS, "entry action");
   }
@@ -248,7 +249,7 @@ function assertScopedWordFilterRule(rule: ScopedWordFilterRule): void {
   for (const preset of rule.presets) {
     assertClosedValue(preset.list, SCOPED_WORD_FILTER_LISTS, "preset list");
     assertClosedValue(preset.action, SCOPED_WORD_FILTER_ACTIONS, "preset action");
-    if (lists.has(preset.list)) throw new Error("presets is invalid");
+    if (lists.has(preset.list)) throw new BridgeValidationError("presets is invalid");
     lists.add(preset.list);
   }
   if (
@@ -256,7 +257,7 @@ function assertScopedWordFilterRule(rule: ScopedWordFilterRule): void {
     rule.holdDays < 1 ||
     rule.holdDays > SCOPED_WORD_FILTER_MAX_HOLD_DAYS
   ) {
-    throw new Error("holdDays is invalid");
+    throw new BridgeValidationError("holdDays is invalid");
   }
 }
 

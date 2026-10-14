@@ -15,6 +15,16 @@ function confirmer(accept: boolean, before: () => void = () => {}): { confirm: C
   }) as Confirm };
 }
 describe("received attachment confirmation boundary", () => {
+  it.each(["en", "tr"] as const)("keeps a failed folder reveal's safe code in %s feedback", async (locale) => {
+    const failed = vi.fn();
+    const reveal = vi.fn(async () => { throw { code: "future_reveal_error", message: "Store(Debug { secret: 42 })" }; });
+    const shown = await revealAttachmentSafely({ source, destination: "/tmp/file", confirm: confirmer(true).confirm,
+      text: (locale === "tr" ? trCatalog : enCatalog).viewer.safety, dangerous: false, reveal, locale, onFailure: failed });
+    expect(shown).toBe(false);
+    expect(failed).toHaveBeenCalledOnce();
+    expect(failed.mock.calls[0]?.[0]).toContain(`${locale === "tr" ? "Ayrıntı kodu" : "Detail code"}: future_reveal_error`);
+    expect(failed.mock.calls[0]?.[0]).not.toContain("secret");
+  });
   it.each([enCatalog, trCatalog])("keeps the received-source reminder after a validated PNG, JPEG or text save skips confirmation", async (messages) => {
     for (const file of [
       { fileName: "photo.png", mediaType: "image/png", detectedType: "png" as const },
@@ -107,9 +117,10 @@ describe("received attachment confirmation boundary", () => {
     expect(reveal).not.toHaveBeenCalled();
   });
   it("keeps OS protection failure explicit without an unsafe bypass", () => {
-    expect(attachmentSaveError("attachment_protection_failed", "generic", enCatalog.viewer.safety)).toBe(enCatalog.viewer.safety.protectionFailed);
+    const protectedFailure = enCatalog.dmFiles.errorMessage("attachment_protection_failed");
+    expect(attachmentSaveError("attachment_protection_failed", protectedFailure, enCatalog.viewer.safety)).toBe("The file's safety protection failed. Try saving it again before opening it.");
     expect(attachmentSaveError("other", "ordinary failure", enCatalog.viewer.safety)).toBe("ordinary failure");
-    expect(attachmentSaveError("attachment_save_intent_changed", "generic", enCatalog.viewer.safety)).toBe(enCatalog.viewer.safety.targetChanged);
+    expect(attachmentSaveError("attachment_save_intent_changed", enCatalog.dmFiles.errorMessage("attachment_save_intent_changed"), enCatalog.viewer.safety)).toBe("This file's details changed. Choose the file again before continuing.");
   });
   it("passes the frozen raw press-time descriptor to export, including invisible filename controls", async () => {
     const original = { ...source, fileName: "notes\u061c.js", mediaType: "application/javascript", sizeBytes: 12 };

@@ -15,7 +15,7 @@ type PeopleText = MessageCatalog["people"];
 
 /** The words an unblock refusal shows in the confirmation's feedback line (People's own error copy). */
 export function unblockErrorMessage(code: string, text: PeopleText): string {
-  return code === "contact_not_blocked" ? text.unblockNotBlocked : text.error(code);
+  return text.error(code);
 }
 
 /** Lifts the block and hands the fresh snapshot to `onSnapshot`; a refusal becomes its message. */

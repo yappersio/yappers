@@ -1,3 +1,4 @@
+import { commandErrorMessage, serverLinkErrorCode } from "../../commandErrors";
 // Catalog for the settings page's network section and the relay notices
 // (plan slice N1): the default relays or your own, the relay tests, what the
 // relays do now, and the notices when Hub falls back to the default relays
@@ -39,44 +40,10 @@ export const networkMessages = {
   test: "Test",
   testing: "Testing...",
   connected: (time: string) => `Connected in ${time} ms`,
-  testFailed: (error: RelayTestError): string => {
-    switch (error) {
-      case "invalid_url":
-        return "This isn't a relay address Yappers can use.";
-      case "unreachable":
-        return "The relay didn't answer.";
-      case "unavailable":
-        return "The relay couldn't be tested right now. Try again.";
-    }
-  },
-  urlError: (error: RelayUrlError): string => {
-    switch (error) {
-      case "invalid":
-        return "Enter an address such as https://relay.example.org, with nothing after the host and port.";
-      case "scheme":
-        return "Use an https:// address. Only a relay on this computer may use http://.";
-      case "too_long":
-        return "This address is too long.";
-      case "duplicate":
-        return "This relay is already in the list.";
-    }
-  },
-  listError: (error: RelayListError): string => {
-    switch (error) {
-      case "empty":
-        return "Add at least one relay.";
-      case "too_many":
-        return "Yappers takes up to three relays.";
-    }
-  },
-  refusal: (code: string): string => {
-    switch (code) {
-      case "relay_settings_unavailable":
-        return "Network settings can't be changed right now. Try again.";
-      default:
-        return "Network settings couldn't be saved. Try again.";
-    }
-  },
+  testFailed: (error: RelayTestError, code?: string): string => commandErrorMessage("en", code ?? "relay_test_" + error),
+  urlError: (error: RelayUrlError): string => commandErrorMessage("en", "relay_url_" + error),
+  listError: (error: RelayListError): string => commandErrorMessage("en", "relay_urls_" + error),
+  refusal: (code: string): string => commandErrorMessage("en", code),
   save: "Save",
   saved: "Network settings saved.",
   dropCustomTitle: "Use the default relays?",
@@ -108,34 +75,6 @@ export const networkMessages = {
   serverConfirmMailbox: (hosts: string) => `Mailbox: ${hosts}`,
   serverRelayRefused: (host: string) => `Relay ${host} didn't answer, so nothing changed.`,
   serverRelayConnected: (host: string, time: string) => `Relay ${host} connected in ${time} ms.`,
-  serverRelayFailed: (host: string, error: RelayTestError): string => {
-    switch (error) {
-      case "invalid_url":
-        return `Relay ${host} isn't an address Yappers can use.`;
-      case "unreachable":
-        return `Relay ${host} didn't answer.`;
-      case "unavailable":
-        return `Relay ${host} couldn't be tested right now.`;
-    }
-  },
-  serverLinkError: (error: ServerLinkError): string => {
-    switch (error) {
-      case "empty":
-        return "Paste a server link.";
-      case "too_long":
-        return "This is too long to be a server link.";
-      case "malformed":
-        return "This isn't a server link. Copy the whole line that starts with yappers-server:";
-      case "version":
-        return "This link is for a newer Yappers. Update Yappers and try again.";
-      case "relays":
-        return "The link's relay addresses can't be used.";
-      case "mailbox":
-        return "The link's mailbox can't be used.";
-      case "pkarr":
-        return "The link's lookup server can't be used.";
-      case "unavailable":
-        return "The link couldn't be read right now. Try again.";
-    }
-  },
+  serverRelayFailed: (_host: string, error: RelayTestError, code?: string): string => commandErrorMessage("en", code ?? "relay_test_" + error),
+  serverLinkError: (error: ServerLinkError): string => commandErrorMessage("en", serverLinkErrorCode(error)),
 } as const;

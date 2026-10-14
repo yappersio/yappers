@@ -9,7 +9,6 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
-import { safeDiagnosticCode } from "../feedback/feedbackModel";
 
 import type { ScopedDepartureReason } from "./scopedSpaceDeparture";
 import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "./scopedSpaceQueries";
@@ -82,7 +81,6 @@ export function ScopedSpacesEmpty({ edge, accountId }: { edge: ScopedSpacesEdge;
             description={text.errorMessage(edge.errorCode)}
             actions={
               <>
-                <ScopedErrorCode code={edge.errorCode} />
                 <HubButton
                   variant="secondary"
                   icon={<RotateCcw aria-hidden="true" size={16} />}
@@ -237,7 +235,6 @@ export function ScopedSceneEmpty({
             description={text.errorMessage(errorCode)}
             actions={
               <>
-                <ScopedErrorCode code={errorCode} />
                 <HubButton
                   variant="secondary"
                   icon={<RotateCcw aria-hidden="true" size={16} />}
@@ -251,15 +248,4 @@ export function ScopedSceneEmpty({
         </section>
       );
   }
-}
-
-/** An error state's diagnostic code (design-system 10.1): selectable, a known-safe code or "backend_unavailable". */
-export function ScopedErrorCode({ code }: { code: string | null }) {
-  return (
-    <code data-scope="space-error" data-part="code" data-type="micro" data-selectable=""
-      className="hub-has-scope hub-scope-space-error hub-has-part hub-part-code"
-    >
-      {safeDiagnosticCode(code)}
-    </code>
-  );
 }

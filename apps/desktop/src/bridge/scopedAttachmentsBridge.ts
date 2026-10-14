@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Scoped-protocol bridge: message attachments (ADR 0055 plan slice S7b2a).
 // Mirrors the four `scoped_*` Tauri commands registered from
 // `src-tauri/src/scoped_attachment_commands.rs` whose own state methods
@@ -95,25 +96,25 @@ function assertScopedAttachmentSelectionToken(value: unknown, field: string): as
     value.length !== expectedEncodedLength ||
     !CANONICAL_BASE64URL_PATTERN.test(value)
   ) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
   const padding = "=".repeat((4 - (value.length % 4)) % 4);
   let binary: string;
   try {
     binary = atob(value.replace(/-/gu, "+").replace(/_/gu, "/") + padding);
   } catch {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
   const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
   if (bytes.length !== 32 || bytes.every((byte) => byte === 0)) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
   const canonical = btoa(String.fromCharCode(...bytes))
     .replace(/\+/gu, "-")
     .replace(/\//gu, "_")
     .replace(/=+$/u, "");
   if (canonical !== value) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -170,7 +171,7 @@ function parseScopedExportAttachmentResponse(value: unknown): ScopedExportAttach
  */
 function parseScopedPreviewAttachmentResponse(value: unknown): ArrayBuffer {
   if (!(value instanceof ArrayBuffer)) {
-    throw new Error("Scoped preview attachment response is invalid");
+    throw new BridgeValidationError("Scoped preview attachment response is invalid");
   }
   return value;
 }

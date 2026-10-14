@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Shared runtime-validation primitives for the scoped-protocol bridge
 // modules (ADR 0055 plan slice S7b2a).
 //
@@ -58,14 +59,14 @@ export type ScopedErrorCode =
 
 export function record(value: unknown, context: string): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error(`${context} is invalid`);
+    throw new BridgeValidationError(`${context} is invalid`);
   }
   return value as Record<string, unknown>;
 }
 
 export function array(value: unknown, context: string): unknown[] {
   if (!Array.isArray(value)) {
-    throw new Error(`${context} is invalid`);
+    throw new BridgeValidationError(`${context} is invalid`);
   }
   return value;
 }
@@ -79,7 +80,7 @@ export function exactKeys(
     Object.keys(value).length !== keys.length ||
     keys.some((key) => !Object.prototype.hasOwnProperty.call(value, key))
   ) {
-    throw new Error(`${context} shape is invalid`);
+    throw new BridgeValidationError(`${context} shape is invalid`);
   }
 }
 
@@ -95,7 +96,7 @@ const SCOPED_ID_PATTERN = /^[0-9a-f]{64}$/u;
  */
 export function assertScopedId(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || !SCOPED_ID_PATTERN.test(value)) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -111,7 +112,7 @@ export function assertOptionalScopedId(
  * at most eight account ids. A text send and an attachment send check them alike.
  */
 export function assertScopedMentions(mentions: readonly string[]): void {
-  if (mentions.length > 8) throw new Error("mentions is invalid");
+  if (mentions.length > 8) throw new BridgeValidationError("mentions is invalid");
   for (const accountId of mentions) assertScopedId(accountId, "mentions");
 }
 
@@ -134,7 +135,7 @@ export function assertScopedCursor(value: unknown, field: string): asserts value
     value.length % 2 !== 0 ||
     !SCOPED_CURSOR_PATTERN.test(value)
   ) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -146,7 +147,7 @@ export function assertOptionalScopedCursor(
 }
 
 export function assertBoolean(value: unknown, field: string): asserts value is boolean {
-  if (typeof value !== "boolean") throw new Error(`${field} is invalid`);
+  if (typeof value !== "boolean") throw new BridgeValidationError(`${field} is invalid`);
 }
 
 export const U16_MAX = 65_535;
@@ -170,7 +171,7 @@ export function assertSafeCount(
   maxValue: number = Number.MAX_SAFE_INTEGER,
 ): asserts value is number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > maxValue) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -180,7 +181,7 @@ export function assertClosedValue<Value extends string>(
   field: string,
 ): asserts value is Value {
   if (typeof value !== "string" || !(allowed as readonly string[]).includes(value)) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -224,7 +225,7 @@ export function parseScopedPermissionList(value: unknown, field: string): Scoped
     assertClosedValue(name, SCOPED_PERMISSIONS, field);
     const previous = permissions.at(-1);
     if (previous !== undefined && previous >= name) {
-      throw new Error(`${field} is invalid`);
+      throw new BridgeValidationError(`${field} is invalid`);
     }
     permissions.push(name);
   }
@@ -276,7 +277,7 @@ export function parseScopedChannelGrantee(value: unknown, field: string): Scoped
       exactKeys(grantee, ["kind"], field);
       return { kind: "everyone" };
     default:
-      throw new Error(`${field} is invalid`);
+      throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -290,7 +291,7 @@ export function scopedChannelGranteeArgument(
 
 export function assertNonEmptyString(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || value.length === 0) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -307,7 +308,7 @@ export function assertOptionalString(
   field: string,
 ): asserts value is string | null {
   if (value !== null && typeof value !== "string") {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -335,7 +336,7 @@ export function assertOptionalScopedIconId(
   field: string,
 ): asserts value is string | null {
   if (value !== null && !isScopedIconId(value)) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -362,7 +363,7 @@ export function assertPrefixedLinkText(
     !value.startsWith(prefix) ||
     !LINK_TEXT_BODY_PATTERN.test(value.slice(prefix.length))
   ) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -418,7 +419,7 @@ export function parseScopedOperationsResponse(value: unknown): ScopedOperationsR
     },
   );
   if (operationIds.length === 0) {
-    throw new Error("Scoped operations response operationIds is invalid");
+    throw new BridgeValidationError("Scoped operations response operationIds is invalid");
   }
   return { operationIds };
 }

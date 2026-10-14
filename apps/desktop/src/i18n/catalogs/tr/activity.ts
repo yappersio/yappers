@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type {
   ActivityItemSnapshot,
   ActivityDeliveryIssue,
@@ -131,18 +132,7 @@ export const activityMessages: MessageCatalog["activity"] = {
         return local;
     }
   },
-  actionError: (code: string) => {
-    switch (code) {
-      case "delivery_not_retryable":
-        return "Bu iletim artık tekrar denenemez.";
-      case "delivery_action_failed":
-        return "İletim işlemi tamamlanamadı.";
-      case "backend_unavailable":
-        return "İletim kontrolleri geçici olarak kullanılamıyor.";
-      default:
-        return "Bu iletim işlemi tamamlanamadı.";
-    }
-  },
+  actionError: (code: string) => commandErrorMessage("tr", code),
   networkState: (
     state: AppSnapshot["backend"]["network"]["state"],
   ): string => {
@@ -230,18 +220,5 @@ export const activityMessages: MessageCatalog["activity"] = {
         return "Geçersiz istek";
     }
   },
-  error: (code: string): string => {
-    switch (code) {
-      case "store_unavailable":
-        return "Yerel kayıtlar okunamadı.";
-      case "account_not_ready":
-        return "Hesap hazır değil.";
-      case "delivery_not_retryable":
-        return "Bu iletim artık tekrar denenemez.";
-      case "delivery_action_failed":
-        return "İletim işlemi tamamlanamadı.";
-      default:
-        return "Etkinlik yüklenemedi.";
-    }
-  },
+  error: (code: string): string => commandErrorMessage("tr", code),
 };

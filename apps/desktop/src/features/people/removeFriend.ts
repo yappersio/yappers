@@ -19,7 +19,7 @@ type PeopleText = MessageCatalog["people"];
 
 /** The words a refusal shows in the confirmation's feedback line (People's own error copy). */
 export function removeFriendErrorMessage(code: string, text: PeopleText): string {
-  return code === "contact_not_friend" ? text.removeFriendNotFriend : text.error(code);
+  return text.error(code);
 }
 
 /**

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { enCatalog } from "./en";
 import { trCatalog } from "./tr";
+import { presentCommandError } from "../commandErrors";
 
 const UNKNOWN = "TRACE_WITHOUT_BREAKS_012345678901234567890123456789";
 describe("routine error copy retains typed reasons without rendering diagnostic codes", () => {
@@ -9,10 +10,12 @@ describe("routine error copy retains typed reasons without rendering diagnostic 
     const codes = ["scoped_attachment_content_unavailable", "scoped_attachment_no_connected_peer", "scoped_attachment_peers_refused", "scoped_attachment_transfers_failed"];
     const messages = codes.map((code) => catalog.scopedSpaces.errorMessage(code));
     expect(new Set(messages).size).toBe(codes.length);
-    expect(messages[1]).toBe(locale === "en" ? "This file is unavailable from connected Space members right now." : "Dosya şu an bağlı Space üyelerinden indirilemiyor.");
+    expect(messages[1]).toBe(locale === "en" ? "Connected members cannot provide this file. Retry when a member with the file is online." : "Bağlı üyeler bu dosyayı sağlayamıyor. Dosyaya sahip bir üye çevrimiçiyken yeniden deneyin.");
     for (const [index, message] of messages.entries()) {
-      expect(message).not.toContain(codes[index]);
-      expect(message.split(".").filter((sentence) => sentence.trim().length > 0)).toHaveLength(1);
+      const presentation = presentCommandError(locale, codes[index]);
+      expect(presentation.message).not.toContain(codes[index]);
+      if (presentation.detailCode !== null) expect(message).toContain(presentation.detailCode);
+      expect(presentation.message.length).toBeLessThan(185);
     }
     expect(catalog.scopedSpaces.errorMessage("scoped_no_channel_access")).not.toBe(messages[1]);
     expect(catalog.scopedSpaces.errorMessage("scoped_storage_unavailable")).not.toBe(messages[1]);
@@ -20,7 +23,8 @@ describe("routine error copy retains typed reasons without rendering diagnostic 
 
   it.each([["en", enCatalog], ["tr", trCatalog]] as const)("does not assert that a %s unreachable sender is offline", (locale, catalog) => {
     const unavailable = catalog.dmFiles.errorMessage("dm_attachment_sender_unreachable");
-    expect(unavailable).toBe(locale === "en" ? "This file is unavailable from the sender's devices right now." : "Dosya şu an gönderenin cihazlarından indirilemiyor.");
+    expect(unavailable).toBe(locale === "en" ? "The sender's device cannot be reached. Ask them to keep Yappers open, then retry." : "Gönderenin cihazına ulaşılamıyor. Yappers'ı açık tutmasını isteyip yeniden deneyin.");
+    expect(unavailable).not.toMatch(/is offline|çevrimdışı/);
     expect(catalog.dmFiles.errorMessage("dm_attachment_corrupt")).not.toBe(unavailable);
     expect(catalog.dmFiles.errorMessage("dm_attachment_storage_unavailable")).not.toBe(unavailable);
     expect(catalog.dmFiles.errorMessage("dm_attachment_contact_unavailable")).not.toBe(unavailable);
@@ -30,8 +34,8 @@ describe("routine error copy retains typed reasons without rendering diagnostic 
   it.each([["en", enCatalog], ["tr", trCatalog]] as const)("tells a %s peer that needs to update apart from an unreachable one", (locale, catalog) => {
     const generic = catalog.scopedSpaces.errorMessage("peer_needs_update");
     const sender = catalog.dmFiles.errorMessage("peer_needs_update");
-    expect(generic).toBe(locale === "en" ? "The other side needs to update Yappers for this." : "Karşı taraf bunun için Yappers'ı güncellemeli.");
-    expect(sender).toBe(locale === "en" ? "The sender needs to update Yappers for this." : "Gönderen bunun için Yappers'ı güncellemeli.");
+    expect(generic).toBe(locale === "en" ? "The other person's app needs an update. Ask them to update Yappers." : "Diğer kişinin uygulaması güncellenmeli. Yappers'ı güncellemesini isteyin.");
+    expect(sender).toBe(generic);
     expect(catalog.calls.peerNeedsUpdate("Aiko")).toBe(locale === "en" ? "Aiko needs to update Yappers for this." : "Aiko bunun için Yappers'ı güncellemeli.");
     expect(sender).not.toBe(catalog.dmFiles.errorMessage("dm_attachment_sender_unreachable"));
     expect(generic).not.toBe(catalog.scopedSpaces.errorMessage("scoped_attachment_transfers_failed"));

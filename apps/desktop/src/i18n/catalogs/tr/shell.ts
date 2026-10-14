@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Turkish catalog mirror of ../en/shell.ts (see that file's own doc).
 
 import type { MessageCatalog } from "../../types";
@@ -85,7 +86,7 @@ export const shellMessages: MessageCatalog["shell"] = {
     removeFromGroup: "Gruptan çıkar",
     renameGroup: "Grubu yeniden adlandır",
     leaveSpace: "Space'ten ayrıl",
-    leaveFailed: (_code: string) => "Space'ten ayrılınamadı.",
+    leaveFailed: (_code: string) => commandErrorMessage("tr", _code),
     layoutFailed: "Sıralama bu cihaza kaydedilemedi.",
   },
   peek: {

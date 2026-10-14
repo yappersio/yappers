@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 import type { NotificationPriorityRequest } from "../app/notifications/notificationPriorityOwner";
 import { MAX_CHOSEN_LEVELS } from "../app/notifications/notificationLevels";
@@ -7,15 +8,15 @@ import { array, assertBoolean, assertClosedValue, assertScopedId, exactKeys, rec
 
 function nonzeroId(value: unknown, name: string): asserts value is string {
   assertScopedId(value, name);
-  if (value === "0".repeat(64)) throw new Error(`${name} is zero`);
+  if (value === "0".repeat(64)) throw new BridgeValidationError(`${name} is zero`);
 }
 function bounded(values: unknown, maximum: number, name: string): unknown[] {
   const entries = array(values, name);
-  if (entries.length > maximum) throw new Error(`${name} exceeds its bound`);
+  if (entries.length > maximum) throw new BridgeValidationError(`${name} exceeds its bound`);
   return entries;
 }
 function unique(seen: Set<string>, key: string, name: string) {
-  if (seen.has(key)) throw new Error(`${name} is duplicated`);
+  if (seen.has(key)) throw new BridgeValidationError(`${name} is duplicated`);
   seen.add(key);
 }
 
@@ -66,5 +67,5 @@ export async function scopedUpdateSessionPriorities(request: NotificationPriorit
   const response = record(await invoke<unknown>("scoped_update_session_priorities", { request }), "Session priority response");
   exactKeys(response, ["binding"], "Session priority response");
   const binding = parseNativeSessionBinding(response.binding);
-  if (nativeSessionKey(binding) !== nativeSessionKey(request.binding)) throw new Error("Session priority owner changed");
+  if (nativeSessionKey(binding) !== nativeSessionKey(request.binding)) throw new BridgeValidationError("Session priority owner changed");
 }

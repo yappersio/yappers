@@ -94,19 +94,20 @@ describe("saveLogsNotice", () => {
     for (const code of [...CODES, "something_unheard_of", "backend_unavailable"]) {
       const notice = saveLogsNotice({ kind: "failed", code }, text);
       expect(notice).toMatchObject({ tone: "danger" });
-      expect(notice?.title).not.toContain(code);
+      if (CODES.includes(code)) expect(notice?.title).not.toContain(code);
+      else expect(notice?.title).toContain(code);
       titles.add(notice?.title ?? "");
     }
-    // Four codes have words of their own; every other failure shares one line.
-    expect(titles.size).toBe(CODES.length + 1);
+    // Unknown failures share the message, but keep their distinct detail codes.
+    expect(titles.size).toBe(CODES.length + 2);
   });
 
   it("tells a full disk or a locked folder to pick another place", () => {
     const write = saveLogsNotice({ kind: "failed", code: "save_file_write_failed" }, enCatalog.diagnostics);
     expect(write?.title).toBe(
-      "Couldn't write the file. Pick a place you can save to, such as your Documents folder.",
+      "The file could not be written. Choose a folder you can save to.",
     );
     const busy = saveLogsNotice({ kind: "failed", code: "save_file_busy" }, enCatalog.diagnostics);
-    expect(busy?.title).toBe("A save window is already open. Finish it, then try again.");
+    expect(busy?.title).toBe("A file dialog is already open. Finish it before trying again.");
   });
 });

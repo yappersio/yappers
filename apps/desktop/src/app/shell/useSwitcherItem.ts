@@ -67,6 +67,8 @@ export interface SwitcherProps {
   label: string;
   /** The Space list query: skeleton items while loading, an alert item with Retry on error. */
   status: SwitcherStatus;
+  /** Stable code of a failed Space-list read, for the shared error copy. */
+  errorCode?: string | null;
   onRetry(): void;
   onActivate(item: SwitcherItem, origin: DOMRect | undefined, keyboard: boolean): void;
   /** Prepares a Space's portal from `origin`, the item's rectangle (the travel names the same one). */

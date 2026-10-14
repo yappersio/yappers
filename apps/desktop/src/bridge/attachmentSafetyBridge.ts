@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 
 import { DETECTED_ATTACHMENT_TYPES, attachmentMetadataKey, attachmentMetadataSnapshot, type AttachmentSafety, type AttachmentFetchPurpose, type ExpectedAttachmentMetadata } from "../shared/files/attachmentSafety";
@@ -5,7 +6,7 @@ import type { StoredAttachmentThumbnailTarget } from "./attachmentThumbnailsBrid
 import { assertNonEmptyString, assertSafeCount, assertScopedId, exactKeys, record } from "./scopedValidation";
 
 export function validateAttachmentFetchPurpose(purpose: AttachmentFetchPurpose): AttachmentFetchPurpose {
-  if (purpose !== "automatic" && purpose !== "manual") throw new Error("Attachment fetch purpose is invalid");
+  if (purpose !== "automatic" && purpose !== "manual") throw new BridgeValidationError("Attachment fetch purpose is invalid");
   return purpose;
 }
 
@@ -27,8 +28,8 @@ export function validateAttachmentSafetyTarget(target: StoredAttachmentThumbnail
     exactKeys(value, ["kind", "peerAccountId", "deliveryId", "contentId"], "Attachment safety target");
     assertScopedId(target.peerAccountId, "peerAccountId");
     assertScopedId(target.contentId, "contentId");
-    if (!/^[0-9a-f]{32}$/u.test(target.deliveryId)) throw new Error("deliveryId is invalid");
-  } else throw new Error("Attachment safety target is invalid");
+    if (!/^[0-9a-f]{32}$/u.test(target.deliveryId)) throw new BridgeValidationError("deliveryId is invalid");
+  } else throw new BridgeValidationError("Attachment safety target is invalid");
 }
 
 export async function inspectAttachmentContent(target: StoredAttachmentThumbnailTarget): Promise<AttachmentSafety> {
@@ -37,7 +38,7 @@ export async function inspectAttachmentContent(target: StoredAttachmentThumbnail
   exactKeys(value, ["detectedType", "dangerous", "mismatch", "previewAllowed"], "Attachment safety");
   if (!DETECTED_ATTACHMENT_TYPES.includes(value.detectedType as AttachmentSafety["detectedType"]) ||
     typeof value.dangerous !== "boolean" || typeof value.mismatch !== "boolean" || typeof value.previewAllowed !== "boolean") {
-    throw new Error("Attachment safety response is invalid");
+    throw new BridgeValidationError("Attachment safety response is invalid");
   }
   return value as unknown as AttachmentSafety;
 }
@@ -72,6 +73,6 @@ export function invalidateAttachmentSafety(accountId: string, target: StoredAtta
 /** Native requires a path recorded by a protected export in the current account. Never executes a file. */
 export async function revealSavedAttachment(destination: string): Promise<void> {
   assertNonEmptyString(destination, "destination");
-  if (/[\u0000-\u001f]/u.test(destination) || !/^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+|\/)/iu.test(destination)) throw new Error("Saved destination is invalid");
+  if (/[\u0000-\u001f]/u.test(destination) || !/^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+|\/)/iu.test(destination)) throw new BridgeValidationError("Saved destination is invalid");
   await invoke("attachment_reveal_saved", { destination });
 }

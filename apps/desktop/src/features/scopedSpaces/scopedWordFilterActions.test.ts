@@ -156,7 +156,7 @@ describe("approvalNotice", () => {
     expect(notice).toMatchObject({
       tone: "danger",
       title: "Yappers could not approve the message.",
-      description: "The Space rejected this action.",
+      description: "Could not complete this action. Try again; if it persists, report the detail code. Detail code: scoped_rejected",
       dedupeKey: `held-approve:${CREATE_ID}`,
     });
     expect(notice.action?.label).toBe("Retry");

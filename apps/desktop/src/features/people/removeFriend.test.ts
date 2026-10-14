@@ -130,14 +130,14 @@ describe("runRemoveFriend", () => {
     const onSnapshot = vi.fn();
     await expect(runRemoveFriend(YUKI, onSnapshot, TEXT)).resolves.toEqual({
       ok: false,
-      message: "This person isn't your friend anymore.",
+      message: "This person is not a friend. Refresh your friends list before continuing.",
     });
     expect(onSnapshot).not.toHaveBeenCalled();
   });
 
   it("says block's other refusals in People's own words", () => {
-    expect(removeFriendErrorMessage("friend_network_unavailable", TEXT)).toBe("Connection is not ready.");
-    expect(removeFriendErrorMessage("backend_unavailable", TEXT)).toBe("Action could not be completed.");
+    expect(removeFriendErrorMessage("friend_network_unavailable", TEXT)).toBe("The connection is not ready. Check your connection and try again.");
+    expect(removeFriendErrorMessage("backend_unavailable", TEXT)).toContain("Detail code: backend_unavailable");
   });
 });
 

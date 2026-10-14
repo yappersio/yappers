@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Deadhand bridge (test round 1, T44): a panic wipe, as Briar's panic button, GrapheneOS's duress
 // PIN and Telegram's "delete my account if away for" work. Mirrors the five Tauri commands
 // registered from `src-tauri/src/deadhand_commands.rs` -- `deadhand_status`, `deadhand_set_panic`,
@@ -138,13 +139,13 @@ export function parseDeadhandStatus(value: unknown, context = "Deadhand status")
   );
   assertBoolean(status.available, `${context} available`);
   if (status.panicShortcut !== null && !isPanicShortcut(status.panicShortcut)) {
-    throw new Error(`${context} panicShortcut is invalid`);
+    throw new BridgeValidationError(`${context} panicShortcut is invalid`);
   }
   assertBoolean(status.duressSet, `${context} duressSet`);
   if (status.inactivityDays !== null) {
     assertSafeCount(status.inactivityDays, `${context} inactivityDays`, U16_MAX);
     if (!isInactivityDays(status.inactivityDays)) {
-      throw new Error(`${context} inactivityDays is invalid`);
+      throw new BridgeValidationError(`${context} inactivityDays is invalid`);
     }
   }
   if (status.lastUnlockedAtMs !== null) {
@@ -161,7 +162,7 @@ export function parseDeadhandStatus(value: unknown, context = "Deadhand status")
         status.wipeDueAtMs === status.lastUnlockedAtMs + timer * DAY_MS;
   const armed = status.panicShortcut !== null || status.duressSet || timer !== null;
   if (!timerConsistent || (armed && !status.available)) {
-    throw new Error(`${context} is invalid`);
+    throw new BridgeValidationError(`${context} is invalid`);
   }
   return {
     available: status.available,
@@ -176,7 +177,7 @@ export function parseDeadhandStatus(value: unknown, context = "Deadhand status")
 }
 
 function passwordArgument(value: string, field: string): string {
-  if (typeof value !== "string") throw new Error(`${field} is invalid`);
+  if (typeof value !== "string") throw new BridgeValidationError(`${field} is invalid`);
   return value;
 }
 
@@ -195,7 +196,7 @@ function proofArgument(proof: DeadhandRecoveryProof | null): DeadhandRecoveryPro
     ) &&
     new Set(positions).size === RECOVERY_PROOF_WORDS &&
     words.every((word) => typeof word === "string" && word.trim().length > 0);
-  if (!valid) throw new Error("proof is invalid");
+  if (!valid) throw new BridgeValidationError("proof is invalid");
   return { kind: "words", positions: [...positions], words: [...words] };
 }
 
@@ -212,7 +213,7 @@ export async function setPanicShortcut(
   shortcut: string | null,
   proof: DeadhandRecoveryProof | null,
 ): Promise<DeadhandStatus> {
-  if (shortcut !== null && !isPanicShortcut(shortcut)) throw new Error("shortcut is invalid");
+  if (shortcut !== null && !isPanicShortcut(shortcut)) throw new BridgeValidationError("shortcut is invalid");
   return invoke<unknown>("deadhand_set_panic", {
     password: passwordArgument(password, "password"),
     shortcut,
@@ -240,7 +241,7 @@ export async function setInactivityTimer(
   days: DeadhandInactivityDays | null,
   proof: DeadhandRecoveryProof | null,
 ): Promise<DeadhandStatus> {
-  if (days !== null && !isInactivityDays(days)) throw new Error("days is invalid");
+  if (days !== null && !isInactivityDays(days)) throw new BridgeValidationError("days is invalid");
   return invoke<unknown>("deadhand_set_inactivity", {
     password: passwordArgument(password, "password"),
     days,
@@ -309,7 +310,7 @@ export async function registerPanicShortcut(
   accelerator: string,
   onPressed: () => void,
 ): Promise<void> {
-  if (!isPanicShortcut(accelerator)) throw new Error("accelerator is invalid");
+  if (!isPanicShortcut(accelerator)) throw new BridgeValidationError("accelerator is invalid");
   await registerGlobalShortcut(accelerator, (state) => {
     if (state === "pressed") onPressed();
   });

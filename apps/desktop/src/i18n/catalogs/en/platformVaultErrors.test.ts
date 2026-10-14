@@ -10,11 +10,11 @@ import { scopedSpacesMessages } from "./scopedSpaces";
 const cases = [
   [
     "platform_vault_unavailable",
-    "The operating-system key vault is unavailable.",
+    "Secure storage could not be opened. Unlock your system session or key store",
   ],
   [
     "platform_vault_access_failed",
-    "The operating-system key vault could not be accessed.",
+    "Secure storage could not be opened. Unlock your system session or key store",
   ],
 ] as const;
 
@@ -39,10 +39,8 @@ describe("platform vault error copy", () => {
     for (const message of messages) expect(message).toContain(copy);
   });
 
-  it("leaves unrelated error codes to each surface fallback", () => {
+  it("leaves unrelated codes to the central generic message with its detail code", () => {
     expect(platformVaultErrorMessage("backend_unavailable")).toBeNull();
-    expect(profileMessages.saveFailed("backend_unavailable")).toBe(
-      "Profile could not be saved.",
-    );
+    expect(profileMessages.saveFailed("backend_unavailable")).toContain("Detail code: backend_unavailable");
   });
 });

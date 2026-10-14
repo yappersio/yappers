@@ -16,7 +16,7 @@ import { AccountRecoveryGate } from "../features/recovery/AccountRecoveryGate";
 import { diagnosticsReport, readDiagnostics } from "../features/settings/diagnosticsModel";
 import { runSaveLogs, saveLogsNotice } from "../features/settings/saveLogs";
 import { useI18n } from "../i18n/I18nProvider";
-import type { MessageCatalog } from "../i18n/types";
+import { presentCommandError } from "../i18n/commandErrors";
 import { useSingleFlight } from "../shared/hooks/singleFlight";
 import { useDecor } from "../shared/theme/decorSlots";
 import { AlertIcon } from "../shared/ui/icons/HubIcons";
@@ -90,27 +90,6 @@ function LoadingState() {
   );
 }
 
-/** The title and the line of a startup failure code (R-DESK-3 adds the store's own). */
-function startupCopy(code: string, messages: MessageCatalog): { title: string; detail: string } {
-  const text = messages.recovery;
-  switch (code) {
-    case "store_schema_reset_required":
-      return { title: text.startupSchemaTitle, detail: messages.app.schemaResetRequired };
-    case "store_unavailable":
-      return { title: text.startupStoreTitle, detail: messages.app.localDataUnavailable };
-    case "store_io_failed":
-      return { title: text.startupIoTitle, detail: text.startupIoDetail };
-    case "store_corrupt":
-      return { title: text.startupCorruptTitle, detail: text.startupCorruptDetail };
-    case "pairing_journal_failed":
-      return { title: text.startupPairingTitle, detail: text.startupPairingDetail };
-    case "store_open_failed":
-      return { title: text.startupOpenTitle, detail: text.startupOpenDetail };
-    default:
-      return { title: text.startupBackendTitle, detail: messages.app.backendUnavailable };
-  }
-}
-
 /** The failures only a fresh store gets past: the screen offers to move the data aside. */
 const FRESH_START_CODES: ReadonlySet<string> = new Set([
   "store_schema_reset_required",
@@ -119,7 +98,7 @@ const FRESH_START_CODES: ReadonlySet<string> = new Set([
 ]);
 
 function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
   const confirm = useConfirm();
   const [retrying, setRetrying] = useState(false);
   const [saveState, setSaveState] = useState<HubButtonState>("idle");
@@ -128,7 +107,8 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
   useEffect(() => setRetrying(false), [load]);
   const diagnosticCode = safeDiagnosticCode(code);
   const schema = code === "store_schema_reset_required";
-  const { title, detail } = startupCopy(code, messages);
+  const title = messages.app.startupFailureTitle;
+  const detail = presentCommandError(locale, code).message;
   // The logs hold the full open error (`startup_recovery.rs`); the parts of the report that need
   // the open state say they could not be read.
   const saveLogs = useSingleFlight(
@@ -170,7 +150,7 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
       title={title}
       lead={<p>{detail}</p>}
       feedback={
-        <p data-scope="onboarding" data-part="code" data-type="micro"
+        <p data-scope="onboarding" data-part="code" data-type="micro" data-selectable=""
           className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-code"
         >
           {messages.app.diagnosticCode(diagnosticCode)}

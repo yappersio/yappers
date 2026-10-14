@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // The scoped message shape shared by every scoped surface that returns one
 // -- `scoped_channel_messages`/`scoped_send_message`/`scoped_edit_message`
 // and `scoped_search_messages` -- mirroring `ScopedMessageDto`/
@@ -250,7 +251,7 @@ function parseScopedReaction(value: unknown): ScopedReaction {
   exactKeys(reaction, ["emoji", "count", "reactedByMe"], "Scoped message reaction");
   assertNonEmptyString(reaction.emoji, "Scoped message reaction emoji");
   assertSafeCount(reaction.count, "Scoped message reaction count", U32_MAX);
-  if (reaction.count === 0) throw new Error("Scoped message reaction count is invalid");
+  if (reaction.count === 0) throw new BridgeValidationError("Scoped message reaction count is invalid");
   assertBoolean(reaction.reactedByMe, "Scoped message reaction reactedByMe");
   return { emoji: reaction.emoji, count: reaction.count, reactedByMe: reaction.reactedByMe };
 }
@@ -259,7 +260,7 @@ function parseScopedReactions(value: unknown): ScopedReaction[] {
   const reactions = array(value, "Scoped message reactions").map(parseScopedReaction);
   const emoji = new Set(reactions.map((reaction) => reaction.emoji));
   if (reactions.length > SCOPED_MESSAGE_REACTION_CHIPS || emoji.size !== reactions.length) {
-    throw new Error("Scoped message reactions is invalid");
+    throw new BridgeValidationError("Scoped message reactions is invalid");
   }
   return reactions;
 }
@@ -295,7 +296,7 @@ function parseScopedMessageReply(value: unknown): ScopedMessageReply {
     (reply.excerpt !== null && [...reply.excerpt].length > SCOPED_REPLY_EXCERPT_CHARS) ||
     (!available && reply.hasAttachments)
   ) {
-    throw new Error("Scoped message reply is invalid");
+    throw new BridgeValidationError("Scoped message reply is invalid");
   }
   return {
     targetOperationId: reply.targetOperationId,
@@ -316,7 +317,7 @@ function parseScopedMessageReview(value: unknown): ScopedMessageReview {
     assertNonEmptyString(entry, "Scoped message review entry");
     return entry;
   });
-  if (entries.length === 0) throw new Error("Scoped message review entries is invalid");
+  if (entries.length === 0) throw new BridgeValidationError("Scoped message review entries is invalid");
   assertSafeCount(review.expiresAtMs, "review expiresAtMs");
   return {
     revisionOperationId: review.revisionOperationId,

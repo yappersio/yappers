@@ -1,6 +1,8 @@
 import { QrCode } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/I18nProvider";
+import { commandErrorCode } from "../bridge/commandErrors";
+import { commandErrorMessage } from "../i18n/commandErrors";
 import { requestAndroidNative } from "../shared/platform/androidNative";
 import { isAndroidRuntime } from "../shared/platform/mobileRuntime";
 import { HubButton } from "../shared/ui/primitive/HubButton";
@@ -13,7 +15,7 @@ interface ScanReply { text: string | null; cancelled: boolean; error: string | n
 export function MobileQrScanButton({ kind, targetKey, disabled = false, onValue }: {
   kind: QrScanKind; targetKey: string; disabled?: boolean; onValue(value: string): void;
 }) {
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
   const text = messages.shortCodes;
   const pending = useRef<string | null>(null);
   const current = useRef({ targetKey, disabled, onValue });
@@ -43,14 +45,14 @@ export function MobileQrScanButton({ kind, targetKey, disabled = false, onValue 
         lightBars: appliedAppearanceStore.getState().effective.scheme === "light" });
       if (pending.current !== operationId || current.current.targetKey !== owner || current.current.disabled) return;
       if (reply.error) {
-        setError(reply.error === "qr_permission_denied" ? text.scanPermissionDenied : reply.error === "qr_timeout" ? text.scanTimeout : text.scanUnavailable);
+        setError(commandErrorMessage(locale, reply.error));
       } else if (!reply.cancelled) {
         const value = typeof reply.text === "string" ? classifyScannedQr(reply.text, kind) : null;
         if (value === null) setError(text.scanUnsupported);
         else current.current.onValue(value);
       }
-    } catch {
-      if (pending.current === operationId && current.current.targetKey === owner) setError(text.scanUnavailable);
+    } catch (error) {
+      if (pending.current === operationId && current.current.targetKey === owner) setError(commandErrorMessage(locale, commandErrorCode(error)));
     } finally {
       if (pending.current === operationId) { pending.current = null; setBusy(false); }
     }

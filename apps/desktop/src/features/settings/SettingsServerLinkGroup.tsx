@@ -271,7 +271,7 @@ function relayLine(
       tone: "success",
       message: text.serverRelayConnected(host, formatNumber(result.connectMs, localeTag, 0)),
     }
-    : { tone: "error", message: text.serverRelayFailed(host, result.error) };
+    : { tone: "error", message: text.serverRelayFailed(host, result.error, result.code) };
 }
 
 function mailboxLine(
@@ -281,5 +281,5 @@ function mailboxLine(
 ): TestLine {
   return result.ok
     ? { tone: "success", message: text.answered(formatNumber(result.connectMs, localeTag, 0)) }
-    : { tone: "error", message: text.testFailed(result.error) };
+    : { tone: "error", message: text.testFailed(result.error, result.code) };
 }

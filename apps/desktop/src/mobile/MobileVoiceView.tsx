@@ -103,7 +103,7 @@ export function MobileVoiceView({accountId,spaceId,channelId,channelName,onInvit
       {entry?.status==="error"&&<div className="mobile-voice-notice" role="alert"><p>{copy.participantsFailed}</p><HubButton variant="secondary" onClick={()=>void fetchScopedVoiceParticipants(scopedSpaceQueryStore,spaceId,channelId)}>{copy.retry}</HubButton></div>}
       {(error||joined&&voice?.mediaError)&&<div role="alert"><p>{error?messages.scopedSpaces.errorMessage(error):messages.voice.mediaError(voice!.mediaError!)}</p><HubButton onClick={()=>void (joined?retryScopedVoiceMedia(scopedVoiceStore):joinScopedVoiceChannel(scopedVoiceStore,scopedSpaceQueryStore,spaceId,channelId))} disabled={busy}>{copy.retry}</HubButton></div>}
       {live&&audio.state?.bluetoothPermissionNeeded&&<p className="mobile-voice-notice">{copy.bluetoothPermission}</p>}
-      {audio.error&&<p className="mobile-voice-notice" role="alert">{copy.routeFailed}</p>}
+      {audio.error&&<p className="mobile-voice-notice" role="alert">{messages.voice.actionError(audio.errorCode??"audio_failed")}</p>}
       {live&&audio.state?.idleMuted&&<p className="mobile-voice-notice" role="status">{copy.idleMuted}</p>}
     </div>
     <footer className="mobile-voice-footer">

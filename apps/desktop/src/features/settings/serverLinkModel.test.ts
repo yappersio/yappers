@@ -52,7 +52,7 @@ describe("testServerLinkText", () => {
       text: "  yappers-server:abc \n",
       relays: [
         { url: LINK.relays[0], result: { ok: true, connectMs: 284, error: null } },
-        { url: LINK.relays[1], result: { ok: false, connectMs: null, error: "unavailable" } },
+        { url: LINK.relays[1], result: { ok: false, connectMs: null, error: "unavailable", code: "backend_unavailable" } },
       ],
       mailbox: { ok: true, connectMs: 312, error: null },
     });
@@ -74,13 +74,26 @@ describe("testServerLinkText", () => {
     });
     expect(deps.relay).not.toHaveBeenCalled();
     const lost = tester({ read: vi.fn(async () => Promise.reject(new Error("no backend"))) });
-    expect(await testServerLinkText("x", lost)).toMatchObject({ error: "unavailable" });
+    expect(await testServerLinkText("x", lost)).toMatchObject({ error: "backend_unavailable" });
   });
 
   it("shows a result only beside the text it ran on", () => {
     const test = { kind: "testing" as const, text: "a" };
     expect(serverLinkTestFor(test, "a")).toBe(test);
     expect(serverLinkTestFor(test, "b")).toBe(IDLE_SERVER_LINK_TEST);
+  });
+
+  it("preserves future command codes in both link and connection-test failures", async () => {
+    const deps = tester({ read: async () => { throw { code: "future_link_error" }; } });
+    expect(await testServerLinkText("x", deps)).toMatchObject({ error: "future_link_error" });
+    expect(await serverLinkTextError("x", deps.read)).toBe("future_link_error");
+    const connection = await testServerLinkText("x", tester({
+      relay: async () => { throw { code: "future_relay_error" }; },
+      mailbox: async () => { throw { code: "future_mailbox_error" }; },
+    }));
+    if (connection.kind !== "tested") throw new Error("Expected connection results");
+    expect(connection.relays[0]?.result).toMatchObject({ code: "future_relay_error" });
+    expect(connection.mailbox).toMatchObject({ code: "future_mailbox_error" });
   });
 });
 

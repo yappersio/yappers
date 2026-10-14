@@ -86,10 +86,10 @@ export function PairDeviceModal({
       description={approved === null ? messages.devices.pairNewDeviceSubtitle : undefined}
       feedback={
         errorCode === null ? null : (
-          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger"
+          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger" data-selectable=""
             className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
           >
-            {messages.devices.error(errorCode)} <code>{errorCode}</code>
+            {messages.devices.error(errorCode)}
           </p>
         )
       }

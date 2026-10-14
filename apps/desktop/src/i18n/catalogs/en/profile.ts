@@ -1,5 +1,4 @@
-import { platformVaultErrorMessage } from "./feedback";
-
+import { commandErrorMessage } from "../../commandErrors";
 export const profileMessages = {
   editProfile: "Edit profile",
   displayName: "Display name",
@@ -7,6 +6,6 @@ export const profileMessages = {
   status: "Status",
   statusHint: "Shown next to your name; never presence.",
   saveFailed: (code: string) =>
-    platformVaultErrorMessage(code) ?? "Profile could not be saved.",
+    commandErrorMessage("en", code),
   invalid: "Profile details are invalid.",
 } as const;

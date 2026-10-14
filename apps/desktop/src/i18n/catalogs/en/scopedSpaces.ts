@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Catalog for the scoped-protocol (ADR 0055) Space surface (plan slices
 // S7b2b-d): the Space rail, channel sidebar, channel view, timeline,
 // composer and their create dialogs, plus members/invites, join policy and
@@ -33,8 +34,8 @@
 import type { ScopedPermission } from "../../../bridge/scopedValidation";
 import type { Remaining } from "../../../features/scopedSpaces/inviteShare";
 
-import { platformVaultErrorMessage } from "./feedback";
-import { shortCodeErrorMessage } from "./shortCodes";
+
+
 
 export const scopedSpacesMessages = {
   railTitle: "Spaces",
@@ -240,7 +241,7 @@ export const scopedSpacesMessages = {
   newMemberWaitLabel: "New member wait",
   newMemberWaitHint: "How long new members wait before posting.",
   newMemberWaitChoice: (minutes: number) => (minutes === 0 ? "Off" : `${minutes} minutes`),
-  settingSaveFailed: (reason: string) => `Not saved. ${reason}`,
+  settingSaveFailed: (reason: string) => reason,
   waitTime: (minutes: number, seconds: number) =>
     minutes > 0 ? `${minutes}m ${String(seconds).padStart(2, "0")}s` : `${seconds}s`,
   composerTooFast: (wait: string) => `You are sending messages too fast. Wait ${wait}.`,
@@ -623,7 +624,7 @@ export const scopedSpacesMessages = {
   messageSentDescription: "On this device; no device of another person holds it yet",
   messageDeliveredDescription: "Delivered to a device of another person",
   counter: (value: string, max: string) => `${value} / ${max}`,
-  sendFailed: (reason: string) => `Couldn't send. ${reason}`,
+  sendFailed: (reason: string) => reason,
   sent: "Sent",
   // A message the send queue still holds (MC3 finding F2).
   messageQueued: "Waiting to send",
@@ -667,118 +668,5 @@ export const scopedSpacesMessages = {
   composerE2eeTooltip: "Messages are end-to-end encrypted and stored on your devices first",
   composerE2eeBandDetail: "delivered peer to peer",
 
-  errorMessage: (code: string | null): string => {
-    const platformVaultError = code === null ? null : platformVaultErrorMessage(code);
-    if (platformVaultError !== null) return platformVaultError;
-    const shortCodeError = code === null ? null : shortCodeErrorMessage(code);
-    if (shortCodeError !== null) return shortCodeError;
-    switch (code) {
-      case "scoped_invalid_input":
-        return "That input isn't valid.";
-      case "scoped_not_member":
-        return "You are not a member of this Space.";
-      case "scoped_no_channel_access":
-        return "You do not have access to this channel.";
-      case "scoped_not_found":
-        return "That Space or channel could not be found.";
-      case "scoped_rejected":
-        return "The Space rejected this action.";
-      case "scoped_space_full":
-        return "This Space is full";
-      case "scoped_space_limit_reached":
-        return "Space limit reached (200). Leave a Space to join another.";
-      case "scoped_action_changed":
-        return "Things changed while this action was being prepared. Try again.";
-      case "scoped_network_unavailable":
-        return "The network is unavailable right now.";
-      case "attachment_fetch_intent_changed":
-        return "This file's details changed. Try the download again.";
-      case "attachment_automatic_download_limit":
-        return "Choose Download to get this file; it is too large for automatic downloads.";
-      case "scoped_attachment_content_unavailable":
-        return "File downloads are unavailable on this device right now.";
-      case "scoped_attachment_no_connected_peer":
-        return "This file is unavailable from connected Space members right now.";
-      case "scoped_attachment_peers_refused":
-        return "Space members could not provide this file right now.";
-      case "scoped_attachment_transfers_failed":
-        return "The file download was interrupted.";
-      // A dial the other side refused: its build lacks the protocol (P-FORWARD-COMPAT D7).
-      case "peer_needs_update":
-        return "The other side needs to update Yappers for this.";
-      case "scoped_storage_unavailable":
-      case "pending_send_storage_failed":
-        return "Local storage is unavailable on this device right now.";
-      case "pending_sends_full":
-        return "Too many messages are waiting to send. Send or discard some first.";
-      case "scoped_audio_unavailable":
-        return "This device's microphones and speakers can't be listed right now. Check that one is connected, then try again.";
-      case "scoped_word_filter_blocked":
-        return "This Space's word filter blocks that message. Change the words and send it again.";
-      case "scoped_change_too_large":
-        return "This change affects too many members for now. It will be possible after an update.";
-      case "nothing_to_cut":
-        return "Nothing to cut.";
-      case "scoped_update_required":
-        return "Update Yappers to manage this Space.";
-      case "scoped_send_paced":
-        return "You are sending messages too fast. Wait a moment.";
-      case "scoped_newcomer_probation":
-        return "New members can't send links, files or more than 3 mentions in their first day.";
-      case "scoped_voice_call_full":
-        return "This call is full (75 people).";
-      case "scoped_voice_call_full_capacity":
-        return "This call is full: its members' connections can't carry more people.";
-      case "scoped_voice_call_needs_update":
-        return "Someone in this call needs to update Yappers before more people can join.";
-      case "scoped_internal":
-        return "Something went wrong on this device.";
-      // A leave or a deletion that could not end the call this device holds in the Space first.
-      case "call_not_ended":
-        return "The current call didn't end. Try again.";
-      case "scoped_avatar_invalid_type":
-        return "Choose a PNG or JPEG image.";
-      case "scoped_avatar_empty":
-        return "That image file is empty.";
-      case "scoped_avatar_too_large":
-        return "That image is too large (maximum 512 KiB).";
-      // Legacy picker/selection codes reused by the scoped composer's own
-      // attach/remove/discard actions (see this file's own top-of-module
-      // doc for exactly which calls can return each one).
-      case "space_attachment_selection_invalid":
-        return "The selected attachment set is empty or no longer valid.";
-      case "space_attachment_selection_expired":
-        return "Selected attachments expired. Choose them again.";
-      case "space_attachment_selection_in_use":
-        return "This attachment selection is already being sent.";
-      case "space_attachment_selection_capacity":
-        return "Too many attachment selections are in progress. Try again in a moment.";
-      case "space_attachment_picker_unavailable":
-        return "The file picker is unavailable right now.";
-      case "space_attachment_source_unavailable":
-        return "One of those isn't a readable file: it may have moved, or it is a folder.";
-      // Pasted and dropped files join the same tray (test round 1, wave 4, the composer lane).
-      case "space_attachment_selection_full":
-        return "A message can carry up to 8 files.";
-      case "space_attachment_paste_too_large":
-        return "That is too large to paste. Attach it with the paperclip, or drop it in.";
-      case "space_attachment_paste_invalid":
-        return "There was nothing to paste.";
-      case "space_attachment_staging_unavailable":
-        return "This device couldn't keep a copy of the pasted file. Check the free space, then try again.";
-      case "space_authority_unavailable":
-        return "Your account is not ready yet. Try again in a moment.";
-      case "state_unavailable":
-        return "This device's local state is temporarily unavailable.";
-      case "backend_unavailable":
-        return "The backend is temporarily unavailable.";
-      case "device_unlock_failed":
-        return "Your device could not be unlocked. Try again.";
-      // A DM call holds this device's one call slot (`docs/design/dm-calls.md`).
-      case "already_in_call":
-        return "You're already in a call. End it first.";
-      default:
-        return "Something went wrong.";
-    }
-  },
+  errorMessage: (code: string | null): string => commandErrorMessage("en", code),
 } as const;

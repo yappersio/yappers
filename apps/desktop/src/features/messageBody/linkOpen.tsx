@@ -15,6 +15,9 @@
 import { useMemo } from "react";
 
 import { isOpenableUrl, openExternalUrl } from "../../bridge/linkOpenerBridge";
+import { commandErrorCode } from "../../bridge/commandErrors";
+import { commandErrorMessage } from "../../i18n/commandErrors";
+import type { Locale } from "../../i18n/locale";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
 import { linkFacts, type LinkFacts } from "../../shared/ui/composite/messageMarkup/linkSyntax";
@@ -39,6 +42,7 @@ export type LinkOpenOutcome =
 
 export interface LinkOpenDependencies {
   accountId: string;
+  locale?: Locale;
   isTrusted(host: string): boolean;
   trust(host: string): void;
   open(href: string): Promise<void>;
@@ -56,7 +60,7 @@ export interface LinkOpenDependencies {
 export function linkConfirmRequest(
   facts: LinkFacts,
   choice: LinkChoice,
-  dependencies: Pick<LinkOpenDependencies, "trust" | "open" | "text">,
+  dependencies: Pick<LinkOpenDependencies, "trust" | "open" | "text" | "locale">,
 ): ConfirmRequest {
   const { text } = dependencies;
   return {
@@ -67,8 +71,8 @@ export function linkConfirmRequest(
     action: async () => {
       try {
         await dependencies.open(facts.href);
-      } catch {
-        return { ok: false, message: text.openFailed };
+      } catch (error) {
+        return { ok: false, message: commandErrorMessage(dependencies.locale ?? "en", commandErrorCode(error)) };
       }
       if (choice.trust) dependencies.trust(facts.host);
       return { ok: true };
@@ -84,8 +88,8 @@ async function decide(
     try {
       await dependencies.open(facts.href);
       return "opened";
-    } catch {
-      dependencies.failed(dependencies.text.openFailed);
+    } catch (error) {
+      dependencies.failed(commandErrorMessage(dependencies.locale ?? "en", commandErrorCode(error)));
       return "failed";
     }
   }
@@ -123,12 +127,13 @@ export function useLinkOpener(
   accountId: string,
 ): (href: string, written?: string) => Promise<LinkOpenOutcome> {
   const confirm = useConfirm();
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
   const text = messages.messageBody.link;
   return useMemo(
     () =>
       createLinkOpener({
         accountId,
+        locale,
         isTrusted: (host) => isTrustedHost(linkPolicyStore.getState().policy, accountId, host),
         trust: (host) => linkPolicyStore.getState().trustHost(accountId, host),
         open: openExternalUrl,
@@ -136,6 +141,6 @@ export function useLinkOpener(
         text,
         failed: (title) => toast.show({ tone: "danger", title }),
       }),
-    [accountId, confirm, text],
+    [accountId, confirm, text, locale],
   );
 }

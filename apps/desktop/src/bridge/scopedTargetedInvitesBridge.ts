@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // "Invites you sent" (test round T69): the targeted invites this account signed in a Space, from
 // `scoped_targeted_invites` (`src-tauri/src/state/scoped_targeted_invites.rs`). A page is one
 // bounded scan of retained records in id order, not time order; its cursor is opaque and bound to
@@ -61,7 +62,7 @@ const MAX_CURSOR_BYTES = 1024;
 function cursor(value: unknown): asserts value is string | null {
   assertOptionalString(value, "Targeted invites cursor");
   if (value !== null && (value.length === 0 || new TextEncoder().encode(value).length > MAX_CURSOR_BYTES)) {
-    throw new Error("Targeted invites cursor is invalid");
+    throw new BridgeValidationError("Targeted invites cursor is invalid");
   }
 }
 
@@ -70,7 +71,7 @@ function binding(value: TargetedInvitesBinding): void {
   assertScopedId(value.localDeviceId, "Targeted invites device");
   assertScopedId(value.spaceId, "Targeted invites Space");
   assertSafeCount(value.localDeviceGeneration, "Targeted invites device generation", U32_MAX);
-  if (value.localDeviceGeneration === 0) throw new Error("Targeted invites generation is zero");
+  if (value.localDeviceGeneration === 0) throw new BridgeValidationError("Targeted invites generation is zero");
 }
 
 function row(value: unknown): TargetedInviteRow {
@@ -87,7 +88,7 @@ function row(value: unknown): TargetedInviteRow {
   assertClosedValue(item.lifecycle, TARGETED_INVITE_LIFECYCLES, "Targeted invite lifecycle");
   assertOptionalScopedId(item.acceptedOperationId, "Targeted invite acceptance");
   if ((item.lifecycle === "used") !== (item.acceptedOperationId !== null)) {
-    throw new Error("Targeted invite use and acceptance disagree");
+    throw new BridgeValidationError("Targeted invite use and acceptance disagree");
   }
   return {
     inviteOperationId: item.inviteOperationId,
@@ -117,17 +118,17 @@ export function parseTargetedInvitesPage(
     page.localDeviceGeneration !== expected.localDeviceGeneration ||
     page.spaceId !== expected.spaceId
   ) {
-    throw new Error("Targeted invites reader changed");
+    throw new BridgeValidationError("Targeted invites reader changed");
   }
   assertSafeCount(page.capturedAtMs, "Targeted invites capture time");
   assertBoolean(page.partial, "Targeted invites partial");
   cursor(page.nextCursor);
-  if (page.nextCursor !== null && !page.partial) throw new Error("Targeted invites continue but are complete");
+  if (page.nextCursor !== null && !page.partial) throw new BridgeValidationError("Targeted invites continue but are complete");
   const values = array(page.rows, "Targeted invites rows");
-  if (values.length > MAX_ROWS) throw new Error("Too many targeted invites");
+  if (values.length > MAX_ROWS) throw new BridgeValidationError("Too many targeted invites");
   const rows = values.map(row);
   if (new Set(rows.map((item) => item.inviteOperationId)).size !== rows.length) {
-    throw new Error("Duplicate targeted invite");
+    throw new BridgeValidationError("Duplicate targeted invite");
   }
   return {
     ...expected,

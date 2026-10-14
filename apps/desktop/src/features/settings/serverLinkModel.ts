@@ -27,7 +27,8 @@ export type ServerLinkError =
   | "relays"
   | "mailbox"
   | "pkarr"
-  | "unavailable";
+  | "unavailable"
+  | (string & {});
 
 const LINK_ERRORS: Readonly<Record<string, ServerLinkError>> = {
   server_link_too_long: "too_long",
@@ -92,17 +93,18 @@ export async function testServerLinkText(
   try {
     read = await tester.read(link);
   } catch (error) {
-    const refusal = serverLinkError(commandErrorCode(error)) ?? "unavailable";
+    const code = commandErrorCode(error);
+    const refusal = serverLinkError(code) ?? code;
     return { kind: "refused", text, error: refusal };
   }
   const [relays, mailbox] = await Promise.all([
     Promise.all(
       read.relays.map(async (url) => ({
         url,
-        result: await tester.relay(url).catch(() => UNAVAILABLE_RELAY),
+        result: await tester.relay(url).catch((error: unknown) => ({ ...UNAVAILABLE_RELAY, code: commandErrorCode(error) })),
       })),
     ),
-    tester.mailbox(read.mailbox).catch(() => UNAVAILABLE_MAILBOX),
+    tester.mailbox(read.mailbox).catch((error: unknown) => ({ ...UNAVAILABLE_MAILBOX, code: commandErrorCode(error) })),
   ]);
   return { kind: "tested", text, relays, mailbox };
 }
@@ -117,7 +119,8 @@ export async function readServerLinkText(
   try {
     return { ok: true, link: await read(link) };
   } catch (error) {
-    return { ok: false, error: serverLinkError(commandErrorCode(error)) ?? "unavailable" };
+    const code = commandErrorCode(error);
+    return { ok: false, error: serverLinkError(code) ?? code };
   }
 }
 

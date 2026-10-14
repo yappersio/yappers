@@ -229,7 +229,7 @@ function ToastItem({
   }, [record.id, status]);
 
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0 || (event.target as HTMLElement).closest("button") !== null) return;
+    if (event.button !== 0 || (event.target as HTMLElement).closest("button, [data-selectable]") !== null) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     drag.current = {
       x: event.clientX,
@@ -301,7 +301,7 @@ function ToastItem({
       >
         <Icon size={18} />
       </span>
-      <div data-scope="toast" data-part="text"
+      <div data-scope="toast" data-part="text" data-selectable=""
         className="hub-has-scope hub-scope-toast hub-has-part hub-part-text"
       >
         <HubTooltip kind="truncation" content={options.title}>

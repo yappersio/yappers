@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // The messages this device's user sent that are not committed yet (FE-02):
 // `pending_sends_put` keeps a send's intent sealed on this device before the
 // composer clears, `pending_sends_list` gives the ready account's kept intents
@@ -29,7 +30,7 @@ export function isSendRequestId(value: unknown): value is string {
 }
 
 function assertSendRequestId(value: unknown): asserts value is string {
-  if (!isSendRequestId(value)) throw new Error("requestId is invalid");
+  if (!isSendRequestId(value)) throw new BridgeValidationError("requestId is invalid");
 }
 
 /** A fresh send request id from the platform's random source. */
@@ -51,12 +52,12 @@ function parsePendingSendRecord(value: unknown): PendingSendRecord {
   exactKeys(row, ["requestId", "intent", "state", "errorCode", "createdAtMs"], "Pending send");
   assertSendRequestId(row.requestId);
   assertNonEmptyString(row.intent, "Pending send intent");
-  if (row.state !== "queued" && row.state !== "failed") throw new Error("Pending send state is invalid");
+  if (row.state !== "queued" && row.state !== "failed") throw new BridgeValidationError("Pending send state is invalid");
   if (row.errorCode !== null && typeof row.errorCode !== "string") {
-    throw new Error("Pending send errorCode is invalid");
+    throw new BridgeValidationError("Pending send errorCode is invalid");
   }
   if (typeof row.createdAtMs !== "number" || !Number.isSafeInteger(row.createdAtMs) || row.createdAtMs < 0) {
-    throw new Error("Pending send createdAtMs is invalid");
+    throw new BridgeValidationError("Pending send createdAtMs is invalid");
   }
   return {
     requestId: row.requestId,

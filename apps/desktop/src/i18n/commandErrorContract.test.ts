@@ -1,0 +1,62 @@
+import { expect, it } from "vitest";
+import { classifiedCommandCodes, presentCommandError, unclassifiedCommandCodes } from "./commandErrors";
+
+// Source text is an input fixture, not a native build or a component test. Check the actual
+// IPC serializers so adding a Rust code without copy or an explicit coarse bucket fails here.
+const sources = import.meta.glob<string>([
+  "../../src-tauri/src/*commands*.rs", "../../src-tauri/src/state.rs",
+  "../../src-tauri/src/state/app_lock.rs", "../../src-tauri/src/state/deadhand.rs",
+  "../../src-tauri/src/state/dm_calls.rs", "../../src-tauri/src/state/dm_attachments.rs",
+  "../../src-tauri/src/state/scoped_spaces.rs", "../../src-tauri/src/state/screen_share.rs",
+  "../../src-tauri/src/state/server_link.rs", "../../src-tauri/src/link_image.rs",
+  "../../src-tauri/src/state/account_state_export.rs", "../../src-tauri/src/state/account_state_import.rs",
+  "../../src-tauri/src/state/account_backup_buddies.rs", "../../src-tauri/src/startup_recovery.rs",
+  "../../src-tauri/src/windows_update.rs", "../../src-tauri/src/voice_audio.rs",
+  "../../src-tauri/src/windows_startup.rs",
+], { query: "?raw", import: "default", eager: true });
+
+function block(source: string, marker: string): string {
+  const start = source.indexOf(marker);
+  if (start < 0) return "";
+  const open = source.indexOf("{", start);
+  let depth = 0;
+  for (let index = open; index < source.length; index++) {
+    if (source[index] === "{") depth++;
+    if (source[index] === "}" && --depth === 0) return source.slice(open, index + 1);
+  }
+  throw new Error(`Unclosed fixture: ${marker}`);
+}
+
+function literals(source: string): string[] {
+  return [...source.matchAll(/"([a-z][a-z0-9]*(?:_[a-z0-9]+)*)"/g)].map(match => match[1]!).filter(value => value !== "macos");
+}
+
+it("covers every current command error serializer in both locales, without changing its code", () => {
+  const recognized = new Set([...classifiedCommandCodes, ...unclassifiedCommandCodes]);
+  const codes = new Set<string>(["store_unavailable", "audio_failed"]);
+  const serializers = ["DesktopStartupFailure", "AppLockErrorKind", "DeadhandErrorKind", "DmCallErrorKind",
+    "DmAttachmentErrorKind", "ScopedErrorKind", "ScreenShareErrorKind", "ServerLinkError", "SaveFileError",
+    "LinkImageError", "VoiceAudioError"];
+  for (const [file, text] of Object.entries(sources)) {
+    const source = text.split("#[cfg(test)]")[0]!;
+    const chunks = serializers.map(name => block(source, `impl ${name} {`));
+    if (file.endsWith("/commands.rs")) {
+      chunks.push(block(source, "impl From<DesktopStateError>"), block(source, "const fn relay_urls_code"), block(source, "const fn profile_avatar_code"));
+    }
+    for (const chunk of chunks) for (const code of literals(chunk)) codes.add(code);
+    for (const match of source.matchAll(/\bcode:\s*"([a-z][a-z0-9_]+)"/g)) codes.add(match[1]!);
+    for (const match of source.matchAll(/(?:\bErr|\bok_or)\(\s*"([a-z][a-z0-9_]+)"/g)) codes.add(match[1]!);
+    if (/account_state_|account_backup_buddies|update_commands|windows_update|startup_recovery/.test(file)) {
+      for (const code of literals(source).filter(code => /^(account_export_|account_import_|backup_buddy_|backup_status_|update_|desktop_updates_|startup_fresh_start_)/.test(code))) codes.add(code);
+    }
+  }
+  expect(codes.size).toBeGreaterThan(240);
+  for (const code of codes) {
+    expect(recognized.has(code), `Unreviewed backend code: ${code}`).toBe(true);
+    for (const locale of ["en", "tr"] as const) {
+      const error = presentCommandError(locale, code);
+      expect(error.message.length, code).toBeGreaterThan(15);
+      expect(error.detailCode, code).toBe(unclassifiedCommandCodes.has(code) ? code : null);
+    }
+  }
+});

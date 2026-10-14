@@ -122,7 +122,7 @@ describe("a code's failures, in words", () => {
     expect(enCatalog.scopedSpaces.errorMessage("code_expired")).toBe(
       "This code has expired. Ask for a new one.",
     );
-    expect(enCatalog.people.error("code_unreachable")).toContain("Try again");
+    expect(enCatalog.people.error("code_unreachable")).toMatch(/try again/i);
     for (const catalog of [enCatalog, trCatalog]) {
       const generic = catalog.people.error("something_else");
       for (const code of [

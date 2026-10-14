@@ -1,5 +1,4 @@
-import { platformVaultErrorMessage } from "./feedback";
-
+import { commandErrorMessage } from "../../commandErrors";
 export const messagesMessages = {
   mobileUnreadAtLeast: (count: number) => `At least ${count} unread messages`,
   mobileNameUnavailable: "Name unavailable",
@@ -191,9 +190,7 @@ export const messagesMessages = {
   deleteCanvasFailed: (
     code: "ui_layout_write_failed" | "ui_layout_delete_unavailable",
   ) =>
-    code === "ui_layout_write_failed"
-      ? "The Canvas could not be deleted from this device's layout."
-      : "Deleting is no longer available. Close this dialog and try again.",
+    commandErrorMessage("en", code),
 
   // The classic view.
   choosePerson: "Pick someone to talk to",
@@ -215,14 +212,12 @@ export const messagesMessages = {
   loadingOlder: "Loading older messages…",
   retryOlder: "Try again",
   olderFailed: (code: string) =>
-    platformVaultErrorMessage(code) ?? "Older messages could not be loaded.",
+    commandErrorMessage("en", code),
   historyFailedTitle: "This conversation didn't load",
   historyFailed: (code: string) =>
-    platformVaultErrorMessage(code) ??
-    "The history on this device could not be read.",
+    commandErrorMessage("en", code),
   historyRefreshFailed: (code: string) =>
-    platformVaultErrorMessage(code) ??
-    "The messages already here are still available.",
+    commandErrorMessage("en", code),
   retryHistory: "Try again",
   historySyncing: (percent: string) => `Syncing history from your other devices… ${percent}`,
   today: "Today",
@@ -252,30 +247,11 @@ export const messagesMessages = {
   deleteMessageTitle: "Delete this message?",
   deleteMessageDetail:
     "It's removed for everyone as their devices receive the deletion. A modified app could keep a copy.",
-  changeError: (code: string) => {
-    const platformVaultError = platformVaultErrorMessage(code);
-    if (platformVaultError !== null) return platformVaultError;
-    switch (code) {
-      case "direct_message_change_unavailable":
-        return "Only your own messages can be changed.";
-      case "direct_message_edit_empty":
-        return "A message can't be empty.";
-      case "packet_payload_too_large":
-        return "Message is too large.";
-      default:
-        return "Try again in a moment.";
-    }
-  },
+  changeError: (code: string) => commandErrorMessage("en", code),
 
   reactionFailed: "Couldn't change the reaction",
   reactionQueued: "Reaction queued",
-  reactionError: (code: string) => {
-    const vault = platformVaultErrorMessage(code);
-    if (vault !== null) return vault;
-    if (code === "direct_message_reaction_at_capacity") return "You can use up to 20 different emoji on one message. Remove one to add another.";
-    if (code === "direct_message_reaction_unavailable") return "This message is no longer available on this device.";
-    return "Try again in a moment.";
-  },
+  reactionError: (code: string) => commandErrorMessage("en", code),
 
   // Composer.
   composerPlaceholder: (name: string) => `Message ${name}`,
@@ -295,22 +271,7 @@ export const messagesMessages = {
   sent: "Sent",
   retrySend: "Send again",
   discardMessage: "Discard",
-  sendFailed: (code: string) => {
-    const platformVaultError = platformVaultErrorMessage(code);
-    if (platformVaultError !== null) return platformVaultError;
-    switch (code) {
-      case "packet_payload_too_large":
-        return "Message is too large.";
-      case "packet_network_unavailable":
-        return "Message could not be queued on this device.";
-      case "pending_sends_full":
-        return "Too many messages are waiting to send. Send or discard some first.";
-      case "packet_delivery_failed":
-        return "Your message could not be sent; your draft is still here.";
-      default:
-        return "Your message could not be sent; your draft is still here.";
-    }
-  },
+  sendFailed: (code: string) => commandErrorMessage("en", code),
 
   // Delivery (design-system 6.48: never "read"; DM-7: one label per real state).
   deliveryTickLabel: (
@@ -427,6 +388,5 @@ export const messagesMessages = {
   blockDetail:
     "They can no longer message you or see your profile changes. You can unblock them later in People.",
   controlFailed: (code: string) =>
-    platformVaultErrorMessage(code) ??
-    "This action could not be completed.",
+    commandErrorMessage("en", code),
 } as const;

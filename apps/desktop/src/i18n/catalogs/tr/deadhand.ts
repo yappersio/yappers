@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { MessageCatalog } from "../../types";
 
 // Turkish catalog mirror of ../en/deadhand.ts.
@@ -207,32 +208,5 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
     }
   },
 
-  refusal: (code: string): string => {
-    switch (code) {
-      case "deadhand_recovery_proof_required":
-        return "Önce kurtarma kelimelerini sakladığını göster.";
-      case "deadhand_recovery_words_wrong":
-        return "Bu kelimeler kurtarma cümlenle eşleşmiyor. Numaralara bakıp tekrar dene.";
-      case "deadhand_recovery_words_unavailable":
-        return "Bu cihazda denetlenecek kurtarma kelimeleri yok. Bunun yerine başka bir cihaz kullan.";
-      case "deadhand_no_other_device":
-        return "Hesabının kurulu başka bir cihazı yok. Kurtarma kelimelerini gir ya da önce başka bir cihaz eşleştir.";
-      case "deadhand_duress_same_as_password":
-        return "Bu senin uygulama parolan. Farklı bir baskı parolası seç.";
-      case "deadhand_shortcut_invalid":
-        return "Bu kısayol kullanılamaz. Ctrl, Alt ya da Win ile bir tuş seç.";
-      case "deadhand_period_invalid":
-        return "Sunulan sürelerden birini seç.";
-      case "deadhand_panic_off":
-        return "Panik kısayolu kapalı. Hiçbir şey silinmedi.";
-      case "deadhand_wiping":
-        return "Bir silme zaten sürüyor. Yappers birazdan yeniden başlar.";
-      case "deadhand_failed":
-        return "Yappers bunu yapamadı. Hiçbir şey değişmedi.";
-      case "deadhand_wipe_unfinished":
-        return "Yappers bir silmeyi bitiremedi. Bitene kadar hiçbir şey açılmaz: tekrar denemek için Yappers'ı yeniden başlat.";
-      default:
-        return "Yappers bunu yapamadı. Hiçbir şey değişmedi.";
-    }
-  },
+  refusal: (code: string): string => commandErrorMessage("tr", code),
 };

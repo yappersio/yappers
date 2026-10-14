@@ -144,8 +144,8 @@ export function SettingsNetworkSection() {
       result = answer.ok
         ? { kind: "connected", connectMs: answer.connectMs }
         : { kind: "failed", error: answer.error };
-    } catch {
-      result = { kind: "failed", error: "unavailable" };
+    } catch (error) {
+      result = { kind: "failed", error: "unavailable", code: commandErrorCode(error) };
     }
     // The reducer drops the result when the field changed or went away.
     if (mounted.current) dispatch({ type: "test", id, revision, test: result });
@@ -346,7 +346,7 @@ export function NetworkSettingsView({
       )}
       {loadError !== null && settings === null && (
         <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
-          <span>{text.loadError}</span>
+          <span data-selectable="">{text.refusal(loadError)}</span>
           <HubButton type="button" variant="secondary" size="sm" busy={loading}
             disabled={loading} busyLabel={messages.common.loading}
             onClick={(event) => { retryFocus(event.currentTarget); onRetry(); }}>
@@ -545,6 +545,6 @@ function testOutcome(
     case "connected":
       return { tone: "success", message: text.connected(formatNumber(test.connectMs, localeTag, 0)) };
     case "failed":
-      return { tone: "error", message: text.testFailed(test.error) };
+      return { tone: "error", message: text.testFailed(test.error, test.code) };
   }
 }

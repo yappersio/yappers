@@ -8,22 +8,19 @@ import { RotateCcw } from "lucide-react";
 import { useLocation, useNavigate, useRouteError } from "react-router";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { commandErrorCode } from "../../bridge/commandErrors";
+import { commandErrorMessage } from "../../i18n/commandErrors";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { WindowChromeStrip } from "../shell/WindowChromeStrip";
 
-function summary(error: unknown): string | null {
-  if (error instanceof Error) return error.message.length > 0 ? error.message : error.name;
-  return typeof error === "string" && error.length > 0 ? error : null;
-}
-
 export function RouteError({ inStage = false }: { inStage?: boolean }) {
   const error = useRouteError();
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
   const navigate = useNavigate();
   const location = useLocation();
   const text = messages.shell.routeError;
-  const detail = summary(error);
+  const detail = commandErrorMessage(locale, commandErrorCode(error));
   const callout = (
     <HubCallout
       tone="danger"
@@ -41,14 +38,11 @@ export function RouteError({ inStage = false }: { inStage?: boolean }) {
         </HubButton>
       }
     >
-      {text.detail}
-      {detail !== null && (
-        <span data-scope="shell" data-part="route-error-code" data-type="micro"
+        <span data-scope="shell" data-part="route-error-code" data-selectable=""
           className="hub-has-scope hub-scope-shell hub-has-part hub-part-route-error-code"
         >
           {detail}
         </span>
-      )}
     </HubCallout>
   );
   return inStage ? (
