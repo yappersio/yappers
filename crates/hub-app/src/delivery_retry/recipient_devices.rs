@@ -119,15 +119,29 @@ pub(crate) async fn prefer_active<T>(
     values: Vec<T>,
     id: impl Fn(&T) -> iroh::EndpointId,
 ) -> Vec<T> {
+    rank_active(endpoint, values, id).await.0
+}
+
+/// [`prefer_active`], and whether any candidate has a live link.
+pub(crate) async fn rank_active<T>(
+    endpoint: &IrohEndpoint,
+    values: Vec<T>,
+    id: impl Fn(&T) -> iroh::EndpointId,
+) -> (Vec<T>, bool) {
     let mut ranked = Vec::with_capacity(values.len());
     for value in values {
-        let active = endpoint.remote_info(id(&value)).await.is_some_and(|info| {
-            info.addrs().any(|address| {
-                matches!(address.usage(), iroh::endpoint::TransportAddrUsage::Active)
-            })
-        });
+        let active = has_live_link(endpoint, id(&value)).await;
         ranked.push((active, value));
     }
     ranked.sort_by_key(|(active, _)| std::cmp::Reverse(*active));
-    ranked.into_iter().map(|(_, value)| value).collect()
+    let live = ranked.first().is_some_and(|(active, _)| *active);
+    (ranked.into_iter().map(|(_, value)| value).collect(), live)
+}
+
+/// Whether the endpoint uses a path to `remote` right now: a live connection of any protocol.
+pub(crate) async fn has_live_link(endpoint: &IrohEndpoint, remote: iroh::EndpointId) -> bool {
+    endpoint.remote_info(remote).await.is_some_and(|info| {
+        info.addrs()
+            .any(|address| matches!(address.usage(), iroh::endpoint::TransportAddrUsage::Active))
+    })
 }
