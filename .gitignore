@@ -46,3 +46,10 @@ Thumbs.db
 coverage/
 lcov.info
 .archive/
+
+# Apple signing material stays local (docs/operations/macos-signing.md).
+/apps/desktop/src-tauri/signing/
+*.provisionprofile
+*.mobileprovision
+*.p12
+*.p8
