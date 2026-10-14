@@ -2983,6 +2983,8 @@ dependencies = [
  "hkdf 0.13.0",
  "hpke",
  "hub-core",
+ "objc2-core-foundation",
+ "objc2-security",
  "postcard",
  "rand_core 0.10.1",
  "secrecy",

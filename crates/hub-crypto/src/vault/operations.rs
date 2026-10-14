@@ -23,7 +23,7 @@ use super::{
 #[cfg(any(test, target_os = "macos", target_os = "ios"))]
 use super::macos_keychain::MacOsDekStore;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-use super::macos_keychain::SystemMacOsDekStore;
+use super::macos_keychain::SYSTEM_DEK_STORE;
 
 #[cfg(target_os = "linux")]
 use super::linux_secret_service::{LinuxDekStore, SystemLinuxDekStore};
@@ -101,7 +101,7 @@ impl PreparedPlatformVaultRecord {
             }
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             ProtectorRecord::MacOsUserKeychain { credential_id } => {
-                SystemMacOsDekStore
+                SYSTEM_DEK_STORE
                     .store(
                         *credential_id,
                         self.dek.as_ref().ok_or(VaultError::InvalidRecord)?,
@@ -425,7 +425,7 @@ impl VaultRecord {
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
-            Self::seal_root_macos_with(mnemonic, entropy, &SystemMacOsDekStore)
+            Self::seal_root_macos_with(mnemonic, entropy, &SYSTEM_DEK_STORE)
                 .await
                 .map(|record| PendingPlatformVaultRecord { record })
         }
@@ -587,7 +587,7 @@ impl VaultRecord {
                     expected_account_id,
                     expected_device_id,
                     expected_generation,
-                    &SystemMacOsDekStore,
+                    &SYSTEM_DEK_STORE,
                 )
                 .await
             }
@@ -680,7 +680,7 @@ impl VaultRecord {
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
-            let plaintext = self.unlock_macos_raw_with(&SystemMacOsDekStore).await?;
+            let plaintext = self.unlock_macos_raw_with(&SYSTEM_DEK_STORE).await?;
             decode_root_session(self.account_id, &plaintext).map_err(|_| VaultError::UnlockFailed)
         }
         #[cfg(not(any(
@@ -716,7 +716,7 @@ impl VaultRecord {
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
-            let plaintext = self.unlock_macos_raw_with(&SystemMacOsDekStore).await?;
+            let plaintext = self.unlock_macos_raw_with(&SYSTEM_DEK_STORE).await?;
             decode_device_session(&plaintext)
                 .map_err(|_| VaultError::UnlockFailed)?
                 .bind_opened_record(self)
@@ -755,7 +755,7 @@ impl VaultRecord {
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         if let ProtectorRecord::MacOsUserKeychain { credential_id } = self.protector {
-            SystemMacOsDekStore.delete(credential_id).await?;
+            SYSTEM_DEK_STORE.delete(credential_id).await?;
             return Ok(());
         }
         match self.protector {
