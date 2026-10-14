@@ -977,10 +977,13 @@ impl Moderation {
         let mut except = moderation.moderators();
         except.push(probe.author.clone());
         let marker = probe.marker();
+        // `member_devices` reads the ledger itself, so it runs before the ledger is held: the
+        // ledger's lock is not reentrant, and holding it there froze the whole run.
+        let members = Self::member_devices(exec, space, &except);
         let devices: Vec<(String, String)> = {
             let ledger = ledger::lock(&exec.ledger);
             let record = ledger.spaces.get(&space.id);
-            Self::member_devices(exec, space, &except)
+            members
                 .into_iter()
                 .filter(|(account, _)| {
                     record.is_some_and(|record| {
