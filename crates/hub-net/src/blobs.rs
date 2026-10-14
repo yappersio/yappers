@@ -778,17 +778,6 @@ impl FilesystemBlobStore {
         Ok(removed != 0)
     }
 
-    pub async fn collect_exact_content_pin(
-        &self,
-        pin: ContentPin,
-    ) -> Result<CiphertextGcGuard, BlobStoreError> {
-        self.collect_exact_physical_blob(
-            PhysicalBlobHash::from_bytes(pin.hash.into_bytes()),
-            vec![PhysicalBlobPin::Content(pin.content_id)],
-        )
-        .await
-    }
-
     pub async fn physical_pins_for_hash(
         &self,
         target: PhysicalBlobHash,
