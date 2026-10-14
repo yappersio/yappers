@@ -143,7 +143,6 @@ export function ActivityRoute({
               </HubButton>
             }
           >
-            <code>{page.errorCode}</code>
           </HubCallout>
         )}
       </StageNoticeSlot>

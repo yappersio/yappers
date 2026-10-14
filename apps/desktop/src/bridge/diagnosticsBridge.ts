@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Diagnostics bridge (Settings > About): the three read-only commands that
 // say which build this is and how it is doing. Mirrors
 // `get_desktop_build_provenance`, `get_network_diagnostic` and
@@ -185,7 +186,7 @@ function fields(value: unknown, context: string) {
   };
   const code = (key: string): string => {
     const found = source[key];
-    if (typeof found !== "string" || !CODE.test(found)) throw new Error(`${at(key)} is invalid`);
+    if (typeof found !== "string" || !CODE.test(found)) throw new BridgeValidationError(`${at(key)} is invalid`);
     return found;
   };
   return {
@@ -206,7 +207,7 @@ function fields(value: unknown, context: string) {
     hex: (key: string, pattern: RegExp): string => {
       const found = source[key];
       if (typeof found !== "string" || !pattern.test(found)) {
-        throw new Error(`${at(key)} is invalid`);
+        throw new BridgeValidationError(`${at(key)} is invalid`);
       }
       return found;
     },
@@ -227,7 +228,7 @@ export function parseDesktopBuildProvenance(value: unknown): DesktopBuildProvena
     profile: build.code("profile"),
     features: array(build.raw("features"), `${context} features`).map((feature) => {
       if (typeof feature !== "string" || !CODE.test(feature)) {
-        throw new Error(`${context} feature is invalid`);
+        throw new BridgeValidationError(`${context} feature is invalid`);
       }
       return feature;
     }),
@@ -311,7 +312,7 @@ export function parseNetworkDiagnostic(value: unknown): NetworkDiagnostic {
   const context = "Network diagnostic response";
   const diagnostic = fields(value, context);
   const lifecycle = diagnostic.object("lifecycle", parseLifecycle);
-  if (lifecycle === null) throw new Error(`${context} lifecycle is invalid`);
+  if (lifecycle === null) throw new BridgeValidationError(`${context} lifecycle is invalid`);
   return {
     routes: diagnostic.object("routes", parseRoutes),
     delivery: diagnostic.object("delivery", parseDelivery),
@@ -373,7 +374,7 @@ export function parseAccountSyncDiagnostic(value: unknown): AccountSyncDiagnosti
   const context = "Account sync diagnostic response";
   const diagnostic = fields(value, context);
   const report = diagnostic.object("report", parseSyncReport);
-  if (report === null) throw new Error(`${context} report is invalid`);
+  if (report === null) throw new BridgeValidationError(`${context} report is invalid`);
   return {
     trigger: diagnostic.code("trigger"),
     report,

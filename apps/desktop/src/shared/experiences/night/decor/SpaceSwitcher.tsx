@@ -294,7 +294,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         {status === "error" && (
           <li data-scope="switcher" data-part="entry" data-kind="error" role="alert" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
             <span data-scope="switcher" data-part="error" data-type="caption" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-error">
-              {messages.shell.switcher.error}
+              {messages.scopedSpaces.errorMessage(props.errorCode ?? null)}
             </span>
             <HubButton size="xs" variant="ghost" icon={<RotateCcw size={14} aria-hidden="true" />} onClick={props.onRetry}>
               {messages.shell.switcher.retry}

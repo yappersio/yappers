@@ -22,7 +22,6 @@ import { OnboardingCard } from "./OnboardingCard";
 import {
   formatPairingCountdown,
   pairingExpiryAnnouncement,
-  pairingFailureCode,
   pairingSecondsLeft,
 } from "./pairing/model";
 
@@ -101,7 +100,6 @@ export function PairingFlow({
           title={copy.resumeSync}
           detail={pairing.history_unavailable ? copy.historyUnavailable : copy.syncCanResume}
           error={error}
-          code={pairingFailureCode(pairing.reason)}
           actions={
             <>
               {cancel(false)}
@@ -124,7 +122,6 @@ export function PairingFlow({
           title={copy.pairingInterrupted}
           detail={copy.pairingDiscardDetail}
           error={error}
-          code={pairingFailureCode(pairing.reason)}
           actions={
             <HubButton variant="danger" size="lg" busy={pending} onClick={onCancel}>
               {pairing.discard_started ? copy.retryPairingDiscard : copy.discardPairing}
@@ -138,7 +135,6 @@ export function PairingFlow({
           title={copy.failureTitle(pairing.reason)}
           detail={copy.failureDetail(pairing.reason)}
           error={error}
-          code={pairingFailureCode(pairing.reason)}
           actions={
             <>
               {cancel(false)}
@@ -343,32 +339,20 @@ function PairingResult({
   title,
   detail,
   error,
-  code,
   actions,
 }: {
   title: string;
   detail: string;
   error: string | null;
-  code: string;
   actions: ReactNode;
 }) {
-  const { messages } = useI18n();
   return (
     <OnboardingCard
       step="pair"
       path="pair"
       title={title}
       lead={<p>{detail}</p>}
-      feedback={
-        <>
-          <p data-scope="onboarding" data-part="code" data-type="micro"
-            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-code"
-          >
-            {messages.onboarding.diagnosticCode(code)}
-          </p>
-          <ErrorLine error={error} />
-        </>
-      }
+      feedback={<ErrorLine error={error} />}
       feedbackLines={2}
       actions={actions}
     />

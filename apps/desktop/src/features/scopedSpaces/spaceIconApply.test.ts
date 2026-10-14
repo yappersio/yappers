@@ -41,11 +41,10 @@ function rig(options: {
 describe("what a refused icon change says", () => {
   const lines = { notAllowed: "Not allowed.", gone: "Gone.", other: (code: string) => `Other: ${code}` };
 
-  it("tells a lost permission from a lost Space, and passes anything else on", () => {
-    expect(spaceIconRefusal("scoped_rejected", lines)).toBe("Not allowed.");
-    expect(spaceIconRefusal("scoped_not_found", lines)).toBe("Gone.");
-    expect(spaceIconRefusal("scoped_not_member", lines)).toBe("Gone.");
-    expect(spaceIconRefusal("scoped_network_unavailable", lines)).toBe("Other: scoped_network_unavailable");
+  it("does not infer a lost permission or deleted Space from a coarse refusal", () => {
+    for (const code of ["scoped_rejected", "scoped_not_found", "scoped_not_member", "scoped_network_unavailable"]) {
+      expect(spaceIconRefusal(code, lines)).toBe(`Other: ${code}`);
+    }
   });
 });
 

@@ -137,7 +137,7 @@ describe("runRemoveFriend", () => {
 
   it("says block's other refusals in People's own words", () => {
     expect(removeFriendErrorMessage("friend_network_unavailable", TEXT)).toBe("Connection is not ready.");
-    expect(removeFriendErrorMessage("backend_unavailable", TEXT)).toBe("Action could not be completed.");
+    expect(removeFriendErrorMessage("backend_unavailable", TEXT)).toContain("Detail code: backend_unavailable");
   });
 });
 

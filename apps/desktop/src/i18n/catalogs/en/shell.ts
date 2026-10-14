@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Catalog of the shell core (design-system 9): title strip, window controls
 // and menu, system navigation, switcher, identity strip, status pill and
 // shortcuts. Owned by P2A.
@@ -87,7 +88,7 @@ export const shellMessages = {
     removeFromGroup: "Remove from group",
     renameGroup: "Rename group",
     leaveSpace: "Leave Space",
-    leaveFailed: (_code: string) => "The Space could not be left.",
+    leaveFailed: (_code: string) => commandErrorMessage("en", _code, "shell.leaveFailed"),
     layoutFailed: "The switcher order could not be saved on this device.",
   },
   peek: {

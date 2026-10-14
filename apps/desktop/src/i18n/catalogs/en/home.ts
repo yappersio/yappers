@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { ActivityItemSnapshot, AppSnapshot } from "../../../bridge/backend";
 
 export const homeMessages = {
@@ -44,7 +45,7 @@ export const homeMessages = {
   recentActivityTitle: "Recent activity",
   recentActivityLoading: "Loading recent activity…",
   recentActivityEmpty: "No recent activity.",
-  recentActivityFailed: (_code: string) => "Recent activity could not load.",
+  recentActivityFailed: (_code: string) => commandErrorMessage("en", _code, "home.recentActivityFailed"),
   activityState: (state: ActivityItemSnapshot["state"]): string => {
     switch (state) {
       case "sent":
@@ -97,6 +98,6 @@ export const homeMessages = {
   contentStorageDegraded: "Content storage needs maintenance.",
   contentStorageDegradedDetail: "Free up space or change limits in Settings.",
   refreshFailed: (_code: string) =>
-    "Home could not refresh.",
+    commandErrorMessage("en", _code, "home.refreshFailed"),
   refreshFailedDetail: "Some information here may be out of date until this succeeds.",
 } as const;

@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Screen sharing (T13, SS3; `docs/design/screen-share.md`). Mirrors the seventeen `screen_share_*`
 // Tauri commands registered from `src-tauri/src/screen_share_commands.rs`, whose state methods and
 // DTOs live in `src-tauri/src/state/screen_share.rs` and `screen_share/dto.rs`, the four macOS ones
@@ -266,7 +267,7 @@ function assertGeneration(value: unknown, field: string): asserts value is strin
     BigInt(value) > U64_MAX ||
     BigInt(value) === 0n
   ) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -277,7 +278,7 @@ function assertRange(
   field: string,
 ): asserts value is number {
   assertSafeCount(value, field, max);
-  if (value < min) throw new Error(`${field} is invalid`);
+  if (value < min) throw new BridgeValidationError(`${field} is invalid`);
 }
 
 function parsePeer(value: unknown, context: string): StreamPeer {
@@ -309,7 +310,7 @@ function parseStreamInfo(value: unknown, context: string): StreamInfo {
 
 function parseFrameRate(value: unknown, context: string): ShareFrameRate {
   if (!(SHARE_FRAME_RATES as readonly unknown[]).includes(value)) {
-    throw new Error(`${context} is invalid`);
+    throw new BridgeValidationError(`${context} is invalid`);
   }
   return value as ShareFrameRate;
 }

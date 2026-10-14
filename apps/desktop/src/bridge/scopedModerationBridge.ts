@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Scoped-protocol bridge: kick, ban, unban and leave, and the local
 // account's standing to use them (ADR 0055 plan slice S36a). Mirrors the five
 // `scoped_*` Tauri commands registered from
@@ -99,7 +100,7 @@ function parseScopedSpaceBan(value: unknown): ScopedSpaceBan {
     },
   );
   if (banOperationIds.length === 0) {
-    throw new Error("Scoped space ban banOperationIds is invalid");
+    throw new BridgeValidationError("Scoped space ban banOperationIds is invalid");
   }
   return { accountId: ban.accountId, banOperationIds };
 }

@@ -1,3 +1,4 @@
+import { BridgeValidationRangeError } from "./commandErrors";
 // The frame message between the webview and the screen share (T13, SS3): one `ArrayBuffer`
 // holding a small binary header and the encoded frame behind it -- the raw body of
 // `screen_share_push_frame` when the encoder hands a frame over, and one message of a watch's
@@ -41,7 +42,7 @@ const U64_MAX = (1n << 64n) - 1n;
 
 function safeBigInt(value: number, field: string): bigint {
   if (!Number.isSafeInteger(value) || value < 0) {
-    throw new RangeError(`${field} is not a non-negative safe integer`);
+    throw new BridgeValidationRangeError(`${field} is not a non-negative safe integer`);
   }
   return BigInt(value);
 }
@@ -49,10 +50,10 @@ function safeBigInt(value: number, field: string): bigint {
 /** Writes `header` into the first `FRAME_HEADER_BYTES` bytes of `view`. */
 export function writeFrameHeader(view: DataView, header: FrameHeader): void {
   if (view.byteLength < FRAME_HEADER_BYTES) {
-    throw new RangeError("the buffer is too short for a frame header");
+    throw new BridgeValidationRangeError("the buffer is too short for a frame header");
   }
   if (header.generation < 0n || header.generation > U64_MAX) {
-    throw new RangeError("generation is not a u64");
+    throw new BridgeValidationRangeError("generation is not a u64");
   }
   view.setUint8(0, FRAME_HEADER_VERSION);
   view.setUint8(1, header.keyframe ? FLAG_KEYFRAME : 0);

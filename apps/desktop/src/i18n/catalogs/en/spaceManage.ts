@@ -1,9 +1,10 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Catalog of managing a Space and its channels from the interface (test round 1, T29a to T29c and T40):
 // the Space's name and its deletion, what the members and the owner's other devices are told of it, a
 // channel's edit and deletion, where a channel or a category is created from, the topic in the channel
 // header and the unread circle. The Spaces words the rest of the surface shares stay in `scopedSpaces`.
 
-import { scopedSpacesMessages } from "./scopedSpaces";
+
 
 export const spaceManageMessages = {
   // Space settings: the name (`manage_space`).
@@ -59,14 +60,5 @@ export const spaceManageMessages = {
   // The unread circle of a folded category.
   unreadInCategory: (display: string) => `${display} unread in this category`,
 
-  errorMessage: (code: string | null): string => {
-    switch (code) {
-      case "scoped_rejected":
-        return "You don't have permission to do that.";
-      case "scoped_not_found":
-        return "That was already deleted.";
-      default:
-        return scopedSpacesMessages.errorMessage(code);
-    }
-  },
+  errorMessage: (code: string | null): string => commandErrorMessage("en", code, "spaceManage.errorMessage"),
 } as const;

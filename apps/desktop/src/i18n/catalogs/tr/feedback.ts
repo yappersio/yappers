@@ -1,14 +1,9 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { MessageCatalog } from "../../types";
 
 export function platformVaultErrorMessage(code: string): string | null {
-  switch (code) {
-    case "platform_vault_unavailable":
-      return "İşletim sistemi anahtar kasası kullanılamıyor. İşletim sistemi oturumunuzun veya kimlik bilgisi deposunun kilidini açıp tekrar deneyin.";
-    case "platform_vault_access_failed":
-      return "İşletim sistemi anahtar kasasına erişilemedi. İşletim sistemi oturumunuzun veya kimlik bilgisi deposunun kilidini açıp tekrar deneyin.";
-    default:
-      return null;
-  }
+  return code === "platform_vault_unavailable" || code === "platform_vault_access_failed"
+    ? commandErrorMessage("tr", code, "feedback.platformVaultErrorMessage") : null;
 }
 
 export const feedbackMessages: MessageCatalog["feedback"] = {

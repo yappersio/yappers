@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Turkish catalog mirror of ../en/screenShare.ts (see that file's own doc).
 
 import type { MessageCatalog } from "../../types";
@@ -82,22 +83,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
     if (reason === "capture_failed") {
       return "Ekranın yakalanamadı. Sistemin gizlilik ayarlarında Yappers'ın ekranını kaydetmesine izin verildiğini kontrol et.";
     }
-    switch (code) {
-      case "screen_share_not_in_call":
-        return "Önce görüşmeye katıl, sonra yayına başla.";
-      case "screen_share_no_speak_standing":
-        return "Bu kanalda yayın yapamazsın.";
-      case "screen_share_already_live":
-        return "Ekranını zaten paylaşıyorsun.";
-      case "screen_share_sound_unavailable":
-        return "Bilgisayarının sesi yakalanamadı. Sessiz yayına başla ya da tekrar dene.";
-      case "screen_share_capture_unavailable":
-        return "Ekran paylaşımı için macOS 14 ya da üstü gerekir.";
-      case "app_locked":
-        return "Yappers kilitli. Önce kilidi aç.";
-      default:
-        return "Yayına başlanamadı. Tekrar dene.";
-    }
+    return commandErrorMessage("tr", code, "screenShare.startFailure");
   },
   changeSourceFailed: "Yeni kaynak paylaşılamadı. Yayın eski kaynakla sürüyor.",
   captureDenied: "Sistem Ayarları > Gizlilik > Ekran Kaydı'nda Yappers'a izin ver.",
@@ -110,20 +96,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   // The sharer is told why a stream stopped (a stop by the person, or leaving the call, is not news).
   shareEnded: (
     reason: "listen_standing" | "app_locked" | "source_closed" | "encoder_failed" | "capture_failed",
-  ) => {
-    switch (reason) {
-      case "listen_standing":
-        return "Bu kanalda yayın yapamazsın.";
-      case "app_locked":
-        return "Ekran paylaşımın uygulama kilidi yüzünden durduruldu.";
-      case "source_closed":
-        return "Paylaşılan pencere kapatıldığı için yayının durdu.";
-      case "encoder_failed":
-        return "Bu cihazın video kodlayıcısı bozulduğu için yayının durdu.";
-      case "capture_failed":
-        return "Ekran yakalama durdu, yayının bitti.";
-    }
-  },
+  ) => commandErrorMessage("tr", "screen_share_ended_" + reason, "screenShare.shareEnded"),
   shareNotice: (notice: "slow_upload" | "relay_budget"): string => {
     switch (notice) {
       case "slow_upload":
@@ -179,45 +152,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
       | "blocked"
       | "app_locked"
       | "decode_failed",
-  ): string => {
-    switch (reason) {
-      case "stream_ended":
-      case "not_live":
-        return "Yayın sona erdi";
-      case "full":
-        return "Bu yayın dolu. Biraz sonra tekrar dene.";
-      case "unsupported_codec":
-        return "Bu cihaz bu yayını oynatamıyor";
-      case "unavailable":
-        return "Bu yayın şu an sana açık değil";
-      case "link_lost":
-        return "Yayınla bağlantı koptu";
-      case "blocked":
-        return "Bu kişiyi engellediğin için yayınını izleyemezsin";
-      case "decode_failed":
-        return "Bu cihaz yayının kodunu çözmeyi bıraktı. Tekrar izlemeyi dene.";
-      case "app_locked":
-        return "İzleme uygulama kilidi yüzünden durduruldu";
-    }
-  },
-  watchFailure: (code: string): string => {
-    switch (code) {
-      case "screen_share_not_in_call":
-        return "Önce görüşmeye katıl, sonra izle.";
-      case "screen_share_sharer_unreachable":
-        return "Yayın için ona ulaşılamadı. Biraz sonra tekrar dene.";
-      case "screen_share_blocked":
-        return "Bu kişiyi engellediğin için yayınını izleyemezsin.";
-      case "screen_share_own_stream":
-        return "Bu senin kendi yayının.";
-      case "screen_share_already_watching":
-        return "Zaten bir yayın izliyorsun.";
-      case "app_locked":
-        return "Yappers kilitli. Önce kilidi aç.";
-      default:
-        return "Yayın açılamadı. Tekrar dene.";
-    }
-  },
+  ): string => commandErrorMessage("tr", "screen_watch_" + reason, "screenShare.watchEnded"),
+  watchFailure: (code: string): string => commandErrorMessage("tr", code, "screenShare.watchFailure"),
   streamEndedBeforeWatch: "Yayın, izleyemeden sona erdi",
 
   // Settings > Voice.

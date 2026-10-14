@@ -1,4 +1,5 @@
 export const appMessages = {
+  startupFailureTitle: "Yappers could not open",
   refreshStatus: "Refresh status",
   backupOpening: "Opening backup",
   appOpening: "Opening Yappers",

@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Short codes (plan slice FF1, R-FRIEND-1): the short and permanent friend
 // codes, Space codes for a join link, what a code stands for, and the
 // requests and joins they carry. Mirrors the Tauri commands in
@@ -59,7 +60,7 @@ export async function currentFriendShortCode(expectedAccountId: string): Promise
   const response = record(await invoke<unknown>("current_friend_short_code"), "Current friend short code");
   exactKeys(response, ["accountId", "code"], "Current friend short code");
   assertScopedId(response.accountId, "Current friend short code accountId");
-  if (response.accountId !== expectedAccountId) throw new Error("Current friend short code account is stale");
+  if (response.accountId !== expectedAccountId) throw new BridgeValidationError("Current friend short code account is stale");
   if (response.code !== null) assertCode(response.code, SHORT_CODE_PATTERN, "Current friend short code code");
   return { accountId: response.accountId, code: response.code };
 }
@@ -73,7 +74,7 @@ export interface SpaceShortCode {
 }
 
 function assertCode(value: unknown, pattern: RegExp, field: string): asserts value is string {
-  if (typeof value !== "string" || !pattern.test(value)) throw new Error(`${field} is invalid`);
+  if (typeof value !== "string" || !pattern.test(value)) throw new BridgeValidationError(`${field} is invalid`);
 }
 
 function parseFriendShortCodeResponse(value: unknown): FriendShortCodeResponse {
@@ -103,7 +104,7 @@ function parseResolvedShortCode(value: unknown): ResolvedShortCode {
       name !== null &&
       (typeof name !== "string" || name.length === 0 || name.length > DISPLAY_NAME_MAX_LENGTH)
     ) {
-      throw new Error("Resolved short code displayName is invalid");
+      throw new BridgeValidationError("Resolved short code displayName is invalid");
     }
     return { kind: "friend", accountId: response.accountId, displayName: name };
   }

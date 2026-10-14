@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 
 import { SCOPED_CHANNEL_TYPES, type ScopedChannelType } from "./scopedSpacesBridge";
@@ -71,7 +72,7 @@ function channel(value: unknown): ScopedDashboardChannel {
   assertBoolean(row.mentionsPartial, "Dashboard channel mentionsPartial");
   const participants = array(row.participants, "Dashboard participants").map(participant);
   if (new Set(participants.map((person) => person.accountId)).size !== participants.length ||
-    (row.channelType === "text" && participants.length !== 0)) throw new Error("Dashboard participants are invalid");
+    (row.channelType === "text" && participants.length !== 0)) throw new BridgeValidationError("Dashboard participants are invalid");
   return { channelId: row.channelId, name: row.name, icon: row.icon, isPrivate: row.isPrivate,
     mode: row.mode, channelType: row.channelType, unreadCount: row.unreadCount, mentionCount: row.mentionCount,
     mentionsPartial: row.mentionsPartial,
@@ -86,7 +87,7 @@ function space(value: unknown): ScopedSpaceDashboard {
   assertSafeCount(row.mentionCount, "Dashboard mentionCount", row.unreadCount);
   assertBoolean(row.mentionsPartial, "Dashboard Space mentionsPartial");
   const channels = array(row.channels, "Dashboard channels").map(channel);
-  if (new Set(channels.map((item) => item.channelId)).size !== channels.length) throw new Error("Duplicate Dashboard channel");
+  if (new Set(channels.map((item) => item.channelId)).size !== channels.length) throw new BridgeValidationError("Duplicate Dashboard channel");
   return { spaceId: row.spaceId, memberCount: row.memberCount,
     onlineCount: optionalCount(row.onlineCount, "Dashboard onlineCount", row.memberCount),
     unreadCount: row.unreadCount, mentionCount: row.mentionCount,
@@ -99,9 +100,9 @@ export function parseScopedSpacesDashboard(value: unknown, accountId: string): S
   const response = record(value, "Spaces dashboard");
   exactKeys(response, ["accountId", "spaces"], "Spaces dashboard");
   assertScopedId(response.accountId, "Dashboard accountId");
-  if (response.accountId !== accountId) throw new Error("Dashboard account changed");
+  if (response.accountId !== accountId) throw new BridgeValidationError("Dashboard account changed");
   const spaces = array(response.spaces, "Dashboard spaces").map(space);
-  if (new Set(spaces.map((item) => item.spaceId)).size !== spaces.length) throw new Error("Duplicate Dashboard Space");
+  if (new Set(spaces.map((item) => item.spaceId)).size !== spaces.length) throw new BridgeValidationError("Duplicate Dashboard Space");
   return spaces;
 }
 

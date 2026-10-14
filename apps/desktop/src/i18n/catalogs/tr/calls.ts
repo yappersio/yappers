@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { MessageCatalog } from "../../types";
 
 export const callsMessages: MessageCatalog["calls"] = {
@@ -148,26 +149,5 @@ export const callsMessages: MessageCatalog["calls"] = {
   notificationTitleHidden: "Gelen arama",
   notificationBody: "Yanıtlamak veya reddetmek için Yappers'ı aç.",
 
-  errorMessage: (code: string): string => {
-    switch (code) {
-      case "already_in_call":
-        return "Zaten bir görüşmedesin. Önce onu bitir.";
-      case "dm_call_not_a_contact":
-        return "Yalnızca arkadaş olduğun kişileri arayabilirsin.";
-      case "dm_call_network_unavailable":
-      case "friend_network_unavailable":
-        return "Görüşmeler için bağlantı gerekir; Yappers şu anda bağlı değil.";
-      case "dm_call_unavailable":
-        return "Görüşmeler şu anda kullanılamıyor. Biraz sonra yeniden dene.";
-      case "dm_call_state_changed":
-        return "Görüşmenin durumu değişti. Yeniden dene.";
-      case "dm_call_unknown":
-      case "dm_call_invalid_id":
-        return "Bu görüşme sona erdi.";
-      case "dm_call_not_in_call":
-        return "Değiştirilecek bir görüşme yok.";
-      default:
-        return "Görüşme tamamlanamadı.";
-    }
-  },
+  errorMessage: (code: string): string => commandErrorMessage("tr", code, "calls.errorMessage"),
 };

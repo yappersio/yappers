@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // System-wide keyboard shortcut bridge (plan slice V9): wraps
 // `@tauri-apps/plugin-global-shortcut`, which the desktop registers on
 // desktop targets only (`src-tauri/src/lib.rs`) with just its `register` and
@@ -16,7 +17,7 @@ export async function registerGlobalShortcut(
   accelerator: string,
   onEvent: (state: GlobalShortcutState) => void,
 ): Promise<void> {
-  if (isMobileRuntime()) throw new Error("Global shortcuts are unavailable on mobile");
+  if (isMobileRuntime()) throw new BridgeValidationError("Global shortcuts are unavailable on mobile");
   // A registration this app left behind -- a reloaded window's, whose handler
   // is gone -- would refuse the new one; the app can only ever release its own.
   await unregister(accelerator).catch(() => {});
@@ -26,6 +27,6 @@ export async function registerGlobalShortcut(
 }
 
 export async function unregisterGlobalShortcut(accelerator: string): Promise<void> {
-  if (isMobileRuntime()) throw new Error("Global shortcuts are unavailable on mobile");
+  if (isMobileRuntime()) throw new BridgeValidationError("Global shortcuts are unavailable on mobile");
   await unregister(accelerator);
 }

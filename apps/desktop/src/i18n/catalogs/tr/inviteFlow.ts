@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Turkish catalog mirror of ../en/inviteFlow.ts (see that file's own doc).
 
 import type { InviteSummary } from "../../../features/scopedSpaces/inviteFlow";
@@ -7,8 +8,8 @@ import type {
   SentInviteState,
 } from "../../../features/scopedSpaces/sentInvites";
 import type { MessageCatalog } from "../../types";
-import { platformVaultErrorMessage } from "./feedback";
-import { shortCodeErrorMessage } from "./shortCodes";
+
+
 
 /** One friend the picker left out when Invite was pressed, and why. */
 interface LeftOut {
@@ -88,48 +89,7 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
     retryAll: "Başarısızları yeniden dene",
     back: "Geri",
     progress: (done: number, total: number) => `${total} kişiden ${done} tamam`,
-    failure: (code: string): string => {
-      switch (code) {
-        case "invite_already_member":
-          return "Bu arada Space'e katıldı.";
-        case "invite_blocked":
-          return "Onu engellediğin için davet gönderilmedi.";
-        case "invite_not_friend":
-          return "Artık arkadaşın değil.";
-        case "invite_revoked":
-          return "Bu daveti gönderilmeden önce iptal ettin.";
-        case "scoped_not_found":
-          return "Bu Space artık yok.";
-        case "scoped_not_member":
-          return "Artık bu Space'te değilsin.";
-        case "scoped_rejected":
-          return "Artık bu Space'e kimseyi davet edemezsin.";
-        case "scoped_invalid_input":
-          return "Bu davet geçerli değil.";
-        case "scoped_network_unavailable":
-          return "Ağ henüz hazır değil. Biraz sonra yeniden dene.";
-        case "packet_payload_too_large":
-          return "Davet göndermek için fazla uzun.";
-        case "packet_network_unavailable":
-        case "packet_delivery_failed":
-          return "Mesaj bu cihazda sıraya alınamadı.";
-        case "delivery_failed":
-          return "Mesaj iletilemedi.";
-        case "delivery_expired":
-          return "Mesajın süresi iletilmeden doldu.";
-        case "delivery_unavailable":
-          return "Ona ulaşılamadı.";
-        case "delivery_ignored":
-        case "delivery_blocked":
-          return "Bunu alamıyor.";
-        default:
-          return (
-            platformVaultErrorMessage(code) ??
-            shortCodeErrorMessage(code) ??
-            "Davet gönderilemedi."
-          );
-      }
-    },
+    failure: (code: string): string => commandErrorMessage("tr", code, "inviteFlow.failure"),
   },
 
   summary: (summary: InviteSummary): string => {

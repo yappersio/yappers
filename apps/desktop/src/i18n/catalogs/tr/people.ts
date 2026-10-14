@@ -1,8 +1,9 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { ContactSnapshot } from "../../../bridge/backend";
 import type { MessageCatalog } from "../../types";
 
-import { platformVaultErrorMessage } from "./feedback";
-import { shortCodeErrorMessage } from "./shortCodes";
+
+
 
 export const peopleMessages: MessageCatalog["people"] = {
   title: "Kişiler",
@@ -54,7 +55,7 @@ export const peopleMessages: MessageCatalog["people"] = {
   removeFriendNotFriend: "Bu kişi artık arkadaşın değil.",
   dismissOutcome: "Kapat",
   relationshipError: (code: string) =>
-    platformVaultErrorMessage(code) ?? "Bu işlem tamamlanamadı.",
+    commandErrorMessage("tr", code, "people.relationshipError"),
   emptyAcceptedTitle: "Henüz arkadaşın yok",
   emptyAcceptedDetail: "Arkadaş kodunu paylaş ya da birini koduyla ekle.",
   emptyPendingTitle: "Bekleyen istek yok",
@@ -148,52 +149,5 @@ export const peopleMessages: MessageCatalog["people"] = {
         return "Engellendi";
     }
   },
-  error: (code: string): string => {
-    const platformVaultError = platformVaultErrorMessage(code);
-    if (platformVaultError !== null) return platformVaultError;
-    const shortCodeError = shortCodeErrorMessage(code);
-    if (shortCodeError !== null) return shortCodeError;
-    switch (code) {
-      case "invalid_friend_invite":
-        return "Arkadaş daveti geçersiz.";
-      case "friend_network_unavailable":
-        return "Bağlantı hazır değil.";
-      case "friend_request_retry_later":
-        return "İstek listesi dolu. Yappers isteğini daha sonra yeniden gönderecek.";
-      case "friend_limit_reached":
-        return "Arkadaş sınırına ulaştın (3.000). Yeni biri eklemek için bir arkadaşını çıkar.";
-      case "friend_invite_service_unreachable":
-        return "Kişisel posta kutuna ulaşılamadı. Yappers'ı açık tut ve tekrar dene.";
-      case "friend_invite_registration_rejected":
-        return "Kişisel posta kutun kaydı reddetti. Kendini toparladıktan sonra tekrar dene.";
-      case "friend_invite_preparation_failed":
-        return "Arkadaş daveti hazırlanamadı.";
-      case "clipboard_write_failed":
-        return "Arkadaş daveti kopyalanamadı.";
-      case "profile_required_for_friend_request":
-        return "İstek göndermeden önce bir hesap profili ayarla.";
-      case "friend_request_on_probation":
-        return "Yeni üyeler buradan biraz sonra arkadaşlık isteği gönderebilir.";
-      case "friend_request_setting_unavailable":
-        return "Bu değişiklik kaydedilmedi.";
-      case "display_name_too_long":
-        return "Görünen ad çok uzun.";
-      case "invalid_display_name":
-        return "Görünen ad boş olamaz.";
-      case "profile_text_too_long":
-        return "Profil metni çok uzun.";
-      case "profile_update_failed":
-        return "Profil kaydedilemedi.";
-      case "profile_refresh_pending":
-        return "Profil kaydedildi. Görünüm yenileniyor.";
-      case "invalid_profile_status":
-        return "Durumda geçersiz bir karakter var.";
-      case "profile_status_too_long":
-        return "Durum çok uzun.";
-      case "profile_status_uncommitted":
-        return "Kaydetmeden önce özel durumu seç veya temizle.";
-      default:
-        return "İşlem tamamlanamadı.";
-    }
-  },
+  error: (code: string): string => commandErrorMessage("tr", code, "people.error"),
 };

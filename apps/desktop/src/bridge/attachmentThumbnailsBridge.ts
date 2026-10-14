@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 
 import { assertSpaceAttachmentSelectionToken } from "./backend";
@@ -48,7 +49,7 @@ export function validateAttachmentThumbnailTarget(target: AttachmentThumbnailTar
     exactKeys(record(target, "Attachment thumbnail target"), ["kind", "peerAccountId"], "Attachment thumbnail target");
     assertScopedId(target.peerAccountId, "peerAccountId");
   } else {
-    throw new Error("Attachment thumbnail target is invalid");
+    throw new BridgeValidationError("Attachment thumbnail target is invalid");
   }
 }
 
@@ -69,9 +70,9 @@ export function validateStoredAttachmentThumbnailTarget(target: StoredAttachment
     exactKeys(record(target, "Stored thumbnail target"), ["kind", "peerAccountId", "deliveryId", "contentId"], "Stored thumbnail target");
     assertScopedId(target.peerAccountId, "peerAccountId");
     assertScopedId(target.contentId, "contentId");
-    if (typeof target.deliveryId !== "string" || !/^[0-9a-f]{32}$/u.test(target.deliveryId)) throw new Error("deliveryId is invalid");
+    if (typeof target.deliveryId !== "string" || !/^[0-9a-f]{32}$/u.test(target.deliveryId)) throw new BridgeValidationError("deliveryId is invalid");
   } else {
-    throw new Error("Stored thumbnail target is invalid");
+    throw new BridgeValidationError("Stored thumbnail target is invalid");
   }
 }
 
@@ -84,11 +85,11 @@ function parseThumbnail(value: unknown): AttachmentThumbnailBytes | null {
   if (response.width === 0 || response.height === 0 || response.mimeType !== "image/png" ||
     typeof response.bytesBase64 !== "string" || response.bytesBase64.length > Math.ceil(MAX_PNG_BYTES / 3) * 4 ||
     !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(response.bytesBase64)) {
-    throw new Error("Attachment thumbnail is invalid");
+    throw new BridgeValidationError("Attachment thumbnail is invalid");
   }
   const decoded = atob(response.bytesBase64);
   if (decoded.length > MAX_PNG_BYTES || !decoded.startsWith("\x89PNG\r\n\x1a\n")) {
-    throw new Error("Attachment thumbnail is invalid");
+    throw new BridgeValidationError("Attachment thumbnail is invalid");
   }
   const bytes = new Uint8Array(decoded.length);
   for (let index = 0; index < decoded.length; index += 1) bytes[index] = decoded.charCodeAt(index);

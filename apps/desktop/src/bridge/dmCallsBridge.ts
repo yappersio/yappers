@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // DM voice calls (`docs/design/dm-calls.md`). Mirrors the eight `dm_call_*` Tauri commands
 // registered from `src-tauri/src/dm_call_commands.rs`, whose state methods live in
 // `src-tauri/src/state/dm_calls.rs`, and the four events that module sends.
@@ -179,7 +180,7 @@ function parseDmCallOwner(value: unknown): DmCallOwner {
   exactKeys(owner, ["accountId", "localDeviceId", "localDeviceGeneration", "callSession"], "DM call owner");
   assertScopedId(owner.accountId, "DM owner account"); assertScopedId(owner.localDeviceId, "DM owner device");
   assertSafeCount(owner.localDeviceGeneration, "DM owner generation", U32_MAX);
-  if (owner.localDeviceGeneration === 0) throw new Error("DM owner generation is zero");
+  if (owner.localDeviceGeneration === 0) throw new BridgeValidationError("DM owner generation is zero");
   assertNativeCounter(owner.callSession, "DM call session", true);
   return { accountId: owner.accountId, localDeviceId: owner.localDeviceId,
     localDeviceGeneration: owner.localDeviceGeneration, callSession: owner.callSession };
@@ -195,7 +196,7 @@ const CALL_ID_PATTERN = /^[0-9a-f]{32}$/u;
 
 function assertCallId(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || !CALL_ID_PATTERN.test(value)) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -226,7 +227,7 @@ function parseDmCall(value: unknown): DmCall {
   assertOptionalCount(call.connectedAtMs, "DM call connectedAtMs");
   assertBoolean(call.peerRinging, "DM call peerRinging");
   if ((call.phase === "in_call") !== (call.connectedAtMs !== null)) {
-    throw new Error("DM call connectedAtMs is invalid");
+    throw new BridgeValidationError("DM call connectedAtMs is invalid");
   }
   return {
     callId: call.callId,
@@ -248,7 +249,7 @@ function parseDmCallState(value: unknown): DmCallState {
   );
   const call = state.call === null ? null : parseDmCall(state.call);
   const owner = state.owner === null ? null : parseDmCallOwner(state.owner);
-  if (call !== null && owner === null) throw new Error("DM call owner is missing");
+  if (call !== null && owner === null) throw new BridgeValidationError("DM call owner is missing");
   assertBoolean(state.mediaActive, "DM call state mediaActive");
   let mediaError: DmCallMediaError | null = null;
   if (state.mediaError !== null) {
@@ -270,7 +271,7 @@ function parseDmCallState(value: unknown): DmCallState {
 }
 function parseOwnedDmCallState(value: unknown, owner: DmCallOwner): DmCallState {
   const state = parseDmCallState(value);
-  if (state.owner !== null && !matchesSessionIdentity(state.owner, owner)) throw new Error("DM call response owner changed");
+  if (state.owner !== null && !matchesSessionIdentity(state.owner, owner)) throw new BridgeValidationError("DM call response owner changed");
   return state;
 }
 
@@ -327,9 +328,9 @@ function parseDmCallSpeakers(value: unknown): DmCallSpeakers {
     return { accountId: speaker.accountId };
   });
   if (response.callId === null && speakers.length > 0) {
-    throw new Error("DM call speakers outside a call are invalid");
+    throw new BridgeValidationError("DM call speakers outside a call are invalid");
   }
-  if (speakers.length > 2) throw new Error("DM call speakers are invalid");
+  if (speakers.length > 2) throw new BridgeValidationError("DM call speakers are invalid");
   return { callId: response.callId, speakers };
 }
 
@@ -357,7 +358,7 @@ export async function dmCallStart(peerAccountId: string, owner: DmCallOwner): Pr
   exactKeys(initiation, ["owner", "callId"], "DM call initiation");
   const source = parseDmCallOwner(initiation.owner);
   assertCallId(initiation.callId, "Initiated call id");
-  if (dmCallOwnerKey(source) !== dmCallOwnerKey(owner)) throw new Error("DM initiation owner changed");
+  if (dmCallOwnerKey(source) !== dmCallOwnerKey(owner)) throw new BridgeValidationError("DM initiation owner changed");
   return { state: parseOwnedDmCallState(response.state, owner), initiation: { owner: source, callId: initiation.callId } };
 }
 

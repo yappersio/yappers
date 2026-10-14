@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Server link bridge (self-hosting, 2026-10-14): one pasted line naming an
 // operator's relays and mailbox, which `deploy/selfhost/install.sh` prints.
 // Mirrors the two Tauri commands registered from
@@ -44,7 +45,7 @@ export interface ServerLinkApplied {
 }
 
 function nonEmptyString(value: unknown, field: string): string {
-  if (typeof value !== "string" || value.length === 0) throw new Error(`${field} is invalid`);
+  if (typeof value !== "string" || value.length === 0) throw new BridgeValidationError(`${field} is invalid`);
   return value;
 }
 
@@ -56,7 +57,7 @@ function parseServerLink(value: unknown): ServerLink {
     nonEmptyString(url, `${context} relays`),
   );
   if (relays.length === 0 || relays.length > MAX_CUSTOM_RELAYS) {
-    throw new Error(`${context} relays are invalid`);
+    throw new BridgeValidationError(`${context} relays are invalid`);
   }
   return {
     relays,
@@ -76,7 +77,7 @@ function parseServerLinkApplied(value: unknown): ServerLinkApplied {
 }
 
 function linkArgument(link: string): string {
-  if (typeof link !== "string") throw new Error("link is invalid");
+  if (typeof link !== "string") throw new BridgeValidationError("link is invalid");
   return link;
 }
 

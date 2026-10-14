@@ -1,6 +1,7 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { DeviceSnapshot } from "../../../bridge/backend";
 
-import { platformVaultErrorMessage } from "./feedback";
+
 
 export const deviceMessages = {
   thisDeviceRevokedShort: "Device revoked",
@@ -152,40 +153,5 @@ export const deviceMessages = {
         return "Inactive";
     }
   },
-  error: (code: string): string => {
-    const platformVaultError = platformVaultErrorMessage(code);
-    if (platformVaultError !== null) return platformVaultError;
-    switch (code) {
-      case "invalid_pairing_code":
-        return "Pairing code is invalid.";
-      case "pairing_code_too_long":
-        return "Pairing code is too long.";
-      case "pairing_unavailable":
-        return "Connection is not ready for pairing.";
-      case "pairing_approval_failed":
-        return "Device could not be authorized.";
-      case "pairing_device_limit":
-        return "This account already has its most devices. Remove one first.";
-      case "device_admin_required":
-        return "This needs a device with admin access. Enable administration first.";
-      case "device_admin_unavailable":
-        return "This device's secure storage could not be opened. Check that you are signed in to your computer, then try again.";
-      case "root_seed_mismatch":
-        return "These recovery words belong to another account.";
-      case "invalid_seed_phrase":
-        return "Those recovery words aren't valid.";
-      case "seed_input_too_long":
-        return "That is too long to be recovery words.";
-      case "device_generation_not_active":
-        return "This device is no longer active.";
-      case "cannot_revoke_local_device":
-        return "You can't revoke the device you are using.";
-      case "pairing_response_target_mismatch":
-      case "device_admin_response_target_mismatch":
-      case "device_response_target_mismatch":
-        return "That finished for a different device, so it wasn't applied here.";
-      default:
-        return "Device action could not be completed.";
-    }
-  },
+  error: (code: string): string => commandErrorMessage("en", code, "devices.error"),
 } as const;

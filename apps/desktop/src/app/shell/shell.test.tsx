@@ -346,7 +346,9 @@ describe("window strip outside the shell", () => {
     for (const name of ["Minimize", "Maximize", "Close"]) expect(byRole(html, "button", name)).not.toBeNull();
     expect(byRole(html, "main")).not.toBeNull();
     expect(byRole(html, "button", "Reload this view")).not.toBeNull();
-    expect(html).toContain("shell failed");
+    expect(html).not.toContain("shell failed");
+    expect(html).toContain("Could not complete this action.");
+    expect(html).toContain("Detail code: backend_unavailable");
   });
 });
 

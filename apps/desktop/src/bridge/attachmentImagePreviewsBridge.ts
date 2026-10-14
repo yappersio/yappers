@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 import { assertSpaceAttachmentSelectionToken } from "./backend";
 import { assertSafeCount, U32_MAX } from "./scopedValidation";
@@ -14,7 +15,7 @@ export function parseBoundedImageBytes(value: unknown): BoundedImageBytes | null
   if (value === null) return null;
   if (!(value instanceof ArrayBuffer) || value.byteLength === 0 ||
     value.byteLength > BOUNDED_IMAGE_MAX_BYTES) {
-    throw new Error("Bounded image response is invalid");
+    throw new BridgeValidationError("Bounded image response is invalid");
   }
   const bytes = new Uint8Array(value);
   const ascii = (start: number, length: number) =>
@@ -25,7 +26,7 @@ export function parseBoundedImageBytes(value: unknown): BoundedImageBytes | null
   if (bytes.length >= 20 && ascii(0, 4) === "RIFF" && ascii(8, 4) === "WEBP") {
     return { bytes: value, mimeType: "image/webp" };
   }
-  throw new Error("Bounded image signature is invalid");
+  throw new BridgeValidationError("Bounded image signature is invalid");
 }
 
 export async function attachmentSelectionImagePreview(

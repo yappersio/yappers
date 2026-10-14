@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Scoped-protocol bridge: voice channels (plan slice V8). Mirrors the
 // `scoped_voice_*` Tauri commands registered from
 // `src-tauri/src/scoped_voice_commands.rs` whose own state methods live in
@@ -257,7 +258,7 @@ function parseScopedVoiceDevice(value: unknown): ScopedVoiceDevice {
   const device = record(value, "Scoped voice device");
   exactKeys(device, ["deviceId", "name", "isDefault"], "Scoped voice device");
   assertNonEmptyString(device.deviceId, "Scoped voice device deviceId");
-  if (typeof device.name !== "string") throw new Error("Scoped voice device name is invalid");
+  if (typeof device.name !== "string") throw new BridgeValidationError("Scoped voice device name is invalid");
   assertBoolean(device.isDefault, "Scoped voice device isDefault");
   return { deviceId: device.deviceId, name: device.name, isDefault: device.isDefault };
 }
@@ -269,7 +270,7 @@ function assertOptionalDeviceId(value: unknown, field: string): asserts value is
     value.length === 0 ||
     new TextEncoder().encode(value).byteLength > MAX_AUDIO_DEVICE_ID_BYTES
   ) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -407,7 +408,7 @@ function parseScopedVoiceLink(value: unknown): ScopedVoiceLink {
       assertClosedValue(link.reason, SCOPED_VOICE_LINK_RETRY_REASONS, "Scoped voice link reason");
       return { state: "retrying", reason: link.reason };
     default:
-      throw new Error("Scoped voice link state is invalid");
+      throw new BridgeValidationError("Scoped voice link state is invalid");
   }
 }
 
@@ -473,13 +474,13 @@ function parseScopedVoiceSpeakers(value: unknown): ScopedVoiceSpeakers {
   assertOptionalScopedId(response.spaceId, "spaceId");
   assertOptionalScopedId(response.channelId, "channelId");
   if ((response.spaceId === null) !== (response.channelId === null)) {
-    throw new Error("Scoped voice speakers channel is invalid");
+    throw new BridgeValidationError("Scoped voice speakers channel is invalid");
   }
   const speakers = array(response.speakers, "Scoped voice speakers speakers").map(
     parseScopedVoiceSpeaker,
   );
   if (response.spaceId === null && speakers.length > 0) {
-    throw new Error("Scoped voice speakers outside a channel are invalid");
+    throw new BridgeValidationError("Scoped voice speakers outside a channel are invalid");
   }
   return { spaceId: response.spaceId, channelId: response.channelId, speakers };
 }
@@ -499,9 +500,9 @@ function parseScopedVoiceMicTest(value: unknown): ScopedVoiceMicTest {
     assertClosedValue(test.error, SCOPED_VOICE_MIC_TEST_ERRORS, "Scoped voice mic test error");
     error = test.error;
   }
-  if (test.active !== (source !== null)) throw new Error("Scoped voice mic test source is invalid");
+  if (test.active !== (source !== null)) throw new BridgeValidationError("Scoped voice mic test source is invalid");
   if (test.hearing && source !== "device") {
-    throw new Error("Scoped voice mic test hearing is invalid");
+    throw new BridgeValidationError("Scoped voice mic test hearing is invalid");
   }
   return { active: test.active, hearing: test.hearing, source, error };
 }
@@ -510,7 +511,7 @@ function parseScopedVoiceLevel(value: unknown): ScopedVoiceLevel {
   const level = record(value, "Scoped voice level");
   exactKeys(level, ["level", "open"], "Scoped voice level");
   if (typeof level.level !== "number" || !(level.level >= 0 && level.level <= 1)) {
-    throw new Error("Scoped voice level level is invalid");
+    throw new BridgeValidationError("Scoped voice level level is invalid");
   }
   assertBoolean(level.open, "Scoped voice level open");
   return { level: level.level, open: level.open };

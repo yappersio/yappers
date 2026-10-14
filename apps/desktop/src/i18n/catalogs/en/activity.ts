@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type {
   ActivityItemSnapshot,
   ActivityDeliveryIssue,
@@ -133,18 +134,7 @@ export const activityMessages = {
         return local;
     }
   },
-  actionError: (code: string) => {
-    switch (code) {
-      case "delivery_not_retryable":
-        return "This delivery can no longer be retried.";
-      case "delivery_action_failed":
-        return "Delivery action could not be completed.";
-      case "backend_unavailable":
-        return "Delivery controls are temporarily unavailable.";
-      default:
-        return "This delivery action could not be completed.";
-    }
-  },
+  actionError: (code: string) => commandErrorMessage("en", code, "activity.actionError"),
   networkState: (
     state: AppSnapshot["backend"]["network"]["state"],
   ): string => {
@@ -233,18 +223,5 @@ export const activityMessages = {
         return "Invalid request";
     }
   },
-  error: (code: string): string => {
-    switch (code) {
-      case "store_unavailable":
-        return "Local records could not be read.";
-      case "account_not_ready":
-        return "Account is not ready.";
-      case "delivery_not_retryable":
-        return "This delivery can no longer be retried.";
-      case "delivery_action_failed":
-        return "Delivery action could not be completed.";
-      default:
-        return "Activity could not be loaded.";
-    }
-  },
+  error: (code: string): string => commandErrorMessage("en", code, "activity.error"),
 } as const;

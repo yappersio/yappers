@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Catalog for profile photos and Space icons (test round 1, T9): the crop dialog both share, the
 // profile photo controls in Settings and onboarding, the Space icon editor's extra lines, and the
 // errors of opening, preparing and saving a picture. The Space icon's own labels stay in
@@ -6,7 +7,7 @@
 import type { PhotoEncodeFailure } from "../../../shared/ui/photo/photoEncoding";
 import type { PhotoReadError } from "../../../shared/ui/photo/photoSource";
 
-import { platformVaultErrorMessage } from "./feedback";
+
 
 export const photosMessages = {
   // The crop dialog.
@@ -72,28 +73,7 @@ export const photosMessages = {
   profileBusy: "Your profile is being saved. Change the photo again in a moment.",
 
   // What a failed save of the profile photo says: the backend's `update_profile` codes.
-  saveError: (code: string | null): string => {
-    switch (code) {
-      case "profile_avatar_empty":
-        return "That photo is empty. Try another picture.";
-      case "profile_avatar_too_large":
-        return "That photo is too large. Try another picture.";
-      case "profile_avatar_unsupported_type":
-        return "Profile photos must be PNG, WebP or JPEG pictures.";
-      case "profile_avatar_animated":
-        return "Animated pictures cannot be profile photos. Choose a still picture.";
-      case "profile_avatar_dimensions":
-        return "That photo's size is not allowed (at most 512 by 512 pixels).";
-      case "profile_avatar_malformed":
-        return "That photo looks damaged. Try another picture.";
-      case "profile_avatar_unavailable":
-        return "The photo could not be read from this device right now. Try again in a moment.";
-      case "profile_refresh_pending":
-        return "Photo saved. The local view has not refreshed yet.";
-      default:
-        return (code === null ? null : platformVaultErrorMessage(code)) ?? "The photo could not be saved.";
-    }
-  },
+  saveError: (code: string | null): string => commandErrorMessage("en", code, "photos.saveError"),
 
   // The Space icon editor.
   spaceHint: "Everyone in the Space sees it. Choose any picture; it is cropped square.",

@@ -39,10 +39,8 @@ describe("platform vault error copy", () => {
     for (const message of messages) expect(message).toContain(copy);
   });
 
-  it("leaves unrelated error codes to each surface fallback", () => {
+  it("leaves unrelated codes to the central generic message with its detail code", () => {
     expect(platformVaultErrorMessage("backend_unavailable")).toBeNull();
-    expect(profileMessages.saveFailed("backend_unavailable")).toBe(
-      "Profile could not be saved.",
-    );
+    expect(profileMessages.saveFailed("backend_unavailable")).toContain("Detail code: backend_unavailable");
   });
 });

@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Multi-device DM history sync (`get_dm_history_sync_status` in `src-tauri/src/commands.rs`, its
 // state and event in `src-tauri/src/state/dm_history_status.rs`, the runtime in
 // `crates/hub-app/src/dm_history/runtime.rs`): how far this device has pulled the DM history of
@@ -55,7 +56,7 @@ const U64_MAX = 18_446_744_073_709_551_615n;
 
 function assertPosition(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || !POSITION_PATTERN.test(value) || BigInt(value) > U64_MAX) {
-    throw new Error(`${field} is invalid`);
+    throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -88,10 +89,10 @@ export function parseDmHistorySyncStatus(value: unknown): DmHistorySyncStatus {
   const peers = array(status.peers, `${context} peers`).map((peer) =>
     parsePeer(peer, `${context} peer`),
   );
-  if (peers.length > MAX_DM_HISTORY_PEERS) throw new Error(`${context} peers are invalid`);
+  if (peers.length > MAX_DM_HISTORY_PEERS) throw new BridgeValidationError(`${context} peers are invalid`);
   if (status.routeError !== null) assertNonEmptyString(status.routeError, `${context} routeError`);
   if (!status.running && (peers.length > 0 || status.routeError !== null)) {
-    throw new Error(`${context} is invalid`);
+    throw new BridgeValidationError(`${context} is invalid`);
   }
   return {
     accountId: status.accountId,

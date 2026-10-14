@@ -185,6 +185,7 @@ describe("testMailboxRouteText", () => {
       kind: "failed",
       text: TEXT,
       error: "unavailable",
+      code: "backend_unavailable",
     });
   });
 });

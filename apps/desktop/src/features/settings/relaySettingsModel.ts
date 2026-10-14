@@ -166,7 +166,7 @@ export type RelayFieldTest =
   | { kind: "testing" }
   | { kind: "connected"; connectMs: number }
   | { kind: "refused"; error: Exclude<RelayUrlError, "duplicate"> }
-  | { kind: "failed"; error: RelayTestError };
+  | { kind: "failed"; error: RelayTestError; code?: string };
 
 export interface RelayField {
   /** Stable for the field's life, never reused. */

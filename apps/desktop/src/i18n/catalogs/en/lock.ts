@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 // The app password and the lock screen (test round 1, T30; Telegram Desktop's local passcode is the
 // model): the lock screen and the startup prompt, the lock button, what a refused entry says, the
 // call surfaces a locked app still shows, Settings > Privacy's app password group and onboarding's
@@ -42,40 +43,7 @@ export const lockMessages = {
   unreadableLead: "Nothing is shown until it can. Your data is unchanged.",
 
   // What a refused entry or command says; a wrong or backed-off entry adds the wait.
-  refusal: (code: string): string => {
-    switch (code) {
-      case "app_password_wrong":
-        return "That password is not right.";
-      case "app_password_throttled":
-        return "Too many wrong passwords.";
-      case "app_password_current_required":
-        return "Enter your current password.";
-      case "app_password_empty":
-        return "Enter a password.";
-      case "app_password_too_long":
-        return "That password is too long. Use at most 1,024 bytes (about 1,000 characters).";
-      case "app_locked":
-        return "Yappers locked meanwhile. Unlock it, then try again.";
-      case "app_password_not_set":
-        return "No app password is set on this device.";
-      case "app_password_no_account":
-        return "This device has no account yet.";
-      case "app_password_keystore_unavailable":
-        return "This computer's secure storage is not available right now. Nothing was changed.";
-      case "app_password_keystore_failed":
-        return "This computer's secure storage refused the change. Nothing was changed.";
-      case "app_password_conflict":
-        return "This device's keys changed while you were working. Nothing was changed; try again.";
-      case "app_password_restore_pending":
-        return "Your account is still being restored. Try again once it finishes.";
-      case "app_password_same_as_duress":
-        return "That password is already used for something else in Yappers. Choose a different one.";
-      case "backend_unavailable":
-        return "Yappers's service is not responding. Try again in a moment.";
-      default:
-        return "Yappers could not do that. Nothing was changed.";
-    }
-  },
+  refusal: (code: string): string => commandErrorMessage("en", code, "lock.refusal"),
   retryIn: (minutes: number, seconds: number) => `Try again in ${wait(minutes, seconds)}.`,
 
   // The lock button and its key.

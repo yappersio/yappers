@@ -82,7 +82,7 @@ describe("changing the source of a share", () => {
     });
     await changeShareSource(dependencies);
     expect(notices).toEqual([
-      { tone: "warning", title: enCatalog.screenShare.startFailure("backend", "") },
+      { tone: "warning", title: enCatalog.screenShare.startFailure("backend", "screen_share_not_live") },
     ]);
   });
 });

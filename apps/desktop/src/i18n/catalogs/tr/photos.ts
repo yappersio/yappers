@@ -1,10 +1,11 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Turkish catalog mirror of ../en/photos.ts (see that file's own doc).
 
 import type { PhotoEncodeFailure } from "../../../shared/ui/photo/photoEncoding";
 import type { PhotoReadError } from "../../../shared/ui/photo/photoSource";
 import type { MessageCatalog } from "../../types";
 
-import { platformVaultErrorMessage } from "./feedback";
+
 
 export const photosMessages: MessageCatalog["photos"] = {
   // The crop dialog.
@@ -70,28 +71,7 @@ export const photosMessages: MessageCatalog["photos"] = {
   profileBusy: "Profilin kaydediliyor. Birazdan fotoğrafı yeniden değiştir.",
 
   // What a failed save of the profile photo says: the backend's `update_profile` codes.
-  saveError: (code: string | null): string => {
-    switch (code) {
-      case "profile_avatar_empty":
-        return "Bu fotoğraf boş. Başka bir resim dene.";
-      case "profile_avatar_too_large":
-        return "Bu fotoğraf çok büyük. Başka bir resim dene.";
-      case "profile_avatar_unsupported_type":
-        return "Profil fotoğrafları PNG, WebP veya JPEG olmalı.";
-      case "profile_avatar_animated":
-        return "Hareketli resimler profil fotoğrafı olamaz. Sabit bir resim seç.";
-      case "profile_avatar_dimensions":
-        return "Bu fotoğrafın boyutu uygun değil (en fazla 512 × 512 piksel).";
-      case "profile_avatar_malformed":
-        return "Bu fotoğraf bozuk görünüyor. Başka bir resim dene.";
-      case "profile_avatar_unavailable":
-        return "Fotoğraf şu an bu cihazdan okunamadı. Biraz sonra yeniden dene.";
-      case "profile_refresh_pending":
-        return "Fotoğraf kaydedildi. Yerel görünüm henüz yenilenmedi.";
-      default:
-        return (code === null ? null : platformVaultErrorMessage(code)) ?? "Fotoğraf kaydedilemedi.";
-    }
-  },
+  saveError: (code: string | null): string => commandErrorMessage("tr", code, "photos.saveError"),
 
   // The Space icon editor.
   spaceHint: "Space'teki herkes görür. İstediğin resmi seç; kare kırpılır.",

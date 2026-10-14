@@ -1,7 +1,8 @@
+import { commandErrorMessage } from "../../commandErrors";
 import type { PairingFailure } from "../../../bridge/backend";
 import type { MessageCatalog } from "../../types";
 
-import { platformVaultErrorMessage } from "./feedback";
+
 
 export const onboardingMessages: MessageCatalog["onboarding"] = {
   progressLabel: "Kurulum adımları",
@@ -175,63 +176,6 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
         return "Eşleştirme tamamlanamadı";
     }
   },
-  failureDetail: (reason: PairingFailure): string => {
-    switch (reason) {
-      case "timed_out":
-        return "Yeni bir kodla tekrar dene.";
-      case "source_unavailable":
-        return "Hesabının açık olduğu bir cihazı çevrimiçi tut ve tekrar dene.";
-      case "device_limit":
-        return "Diğer cihazlarından birinde bir cihazı kaldır, sonra tekrar dene.";
-      case "interrupted":
-        return "Bağlantı kesildi. Güvenle yeniden başlayabilirsin.";
-      case "failed":
-        return "Bağlantıyı kontrol et ve tekrar dene.";
-    }
-  },
-  error: (code: string): string => {
-    const platformVaultError = platformVaultErrorMessage(code);
-    if (platformVaultError !== null) return platformVaultError;
-    switch (code) {
-      case "invalid_seed_phrase":
-        return "Bu kurtarma kelimeleri geçerli değil.";
-      case "seed_input_too_long":
-        return "Yapıştırılan metin çok uzun.";
-      case "backup_input_invalid":
-      case "backup_verification_failed":
-        return "İstenen kelimeler eşleşmedi.";
-      case "backup_not_pending":
-        return "Bu yedekleme adımı artık beklemede değil.";
-      case "backup_resume_failed":
-        return "Kurtarma kelimeleri yeniden açılamadı.";
-      case "backup_response_invalid":
-        return "Yedek kontrolü güvenli şekilde açılamadı.";
-      case "invalid_display_name":
-        return "Bir görünen ad gir.";
-      case "display_name_too_long":
-        return "Görünen ad çok uzun.";
-      case "profile_text_too_long":
-        return "Profil metni çok uzun.";
-      case "invalid_profile_status":
-        return "Profil durumu satır sonu veya kontrol karakteri içeremez.";
-      case "profile_status_too_long":
-        return "Profil durumu en fazla 15 karakter olabilir.";
-      case "profile_status_uncommitted":
-        return "Kaydetmeden önce özel durumu listeden seç.";
-      case "profile_refresh_pending":
-        return "Profil kaydedilmiş olabilir, ancak geçerli görünümü yenilenmedi.";
-      case "account_exists":
-        return "Bu cihazda zaten bir hesap var.";
-      case "pairing_in_progress":
-        return "Eşleştirme zaten sürüyor.";
-      case "pairing_recovery_required":
-        return "Önce kesintiye uğrayan eşitlemeye devam et.";
-      case "pairing_not_active":
-        return "Eşleştirme artık etkin değil.";
-      case "pairing_start_failed":
-        return "Eşleştirme başlatılamadı.";
-      default:
-        return "Hesap hazırlanamadı.";
-    }
-  },
+  failureDetail: (reason: PairingFailure): string => commandErrorMessage("tr", "pairing_" + reason, "onboarding.failureDetail"),
+  error: (code: string): string => commandErrorMessage("tr", code, "onboarding.error"),
 };

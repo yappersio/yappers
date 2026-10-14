@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Turkish catalog mirror of ../en/scopedSpaces.ts (see that file's own
 // top-of-module doc for exactly which backend calls can return each
 // `errorMessage` code). Kept structurally identical -- one switch shared by
@@ -11,8 +12,8 @@ import type { ScopedPermission } from "../../../bridge/scopedValidation";
 import type { Remaining } from "../../../features/scopedSpaces/inviteShare";
 import type { MessageCatalog } from "../../types";
 
-import { platformVaultErrorMessage } from "./feedback";
-import { shortCodeErrorMessage } from "./shortCodes";
+
+
 
 export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   railTitle: "Space'ler",
@@ -219,7 +220,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   newMemberWaitLabel: "Yeni üye beklemesi",
   newMemberWaitHint: "Yeni üyelerin yazmadan önce ne kadar bekleyeceği.",
   newMemberWaitChoice: (minutes: number) => (minutes === 0 ? "Kapalı" : `${minutes} dakika`),
-  settingSaveFailed: (reason: string) => `Kaydedilmedi. ${reason}`,
+  settingSaveFailed: (reason: string) => reason.includes("Detail code:") || reason.includes("Ayrıntı kodu:") ? reason : `Kaydedilmedi. ${reason}`,
   waitTime: (minutes: number, seconds: number) =>
     minutes > 0 ? `${minutes} dk ${seconds} sn` : `${seconds} sn`,
   composerTooFast: (wait: string) => `Çok hızlı mesaj gönderiyorsun. ${wait} bekle.`,
@@ -598,7 +599,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   messageSentDescription: "Bu cihazda; henüz başka bir kişinin cihazında yok",
   messageDeliveredDescription: "Başka bir kişinin cihazına teslim edildi",
   counter: (value: string, max: string) => `${value} / ${max}`,
-  sendFailed: (reason: string) => `Gönderilemedi. ${reason}`,
+  sendFailed: (reason: string) => reason.includes("Detail code:") || reason.includes("Ayrıntı kodu:") ? reason : `Gönderilemedi. ${reason}`,
   sent: "Gönderildi",
   messageQueued: "Gönderilmeyi bekliyor",
   messageSending: "Gönderiliyor",
@@ -639,114 +640,5 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   composerE2eeTooltip: "Mesajlar uçtan uca şifreli ve önce senin cihazlarında saklanır",
   composerE2eeBandDetail: "eşten eşe iletilir",
 
-  errorMessage: (code: string | null): string => {
-    const platformVaultError = code === null ? null : platformVaultErrorMessage(code);
-    if (platformVaultError !== null) return platformVaultError;
-    const shortCodeError = code === null ? null : shortCodeErrorMessage(code);
-    if (shortCodeError !== null) return shortCodeError;
-    switch (code) {
-      case "scoped_invalid_input":
-        return "Bu girdi geçerli değil.";
-      case "scoped_not_member":
-        return "Bu Space'in üyesi değilsin.";
-      case "scoped_no_channel_access":
-        return "Bu kanala erişimin yok.";
-      case "scoped_not_found":
-        return "O Space veya kanal bulunamadı.";
-      case "scoped_rejected":
-        return "Space bu işlemi reddetti.";
-      case "scoped_space_full":
-        return "Bu Space dolu";
-      case "scoped_space_limit_reached":
-        return "Space sınırına ulaştın (200). Başka birine katılmak için bir Space'ten ayrıl.";
-      case "scoped_action_changed":
-        return "Bu işlem hazırlanırken durum değişti. Tekrar dene.";
-      case "scoped_network_unavailable":
-        return "Ağ şu anda kullanılamıyor.";
-      case "attachment_fetch_intent_changed":
-        return "Bu dosyanın bilgileri değişti. İndirmeyi yeniden dene.";
-      case "attachment_automatic_download_limit":
-        return "Bu dosya otomatik indirmek için çok büyük; indirmek için İndir'e bas.";
-      case "scoped_attachment_content_unavailable":
-        return "Bu cihazda dosyalar şu an indirilemiyor.";
-      case "scoped_attachment_no_connected_peer":
-        return "Dosya şu an bağlı Space üyelerinden indirilemiyor.";
-      case "scoped_attachment_peers_refused":
-        return "Space üyeleri bu dosyayı şu an sağlayamıyor.";
-      case "scoped_attachment_transfers_failed":
-        return "Dosya indirmesi kesildi.";
-      case "peer_needs_update":
-        return "Karşı taraf bunun için Yappers'ı güncellemeli.";
-      case "scoped_storage_unavailable":
-      case "pending_send_storage_failed":
-        return "Yerel depolama şu anda bu cihazda kullanılamıyor.";
-      case "pending_sends_full":
-        return "Gönderilmeyi bekleyen çok fazla mesaj var. Önce bazılarını gönder ya da sil.";
-      case "scoped_audio_unavailable":
-        return "Bu cihazın mikrofonları ve hoparlörleri şu anda listelenemiyor. Birinin bağlı olduğunu kontrol et, sonra yeniden dene.";
-      case "scoped_word_filter_blocked":
-        return "Bu Space'in kelime filtresi o mesajı engelliyor. Kelimeleri değiştirip tekrar gönder.";
-      case "scoped_change_too_large":
-        return "Bu değişiklik şimdilik çok fazla üyeyi etkiliyor. Bir güncellemeden sonra yapılabilecek.";
-      case "nothing_to_cut":
-        return "Kesilecek bir şey yok.";
-      case "scoped_update_required":
-        return "Bu Space'i yönetmek için Yappers'ı güncelle.";
-      case "scoped_send_paced":
-        return "Çok hızlı mesaj gönderiyorsun. Biraz bekle.";
-      case "scoped_newcomer_probation":
-        return "Yeni üyeler ilk günlerinde bağlantı, dosya veya 3'ten fazla bahsetme gönderemez.";
-      case "scoped_voice_call_full":
-        return "Bu görüşme dolu (75 kişi).";
-      case "scoped_voice_call_full_capacity":
-        return "Bu görüşme dolu: üyelerin bağlantıları daha fazla kişiyi taşıyamıyor.";
-      case "scoped_voice_call_needs_update":
-        return "Daha fazla kişinin katılabilmesi için bu görüşmedeki birinin Yappers'ı güncellemesi gerekiyor.";
-      case "scoped_internal":
-        return "Bu cihazda bir şeyler ters gitti.";
-      case "call_not_ended":
-        return "Mevcut görüşme sona ermedi. Yeniden dene.";
-      case "scoped_avatar_invalid_type":
-        return "Bir PNG veya JPEG görseli seç.";
-      case "scoped_avatar_empty":
-        return "O görsel dosyası boş.";
-      case "scoped_avatar_too_large":
-        return "O görsel çok büyük (en fazla 512 KiB).";
-      // Legacy picker/selection codes reused by the scoped composer's own
-      // attach/remove/discard actions (see this file's own top-of-module
-      // doc for exactly which calls can return each one).
-      case "space_attachment_selection_invalid":
-        return "Seçilen ek kümesi boş veya artık geçerli değil.";
-      case "space_attachment_selection_expired":
-        return "Seçilen eklerin süresi doldu. Onları tekrar seç.";
-      case "space_attachment_selection_in_use":
-        return "Bu ek seçimi zaten gönderiliyor.";
-      case "space_attachment_selection_capacity":
-        return "Çok fazla ek seçimi sürüyor. Birazdan tekrar dene.";
-      case "space_attachment_picker_unavailable":
-        return "Dosya seçici şu anda kullanılamıyor.";
-      case "space_attachment_source_unavailable":
-        return "Bunlardan biri okunabilir bir dosya değil: taşınmış olabilir ya da bir klasördür.";
-      case "space_attachment_selection_full":
-        return "Bir mesaja en fazla 8 dosya eklenebilir.";
-      case "space_attachment_paste_too_large":
-        return "Bu yapıştırmak için çok büyük. Ataç düğmesiyle ekle ya da sürükleyip bırak.";
-      case "space_attachment_paste_invalid":
-        return "Yapıştırılacak bir şey yoktu.";
-      case "space_attachment_staging_unavailable":
-        return "Bu cihaz yapıştırılan dosyanın bir kopyasını saklayamadı. Boş yeri kontrol et, sonra yeniden dene.";
-      case "space_authority_unavailable":
-        return "Hesabın henüz hazır değil. Birazdan tekrar dene.";
-      case "state_unavailable":
-        return "Bu cihazın yerel durumu geçici olarak kullanılamıyor.";
-      case "backend_unavailable":
-        return "Arka uç geçici olarak kullanılamıyor.";
-      case "device_unlock_failed":
-        return "Cihazının kilidi açılamadı. Tekrar dene.";
-      case "already_in_call":
-        return "Zaten bir görüşmedesin. Önce onu bitir.";
-      default:
-        return "Bir şeyler ters gitti.";
-    }
-  },
+  errorMessage: (code: string | null): string => commandErrorMessage("tr", code, "scopedSpaces.errorMessage"),
 };

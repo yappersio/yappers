@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Scoped-protocol bridge: Space roles and the system Admin class (ADR 0055
 // plan slice S36b, owner decision 30), and the Space's ownership transfer
 // (plan slice S38). Mirrors the nine `scoped_*` Tauri commands registered
@@ -115,7 +116,7 @@ export function isScopedRoleName(value: unknown): value is string {
 }
 
 function assertScopedRoleName(value: unknown, field: string): asserts value is string {
-  if (!isScopedRoleName(value)) throw new Error(`${field} is invalid`);
+  if (!isScopedRoleName(value)) throw new BridgeValidationError(`${field} is invalid`);
 }
 
 /** Whether `value` is a role colour the protocol admits: an integer `0xRRGGBB`. */
@@ -132,13 +133,13 @@ function assertOptionalScopedRoleColor(
   value: unknown,
   field: string,
 ): asserts value is number | null {
-  if (value !== null && !isScopedRoleColor(value)) throw new Error(`${field} is invalid`);
+  if (value !== null && !isScopedRoleColor(value)) throw new BridgeValidationError(`${field} is invalid`);
 }
 
 /** `look` as the backend takes it, checked the way the protocol checks it. */
 function scopedRoleLookArguments(look: ScopedRoleLook): ScopedRoleLook {
   assertOptionalScopedRoleColor(look.color, "color");
-  if (look.badge !== null && !isScopedIconId(look.badge)) throw new Error("badge is invalid");
+  if (look.badge !== null && !isScopedIconId(look.badge)) throw new BridgeValidationError("badge is invalid");
   assertBoolean(look.hoist, "hoist");
   return { color: look.color, badge: look.badge, hoist: look.hoist };
 }
@@ -184,7 +185,7 @@ export function canonicalScopedPermissions(
   const chosen = new Set<string>();
   for (const permission of permissions) {
     assertClosedValue(permission, SCOPED_PERMISSIONS, field);
-    if (chosen.has(permission)) throw new Error(`${field} is invalid`);
+    if (chosen.has(permission)) throw new BridgeValidationError(`${field} is invalid`);
     chosen.add(permission);
   }
   return SCOPED_PERMISSIONS.filter((permission) => chosen.has(permission));

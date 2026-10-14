@@ -1,6 +1,7 @@
 import type { MessageCatalog } from "../../types";
 
 export const appMessages: MessageCatalog["app"] = {
+  startupFailureTitle: "Yappers açılamadı",
   refreshStatus: "Durumu yenile",
   backupOpening: "Yedek açılıyor",
   appOpening: "Yappers açılıyor",

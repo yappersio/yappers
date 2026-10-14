@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useStore } from "zustand";
 import { useI18n } from "../../i18n/I18nProvider";
+import { commandErrorMessage } from "../../i18n/commandErrors";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubProgress } from "../../shared/ui/primitive/HubProgress";
@@ -35,7 +36,7 @@ export function UpdateOwner({ ready }: { ready: boolean }) {
       {transferring ? <HubButton variant="secondary" disabled={state.phase === "cancelling"} onClick={() => void cancelUpdate()}>{text.cancel}</HubButton> : <HubButton variant="secondary" disabled={locked} onClick={dismissUpdate}>{text.later}</HubButton>}
       <HubButton variant="primary" disabled={locked || state.phase === "checking"} onClick={() => void (state.release ? action() : checkForUpdates(true))}>{state.phase === "installing" ? text.installing : state.release ? primary : text.retry}</HubButton>
     </>}
-    feedback={state.error ? <p role="alert">{state.error === "installer" && isAndroidRuntime() ? text.androidInstallerError : text.errors[state.error]}</p> : state.status === "cancelled" ? <p role="status">{text.cancelled}</p> : null}>
+    feedback={state.error ? <p role="alert">{commandErrorMessage(locale, state.error)}</p> : state.status === "cancelled" ? <p role="status">{text.cancelled}</p> : null}>
     {state.release && <div className="hub-update-notes"><h3 data-type="panel-title">{text.notes}</h3><p data-type="body">{state.release.notes || text.empty}</p></div>}
     {transferring && <div className="hub-update-progress" aria-live="polite"><p>{text.downloading} {Math.round(state.downloaded / 1024 / 1024)} MB{state.total ? ` / ${Math.round(state.total / 1024 / 1024)} MB` : ""}</p><HubProgress label={text.downloading} value={state.total ? state.downloaded / state.total : undefined} /></div>}
     {state.phase === "handoff" && <p role="status">{text.handoff}</p>}

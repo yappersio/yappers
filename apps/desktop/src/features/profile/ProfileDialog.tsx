@@ -29,7 +29,6 @@ export function ProfileDialog({
   profile,
   busy,
   error,
-  errorCode,
   onClose,
   onSubmit,
   onChangePhoto,
@@ -96,7 +95,6 @@ export function ProfileDialog({
             className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
           >
             <p>{error}</p>
-            {errorCode !== null && <code>{messages.feedback.diagnosticCode(errorCode)}</code>}
           </div>
         )
       }

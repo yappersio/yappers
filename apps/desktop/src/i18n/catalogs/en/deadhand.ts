@@ -1,3 +1,4 @@
+import { commandErrorMessage } from "../../commandErrors";
 // Panic and deadhand (test round 1, T44; Briar's panic button, GrapheneOS's duress PIN and Telegram's
 // "delete my account if away for" are the models): Settings > Privacy's group, the dialog that turns a
 // trigger on, changes it or turns it off (with its recovery-words check), the confirmations, and the
@@ -225,32 +226,5 @@ export const deadhandMessages = {
   },
 
   // The refusals of the deadhand commands (the app password's own are in `lock.refusal`).
-  refusal: (code: string): string => {
-    switch (code) {
-      case "deadhand_recovery_proof_required":
-        return "Show that you saved your recovery words first.";
-      case "deadhand_recovery_words_wrong":
-        return "Those words do not match your recovery phrase. Check the numbers and try again.";
-      case "deadhand_recovery_words_unavailable":
-        return "This device holds no recovery words to check. Use another device instead.";
-      case "deadhand_no_other_device":
-        return "Your account has no other device set up. Enter your recovery words, or pair another device first.";
-      case "deadhand_duress_same_as_password":
-        return "That is your app password. Choose a different duress password.";
-      case "deadhand_shortcut_invalid":
-        return "That shortcut can't be used. Choose Ctrl, Alt or Win with a key.";
-      case "deadhand_period_invalid":
-        return "Choose one of the offered periods.";
-      case "deadhand_panic_off":
-        return "The panic shortcut is off. Nothing was wiped.";
-      case "deadhand_wiping":
-        return "A wipe is already running. Yappers restarts in a moment.";
-      case "deadhand_failed":
-        return "Yappers could not do that. Nothing was changed.";
-      case "deadhand_wipe_unfinished":
-        return "Yappers could not finish a wipe. Nothing opens until it does: restart Yappers to try again.";
-      default:
-        return "Yappers could not do that. Nothing was changed.";
-    }
-  },
+  refusal: (code: string): string => commandErrorMessage("en", code, "deadhand.refusal"),
 } as const;

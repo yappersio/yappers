@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Scoped-protocol bridge: a channel's permission overrides (7f,
 // P-ROLE-PERMISSIONS-2). Mirrors the two `scoped_*` Tauri commands registered
 // from `src-tauri/src/scoped_channel_permission_commands.rs` whose own state
@@ -88,7 +89,7 @@ export function parseScopedPermissionTarget(value: unknown, field: string): Scop
       assertScopedId(target.roleId, "roleId");
       return { kind: "role", roleId: target.roleId };
     default:
-      throw new Error(`${field} is invalid`);
+      throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
@@ -163,7 +164,7 @@ export async function scopedSetChannelPermissionOverride(
   const allowArgument = overrideListArgument(allow, "allow");
   const denyArgument = overrideListArgument(deny, "deny");
   if (allowArgument.some((permission) => denyArgument.includes(permission))) {
-    throw new Error("allow and deny overlap");
+    throw new BridgeValidationError("allow and deny overlap");
   }
   return invoke<unknown>("scoped_set_channel_permission_override", {
     spaceId,

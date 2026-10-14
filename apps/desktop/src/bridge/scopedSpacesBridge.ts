@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Scoped-protocol bridge: spaces, channels/categories and members (ADR 0055
 // plan slice S7b2a). Mirrors the five `scoped_*` Tauri commands registered
 // from `src-tauri/src/scoped_commands.rs` whose own state methods live in
@@ -485,7 +486,7 @@ export async function scopedRequestMemberCards(
 ): Promise<void> {
   assertScopedId(spaceId, "spaceId");
   if (accountIds.length === 0 || accountIds.length > SCOPED_MEMBER_CARDS_PER_REQUEST) {
-    throw new Error("accountIds is invalid");
+    throw new BridgeValidationError("accountIds is invalid");
   }
   for (const accountId of accountIds) assertScopedId(accountId, "accountId");
   await invoke<unknown>("scoped_request_member_cards", { spaceId, accountIds: [...accountIds] });
@@ -502,10 +503,10 @@ export async function scopedMemberPhoto(
   assertScopedId(spaceId, "spaceId");
   assertScopedId(accountId, "accountId");
   const value = await invoke<unknown>("scoped_member_photo", { spaceId, accountId });
-  if (!(value instanceof ArrayBuffer)) throw new Error("Scoped member photo response is invalid");
+  if (!(value instanceof ArrayBuffer)) throw new BridgeValidationError("Scoped member photo response is invalid");
   if (value.byteLength === 0) return null;
   const mediaType = profileAvatarMediaType(new Uint8Array(value));
-  if (mediaType === null) throw new Error("Scoped member photo response is invalid");
+  if (mediaType === null) throw new BridgeValidationError("Scoped member photo response is invalid");
   return { bytes: value, mediaType };
 }
 
@@ -514,7 +515,7 @@ export async function scopedSetOnScreen(
   spaceId: string | null,
   channelId: string | null,
 ): Promise<void> {
-  if (spaceId === null && channelId !== null) throw new Error("channelId is invalid");
+  if (spaceId === null && channelId !== null) throw new BridgeValidationError("channelId is invalid");
   if (spaceId !== null) assertScopedId(spaceId, "spaceId");
   if (channelId !== null) assertScopedId(channelId, "channelId");
   await invoke<unknown>("scoped_set_on_screen", {
@@ -545,7 +546,7 @@ function scopedChosenGrantees(
 ): ScopedChannelGrantee[] {
   return grantees.map((grantee) => {
     const argument = scopedChannelGranteeArgument(grantee, field);
-    if (argument.kind === "everyone") throw new Error(`${field} is invalid`);
+    if (argument.kind === "everyone") throw new BridgeValidationError(`${field} is invalid`);
     return argument;
   });
 }
@@ -561,7 +562,7 @@ function scopedChannelAccessArgument(
     case "announcement":
       return { kind: "announcement", writers: scopedChosenGrantees(access.writers, "writers") };
     default:
-      throw new Error("access is invalid");
+      throw new BridgeValidationError("access is invalid");
   }
 }
 
@@ -606,12 +607,12 @@ export async function scopedUpdateChannel(
   assertScopedId(channelId, "channelId");
   const { name, topic, icon } = update;
   if (name === undefined && topic === undefined && icon === undefined) {
-    throw new Error("update is invalid");
+    throw new BridgeValidationError("update is invalid");
   }
   if (name !== undefined) assertNonEmptyString(name, "name");
-  if (topic !== undefined && typeof topic !== "string") throw new Error("topic is invalid");
+  if (topic !== undefined && typeof topic !== "string") throw new BridgeValidationError("topic is invalid");
   if (icon !== undefined && icon !== null && !isScopedIconId(icon)) {
-    throw new Error("icon is invalid");
+    throw new BridgeValidationError("icon is invalid");
   }
   // The backend reads an empty icon as "clear", as it reads an empty topic.
   return invoke<unknown>("scoped_update_channel", {

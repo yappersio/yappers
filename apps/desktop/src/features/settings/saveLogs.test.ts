@@ -94,11 +94,12 @@ describe("saveLogsNotice", () => {
     for (const code of [...CODES, "something_unheard_of", "backend_unavailable"]) {
       const notice = saveLogsNotice({ kind: "failed", code }, text);
       expect(notice).toMatchObject({ tone: "danger" });
-      expect(notice?.title).not.toContain(code);
+      if (CODES.includes(code)) expect(notice?.title).not.toContain(code);
+      else expect(notice?.title).toContain(code);
       titles.add(notice?.title ?? "");
     }
-    // Four codes have words of their own; every other failure shares one line.
-    expect(titles.size).toBe(CODES.length + 1);
+    // Unknown failures share the message, but keep their distinct detail codes.
+    expect(titles.size).toBe(CODES.length + 2);
   });
 
   it("tells a full disk or a locked folder to pick another place", () => {

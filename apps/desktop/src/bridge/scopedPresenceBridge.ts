@@ -1,3 +1,4 @@
+import { BridgeValidationError } from "./commandErrors";
 // Scoped-protocol bridge: online presence and typing (plan slices S44f and
 // S45c, ADR 0055 owner decisions 77 to 83). Mirrors the five Tauri commands
 // registered from `src-tauri/src/scoped_commands.rs` --
@@ -95,12 +96,12 @@ function parseScopedMemberPresence(value: unknown, field: string): ScopedMemberP
   assertBoolean(member.online, `${field} online`);
   if (hasMirror) assertBoolean(member.mirror, `${field} mirror`);
   if (member.mirror === true && !member.online) {
-    throw new Error(`${field} mirror is invalid`);
+    throw new BridgeValidationError(`${field} mirror is invalid`);
   }
   if (member.lastSeenMs !== null) assertSafeCount(member.lastSeenMs, `${field} lastSeenMs`);
   const link = member.link === null ? null : parseScopedPeerLink(member.link, `${field} link`);
   if (link !== null && !member.online) {
-    throw new Error(`${field} link is invalid`);
+    throw new BridgeValidationError(`${field} link is invalid`);
   }
   return {
     accountId: member.accountId,
@@ -148,7 +149,7 @@ function parseScopedChannelTypers(value: unknown, context: string): ScopedTyping
     return accountId;
   });
   if (accountIds.length > MAX_SCOPED_CHANNEL_TYPERS) {
-    throw new Error(`${context} accountIds are invalid`);
+    throw new BridgeValidationError(`${context} accountIds are invalid`);
   }
   return { spaceId: event.spaceId, channelId: event.channelId, accountIds };
 }
@@ -169,7 +170,7 @@ export async function scopedChannelTypers(
   const value = await invoke<unknown>("scoped_channel_typers", { spaceId, channelId });
   const typers = parseScopedChannelTypers(value, "Scoped channel typers response");
   if (typers.spaceId !== spaceId || typers.channelId !== channelId) {
-    throw new Error("Scoped channel typers response names another channel");
+    throw new BridgeValidationError("Scoped channel typers response names another channel");
   }
   return typers;
 }
