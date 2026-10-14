@@ -75,7 +75,7 @@ use std::{
 use hub_app::{AccountMailboxAdoption, AccountNetworkSupervisor, DefaultMailboxRoute};
 use hub_core::ids::IrohEndpointId;
 use hub_mailbox::MailboxRouteFile;
-use hub_net::{EndpointMode, MailboxProbeError, probe_mailbox};
+use hub_net::{EndpointMode, MailboxProbeError, RelayChoice, probe_mailbox};
 use serde::{Deserialize, Serialize};
 
 use crate::network::DesktopNetwork;
@@ -347,7 +347,7 @@ impl DesktopMailboxSettings {
 
     /// Has the next probe answer as `probe` says, whatever the route.
     #[cfg(test)]
-    fn stub_probe(&self, probe: StubbedProbe) {
+    pub(super) fn stub_probe(&self, probe: StubbedProbe) {
         *self
             .stubbed_probe
             .lock()
@@ -366,7 +366,7 @@ impl DesktopMailboxSettings {
 /// What a probe stubbed for a test answers.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
-enum StubbedProbe {
+pub(super) enum StubbedProbe {
     Answers,
     Silent,
     NoMailbox,
@@ -467,6 +467,19 @@ impl DesktopState {
         &self,
         setting: MailboxSetting,
     ) -> Result<MailboxSettingsResponse, DesktopStateError> {
+        self.apply_mailbox_setting(setting, None).await?;
+        self.mailbox_settings().await
+    }
+
+    /// [`Self::set_mailbox_settings`] without its answer, and with `relays`,
+    /// the relay choice a server link brings (`server_link.rs`): once the
+    /// mailbox is taken, a changed relay choice is saved and applied in the
+    /// same restart, as `set_relay_settings` would apply it.
+    pub(super) async fn apply_mailbox_setting(
+        &self,
+        setting: MailboxSetting,
+        relays: Option<RelayChoice>,
+    ) -> Result<(), DesktopStateError> {
         let generation = {
             let _operation = self.operations.lock().await;
             if self.shutting_down.load(Ordering::Acquire) {
@@ -500,11 +513,16 @@ impl DesktopState {
             if self.shutting_down.load(Ordering::Acquire) {
                 return Err(DesktopStateError::MailboxSettingsUnavailable);
             }
+            let relays_changed = match relays {
+                Some(relays) => self.relay_settings.apply_changed(relays, &mut network)?,
+                None => false,
+            };
             self.mailbox_settings.save(choice)?;
+            let public = mode != EndpointMode::LocalOnly;
             match embedded.as_ref() {
                 // The local-only network, and one never configured, adopt
                 // nothing; the choice applies once a public one starts.
-                Some(embedded) if mode != EndpointMode::LocalOnly => {
+                Some(embedded) if public => {
                     network
                         .set_adopted_mailbox(Some(self.mailbox_settings.chosen_adoption(embedded)));
                     let restarted = self
@@ -512,6 +530,11 @@ impl DesktopState {
                         .await;
                     self.note_mailbox_applied(&network);
                     restarted
+                }
+                // Changed relays restart a public network on their own.
+                _ if public && relays_changed => {
+                    self.restart_network_for_settings(&mut network, generation)
+                        .await
                 }
                 _ => false,
             }
@@ -521,7 +544,7 @@ impl DesktopState {
             // just changed; it is published again as after any start.
             let _ = self.prepare_friend_invite_if_network_running().await;
         }
-        self.mailbox_settings().await
+        Ok(())
     }
 
     /// Probes `route` alone (see the module doc); a route the network's

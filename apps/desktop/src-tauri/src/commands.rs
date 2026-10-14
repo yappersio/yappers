@@ -196,6 +196,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::MailboxSettingsUnavailable => "mailbox_settings_unavailable",
             DesktopStateError::RelayUrlsInvalid(error) => relay_urls_code(error),
             DesktopStateError::RelaySettingsUnavailable => "relay_settings_unavailable",
+            DesktopStateError::ServerLinkInvalid(error) => error.code(),
             DesktopStateError::PresenceSettingsUnavailable => "presence_settings_unavailable",
             DesktopStateError::Scoped(kind) => kind.code(),
             DesktopStateError::DmCall(kind) => kind.code(),

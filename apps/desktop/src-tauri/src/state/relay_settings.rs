@@ -37,6 +37,8 @@ use hub_net::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::network::DesktopNetwork;
+
 use super::settings_file::{read_settings_file, write_settings_file};
 use super::{DesktopState, DesktopStateError};
 
@@ -133,6 +135,21 @@ impl DesktopRelaySettings {
         *self.choice.lock().unwrap_or_else(PoisonError::into_inner) = choice;
         Ok(())
     }
+
+    /// Persists `choice` and hands it to `network` when it differs from the
+    /// current one; whether it did. Restarting the network is the caller's.
+    pub(super) fn apply_changed(
+        &self,
+        choice: RelayChoice,
+        network: &mut DesktopNetwork,
+    ) -> Result<bool, DesktopStateError> {
+        let Some(choice) = changed_choice(&self.choice(), choice) else {
+            return Ok(false);
+        };
+        self.save(choice.clone())?;
+        network.set_relay_choice(choice);
+        Ok(true)
+    }
 }
 
 impl DesktopState {
@@ -168,27 +185,24 @@ impl DesktopState {
         let restarted = {
             let _transition = self.network_owner_transition.lock().await;
             let mut network = self.network.lock().await;
-            match changed_choice(&self.relay_settings.choice(), choice) {
-                None => false,
-                Some(choice) => {
-                    if self.shutting_down.load(Ordering::Acquire) {
-                        return Err(DesktopStateError::RelaySettingsUnavailable);
-                    }
-                    self.relay_settings.save(choice.clone())?;
-                    network.set_relay_choice(choice);
-                    // The local-only network uses no relays; the choice
-                    // applies once a public one starts.
-                    let restarted = network.endpoint_mode() != EndpointMode::LocalOnly
-                        && self
-                            .restart_network_for_settings(&mut network, generation)
-                            .await;
-                    if restarted {
-                        // The start may have moved the card to a mailbox
-                        // chosen while the network was down.
-                        self.note_mailbox_applied(&network);
-                    }
-                    restarted
+            if self.shutting_down.load(Ordering::Acquire) {
+                return Err(DesktopStateError::RelaySettingsUnavailable);
+            }
+            if self.relay_settings.apply_changed(choice, &mut network)? {
+                // The local-only network uses no relays; the choice applies
+                // once a public one starts.
+                let restarted = network.endpoint_mode() != EndpointMode::LocalOnly
+                    && self
+                        .restart_network_for_settings(&mut network, generation)
+                        .await;
+                if restarted {
+                    // The start may have moved the card to a mailbox chosen
+                    // while the network was down.
+                    self.note_mailbox_applied(&network);
                 }
+                restarted
+            } else {
+                false
             }
         };
         if restarted {
