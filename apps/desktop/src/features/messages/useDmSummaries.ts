@@ -90,7 +90,7 @@ function retain(accountId: string): () => void {
 }
 
 /** Shared by Home and the DM list. It reads summaries without moving an open archive window. */
-export function useDmSummaries(accountId: string, contacts: readonly ContactSnapshot[]) {
+export function useDmSummaries(accountId: string, contacts: readonly ContactSnapshot[], all = false) {
   const peers = useMemo(() => contacts.filter(contact => contact.state === "accepted").map(contact => contact.accountId), [contacts]);
   const allowed = useRef(new Set(peers)); allowed.current = new Set(peers);
   const summaries = useStore(cache, state => state.accountId === accountId ? state.entries : EMPTY);
@@ -101,11 +101,11 @@ export function useDmSummaries(accountId: string, contacts: readonly ContactSnap
   const peerKey = peers.join(":");
   useEffect(() => {
     let live = true;
-    const queue = peers.slice(0, 12);
+    const queue = all ? [...peers] : peers.slice(0, 12);
     const worker = async () => { while (live && queue.length && current(accountId)) await load(accountId, queue.shift()!); };
     void Promise.all([worker(), worker()]);
     return () => { live = false; };
-  }, [accountId, peerKey]);
+  }, [accountId, peerKey, all]);
   return { summaries, ensure };
 }
 

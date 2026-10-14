@@ -1,3 +1,4 @@
+import { GroupChatPage } from "../../features/groups/GroupChatPage";
 import { House } from "lucide-react";
 import { useNavigate } from "react-router";
 
@@ -215,4 +216,11 @@ export function ProductNotFoundRoute() {
       />
     </section>
   );
+}
+
+export function GroupProductRoute() {
+  const state = useCanonicalStore(canonical => canonical.loadState);
+  if (state.kind !== "ready" || state.snapshot.account.state !== "ready" || state.snapshot.account.backupPending) return null;
+  const account = state.snapshot.account;
+  return <GroupChatPage key={account.accountId} accountId={account.accountId} contacts={account.contacts} localName={account.profile?.displayName ?? null} />;
 }

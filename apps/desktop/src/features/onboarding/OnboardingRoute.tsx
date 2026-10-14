@@ -1,3 +1,6 @@
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobileModeChoice } from "../groups/MobileModeChoice";
+import { chooseOnboardingMode } from "../groups/chatPreferences";
 // The onboarding route inside the shell gate's pre-product frame
 // (design-system 10.13): "Pick your experience" first on every onboarding
 // start, then Entry, create (through the optional password step of test
@@ -59,6 +62,7 @@ export function OnboardingRoute({
   const { messages } = useI18n();
   const copy = messages.onboarding;
   const [experiencePicked, setExperiencePicked] = useState(false);
+  const [modePicked, setModePicked] = useState(false);
   /** Create was chosen and the password step is up; the account is made when it is answered. */
   const [passwordStep, setPasswordStep] = useState(false);
   const [entrySubstep, setEntrySubstep] = useState<"entry" | "import">("entry");
@@ -315,6 +319,9 @@ export function OnboardingRoute({
     // under way (a restart mid-pairing) is not a start and keeps its state.
     if (!experiencePicked && stage.kind === "entry") {
       return <ExperienceStep onContinue={() => setExperiencePicked(true)} />;
+    }
+    if (isMobileRuntime() && !modePicked && stage.kind === "entry") {
+      return <MobileModeChoice onContinue={mode => { chooseOnboardingMode(mode); setModePicked(true); }} />;
     }
     if (passwordStep && stage.kind === "entry") {
       return (

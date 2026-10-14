@@ -1,3 +1,4 @@
+import { readChatPreferences } from "../../features/groups/chatPreferences";
 // New direct messages (plan slice T5). Each `conversation` invalidation names a friend whose
 // conversation changed. The watcher loads that conversation's newest page into the conversation
 // store -- also when the conversation is not on screen, which is what keeps the Messages entry's
@@ -44,6 +45,7 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
     const newest = result.fresh[0];
     const contact = account.contacts.find((candidate) => candidate.accountId === peerAccountId);
     if (newest === undefined || contact === undefined) return;
+    if (readChatPreferences(context.accountId).muted.includes(`dm:${peerAccountId}`)) return;
     const delivery = decideDirectMessage(context.preferences(), context.attention(), peerAccountId);
     if (delivery === null) return;
     context.deliver(delivery, {

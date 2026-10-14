@@ -42,6 +42,7 @@ export type OnboardingPath = "create" | "import" | "pair";
 
 export type OnboardingStep =
   | "experience"
+  | "chat-mode"
   | "account"
   | "password"
   | "backup"
@@ -102,6 +103,7 @@ type Catalog = ReturnType<typeof useI18n>["messages"]["onboarding"];
 function stepLabel(step: OnboardingStep, copy: Catalog): string {
   switch (step) {
     case "experience":
+    case "chat-mode":
       return copy.stepExperience;
     case "account":
       return copy.stepAccount;

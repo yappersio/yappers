@@ -1,3 +1,4 @@
+import { parseGroupInfo, parseGroups, parseGroupCall } from "./groupDto";
 import type { InvalidationScope } from "./stateEvents";
 import { invoke } from "@tauri-apps/api/core";
 import type { ScopedJoinLinkResponse } from "./scopedJoinBridge";
@@ -36,15 +37,15 @@ export interface CreatedGroup { genesisOperationId: string; group: GroupInfo; in
 export interface GroupCall { groupId: string; voiceChannelId: string; participants: string[]; ringing: boolean; ringUntilMs: number | null; localJoined: boolean }
 export type GroupAdminAction = "leave" | "kick" | "ban" | "appoint_admin" | "remove_admin" | "transfer" | "delete";
 
-export const listGroups = (): Promise<GroupInfo[]> => invoke("scoped_list_groups");
-export const groupInfo = (groupId: string): Promise<GroupInfo> => invoke("scoped_group_info", { groupId });
-export const createGroup = (name: string, members: readonly string[]): Promise<CreatedGroup> => invoke("scoped_create_group", { name, members });
+export const listGroups = async (): Promise<GroupInfo[]> => parseGroups(await invoke("scoped_list_groups"));
+export const groupInfo = async (groupId: string): Promise<GroupInfo> => { const group=parseGroupInfo(await invoke("scoped_group_info", { groupId })); if(group.groupId!==groupId)throw new Error("Group target changed"); return group; };
+export const createGroup = async (name: string, members: readonly string[]): Promise<CreatedGroup> => {const result=await invoke<CreatedGroup>("scoped_create_group", { name, members });return {...result,group:parseGroupInfo(result.group)};};
 export const groupMembers = (groupId: string, after: string | null, limit = 50): Promise<ScopedSpaceMembersPage> => invoke("scoped_group_members", { groupId, after, limit });
 export const updateGroupInfo = (groupId: string, name: string | null, description: string | null): Promise<{ operationId: string }> => invoke("scoped_update_group_info", { groupId, name, description });
 export const inviteToGroup = (groupId: string, accountId: string): Promise<GroupInvitation> => invoke("scoped_group_invite", { groupId, accountId });
 export const groupAction = (groupId: string, action: GroupAdminAction, accountId: string | null = null): Promise<{ kind: "one"; result: { operationId: string } } | { kind: "many"; result: { operationIds: string[] } }> => invoke("scoped_group_action", { groupId, action, accountId });
 export const setGroupSettings = (groupId: string, everyoneInvites: boolean, everyoneEdits: boolean, approval: boolean, fullHistory: boolean): Promise<void> => invoke("scoped_group_settings", { groupId, everyoneInvites, everyoneEdits, approval, fullHistory });
-export const groupCall = (groupId: string): Promise<GroupCall> => invoke("scoped_group_call", { groupId });
+export const groupCall = async (groupId: string): Promise<GroupCall> => {const call=parseGroupCall(await invoke("scoped_group_call", { groupId }));if(call.groupId!==groupId)throw new Error("Group call target changed");return call;};
 export const joinGroupCall = (groupId: string): Promise<ScopedVoiceState> => invoke("scoped_join_group_call", { groupId });
 export const declineGroupCall = (groupId: string): Promise<void> => invoke("scoped_decline_group_call", { groupId });
 export const setGroupCallAttention = (groupId: string, muted: boolean, dnd: boolean): Promise<void> => invoke("scoped_group_call_attention", { groupId, muted, dnd });

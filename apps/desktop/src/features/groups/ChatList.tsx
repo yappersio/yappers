@@ -1,0 +1,60 @@
+import { Archive, ArchiveRestore, BellOff, MoreHorizontal, Pin, Plus, Users } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { Link, useNavigate } from "react-router";
+import type { ContactSnapshot } from "../../bridge/backend";
+import { productLocationState } from "../../app/router/routeDescriptors";
+import { useI18n } from "../../i18n/I18nProvider";
+import { notificationPreferencesStore } from "../../app/notifications/notificationPreferences";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
+import { HubMenu } from "../../shared/ui/primitive/HubMenu";
+import { useGroupSearch } from "./useGroupSearch";
+import { useChatRows } from "./useChatRows";
+import { orderedChats, chatRoute } from "./chatModel";
+import { useChatPreferences, toggleChatFlag } from "./chatPreferences";
+import { useGroups } from "./groupData";
+import { useGroupsCopy } from "./groupsCopy";
+import { GroupPhoto } from "./GroupPhoto";
+import { CreateGroupSheet } from "./CreateGroupSheet";
+import "./groups.css";
+
+export function ChatList({ accountId, contacts, groupsOnly=false }: { accountId:string; contacts:readonly ContactSnapshot[]; groupsOnly?:boolean }) {
+  const navigate=useNavigate();
+  const copy=useGroupsCopy(), {localeTag}=useI18n();
+  const prefs=useChatPreferences(accountId), data=useGroups(accountId), rows=useChatRows(accountId,contacts);
+  const [query,setQuery]=useState(""), [archived,setArchived]=useState(false), [create,setCreate]=useState(false);
+  const hits=useGroupSearch(accountId,data.groups,query);
+  const shown=useMemo(()=>{const searchable=rows.map(row=>row.key.startsWith("group:") && hits[row.key.slice(6)] ? {...row,preview:hits[row.key.slice(6)]} : row);return orderedChats(groupsOnly ? searchable.filter(r=>r.key.startsWith("group:")) : searchable,prefs,query,localeTag,archived);},[rows,prefs,query,localeTag,archived,groupsOnly,hits]);
+  const root=useRef<HTMLElement>(null), body=useRef<HTMLUListElement>(null), scroll=useRef<HTMLElement|null>(null);
+  const [origin,setOrigin]=useState(0), [,rebind]=useState(0);
+  const virtual=shown.length>60;
+  const list=useVirtualizer({enabled:virtual,count:shown.length,getScrollElement:()=>scroll.current,getItemKey:i=>shown[i].key,estimateSize:()=>100,overscan:6,scrollMargin:origin,initialRect:{width:360,height:640}});
+  useEffect(()=>{if(!virtual || !body.current)return;const owner=root.current?.closest<HTMLElement>(".mobile-main-list,.mobile-nav-body,[data-region=nav]");if(!owner)return;scroll.current=owner;rebind(n=>n+1);const measure=()=>setOrigin(body.current!.getBoundingClientRect().top-owner.getBoundingClientRect().top+owner.scrollTop);measure();const observer=new ResizeObserver(measure);observer.observe(owner);return()=>{observer.disconnect();scroll.current=null;};},[virtual]);
+  const archivedUnread=rows.filter(r=>prefs.archived.includes(r.key)).reduce((n,r)=>n+(r.unread ?? 0),0);
+  return <section ref={root} className="group-chat-list" aria-label={groupsOnly ? copy.groups : copy.chats}>
+    <div className="group-list-toolbar"><strong>{archived ? copy.archived : groupsOnly ? copy.groups : copy.chats}</strong><HubMenu label={copy.newChat} trigger={{kind:"icon",icon:<Plus size={20}/>}} items={[{id:"direct",label:copy.newChat,onSelect:()=>navigate("/people",{state:productLocationState(accountId)})},{id:"group",label:copy.create,onSelect:()=>setCreate(true)}]}/></div>
+    <HubSearchField label={copy.search} placeholder={copy.search} clearLabel={copy.close} value={query} onValueChange={setQuery} />
+    <HubButton icon={archived ? <ArchiveRestore size={18}/> : <Archive size={18}/>} onClick={()=>setArchived(!archived)}>{archived ? copy.back : copy.archived}{!archived && archivedUnread>0 ? ` · ${new Intl.NumberFormat(localeTag).format(archivedUnread)}` : ""}</HubButton>
+    {data.errorCode && <p role="alert">{copy.failed}</p>}
+    {data.loading && <p aria-live="polite">{copy.syncing}</p>}
+    {!data.loading && shown.length===0 && <p className="group-list-empty">{query ? copy.noMatch : groupsOnly ? copy.noGroups : copy.emptyHint}</p>}
+    {shown.length>0 && <ul ref={body} className="group-chat-rows" style={virtual ? {position:"relative",height:list.getTotalSize()} : undefined}>{(virtual ? list.getVirtualItems().map(item=>({row:shown[item.index],item})) : shown.map(row=>({row,item:null}))).map(({row,item})=> {
+      const group=row.key.startsWith("group:"), id=row.key.slice(group ? 6 : 3), pinned=prefs.pinned.includes(row.key), mute=prefs.muted.includes(row.key);
+      const info=group ? data.groups.find(g=>g.groupId===id) : null;
+      const entries=[{ id:"pin", label:pinned ? copy.unpin : copy.pin, onSelect:()=>toggleChatFlag(accountId,"pinned",row.key) },
+        {id:"archive",label:archived ? copy.restore : copy.archive,onSelect:()=>toggleChatFlag(accountId,"archived",row.key)},
+        {id:"mute",label:mute ? copy.unmute : copy.mute,onSelect:()=>{ toggleChatFlag(accountId,"muted",row.key); if(group) notificationPreferencesStore.getState().setSpaceMuted(id,!mute); }}];
+      return <li key={row.key} className="group-chat-row" data-chat-key={row.key} data-index={item?.index} ref={item ? list.measureElement : undefined} style={item ? {position:"absolute",insetInline:0,top:0,transform:`translateY(${item.start-origin}px)`} : undefined}>
+        <Link to={chatRoute(row.key)} state={productLocationState(accountId)} className="group-chat-link">
+          {info ? <GroupPhoto info={info} size="xl"/> : <HubAvatar seed={id} name={row.name} size="xl" standalone={false}/>}
+          <span className="group-row-body"><span className="group-row-name" dir="auto">{row.name}</span><span className="group-row-preview" dir="auto">{info?.syncing ? copy.syncing : info?.archived ? copy.deleted : row.preview ?? (group ? copy.emptyHint : "")}</span>
+            <span className="group-row-flags">{group && <Users size={12} aria-label={copy.groups}/>} {pinned && <Pin size={12} aria-label={copy.pin}/>} {mute && <BellOff size={12} aria-label={copy.muted}/>} {info?.ongoingCall && <span>{copy.ongoing}</span>}</span></span>
+          <span className="group-row-meta">{row.updatedAt !== null && <time dateTime={new Date(row.updatedAt).toISOString()}>{new Intl.DateTimeFormat(localeTag,{hour:"2-digit",minute:"2-digit"}).format(row.updatedAt)}</time>}
+            {(row.unread ?? 0)>0 ? <span className="group-unread">{row.unread!>99 ? "99+" : `${new Intl.NumberFormat(localeTag).format(row.unread!)}${row.partial ? "+" : ""}`}</span> : row.partial && <span className="group-unread" aria-label={copy.partial}>…</span>}</span>
+        </Link><HubMenu label={copy.info} items={entries} trigger={{kind:"icon",icon:<MoreHorizontal size={18}/>}} />
+      </li>;
+    })}</ul>}{create && <CreateGroupSheet accountId={accountId} contacts={contacts} onClose={()=>setCreate(false)}/>}
+  </section>;
+}

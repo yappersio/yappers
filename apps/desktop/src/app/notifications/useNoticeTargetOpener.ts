@@ -1,3 +1,8 @@
+import { groupInfo } from "../../bridge/groupsBridge";
+import { groupDataSnapshot } from "../../features/groups/groupData";
+import { setChatMode } from "../../features/groups/chatPreferences";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { currentSessions } from "../../state/session/currentSession";
 // The glue between a clicked system notification and the app's own navigation (test round 1, T5
 // follow-up). The facts `openNoticeTarget` judges by are read from the live stores when the click
 // arrives, and the conversation opens the way the rest of the app opens it: a channel with the
@@ -43,9 +48,18 @@ export function useNoticeTargetOpener(
         accountId,
         locked.current,
       );
+      if (target.kind === "channel" && !facts.locked && (groupDataSnapshot().groups.some(g => g.groupId === target.spaceId && g.textChannelId === target.channelId && !g.archived) || !facts.spaces?.some(s => s.spaceId === target.spaceId))) {
+        const captured = currentSessions.getSnapshot();
+        void groupInfo(target.spaceId).then(group => {
+          if (!captured?.current() || locked.current || group.textChannelId !== target.channelId || group.archived) return;
+          if (isMobileRuntime()) setChatMode(accountId, "lite");
+          void latest.current.navigate(`/messages/groups/${group.groupId}`, {state: productLocationState(accountId)});
+        }, () => { if(!captured?.current() || locked.current)return;if(facts.spaces===null){if(isMobileRuntime())setChatMode(accountId,"spaces");latest.current.travelToSpace({spaceId:target.spaceId,channelId:target.channelId});return;}toast.show({tone:"info",title:latest.current.messages.notifications.conversationGone,dedupeKey:"notification-target-gone",owner:"notifications"}); });
+        return "opened";
+      }
       return openNoticeTarget(target, facts, {
-        openChannel: (spaceId, channelId) => latest.current.travelToSpace({ spaceId, channelId }),
-        openDirect: (peerAccountId) => latest.current.travelToPeer({ peerAccountId }),
+        openChannel: (spaceId, channelId) => { if (isMobileRuntime()) setChatMode(accountId, "spaces"); latest.current.travelToSpace({ spaceId, channelId }); },
+        openDirect: (peerAccountId) => { if (isMobileRuntime()) setChatMode(accountId, "lite"); latest.current.travelToPeer({ peerAccountId }); },
         openFriend: (peerAccountId) => {
           openPeople();
           void latest.current.openInspector({

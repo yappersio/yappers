@@ -1,3 +1,4 @@
+import { groupDataSnapshot, subscribeGroupData } from "../features/groups/groupData";
 import { requestAndroidNative } from "../shared/platform/androidNative";
 import { canonicalStore } from "../state/canonical/canonicalStore";
 import { notificationPreferencesStore, soundsAudible } from "../app/notifications/notificationPreferences";
@@ -40,6 +41,8 @@ function ownsSession(session: Session) { return !session.stopped && current === 
 function targetReady(session: Session, target: NoticeTarget): boolean {
   if (!active(session) || session.locked()) return false;
   if (target.kind !== "channel") return true;
+  const groups = groupDataSnapshot();
+  if(groups.accountId===session.accountId && groups.groups.some(group=>group.groupId===target.spaceId && group.textChannelId===target.channelId && !group.archived && !group.syncing))return true;
   const query = scopedSpaceQueryStore.getState();
   const list = query.entries[SCOPED_SPACE_LIST_KEY];
   // Space travel requires the actual account's Space list. Channel-specific data is
@@ -93,12 +96,13 @@ export function startAndroidNotifications(accountId: string, locked: () => boole
   const readinessChanged = () => { if (session.pending.some(target => targetReady(session, target))) void drain(session); };
   const stopCanonical = canonicalStore.subscribe(readinessChanged);
   const stopQueries = scopedSpaceQueryStore.subscribe(readinessChanged);
+  const stopGroups = subscribeGroupData(readinessChanged);
   window.addEventListener("hub:notification-click", clicked);
   window.addEventListener("focus", resumed);
   document.addEventListener("visibilitychange", resumed);
   changed();
   return () => {
-    session.stopped = true; session.pending = []; session.drainAgain = false; unsubscribe(); stopCanonical(); stopQueries();
+    session.stopped = true; session.pending = []; session.drainAgain = false; unsubscribe(); stopCanonical(); stopQueries(); stopGroups();
     window.removeEventListener("hub:notification-click", clicked); window.removeEventListener("focus", resumed); document.removeEventListener("visibilitychange", resumed);
     if (current === session) {
       current = null;

@@ -1,0 +1,57 @@
+import type { ScopedSpaceDashboard } from "../../bridge/scopedSpacesDashboardBridge";
+import type { NotificationPreferences } from "../../app/notifications/notificationPreferences";
+import { channelMuteKey } from "../../app/notifications/notificationPreferences";
+
+export type ChatMode = "spaces" | "lite";
+export type ChatKey = `dm:${string}` | `group:${string}`;
+export interface ChatPreferences {
+  version: 1; mode: ChatMode | null; pinned: ChatKey[]; archived: ChatKey[]; muted: ChatKey[];
+  lastChat: ChatKey | null; lastSpace: string | null;
+}
+export const freshChatPreferences = (): ChatPreferences => ({ version: 1, mode: null, pinned: [], archived: [], muted: [], lastChat: null, lastSpace: null });
+export function isChatKey(value: unknown): value is ChatKey { return typeof value === "string" && /^(dm|group):[a-f0-9]{64}$/u.test(value); }
+export function parseChatPreferences(value: unknown): ChatPreferences | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (Object.keys(v).sort().join() !== "archived,lastChat,lastSpace,mode,muted,pinned,version" || v.version !== 1
+    || (v.mode !== null && v.mode !== "lite" && v.mode !== "spaces")
+    || (v.lastChat !== null && !isChatKey(v.lastChat))
+    || (v.lastSpace !== null && (typeof v.lastSpace !== "string" || !/^\/spaces(?:\/[a-f0-9]{64}(?:\/channels\/[a-f0-9]{64})?)?$/u.test(v.lastSpace)))) return null;
+  for (const key of ["pinned", "archived", "muted"] as const) {
+    const list = v[key];
+    if (!Array.isArray(list) || list.length > 512 || !list.every(isChatKey) || new Set(list).size !== list.length) return null;
+  }
+  return v as unknown as ChatPreferences;
+}
+export interface ChatRow { key: ChatKey; name: string; preview: string | null; updatedAt: number | null; unread: number | null; partial: boolean; }
+export function orderedChats<T extends ChatRow>(rows: readonly T[], prefs: ChatPreferences, query: string, locale: string, archived: boolean): T[] {
+  const q = query.trim().toLocaleLowerCase(locale);
+  const ranks = new Map(prefs.pinned.map((key, rank) => [key, rank]));
+  return rows.filter(row => prefs.archived.includes(row.key) === archived)
+    .filter(row => q === "" || `${row.name}\n${row.preview ?? ""}`.toLocaleLowerCase(locale).includes(q))
+    .sort((a,b) => (ranks.get(a.key) ?? Infinity) - (ranks.get(b.key) ?? Infinity)
+      || (b.updatedAt ?? -1) - (a.updatedAt ?? -1) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+export interface ModeCount { count: number; partial: boolean; }
+export function chatNotificationCount(rows: readonly ChatRow[], prefs: ChatPreferences, mutedGroups: readonly string[]): ModeCount {
+  return rows.reduce<ModeCount>((total,row) => prefs.muted.includes(row.key) || (row.key.startsWith("group:") && mutedGroups.includes(row.key.slice(6))) ? total
+    : ({ count: total.count + (row.unread ?? 0), partial: total.partial || row.partial || row.unread === null }), { count: 0, partial: false });
+}
+export function spaceNotificationCount(spaces: readonly ScopedSpaceDashboard[], prefs: NotificationPreferences, levels: Readonly<Record<string,"all"|"mentions">>, complete: boolean): ModeCount {
+  const total: ModeCount = { count: 0, partial: !complete };
+  for (const space of spaces) {
+    if (prefs.mutedSpaces.includes(space.spaceId)) continue;
+    const level = levels[space.spaceId] ?? (space.memberCount >= 100 ? "mentions" : "all");
+    for (const channel of space.channels) {
+      if (prefs.mutedChannels.includes(channelMuteKey(space.spaceId, channel.channelId))) continue;
+      total.count += level === "mentions" ? channel.mentionCount : channel.unreadCount;
+      total.partial ||= channel.mentionsPartial;
+    }
+  }
+  return total;
+}
+export function badgeLabel(value: ModeCount, locale: string): string | null {
+  if (value.count === 0) return value.partial ? "…" : null;
+  return value.count > 99 ? "99+" : `${new Intl.NumberFormat(locale).format(value.count)}${value.partial ? "+" : ""}`;
+}
+export function chatRoute(key: ChatKey): string { return key.startsWith("group:") ? `/messages/groups/${key.slice(6)}` : `/messages/classic/${key.slice(3)}`; }

@@ -1,3 +1,5 @@
+import { GroupCallNotice } from "../../features/groups/GroupCallNotice";
+import { useGroupsOwner } from "../../features/groups/groupData";
 // The product shell's root route (design-system 9): the account-bound
 // guard, the account's owners (conversations, the Dock document, Space voice
 // and screen sharing, the Space lists' refetches on every route, the notice of a
@@ -69,6 +71,7 @@ export function DesktopShell() {
 
 function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProps) {
   useDmSummaryOwner(account.accountId);
+  useGroupsOwner(account.accountId);
   // FE-02: the messages sent but not committed before a quit or a crash go back into the queues.
   useDurableSendsOwner(account.accountId);
   const Frame = isMobileRuntime() ? MobileShell : ShellFrame;
@@ -147,6 +150,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
       <ManagedBackgroundLifecycleOwner />
       <CurrentDeviceRevocationOwner />
       <NotificationOwner accountId={account.accountId} />
+      <GroupCallNotice accountId={account.accountId} />
       <OpenIntentDispatcher accountId={account.accountId} revision={revision} />
       <DmCallIncomingHost accountId={account.accountId} />
       <ScreenShareNoticeHost />
