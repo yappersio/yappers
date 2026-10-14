@@ -1044,7 +1044,19 @@ fn with<T>(
 ) -> Result<T, ScopedRoomError> {
     let slot = app.scoped_room_runtime.governances().slot(room_id);
     let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    let result = current(app, room_id, &mut guard).and_then(f);
+    let result = current(app, room_id, &mut guard).and_then(|governance| {
+        let result = f(governance);
+        if result.is_ok() {
+            let kind = governance.uncommitted.as_ref().map_or_else(
+                || governance.evaluator.current_state().space_kind(),
+                |pending| pending.before.space_kind(),
+            );
+            app.scoped_room_runtime
+                .group_calls()
+                .observe_kind(room_id, kind);
+        }
+        result
+    });
     if result
         .as_ref()
         .is_err_and(|error| !matches!(error, ScopedRoomError::StoreReopened))

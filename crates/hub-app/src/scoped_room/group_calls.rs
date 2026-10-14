@@ -18,10 +18,12 @@ pub struct ScopedGroupCall {
 struct Episode {
     deadline: Option<u64>,
     stopped: bool,
+    empty_until: Option<u64>,
 }
 
 #[derive(Default)]
 struct Book {
+    groups: BTreeSet<RoomId>,
     episodes: BTreeMap<RoomId, Episode>,
     muted: BTreeSet<RoomId>,
     dnd: bool,
@@ -43,12 +45,44 @@ impl Default for GroupCalls {
 }
 
 impl GroupCalls {
+    pub(super) fn observe_kind(
+        &self,
+        room: RoomId,
+        kind: Option<hub_core::room_scoped_control::SpaceKind>,
+    ) {
+        if kind == Some(hub_core::room_scoped_control::SpaceKind::GROUP) {
+            self.book
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .groups
+                .insert(room);
+        }
+    }
+    fn is_group(&self, room: RoomId) -> bool {
+        self.book
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .groups
+            .contains(&room)
+    }
+    #[cfg(test)]
     fn sample(
         &self,
         room: RoomId,
         voice: RoomChannelId,
         local: AccountId,
+        participants: Vec<AccountId>,
+        now: u64,
+    ) -> ScopedGroupCall {
+        self.sample_started(room, voice, local, participants, Some(now), now)
+    }
+    fn sample_started(
+        &self,
+        room: RoomId,
+        voice: RoomChannelId,
+        local: AccountId,
         mut participants: Vec<AccountId>,
+        earliest: Option<u64>,
         now: u64,
     ) -> ScopedGroupCall {
         participants.sort_unstable();
@@ -56,8 +90,15 @@ impl GroupCalls {
         let mut book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
         let joined = participants.contains(&local);
         let quiet = book.dnd || book.muted.contains(&room);
+        let timeout = crate::dm_call::DM_CALL_RING_TIMEOUT.as_millis() as u64;
+        book.episodes
+            .retain(|_, episode| episode.empty_until.is_none_or(|until| now < until));
         if participants.is_empty() {
-            book.episodes.remove(&room);
+            if let Some(episode) = book.episodes.get_mut(&room) {
+                episode
+                    .empty_until
+                    .get_or_insert(now.saturating_add(timeout));
+            }
         } else if !book.episodes.contains_key(&room)
             && book.episodes.len()
                 + book
@@ -70,19 +111,29 @@ impl GroupCalls {
             book.episodes.insert(
                 room,
                 Episode {
-                    deadline: (!joined && !quiet).then(|| {
-                        now.saturating_add(crate::dm_call::DM_CALL_RING_TIMEOUT.as_millis() as u64)
-                    }),
-                    stopped: joined || quiet,
+                    deadline: earliest
+                        .filter(|start| *start <= now && now < start.saturating_add(timeout))
+                        .map(|start| start.saturating_add(timeout)),
+                    stopped: joined
+                        || quiet
+                        || earliest.is_none_or(|start| {
+                            start > now || now >= start.saturating_add(timeout)
+                        }),
+                    empty_until: None,
                 },
             );
         }
         let mut ringing = false;
         let mut until = None;
         if let Some(episode) = book.episodes.get_mut(&room) {
+            if !participants.is_empty() {
+                episode.empty_until = None;
+            }
             episode.stopped |=
                 joined || quiet || episode.deadline.is_some_and(|deadline| now >= deadline);
-            ringing = !episode.stopped && episode.deadline.is_some_and(|deadline| now < deadline);
+            ringing = !participants.is_empty()
+                && !episode.stopped
+                && episode.deadline.is_some_and(|deadline| now < deadline);
             until = episode.deadline;
         }
         let view = ScopedGroupCall {
@@ -137,6 +188,10 @@ impl GroupCalls {
         )
     }
     pub(super) fn refresh(&self, app: &HubApp, room: RoomId) -> Option<ScopedGroupCall> {
+        // Ordinary Space presence never loads governance or audits the vault.
+        if !self.is_group(room) {
+            return None;
+        }
         let state = match governance::committed_state(app, room) {
             Ok(state) => state,
             Err(_) => {
@@ -144,8 +199,8 @@ impl GroupCalls {
                 return None;
             }
         };
-        let local = match app.store().local_identity() {
-            Ok(Some(identity)) => identity.account_id(),
+        let local = match app.scoped_room_runtime.local_account_id(app.store()) {
+            Ok(account) => account,
             _ => {
                 self.clear(room);
                 return None;
@@ -169,7 +224,7 @@ impl GroupCalls {
             self.clear(room);
             return None;
         }
-        let participants = app
+        let participants: Vec<_> = app
             .scoped_room_runtime
             .voice_presence()
             .live_participations(room, voice)
@@ -178,30 +233,40 @@ impl GroupCalls {
                 state.is_member(peer.account_id)
                     && state.voice_standing(peer.account_id, voice).is_some()
             })
-            .map(|peer| peer.account_id)
             .collect();
-        let view = self.sample(
+        let earliest = participants
+            .iter()
+            .map(|peer| peer.started_at_ms)
+            .collect::<Option<Vec<_>>>()
+            .and_then(|times| times.into_iter().min());
+        let view = self.sample_started(
             room,
             voice,
             local,
-            participants,
+            participants
+                .into_iter()
+                .map(|peer| peer.account_id)
+                .collect(),
+            earliest,
             super::voice_presence::presence_now_ms()?,
         );
         Some(view)
     }
     pub(super) fn next_due(&self, room: RoomId) -> Option<u64> {
         let book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
-        book.episodes
-            .get(&room)
-            .filter(|episode| !episode.stopped)
-            .and_then(|episode| episode.deadline)
+        book.episodes.get(&room).and_then(|episode| {
+            episode
+                .empty_until
+                .or_else(|| (!episode.stopped).then_some(episode.deadline).flatten())
+        })
     }
     pub(super) fn active(&self, room: RoomId) -> bool {
         self.book
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .episodes
-            .contains_key(&room)
+            .get(&room)
+            .is_some_and(|episode| episode.empty_until.is_none())
     }
     fn decline(&self, room: RoomId) {
         if let Some(episode) = self
@@ -323,7 +388,9 @@ mod tests {
         );
         assert!(!calls.sample(room, voice, local, vec![peer], 46_000).ringing);
         calls.sample(room, voice, local, vec![], 47_000);
-        assert!(calls.sample(room, voice, local, vec![peer], 48_000).ringing);
+        assert!(!calls.sample(room, voice, local, vec![peer], 48_000).ringing);
+        calls.sample(room, voice, local, vec![], 49_000);
+        assert!(calls.sample(room, voice, local, vec![peer], 95_000).ringing);
     }
     #[test]
     fn group_call_decline_and_sibling_answer_stop_only_this_device_episode() {
@@ -389,5 +456,35 @@ mod tests {
         book.muted.insert(room);
         drop(book);
         assert!(!calls.sample(room, voice, local, vec![peer], 3_000).ringing);
+    }
+
+    #[test]
+    fn group_call_gap_keeps_decline_and_old_or_unknown_start_never_rings_after_restart() {
+        let calls = GroupCalls::default();
+        let (room, voice, local, peer) = ids();
+        assert!(
+            calls
+                .sample_started(room, voice, local, vec![peer], Some(1_000), 2_000)
+                .ringing
+        );
+        calls.decline(room);
+        calls.sample_started(room, voice, local, vec![], None, 3_000);
+        assert!(!calls.active(room));
+        assert!(
+            !calls
+                .sample_started(room, voice, local, vec![peer], Some(1_000), 4_000)
+                .ringing
+        );
+        let restarted = GroupCalls::default();
+        assert!(
+            !restarted
+                .sample_started(room, voice, local, vec![peer], Some(1_000), 3_601_000)
+                .ringing
+        );
+        assert!(
+            !GroupCalls::default()
+                .sample_started(room, voice, local, vec![peer], None, 1_000)
+                .ringing
+        );
     }
 }

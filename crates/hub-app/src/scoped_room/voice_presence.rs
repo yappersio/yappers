@@ -215,6 +215,7 @@ pub(super) struct VoiceParticipation {
     pub(super) device_generation: u32,
     pub(super) channel_id: RoomChannelId,
     pub(super) join_id: VoiceJoinId,
+    pub(super) started_at_ms: Option<u64>,
 }
 
 impl VoiceParticipation {
@@ -226,6 +227,7 @@ impl VoiceParticipation {
             device_generation: unsigned.device_generation,
             channel_id: unsigned.channel_id,
             join_id: unsigned.join_id,
+            started_at_ms: unsigned.ext.joined_at_ms,
         }
     }
 }
@@ -1660,12 +1662,6 @@ async fn run_room(
                         .tick(room_id, now_ms)
                         .apply(&app);
                     app.scoped_room_runtime.group_calls().refresh(&app, room_id);
-                    if let Ok(Some(identity)) = app.store().local_identity() {
-                        let _ = app.publish_state_invalidation(
-                            identity.account_id(),
-                            [StateInvalidationScope::Space { room_id }],
-                        );
-                    }
                 }
             }
         }

@@ -3247,11 +3247,15 @@ async fn run(
             // Space's outbound target with it.
             changed = group_call_changes.changed(), if !group_call_changes_closed => {
                 match changed {
-                    Ok(())=>{
-                        for room in app.scoped_room_runtime.group_calls().take_dirty() {priorities.refresh(&app,room);room_work.mark(room);}
-                        reconcile_needed=true;
+                    Ok(()) => {
+                        for room in app.scoped_room_runtime.group_calls().take_dirty() {
+                            priorities.refresh(&app, room);
+                            room_work.mark(room);
+                            let _ = app.publish_state_invalidation(local_account_id, [StateInvalidationScope::Space { room_id: room }]);
+                        }
+                        reconcile_needed = true;
                     },
-                    Err(_)=>group_call_changes_closed=true,
+                    Err(_) => group_call_changes_closed = true,
                 }
             }
             changed = on_screen.changed(), if !on_screen_closed => {
