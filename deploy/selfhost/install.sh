@@ -651,10 +651,17 @@ sha256_of() {
 
 # -- Binaries ---------------------------------------------------------------------------------
 
+# Whether TAG looks like a release tag (v1.2.3, v1.2.3-rc.1): it names a folder under
+# /opt/yappers/releases, so nothing else is taken.
+valid_tag() {
+    [[ $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]
+}
+
 # The release tag to install from: --version, else the latest published release.
 release_tag() {
-    local url
+    local url tag
     if [[ -n $OPT_VERSION ]]; then
+        valid_tag "$OPT_VERSION" || die "--version takes a release tag such as v0.1.0"
         printf '%s\n' "$OPT_VERSION"
         return
     fi
@@ -662,7 +669,9 @@ release_tag() {
         "https://github.com/$RELEASES_REPO/releases/latest") ||
         die "could not reach github.com to find the latest Yappers release"
     [[ $url == */releases/tag/* ]] || die "$RELEASES_REPO has no published release yet"
-    printf '%s\n' "${url##*/}"
+    tag=${url##*/}
+    valid_tag "$tag" || die "the latest release has an unexpected tag: $tag"
+    printf '%s\n' "$tag"
 }
 
 # The release's file NAME, checked against its SHA256SUMS; prints its local path.
