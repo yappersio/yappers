@@ -2795,6 +2795,10 @@ async fn run(
     let mut directory_authorship_due = true;
     let mut directory_authored: BTreeSet<DirectoryRecordKey> = BTreeSet::new();
     let directory: SharedDirectory = Arc::new(Mutex::new(None));
+    // The directory the room book last took its Spaces from: whichever read
+    // first sees a change marks the Spaces it changed
+    // ([`mark_directory_changes`]).
+    let mut booked_directory: Option<Arc<SpaceDirectoryReduction>> = None;
     let mut local_stamp: Option<RoomAccountAuthorityStamp> = None;
     // ADR 0055 plan slice S37f: the Spaces that needed sync on the last
     // pass, the dials to them that failed since one last connected, and
@@ -2828,10 +2832,6 @@ async fn run(
             reconcile_needed = false;
             if directory_due {
                 directory_due = false;
-                let previous_directory = directory
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone();
                 inbound_endpoints.invalidate();
                 if std::mem::take(&mut directory_authorship_due) {
                     reconcile_directory(
@@ -2844,38 +2844,7 @@ async fn run(
                     );
                 }
                 refresh_directory(&app, local_account_id, &directory);
-                let next_directory = directory
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone();
-                let changed = match (&previous_directory, &next_directory) {
-                    (Some(before), Some(after)) => !Arc::ptr_eq(before, after),
-                    (None, None) => false,
-                    _ => true,
-                };
-                if room_work.initialized() && changed {
-                    let mut previous: BTreeMap<RoomId, Vec<_>> = BTreeMap::new();
-                    let mut next: BTreeMap<RoomId, Vec<_>> = BTreeMap::new();
-                    for entry in previous_directory
-                        .as_deref()
-                        .into_iter()
-                        .flat_map(|value| value.entries())
-                    {
-                        previous.entry(entry.room_id).or_default().push(entry);
-                    }
-                    for entry in next_directory
-                        .as_deref()
-                        .into_iter()
-                        .flat_map(|value| value.entries())
-                    {
-                        next.entry(entry.room_id).or_default().push(entry);
-                    }
-                    for room in previous.keys().chain(next.keys()) {
-                        if previous.get(room) != next.get(room) {
-                            room_work.mark(*room);
-                        }
-                    }
-                }
+                mark_directory_changes(&directory, &mut booked_directory, &mut room_work);
             }
             if room_work.initialized() && !room_work.dirty_rooms().is_empty() {
                 let rooms = room_work.dirty_rooms().clone();
@@ -2888,12 +2857,19 @@ async fn run(
                     Some(&rooms),
                 );
                 refresh_directory(&app, local_account_id, &directory);
+                // This read may be the first to see a record account sync
+                // committed but has not announced yet; its Spaces are marked
+                // here, or the announcement finds nothing changed.
+                if mark_directory_changes(&directory, &mut booked_directory, &mut room_work) {
+                    inbound_endpoints.invalidate();
+                }
             }
             let current_directory = directory
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone();
             if room_work_is_initial(&room_work) {
+                booked_directory.clone_from(&current_directory);
                 let mut known = app.store().room_scoped_known_rooms().unwrap_or_default();
                 known.extend(
                     current_directory
@@ -4407,6 +4383,63 @@ fn refresh_directory(app: &Arc<HubApp>, local_account_id: AccountId, directory: 
              stands"
         ),
     }
+}
+
+/// Marks every Space whose entries in the runtime's `directory` differ from
+/// those of `booked`, the directory the room book last took its Spaces from,
+/// books `directory`'s, and tells whether any Space was marked. The room
+/// book's first fill takes every Space the directory lists, so nothing is
+/// marked before it. A record account sync commits is seen by whichever read
+/// comes first: the one the account's projection change asks for, or a
+/// pass's read for its dirty Spaces before that change arrives. Either marks
+/// its Space, so a Space this device knows from the directory alone enters
+/// the room book and is fetched; the swarm's returning sibling once missed a
+/// Space joined while it was away until its runtime restarted.
+fn mark_directory_changes(
+    directory: &SharedDirectory,
+    booked: &mut Option<Arc<SpaceDirectoryReduction>>,
+    room_work: &mut RoomWork,
+) -> bool {
+    if !room_work.initialized() {
+        return false;
+    }
+    let current = directory
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let unchanged = match (booked.as_ref(), current.as_ref()) {
+        (Some(before), Some(after)) => Arc::ptr_eq(before, after),
+        (None, None) => true,
+        _ => false,
+    };
+    if unchanged {
+        return false;
+    }
+    let mut previous: BTreeMap<RoomId, Vec<_>> = BTreeMap::new();
+    let mut next: BTreeMap<RoomId, Vec<_>> = BTreeMap::new();
+    for entry in booked
+        .as_deref()
+        .into_iter()
+        .flat_map(|value| value.entries())
+    {
+        previous.entry(entry.room_id).or_default().push(entry);
+    }
+    for entry in current
+        .as_deref()
+        .into_iter()
+        .flat_map(|value| value.entries())
+    {
+        next.entry(entry.room_id).or_default().push(entry);
+    }
+    let mut marked = false;
+    for room in previous.keys().chain(next.keys()) {
+        if previous.get(room) != next.get(room) {
+            room_work.mark(*room);
+            marked = true;
+        }
+    }
+    *booked = current;
+    marked
 }
 
 /// ADR 0055 plan slice S37e: announces a change of the local account's
