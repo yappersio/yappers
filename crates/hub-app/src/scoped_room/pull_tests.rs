@@ -47,9 +47,7 @@ use hub_net::{
     scoped_link::{MemoryStreamWrite, MemoryWriteTap},
     write_frame_generic,
 };
-use hub_store::{
-    LANE_CHAIN_KEY_BYTES, LocalIdentity, RoomScopedAdmissionObject, RoomScopedRoomOrigin,
-};
+use hub_store::{LANE_CHAIN_KEY_BYTES, LocalIdentity, RoomScopedAdmissionObject};
 
 use crate::{HubApp, InitialVaultProtector};
 
@@ -2198,7 +2196,7 @@ async fn a_joined_space_keeps_its_unread_counts_through_a_real_session() {
         .room_scoped_room_origin(room_id)
         .expect("read the origin");
     assert!(
-        origin.is_none_or(|record| record.origin != RoomScopedRoomOrigin::Synced),
+        origin.is_none_or(|record| record.origin != hub_store::RoomScopedRoomOrigin::Synced),
         "an ordinary join is never recorded as Synced"
     );
     assert_eq!(
@@ -2249,7 +2247,7 @@ async fn a_synced_devices_first_pull_bounds_its_badge() {
     sibling
         .app
         .scoped_rooms()
-        .record_space_origin(room_id, RoomScopedRoomOrigin::Synced);
+        .record_space_origin(room_id, hub_store::RoomScopedRoomOrigin::Synced);
     let channel_id = owner
         .app
         .scoped_rooms()
@@ -2284,7 +2282,7 @@ async fn a_synced_devices_first_pull_bounds_its_badge() {
         .expect("an origin is recorded");
     assert_eq!(
         origin.origin,
-        RoomScopedRoomOrigin::Synced,
+        hub_store::RoomScopedRoomOrigin::Synced,
         "the ordinary join must not have overwritten it"
     );
     for index in 0..MESSAGES {
