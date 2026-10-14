@@ -146,7 +146,7 @@ export function parseMailboxRoute(value: unknown, field: string): MailboxRoute {
   };
 }
 
-function parseMailboxSettings(value: unknown): MailboxSettings {
+export function parseMailboxSettings(value: unknown): MailboxSettings {
   const context = "Mailbox settings response";
   const settings = record(value, context);
   exactKeys(
