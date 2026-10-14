@@ -513,11 +513,23 @@ impl DesktopState {
             if self.shutting_down.load(Ordering::Acquire) {
                 return Err(DesktopStateError::MailboxSettingsUnavailable);
             }
+            let previous_relays = self.relay_settings.choice();
             let relays_changed = match relays {
                 Some(relays) => self.relay_settings.apply_changed(relays, &mut network)?,
                 None => false,
             };
-            self.mailbox_settings.save(choice)?;
+            if let Err(error) = self.mailbox_settings.save(choice) {
+                // All or nothing: a server link's relays go back when its
+                // mailbox cannot be saved.
+                if relays_changed
+                    && let Err(restore) = self
+                        .relay_settings
+                        .apply_changed(previous_relays, &mut network)
+                {
+                    eprintln!("Hub desktop could not restore the relay choice: {restore:?}");
+                }
+                return Err(error);
+            }
             let public = mode != EndpointMode::LocalOnly;
             match embedded.as_ref() {
                 // The local-only network, and one never configured, adopt

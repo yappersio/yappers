@@ -101,6 +101,12 @@ export const networkMessages: MessageCatalog["network"] = {
   serverLinkPlaceholder: "yappers-server:...",
   serverUse: "Bu sunucuyu kullan",
   serverApplied: "Sunucun kullanılıyor.",
+  serverConfirmTitle: "Bu sunucu kullanılsın mı?",
+  serverConfirmDescription: "Bu cihaz bundan sonra onun aktarma sunucusunu ve posta kutusunu kullanır.",
+  serverConfirmRelays: (hosts: string) => `Aktarma sunucusu: ${hosts}`,
+  serverConfirmMailbox: (hosts: string) => `Posta kutusu: ${hosts}`,
+  serverRelayRefused: (host: string) =>
+    `${host} aktarma sunucusu yanıt vermedi, bu yüzden hiçbir şey değişmedi.`,
   serverRelayConnected: (host: string, time: string) =>
     `${host} aktarma sunucusu ${time} ms içinde bağlandı.`,
   serverRelayFailed: (host: string, error: RelayTestError): string => {

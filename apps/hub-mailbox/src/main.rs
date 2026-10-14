@@ -172,7 +172,13 @@ fn write_client_config(
     address: &iroh::EndpointAddr,
     require_relay: bool,
 ) -> Result<(), std::io::Error> {
-    let route = MailboxRouteFile::from_endpoint_addr(address);
+    // A public route goes out with every link: only the mailbox's public
+    // addresses, as many as a client takes.
+    let route = if require_relay {
+        MailboxRouteFile::public_from_endpoint_addr(address)
+    } else {
+        MailboxRouteFile::from_endpoint_addr(address)
+    };
     if require_relay && route.relay_urls.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotConnected,

@@ -10,13 +10,14 @@ import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
-import { applyBehindRestartWarning, singleFlight, useNetworkRestartGuard } from "./networkRestart";
+import { singleFlight, useNetworkRestartGuard } from "./networkRestart";
 import { relayHost } from "./relaySettingsModel";
 import {
   applyServerLinkText,
   IDLE_SERVER_LINK_TEST,
+  readServerLinkText,
+  serverLinkHosts,
   serverLinkTestFor,
-  serverLinkTextError,
   testServerLinkText,
   type ServerLinkApplyOutcome,
   type ServerLinkTest,
@@ -27,8 +28,10 @@ import { SettingsGroup, SettingsResult } from "./SettingsPage";
 /**
  * The network section's "Add your server" (self-hosting, 2026-10-14): the server link an
  * operator's install script printed, its relays and mailbox tested as the sections above test
- * them, then applied as both custom choices with one network restart, after the restart
- * warning. `applies` is false on the local-only network, which restarts nothing.
+ * them, then applied as both custom choices with one network restart. Before it applies, one
+ * question names the relay and mailbox hosts and, while the network runs, the restart (test
+ * round 1, T39); the backend probes every relay and the mailbox again and changes nothing if one
+ * is silent. `applies` is false on the local-only network, which restarts nothing.
  */
 export function SettingsServerLinkGroup({
   applies,
@@ -47,6 +50,8 @@ export function SettingsServerLinkGroup({
   /** An apply is under way, a question to the person included: a second click starts nothing. */
   const [once] = useState(singleFlight);
   const guard = useNetworkRestartGuard();
+  const [hosts, setHosts] = useState<string[]>([]);
+  const copy = useI18n().messages.network;
 
   useEffect(() => {
     mounted.current = true;
@@ -70,26 +75,58 @@ export function SettingsServerLinkGroup({
       actionGeneration.current = generation;
       const current = () => actionGeneration.current === generation;
       const applied = text;
-      // A link that does not read is named before the restart question.
-      const refusal = await serverLinkTextError(applied);
+      // A link that does not read is named before the question.
+      const read = await readServerLinkText(applied);
       if (!current()) return;
-      if (refusal !== null) {
-        setOutcome({ kind: "invalid", error: refusal });
+      if (!read.ok) {
+        setOutcome({ kind: "invalid", error: read.error });
         return;
       }
-      const guarded = await applyBehindRestartWarning(guard, applies, current, async () => {
-        setApplying(true);
-        setOutcome(null);
-        try {
-          return await applyServerLinkText(applied);
-        } finally {
-          if (current()) setApplying(false);
-        }
+      const named = serverLinkHosts(read.link);
+      const relayHosts = read.link.relays.map(relayHost);
+      const network = guard.text;
+      const restarts = applies && guard.running();
+      const answer = await guard.confirm<ServerLinkApplyOutcome>({
+        title: copy.serverConfirmTitle,
+        description: !restarts
+          ? copy.serverConfirmDescription
+          : guard.inCall()
+            ? network.restartInCallDescription
+            : network.restartDescription,
+        details: (
+          <ul data-scope="settings-network" data-part="server-link-hosts"
+            className={
+              "hub-has-scope hub-scope-settings-network " +
+              "hub-has-part hub-part-server-link-hosts"
+            }
+          >
+            <li>{copy.serverConfirmRelays(named.relays.join(", "))}</li>
+            <li>{copy.serverConfirmMailbox(named.mailbox.join(", "))}</li>
+          </ul>
+        ),
+        confirmLabel: copy.serverUse,
+        tone: "neutral",
+        target: {
+          key: "server-link",
+          isCurrent: current,
+          invalidatedMessage: network.restartStale,
+        },
+        action: async () => {
+          if (!current()) return { ok: false, message: network.restartStale };
+          setApplying(true);
+          setOutcome(null);
+          try {
+            return { ok: true, value: await applyServerLinkText(applied) };
+          } finally {
+            if (current()) setApplying(false);
+          }
+        },
       });
-      if (guarded.status !== "done" || !current()) return;
-      setOutcome(guarded.value);
-      if (guarded.value.kind === "applied") {
-        onApplied(guarded.value.applied.relays);
+      if (answer.status !== "confirmed" || answer.value === undefined || !current()) return;
+      setHosts(relayHosts);
+      setOutcome(answer.value);
+      if (answer.value.kind === "applied") {
+        onApplied(answer.value.applied.relays);
         setText("");
       }
     });
@@ -101,6 +138,7 @@ export function SettingsServerLinkGroup({
       test={serverLinkTestFor(test, text)}
       applying={applying}
       outcome={outcome}
+      relayHosts={hosts}
       onEdit={(next) => {
         setText(next);
         setOutcome(null);
@@ -117,6 +155,7 @@ export function ServerLinkGroupView({
   test,
   applying,
   outcome,
+  relayHosts,
   onEdit,
   onTest,
   onApply,
@@ -126,6 +165,8 @@ export function ServerLinkGroupView({
   test: ServerLinkTest;
   applying: boolean;
   outcome: ServerLinkApplyOutcome | null;
+  /** The hosts of the relays of the link last applied, for a relay that did not answer. */
+  relayHosts: readonly string[];
   onEdit(text: string): void;
   onTest(): void;
   onApply(): void;
@@ -186,6 +227,11 @@ export function ServerLinkGroupView({
         )}
         {outcome?.kind === "applied" && (
           <SettingsResult tone="success">{copy.serverApplied}</SettingsResult>
+        )}
+        {outcome?.kind === "relay_unreachable" && (
+          <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
+            {copy.serverRelayRefused(relayHosts[outcome.entry] ?? "")}
+          </SettingsResult>
         )}
         {outcome?.kind === "refused" && (
           <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>

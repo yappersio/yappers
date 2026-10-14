@@ -177,8 +177,9 @@ impl ServerLinkError {
 impl DesktopState {
     /// Applies `link` (see the module doc): its relays and its mailbox
     /// become this machine's custom choices, with one restart of a running
-    /// network. The mailbox is checked and probed first, as a custom mailbox
-    /// is in the mailbox settings, so a refusal changes nothing.
+    /// network. Every relay is probed first, as the relay test does, then the
+    /// mailbox, as a custom mailbox is in the mailbox settings, so a refusal
+    /// changes nothing; so does a mailbox that cannot be saved.
     pub async fn apply_server_link(
         &self,
         link: &str,
@@ -186,6 +187,11 @@ impl DesktopState {
         let ServerLink {
             relays, mailbox, ..
         } = ServerLink::decode(link).map_err(DesktopStateError::ServerLinkInvalid)?;
+        for (index, url) in relays.urls().iter().enumerate() {
+            if !self.test_relay(url.to_string()).await.connected_ok() {
+                return Err(DesktopStateError::ServerLinkRelayUnreachable { index });
+            }
+        }
         self.apply_mailbox_setting(
             MailboxSetting::Custom { route: mailbox },
             Some(RelayChoice::Custom(relays)),
@@ -234,6 +240,7 @@ mod tests {
     use super::super::encode_id;
     use super::super::mailbox_settings::StubbedProbe;
     use super::*;
+    use crate::commands::CommandError;
 
     const RELAY: &str = "https://relay.example.org/";
 
@@ -529,6 +536,7 @@ mod tests {
         let data_dir = state.app.store().data_dir().to_path_buf();
         let relay_file = data_dir.join("relay-settings.json");
         let mailbox_file = data_dir.join("mailbox-settings.json");
+        state.relay_settings.stub_probes(&[]);
 
         assert!(matches!(
             state.apply_server_link("yappers-server:").await,
@@ -556,5 +564,59 @@ mod tests {
             r#"{"choice":"custom","urls":["https://relay.example.org/"]}"#
         );
         assert!(mailbox_file.exists());
+    }
+
+    /// A relay of the link that does not answer refuses the link, naming
+    /// it, before the mailbox is probed or anything saved.
+    #[tokio::test]
+    async fn a_relay_that_does_not_answer_refuses_the_link() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let data_dir = state.app.store().data_dir().to_path_buf();
+        let mut value = json(10);
+        value["relays"] = serde_json::json!(["https://a.example.org", "https://b.example.org"]);
+
+        state
+            .relay_settings
+            .stub_probes(&["https://b.example.org/"]);
+        state.mailbox_settings.stub_probe(StubbedProbe::Answers);
+        let refused = state.apply_server_link(&link(&value)).await;
+        assert!(matches!(
+            refused,
+            Err(DesktopStateError::ServerLinkRelayUnreachable { index: 1 })
+        ));
+        assert_eq!(
+            serde_json::to_value(CommandError::from(refused.unwrap_err())).unwrap(),
+            serde_json::json!({ "code": "server_link_relay_unreachable", "entry": 1 })
+        );
+        assert!(!data_dir.join("relay-settings.json").exists());
+        assert!(!data_dir.join("mailbox-settings.json").exists());
+
+        state.relay_settings.stub_probes(&[]);
+        assert!(state.apply_server_link(&link(&value)).await.is_ok());
+    }
+
+    /// A mailbox that cannot be saved takes the link's relays back with it.
+    #[tokio::test]
+    async fn a_mailbox_that_cannot_be_saved_leaves_the_relays_as_they_were() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let data_dir = state.app.store().data_dir().to_path_buf();
+        // A folder where the mailbox choice goes makes its save fail.
+        std::fs::create_dir_all(data_dir.join("mailbox-settings.json").join("blocked")).unwrap();
+
+        state.relay_settings.stub_probes(&[]);
+        state.mailbox_settings.stub_probe(StubbedProbe::Answers);
+        assert!(matches!(
+            state.apply_server_link(&link(&json(11))).await,
+            Err(DesktopStateError::MailboxSettingsUnavailable)
+        ));
+        assert_eq!(state.relay_settings.choice(), RelayChoice::Default);
+        let relays = serde_json::to_value(state.relay_settings().await.unwrap()).unwrap();
+        assert_eq!(relays["choice"], "default");
+        assert_eq!(
+            std::fs::read_to_string(data_dir.join("relay-settings.json")).unwrap(),
+            r#"{"choice":"default"}"#
+        );
     }
 }

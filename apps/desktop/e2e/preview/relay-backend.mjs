@@ -137,7 +137,8 @@ export function relayHandlers(context) {
     },
     apply_server_link(args) {
       const link = readServerLink(args.link);
-      if (context.offline) refuse("mailbox_unreachable");
+      // Offline, the first relay is the first probe that stays silent.
+      if (context.offline) throw { code: "server_link_relay_unreachable", entry: 0 };
       const mailbox = state.mailbox;
       mailbox.choice = "custom";
       mailbox.customRoute = structuredClone(link.mailbox);
