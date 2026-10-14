@@ -1018,6 +1018,11 @@ impl<'a> Ctx<'a> {
         self.effective_of(SubjectId::Space).next()
     }
 
+    pub(super) fn is_group(&self) -> bool {
+        self.genesis().is_some_and(|node| matches!(&self.record(node).action,
+            Action::SpaceCreated(created) if created.genesis.space_kind == hub_core::room_scoped_control::SpaceKind::GROUP))
+    }
+
     fn member_cap(&self) -> usize {
         self.genesis()
             .and_then(|node| match &self.record(node).action {
@@ -2671,6 +2676,12 @@ impl<'a> Ctx<'a> {
             SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::JoinPolicy.code());
         let policies: Vec<_> = self
             .effective_of(subject)
+            // Issuers do not write the policy subject. The cached causal
+            // frontier selects their past; policy clocks order its writes.
+            .filter(|node| {
+                self.graph
+                    .contains(self.graph.checkpoint_frontier(at), *node)
+            })
             .filter_map(|node| match &self.record(node).action {
                 Action::SpaceJoinPolicySet(set) => Some((node, set.policy)),
                 _ => None,
@@ -2682,24 +2693,13 @@ impl<'a> Ctx<'a> {
                 .filter(|(node, _)| {
                     !nodes
                         .iter()
-                        .any(|(other, _)| other != node && self.graph.in_past(*other, *node))
+                        .any(|(other, _)| self.dominates(*other, subject, *node))
                 })
                 .max_by_key(|(node, _)| self.conflict_key(*node))
                 .copied()
         };
-        let seen = policies
-            .iter()
-            .copied()
-            .filter(|(node, _)| self.graph.in_past(at, *node))
-            .collect();
-        if latest(seen).is_some_and(|(_, policy)| {
+        latest(policies).is_some_and(|(_, policy)| {
             policy == hub_core::room_scoped_control::RoomScopedJoinPolicy::APPROVAL
-        }) {
-            return true;
-        }
-        latest(policies).is_some_and(|(node, policy)| {
-            policy == hub_core::room_scoped_control::RoomScopedJoinPolicy::APPROVAL
-                && !self.graph.in_past(node, at)
         })
     }
     fn require_group_approver(&self, node: NodeId, at: NodeId) -> Judged<GovernanceVerdict> {

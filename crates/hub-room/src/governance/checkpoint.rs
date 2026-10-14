@@ -436,6 +436,8 @@ fn replaceable(action: &Action) -> bool {
 /// chain, sequence and the newest losses in its causal past.
 fn stubs(graph: &Graph, evaluator: &GovernanceEvaluator, scope: RoomScopeIdBody) -> Vec<Vec<u8>> {
     let ctx = Ctx::new(graph, &evaluator.cuts, u64::MAX);
+    let group =
+        evaluator.state().space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
     let mut entries = Vec::new();
     // A subsequent checkpoint commits the same eligible stub entries whether
     // their ORIGINAL signed bodies are still held or already absent.
@@ -454,6 +456,11 @@ fn stubs(graph: &Graph, evaluator: &GovernanceEvaluator, scope: RoomScopeIdBody)
     }
     for (node, record) in graph.nodes.iter().enumerate() {
         if record.removed || record.body().scope != scope || !replaceable(&record.action) {
+            continue;
+        }
+        // GROUP invitations bind policy at issuance, including policies later
+        // dominated by another write. A stub cannot preserve that policy value.
+        if group && matches!(record.action, Action::SpaceJoinPolicySet(_)) {
             continue;
         }
         let superseded = record.header.writes.as_slice().iter().all(|write| {

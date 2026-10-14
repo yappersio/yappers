@@ -49,7 +49,7 @@ fn group_current_space_device_seed_32_matches_fold() {
     }
 }
 
-fn group_cast() -> Vec<Author> {
+pub(super) fn group_cast() -> Vec<Author> {
     let mut result = vec![cast().remove(0)];
     for index in 1..=52_u8 {
         result.push(Author {

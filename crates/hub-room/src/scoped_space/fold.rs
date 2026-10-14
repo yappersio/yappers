@@ -3915,8 +3915,8 @@ fn authorize_channel_created(
     )
 }
 
-// Approval is read at issuance. A concurrent enabling policy also closes a pending
-// request, but a later toggle never rewrites an already observed admission.
+// Approval is read only in the issuance causal past; concurrent and future
+// policies cannot rewrite an invitation's admission contract.
 fn group_approval_required_at(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -3928,7 +3928,7 @@ fn group_approval_required_at(
     let policies: Vec<_> = state
         .admitted
         .iter()
-        .filter(|(id, _)| state.is_effective(**id))
+        .filter(|(id, _)| past.contains(id) && state.is_effective(**id))
         .filter_map(
             |(id, record)| match decode_room_scoped_control_action(record).ok()? {
                 DecodedRoomScopedControlAction::SpaceJoinPolicySet(set) => {
@@ -3963,13 +3963,7 @@ fn group_approval_required_at(
                 )
             })
     };
-    if latest(true).is_some_and(|(_, _, policy)| *policy == RoomScopedJoinPolicy::APPROVAL) {
-        return true;
-    }
-    latest(false).is_some_and(|(_, record, policy)| {
-        *policy == RoomScopedJoinPolicy::APPROVAL
-            && !causal_past(state, record).contains(&operation.unsigned.operation_id)
-    })
+    latest(true).is_some_and(|(_, _, policy)| *policy == RoomScopedJoinPolicy::APPROVAL)
 }
 fn group_link_admits(
     state: &ScopedSpaceState,
@@ -4089,8 +4083,20 @@ fn authorize_target_invite_accepted(
     if group_approval_required_at(state, invitation) {
         let view = RoleView::at_acceptance(state, operation);
         let issuer = invitation.unsigned.id_body.author_account_id;
-        let admin = state.role_grants.values().any(|grant| {
-            grant.role_id.is_none() && grant.account_id == issuer && !view.removed(grant)
+        let place = ScopedSpacePlace::of(state, invitation);
+        let incarnation = route_incarnation(state, invitation);
+        let named = hub_core::room_scoped_governance::decode_governance_record(invitation)
+            .map(|record| record.header.authority.into_inner())
+            .unwrap_or_default();
+        // The reference oracle's empty headers infer authority from the past.
+        // Wire records additionally bind the exact appointment they name.
+        let admin = state.role_grants.iter().any(|(id, grant)| {
+            grant.role_id.is_none()
+                && grant.account_id == issuer
+                && Some(grant.membership_operation_id) == incarnation
+                && place.has_seen(&grant.place)
+                && (named.is_empty() || named.contains(id))
+                && !view.removed(grant)
         });
         let owner = state.owned_link(invitation).ok().is_some_and(|link| {
             let chain = state.ownership_chain(state.known_transfers());

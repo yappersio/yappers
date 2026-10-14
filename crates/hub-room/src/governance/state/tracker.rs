@@ -1266,14 +1266,18 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
             }));
         }
         (Action::TargetInviteCancelled(cancellation), _) if effective => {
-            given.push(Contribution::GroupPendingClosed(
-                cancellation.invite_operation_id,
-            ));
+            if ctx.is_group() {
+                given.push(Contribution::GroupPendingClosed(
+                    cancellation.invite_operation_id,
+                ));
+            }
         }
         (Action::JoinLinkRevoked(revocation), _) if effective => {
-            given.push(Contribution::GroupPendingClosed(
-                revocation.link_operation_id,
-            ));
+            if ctx.is_group() {
+                given.push(Contribution::GroupPendingClosed(
+                    revocation.link_operation_id,
+                ));
+            }
             given.push(Contribution::JoinLinkRevoked(revocation.link_operation_id));
         }
         (Action::TargetInviteAccepted(acceptance), _) => {
