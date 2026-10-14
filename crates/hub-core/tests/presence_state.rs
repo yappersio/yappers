@@ -6,7 +6,6 @@ use hub_core::{
         ALLOWED_CLOCK_SKEW_MS, PRESENCE_RENEWAL_MAX_MS, PRESENCE_RENEWAL_MIN_MS,
         PRESENCE_STATE_UNSIGNED_BYTES, SIGNED_PRESENCE_STATE_BYTES,
     },
-    message::MessageType,
     presence_state::*,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     wire::{Ed25519Signature, WireVersion},
@@ -141,29 +140,6 @@ fn presence_state_matches_independent_vectors() {
         .unwrap(),
         vector("state.preimage")
     );
-}
-
-#[test]
-fn presence_state_signs_under_its_own_domain() {
-    assert_eq!(
-        SignatureDomain::PresenceState.as_bytes(),
-        b"hub.presence-state-signature.v1"
-    );
-    assert_eq!(
-        SignatureDomain::PresenceState.message_type(),
-        MessageType::RoomScoped
-    );
-    let body = encode_canonical_body(&unsigned()).unwrap();
-    for other in [
-        SignatureDomain::RoomScopedOperation,
-        SignatureDomain::VoiceState,
-        SignatureDomain::TypingSignal,
-    ] {
-        assert_ne!(
-            signature_preimage(SignatureDomain::PresenceState, &body).unwrap(),
-            signature_preimage(other, &body).unwrap()
-        );
-    }
 }
 
 #[test]

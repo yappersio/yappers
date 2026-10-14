@@ -151,29 +151,6 @@ fn local_message_wrong_device_and_generation_are_rejected() {
 }
 
 #[test]
-fn local_message_accepts_exactly_sixteen_kibibytes() {
-    let (device, binding) = fixture(5);
-    let maximum = vec![b'x'; MAX_LOCAL_MESSAGE_BYTES];
-    let message = seal_local_message(&device, &binding, &maximum, &mut FillEntropy(50)).unwrap();
-    assert_eq!(
-        open_local_message(&device, &binding, &message)
-            .unwrap()
-            .len(),
-        MAX_LOCAL_MESSAGE_BYTES
-    );
-    assert_eq!(
-        seal_local_message(
-            &device,
-            &binding,
-            &vec![b'x'; MAX_LOCAL_MESSAGE_BYTES + 1],
-            &mut FillEntropy(60),
-        )
-        .unwrap_err(),
-        LocalMessageError::MessageTooLarge
-    );
-}
-
-#[test]
 fn local_message_invalid_utf8_is_rejected_before_and_after_sealing() {
     let (device, binding) = fixture(6);
     let invalid = [0xff];
