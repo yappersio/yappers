@@ -1,0 +1,137 @@
+# Run your own Yappers server
+
+One command sets up a relay and a mailbox for Yappers on a small Linux server: the relay carries
+your devices' connections when they can't reach each other directly, and the mailbox holds
+messages for you while you are offline. Your friends keep reaching you whatever servers they use.
+
+## What you need
+
+- A VPS with Debian 12 or 13, or Ubuntu 22.04 or 24.04, on x86_64 or arm64, with a public IPv4
+  address. 1 vCPU and 1 GB of RAM should serve a household or a small community; such a server
+  costs a few euros a month at Hetzner, netcup and the like.
+- Disk for the mailbox: it keeps queued messages within a budget (`--mailbox-budget`, 40G at
+  most by default, less on a small disk); give it about twice that. The relay stores nothing.
+- Traffic: text costs little. Calls and files between devices that can't connect directly
+  pass through the relay, at up to 1 MiB/s per device.
+- Optionally a DNS name (`--domain`) with an A record (and AAAA for IPv6) pointing at the
+  server. Without one the installer uses a free `sslip.io` name made from the server's IPv4
+  address, such as `203-0-113-7.sslip.io`. sslip.io is a public DNS service that answers such
+  names with the address in them; a real domain is better for long-term use, because a new
+  address means a new name, and every device must then add the new server link.
+
+## Install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yappersio/yappers/main/deploy/selfhost/install.sh \
+  | sudo bash -s -- --domain relay.example.org --email you@example.org
+```
+
+Leave out `--domain` to use the sslip.io name, and `--email` if you don't want Let's Encrypt
+to have a contact address. Other options: `--with-pkarr` (an address lookup server, below),
+`--mailbox-budget 20G`, `--ip <public IPv4>` for a server behind NAT, `--dns-suffix nip.io`,
+`--yes` to skip the question before it changes anything. `install.sh --help` lists them.
+
+The installer checks the system, that the name points at this server and that the ports are
+free; downloads `iroh-relay` (n0's release, pinned, checksum checked) and `hub-mailbox` (this
+repository's latest release, checked against its `SHA256SUMS`); gets a Let's Encrypt
+certificate and keeps it renewed; writes the configuration to `/etc/yappers` and hardened
+systemd services (`yappers-relay`, `yappers-mailbox`, `yappers-pkarr`); and checks that they
+answer. At the end it prints the relay URL, the mailbox route and one **server link**:
+
+```text
+yappers-server:eyJ2IjoxLCJyZWxheXMiOlsi...
+```
+
+In Yappers, open **Settings > Relays > Add your server**, paste the link, press **Test**, then
+**Use this server**: the device uses your relay and your mailbox from then on. Do it on each
+device; the link is also in `/etc/yappers/server-link.txt`.
+
+## What it opens
+
+| Port | Protocol | Service |
+|---|---|---|
+| 80 | TCP | relay: captive-portal checks, and Let's Encrypt |
+| 443 | TCP | relay: HTTPS and WebSocket traffic |
+| 7842 | UDP | relay: QUIC address discovery, so devices learn their public address |
+| 7843 | UDP | mailbox: direct connections |
+| 8443 | TCP | pkarr server, only with `--with-pkarr` |
+
+An nftables table (`inet yappers`, loaded by `yappers-firewall.service`) limits new connections
+per address on these ports: 30 a second (burst 60) on the web ports, 50 (100) on 7842, 20 (40)
+on 7843. It changes nothing else; SSH and every other port stay as they were. With ufw or
+firewalld active, the installer allows the ports there too. Open them in your provider's
+firewall as well. Metrics and health stay on loopback (relay 9090, mailbox 9464, pkarr 9117).
+
+`--with-pkarr` adds `iroh-dns-server` for pkarr address records on TCP 8443, with its own rate
+limit on writes per address. This version of Yappers looks addresses up on its built-in pkarr
+server; yours is for builds you make yourself. With it, certbot gets the certificate (the pkarr
+server needs it as files) and stops the relay for a few seconds when it renews, every two
+months; without it, the relay gets and renews its certificate itself when you give `--email`.
+
+## Upgrade
+
+Run the same command again, or `sudo bash install.sh` without options: it keeps the options of
+the last run (`/etc/yappers/selfhost.conf`), installs the latest release, and restarts only what
+changed. `endpoint.key`, the stores and your edits to `/etc/yappers/hub-mailbox.toml` stay;
+`--mailbox-budget` changes only the budget in it. A mailbox release that can't open the
+previous store (there are no store migrations before v1) is not switched to: the mailbox keeps
+running on the old release, and the installer tells you to move `mailbox.redb` aside (keeping
+`endpoint.key` and `service.mode`) if you want the upgrade; queued messages are lost then,
+devices register again by themselves, and senders resend what they still hold. The installer
+never deletes data itself.
+
+## Back up
+
+`/var/lib/yappers-mailbox/endpoint.key` is the mailbox's identity: every device and friend
+reaches your mailbox by it. Keep a copy somewhere safe. Restoring it, with `mailbox.redb` and
+`service.mode` if you have them, into a new server's `/var/lib/yappers-mailbox` before running
+the installer brings the same mailbox back. Without it, a new mailbox means adding the new
+server link on every device.
+
+## What you can and cannot see
+
+Everything between devices is encrypted end to end. The relay sees which endpoints connect,
+from which addresses, when, and how much they send, never the content. The mailbox holds
+encrypted messages until their recipients have them or they expire, and one signed record per
+account it serves (the route friends reach it by); it sees which endpoints, accounts and
+addresses submit and fetch, when, and how much, never the content. The pkarr server holds
+signed address records, which are public by design.
+
+## Remove
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/yappersio/yappers/main/deploy/selfhost/uninstall.sh
+sudo bash uninstall.sh            # stop and remove the services; keep the data
+sudo bash uninstall.sh --purge    # also delete the data, after you type the server's name
+```
+
+## sslip.io, nip.io and Let's Encrypt limits
+
+Let's Encrypt limits new certificates per registered domain (50 a week). A name under a domain
+on the Public Suffix List counts on its own; neither sslip.io nor nip.io is on it in the copies
+we checked (JDK snapshots from 2024), so every user of sslip.io shares one budget, and a busy
+week can refuse a new certificate. Renewals are not refused by that limit. If it happens, run
+the installer again later, or with `--dns-suffix nip.io` (a separate budget). For heavy or
+long-term use, use your own domain.
+
+## Maintainers
+
+`install.sh` pins `IROH_VERSION` and the SHA-256 of n0's release archives
+`iroh-relay-v<version>-<arch>-unknown-linux-musl.tar.gz` and
+`iroh-dns-server-v<version>-<arch>-unknown-linux-musl.tar.gz` for x86_64 and aarch64; with an
+empty pin it refuses to install. After changing the version, fill the pins with:
+
+```bash
+v=1.3.0
+base=https://github.com/n0-computer/iroh/releases/download/v$v
+for name in iroh-relay iroh-dns-server; do for arch in x86_64 aarch64; do
+  printf '%s %s ' "$name" "$arch"
+  curl -fsSL "$base/$name-v$v-$arch-unknown-linux-musl.tar.gz" | sha256sum
+done; done
+```
+
+The release workflow checks the pins against n0's release on every tag. Its release carries
+`hub-mailbox-linux-x86_64`, `hub-mailbox-linux-aarch64`, `hub-mailbox.service` (this
+repository's `deploy/systemd/hub-mailbox.service`), `hub-mailbox.example.toml`
+(`deploy/hub-mailbox/config.example.toml`) and `SHA256SUMS` over every asset, which the
+installer reads.
