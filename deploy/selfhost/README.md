@@ -46,7 +46,34 @@ yappers-server:eyJ2IjoxLCJyZWxheXMiOlsi...
 
 In Yappers, open **Settings > Relays > Add your server**, paste the link, press **Test**, then
 **Use this server**: the device uses your relay and your mailbox from then on. Do it on each
-device; the link is also in `/etc/yappers/server-link.txt`.
+device. Run `sudo yappers-server link` to show it again with a terminal QR code. This rebuilds
+the link from the saved server settings and the live `/var/lib/yappers-mailbox/mailbox-client.json`
+route every time, and refreshes `/etc/yappers/server-link.txt`. The installer installs
+`qrencode` with the other packages; if it is missing, the command prints the text link alone.
+
+## Manage the server
+
+The installer adds the Bash CLI `/usr/local/bin/yappers-server`. Run `sudo yappers-server`
+for a numbered menu (Show link, Status, Upgrade, Reinstall, Logs, Uninstall, Quit), or use:
+
+```bash
+sudo yappers-server link
+sudo yappers-server status
+sudo yappers-server upgrade
+sudo yappers-server reinstall
+sudo yappers-server logs                 # relay, mailbox and enabled pkarr
+sudo yappers-server logs mailbox         # or relay / pkarr
+sudo yappers-server uninstall            # keep data
+sudo yappers-server uninstall --purge    # type the server name before data is deleted
+yappers-server help
+```
+
+`status` checks the relay's `/healthz`, the mailbox's `/health/ready`, and, when enabled,
+pkarr's `/healthcheck`; shows systemd unit states, the served certificate's expiry date,
+free disk space and queue budget use from the mailbox's metrics. It exits nonzero when a
+health check or diagnostic is unavailable. Server commands require root (including `link`
+and `status`, which read protected service data); help and the menu itself do not.
+Without arguments and without a terminal on stdin, the CLI prints help.
 
 ## What it opens
 
@@ -72,7 +99,8 @@ months; without it, the relay gets and renews its certificate itself when you gi
 
 ## Upgrade
 
-Run the same command again, or `sudo bash install.sh` without options: it keeps the options of
+Run `sudo yappers-server upgrade`, the same install command again, or `sudo bash install.sh`
+without options: it keeps the options of
 the last run (`/etc/yappers/selfhost.conf`), installs the latest release, and restarts only what
 changed. `endpoint.key`, the stores and your edits to `/etc/yappers/hub-mailbox.toml` stay;
 `--mailbox-budget` changes only its three byte budgets. A mailbox release that can't open the
@@ -82,6 +110,12 @@ running on the old release, and the installer tells you to move `mailbox.redb` a
 devices register again by themselves, and senders resend what they still hold. The installer
 never deletes data itself; of the binaries in `/opt/yappers/releases` it keeps the running
 release and the one before.
+
+`sudo yappers-server reinstall` re-runs the locally saved installer with `--version` set to
+the release selected by `/opt/yappers/current`. Upgrade downloads the current installer and
+selects the latest release. Both use `/etc/yappers/selfhost.conf` for the saved options and
+keep the installer's confirmation prompt. Local installer and uninstaller copies live in
+`/usr/local/lib/yappers-selfhost`.
 
 ## Back up
 
@@ -103,10 +137,12 @@ signed address records, which are public by design.
 ## Remove
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/yappersio/yappers/main/deploy/selfhost/uninstall.sh
-sudo bash uninstall.sh            # stop and remove the services; keep the data
-sudo bash uninstall.sh --purge    # also delete the data, after you type the server's name
+sudo yappers-server uninstall            # stop and remove the services; keep the data
+sudo yappers-server uninstall --purge    # also delete data after typing the server's name
 ```
+
+These call the saved `uninstall.sh`. `--yes` skips only the stop-services confirmation; it
+never skips typing the server name for `--purge`. A purge also removes the CLI and its helpers.
 
 ## sslip.io, nip.io and Let's Encrypt limits
 
@@ -129,3 +165,10 @@ in `Cargo.lock`, so a new iroh brings its relay along. Each binary has a `.sha25
 (`deploy/hub-mailbox/config.example.toml`) and `SHA256SUMS` over every file but `latest.json`
 go with them. The installer fetches everything from one release and checks it against that
 `SHA256SUMS`.
+
+Run the Bash helper harness without root or network access:
+
+```bash
+bash deploy/selfhost/test-helpers.sh
+for file in deploy/selfhost/*.sh deploy/selfhost/yappers-server; do bash -n "$file"; done
+```
