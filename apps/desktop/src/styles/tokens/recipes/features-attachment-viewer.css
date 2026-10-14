@@ -1,0 +1,6 @@
+/* Scoped recipes consumed by styles/features/attachment-viewer.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-scope-space-attachment.hub-part-open:hover {
+
+    --hub-shadow-features-attachment-viewer-1: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+}

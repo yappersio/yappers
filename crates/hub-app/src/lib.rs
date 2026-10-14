@@ -402,8 +402,9 @@ pub use pairing_confirmation::{
     abort_pairing_confirmation,
 };
 pub use pairing_joiner::{
-    DevicePairingError, DevicePairingProgress, DevicePairingReport, PairingRecoveryError,
-    PairingRecoveryKind, PairingRecoveryStatus, PendingDevicePairing, PendingPairingRecovery,
+    DevicePairingError, DevicePairingProgress, DevicePairingReport, PAIRING_RELAY_ONLY_WAIT,
+    PairingRecoveryError, PairingRecoveryKind, PairingRecoveryStatus, PendingDevicePairing,
+    PendingPairingRecovery,
 };
 pub use pairing_recovery_ingress::{PairingRecoveryIngress, PendingRecoveryIngress};
 pub use pairing_runtime::{PairingRuntimeError, PreparedPairingTranscript};

@@ -34,7 +34,7 @@
     transform: scale(var(--hub-press-scale));
   }
   .hub-scope-badge.hub-part-root[data-kind="attention"] {
-    box-shadow: 0 0 0 2px var(--hub-surface-raised);
+    box-shadow: var(--hub-shadow-skins-primitives-1);
   }
   .hub-scope-stepper.hub-part-step:not(:last-child)::after {
     content: "";
@@ -69,7 +69,7 @@
     opacity: 1;
   }
   .hub-scope-icon-button.hub-part-root:hover:not(:disabled)::before {
-    box-shadow: inset 0 0 0 1px var(--hub-line-default);
+    box-shadow: var(--hub-shadow-skins-primitives-2);
   }
   .hub-scope-segmented.hub-part-indicator {
     inset-block-start: auto;
@@ -85,7 +85,7 @@
     inline-size: var(--hub-space-2-5);
     block-size: var(--hub-space-2-5);
     background: var(--hub-surface-raised);
-    box-shadow: inset 0 0 0 2px currentColor;
+    box-shadow: var(--hub-shadow-skins-primitives-3);
   }
   .hub-scope-stepper.hub-part-step[data-state="done"] .hub-part-marker {
     background: currentColor;
@@ -103,7 +103,7 @@
 
 .hub-exp-lens {
   .hub-scope-icon-button.hub-part-root:hover:not(:disabled)::before {
-    box-shadow: inset 0 0 0 1px var(--hub-line-default);
+    box-shadow: var(--hub-shadow-skins-primitives-2);
   }
   .hub-scope-stepper.hub-part-marker {
     inline-size: 2px;
@@ -139,7 +139,7 @@
   }
   .hub-scope-stepper.hub-part-step[data-state="current"] .hub-part-marker {
     background: var(--hub-accent);
-    box-shadow: 0 0 0 3px var(--hub-accent-soft);
+    box-shadow: var(--hub-shadow-skins-primitives-4);
   }
 }
 
@@ -163,7 +163,7 @@
 
     &::before,
     &:hover::before {
-      box-shadow: inset 0 0 0 var(--hub-px) var(--_frame);
+      box-shadow: var(--hub-shadow-skins-primitives-5);
     }
     &:is([data-focus], :focus-within) {
       --_frame: var(--hub-accent);
@@ -174,17 +174,17 @@
     }
   }
   .hub-scope-field.hub-part-control > :is(input, textarea, select):not(.hub-has-part) {
-    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-check-border);
+    box-shadow: var(--hub-shadow-skins-primitives-6);
   }
   .hub-scope-field.hub-part-root[data-invalid] .hub-part-control > :is(input, textarea, select):not(.hub-has-part) {
-    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-danger);
+    box-shadow: var(--hub-shadow-skins-primitives-7);
   }
   .hub-scope-field.hub-part-control > :is(input, textarea, select):not(.hub-has-part):focus-visible {
-    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-accent);
+    box-shadow: var(--hub-shadow-skins-primitives-8);
   }
 
   .hub-scope-button.hub-part-root:is([data-variant="secondary"], [data-variant="danger"])::before {
-    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+    box-shadow: var(--hub-shadow-skins-primitives-9);
   }
   .hub-scope-button.hub-part-root[data-variant="primary"] {
     transition:
@@ -193,8 +193,7 @@
   }
   .hub-scope-button.hub-part-root[data-variant="primary"]::before {
     box-shadow:
-      inset 0 0 0 var(--hub-px) var(--hub-line-strong),
-      0 calc(var(--hub-px) * 2) 0 0 var(--hub-line-strong);
+      var(--hub-shadow-skins-primitives-10);
   }
   .hub-scope-button.hub-part-root[data-variant="primary"]:hover:not([aria-disabled="true"]) {
     transform: translateY(calc(var(--hub-px) * -1 * var(--hub-button-travel, 1)));
@@ -203,7 +202,7 @@
     transform: translateY(calc(var(--hub-px) * var(--hub-button-travel, 1)));
   }
   .hub-scope-button.hub-part-root[data-variant="primary"]:active:not([aria-disabled="true"])::before {
-    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+    box-shadow: var(--hub-shadow-skins-primitives-9);
   }
   .hub-scope-button.hub-part-root[data-variant="ghost"]:hover:not([aria-disabled="true"])::before {
     clip-path: polygon(
@@ -222,7 +221,7 @@
     );
   }
   .hub-scope-icon-button.hub-part-root:is(:hover:not(:disabled), [data-pressed])::before {
-    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+    box-shadow: var(--hub-shadow-skins-primitives-9);
   }
 
   .hub-scope-choice-cards.hub-part-item,
@@ -230,24 +229,23 @@
   .hub-scope-surface.hub-part-root[data-material="raised"],
   .hub-scope-qr-frame.hub-part-root {
     box-shadow:
-      inset 0 0 0 var(--hub-px) var(--hub-line-strong),
-      0 calc(var(--hub-px) * 2) 0 0 var(--hub-line-strong);
+      var(--hub-shadow-skins-primitives-10);
   }
 
   /* 16 px framed squares; a square switch with a framed thumb that moves in
      two steps; a segmented (stepped) slider track with a framed thumb. */
   .hub-scope-checkbox.hub-part-control {
-    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-check-border);
+    box-shadow: var(--hub-shadow-skins-primitives-6);
   }
   .hub-scope-checkbox.hub-part-root:is([data-state="checked"], [data-state="indeterminate"]) .hub-part-control {
-    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+    box-shadow: var(--hub-shadow-skins-primitives-9);
   }
   .hub-scope-switch.hub-part-track {
-    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-switch-edge);
+    box-shadow: var(--hub-shadow-skins-primitives-11);
   }
   .hub-scope-switch.hub-part-thumb,
   .hub-scope-switch.hub-part-thumb[data-state="checked"] {
-    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+    box-shadow: var(--hub-shadow-skins-primitives-9);
     transition:
       transform var(--hub-motion-control) var(--hub-motion-quantize),
       background var(--hub-motion-control) var(--hub-motion-quantize);
@@ -258,14 +256,14 @@
     mask-image: repeating-linear-gradient(to right, currentColor 0 calc(10% - var(--hub-px)), transparent calc(10% - var(--hub-px)) 10%);
   }
   .hub-scope-slider.hub-part-thumb {
-    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+    box-shadow: var(--hub-shadow-skins-primitives-9);
   }
   .hub-scope-segmented.hub-part-root {
-    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+    box-shadow: var(--hub-shadow-skins-primitives-9);
   }
   .hub-scope-segmented.hub-part-indicator {
     background: var(--hub-surface-raised);
-    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
+    box-shadow: var(--hub-shadow-skins-primitives-9);
   }
 
   /* Notched Bahnschrift labels. */

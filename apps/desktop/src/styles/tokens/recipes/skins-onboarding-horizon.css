@@ -1,0 +1,20 @@
+/* Scoped recipes consumed by styles/skins/onboarding-horizon.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-horizon {
+
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-marker {
+
+    --hub-shadow-skins-onboarding-horizon-1: inset 0 0 0 1px var(--hub-line-strong), var(--horizon-beacon-ring);
+  }
+  .hub-scope-onboarding-card
+    :is(.hub-scope-text-field, .hub-scope-secret-field).hub-part-control {
+
+    &::before,
+    &:hover::before {
+
+      --hub-shadow-skins-onboarding-horizon-2: inset 0 -1px 0 0 var(--hub-check-border),
+        var(--_edge),
+        var(--horizon-composer-drop);
+    }
+  }
+}

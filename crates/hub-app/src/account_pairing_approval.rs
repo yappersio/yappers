@@ -525,9 +525,13 @@ mod tests {
             let initial_endpoint_id = supervisor.active_runtime().unwrap().endpoint().id();
             let initial_restart_count = supervisor.restart_count();
             let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
-            let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
-                .await
-                .unwrap();
+            let pending = PendingDevicePairing::start(
+                Arc::clone(&joiner),
+                EndpointMode::LocalOnly,
+                &hub_net::RelayChoice::Default,
+            )
+            .await
+            .unwrap();
             let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
             let joiner_task = tokio::spawn(pending.complete());
 

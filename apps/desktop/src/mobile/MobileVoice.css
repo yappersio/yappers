@@ -1,3 +1,4 @@
+@import url("../styles/tokens/recipes/mobile-mobile-voice.css") layer(hub.tokens);
 @layer hub.mobile {
   .mobile-voice-view { display:flex; flex:1 1 auto; flex-direction:column; block-size:100%; min-block-size:0; inline-size:100%; min-inline-size:0; color:var(--hub-text-body); background:var(--hub-surface-reading-solid); }
   .mobile-voice-header { min-inline-size:0; inline-size:100%; overflow:hidden; }
@@ -10,7 +11,7 @@
   .mobile-voice-person strong { font:var(--mobile-section); text-align:center; overflow-wrap:anywhere; text-transform:none; }
   .mobile-voice-avatar { border-radius:50%; padding:4px; border:2px solid transparent; }
   .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size:64px; block-size:64px; }
-  .mobile-voice-person[data-speaking] .mobile-voice-avatar { border-color:var(--hub-voice-speaking); box-shadow:0 0 0 3px var(--hub-voice-speaking-glow); animation:mobile-speaking-ring 1s ease-in-out infinite alternate; }
+  .mobile-voice-person[data-speaking] .mobile-voice-avatar { border-color:var(--hub-voice-speaking); box-shadow:var(--hub-shadow-mobile-mobile-voice-1); animation:mobile-speaking-ring 1s ease-in-out infinite alternate; }
   @keyframes mobile-speaking-ring { from { transform:scale(1); opacity:.8; } to { transform:scale(1.04); opacity:1; } }
   @media (prefers-reduced-motion:reduce) { .mobile-voice-person[data-speaking] .mobile-voice-avatar { animation:none; } }
   :root[data-hub-motion="reduced"] .mobile-voice-person[data-speaking] .mobile-voice-avatar { animation:none; }

@@ -57,6 +57,21 @@ const DIRECT_FAILOVER_CANDIDATE_TIMEOUT: std::time::Duration = std::time::Durati
 /// How long the other dials of an attempt may still answer after the first receipt.
 const DIRECT_RECEIPT_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 const FAILOVER_MAILBOX_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(75);
+/// Owner, 2026-10-14: how long an attempt's dials may go without a receipt before its mailbox
+/// copy starts alongside them, when some device of the peer has a live link; with none, the
+/// copy starts with the dials. A dial to an offline device ends only with its connect timeout
+/// (10 s), and a sender closed or frozen meanwhile left the packet on itself until its next start.
+const MAILBOX_HEDGE_DELAY: std::time::Duration = std::time::Duration::from_millis(2_500);
+const _: () = assert!(
+    MAILBOX_HEDGE_DELAY.as_millis()
+        < hub_net::ProtocolLimits::for_protocol(hub_net::HubProtocol::FriendRequest)
+            .post_alpn_accept_timeout
+            .as_millis()
+        && MAILBOX_HEDGE_DELAY.as_millis()
+            < hub_net::ProtocolLimits::for_protocol(hub_net::HubProtocol::FriendPacket)
+                .post_alpn_accept_timeout
+                .as_millis()
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RetryPolicy {
@@ -271,6 +286,10 @@ pub struct DeliveryRetry<'app> {
     mailbox_refresh_hook: Option<MailboxTransportHook>,
     #[cfg(test)]
     after_mailbox_refresh_hook: Option<AfterMailboxRefreshHook>,
+    /// Unit tests see a live link to the peer unless a test says otherwise (`None` asks the
+    /// endpoint), so their attempts hedge the mailbox copy at [`MAILBOX_HEDGE_DELAY`].
+    #[cfg(test)]
+    live_link_hook: Option<bool>,
 }
 
 #[cfg(test)]
@@ -359,6 +378,82 @@ struct DirectFanOutOutcome {
     latest: Option<hub_store::OutboxDelivery>,
     /// The recipient devices whose receipt settled the delivery.
     answered: Vec<(DeviceId, u32)>,
+    /// The mailbox copy the attempt started alongside its dials, once it settled.
+    hedged: Option<HedgedCopy>,
+}
+
+/// One mailbox maintenance within [`FAILOVER_MAILBOX_TIMEOUT`].
+type MailboxAttempt = Result<Result<MailboxMaintenance, DeliveryRetryError>, ()>;
+
+/// The mailbox copy of an attempt that starts alongside its direct dials: once no receipt came
+/// within [`MAILBOX_HEDGE_DELAY`], or with the dials when no device of the peer has a live link.
+/// It is the attempt's one mailbox maintenance, so a delivery revision still gets one copy; a
+/// receipt that comes first leaves it unstarted. The pass polls it with the dials, so it takes
+/// no task of its own.
+struct MailboxHedge<'attempt> {
+    /// Until when no receipt holds the copy back; `None` once it started.
+    start: Option<Pin<Box<tokio::time::Sleep>>>,
+    work: Pin<Box<dyn Future<Output = MailboxAttempt> + Send + 'attempt>>,
+}
+
+struct HedgedCopy {
+    copied: MailboxAttempt,
+    /// The outbox recorded the acknowledged copy: the delivery was still the pending revision
+    /// the attempt started with.
+    recorded: bool,
+}
+
+enum FanOutEvent {
+    Dial(Option<DirectDialOutput>),
+    HedgeStarted,
+    HedgeSettled(MailboxAttempt),
+}
+
+/// Resolves when `sleep` does; never without one.
+async fn elapsed(sleep: Option<&mut Pin<Box<tokio::time::Sleep>>>) {
+    match sleep {
+        Some(sleep) => sleep.as_mut().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The hedge's next step: its start, then its settled copy; never without one.
+async fn hedge_step(hedge: Option<&mut MailboxHedge<'_>>) -> FanOutEvent {
+    let Some(hedge) = hedge else {
+        return std::future::pending().await;
+    };
+    if let Some(start) = hedge.start.as_mut() {
+        start.as_mut().await;
+        hedge.start = None;
+        return FanOutEvent::HedgeStarted;
+    }
+    FanOutEvent::HedgeSettled(hedge.work.as_mut().await)
+}
+
+/// D1.3 of P-MULTI-DEVICE-DM: a delivered friend packet still needs a mailbox copy while some
+/// slot device of it gave no receipt.
+fn leaves_unanswered_devices(
+    envelope: &hub_core::packet::PacketEnvelope,
+    answered: &[(DeviceId, u32)],
+) -> bool {
+    envelope.kind == PacketKind::GENERIC
+        && envelope
+            .recipient_key_slots
+            .as_slice()
+            .iter()
+            .any(|slot| !answered.contains(&(slot.target_device, slot.target_device_generation)))
+}
+
+fn count_mailbox_copy(report: &mut DeliveryRetryReport, copied: &MailboxAttempt) {
+    match copied {
+        Ok(Ok(MailboxMaintenance::Acknowledged(_))) => {
+            report.mailbox_acknowledged = report.mailbox_acknowledged.saturating_add(1);
+        }
+        Ok(Ok(MailboxMaintenance::NotDue)) => {}
+        Ok(Ok(MailboxMaintenance::Failed) | Err(_)) | Err(()) => {
+            report.mailbox_failed = report.mailbox_failed.saturating_add(1);
+        }
+    }
 }
 
 /// The next finished dial among the first `DIRECT_FAN_OUT_IN_FLIGHT` queued ones. A dial
@@ -769,7 +864,8 @@ impl DeliveryManifestRefreshContext {
         })
     }
 
-    /// Every current device of the peer an attempt dials, live links first.
+    /// Every current device of the peer an attempt dials, live links first, and whether any
+    /// has one.
     async fn current_peer_candidates(
         &self,
         endpoint: &IrohEndpoint,
@@ -777,7 +873,7 @@ impl DeliveryManifestRefreshContext {
         peer_account: AccountId,
         now_ms: u64,
         configured_destination: &IrohEndpointAddr,
-    ) -> Result<Vec<IrohEndpointAddr>, DeliveryRetryError> {
+    ) -> Result<(Vec<IrohEndpointAddr>, bool), DeliveryRetryError> {
         let mut candidates =
             current_peer_delivery_candidates(&self.app, local_account, peer_account, now_ms)?;
         for candidate in &mut candidates {
@@ -788,14 +884,18 @@ impl DeliveryManifestRefreshContext {
                     .extend(configured_destination.addrs.iter().cloned());
             }
         }
-        let candidates = recipient_devices::prefer_active(endpoint, candidates, |candidate| {
-            candidate.destination.id
-        })
-        .await;
-        Ok(candidates
-            .into_iter()
-            .map(|candidate| candidate.destination)
-            .collect())
+        let (candidates, live) =
+            recipient_devices::rank_active(endpoint, candidates, |candidate| {
+                candidate.destination.id
+            })
+            .await;
+        Ok((
+            candidates
+                .into_iter()
+                .map(|candidate| candidate.destination)
+                .collect(),
+            live,
+        ))
     }
 
     fn current_peer_destination(
@@ -849,6 +949,8 @@ impl<'app> DeliveryRetry<'app> {
             mailbox_refresh_hook: None,
             #[cfg(test)]
             after_mailbox_refresh_hook: None,
+            #[cfg(test)]
+            live_link_hook: Some(true),
         }
     }
 
@@ -891,6 +993,13 @@ impl<'app> DeliveryRetry<'app> {
     #[cfg(test)]
     fn with_after_mailbox_refresh_hook(mut self, hook: AfterMailboxRefreshHook) -> Self {
         self.after_mailbox_refresh_hook = Some(hook);
+        self
+    }
+
+    /// `None` asks the endpoint, as outside tests.
+    #[cfg(test)]
+    fn with_live_link_hook(mut self, live: Option<bool>) -> Self {
+        self.live_link_hook = live;
         self
     }
 
@@ -1290,8 +1399,8 @@ impl<'app> DeliveryRetry<'app> {
             // A peer known unreachable is not dialed, so no direct outcome
             // is recorded for this delivery.
             let undialed_unreachable = skip_direct && !mailbox_only;
-            let direct_candidates = if mailbox_only || skip_direct {
-                Vec::new()
+            let (direct_candidates, live_link) = if mailbox_only || skip_direct {
+                (Vec::new(), false)
             } else if let Some(refresh) = refresh {
                 refresh
                     .current_peer_candidates(
@@ -1303,9 +1412,19 @@ impl<'app> DeliveryRetry<'app> {
                     )
                     .await?
             } else {
-                vec![direct_destination.clone()]
+                let live_link =
+                    recipient_devices::has_live_link(endpoint, direct_destination.id).await;
+                (vec![direct_destination.clone()], live_link)
             };
 
+            let hedge = self.mailbox_hedge(
+                endpoint,
+                mailbox,
+                &delivery,
+                now_ms,
+                &direct_candidates,
+                live_link,
+            );
             let fan_out = self
                 .direct_fan_out(
                     DirectFanOut {
@@ -1317,6 +1436,7 @@ impl<'app> DeliveryRetry<'app> {
                         now_ms,
                     },
                     direct_candidates,
+                    hedge,
                 )
                 .await?;
             let Some(fan_out) = Self::record_fan_out_exit(&mut report, exact_lane, fan_out) else {
@@ -1325,6 +1445,7 @@ impl<'app> DeliveryRetry<'app> {
             if let Some(current) = fan_out.latest {
                 delivery = current;
             }
+            let mut hedged = fan_out.hedged;
             if fan_out.delivered {
                 self.record_direct_diagnostic(
                     local_account,
@@ -1332,15 +1453,20 @@ impl<'app> DeliveryRetry<'app> {
                     now_ms,
                     fan_out.diagnostic_outcome,
                 );
-                self.copy_for_unanswered_devices(
-                    endpoint,
-                    mailbox,
-                    &delivery,
-                    &fan_out.answered,
-                    now_ms,
-                    &mut report,
-                )
-                .await;
+                match hedged {
+                    Some(hedged) => count_mailbox_copy(&mut report, &hedged.copied),
+                    None => {
+                        self.copy_for_unanswered_devices(
+                            endpoint,
+                            mailbox,
+                            &delivery,
+                            &fan_out.answered,
+                            now_ms,
+                            &mut report,
+                        )
+                        .await;
+                    }
+                }
                 continue;
             }
             let mut diagnostic_outcome = fan_out.diagnostic_outcome;
@@ -1456,7 +1582,7 @@ impl<'app> DeliveryRetry<'app> {
                                 }
                                 Err(error) => return Err(error),
                             }
-                            let candidates = refresh
+                            let (candidates, live_link) = refresh
                                 .current_peer_candidates(
                                     endpoint,
                                     local_account,
@@ -1465,6 +1591,14 @@ impl<'app> DeliveryRetry<'app> {
                                     destination,
                                 )
                                 .await?;
+                            let hedge = self.mailbox_hedge(
+                                endpoint,
+                                mailbox,
+                                &delivery,
+                                now_ms,
+                                &candidates,
+                                live_link,
+                            );
                             let fan_out = self
                                 .direct_fan_out(
                                     DirectFanOut {
@@ -1476,6 +1610,7 @@ impl<'app> DeliveryRetry<'app> {
                                         now_ms,
                                     },
                                     candidates,
+                                    hedge,
                                 )
                                 .await?;
                             let Some(fan_out) =
@@ -1486,6 +1621,8 @@ impl<'app> DeliveryRetry<'app> {
                             if let Some(current) = fan_out.latest {
                                 delivery = current;
                             }
+                            // The first attempt's copy served the retired revision.
+                            hedged = fan_out.hedged;
                             if fan_out.delivered {
                                 self.record_direct_diagnostic(
                                     local_account,
@@ -1493,15 +1630,22 @@ impl<'app> DeliveryRetry<'app> {
                                     now_ms,
                                     fan_out.diagnostic_outcome,
                                 );
-                                self.copy_for_unanswered_devices(
-                                    endpoint,
-                                    mailbox,
-                                    &delivery,
-                                    &fan_out.answered,
-                                    now_ms,
-                                    &mut report,
-                                )
-                                .await;
+                                match hedged {
+                                    Some(hedged) => {
+                                        count_mailbox_copy(&mut report, &hedged.copied);
+                                    }
+                                    None => {
+                                        self.copy_for_unanswered_devices(
+                                            endpoint,
+                                            mailbox,
+                                            &delivery,
+                                            &fan_out.answered,
+                                            now_ms,
+                                            &mut report,
+                                        )
+                                        .await;
+                                    }
+                                }
                                 continue;
                             }
                             if fan_out.attempted {
@@ -1522,11 +1666,18 @@ impl<'app> DeliveryRetry<'app> {
                 }
                 Err(error) => return Err(error),
             }
-            let mailbox_result = match run_bounded_mailbox_work(
-                self.maintain_mailbox_after_direct(endpoint, mailbox, &delivery, now_ms),
-            )
-            .await
-            {
+            // A copy the attempt already started alongside its dials is this attempt's one.
+            let (copied, recorded) = match hedged.take() {
+                Some(HedgedCopy { copied, recorded }) => (copied, recorded),
+                None => (
+                    run_bounded_mailbox_work(
+                        self.maintain_mailbox_after_direct(endpoint, mailbox, &delivery, now_ms),
+                    )
+                    .await,
+                    false,
+                ),
+            };
+            let mailbox_result = match copied {
                 Ok(result) => result,
                 Err(()) => Ok(MailboxMaintenance::Failed),
             };
@@ -1550,9 +1701,11 @@ impl<'app> DeliveryRetry<'app> {
             match mailbox_result {
                 Ok(MailboxMaintenance::NotDue) => {}
                 Ok(MailboxMaintenance::Acknowledged(copy)) => {
-                    self.app
-                        .deliveries()
-                        .record_mailbox_acknowledgement(delivery_id, copy)?;
+                    if !recorded {
+                        self.app
+                            .deliveries()
+                            .record_mailbox_acknowledgement(delivery_id, copy)?;
+                    }
                     report.mailbox_acknowledged = report.mailbox_acknowledged.saturating_add(1);
                 }
                 Ok(MailboxMaintenance::Failed) => {
@@ -1646,15 +1799,77 @@ impl<'app> DeliveryRetry<'app> {
         }
     }
 
+    /// The attempt's mailbox copy alongside its dials to `candidates` ([`MailboxHedge`]): none
+    /// without a mailbox route or a dial.
+    fn mailbox_hedge<'attempt>(
+        &'attempt self,
+        endpoint: &'attempt IrohEndpoint,
+        mailbox: Option<&'attempt DeliveryMailboxTarget>,
+        delivery: &'attempt hub_store::OutboxDelivery,
+        now_ms: u64,
+        candidates: &[IrohEndpointAddr],
+        live_link: bool,
+    ) -> Option<MailboxHedge<'attempt>> {
+        if mailbox.is_none() || candidates.is_empty() {
+            return None;
+        }
+        #[cfg(test)]
+        let live_link = self.live_link_hook.unwrap_or(live_link);
+        if crate::message_history::is_direct_message_packet(&delivery.envelope) {
+            tracing::info!(
+                delivery = %crate::latency_trace::Short(delivery.envelope.delivery_id.as_bytes()),
+                revision = delivery.envelope.delivery_revision,
+                live_link,
+                "dm mailbox hedge: armed"
+            );
+        }
+        Some(MailboxHedge {
+            start: live_link.then(|| Box::pin(tokio::time::sleep(MAILBOX_HEDGE_DELAY))),
+            work: Box::pin(run_bounded_mailbox_work(
+                self.maintain_mailbox_after_direct(endpoint, mailbox, delivery, now_ms),
+            )),
+        })
+    }
+
+    /// Settles the attempt's hedged mailbox copy. An acknowledged one is recorded while the
+    /// delivery is still the pending revision the attempt started with, so a sender stopped
+    /// right after keeps it and its next attempt submits no second copy; a revision refresh
+    /// later in the attempt retires it first. A delivered packet's copy is neither recorded nor
+    /// retried, as D1.3's is not.
+    async fn settle_hedged_copy(
+        &self,
+        lock: &tokio::sync::Mutex<()>,
+        snapshot: DeliverySnapshot,
+        copied: MailboxAttempt,
+        outcome: &mut DirectFanOutOutcome,
+    ) -> Result<(), DeliveryRetryError> {
+        let mut recorded = false;
+        if let Ok(Ok(MailboxMaintenance::Acknowledged(copy))) = &copied {
+            let guard = lock.lock().await;
+            if self.current_if_exact(snapshot)?.is_some() {
+                self.app
+                    .deliveries()
+                    .record_mailbox_acknowledgement(snapshot.delivery_id, *copy)?;
+                outcome.latest = self.current_if_exact(snapshot)?;
+                recorded = true;
+            }
+            drop(guard);
+        }
+        outcome.hedged = Some(HedgedCopy { copied, recorded });
+        Ok(())
+    }
+
     /// D1 of P-MULTI-DEVICE-DM: dials every candidate at once, at most
     /// `DIRECT_FAN_OUT_IN_FLIGHT` in flight. Each device answers with its own receipt; the
     /// first valid one delivers, and the others may still answer within
     /// `DIRECT_RECEIPT_GRACE`. Every dial stays bound to exact current authority in
-    /// `send_direct`, so an unreachable device never blocks a reachable one.
+    /// `send_direct`, so an unreachable device never blocks a reachable one. The `hedge`
+    /// copy runs alongside the dials ([`MailboxHedge`]).
     async fn direct_fan_out(
         &self,
         attempt: DirectFanOut<'_>,
         candidates: Vec<IrohEndpointAddr>,
+        mut hedge: Option<MailboxHedge<'_>>,
     ) -> Result<DirectFanOutExit, DeliveryRetryError> {
         let DirectFanOut {
             endpoint,
@@ -1694,15 +1909,35 @@ impl<'app> DeliveryRetry<'app> {
             exact_failure: None,
             latest: None,
             answered: Vec::new(),
+            hedged: None,
         };
         let mut grace: Option<Pin<Box<tokio::time::Sleep>>> = None;
         loop {
-            let next = match grace.as_mut() {
-                Some(grace) => tokio::select! {
-                    next = next_direct_result(&mut dials) => next,
-                    () = grace.as_mut() => None,
-                },
-                None => next_direct_result(&mut dials).await,
+            // A dial's result goes first: its receipt holds back a copy due at the same time.
+            let event = tokio::select! {
+                biased;
+                next = next_direct_result(&mut dials) => FanOutEvent::Dial(next),
+                () = elapsed(grace.as_mut()) => FanOutEvent::Dial(None),
+                event = hedge_step(hedge.as_mut()) => event,
+            };
+            let next = match event {
+                FanOutEvent::Dial(next) => next,
+                FanOutEvent::HedgeStarted => {
+                    if crate::message_history::is_direct_message_packet(envelope) {
+                        tracing::info!(
+                            delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
+                            revision = envelope.delivery_revision,
+                            "dm mailbox hedge: no receipt yet, copy started"
+                        );
+                    }
+                    continue;
+                }
+                FanOutEvent::HedgeSettled(copied) => {
+                    hedge = None;
+                    self.settle_hedged_copy(&lock, snapshot, copied, &mut outcome)
+                        .await?;
+                    continue;
+                }
             };
             let Some(direct_attempt) = next else {
                 break;
@@ -1753,8 +1988,20 @@ impl<'app> DeliveryRetry<'app> {
                 outcome.delivered = true;
                 outcome.answered.push(receipt_device(receipt));
                 grace = Some(Box::pin(tokio::time::sleep(DIRECT_RECEIPT_GRACE)));
+                // The peer holds the packet: a copy not started yet stays unstarted.
+                if hedge.as_ref().is_some_and(|hedge| hedge.start.is_some()) {
+                    hedge = None;
+                }
             }
             drop(guard);
+        }
+        // A copy under way finishes, unless every slot device answered meanwhile.
+        if let Some(hedge) = hedge.filter(|hedge| hedge.start.is_none())
+            && (!outcome.delivered || leaves_unanswered_devices(envelope, &outcome.answered))
+        {
+            let copied = hedge.work.await;
+            self.settle_hedged_copy(&lock, snapshot, copied, &mut outcome)
+                .await?;
         }
         Ok(DirectFanOutExit::Finished(outcome))
     }
@@ -1806,27 +2053,14 @@ impl<'app> DeliveryRetry<'app> {
         now_ms: u64,
         report: &mut DeliveryRetryReport,
     ) {
-        let envelope = &delivery.envelope;
-        let unanswered =
-            envelope.recipient_key_slots.as_slice().iter().any(|slot| {
-                !answered.contains(&(slot.target_device, slot.target_device_generation))
-            });
-        if envelope.kind != PacketKind::GENERIC || !unanswered {
+        if !leaves_unanswered_devices(&delivery.envelope, answered) {
             return;
         }
         let copied = run_bounded_mailbox_work(
             self.maintain_mailbox_after_direct(endpoint, mailbox, delivery, now_ms),
         )
         .await;
-        match copied {
-            Ok(Ok(MailboxMaintenance::Acknowledged(_))) => {
-                report.mailbox_acknowledged = report.mailbox_acknowledged.saturating_add(1);
-            }
-            Ok(Ok(MailboxMaintenance::NotDue)) => {}
-            Ok(Ok(MailboxMaintenance::Failed) | Err(_)) | Err(()) => {
-                report.mailbox_failed = report.mailbox_failed.saturating_add(1);
-            }
-        }
+        count_mailbox_copy(report, &copied);
     }
 
     fn contact_is_accepted(

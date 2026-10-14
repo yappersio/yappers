@@ -1,0 +1,11 @@
+/* Scoped recipes consumed by styles/skins/theme2.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-night .hub-scope-space-channel .hub-scope-channel-start .hub-part-stop {
+
+    --hub-shadow-skins-theme2-1: 0 0 10px var(--night-line);
+}
+
+.hub-exp-horizon .hub-scope-space-channel .hub-scope-channel-start.hub-part-beacon {
+
+    --hub-shadow-skins-theme2-2: 0 0 0 1.5px var(--horizon-lens-ring-focus), 0 0 10px var(--horizon-sun);
+}

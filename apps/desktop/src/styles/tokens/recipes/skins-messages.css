@@ -1,0 +1,45 @@
+/* Scoped recipes consumed by styles/skins/messages.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+.hub-exp-sky {
+  .hub-scope-messages-conversation.hub-part-loading {
+    --hub-shadow-skins-messages-1: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  }
+}
+.hub-exp-night {
+  .hub-scope-messages-chooser.hub-part-card {
+    --hub-shadow-skins-messages-2: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  }
+
+  .hub-scope-messages-chooser.hub-part-card:hover {
+    --hub-shadow-skins-messages-3: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  }
+}
+.hub-exp-pixel {
+  .hub-scope-messages-nav .hub-scope-nav-item.hub-part-root[aria-current="page"] {
+    --hub-shadow-skins-messages-4: 0 calc(-1 * var(--hub-px)) 0 var(--_fc), 0 var(--hub-px) 0 var(--_fc), calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+      var(--hub-px) 0 0 var(--_fc), var(--pixel-shelf-row, var(--hub-shadow-raised));
+  }
+
+  .hub-scope-messages-chooser.hub-part-card,
+  .hub-scope-messages-canvas.hub-part-drag-ghost {
+    --hub-shadow-skins-messages-5: inset 0 0 0 var(--hub-px) var(--hub-line-strong),
+      0 var(--hub-px) 0 0 var(--hub-line-strong);
+  }
+
+  .hub-scope-messages-canvas.hub-part-panel::before,
+  .hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"]) > .hub-scope-messages-conversation {
+    --hub-shadow-skins-messages-6: 0 var(--hub-px) 0 0 var(--messages-frame);
+  }
+
+  .hub-scope-messages-canvas.hub-part-panel[data-focused]::before {
+    --hub-shadow-skins-messages-7: 0 var(--hub-px) 0 0 var(--hub-accent);
+  }
+}
+.hub-exp-relay {
+
+  @media (forced-colors: active) {
+
+    .hub-scope-messages-chooser.hub-part-card:focus-visible::after {
+      --hub-shadow-skins-messages-8: inset 0 0 0 var(--hub-focus-width) Highlight;
+    }
+  }
+}

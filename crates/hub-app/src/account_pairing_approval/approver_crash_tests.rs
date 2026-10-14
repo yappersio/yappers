@@ -76,9 +76,13 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
         let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
 
         let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
-        let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
-            .await
-            .unwrap();
+        let pending = PendingDevicePairing::start(
+            Arc::clone(&joiner),
+            EndpointMode::LocalOnly,
+            &hub_net::RelayChoice::Default,
+        )
+        .await
+        .unwrap();
         let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
         let joiner_task = tokio::spawn(pending.complete());
 

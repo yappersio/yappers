@@ -131,7 +131,7 @@
 
 :is(.hub-scope-menu, .hub-scope-select, .hub-scope-combobox)[data-highlighted] {
   background: var(--hub-menu-item-hover);
-  box-shadow: inset var(--hub-row-bar, 2px) 0 0 var(--hub-accent);
+  box-shadow: var(--hub-shadow-components-overlays-1);
 }
 
 /* When any row of a level has an icon, every row reserves the 16 px icon slot. */
@@ -338,7 +338,7 @@
 }
 
 .hub-scope-combobox.hub-part-input[data-invalid]:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--hub-danger);
+  box-shadow: var(--hub-shadow-components-overlays-2);
 }
 
 .hub-scope-select.hub-part-trigger[data-disabled] {

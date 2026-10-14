@@ -35,7 +35,7 @@
   aspect-ratio: 1;
   overflow: hidden;
   border: var(--hub-line-width) solid var(--hub-line-subtle);
-  border-radius: var(--hub-radius-md, 8px);
+  border-radius: var(--hub-radius-md, var(--hub-radius-fixed-8));
   background: var(--hub-surface-sunken);
 }
 
@@ -62,8 +62,7 @@
   pointer-events: none;
   border-radius: var(--hub-radius-avatar);
   box-shadow:
-    0 0 0 100vmax rgb(0 0 0 / 0.5),
-    inset 0 0 0 var(--hub-line-width) rgb(255 255 255 / 0.85);
+    var(--hub-shadow-features-photos-15);
 }
 
 .hub-scope-photo-crop.hub-part-placeholder {

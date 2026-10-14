@@ -27,7 +27,7 @@ use hub_crypto::{
 };
 use hub_net::{
     EndpointBindError, EndpointHintError, EndpointMode, HubProtocol, HubRouter,
-    HubRouterBuildError, HubRouterBuilder, IrohSecretKey, PairingHandler,
+    HubRouterBuildError, HubRouterBuilder, IrohSecretKey, PairingHandler, RelayChoice,
     endpoint_addr_from_device_route,
 };
 use hub_store::{DeviceRouteStoreError, LocalIdentity, PairingBootstrapStoreError, StoreError};
@@ -48,7 +48,15 @@ pub use recovery::{
     PairingRecoveryError, PairingRecoveryKind, PairingRecoveryStatus, PendingPairingRecovery,
 };
 
-const ENDPOINT_ONLINE_WAIT: Duration = Duration::from_secs(10);
+/// How long a pairing start waits for its new endpoint's home relay
+/// ([`hub_net::wait_until_reachable`]) before it builds the code. A public
+/// endpoint names its direct addresses without one, so it waits ten seconds;
+/// a relay-only one (privacy mode) has nothing else a code could name, so it
+/// waits longer and then fails with [`DevicePairingError::NetworkNotReady`]
+/// (swarm chaos run 2026-10-14: a relay-only joiner's home relay took longer
+/// than ten seconds, and its code failed as an invalid payload).
+pub const PAIRING_RELAY_ONLY_WAIT: Duration = Duration::from_secs(20);
+const PAIRING_PUBLIC_RELAY_WAIT: Duration = Duration::from_secs(10);
 /// SW-17: an authorized joiner waits this long for the approver's bootstrap, then asks for it
 /// itself through pairing recovery -- the approver may have crashed after it authorized this
 /// device and before it sent the bootstrap. The approver's recovery admission takes two asks a
@@ -62,9 +70,13 @@ const RUNNING_RECOVERY_ASK_TIMEOUT: Duration = Duration::from_secs(20);
 async fn discard_intent_failure_still_shuts_down_pairing_router() {
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-    let pending = PendingDevicePairing::start(Arc::clone(&app), EndpointMode::LocalOnly)
-        .await
-        .unwrap();
+    let pending = PendingDevicePairing::start(
+        Arc::clone(&app),
+        EndpointMode::LocalOnly,
+        &hub_net::RelayChoice::Default,
+    )
+    .await
+    .unwrap();
     let endpoint = pending.router.endpoint().clone();
     std::fs::create_dir(directory.path().join("pairing-attempt.current.tmp")).unwrap();
     let result = tokio::time::timeout(
@@ -110,7 +122,11 @@ pub struct PendingDevicePairing {
 }
 
 impl PendingDevicePairing {
-    pub async fn start(app: Arc<HubApp>, mode: EndpointMode) -> Result<Self, DevicePairingError> {
+    pub async fn start(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        relays: &RelayChoice,
+    ) -> Result<Self, DevicePairingError> {
         if app.store().local_identity()?.is_some() {
             return Err(DevicePairingError::IdentityAlreadyInitialized);
         }
@@ -125,19 +141,29 @@ impl PendingDevicePairing {
         let endpoint_secret = IrohEndpointSecret::generate(&mut entropy)?;
         let secret_bytes = endpoint_secret.to_bytes();
         let endpoint = hub_net::EndpointConfig::new(IrohSecretKey::from_bytes(&secret_bytes), mode)
+            .relays(relays.clone())
             .bind()
             .await?;
         // The pairing code names the endpoint's addresses; a relay-only endpoint (privacy mode)
         // has none until its home relay connects (chaos run 2026-10-13: every relay-only
-        // joiner failed to start pairing).
-        if mode != EndpointMode::LocalOnly {
-            let _ = tokio::time::timeout(ENDPOINT_ONLINE_WAIT, endpoint.online()).await;
+        // joiner failed to start pairing). Without one the start fails as `NetworkNotReady`,
+        // closing the endpoint, rather than hand out a code no approver could redeem.
+        let prepared = async {
+            let address = pairing_address(&endpoint, mode, pairing_relay_wait(mode)).await?;
+            let payload = pairing_payload(&address, &device, &mut entropy)?;
+            let pairing_code = Zeroizing::new(encode_pairing_qr(&payload)?);
+            Ok::<_, DevicePairingError>((payload, pairing_code))
         }
-
-        let payload = pairing_payload(&endpoint, &device, &mut entropy)?;
+        .await;
+        let (payload, pairing_code) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                endpoint.close().await;
+                return Err(error);
+            }
+        };
         let session_id = payload.offer.session_id;
         let expires_at_ms = payload.offer.expires_at_ms;
-        let pairing_code = Zeroizing::new(encode_pairing_qr(&payload)?);
         let service = PairingConfirmationService::with_bootstrap_store(
             Arc::clone(&device),
             endpoint_secret,
@@ -582,8 +608,38 @@ impl fmt::Debug for PendingDevicePairing {
     }
 }
 
-fn pairing_payload(
+/// How long [`PendingDevicePairing::start`] waits for its endpoint's home
+/// relay in `mode` (see [`PAIRING_RELAY_ONLY_WAIT`]); a local-only endpoint
+/// uses no relay and is not waited for.
+pub(crate) const fn pairing_relay_wait(mode: EndpointMode) -> Duration {
+    match mode {
+        EndpointMode::Public => PAIRING_PUBLIC_RELAY_WAIT,
+        EndpointMode::RelayOnly => PAIRING_RELAY_ONLY_WAIT,
+        EndpointMode::LocalOnly => Duration::ZERO,
+    }
+}
+
+/// The address a pairing code names for `endpoint`, once it has a route an
+/// approver can dial ([`hub_net::wait_until_reachable`], waiting at most
+/// `relay_wait` for its home relay); [`DevicePairingError::NetworkNotReady`]
+/// without one.
+async fn pairing_address(
     endpoint: &hub_net::IrohEndpoint,
+    mode: EndpointMode,
+    relay_wait: Duration,
+) -> Result<hub_net::IrohEndpointAddr, DevicePairingError> {
+    hub_net::wait_until_reachable(endpoint, mode, relay_wait)
+        .await
+        .map_err(|_| DevicePairingError::NetworkNotReady)?;
+    Ok(endpoint.addr())
+}
+
+/// The offer a pairing code carries for the endpoint at `addr`, naming at
+/// most one of its direct addresses and one relay URL. An address with
+/// neither is [`DevicePairingError::NetworkNotReady`], never a code that
+/// fails its own shape check.
+fn pairing_payload(
+    addr: &hub_net::IrohEndpointAddr,
     device: &DeviceKeyBundle,
     entropy: &mut impl EntropySource,
 ) -> Result<PairingQrPayload, DevicePairingError> {
@@ -602,7 +658,6 @@ fn pairing_payload(
     let expires_at_ms = wall_time_ms()?
         .checked_add(PAIRING_SESSION_CONTROL_TTL_MS)
         .ok_or(DevicePairingError::ClockOverflow)?;
-    let addr = endpoint.addr();
     let mut direct = addr
         .ip_addrs()
         .map(|value| value.to_string())
@@ -617,6 +672,9 @@ fn pairing_payload(
     relays.sort();
     relays.dedup();
     relays.truncate(1);
+    if direct.is_empty() && relays.is_empty() {
+        return Err(DevicePairingError::NetworkNotReady);
+    }
 
     Ok(PairingQrPayload {
         version: WireVersion::new(),
@@ -625,7 +683,7 @@ fn pairing_payload(
             mode: PairingMode::QR,
             session_id: PairingSessionId::from_bytes(session_id),
             expires_at_ms,
-            initiator_endpoint_id: IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
+            initiator_endpoint_id: IrohEndpointId::from_bytes(*addr.id.as_bytes()),
             initiator_device_id: device.device_id(),
             proposed_device_generation: device.generation(),
             signing_public_key: device.signing_key().public_key(),
@@ -678,6 +736,12 @@ pub enum DevicePairingError {
     DeviceLimitReached,
     #[error("pairing router failed to shut down")]
     RouterShutdown,
+    /// The new endpoint has no route a pairing code could name for an
+    /// approver to dial: its home relay did not connect in time and it has
+    /// no direct address to fall back on. The network may still be coming
+    /// up; starting again in a moment can succeed.
+    #[error("the network is not ready to carry a pairing code yet")]
+    NetworkNotReady,
     #[error(transparent)]
     Crypto(#[from] CryptoError),
     #[error(transparent)]
@@ -713,4 +777,93 @@ pub enum DevicePairingError {
     /// SW-17: the session finished through pairing recovery, and that failed.
     #[error(transparent)]
     Recovery(Box<PairingRecoveryError>),
+}
+
+#[cfg(test)]
+mod start_route_tests {
+    use hub_core::pairing_code::decode_pairing_qr;
+    use hub_net::{CustomRelays, EndpointConfig, IrohEndpointAddr, RelayChoice};
+
+    use super::*;
+
+    /// Relays nothing serves: a loopback port no socket holds right now, so
+    /// the endpoint can never connect a home relay and touches no network
+    /// beyond this machine.
+    fn unserved_relays() -> RelayChoice {
+        let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        RelayChoice::Custom(CustomRelays::parse(&[format!("https://127.0.0.1:{port}")]).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_joiner_binds_the_custom_relay_choice_without_default_relays() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let choice = unserved_relays();
+        let RelayChoice::Custom(custom) = &choice else {
+            unreachable!();
+        };
+        // Public mode can name its direct route when the deliberately unserved
+        // relay does not connect. Inspect the actual bound endpoint's relay map,
+        // without depending on an external relay or weakening TLS for a fixture.
+        let pending = PendingDevicePairing::start(app, EndpointMode::Public, &choice)
+            .await
+            .unwrap();
+        let endpoint = pending.router.endpoint();
+        assert!(endpoint.remove_relay(&custom.urls()[0]).await.is_some());
+        for url in hub_net::default_relay_map().urls::<Vec<_>>() {
+            assert!(endpoint.remove_relay(&url).await.is_none());
+        }
+        assert!(matches!(
+            pending.complete_until(std::future::ready(()), |_| {}).await,
+            Err(DevicePairingError::Cancelled)
+        ));
+    }
+
+    /// Swarm chaos run 2026-10-14: a relay-only joiner whose home relay does
+    /// not connect within its wait gets `NetworkNotReady`, not a code that
+    /// fails its own shape check as an invalid payload.
+    #[tokio::test]
+    async fn a_relay_only_endpoint_without_a_home_relay_is_not_ready_for_a_code() {
+        let endpoint = EndpointConfig::new(
+            IrohSecretKey::from_bytes(&[0x5a; 32]),
+            EndpointMode::RelayOnly,
+        )
+        .relays(unserved_relays())
+        .bind()
+        .await
+        .unwrap();
+        let address = pairing_address(
+            &endpoint,
+            EndpointMode::RelayOnly,
+            Duration::from_millis(200),
+        )
+        .await;
+        assert!(matches!(address, Err(DevicePairingError::NetworkNotReady)));
+        endpoint.close().await;
+    }
+
+    /// A pairing code names a route or is not built: an address with neither
+    /// a direct address nor a relay URL is `NetworkNotReady`, and one with a
+    /// relay URL makes a code that decodes back to the same offer.
+    #[test]
+    fn a_pairing_code_names_a_route_or_is_not_built() {
+        let device = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let bare = IrohEndpointAddr::new(IrohSecretKey::from_bytes(&[0x5b; 32]).public());
+        assert!(matches!(
+            pairing_payload(&bare, &device, &mut OsEntropy),
+            Err(DevicePairingError::NetworkNotReady)
+        ));
+
+        let relay = "https://relay.example.org"
+            .parse::<iroh::RelayUrl>()
+            .unwrap();
+        let payload =
+            pairing_payload(&bare.with_relay_url(relay), &device, &mut OsEntropy).unwrap();
+        let code = encode_pairing_qr(&payload).unwrap();
+        assert!(decode_pairing_qr(&code).unwrap() == payload);
+    }
 }

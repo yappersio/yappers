@@ -8,7 +8,7 @@ use hub_app::{
     PendingDevicePairing, PendingPairingRecovery,
 };
 use hub_core::ids::PairingSessionId;
-use hub_net::EndpointMode;
+use hub_net::{EndpointMode, RelayChoice};
 use hub_store::PairingBootstrapStage;
 use tokio::{
     sync::{Notify, oneshot},
@@ -35,9 +35,11 @@ pub(super) use snapshot::{JoinerPairingSnapshot, PairingFailureSnapshot};
 /// driving that resolution is ever dropped mid-start (its owning task
 /// aborted, its command connection torn down, ...), `done` would otherwise
 /// never fire and shutdown would hang forever. A real resolution is bounded
-/// by `start()`'s own internal timeouts (`ENDPOINT_ONLINE_WAIT` is the
-/// largest, at 10s), so this is set safely above that.
-const JOINER_PAIRING_START_DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
+/// by `start()`'s own internal timeouts (its wait for a relay-only
+/// endpoint's home relay, `hub_app::PAIRING_RELAY_ONLY_WAIT`, is the
+/// largest), so this is set safely above that.
+const JOINER_PAIRING_START_DRAIN_TIMEOUT: Duration =
+    Duration::from_secs(hub_app::PAIRING_RELAY_ONLY_WAIT.as_secs() + 5);
 
 pub(crate) enum JoinerPairingAction {
     Snapshot {
@@ -273,13 +275,13 @@ enum PairingStartOutcome {
 
 impl DesktopState {
     pub async fn prepare_joiner_pairing(&self) -> Result<StartedJoinerPairing, DesktopStateError> {
-        let (attempt_id, mode) = self.reserve_fresh_pairing_start().await?;
+        let (attempt_id, mode, relays) = self.reserve_fresh_pairing_start().await?;
         #[cfg(test)]
         enter_network_operation_gate(&self.joiner_pairing_start_gates, |gates| {
             gates.before_network.clone()
         })
         .await;
-        let start_result = PendingDevicePairing::start(Arc::clone(&self.app), mode).await;
+        let start_result = PendingDevicePairing::start(Arc::clone(&self.app), mode, &relays).await;
         #[cfg(test)]
         enter_network_operation_gate(&self.joiner_pairing_start_gates, |gates| {
             gates.before_commit.clone()
@@ -315,7 +317,7 @@ impl DesktopState {
             Err(error) => {
                 tracing::warn!(?error, "device pairing: the pairing did not start");
                 self.restore_after_start_failure(attempt_id).await;
-                Err(DesktopStateError::PairingStart)
+                Err(pairing_start_error(&error))
             }
         }
     }
@@ -325,14 +327,14 @@ impl DesktopState {
         expected_session_id: &str,
     ) -> Result<JoinerPairingAction, DesktopStateError> {
         let expected = discard::parse_session_id(expected_session_id)?;
-        let (attempt_id, mode) = self.reserve_recovery_pairing_start(expected).await?;
+        let (attempt_id, mode, relays) = self.reserve_recovery_pairing_start(expected).await?;
         #[cfg(test)]
         enter_network_operation_gate(&self.joiner_pairing_start_gates, |gates| {
             gates.before_network.clone()
         })
         .await;
         let start_result =
-            PendingPairingRecovery::start(Arc::clone(&self.app), mode, expected).await;
+            PendingPairingRecovery::start(Arc::clone(&self.app), mode, expected, &relays).await;
         #[cfg(test)]
         enter_network_operation_gate(&self.joiner_pairing_start_gates, |gates| {
             gates.before_commit.clone()
@@ -366,6 +368,10 @@ impl DesktopState {
             Err(PairingRecoveryError::AlreadyReady) => {
                 self.finish_recovery_already_ready(attempt_id).await
             }
+            Err(PairingRecoveryError::NetworkNotReady) => {
+                self.restore_after_start_failure(attempt_id).await;
+                Err(DesktopStateError::PairingNetworkNotReady)
+            }
             Err(_) => {
                 self.restore_after_start_failure(attempt_id).await;
                 Err(DesktopStateError::PairingRecovery)
@@ -378,7 +384,9 @@ impl DesktopState {
     /// before starting the endpoint today (uninitialized account, no other
     /// pairing in progress, no orphaned task, current endpoint mode).
     /// `operations` is released as soon as this returns.
-    async fn reserve_fresh_pairing_start(&self) -> Result<(u64, EndpointMode), DesktopStateError> {
+    async fn reserve_fresh_pairing_start(
+        &self,
+    ) -> Result<(u64, EndpointMode, RelayChoice), DesktopStateError> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingStart);
         }
@@ -394,6 +402,7 @@ impl DesktopState {
         self.require_fresh_pairing_allowed()?;
         self.reap_pairing_task().await?;
         let mode = self.network.lock().await.endpoint_mode();
+        let relays = self.relay_settings.choice();
         let attempt_id = self.next_pairing_attempt.fetch_add(1, Ordering::AcqRel) + 1;
         let mut pairing = self
             .joiner_pairing
@@ -405,7 +414,7 @@ impl DesktopState {
             cancelled: None,
             done: Arc::new(Notify::new()),
         });
-        Ok((attempt_id, mode))
+        Ok((attempt_id, mode, relays))
     }
 
     /// Installs a `Starting(Recovery { .. })` reservation under a short
@@ -414,7 +423,7 @@ impl DesktopState {
     async fn reserve_recovery_pairing_start(
         &self,
         expected: PairingSessionId,
-    ) -> Result<(u64, EndpointMode), DesktopStateError> {
+    ) -> Result<(u64, EndpointMode, RelayChoice), DesktopStateError> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingRecovery);
         }
@@ -428,6 +437,7 @@ impl DesktopState {
         self.require_account_lifecycle_idle()?;
         self.reap_pairing_task().await?;
         let mode = self.network.lock().await.endpoint_mode();
+        let relays = self.relay_settings.choice();
         let attempt_id = self.next_pairing_attempt.fetch_add(1, Ordering::AcqRel) + 1;
         let mut pairing = self
             .joiner_pairing
@@ -454,7 +464,7 @@ impl DesktopState {
             cancelled: None,
             done: Arc::new(Notify::new()),
         });
-        Ok((attempt_id, mode))
+        Ok((attempt_id, mode, relays))
     }
 
     /// Final short `operations` + joiner-pairing-state acquisition that
@@ -892,6 +902,18 @@ impl DesktopState {
             }
             Some(JoinerPairingTaskSlot::Running(_)) | None => Ok(()),
         }
+    }
+}
+
+/// What a fresh pairing start that failed in `PendingDevicePairing::start`
+/// reports: a network with no route for the code yet is its own retryable
+/// `PairingNetworkNotReady`, never the generic `PairingStart` (swarm chaos
+/// run 2026-10-14 reported a relay-only joiner's missing home relay as an
+/// invalid pairing code).
+fn pairing_start_error(error: &DevicePairingError) -> DesktopStateError {
+    match error {
+        DevicePairingError::NetworkNotReady => DesktopStateError::PairingNetworkNotReady,
+        _ => DesktopStateError::PairingStart,
     }
 }
 

@@ -36,13 +36,13 @@
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-trailing button { min-inline-size: 48px; min-block-size: 48px; }
   .mobile-stage { position: relative; display: flex; flex: 1; min-block-size: 0; min-inline-size: 0; overflow: hidden; container: hub-stage / size; background: var(--hub-surface-reading-solid); }
   /* A look's still backdrop (its mobile kit) behind Home and the Spaces list. */
-  .mobile-backdrop { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; contain: strict; }
-  .mobile-shell[data-backdrop] .mobile-stage-content { position: relative; z-index: 1; }
+  .mobile-backdrop { position: absolute; inset: 0; z-index: var(--hub-layer-local-base); overflow: hidden; pointer-events: none; contain: strict; }
+  .mobile-shell[data-backdrop] .mobile-stage-content { position: relative; z-index: var(--hub-layer-local-raised); }
   /* The layer a look's Space switch draws into (mobileSpaceSwitch.ts). */
   .mobile-space-switch { position: fixed; inset: 0; z-index: var(--hub-layer-transition); overflow: hidden; contain: strict; }
-  .mobile-header-art { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+  .mobile-header-art { position: absolute; inset: 0; z-index: var(--hub-layer-local-behind); overflow: hidden; pointer-events: none; }
   .mobile-voice-view[data-kit-stage] { position: relative; isolation: isolate; }
-  .mobile-voice-stage-art { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; contain: strict; }
+  .mobile-voice-stage-art { position: absolute; inset: 0; z-index: var(--hub-layer-local-behind); overflow: hidden; pointer-events: none; contain: strict; }
   .mobile-stage-content { display: flex; flex: 1; min-inline-size: 0; min-block-size: 0; overflow-y: auto; overscroll-behavior-y: contain; }
   .mobile-stage-content > * { min-inline-size: 0; inline-size: 100%; }
   .mobile-shell :is(.hub-scope-timeline.hub-part-viewport, .mobile-stage-content, .mobile-main-list, .mobile-nav-body, .mobile-context-body) {
@@ -75,10 +75,10 @@
   .mobile-drawer { position: absolute; inset-block: 0; inline-size: min(336px, calc(100% - 48px)); display: flex; flex-direction: column;
     padding-block: var(--hub-mobile-safe-top, env(safe-area-inset-top)) var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom));
     background: var(--hub-surface-nav-solid); z-index: var(--hub-layer-local-overlay); visibility: hidden;
-    transition: transform var(--hub-motion-utility) var(--hub-ease-settle), visibility 0ms var(--hub-motion-utility); overflow: hidden; }
+    transition: transform var(--hub-motion-utility) var(--hub-ease-settle), visibility var(--hub-motion-instant) var(--hub-motion-utility); overflow: hidden; }
   .mobile-drawer-left { inset-inline-start: 0; flex-direction: row; transform: translate3d(-100%,0,0); border-inline-end: 1px solid var(--hub-line-strong); }
   .mobile-drawer-right { inset-inline-end: 0; transform: translate3d(100%,0,0); border-inline-start: 1px solid var(--hub-line-strong); }
-  .mobile-shell[data-drawer="left"] .mobile-drawer-left, .mobile-shell[data-drawer="right"] .mobile-drawer-right, .mobile-drawer[data-exposed="true"] { visibility: visible; transition-delay: 0ms; }
+  .mobile-shell[data-drawer="left"] .mobile-drawer-left, .mobile-shell[data-drawer="right"] .mobile-drawer-right, .mobile-drawer[data-exposed="true"] { visibility: visible; transition-delay: var(--hub-motion-instant); }
   .mobile-drawer[data-dragging="true"] { transition: none; }
   .mobile-drawer-scrim { position: absolute; inset: 0; background: var(--hub-surface-scrim); opacity: 0; pointer-events: none; z-index: var(--hub-layer-local-raised); transition: opacity var(--hub-motion-utility) var(--hub-ease-settle); }
   .mobile-shell:not([data-drawer="closed"]) .mobile-drawer-scrim { pointer-events: auto; }

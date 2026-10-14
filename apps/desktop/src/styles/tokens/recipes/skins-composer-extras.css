@@ -1,0 +1,27 @@
+/* Scoped recipes consumed by styles/skins/composer-extras.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+.hub-exp-night {
+
+  .hub-scope-emoji-picker.hub-part-emoji:is(:hover, :focus-visible) {
+    --hub-shadow-skins-composer-extras-1: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  }
+}
+.hub-exp-pixel {
+
+  .hub-scope-emoji-picker.hub-part-emoji:is(:hover, :focus-visible) {
+    --hub-shadow-skins-composer-extras-2: inset 0 0 0 var(--hub-px) var(--hub-text-primary);
+  }
+
+  .hub-scope-composer.hub-part-long-text-preview > pre {
+    --hub-shadow-skins-composer-extras-3: 0 0 0 var(--hub-px) var(--hub-line-strong);
+  }
+
+  .hub-scope-drop-overlay.hub-part-icon {
+    --hub-shadow-skins-composer-extras-3: 0 0 0 var(--hub-px) var(--hub-line-strong);
+  }
+}
+.hub-exp-relay {
+
+  .hub-scope-emoji-picker.hub-part-emoji:is(:hover, :focus-visible) {
+    --hub-shadow-skins-composer-extras-1: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  }
+}

@@ -283,6 +283,7 @@ async fn bound_attempt_without_journal_is_discard_required_with_or_without_main_
                 std::sync::Arc::clone(&app),
                 hub_net::EndpointMode::LocalOnly,
                 status.session_id,
+                &hub_net::RelayChoice::Default,
             )
             .await,
             Err(hub_app::PairingRecoveryError::Unavailable)
@@ -314,6 +315,7 @@ async fn discarding_restart_never_offers_resume_with_or_without_pending_journal(
                 std::sync::Arc::clone(&app),
                 hub_net::EndpointMode::LocalOnly,
                 status.session_id,
+                &hub_net::RelayChoice::Default,
             )
             .await,
             Err(hub_app::PairingRecoveryError::Unavailable)
@@ -347,6 +349,7 @@ async fn stale_resume_session_cannot_finalize_a_different_ready_attempt() {
             std::sync::Arc::clone(&app),
             hub_net::EndpointMode::LocalOnly,
             PairingSessionId::from_bytes([251; 16]),
+            &hub_net::RelayChoice::Default,
         )
         .await,
         Err(hub_app::PairingRecoveryError::Unavailable)
@@ -369,6 +372,7 @@ async fn stale_resume_session_cannot_finalize_a_different_ready_attempt() {
             std::sync::Arc::clone(&app),
             hub_net::EndpointMode::LocalOnly,
             session_id,
+            &hub_net::RelayChoice::Default,
         )
         .await,
         Err(hub_app::PairingRecoveryError::AlreadyReady)

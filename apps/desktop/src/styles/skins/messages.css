@@ -13,7 +13,7 @@
   .hub-scope-messages-conversation.hub-part-loading {
     background: var(--hub-surface-reading-solid);
     border-radius: var(--messages-plate-radius, var(--hub-radius-panel));
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-messages-1);
   }
 
   .hub-scope-messages-chooser.hub-part-card {
@@ -25,11 +25,11 @@
 .hub-exp-night {
   .hub-scope-messages-chooser.hub-part-card {
     background: var(--hub-surface-raised);
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+    box-shadow: var(--hub-shadow-skins-messages-2);
   }
 
   .hub-scope-messages-chooser.hub-part-card:hover {
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+    box-shadow: var(--hub-shadow-skins-messages-3);
   }
 
   .hub-scope-messages-canvas.hub-part-panel[data-focused]::before {
@@ -103,8 +103,7 @@
     --_fc: var(--hub-line-strong);
     margin: 4px 2px 6px;
     background: var(--hub-surface-raised);
-    box-shadow: 0 calc(-1 * var(--hub-px)) 0 var(--_fc), 0 var(--hub-px) 0 var(--_fc), calc(-1 * var(--hub-px)) 0 0 var(--_fc),
-      var(--hub-px) 0 0 var(--_fc), var(--pixel-shelf-row, var(--hub-shadow-raised));
+    box-shadow: var(--hub-shadow-skins-messages-4);
     color: var(--hub-text-primary);
   }
 
@@ -113,8 +112,7 @@
     border-radius: 0;
     outline: none;
     box-shadow:
-      inset 0 0 0 var(--hub-px) var(--hub-line-strong),
-      0 var(--hub-px) 0 0 var(--hub-line-strong);
+      var(--hub-shadow-skins-messages-5);
   }
 
   .hub-scope-messages-chooser.hub-part-card:hover {
@@ -145,12 +143,12 @@
   .hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"]) > .hub-scope-messages-conversation {
     outline-width: var(--hub-px);
     outline-offset: calc(-1 * var(--hub-px));
-    box-shadow: 0 var(--hub-px) 0 0 var(--messages-frame);
+    box-shadow: var(--hub-shadow-skins-messages-6);
   }
 
   .hub-scope-messages-canvas.hub-part-panel[data-focused]::before {
     outline-color: var(--hub-accent);
-    box-shadow: 0 var(--hub-px) 0 0 var(--hub-accent);
+    box-shadow: var(--hub-shadow-skins-messages-7);
   }
 
   .hub-scope-message-row.hub-part-row :is(.hub-part-body, .hub-part-attachments) {
@@ -213,7 +211,7 @@
     --messages-bubble-clip: none;
 
     .hub-scope-messages-chooser.hub-part-card:focus-visible::after {
-      box-shadow: inset 0 0 0 var(--hub-focus-width) Highlight;
+      box-shadow: var(--hub-shadow-skins-messages-8);
     }
   }
 }

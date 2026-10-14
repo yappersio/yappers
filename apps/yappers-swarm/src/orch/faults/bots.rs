@@ -349,12 +349,21 @@ impl Faults {
         .map(|answer| answer.result)
     }
 
-    /// Starts pairing on `joiner`; answers its code.
+    /// Starts pairing on `joiner`; answers its code. A start refused because
+    /// the joiner's network had no route for a code yet is started again a
+    /// few seconds later, as a person would.
     async fn pairing_code(&self, joiner: &str) -> Result<String, String> {
-        let answer = self
-            .call(joiner, "start_pairing", json!({}))
-            .await
-            .map_err(|error| format!("start_pairing {}", error.code()))?;
+        let mut attempts = 0;
+        let answer = loop {
+            attempts += 1;
+            match self.call(joiner, "start_pairing", json!({})).await {
+                Ok(answer) => break answer,
+                Err(error) if error.code() == "pairing_network_not_ready" && attempts < 3 => {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+                Err(error) => return Err(format!("start_pairing {}", error.code())),
+            }
+        };
         answer.result["pairingCode"]
             .as_str()
             .map(str::to_owned)

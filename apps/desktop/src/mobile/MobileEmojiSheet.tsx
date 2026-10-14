@@ -1,4 +1,5 @@
-import { Smile, X } from "lucide-react";
+import { CloseIcon } from "../shared/ui/icons/HubIcons";
+import { Smile } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../i18n/I18nProvider";
@@ -35,7 +36,7 @@ function EmojiSheet({ id, opener, onClose, onPick }: { id: string; opener: HTMLE
     <button type="button" tabIndex={-1} className="mobile-emoji-scrim" aria-label={messages.common.close} onClick={onClose} />
     <div ref={surface} id={id} role="dialog" aria-modal="true" aria-label={messages.composer.emojiPickerLabel}
       tabIndex={-1} className="mobile-emoji-sheet">
-      <header><h2>{messages.composer.emojiPickerLabel}</h2><HubIconButton label={messages.common.close} icon={<X aria-hidden="true" />} onClick={onClose} /></header>
+      <header><h2>{messages.composer.emojiPickerLabel}</h2><HubIconButton label={messages.common.close} icon={<CloseIcon aria-hidden="true" />} onClick={onClose} /></header>
       <EmojiPickerBody onPick={(emoji) => {
         mobileHaptic("toggle"); picked.current = true; onClose(); onPick(emoji);
         requestAnimationFrame(() => { if (input.current?.isConnected) input.current.focus({ preventScroll: true }); });

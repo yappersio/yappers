@@ -30,7 +30,7 @@
   }
 
   .hub-scope-emoji-picker.hub-part-emoji:is(:hover, :focus-visible) {
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+    box-shadow: var(--hub-shadow-skins-composer-extras-1);
   }
 }
 
@@ -85,11 +85,11 @@
   }
 
   .hub-scope-emoji-picker.hub-part-emoji:is(:hover, :focus-visible) {
-    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-text-primary);
+    box-shadow: var(--hub-shadow-skins-composer-extras-2);
   }
 
   .hub-scope-composer.hub-part-long-text-preview > pre {
-    box-shadow: 0 0 0 var(--hub-px) var(--hub-line-strong);
+    box-shadow: var(--hub-shadow-skins-composer-extras-3);
   }
 
   .hub-scope-drop-overlay.hub-part-card {
@@ -98,7 +98,7 @@
 
   .hub-scope-drop-overlay.hub-part-icon {
     border-radius: 0;
-    box-shadow: 0 0 0 var(--hub-px) var(--hub-line-strong);
+    box-shadow: var(--hub-shadow-skins-composer-extras-3);
   }
 }
 
@@ -116,7 +116,7 @@
   }
 
   .hub-scope-emoji-picker.hub-part-emoji:is(:hover, :focus-visible) {
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+    box-shadow: var(--hub-shadow-skins-composer-extras-1);
   }
 
   .hub-scope-drop-overlay.hub-part-card {

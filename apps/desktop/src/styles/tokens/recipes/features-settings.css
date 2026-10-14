@@ -1,0 +1,9 @@
+/* Scoped recipes consumed by styles/features/settings.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+.hub-scope-settings-page.hub-part-actions[data-dirty],
+.hub-scope-settings-page.hub-part-preview-bar {
+    --hub-shadow-features-settings-1: inset 0 0 0 var(--hub-line-width) var(--hub-line-default),
+    var(--hub-shadow-float);
+}
+.hub-scope-settings-page.hub-part-usage .hub-scope-progress.hub-part-track {
+    --hub-shadow-features-settings-2: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+}

@@ -183,7 +183,7 @@ summary::marker {
 
 /* autofill keeps the field's own surface and text */
 :-webkit-autofill {
-  box-shadow: inset 0 0 0 100px var(--hub-field-bg);
+  box-shadow: var(--hub-shadow-reset-1);
   -webkit-text-fill-color: var(--hub-text-primary);
 }
 

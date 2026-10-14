@@ -101,10 +101,7 @@
   .hub-scope-viewer-player.hub-part-stage,
   .hub-scope-viewer-image.hub-part-root {
     box-shadow:
-      0 calc(-1 * var(--hub-px)) 0 var(--_fc),
-      0 var(--hub-px) 0 var(--_fc),
-      calc(-1 * var(--hub-px)) 0 0 var(--_fc),
-      var(--hub-px) 0 0 var(--_fc);
+      var(--hub-shadow-skins-attachment-viewer-1);
   }
 
   .hub-scope-viewer-image.hub-part-root,
@@ -116,10 +113,7 @@
     padding-inline: var(--hub-space-2-5) var(--hub-space-1);
     animation-timing-function: var(--hub-motion-quantize-enter);
     box-shadow:
-      0 calc(-1 * var(--hub-px)) 0 var(--_fc),
-      0 var(--hub-px) 0 var(--_fc),
-      calc(-1 * var(--hub-px)) 0 0 var(--_fc),
-      var(--hub-px) 0 0 var(--_fc);
+      var(--hub-shadow-skins-attachment-viewer-1);
   }
 
   .hub-scope-attachment-tray.hub-part-card[data-state="error"],
@@ -131,10 +125,7 @@
   .hub-scope-attachment-tray.hub-part-icon {
     --_tc: var(--hub-attention-soft);
     box-shadow:
-      0 calc(-1 * var(--hub-px)) 0 var(--_tc),
-      0 var(--hub-px) 0 var(--_tc),
-      calc(-1 * var(--hub-px)) 0 0 var(--_tc),
-      var(--hub-px) 0 0 var(--_tc);
+      var(--hub-shadow-skins-attachment-viewer-2);
   }
 
   .hub-scope-attachment-tray.hub-part-card:is([data-state="error"], [data-state="too-large"])
@@ -214,13 +205,13 @@
   /* The file tile: a square ringed in lime, as the message card's (.att-file). */
   .hub-scope-attachment-tray.hub-part-icon {
     background: none;
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--relay-line-lime, var(--hub-line-accent));
+    box-shadow: var(--hub-shadow-skins-attachment-viewer-3);
     color: var(--hub-accent);
   }
 
   .hub-scope-attachment-tray.hub-part-card:is([data-state="error"], [data-state="too-large"])
     > .hub-scope-attachment-tray.hub-part-icon {
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-danger);
+    box-shadow: var(--hub-shadow-skins-attachment-viewer-4);
     color: var(--hub-danger);
   }
 
@@ -239,12 +230,12 @@
   .hub-scope-viewer-player.hub-part-disc,
   .hub-scope-viewer-other.hub-part-icon {
     background: none;
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--relay-line-lime, var(--hub-line-accent));
+    box-shadow: var(--hub-shadow-skins-attachment-viewer-3);
     color: var(--hub-accent);
   }
 
   .hub-scope-viewer-other[data-tone="danger"] > .hub-scope-viewer-other.hub-part-icon {
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-danger);
+    box-shadow: var(--hub-shadow-skins-attachment-viewer-4);
     color: var(--hub-danger);
   }
 }

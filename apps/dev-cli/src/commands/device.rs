@@ -369,9 +369,10 @@ fn parse_device_id(value: &str) -> Result<DeviceId, DeviceCommandError> {
 
 async fn pair_listen(mode: EndpointMode) -> Result<(), DeviceCommandError> {
     let app = Arc::new(HubApp::open(None)?);
-    let pending = PendingDevicePairing::start(Arc::clone(&app), mode)
-        .await
-        .map_err(|error| DeviceCommandError::Joiner(Box::new(error)))?;
+    let pending =
+        PendingDevicePairing::start(Arc::clone(&app), mode, &hub_net::RelayChoice::Default)
+            .await
+            .map_err(|error| DeviceCommandError::Joiner(Box::new(error)))?;
     println!("pairing_code={}", pending.pairing_code());
     io::stdout().flush()?;
     let report = pending
@@ -400,7 +401,7 @@ async fn pair_approve(mode: EndpointMode) -> Result<(), DeviceCommandError> {
     let qr = decode_pairing_qr(code.trim())?;
     drop(code);
     let app = Arc::new(HubApp::open(None)?);
-    let server = PairingApproverServer::approve(app, &qr, mode)
+    let server = PairingApproverServer::approve(app, &qr, mode, &hub_net::RelayChoice::Default)
         .await
         .map_err(|error| DeviceCommandError::Approver(Box::new(error)))?;
     drop(qr);

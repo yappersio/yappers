@@ -1,17 +1,19 @@
 //! P-MULTI-DEVICE-DM D1: a delivery attempt dials every current device of the peer at once;
 //! each answers with its own receipt, and a device left without one gets a mailbox copy.
+//! Owner, 2026-10-14: that copy starts alongside the dials once no receipt came in time.
 use std::{
     collections::BTreeMap,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use super::super::{
     DIRECT_FAILOVER_CANDIDATE_TIMEOUT, DIRECT_RECEIPT_GRACE, DeliveryMailboxTarget,
     DeliveryManifestRefreshContext, DeliveryRetryBatch, DeliveryRetryReport, DeliveryRetryTarget,
-    DirectSendFailure, DirectSendHook,
+    DirectSendFailure, DirectSendHook, MAILBOX_HEDGE_DELAY, MailboxTransportHook,
 };
 use super::PatternEntropy;
 use super::relationship_fence_tests::{
@@ -34,7 +36,10 @@ use hub_net::{
 };
 use hub_store::{OutboxReceiptApplyOutcome, OutboxState};
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
-use tokio::sync::{Barrier, oneshot};
+use tokio::{
+    sync::{Barrier, oneshot},
+    time::Instant,
+};
 
 const NOW_MS: u64 = 3_100;
 const SIBLING_MARKERS: [u8; 2] = [191, 201];
@@ -276,6 +281,30 @@ impl FanOutFixture {
         submits: Arc<AtomicUsize>,
         batch: DeliveryRetryBatch,
     ) -> DeliveryRetryReport {
+        self.flush_with(
+            endpoint,
+            hook,
+            Arc::new(move || {
+                submits.fetch_add(1, Ordering::AcqRel);
+                Box::pin(async { true })
+            }),
+            batch,
+            Some(true),
+        )
+        .await
+    }
+
+    /// Runs `batch` with every current peer device as a candidate, `mailbox` taking the
+    /// submits and `live_link` saying whether the peer has a live link (`None` asks the
+    /// endpoint, as outside tests).
+    async fn flush_with(
+        &self,
+        endpoint: &IrohEndpoint,
+        hook: DirectSendHook,
+        mailbox_submit: MailboxTransportHook,
+        batch: DeliveryRetryBatch,
+        live_link: Option<bool>,
+    ) -> DeliveryRetryReport {
         let destination = IrohEndpointAddr::new(self.peer.endpoint_secret.public());
         let mailbox = DeliveryMailboxTarget::new(
             &self.app,
@@ -303,12 +332,19 @@ impl FanOutFixture {
         self.app
             .delivery_retry()
             .with_direct_send_hook(hook)
-            .with_mailbox_submit_hook(Arc::new(move || {
-                submits.fetch_add(1, Ordering::AcqRel);
-                Box::pin(async { true })
-            }))
+            .with_mailbox_submit_hook(mailbox_submit)
+            .with_live_link_hook(live_link)
             .flush_route_configured(endpoint, target, Some(&refresh), batch)
             .await
+            .unwrap()
+    }
+
+    fn delivery(&self) -> hub_store::OutboxDelivery {
+        self.app
+            .store()
+            .outbox()
+            .get(self.queued.envelope.delivery_id)
+            .unwrap()
             .unwrap()
     }
 
@@ -580,5 +616,327 @@ async fn a_refused_mailbox_copy_ends_the_batch_for_an_unreachable_peer() {
     assert_eq!(report.mailbox_failed, 1);
     assert_eq!(report.deferred, 1);
     assert_eq!(report.attempted, 0);
+    endpoint.close().await;
+}
+
+/// How long a dial to an offline device takes to fail: the friend packet connect timeout, the
+/// 10 s between a send and its mailbox copy in the bot swarm before the hedge.
+const OFFLINE_DIAL: Duration =
+    hub_net::ProtocolLimits::for_protocol(hub_net::HubProtocol::FriendPacket)
+        .post_alpn_accept_timeout;
+/// How far past its due time the paused clock may see a step.
+const SLACK: Duration = Duration::from_millis(50);
+
+/// Every device is offline: each dial fails with the connect timeout.
+fn offline_dials() -> DirectSendHook {
+    Arc::new(|_: IrohEndpointAddr| {
+        Box::pin(async {
+            tokio::time::sleep(OFFLINE_DIAL).await;
+            Err(DirectSendFailure::FriendPacket(Box::new(
+                hub_net::FriendPacketClientError::Timeout,
+            )))
+        })
+    })
+}
+
+/// Each device answers with its receipt `answer_after` its dial; one it gives no time stays
+/// silent until the attempt drops its dial.
+fn answering(
+    receipts: BTreeMap<[u8; 32], hub_net::FriendReceipt>,
+    answer_after: impl Fn(&[u8; 32]) -> Option<Duration> + Send + Sync + 'static,
+) -> DirectSendHook {
+    Arc::new(move |destination: IrohEndpointAddr| {
+        let id = *destination.id.as_bytes();
+        let receipt = receipts.get(&id).cloned();
+        let answer_after = answer_after(&id);
+        Box::pin(async move {
+            let Some(answer_after) = answer_after else {
+                return std::future::pending().await;
+            };
+            tokio::time::sleep(answer_after).await;
+            Ok(receipt)
+        })
+    })
+}
+
+/// A mailbox that stores every submit after `hold`, noting when each began.
+fn timed_mailbox(
+    started: Instant,
+    submits: Arc<Mutex<Vec<Duration>>>,
+    hold: Duration,
+) -> MailboxTransportHook {
+    Arc::new(move || {
+        submits.lock().unwrap().push(started.elapsed());
+        Box::pin(async move {
+            if !hold.is_zero() {
+                tokio::time::sleep(hold).await;
+            }
+            true
+        })
+    })
+}
+
+fn submitted_at(submits: &Mutex<Vec<Duration>>) -> Vec<Duration> {
+    submits.lock().unwrap().clone()
+}
+
+fn assert_due(at: Duration, due: Duration) {
+    assert!(at >= due && at < due + SLACK, "{at:?} is not {due:?}");
+}
+
+/// Owner, 2026-10-14: a peer with a live link whose devices give no receipt (gone offline) gets
+/// its mailbox copy once the hedge delay passed, while the dials still wait for their connect
+/// timeout; before the hedge the copy waited for that timeout.
+#[tokio::test(start_paused = true)]
+async fn a_silent_peer_with_a_live_link_gets_its_mailbox_copy_at_the_hedge_delay() {
+    let fixture = FanOutFixture::new();
+    let endpoint = fixture.endpoint().await;
+    let submits = Arc::new(Mutex::new(Vec::new()));
+    let started = Instant::now();
+
+    let report = fixture
+        .flush_with(
+            &endpoint,
+            offline_dials(),
+            timed_mailbox(started, Arc::clone(&submits), Duration::ZERO),
+            DeliveryRetryBatch::route(NOW_MS, 100, true),
+            Some(true),
+        )
+        .await;
+
+    let elapsed = started.elapsed();
+    let submitted = submitted_at(&submits);
+    assert_eq!(submitted.len(), 1, "one copy: {submitted:?}");
+    assert_due(submitted[0], MAILBOX_HEDGE_DELAY);
+    assert_due(elapsed, OFFLINE_DIAL);
+    assert_eq!(report.attempted, 1);
+    assert_eq!(report.delivered, 0);
+    assert_eq!(report.direct_unreachable, 1);
+    assert_eq!(report.deferred, 1);
+    assert_eq!(report.mailbox_acknowledged, 1);
+    assert_eq!(report.mailbox_failed, 0);
+    let delivery = fixture.delivery();
+    assert_eq!(delivery.state, OutboxState::Pending);
+    assert_eq!(
+        delivery.mailbox_copy.map(|copy| copy.delivery_revision),
+        Some(delivery.envelope.delivery_revision)
+    );
+    endpoint.close().await;
+}
+
+/// With no live link to any device of the peer (the endpoint itself says so here), the copy
+/// starts with the dials.
+#[tokio::test(start_paused = true)]
+async fn a_peer_without_a_live_link_gets_its_mailbox_copy_with_the_dials() {
+    let fixture = FanOutFixture::new();
+    let endpoint = fixture.endpoint().await;
+    let submits = Arc::new(Mutex::new(Vec::new()));
+    let started = Instant::now();
+
+    let report = fixture
+        .flush_with(
+            &endpoint,
+            offline_dials(),
+            timed_mailbox(started, Arc::clone(&submits), Duration::ZERO),
+            DeliveryRetryBatch::route(NOW_MS, 100, true),
+            None,
+        )
+        .await;
+
+    let submitted = submitted_at(&submits);
+    assert_eq!(submitted.len(), 1, "one copy: {submitted:?}");
+    assert_due(submitted[0], Duration::ZERO);
+    assert_due(started.elapsed(), OFFLINE_DIAL);
+    assert_eq!(report.attempted, 1);
+    assert_eq!(report.deferred, 1);
+    assert_eq!(report.mailbox_acknowledged, 1);
+    assert_eq!(report.mailbox_failed, 0);
+    assert!(fixture.delivery().mailbox_copy.is_some());
+    endpoint.close().await;
+}
+
+/// An online peer that answers within the hedge delay gets no mailbox copy.
+#[tokio::test(start_paused = true)]
+async fn a_receipt_within_the_hedge_delay_leaves_no_mailbox_copy() {
+    let fixture = FanOutFixture::new();
+    let endpoint = fixture.endpoint().await;
+    let submits = Arc::new(Mutex::new(Vec::new()));
+    let answer_after = MAILBOX_HEDGE_DELAY / 2;
+    let started = Instant::now();
+
+    let report = fixture
+        .flush_with(
+            &endpoint,
+            answering(fixture.receipts.clone(), move |_| Some(answer_after)),
+            timed_mailbox(started, Arc::clone(&submits), Duration::ZERO),
+            DeliveryRetryBatch::route(NOW_MS, 100, true),
+            Some(true),
+        )
+        .await;
+
+    assert!(submitted_at(&submits).is_empty(), "no mailbox copy");
+    assert_due(started.elapsed(), answer_after);
+    assert_eq!(report.attempted, 1);
+    assert_eq!(report.delivered, 1);
+    assert_eq!(report.deferred, 0);
+    assert_eq!(report.mailbox_acknowledged, 0);
+    assert_eq!(report.mailbox_failed, 0);
+    assert_eq!(fixture.state(), OutboxState::Delivered);
+    endpoint.close().await;
+}
+
+/// A receipt that comes while the hedged copy is under way still delivers the packet, once. The
+/// copy finishes and serves the devices that gave no receipt, so the attempt leaves no second
+/// one, and neither does a later flush.
+#[tokio::test(start_paused = true)]
+async fn a_receipt_during_the_hedged_copy_delivers_once_with_one_mailbox_copy() {
+    let fixture = FanOutFixture::new();
+    let endpoint = fixture.endpoint().await;
+    let submits = Arc::new(Mutex::new(Vec::new()));
+    let first = fixture.peer_endpoints[0];
+    let answer_after = MAILBOX_HEDGE_DELAY + Duration::from_secs(1);
+    let started = Instant::now();
+
+    let report = fixture
+        .flush_with(
+            &endpoint,
+            answering(fixture.receipts.clone(), move |id| {
+                (*id == first).then_some(answer_after)
+            }),
+            timed_mailbox(started, Arc::clone(&submits), Duration::from_secs(3)),
+            DeliveryRetryBatch::route(NOW_MS, 100, true),
+            Some(true),
+        )
+        .await;
+
+    let submitted = submitted_at(&submits);
+    assert_eq!(submitted.len(), 1, "one copy: {submitted:?}");
+    assert_due(submitted[0], MAILBOX_HEDGE_DELAY);
+    assert_due(started.elapsed(), answer_after + DIRECT_RECEIPT_GRACE);
+    assert_eq!(report.attempted, 1);
+    assert_eq!(report.delivered, 1);
+    assert_eq!(report.deferred, 0);
+    assert_eq!(report.mailbox_acknowledged, 1);
+    assert_eq!(report.mailbox_failed, 0);
+    assert_eq!(fixture.state(), OutboxState::Delivered);
+    assert!(matches!(
+        fixture
+            .app
+            .deliveries()
+            .apply_receipt_exchange_with_outcome(&fixture.receipts[&first], NOW_MS)
+            .unwrap(),
+        OutboxReceiptApplyOutcome::AlreadyDelivered { .. }
+    ));
+
+    let report = fixture
+        .flush_with(
+            &endpoint,
+            offline_dials(),
+            timed_mailbox(started, Arc::clone(&submits), Duration::ZERO),
+            DeliveryRetryBatch::route(NOW_MS, 100, true),
+            Some(true),
+        )
+        .await;
+    assert_eq!(report, DeliveryRetryReport::default());
+    assert_eq!(submitted_at(&submits).len(), 1);
+    endpoint.close().await;
+}
+
+/// Receipts from every device after the hedged copy settled deliver the packet once; the copy
+/// the outbox recorded while the packet was pending stays the only one.
+#[tokio::test(start_paused = true)]
+async fn receipts_after_a_settled_hedged_copy_deliver_once_with_one_mailbox_copy() {
+    let fixture = FanOutFixture::new();
+    let endpoint = fixture.endpoint().await;
+    let submits = Arc::new(Mutex::new(Vec::new()));
+    let answer_after = MAILBOX_HEDGE_DELAY + Duration::from_secs(1);
+    let started = Instant::now();
+
+    let report = fixture
+        .flush_with(
+            &endpoint,
+            answering(fixture.receipts.clone(), move |_| Some(answer_after)),
+            timed_mailbox(started, Arc::clone(&submits), Duration::ZERO),
+            DeliveryRetryBatch::route(NOW_MS, 100, true),
+            Some(true),
+        )
+        .await;
+
+    let submitted = submitted_at(&submits);
+    assert_eq!(submitted.len(), 1, "one copy: {submitted:?}");
+    assert_due(submitted[0], MAILBOX_HEDGE_DELAY);
+    assert_due(started.elapsed(), answer_after);
+    assert_eq!(report.attempted, 1);
+    assert_eq!(report.delivered, 1);
+    assert_eq!(report.deferred, 0);
+    assert_eq!(report.mailbox_acknowledged, 1);
+    assert_eq!(report.mailbox_failed, 0);
+    assert_eq!(fixture.state(), OutboxState::Delivered);
+    endpoint.close().await;
+}
+
+/// Owner, 2026-10-14: a sender closed or frozen just after the hedge delay already left its copy
+/// in the mailbox, and its outbox recorded it, so its next start leaves no second one.
+#[tokio::test(start_paused = true)]
+async fn a_sender_stopped_after_the_hedge_delay_already_left_its_mailbox_copy() {
+    let fixture = Arc::new(FanOutFixture::new());
+    let endpoint = fixture.endpoint().await;
+    let submits = Arc::new(Mutex::new(Vec::new()));
+    let started = Instant::now();
+    let pass = tokio::spawn({
+        let fixture = Arc::clone(&fixture);
+        let endpoint = endpoint.clone();
+        let silent = answering(fixture.receipts.clone(), |_| None);
+        let mailbox = timed_mailbox(started, Arc::clone(&submits), Duration::ZERO);
+        async move {
+            fixture
+                .flush_with(
+                    &endpoint,
+                    silent,
+                    mailbox,
+                    DeliveryRetryBatch::route(NOW_MS, 100, true),
+                    Some(true),
+                )
+                .await
+        }
+    });
+
+    tokio::time::sleep(MAILBOX_HEDGE_DELAY + Duration::from_millis(1)).await;
+    pass.abort();
+    assert!(
+        pass.await.unwrap_err().is_cancelled(),
+        "the pass stopped mid-attempt"
+    );
+
+    let submitted = submitted_at(&submits);
+    assert_eq!(
+        submitted.len(),
+        1,
+        "the mailbox holds the copy: {submitted:?}"
+    );
+    assert_due(submitted[0], MAILBOX_HEDGE_DELAY);
+    let delivery = fixture.delivery();
+    assert_eq!(delivery.state, OutboxState::Pending);
+    assert_eq!(
+        delivery.mailbox_copy.map(|copy| copy.delivery_revision),
+        Some(delivery.envelope.delivery_revision),
+        "the outbox recorded the copy"
+    );
+
+    // The next start dials again; the copy the mailbox holds is not submitted again.
+    let report = fixture
+        .flush_with(
+            &endpoint,
+            offline_dials(),
+            timed_mailbox(started, Arc::clone(&submits), Duration::ZERO),
+            DeliveryRetryBatch::route(NOW_MS, 100, true),
+            Some(true),
+        )
+        .await;
+    assert_eq!(submitted_at(&submits).len(), 1);
+    assert_eq!(report.attempted, 1);
+    assert_eq!(report.deferred, 1);
+    assert_eq!(report.mailbox_acknowledged, 0);
+    assert_eq!(report.mailbox_failed, 0);
     endpoint.close().await;
 }

@@ -14,13 +14,13 @@
 
 .hub-look-pixel-light {
   /* --mention-bg, --mention-bar (amber-500) */
-  --pixel-mention-bg: #fff3cf;
-  --pixel-mention-bar: #eba21c;
+  --pixel-mention-bg: var(--hub-paint-skins-message-body-25);
+  --pixel-mention-bar: var(--hub-paint-skins-message-body-26);
 }
 
 .hub-look-pixel-dark {
-  --pixel-mention-bg: rgba(235, 162, 28, 0.14);
-  --pixel-mention-bar: #eba21c;
+  --pixel-mention-bg: var(--hub-paint-skins-message-body-27);
+  --pixel-mention-bar: var(--hub-paint-skins-message-body-26);
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -54,18 +54,14 @@
   /* .mention: 5 px, 4 px padding, neon on 12 % neon; .msg__line code: 5 px on 9 % of the ink */
   --msg-mention-radius: 5px;
   --msg-code-radius: 5px;
-  --msg-code-bg: rgba(150, 180, 255, 0.09);
+  --msg-code-bg: var(--hub-paint-skins-message-body-28);
   --msg-code-edge: none;
   --msg-block-radius: var(--hub-radius-lg);
   --msg-block-bg: var(--hub-surface-sunken);
   --msg-quote-bar: var(--hub-accent);
   --msg-spoiler-radius: 3px;
-  --msg-spoiler-cover: repeating-linear-gradient(
-    0deg,
-    rgba(150, 180, 255, 0.22) 0 1px,
-    rgba(150, 180, 255, 0.07) 1px 3px
-  );
-  --msg-spoiler-edge: inset 0 0 0 1px rgba(69, 227, 255, 0.38);
+  --msg-spoiler-cover: var(--hub-paint-skins-message-body-29);
+  --msg-spoiler-edge: var(--hub-paint-skins-message-body-30);
   --msg-card-radius: var(--hub-radius-lg);
   --msg-embed-radius: var(--hub-radius-lg);
   --msg-reply-radius: 8px;
@@ -74,7 +70,7 @@
 
   .hub-scope-messages-invite.hub-part-icon,
   .hub-scope-link-embed.hub-part-play-icon {
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+    box-shadow: var(--hub-shadow-skins-message-body-1);
   }
 
   /* Names are coloured by person here (as a group's header is): so is the name in a quote. */
@@ -121,8 +117,8 @@
   --msg-quote-bar: var(--hub-line-accent);
   --msg-quote-radius: 2px;
   --msg-spoiler-radius: var(--hub-radius-pill);
-  --msg-spoiler-cover: rgba(255, 255, 255, 0.22);
-  --msg-spoiler-edge: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+  --msg-spoiler-cover: var(--hub-paint-skins-message-body-31);
+  --msg-spoiler-edge: var(--hub-paint-skins-message-body-32);
   --msg-card-radius: var(--hub-radius-xl);
   --msg-embed-radius: var(--hub-radius-xl);
   --msg-reply-radius: 10px;
@@ -137,7 +133,7 @@
 
   /* The cover is frosted glass over the words it hides. */
   .hub-scope-message-markup.hub-part-spoiler[data-state="hidden"] {
-    backdrop-filter: blur(7px) saturate(1.3);
+    backdrop-filter: var(--hub-material-skins-message-body-2);
   }
 }
 
@@ -179,8 +175,7 @@
   .hub-scope-link-embed[data-player-card] {
     outline: none;
     box-shadow:
-      inset 0 0 0 var(--hub-px) var(--hub-line-strong),
-      0 var(--hub-px) 0 0 var(--hub-line-strong);
+      var(--hub-shadow-skins-message-body-3);
   }
 
   .hub-scope-link-embed.hub-part-image-button {
@@ -203,9 +198,9 @@
 .hub-exp-relay {
   /* .mention: lime at 12 %, lime type, 600; square */
   --msg-mention-radius: 0;
-  --msg-mention-bg: rgba(212, 255, 0, 0.12);
+  --msg-mention-bg: var(--hub-paint-skins-message-body-33);
   --msg-mention-ink: var(--hub-accent);
-  --msg-mention-self-bg: rgba(212, 255, 0, 0.12);
+  --msg-mention-self-bg: var(--hub-paint-skins-message-body-33);
   --msg-mention-self-ink: var(--hub-accent);
   --msg-code-radius: 0;
   --msg-code-bg: var(--hub-surface-sunken);
@@ -230,12 +225,7 @@
   --msg-play-bg: transparent;
   --msg-play-ink: var(--hub-accent);
   /* .grp.is-mention: lime fading out over the row, and a 2 px lime bar */
-  --msg-row-mention-bg: linear-gradient(
-    90deg,
-    rgba(212, 255, 0, 0.075),
-    rgba(212, 255, 0, 0.015) 70%,
-    rgba(212, 255, 0, 0)
-  );
+  --msg-row-mention-bg: var(--hub-paint-skins-message-body-34);
   --msg-row-mention-bar: var(--hub-accent);
   --msg-row-mention-bar-width: 2px;
 
@@ -280,7 +270,7 @@
   }
 
   .hub-scope-link-embed.hub-part-play-icon {
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--relay-line-lime, var(--hub-line-accent));
+    box-shadow: var(--hub-shadow-skins-message-body-4);
   }
 
   /* Names are coloured by person here (as a group's header is): so is the name in a quote. */

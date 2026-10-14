@@ -223,6 +223,46 @@ impl EndpointConfig {
     }
 }
 
+/// Waits until `endpoint`, bound in `mode`, has a route a code or ticket
+/// naming it can carry for a peer to dial back. From another network that is
+/// a connected home relay, waited for at most `relay_wait` on iroh's
+/// home-relay status ([`Endpoint::online`]): iroh picks the home relay in its
+/// first network report after the bind and only then connects, so an address
+/// read straight after a bind names none. Without one a
+/// [`EndpointMode::Public`] endpoint still has its direct addresses, which a
+/// peer on the same network dials; a [`EndpointMode::LocalOnly`] one uses no
+/// relay and is not waited for; a [`EndpointMode::RelayOnly`] one has
+/// nothing a code could name and gets [`EndpointNotReachable`], as does any
+/// endpoint without a direct address.
+pub async fn wait_until_reachable(
+    endpoint: &Endpoint,
+    mode: EndpointMode,
+    relay_wait: Duration,
+) -> Result<(), EndpointNotReachable> {
+    let relay_connected = match mode {
+        EndpointMode::Public | EndpointMode::RelayOnly => {
+            tokio::time::timeout(relay_wait, endpoint.online())
+                .await
+                .is_ok()
+        }
+        EndpointMode::LocalOnly => false,
+    };
+    let direct = mode != EndpointMode::RelayOnly && endpoint.addr().ip_addrs().next().is_some();
+    if relay_connected || direct {
+        Ok(())
+    } else {
+        Err(EndpointNotReachable)
+    }
+}
+
+/// [`wait_until_reachable`] found no route a peer could dial the endpoint
+/// by: its home relay did not connect in time and it has no direct address
+/// to fall back on. The network may simply not be up yet; asking again
+/// later, with the same or a new endpoint, can succeed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the endpoint has no route a peer could dial yet")]
+pub struct EndpointNotReachable;
+
 /// How the public modes find a peer that a dial names by its endpoint id
 /// alone, and publish where this endpoint is: on the operator's services
 /// and nowhere else. What `presets::N0` adds over `presets::Minimal`, n0's
@@ -487,6 +527,86 @@ mod tests {
         }));
         assert_eq!(endpoint.addr().relay_urls().count(), 0);
         assert!(endpoint.home_relay_status().get().is_empty());
+        // Its loopback address is its route: no relay is waited for.
+        assert_eq!(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                wait_until_reachable(&endpoint, EndpointMode::LocalOnly, Duration::from_secs(60)),
+            )
+            .await,
+            Ok(Ok(()))
+        );
+        endpoint.close().await;
+    }
+
+    /// A relay URL nothing serves: a loopback port no socket holds right now.
+    fn unserved_relay() -> RelayChoice {
+        let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        custom_choice(&format!("https://127.0.0.1:{port}"))
+    }
+
+    /// Swarm chaos run 2026-10-14 (`hub_app`'s pairing start): a relay-only
+    /// endpoint has no route until a home relay connects. While its only
+    /// relay is one nothing serves it stays unreachable whatever the wait;
+    /// once a relay it can reach joins its relay map, iroh makes that one
+    /// its home relay and the wait ends as it connects.
+    #[tokio::test]
+    async fn a_relay_only_endpoint_is_reachable_once_its_home_relay_connects() {
+        let (map, url, server) = iroh::test_utils::run_relay_server()
+            .await
+            .expect("start a local test relay");
+        let endpoint =
+            EndpointConfig::new(SecretKey::from_bytes(&[0x48; 32]), EndpointMode::RelayOnly)
+                .relays(unserved_relay())
+                .insecure_test_relays()
+                .test_pkarr_relays(Vec::new())
+                .bind()
+                .await
+                .unwrap();
+        assert_eq!(
+            wait_until_reachable(
+                &endpoint,
+                EndpointMode::RelayOnly,
+                Duration::from_millis(300)
+            )
+            .await,
+            Err(EndpointNotReachable)
+        );
+        assert_eq!(endpoint.addr().relay_urls().count(), 0);
+
+        endpoint
+            .insert_relay(url.clone(), map.get(&url).expect("the test relay's config"))
+            .await;
+        wait_until_reachable(&endpoint, EndpointMode::RelayOnly, Duration::from_secs(30))
+            .await
+            .expect("the reachable relay becomes the home relay in time");
+        assert!(endpoint.addr().relay_urls().any(|relay| relay == &url));
+        endpoint.close().await;
+        server.shutdown().await.expect("stop the test relay");
+    }
+
+    /// A public endpoint whose relays nothing serves still has its direct
+    /// addresses, which a peer on the same network dials: its wait for the
+    /// home relay ends without one, and it is reachable.
+    #[tokio::test]
+    async fn a_public_endpoint_without_a_home_relay_is_reachable_by_its_direct_addresses() {
+        let endpoint =
+            EndpointConfig::new(SecretKey::from_bytes(&[0x49; 32]), EndpointMode::Public)
+                .relays(unserved_relay())
+                .test_pkarr_relays(Vec::new())
+                .bind()
+                .await
+                .unwrap();
+        assert_eq!(
+            wait_until_reachable(&endpoint, EndpointMode::Public, Duration::from_millis(300)).await,
+            Ok(())
+        );
+        assert_eq!(endpoint.addr().relay_urls().count(), 0);
+        assert!(endpoint.addr().ip_addrs().next().is_some());
         endpoint.close().await;
     }
 

@@ -43,7 +43,7 @@
 
 .hub-scope-emoji-glyph.hub-part-swatch {
   border-radius: 0.15em;
-  box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+  box-shadow: var(--hub-shadow-features-composer-extras-1);
 }
 
 .hub-scope-emoji-glyph.hub-part-root:is([data-state="idle"], [data-state="loading"])::before {

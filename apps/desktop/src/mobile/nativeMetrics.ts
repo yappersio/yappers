@@ -40,6 +40,12 @@ export function setMobileLandscape(active: boolean): void {
   (window as MobileWindow).HubMobile?.landscape?.(active);
 }
 
+/** Explicit names are the native bridge's token contract, including landscape side insets. */
+const SAFE_INSET_TOKENS = {
+  top: "--hub-mobile-safe-top", bottom: "--hub-mobile-safe-bottom",
+  left: "--hub-mobile-safe-left", right: "--hub-mobile-safe-right",
+} as const;
+
 export function installMobileNativeMetrics(): () => void {
   const stopFocus = installMobileFocusFollow();
   const root = document.documentElement;
@@ -52,7 +58,7 @@ export function installMobileNativeMetrics(): () => void {
       const insets = native ? JSON.parse(native.insets()) as Record<string, number> : {};
       for (const side of ["top", "bottom", "left", "right"] as const) {
         const value = insets[side];
-        if (Number.isFinite(value) && value >= 0 && value < 1000) root.style.setProperty(`--hub-mobile-safe-${side}`, `${value}px`);
+        if (Number.isFinite(value) && value >= 0 && value < 1000) root.style.setProperty(SAFE_INSET_TOKENS[side], `${value}px`);
       }
       if (Number.isFinite(insets.fontScale) && insets.fontScale! >= .5 && insets.fontScale! <= 3) {
         const scale = String(insets.fontScale);

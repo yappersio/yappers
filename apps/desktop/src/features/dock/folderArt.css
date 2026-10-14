@@ -8,21 +8,21 @@
   /* An open folder's backdrop: the folder's colour behind its tiles, no outline (see
      SwitcherFolderFrames.tsx). It stands behind the items; each look sets its pad and shape. */
   .hub-scope-switcher.hub-part-root:has(.hub-scope-switcher-folder-frame) { isolation: isolate; }
-  .hub-scope-switcher-folder-frame.hub-part-root { z-index: -1; }
+  .hub-scope-switcher-folder-frame.hub-part-root { z-index: var(--hub-layer-local-behind); }
   .hub-scope-switcher-folder-frame.hub-part-frame {
     --_frame-pad: 4px;
     position: absolute;
     box-sizing: content-box;
     margin: calc(-1 * var(--_frame-pad));
     padding: var(--_frame-pad);
-    border-radius: calc(var(--_tile-radius, 12px) + var(--_frame-pad));
-    background: hsl(var(--folder-hue, 210) 55% 55% / 0.2);
+    border-radius: calc(var(--_tile-radius, var(--hub-radius-fixed-12)) + var(--_frame-pad));
+    background: var(--hub-paint-features-dock-folder-art-1);
     pointer-events: none;
     transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
   }
   /* A closed folder: its colour under a 2 x 2 grid of its first Spaces (Discord's convention). */
   .hub-scope-folder-art.hub-part-root[data-grid] {
-    background: hsl(var(--folder-hue, 210) 55% 50% / 0.34);
+    background: var(--hub-paint-features-dock-folder-art-2);
   }
   .hub-scope-folder-art.hub-part-grid {
     display: grid;

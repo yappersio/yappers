@@ -1,0 +1,28 @@
+/* Scoped recipes consumed by styles/skins/people-home.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+.hub-exp-night {
+  .hub-scope-home-panel.hub-part-root {
+    --hub-shadow-skins-people-home-1: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  }
+
+  .hub-scope-person-row.hub-part-highlight {
+    --hub-shadow-skins-people-home-2: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  }
+}
+.hub-exp-horizon {
+  .hub-scope-home-panel.hub-part-root {
+    --hub-shadow-skins-people-home-3: var(--hub-rim),
+      inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  }
+}
+.hub-exp-pixel {
+  .hub-scope-home-panel.hub-part-root {
+    --hub-shadow-skins-people-home-4: inset 0 0 0 var(--hub-px) var(--hub-line-strong),
+      0 calc(var(--hub-px) * 2) 0 0 var(--hub-line-strong);
+  }
+}
+.hub-exp-relay {
+
+  .hub-scope-person-row.hub-part-highlight {
+    --hub-shadow-skins-people-home-2: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  }
+}

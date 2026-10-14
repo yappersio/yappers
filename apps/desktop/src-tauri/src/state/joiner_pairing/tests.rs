@@ -15,6 +15,34 @@ use super::{DesktopState, JoinerPairingAction, JoinerPairingAttemptError, Starte
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[tokio::test]
+async fn pairing_start_reservations_capture_the_saved_custom_relays() {
+    for recovery in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let expected = if recovery {
+            Some(seed_attempt(directory.path(), 188, true, true, false).await)
+        } else {
+            None
+        };
+        let url = "https://relay.example.org/";
+        std::fs::write(
+            directory.path().join("relay-settings.json"),
+            serde_json::to_vec(&serde_json::json!({"choice": "custom", "urls": [url]})).unwrap(),
+        )
+        .unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let (attempt_id, _, relays) = match expected {
+            Some(session) => state.reserve_recovery_pairing_start(session).await.unwrap(),
+            None => state.reserve_fresh_pairing_start().await.unwrap(),
+        };
+        assert_eq!(
+            relays,
+            hub_net::RelayChoice::Custom(hub_net::CustomRelays::parse(&[url]).unwrap())
+        );
+        state.restore_after_start_failure(attempt_id).await;
+    }
+}
+
+#[tokio::test]
 #[ignore = "creates an owned encrypted fixture for the native pairing UI harness"]
 async fn write_native_orphan_fixture() {
     let directory = std::path::PathBuf::from(
@@ -398,5 +426,27 @@ fn a_device_limit_refusal_fails_with_its_own_reason() {
     assert_eq!(
         serde_json::to_value(error.failure()).unwrap(),
         serde_json::json!("device_limit")
+    );
+}
+
+/// Swarm chaos run 2026-10-14: a start whose network had no route for the
+/// code yet fails with its own retryable code, which the app words as
+/// "waiting for the network", and every other start failure with the
+/// generic one -- an unreachable network is never an invalid code.
+#[test]
+fn a_start_without_a_network_route_fails_as_not_ready() {
+    let code = |error: &hub_app::DevicePairingError| {
+        let command = crate::commands::CommandError::from(super::pairing_start_error(error));
+        serde_json::to_value(command).unwrap()["code"].clone()
+    };
+    assert_eq!(
+        code(&hub_app::DevicePairingError::NetworkNotReady),
+        serde_json::json!("pairing_network_not_ready")
+    );
+    assert_eq!(
+        code(&hub_app::DevicePairingError::PairingCode(
+            hub_core::pairing_code::PairingCodeError::InvalidPayload
+        )),
+        serde_json::json!("pairing_start_failed")
     );
 }

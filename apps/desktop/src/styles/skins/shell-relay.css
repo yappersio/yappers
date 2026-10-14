@@ -595,7 +595,7 @@
   position: absolute;
   inset: 0;
   z-index: var(--hub-layer-local-tooltip);
-  box-shadow: inset 0 0 0 2px var(--hub-focus-ring), inset 0 0 0 4px var(--hub-surface-chrome-solid);
+  box-shadow: var(--hub-shadow-skins-shell-relay-1);
   pointer-events: none;
 }
 
@@ -1459,7 +1459,7 @@
   height: 158px;
   margin: 14px 16px 2px;
   background: var(--hub-surface-reading-solid);
-  box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+  box-shadow: var(--hub-shadow-skins-shell-relay-2);
 }
 
 /* Relay needs a 264px track; narrower cards stack the map above the rows. */
@@ -1649,19 +1649,19 @@
    SPEAKING RING, FRAME, TEXTURES, ARRIVAL, EMPTY ART
    ====================================================================== */
 .hub-exp-relay .hub-scope-avatar.hub-part-ring {
-  box-shadow: 0 0 0 var(--hub-voice-speaking-width) var(--hub-voice-speaking), 0 0 10px var(--hub-voice-speaking-glow);
+  box-shadow: var(--hub-shadow-skins-shell-relay-3);
 }
 
 .hub-exp-relay .hub-scope-avatar.hub-part-ring[data-stage] {
   inset: -9px;
-  box-shadow: 0 0 0 var(--hub-voice-speaking-width-stage) var(--hub-voice-speaking), 0 0 28px var(--hub-voice-speaking-glow);
+  box-shadow: var(--hub-shadow-skins-shell-relay-4);
 }
 
 .hub-exp-relay .hub-scope-avatar.hub-part-ring-outer {
   position: absolute;
   inset: -18px;
   z-index: var(--hub-layer-local-raised);
-  box-shadow: 0 0 0 1px var(--hub-voice-speaking);
+  box-shadow: var(--hub-shadow-skins-shell-relay-5);
   opacity: 0;
   pointer-events: none;
 }
@@ -1750,46 +1750,44 @@
 /* ======================================================================
    HOME HERO AND ONBOARDING STAGE (4.6.1)
    ====================================================================== */
-/* The poster (the art, left) and the greeting column beside it, bottom-aligned like a poster's
- * caption block: the avatar, the greeting in condensed caps, the status, Edit profile. */
+/* One poster-backed welcome card: identicon, condensed greeting, status and Edit profile. */
 .hub-exp-relay .hub-scope-home-hero.hub-part-root {
+  --hub-text-primary: var(--hub-home-welcome-ink);
+  --hub-text-secondary: var(--hub-home-welcome-secondary);
+  position: relative;
+  isolation: isolate;
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  align-items: end;
-  gap: var(--hub-space-6);
-  min-height: 0;
-  overflow: visible;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 0;
+  min-height: 128px;
+  overflow: hidden;
   border-radius: 0;
 }
 
 .hub-exp-relay .hub-scope-home-hero.hub-part-art {
-  position: relative;
-  inset: auto;
-  z-index: auto;
-  height: 220px;
+  position: absolute;
+  inset: 0;
+  z-index: var(--hub-layer-local-base);
+  height: 100%;
   overflow: hidden;
   background: var(--relay-black);
-  box-shadow: inset 0 0 0 1px var(--hub-line-default);
+  box-shadow: var(--hub-shadow-skins-shell-relay-6);
 }
 
 .hub-exp-relay .hub-scope-home-hero.hub-part-art::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: var(--relay-scanlines);
-  opacity: 0.3;
+  background: var(--hub-home-welcome-scrim), var(--relay-scanlines);
 }
 
 .hub-exp-relay .hub-scope-home-hero.hub-part-content {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-areas:
-    "avatar"
-    "identity"
-    "actions";
-  align-content: end;
-  justify-items: start;
-  row-gap: var(--hub-space-3);
-  padding: 0 0 var(--hub-space-1);
+  position: relative;
+  z-index: var(--hub-layer-local-raised);
+  align-content: center;
+  justify-items: stretch;
+  padding: var(--hub-space-5);
 }
 
 .hub-exp-relay .hub-scope-home-hero.hub-part-greeting {
@@ -1805,7 +1803,14 @@
 }
 
 .hub-exp-relay .hub-scope-home-hero.hub-part-actions {
-  justify-content: flex-start;
+  justify-content: flex-end;
+}
+.hub-exp-relay .hub-scope-home-hero.hub-part-actions .hub-scope-button.hub-part-root[data-variant="secondary"] {
+  color: var(--hub-home-welcome-ink);
+  background: transparent;
+}
+.hub-exp-relay .hub-scope-home-hero.hub-part-actions .hub-scope-button.hub-part-root[data-variant="secondary"]::before {
+  background: var(--hub-surface-scrim);
 }
 
 @container hub-stage (max-width: 700px) {

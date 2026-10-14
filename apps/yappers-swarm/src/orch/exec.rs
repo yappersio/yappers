@@ -116,6 +116,9 @@ fn transient_before_send(code: &str) -> bool {
     code.contains("network_unavailable")
         || code.contains("unreachable")
         || code.contains("device_unlock")
+        // A joiner's pairing endpoint had no home relay in time; a new start
+        // binds a new one (chaos run 2026-10-14).
+        || code == "pairing_network_not_ready"
         || code == "state_unavailable"
         || code == "bot_offline"
         || code == "scoped_not_member"
@@ -674,7 +677,9 @@ impl Exec {
                     cmd: "start_pairing",
                     args: json!({}),
                     timeout: self.command_timeout(),
-                    retry: Retry::Never,
+                    // A failed start leaves the joiner idle; one refused as
+                    // transient (its network not ready yet) is made again.
+                    retry: Retry::Safe,
                 })
                 .await;
             let code = match code {

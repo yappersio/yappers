@@ -1,0 +1,53 @@
+import postcss from "postcss";
+
+// rgb(var(--pack-channels) / alpha) derives a token, rather than introducing a palette.
+const colour = /#[0-9a-f]{3,8}\b|\brgba?\((?!\s*var\()|\bhsla?\(/i;
+const milliseconds = /\b\d+(?:\.\d+)?ms\b/;
+const keywords = /^(?:none|inherit|initial|unset|revert|revert-layer)$/;
+function tokenValue(value) {
+  let rest = value.trim();
+  let seen = false;
+  while (rest.startsWith("var(--")) {
+    seen = true;
+    let depth = 0, end = -1;
+    for (let index = 3; index < rest.length; index += 1) {
+      if (rest[index] === "(") depth += 1;
+      if (rest[index] === ")" && --depth === 0) { end = index; break; }
+    }
+    if (end < 0) return false;
+    rest = rest.slice(end + 1).trim();
+    if (rest.startsWith(",")) rest = rest.slice(1).trim();
+  }
+  return seen && rest === "";
+}
+
+/** Definitions are not consumers. Restrict authored palette recipes to the contract's owners. */
+function paletteDefinition(file, root, declaration) {
+  if (!declaration.prop.startsWith("--")) return false;
+  if (/^styles\/tokens\/(?:looks\/[^/]+|foundation|semantic|previews)\.css$/.test(file)) return true;
+  const pack = file.match(/^styles\/skins\/shell-(sky|night|lens|horizon|pixel|relay)\.css$/)?.[1];
+  if (!pack || !declaration.prop.startsWith(`--${pack}-`)) return false;
+  const marked = root.nodes.some(node => node.type === "comment" && /PACK TOKENS/i.test(node.text));
+  return marked && declaration.parent.type === "rule" && declaration.parent.parent === root &&
+    declaration.parent.selectors.every(selector => new RegExp(`^\\.hub-look-${pack}-(?:light|dark)$`).test(selector));
+}
+
+/** Parse declarations, rather than matching comments, selectors or pieces of token names. */
+export function inspectStylesheet(file, css) {
+  const root = postcss.parse(css, { from: file }), violations = [], uses = [], definitions = [];
+  root.walkDecls(declaration => {
+    const { prop, value } = declaration, line = declaration.source.start.line;
+    const custom = prop.startsWith("--"), tokenFile = file.startsWith("styles/tokens/");
+    const add = kind => violations.push({ file, line, kind, property: prop, value });
+    if (custom && prop.startsWith("--hub-")) definitions.push(prop);
+    for (const match of value.matchAll(/var\(\s*(--hub-[a-z0-9-]+)/gi)) uses.push({ file, line, token: match[1] });
+    const palette = paletteDefinition(file, root, declaration);
+    if (colour.test(value) && !palette) add("raw-color");
+    if (/^border(?:-[a-z-]+)?-radius$/.test(prop) && /\d+(?:\.\d+)?px\b/.test(value)) add("raw-radius");
+    if (milliseconds.test(value) && !(custom && tokenFile)) add("raw-motion-time");
+    if (prop === "backdrop-filter" && file !== "styles/materials/surfaces.css" && !keywords.test(value) && !tokenValue(value)) add("local-glass-recipe");
+    if (prop === "box-shadow" && !keywords.test(value) && !tokenValue(value)) add("raw-shadow");
+    if (prop === "z-index" && /^-?\d+$/.test(value)) add("raw-z-index");
+  });
+  return { violations, uses, definitions };
+}

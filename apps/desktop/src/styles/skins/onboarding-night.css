@@ -30,7 +30,7 @@
   /* ---- the strip: the ink band with the ring mark ---- */
   .hub-scope-shell.hub-part-window-strip[data-pre-product] {
     background: var(--night-header-bg);
-    box-shadow: inset 0 -1px 0 var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-onboarding-night-1);
   }
 
   /* ---- the panel: ink, radius 14, a hairline edge and a neon line along its top ---- */
@@ -38,8 +38,7 @@
     border-radius: var(--hub-radius-panel);
     background: var(--hub-surface-overlay-solid);
     box-shadow:
-      var(--hub-shadow-dialog),
-      inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+      var(--hub-shadow-skins-onboarding-night-2);
   }
 
   .hub-scope-onboarding-card[data-kind="journey"]::before {
@@ -115,7 +114,7 @@
     inline-size: var(--hub-space-2-5);
     block-size: var(--hub-space-2-5);
     background: var(--night-stop-bg);
-    box-shadow: inset 0 0 0 2px var(--night-line-neutral);
+    box-shadow: var(--hub-shadow-skins-onboarding-night-3);
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step[data-state="done"]
@@ -130,8 +129,7 @@
     block-size: var(--hub-space-3);
     background: var(--night-stop-bg);
     box-shadow:
-      inset 0 0 0 3px var(--night-line),
-      var(--night-stop-active-ring);
+      var(--hub-shadow-skins-onboarding-night-4);
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-label {
@@ -156,9 +154,7 @@
       border-radius: var(--hub-radius-lg);
       background: var(--night-composer-bg);
       box-shadow:
-        inset 0 -1px 0 0 var(--hub-check-border),
-        var(--_edge),
-        var(--night-composer-drop);
+        var(--hub-shadow-skins-onboarding-night-5);
     }
     &:hover {
       --_edge: inset 0 0 0 1px var(--hub-field-border-hover);
@@ -189,19 +185,18 @@
   .hub-scope-onboarding.hub-part-choice {
     border-radius: var(--hub-radius-lg);
     background: var(--hub-surface-sunken);
-    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-onboarding-night-6);
   }
 
   .hub-scope-onboarding.hub-part-choice[data-kind="create"] {
     box-shadow:
-      inset 0 2px 0 var(--night-line),
-      inset 0 0 0 1px var(--hub-line-subtle);
+      var(--hub-shadow-skins-onboarding-night-7);
   }
 
   .hub-scope-onboarding.hub-part-choice-icon {
     border-radius: var(--hub-radius-pill);
     background: var(--night-stop-bg);
-    box-shadow: inset 0 0 0 2px var(--night-line);
+    box-shadow: var(--hub-shadow-skins-onboarding-night-8);
     color: var(--night-line);
   }
 
@@ -216,7 +211,7 @@
   .hub-scope-onboarding.hub-part-word-cell {
     border-radius: var(--hub-radius-md);
     background: var(--night-composer-bg);
-    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-onboarding-night-6);
   }
 
   .hub-scope-onboarding.hub-part-word-index {
@@ -226,7 +221,7 @@
   .hub-scope-onboarding.hub-part-profile-preview {
     border-radius: var(--hub-radius-lg);
     background: var(--hub-surface-sunken);
-    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-onboarding-night-6);
   }
 
   /* ---- the pairing motif: two stations on a neon line, a train light between them ---- */

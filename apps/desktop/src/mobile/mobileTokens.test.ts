@@ -26,6 +26,17 @@ const kitSheets = sheets.filter((url) => url.pathname.includes("/shared/experien
 const nameOf = (url: URL) => url.pathname.split("/src/")[1] ?? url.pathname;
 const read = (url: URL) => readFileSync(url, "utf8");
 
+/** A sheet may import its scoped recipe tokens. Do not admit legacy semantic.css definitions. */
+function sheetGraph(url: URL, seen = new Set<string>()): URL[] {
+  if (seen.has(url.href)) return [];
+  seen.add(url.href);
+  const imports = [...read(url).matchAll(/@import\s+url\(["']([^"']+)["']\)/g)].map(match => new URL(match[1], url));
+  for (const imported of imports) {
+    expect(imported.pathname, "Phone recipe imports must stay in the token contract").toMatch(/\/styles\/tokens\/recipes\//);
+  }
+  return [url, ...imports.flatMap(imported => sheetGraph(imported, seen))];
+}
+
 /** Every `--hub-*` name a stylesheet declares. */
 function declared(css: string): Set<string> {
   return new Set([...css.matchAll(/(--hub-[a-z0-9-]+)\s*:/g)].map((match) => match[1]));
@@ -63,9 +74,9 @@ describe("mobile stylesheets", () => {
     const strays: string[] = [];
     for (const url of sheets) {
       const name = nameOf(url);
-      const css = read(url);
-      const own = declared(css);
-      for (const match of css.matchAll(/var\((--hub-[a-z0-9-]+)/g)) {
+      const graph = sheetGraph(url);
+      const own = new Set(graph.flatMap(sheet => [...declared(read(sheet))]));
+      for (const sheet of graph) for (const match of read(sheet).matchAll(/var\((--hub-[a-z0-9-]+)/g)) {
         const token = match[1];
         if (CONTRACT.has(token) || own.has(token) || token.startsWith("--hub-mobile-")) continue;
         strays.push(`${name}: ${token}`);

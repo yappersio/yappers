@@ -127,8 +127,7 @@
   border-radius: var(--hub-radius-xl);
   background: var(--hub-surface-raised);
   box-shadow:
-    var(--hub-shadow-raised),
-    inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+    var(--hub-shadow-features-home-1);
 }
 
 .hub-scope-home-panel.hub-part-header {

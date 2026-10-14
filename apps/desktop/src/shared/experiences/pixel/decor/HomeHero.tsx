@@ -1,7 +1,5 @@
-// Pixel City's Home hero (design-system 4.5.1 "HomeHero"): a 200 px pixel
-// scene of the Home place across the page (whole device pixels per cell),
-// and your sprite, name and the greeting on a framed plate over it, never
-// set on the art itself.
+// Pixel City's welcome card: a pixel scene behind the sprite and greeting,
+// with a readability scrim and the look's whole-pixel frame.
 
 import type { HomeHeroProps } from "../../../theme/decorSlots";
 import { HubAvatar } from "../../../ui/primitive/HubAvatar";

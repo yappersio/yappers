@@ -38,7 +38,7 @@
   .hub-scope-unread-count.hub-part-root {
     --_fill: var(--hub-accent);
     --_ink: var(--hub-text-on-accent);
-    box-shadow: 0 0 9px color-mix(in srgb, var(--hub-accent) 55%, transparent);
+    box-shadow: var(--hub-shadow-skins-space-manage-1);
     font: 700 11px/1 var(--night-font-sign, var(--hub-font-label));
   }
 
@@ -152,7 +152,7 @@
     --_fill: var(--hub-accent);
     --_ink: var(--hub-text-on-accent);
     /* The look sets every radius to nothing; the count is a circle all the same. */
-    border-radius: 999px;
+    border-radius: var(--hub-radius-fixed-999);
     font: 700 10px/1 var(--hub-font-mono);
   }
 

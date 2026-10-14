@@ -1,0 +1,7 @@
+/* Scoped recipes consumed by styles/features/home.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-scope-home-panel.hub-part-root {
+
+    --hub-shadow-features-home-1: var(--hub-shadow-raised),
+    inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+}

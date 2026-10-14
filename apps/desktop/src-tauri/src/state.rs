@@ -740,6 +740,10 @@ pub enum DesktopStateError {
     PairingInProgress,
     PairingNotActive,
     PairingStart,
+    /// The joining device's new endpoint had no route its pairing code
+    /// could name yet (no home relay connected in time); starting again in
+    /// a moment can succeed.
+    PairingNetworkNotReady,
     PairingRecovery,
     FriendInviteTooLong,
     InvalidFriendInvite,

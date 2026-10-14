@@ -1955,9 +1955,13 @@ async fn queued_pairing_cannot_restart_network_after_shutdown_begins() {
         .unwrap();
     let joiner_directory = tempfile::tempdir().unwrap();
     let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
-    let pending = PendingDevicePairing::start(joiner, EndpointMode::LocalOnly)
-        .await
-        .unwrap();
+    let pending = PendingDevicePairing::start(
+        joiner,
+        EndpointMode::LocalOnly,
+        &hub_net::RelayChoice::Default,
+    )
+    .await
+    .unwrap();
     let pairing_code = pending.pairing_code().to_owned();
 
     let operation = state.operations.lock().await;

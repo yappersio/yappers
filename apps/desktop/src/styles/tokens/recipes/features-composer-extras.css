@@ -1,0 +1,6 @@
+/* Scoped recipes consumed by styles/features/composer-extras.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-scope-emoji-glyph.hub-part-swatch {
+
+    --hub-shadow-features-composer-extras-1: inset 0 0 0 1px var(--hub-line-subtle);
+}

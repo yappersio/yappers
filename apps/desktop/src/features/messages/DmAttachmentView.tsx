@@ -1,4 +1,5 @@
-import { Download, RotateCcw, X } from "lucide-react";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
+import { Download, RotateCcw } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { dmExportAttachment, previewDmAttachment, type DmAttachmentSnapshot } from "../../bridge/dmAttachmentsBridge";
@@ -190,7 +191,7 @@ export function DmAttachmentView({
         <HubIconButton
           label={text.cancelDownload}
           size="md"
-          icon={<X aria-hidden="true" />}
+          icon={<CloseIcon aria-hidden="true" />}
           onClick={() => void cancelDownload()}
         />
       );

@@ -15,16 +15,16 @@
   padding: var(--hub-space-2) var(--hub-space-1) var(--hub-space-1-5);
   color: var(--hub-text-primary);
   background: var(--hub-surface-sunken);
-  box-shadow: inset 0 0 0 var(--hub-px, 2px) var(--hub-line-subtle);
+  box-shadow: var(--hub-shadow-skins-pixel-buildings-1);
   cursor: pointer;
 }
 
 .hub-scope-pixel-building-picker.hub-part-option:hover {
-  box-shadow: inset 0 0 0 var(--hub-px, 2px) var(--hub-line-strong);
+  box-shadow: var(--hub-shadow-skins-pixel-buildings-2);
 }
 
 .hub-scope-pixel-building-picker.hub-part-option[data-checked] {
-  box-shadow: inset 0 0 0 var(--hub-px, 2px) var(--hub-accent);
+  box-shadow: var(--hub-shadow-skins-pixel-buildings-3);
 }
 
 .hub-scope-pixel-building-picker.hub-part-option:has(.hub-part-input:focus-visible) {
@@ -46,7 +46,7 @@
   place-items: end center;
   block-size: 56px;
   inline-size: 100%;
-  background: linear-gradient(to bottom, var(--pixel-stage-1, #8fc0ea), var(--pixel-stage-3, #b8d7f3));
+  background: var(--hub-paint-skins-pixel-buildings-35);
 }
 
 .hub-scope-pixel-building-picker.hub-part-art .hub-scope-pixel-sprite {

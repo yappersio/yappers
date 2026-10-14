@@ -1,3 +1,4 @@
+@import url("../tokens/recipes/skins-shell-lens.css") layer(hub.tokens);
 /*
  * P2-lens import manifest (design-system 2.5): the Aperture shell skin.
  * The package has no pre-existing stylesheets.

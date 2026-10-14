@@ -236,12 +236,12 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
 }
 
 .hub-scope-lock.hub-part-ring {
-  animation: hub-lock-rise var(--hub-motion-enter, 200ms) var(--hub-ease-standard, ease-out) both;
+  animation: hub-lock-rise var(--hub-motion-enter, var(--hub-motion-fixed-200)) var(--hub-ease-standard, ease-out) both;
 }
 
 /* The card settles in the same way when the lock arrives. */
 .hub-scope-lock.hub-part-root > .hub-scope-onboarding-card.hub-part-root {
-  animation: hub-lock-rise var(--hub-motion-enter, 200ms) var(--hub-ease-standard, ease-out) both;
+  animation: hub-lock-rise var(--hub-motion-enter, var(--hub-motion-fixed-200)) var(--hub-ease-standard, ease-out) both;
 }
 
 :root[data-hub-motion="reduced"] .hub-scope-lock {

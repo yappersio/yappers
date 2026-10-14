@@ -336,10 +336,10 @@
     inline-size: auto;
     block-size: 16px;
     padding: 0 4px;
-    border-radius: 8px;
+    border-radius: var(--hub-radius-fixed-8);
     color: var(--hub-badge-attention-fg);
     background: var(--hub-badge-attention-bg);
-    box-shadow: 0 0 0 2px var(--hub-bg-window);
+    box-shadow: var(--hub-shadow-skins-shell-lens-1);
     font: 700 10px/16px var(--hub-font-ui);
     text-align: center;
   }
@@ -357,10 +357,10 @@
     height: 30px;
     padding: 0 5px 0 11px;
     border: 0;
-    border-radius: 9px;
+    border-radius: var(--hub-radius-fixed-9);
     color: var(--hub-text-tertiary);
     background: var(--lens-search-bg);
-    box-shadow: 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+    box-shadow: var(--hub-shadow-skins-shell-lens-2);
     font: 400 13px/1 var(--hub-font-ui);
   }
 
@@ -386,7 +386,7 @@
     height: 18px;
     padding: 0 6px;
     border: 0;
-    border-radius: 5px;
+    border-radius: var(--hub-radius-fixed-5);
     color: var(--hub-kbd-fg);
     background: var(--hub-kbd-bg);
     box-shadow: var(--hub-kbd-edge);
@@ -625,10 +625,10 @@
     min-width: 16px;
     height: 16px;
     padding: 0 4px;
-    border-radius: 8px;
+    border-radius: var(--hub-radius-fixed-8);
     color: var(--hub-badge-attention-fg);
     background: var(--hub-badge-attention-bg);
-    box-shadow: 0 0 0 2px var(--hub-bg-window);
+    box-shadow: var(--hub-shadow-skins-shell-lens-1);
     font: 700 10px/16px var(--hub-font-ui);
     text-align: center;
   }
@@ -640,7 +640,7 @@
     height: 10px;
     border-radius: 50%;
     background: var(--hub-badge-dot);
-    box-shadow: 0 0 0 2px var(--hub-bg-window);
+    box-shadow: var(--hub-shadow-skins-shell-lens-1);
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-voice {
@@ -651,7 +651,7 @@
     height: 9px;
     border-radius: 50%;
     background: var(--hub-presence-online);
-    box-shadow: 0 0 0 2px var(--hub-bg-window);
+    box-shadow: var(--hub-shadow-skins-shell-lens-1);
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-sync-ring {
@@ -845,7 +845,7 @@
   }
 
   [data-layout="lens"] .hub-scope-identity-strip.hub-part-presence {
-    box-shadow: 0 0 0 2px var(--hub-bg-window);
+    box-shadow: var(--hub-shadow-skins-shell-lens-1);
   }
 
   /* ---------------------------------------------------------------------------------------- */
@@ -862,7 +862,7 @@
     content: "";
     position: absolute;
     inset: 1.5px;
-    z-index: 0;
+    z-index: var(--hub-layer-local-base);
     border-radius: 50%;
     background: var(--lens-glass-hi);
     box-shadow: var(--lens-glass-hi-rim);
@@ -1052,7 +1052,7 @@
     height: 30px;
     margin-inline-start: auto;
     padding: 0 12px 0 10px;
-    border-radius: 15px;
+    border-radius: var(--hub-radius-fixed-15);
     color: var(--hub-text-secondary);
     font: 600 12px var(--hub-font-ui);
     white-space: nowrap;
@@ -1300,7 +1300,7 @@
     gap: 10px;
     height: 40px;
     padding: 0 16px 0 11px;
-    border-radius: 20px;
+    border-radius: var(--hub-radius-fixed-20);
     color: var(--hub-text-primary);
     background: var(--lens-caption-bg);
     box-shadow: var(--hub-shadow-float);
@@ -1469,7 +1469,7 @@
       forced-color-adjust: none;
       color: HighlightText;
       background: Highlight;
-      box-shadow: 0 0 0 1px Canvas;
+      box-shadow: var(--hub-shadow-skins-shell-lens-3);
     }
 
     .hub-scope-avatar.hub-part-ring,

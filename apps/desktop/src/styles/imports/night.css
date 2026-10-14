@@ -1,3 +1,4 @@
+@import url("../tokens/recipes/skins-shell-night.css") layer(hub.tokens);
 /*
  * P2-night import manifest (design-system 2.5): the Night Transit shell skin.
  * The package has no pre-existing stylesheets.

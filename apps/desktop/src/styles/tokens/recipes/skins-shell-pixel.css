@@ -1,0 +1,189 @@
+/* Scoped recipes consumed by styles/skins/shell-pixel.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-wordmark[aria-current="page"] .hub-part-sign {
+
+    --hub-shadow-skins-shell-pixel-1: 0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc);
+}
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-root {
+
+    --hub-shadow-skins-shell-pixel-2: 0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc),
+    var(--pixel-shelf);
+}
+
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
+
+    --hub-shadow-skins-shell-pixel-1: 0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc);
+}
+
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-entry[data-destination="activity"] .hub-part-badge .hub-scope-badge.hub-part-root {
+
+    --hub-shadow-skins-shell-pixel-3: 0 0 0 var(--hub-px) var(--pixel-cream);
+}
+
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item[aria-current="page"] .hub-part-label {
+
+    --hub-shadow-skins-shell-pixel-1: 0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc);
+}
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-badge[data-kind="count"] {
+
+    --hub-shadow-skins-shell-pixel-1: 0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc);
+}
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-voice {
+
+    --hub-shadow-skins-shell-pixel-1: 0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc);
+}
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill.hub-part-root {
+
+    --hub-shadow-skins-shell-pixel-2: 0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc),
+    var(--pixel-shelf);
+}
+
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill .hub-scope-kbd.hub-part-root {
+
+    --hub-shadow-skins-shell-pixel-4: 0 -1px 0 var(--pixel-ink-100), 0 var(--hub-px) 0 var(--pixel-ink-200);
+}
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-presence {
+
+    --hub-shadow-skins-shell-pixel-5: 0 calc(-1 * var(--hub-px)) 0 var(--hub-surface-sunken),
+    0 var(--hub-px) 0 var(--hub-surface-sunken),
+    calc(-1 * var(--hub-px)) 0 0 var(--hub-surface-sunken),
+    var(--hub-px) 0 0 var(--hub-surface-sunken);
+}
+
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-actions .hub-scope-icon-button.hub-part-root:hover {
+
+    --hub-shadow-skins-shell-pixel-1: 0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc);
+}
+.hub-exp-pixel .hub-scope-space-header.hub-part-plate {
+
+    --hub-shadow-skins-shell-pixel-6: 0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+    0 var(--hub-px) 0 var(--_fc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+    var(--hub-px) 0 0 var(--_fc),
+    var(--pixel-shelf);
+}
+.hub-exp-pixel .hub-scope-space-header.hub-part-sign {
+
+    --hub-shadow-skins-shell-pixel-1: 0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc);
+}
+
+.hub-exp-pixel .hub-scope-channel-start.hub-part-art {
+
+    --hub-shadow-skins-shell-pixel-7: 0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+    0 var(--hub-px) 0 var(--_fc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+    var(--hub-px) 0 0 var(--_fc),
+    var(--pixel-shelf-start);
+}
+
+.hub-exp-pixel .hub-scope-avatar.hub-part-ring[data-state="on"] {
+
+    --hub-shadow-skins-shell-pixel-8: 0 calc(-1 * var(--hub-px)) 0 var(--_g),
+    0 var(--hub-px) 0 var(--_g),
+    calc(-1 * var(--hub-px)) 0 0 var(--_g),
+    var(--hub-px) 0 0 var(--_g),
+    calc(-1 * var(--hub-px)) calc(-1 * var(--hub-px)) 0 var(--_r),
+    var(--hub-px) calc(-1 * var(--hub-px)) 0 var(--_r),
+    calc(-1 * var(--hub-px)) var(--hub-px) 0 var(--_r),
+    var(--hub-px) var(--hub-px) 0 var(--_r),
+    0 calc(-2 * var(--hub-px)) 0 var(--_r),
+    0 calc(2 * var(--hub-px)) 0 var(--_r),
+    calc(-2 * var(--hub-px)) 0 0 var(--_r),
+    calc(2 * var(--hub-px)) 0 0 var(--_r);
+}
+
+.hub-exp-pixel .hub-scope-avatar.hub-part-ring[data-stage][data-state="on"] {
+
+    --hub-shadow-skins-shell-pixel-9: 0 calc(-2 * var(--hub-px)) 0 var(--_g),
+    0 calc(2 * var(--hub-px)) 0 var(--_g),
+    calc(-2 * var(--hub-px)) 0 0 var(--_g),
+    calc(2 * var(--hub-px)) 0 0 var(--_g),
+    calc(-2 * var(--hub-px)) calc(-2 * var(--hub-px)) 0 var(--_r),
+    calc(2 * var(--hub-px)) calc(-2 * var(--hub-px)) 0 var(--_r),
+    calc(-2 * var(--hub-px)) calc(2 * var(--hub-px)) 0 var(--_r),
+    calc(2 * var(--hub-px)) calc(2 * var(--hub-px)) 0 var(--_r),
+    0 calc(-4 * var(--hub-px)) 0 var(--_r),
+    0 calc(4 * var(--hub-px)) 0 var(--_r),
+    calc(-4 * var(--hub-px)) 0 0 var(--_r),
+    calc(4 * var(--hub-px)) 0 0 var(--_r);
+}
+
+.hub-exp-pixel .hub-scope-avatar.hub-part-ring-outer[data-state="on"] {
+
+    --hub-shadow-skins-shell-pixel-10: calc(-4 * var(--hub-px)) calc(-4 * var(--hub-px)) 0 var(--_r),
+    calc(4 * var(--hub-px)) calc(-4 * var(--hub-px)) 0 var(--_r),
+    calc(-4 * var(--hub-px)) calc(4 * var(--hub-px)) 0 var(--_r),
+    calc(4 * var(--hub-px)) calc(4 * var(--hub-px)) 0 var(--_r),
+    0 calc(-6 * var(--hub-px)) 0 var(--_r),
+    0 calc(6 * var(--hub-px)) 0 var(--_r),
+    calc(-6 * var(--hub-px)) 0 0 var(--_r),
+    calc(6 * var(--hub-px)) 0 0 var(--_r);
+}
+.hub-exp-pixel .hub-scope-frame.hub-part-root[data-frame="pixel"] {
+
+    --hub-shadow-skins-shell-pixel-6: 0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+    0 var(--hub-px) 0 var(--_fc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+    var(--hub-px) 0 0 var(--_fc),
+    var(--pixel-shelf);
+}
+
+.hub-exp-pixel .hub-scope-link-map.hub-part-node[data-kind="self"] > .hub-scope-pixel-sprite {
+
+    --hub-shadow-skins-shell-pixel-11: 0 calc(-1 * var(--hub-px)) 0 var(--hub-text-primary),
+    0 var(--hub-px) 0 var(--hub-text-primary),
+    calc(-1 * var(--hub-px)) 0 0 var(--hub-text-primary),
+    var(--hub-px) 0 0 var(--hub-text-primary);
+}
+.hub-exp-pixel .hub-scope-home-hero.hub-part-content {
+
+    --hub-shadow-skins-shell-pixel-6: 0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+    0 var(--hub-px) 0 var(--_fc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+    var(--hub-px) 0 0 var(--_fc),
+    var(--pixel-shelf);
+}
+
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-card {
+
+    --hub-shadow-skins-shell-pixel-12: 0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+    0 var(--hub-px) 0 var(--_fc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+    var(--hub-px) 0 0 var(--_fc),
+    var(--pixel-card-drop);
+}
+
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-sprite {
+
+    --hub-shadow-skins-shell-pixel-1: 0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc);
+}

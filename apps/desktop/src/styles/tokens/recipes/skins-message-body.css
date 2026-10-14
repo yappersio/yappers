@@ -1,0 +1,28 @@
+/* Scoped recipes consumed by styles/skins/message-body.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-night {
+
+  .hub-scope-messages-invite.hub-part-icon,
+  .hub-scope-link-embed.hub-part-play-icon {
+
+    --hub-shadow-skins-message-body-1: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  }
+}
+
+.hub-exp-pixel {
+
+  .hub-scope-messages-invite.hub-part-root,
+  .hub-scope-link-embed[data-player-card] {
+
+    --hub-shadow-skins-message-body-3: inset 0 0 0 var(--hub-px) var(--hub-line-strong),
+      0 var(--hub-px) 0 0 var(--hub-line-strong);
+  }
+}
+
+.hub-exp-relay {
+
+  .hub-scope-link-embed.hub-part-play-icon {
+
+    --hub-shadow-skins-message-body-4: inset 0 0 0 var(--hub-line-width) var(--relay-line-lime, var(--hub-line-accent));
+  }
+}

@@ -1,0 +1,114 @@
+/* Scoped recipes consumed by styles/skins/shell-night.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
+
+.hub-exp-night .hub-scope-shell .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
+
+    --hub-shadow-skins-shell-night-1: 0 0 0 2px var(--hub-surface-chrome-solid);
+}
+
+.hub-exp-night .hub-scope-switcher.hub-part-item[data-current] {
+
+    --hub-shadow-skins-shell-night-2: inset 0 0 0 1px color-mix(in srgb, var(--night-line) 42%, transparent);
+}
+
+.hub-exp-night .hub-scope-switcher.hub-part-thumb,
+.hub-exp-night .hub-scope-switcher.hub-part-entry[data-kind="space"] .hub-part-thumb {
+
+    --hub-shadow-skins-shell-night-3: 0 0 0 2px var(--hub-surface-chrome-solid),
+    0 0 0 3.5px color-mix(in srgb, var(--night-line) 60%, transparent);
+}
+
+.hub-exp-night .hub-scope-switcher.hub-part-item[data-current] .hub-part-thumb {
+
+    --hub-shadow-skins-shell-night-4: 0 0 0 2px var(--hub-surface-chrome-solid),
+    0 0 0 4px var(--night-line),
+    0 0 16px 3px color-mix(in srgb, var(--night-line) 65%, transparent);
+}
+
+.hub-exp-night .hub-scope-switcher.hub-part-item[data-arriving] .hub-part-thumb {
+
+    --hub-shadow-skins-shell-night-4: 0 0 0 2px var(--hub-surface-chrome-solid),
+    0 0 0 4px var(--night-line),
+    0 0 16px 3px color-mix(in srgb, var(--night-line) 65%, transparent);
+}
+
+.hub-exp-night .hub-scope-night-route.hub-part-seg-train {
+
+    --hub-shadow-skins-shell-night-5: 0 0 6px 1px var(--night-seg-b);
+}
+.hub-exp-night .hub-scope-search-pill.hub-part-root {
+
+    --hub-shadow-skins-shell-night-6: inset 0 0 0 1px var(--hub-line-default);
+}
+
+.hub-exp-night .hub-scope-search-pill.hub-part-root:hover {
+
+    --hub-shadow-skins-shell-night-7: inset 0 0 0 1px var(--hub-line-strong);
+}
+
+.hub-exp-night .hub-scope-shell.hub-part-titlebar .hub-scope-status-pill.hub-part-dot {
+
+    --hub-shadow-skins-shell-night-8: 0 0 0 2px var(--hub-surface-chrome-solid), 0 0 8px var(--_dot, var(--hub-positive));
+}
+
+.hub-exp-night .hub-scope-shell.hub-part-titlebar .hub-scope-status-pill.hub-part-root[data-tone="pending"] .hub-part-dot {
+
+    --hub-shadow-skins-shell-night-9: inset 0 0 0 2px var(--_dot, var(--hub-positive)), 0 0 8px var(--_dot, var(--hub-positive));
+}
+
+.hub-exp-night .hub-scope-space-header.hub-part-code {
+
+    --hub-shadow-skins-shell-night-10: inset 0 0 0 3px var(--night-line),
+    0 0 14px color-mix(in srgb, var(--night-line) 55%, transparent);
+}
+
+.hub-exp-night .hub-scope-space-header.hub-part-online-dot {
+
+    --hub-shadow-skins-shell-night-11: 0 0 6px var(--night-e2ee-ink);
+}
+
+.hub-exp-night .hub-scope-night-lines.hub-part-train {
+
+    --hub-shadow-skins-shell-night-12: 0 6px 12px -2px var(--night-line);
+}
+.hub-exp-night .hub-scope-avatar.hub-part-ring[data-stage] {
+
+    --hub-shadow-skins-shell-night-13: 0 0 0 4px var(--hub-surface-reading-solid),
+    0 0 0 6px var(--hub-voice-speaking, var(--hub-positive));
+}
+
+.hub-exp-night .hub-scope-channel-start .hub-part-stop {
+
+    --hub-shadow-skins-shell-night-14: 0 0 20px var(--night-line);
+}
+
+.hub-exp-night [data-map="night"] .hub-part-pulse {
+
+    --hub-shadow-skins-shell-night-15: 0 0 4px var(--night-line);
+}
+
+.hub-exp-night [data-map="night"] .hub-part-pulse[data-path="relayed"] {
+
+    --hub-shadow-skins-shell-night-16: 0 0 4px var(--hub-link-relay);
+}
+.hub-exp-night .hub-scope-night-service.hub-part-root {
+
+    --hub-shadow-skins-shell-night-17: inset 0 0 0 1px var(--hub-line-subtle);
+}
+
+.hub-exp-night .hub-scope-night-service.hub-part-lamp {
+
+    --hub-shadow-skins-shell-night-18: 0 0 0 3px color-mix(in srgb, var(--_lamp) 16%, transparent), 0 0 10px var(--_lamp);
+}
+
+.hub-exp-night .hub-scope-night-peek.hub-part-root {
+
+    --hub-shadow-skins-shell-night-19: 0 0 0 1px color-mix(in srgb, var(--night-line) 45%, transparent),
+    0 0 30px -6px color-mix(in srgb, var(--night-line) 55%, transparent),
+    var(--night-peek-drop);
+}
+
+.hub-exp-night .hub-scope-night-peek.hub-part-badge {
+
+    --hub-shadow-skins-shell-night-10: inset 0 0 0 3px var(--night-line),
+    0 0 14px color-mix(in srgb, var(--night-line) 55%, transparent);
+}
