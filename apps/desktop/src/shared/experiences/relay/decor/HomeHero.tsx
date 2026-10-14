@@ -1,6 +1,5 @@
-// Relay's Home hero (design-system 4.6.1 "HomeHero"): a 220 px poster panel
-// of the Home place in full colour with static scanlines; your identicon,
-// name and the greeting sit beside the panel as condensed caps, never over art.
+// Relay's welcome card: the Home poster behind the identicon and condensed greeting,
+// with static scanlines and a readability scrim across the same surface.
 
 import type { HomeHeroProps } from "../../../theme/decorSlots";
 import { HubAvatar } from "../../../ui/primitive/HubAvatar";

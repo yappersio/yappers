@@ -48,6 +48,20 @@ export async function checkLook({ browser, url, artifacts, look, locale }) {
     await page.evaluate(()=>Promise.all([document.fonts.load('16px "Monda"',"ÇĞİÖŞÜ çğıöşü"),document.fonts.load('16px "Fira Code"',"ÇĞİÖŞÜ çğıöşü")]));
     assert.equal(await page.evaluate(()=>document.fonts.check('16px "Monda"',"ÇĞİÖŞÜ çğıöşü")&&document.fonts.check('16px "Fira Code"',"ÇĞİÖŞÜ çğıöşü")),true,"Bundled Turkish glyph faces are not ready");
     await page.screenshot({path:path.join(artifacts,`${look}-${locale}-home.png`)});
+    if (look === "relay-dark") {
+      // The poster skin must preserve the shared narrow-stage action wrapping.
+      await page.setViewportSize({width:390,height:844});
+      await page.waitForTimeout(300);
+      const hero = await page.evaluate(() => {
+        const box = part => document.querySelector(`[data-scope="home-hero"][data-part="${part}"]`).getBoundingClientRect().toJSON();
+        return {root:box("root"),identity:box("identity"),name:box("greeting-name"),actions:box("actions")};
+      });
+      assert.ok(hero.identity.width >= hero.name.width, `${locale}: narrow Relay welcome name is squeezed`);
+      assert.ok(hero.actions.left >= hero.root.left && hero.actions.right <= hero.root.right, `${locale}: narrow Relay welcome actions escape the card`);
+      assert.ok(hero.identity.bottom <= hero.actions.top + 1 || hero.identity.right <= hero.actions.left + 1, `${locale}: narrow Relay welcome actions overlap the identity`);
+      await page.screenshot({path:path.join(artifacts,`${look}-${locale}-narrow-home.png`)});
+      await page.setViewportSize({width:1280,height:800});
+    }
     for(const route of ["/people","/messages/classic",dm,"/spaces",channel,"/activity","/settings/profile"]) {
       await navigate(page,route); await assertRoute(page,route); await layout(page,`${look}/${locale}/${route}`);
       assert.equal(page.url(),origin,"Memory navigation must not alter the WebView URL");

@@ -1571,8 +1571,13 @@
    ====================================================================== */
 .hub-exp-pixel .hub-scope-home-hero.hub-part-root {
   position: relative;
-  min-height: 200px;
+  isolation: isolate;
+  display: grid;
+  align-items: center;
+  min-height: 128px;
   overflow: hidden;
+  border: var(--hub-px) solid var(--hub-line-strong);
+  box-shadow: var(--hub-shadow-raised);
 }
 
 .hub-exp-pixel .hub-scope-home-hero.hub-part-art {
@@ -1581,26 +1586,34 @@
   overflow: hidden;
   background: var(--pixel-place) center / cover no-repeat;
 }
-
-/* The plate is cream by day and night: everything on it reads in the plate's ink, so the page's
-   near-white text tokens never land on it (the name, and whatever Home places beside it). */
-.hub-exp-pixel .hub-scope-home-hero.hub-part-content {
-  --_fc: var(--pixel-plate-ink);
-  --hub-text-primary: var(--pixel-plate-ink);
-  --hub-text-body: var(--pixel-plate-ink);
-  --hub-text-secondary: var(--pixel-plate-ink-2);
-  --hub-text-tertiary: var(--pixel-plate-ink-3);
+.hub-exp-pixel .hub-scope-home-hero.hub-part-art::after {
+  content: "";
   position: absolute;
-  inset-inline-start: var(--hub-space-5);
-  inset-block-end: var(--hub-space-5);
-  max-inline-size: calc(100% - 2 * var(--hub-space-5));
+  inset: 0;
+  background: var(--hub-home-welcome-scrim);
+}
+
+/* The sprite and identity share the photo, with light ink over the readability scrim. */
+.hub-exp-pixel .hub-scope-home-hero.hub-part-content {
+  --_fc: var(--hub-home-welcome-ink);
+  --hub-text-primary: var(--hub-home-welcome-ink);
+  --hub-text-body: var(--hub-home-welcome-ink);
+  --hub-text-secondary: var(--hub-home-welcome-secondary);
+  --hub-text-tertiary: var(--hub-home-welcome-secondary);
+  position: relative;
+  z-index: var(--hub-layer-local-raised);
   column-gap: var(--hub-space-3);
   margin: 0;
-  padding: var(--hub-space-2-5) var(--hub-space-4);
-  background: var(--pixel-cream);
-  color: var(--pixel-plate-ink);
-  box-shadow:
-    var(--hub-shadow-skins-shell-pixel-6);
+  padding: var(--hub-space-5);
+  background: transparent;
+  color: var(--hub-home-welcome-ink);
+  box-shadow: none;
+}
+.hub-exp-pixel .hub-scope-home-hero.hub-part-root .hub-scope-home-hero.hub-part-actions .hub-scope-button.hub-part-root[data-variant="secondary"] {
+  color: var(--hub-home-welcome-ink);
+}
+.hub-exp-pixel .hub-scope-home-hero.hub-part-root .hub-scope-home-hero.hub-part-actions .hub-scope-button.hub-part-root[data-variant="secondary"]::before {
+  background: var(--hub-surface-scrim);
 }
 
 .hub-exp-pixel .hub-scope-onboarding-stage.hub-part-place {

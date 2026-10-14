@@ -60,10 +60,12 @@
     :is(.mobile-home-row,.mobile-home-dm,.mobile-home-request,.mobile-home-code) { border-radius: 0; border: var(--hub-px) solid var(--hub-line-strong); box-shadow: var(--hub-shadow-raised); }
     .mobile-shell .hub-scope-spaces-dashboard.hub-part-card { border: var(--hub-px) solid var(--hub-line-strong); border-radius: 0; background: var(--hub-surface-reading-solid); box-shadow: var(--hub-shadow-raised); color: var(--m-card-ink); text-shadow: none; --hub-text-primary:var(--m-card-ink); --hub-text-body:var(--m-card-body); --hub-text-secondary:var(--m-card-secondary); --hub-text-tertiary:var(--m-card-meta); }
     .mobile-shell .hub-scope-spaces-dashboard.hub-part-card .hub-part-banner { display: none; }
-    .mobile-pixel-hero { flex: none; border: var(--hub-px) solid var(--hub-line-strong); box-shadow: var(--hub-shadow-raised); }
-    .mobile-pixel-hero-art { position: relative; block-size: 136px; overflow: hidden; }
+    .mobile-pixel-hero { --hub-text-primary:var(--hub-home-welcome-ink); --hub-text-secondary:var(--hub-home-welcome-secondary); color:var(--hub-home-welcome-ink); position:relative; isolation:isolate; display:grid; align-items:center; min-block-size:144px; overflow:hidden; flex: none; border: var(--hub-px) solid var(--hub-line-strong); box-shadow: var(--hub-shadow-raised); }
+    .mobile-pixel-hero-art { position: absolute; inset:0; block-size:100%; overflow: hidden; }
     .mobile-pixel-hero-art > span { position: absolute; inset: 0; display: block; background-size: cover; background-position: center; }
-    .mobile-pixel-hero-plate { position: relative; padding: 12px; border-block-start: var(--hub-px) solid var(--hub-line-strong); background: var(--hub-surface-reading-solid); }
+    .mobile-pixel-hero-art::after { content:""; position:absolute; inset:0; background:var(--hub-home-welcome-scrim); }
+    .mobile-pixel-hero-plate { position: relative; z-index:var(--hub-layer-local-raised); padding:24px 16px; background:transparent; }
+    .mobile-pixel-hero-plate .hub-scope-icon-button.hub-part-root { color:var(--hub-home-welcome-ink); }
 
     /* The phone's rooftop uses the desktop's pixel grid and plants; its lights are still. */
     .mobile-pixel-voice-room { position: absolute; inset: 0; background: var(--hub-surface-sunken); }

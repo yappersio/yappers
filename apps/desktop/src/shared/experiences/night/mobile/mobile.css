@@ -35,11 +35,13 @@
     .mobile-night-station-window img { inline-size:100%; block-size:100%; object-fit:cover; }
     .mobile-night-station-window b { font:600 14px/20px var(--night-font-sign); }
     .mobile-night-station[data-current] { box-shadow:var(--hub-shadow-shared-experiences-night-mobile-mobile-3); }
-    .mobile-night-hero { position:relative; flex:none; border:1px solid var(--hub-line-strong); border-radius:var(--hub-radius-fixed-10); overflow:hidden; background:var(--hub-surface-chrome-solid); }
-    .mobile-night-hero-art { position:relative; block-size:148px; overflow:hidden; }
+    .mobile-night-hero { --hub-text-primary:var(--hub-home-welcome-ink); color:var(--hub-home-welcome-ink); --hub-text-secondary:var(--hub-home-welcome-secondary); position:relative; isolation:isolate; display:grid; align-items:center; min-block-size:144px; flex:none; border:1px solid var(--hub-line-strong); border-radius:var(--hub-radius-fixed-10); overflow:hidden; background:var(--hub-surface-chrome-solid); }
+    .mobile-night-hero-art { position:absolute; inset:0; block-size:100%; overflow:hidden; }
+    .mobile-night-hero-art::after { content:""; position:absolute; inset:0; background:var(--hub-home-welcome-scrim); }
     .mobile-night-hero-art canvas { inline-size:100%; block-size:100%; object-fit:cover; object-position:center 60%; }
     .mobile-night-hero-light { inset-block-start:28px; inset-inline-end:24px; }
-    .mobile-night-platform-sign { position:relative; padding:14px 12px; border-block-start:2px solid var(--hub-accent); background:var(--hub-surface-chrome-solid); }
+    .mobile-night-platform-sign { position:relative; z-index:var(--hub-layer-local-raised); padding:24px 16px; background:transparent; }
+    .mobile-night-platform-sign .hub-scope-icon-button.hub-part-root { color:var(--hub-home-welcome-ink); }
     .mobile-night-platform-sign h1 { font:600 26px/30px var(--night-font-sign); font-stretch:75%; }
     .mobile-night-platform-sign .mobile-home-caption { font-family:var(--night-font-sign); font-stretch:75%; letter-spacing:.06em; text-transform:uppercase; }
     .mobile-home-section h2 { font-family:var(--night-font-sign); font-stretch:75%; text-transform:uppercase; letter-spacing:.04em; }

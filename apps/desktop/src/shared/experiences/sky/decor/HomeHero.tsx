@@ -1,7 +1,5 @@
-// Open Sky's Home hero (design-system 4.1.1): a wide window onto your Home
-// place (100 % x 220, radius 22, the fisheye highlight and rim of the place
-// windows), its view panning over 60 s (ambient), and on the paper below it
-// your avatar, your name and the route's actions -- never over the art.
+// Open Sky's welcome card: the Home place behind the avatar, greeting and actions,
+// with a readability scrim and the place window's glass rim. The view pans at idle.
 // The static frame shows the pan at its start.
 
 import { useCallback, useRef } from "react";

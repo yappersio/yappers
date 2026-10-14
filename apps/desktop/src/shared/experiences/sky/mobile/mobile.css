@@ -35,12 +35,13 @@
     .mobile-dm-list > ul { border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-fixed-22); overflow:hidden; background:var(--mobile-sky-paper); box-shadow:var(--sky-shadow-glass); }
     .mobile-dm-surface { background:transparent; }
     .mobile-shell .hub-scope-empty-state.hub-part-root { padding:16px; border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-fixed-22); background:var(--hub-surface-reading-solid); }
-    .mobile-sky-hero { display:grid; flex:none; gap:10px; }
-    .mobile-sky-hero-window { position:relative; block-size:176px; border-radius:var(--hub-radius-fixed-22); overflow:hidden; box-shadow:var(--sky-window-ring); }
+    .mobile-sky-hero { --hub-text-primary:var(--hub-home-welcome-ink); color:var(--hub-home-welcome-ink); --hub-text-secondary:var(--hub-home-welcome-secondary); position:relative; isolation:isolate; display:grid; align-items:center; min-block-size:144px; flex:none; overflow:hidden; border-radius:var(--hub-radius-fixed-22); box-shadow:var(--sky-window-ring); }
+    .mobile-sky-hero-window { position:absolute; inset:0; block-size:100%; border-radius:inherit; overflow:hidden; }
     .mobile-sky-hero-window .hub-scope-place-view.hub-part-pan { position:absolute; inset:0; }
     .mobile-sky-hero-window .hub-scope-place-view.hub-part-view { inline-size:100% !important; block-size:100% !important; object-fit:cover; }
-    .mobile-sky-hero-window::after { content:""; position:absolute; inset:0; border-radius:inherit; background:var(--sky-window-glass); box-shadow:var(--hub-shadow-shared-experiences-sky-mobile-mobile-1); }
-    .mobile-sky-greeting { padding:14px 12px; border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-fixed-22); background:var(--mobile-sky-paper); box-shadow:var(--sky-shadow-glass); }
+    .mobile-sky-hero-window::after { content:""; position:absolute; inset:0; border-radius:inherit; background:var(--hub-home-welcome-scrim),var(--sky-window-glass); box-shadow:var(--hub-shadow-shared-experiences-sky-mobile-mobile-1); }
+    .mobile-sky-greeting { position:relative; z-index:var(--hub-layer-local-raised); padding:24px 16px; background:transparent; }
+    .mobile-sky-greeting .hub-scope-icon-button.hub-part-root { color:var(--hub-home-welcome-ink); }
     .mobile-sky-greeting h1 { font:700 24px/32px var(--hub-font-display); }
     .mobile-home-section { padding:12px; border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-fixed-22); background:var(--mobile-sky-paper); box-shadow:var(--sky-shadow-glass); }
     .mobile-home-section h2 { font-family:var(--hub-font-display); }

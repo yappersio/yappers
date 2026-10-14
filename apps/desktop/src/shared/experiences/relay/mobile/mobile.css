@@ -40,12 +40,14 @@
     .mobile-relay-poster[data-compact] .mobile-relay-poster-name { display:none; }
     .mobile-dock-items .mobile-dock-badge { inset-block-start:26px; inset-inline-end:3px; border-radius:0; }
     .mobile-dock-items .mobile-dock-state { inset-block-end:18px; inset-inline-end:3px; border-radius:0; }
-    .mobile-relay-hero { flex:none; position:relative; border:1px solid var(--hub-line-strong); background:var(--hub-surface-nav-solid); }
-    .mobile-relay-hero-art { position:relative; block-size:156px; overflow:hidden; background:var(--relay-black); }
+    .mobile-relay-hero { --hub-text-primary:var(--hub-home-welcome-ink); --hub-text-secondary:var(--hub-home-welcome-secondary); color:var(--hub-home-welcome-ink); flex:none; position:relative; isolation:isolate; display:grid; align-items:center; min-block-size:144px; overflow:hidden; border:1px solid var(--hub-line-strong); background:var(--hub-surface-nav-solid); }
+    .mobile-relay-hero-art { position:absolute; inset:0; block-size:100%; overflow:hidden; background:var(--relay-black); }
     .mobile-relay-hero-art canvas { inline-size:100%; block-size:100%; object-fit:cover; object-position:center 60%; }
-    .mobile-relay-hero-art::after { content:""; position:absolute; inset:0; background:var(--relay-scanlines); }
-    .mobile-relay-hero-barcode { position:absolute; inset-inline-end:12px; inset-block-end:12px; color:var(--hub-text-on-art); }
-    .mobile-relay-hero-identity { padding:16px 12px; }
+    .mobile-relay-hero-art::after { content:""; position:absolute; inset:0; background:var(--hub-home-welcome-scrim),var(--relay-scanlines); }
+    .mobile-relay-hero-barcode { position:absolute; inset-inline-end:12px; inset-block-start:10px; color:var(--hub-home-welcome-ink); }
+    .mobile-relay-hero-identity { position:relative; z-index:var(--hub-layer-local-raised); padding:24px 16px; }
+    .mobile-relay-hero-identity .hub-scope-icon-button.hub-part-root { color:var(--hub-home-welcome-ink); }
+    .mobile-relay-hero > .mobile-relay-hazard { position:absolute; inset-inline:0; inset-block-end:0; z-index:var(--hub-layer-local-raised); }
     .mobile-relay-hero-identity h1 { font:600 26px/30px var(--hub-font-display); font-stretch:87.5%; text-transform:uppercase; }
     .mobile-relay-hero-identity .mobile-home-caption { font-family:var(--hub-font-mono); font-size:11px; letter-spacing:.05em; text-transform:uppercase; }
     .mobile-relay-sweep { position:absolute; inset-inline:0; inset-block-start:0; block-size:2px; background:var(--hub-accent); box-shadow:var(--relay-sweep-glow); pointer-events:none; }

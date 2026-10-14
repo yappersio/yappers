@@ -6,6 +6,10 @@
  * (shared/theme/breakpoints.ts), never custom properties.
  */
 :root {
+  /* A welcome photo is one readable surface, never a picture above a second card. */
+  --hub-home-welcome-scrim: linear-gradient(105deg, rgba(7, 16, 27, .84), rgba(7, 16, 27, .72) 52%, rgba(7, 16, 27, .4));
+  --hub-home-welcome-ink: #ffffff;
+  --hub-home-welcome-secondary: rgba(255, 255, 255, .9);
   /* spacing: 4 px grid */
   --hub-space-0: 0; --hub-space-px: 1px; --hub-space-0-5: 2px; --hub-space-1: 4px; --hub-space-1-5: 6px;
   --hub-space-2: 8px; --hub-space-2-5: 10px; --hub-space-3: 12px; --hub-space-4: 16px; --hub-space-5: 20px;
