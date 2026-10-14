@@ -96,6 +96,10 @@ fn changed_choice(current: &RelayChoice, next: RelayChoice) -> Option<RelayChoic
 pub(super) struct DesktopRelaySettings {
     path: PathBuf,
     choice: Mutex<RelayChoice>,
+    /// The relays a test's probes find silent; every other one answers. No
+    /// probe leaves the machine while it is set.
+    #[cfg(test)]
+    stubbed_silent: Mutex<Option<Vec<String>>>,
 }
 
 impl DesktopRelaySettings {
@@ -118,7 +122,34 @@ impl DesktopRelaySettings {
         Self {
             path,
             choice: Mutex::new(choice),
+            #[cfg(test)]
+            stubbed_silent: Mutex::new(None),
         }
+    }
+
+    /// Has every later probe answer, but of the relays in `silent`.
+    #[cfg(test)]
+    pub(super) fn stub_probes(&self, silent: &[&str]) {
+        *self
+            .stubbed_silent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some(silent.iter().map(|url| (*url).to_owned()).collect());
+    }
+
+    #[cfg(test)]
+    fn stubbed_probe(&self, url: &str) -> Option<RelayTestResponse> {
+        let silent = self
+            .stubbed_silent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        silent.as_ref().map(|silent| {
+            if silent.iter().any(|entry| entry == url) {
+                RelayTestResponse::failed("unreachable")
+            } else {
+                RelayTestResponse::connected(Duration::from_millis(42))
+            }
+        })
     }
 
     pub(super) fn choice(&self) -> RelayChoice {
@@ -224,6 +255,10 @@ impl DesktopState {
         else {
             return RelayTestResponse::failed("invalid_url");
         };
+        #[cfg(test)]
+        if let Some(stubbed) = self.relay_settings.stubbed_probe(url.as_str()) {
+            return stubbed;
+        }
         match probe_relay(&url, RELAY_TEST_TIMEOUT).await {
             Ok(connect_time) => RelayTestResponse::connected(connect_time),
             Err(error @ RelayProbeError::Unreachable { .. }) => {
@@ -317,6 +352,11 @@ impl RelayTestResponse {
             connect_ms: Some(u64::try_from(connect_time.as_millis()).unwrap_or(u64::MAX)),
             error: None,
         }
+    }
+
+    /// Whether the relay answered.
+    pub(super) const fn connected_ok(&self) -> bool {
+        self.ok
     }
 
     const fn failed(error: &'static str) -> Self {

@@ -3,9 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import type { ServerLink } from "../../bridge/serverLinkBridge";
 import {
   applyServerLinkText,
-  serverLinkTextError,
   IDLE_SERVER_LINK_TEST,
+  readServerLinkText,
   serverLinkError,
+  serverLinkHosts,
   serverLinkTestFor,
   testServerLinkText,
   type ServerLinkTester,
@@ -102,10 +103,31 @@ describe("applyServerLinkText", () => {
 
   it("names a link that does not read before anything is applied", async () => {
     const read = vi.fn(async () => LINK);
-    expect(await serverLinkTextError(" x ", read)).toBeNull();
+    expect(await readServerLinkText(" x ", read)).toEqual({ ok: true, link: LINK });
     expect(read).toHaveBeenCalledWith("x");
-    expect(await serverLinkTextError("", read)).toBe("empty");
+    expect(await readServerLinkText("", read)).toEqual({ ok: false, error: "empty" });
     const refused = vi.fn(async () => Promise.reject({ code: "server_link_relays" }));
-    expect(await serverLinkTextError("x", refused)).toBe("relays");
+    expect(await readServerLinkText("x", refused)).toEqual({ ok: false, error: "relays" });
+  });
+
+  it("names the relay that did not answer by its place in the link", async () => {
+    const silent = vi.fn(async () =>
+      Promise.reject({ code: "server_link_relay_unreachable", entry: 1 }),
+    );
+    expect(await applyServerLinkText("x", silent)).toEqual({ kind: "relay_unreachable", entry: 1 });
+  });
+});
+
+describe("serverLinkHosts", () => {
+  it("names the relays, then the hosts the mailbox is reached through", () => {
+    expect(serverLinkHosts(LINK)).toEqual({
+      relays: ["a.example.org", "b.example.org"],
+      mailbox: ["a.example.org"],
+    });
+    const direct = {
+      ...LINK,
+      mailbox: { ...LINK.mailbox, relay_urls: [], direct_addresses: ["[2001:db8::7]:7843"] },
+    };
+    expect(serverLinkHosts(direct).mailbox).toEqual(["[2001:db8::7]"]);
   });
 });

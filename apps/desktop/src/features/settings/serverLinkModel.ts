@@ -5,7 +5,12 @@
 
 import { commandErrorCode } from "../../bridge/backend";
 import { testMailbox, type MailboxTestResult } from "../../bridge/mailboxSettingsBridge";
-import { testRelay, type RelayTestResult } from "../../bridge/relaySettingsBridge";
+import {
+  relaySettingsRefusal,
+  testRelay,
+  type RelayTestResult,
+} from "../../bridge/relaySettingsBridge";
+import { relayHost } from "./relaySettingsModel";
 import {
   applyServerLink,
   readServerLink,
@@ -102,25 +107,47 @@ export async function testServerLinkText(
   return { kind: "tested", text, relays, mailbox };
 }
 
-/** Why the link pasted as `text` is refused before anything is applied; `null` when it reads. */
-export async function serverLinkTextError(
+/** The link pasted as `text`, read before anything is applied, or why it is refused. */
+export async function readServerLinkText(
   text: string,
   read: (link: string) => Promise<ServerLink> = readServerLink,
-): Promise<ServerLinkError | null> {
+): Promise<{ ok: true; link: ServerLink } | { ok: false; error: ServerLinkError }> {
   const link = text.trim();
-  if (link === "") return "empty";
+  if (link === "") return { ok: false, error: "empty" };
   try {
-    await read(link);
-    return null;
+    return { ok: true, link: await read(link) };
   } catch (error) {
-    return serverLinkError(commandErrorCode(error)) ?? "unavailable";
+    return { ok: false, error: serverLinkError(commandErrorCode(error)) ?? "unavailable" };
   }
 }
 
-/** What applying a link came to: applied, the link refused, or another refusal's code. */
+/** The hosts a link names, for the question before it applies: its relays, then its mailbox's. */
+export function serverLinkHosts(link: ServerLink): { relays: string[]; mailbox: string[] } {
+  const unique = (hosts: string[]) => [...new Set(hosts)];
+  const mailboxRelays = unique(link.mailbox.relay_urls.map(relayHost));
+  return {
+    relays: unique(link.relays.map(relayHost)),
+    mailbox:
+      mailboxRelays.length > 0
+        ? mailboxRelays
+        : unique(link.mailbox.direct_addresses.map(addressHost)),
+  };
+}
+
+/** The host of a `host:port` or `[v6]:port` direct address. */
+function addressHost(address: string): string {
+  const port = address.lastIndexOf(":");
+  return port > 0 ? address.slice(0, port) : address;
+}
+
+/**
+ * What applying a link came to: applied, the link refused, its relay at `entry` silent, or
+ * another refusal's code.
+ */
 export type ServerLinkApplyOutcome =
   | { kind: "applied"; applied: ServerLinkApplied }
   | { kind: "invalid"; error: ServerLinkError }
+  | { kind: "relay_unreachable"; entry: number }
   | { kind: "refused"; code: string };
 
 /** Applies the link pasted as `text` through `apply` (the bridge's `applyServerLink`). */
@@ -133,7 +160,10 @@ export async function applyServerLinkText(
   try {
     return { kind: "applied", applied: await apply(link) };
   } catch (rejection) {
-    const code = commandErrorCode(rejection);
+    const { code, entry } = relaySettingsRefusal(rejection);
+    if (code === "server_link_relay_unreachable" && entry !== null) {
+      return { kind: "relay_unreachable", entry };
+    }
     const error = serverLinkError(code);
     return error === null ? { kind: "refused", code } : { kind: "invalid", error };
   }

@@ -553,6 +553,16 @@ span.hub-scope-settings-page.hub-part-home-place-thumb {
   gap: var(--hub-space-2);
 }
 
+/* The hosts a link names, in the question before it applies. */
+.hub-scope-settings-network.hub-part-server-link-hosts {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
 /* One line per relay of the link, then its mailbox. */
 .hub-scope-settings-network.hub-part-server-link-results {
   display: grid;

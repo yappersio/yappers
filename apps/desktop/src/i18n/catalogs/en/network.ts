@@ -102,6 +102,11 @@ export const networkMessages = {
   serverLinkPlaceholder: "yappers-server:...",
   serverUse: "Use this server",
   serverApplied: "Your server is in use.",
+  serverConfirmTitle: "Use this server?",
+  serverConfirmDescription: "This device uses its relay and mailbox from now on.",
+  serverConfirmRelays: (hosts: string) => `Relay: ${hosts}`,
+  serverConfirmMailbox: (hosts: string) => `Mailbox: ${hosts}`,
+  serverRelayRefused: (host: string) => `Relay ${host} didn't answer, so nothing changed.`,
   serverRelayConnected: (host: string, time: string) => `Relay ${host} connected in ${time} ms.`,
   serverRelayFailed: (host: string, error: RelayTestError): string => {
     switch (error) {

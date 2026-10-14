@@ -872,6 +872,10 @@ pub enum DesktopStateError {
     /// A pasted server link does not decode, or names unusable relays or
     /// mailbox (`state/server_link.rs`).
     ServerLinkInvalid(ServerLinkError),
+    /// The relay at `index` of a server link did not answer its probe.
+    ServerLinkRelayUnreachable {
+        index: usize,
+    },
     /// The presence settings could not be saved (plan slice S44f).
     PresenceSettingsUnavailable,
     Scoped(ScopedErrorKind),
