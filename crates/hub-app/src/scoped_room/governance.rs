@@ -1028,7 +1028,19 @@ fn with<T>(
 ) -> Result<T, ScopedRoomError> {
     let slot = app.scoped_room_runtime.governances().slot(room_id);
     let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    let result = current(app, room_id, &mut guard).and_then(f);
+    let result = current(app, room_id, &mut guard).and_then(|governance| {
+        let result = f(governance);
+        if result.is_ok() {
+            let kind = governance.uncommitted.as_ref().map_or_else(
+                || governance.evaluator.current_state().space_kind(),
+                |pending| pending.before.space_kind(),
+            );
+            app.scoped_room_runtime
+                .group_calls()
+                .observe_kind(room_id, kind);
+        }
+        result
+    });
     if result
         .as_ref()
         .is_err_and(|error| !matches!(error, ScopedRoomError::StoreReopened))
@@ -1260,6 +1272,19 @@ pub(super) fn sign(
     batch: &[SignedRoomScopedOperation],
     now_ms: u64,
 ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
+    sign_with_pending(app, device, scope, author, control, batch, now_ms, false)
+}
+
+fn sign_with_pending(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    scope: RoomScopeIdBody,
+    author: &AcceptedRoomAccountAuthority,
+    control: &RoomScopedControlAction,
+    batch: &[SignedRoomScopedOperation],
+    now_ms: u64,
+    allow_pending: bool,
+) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
     let room_id = scope.room_id;
     let account_id = author.account_id();
     // P-SPACE-AUTHZ section 1: a channel-scope record names the Space
@@ -1268,7 +1293,7 @@ pub(super) fn sign(
     let control = match scope.channel_id {
         Some(_) => {
             let held = state(app, room_id)?;
-            let anchor = authoring::current_anchor(app.store(), &held, room_id, None)?;
+            let anchor = authoring::current_anchor_after(app.store(), &held, room_id, None, batch)?;
             anchored = control.clone().anchored(anchor);
             &anchored
         }
@@ -1360,7 +1385,19 @@ pub(super) fn sign(
         .map_err(|_| ScopedRoomError::Rejected(ScopedRejectReason::InvalidPayload))?;
     let report = governance.insert(vec![input.clone()]);
     let verdict = governance.evaluator.verdict(operation_id);
-    if !report.refused.is_empty() || verdict != Some(&GovernanceVerdict::Effective) {
+    let pending_allowed = allow_pending
+        && matches!(
+            action,
+            DecodedRoomScopedControlAction::TargetInviteCreated(_)
+                | DecodedRoomScopedControlAction::JoinLinkCreated(_)
+        )
+        && verdict
+            == Some(&GovernanceVerdict::NoEffect(
+                ScopedRejectReason::GroupApprovalRequired,
+            ));
+    if !report.refused.is_empty()
+        || (verdict != Some(&GovernanceVerdict::Effective) && !pending_allowed)
+    {
         let refusal = authored_refusal(verdict);
         // Nothing names a record just signed, so it leaves alone.
         governance.remove(&[operation_id]);
@@ -2432,4 +2469,21 @@ pub(super) fn remember_account_revocation_exposure(
         );
         Ok(true)
     })
+}
+
+pub(super) fn discard_authored(app: &HubApp, room: RoomId) {
+    let slot = app.scoped_room_runtime.governances().slot(room);
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+pub(super) fn sign_group_request(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    scope: RoomScopeIdBody,
+    author: &AcceptedRoomAccountAuthority,
+    control: &RoomScopedControlAction,
+    batch: &[SignedRoomScopedOperation],
+    now_ms: u64,
+) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
+    sign_with_pending(app, device, scope, author, control, batch, now_ms, true)
 }

@@ -488,7 +488,7 @@ impl<'a> Ctx<'a> {
         let mut hasher =
             blake3::Hasher::new_derive_key("hub.local-space-member-count-dependencies.v1");
         hasher.update(self.record(node).id().as_bytes());
-        hasher.update(&(self.graph.member_cap as u64).to_be_bytes());
+        hasher.update(&(self.member_cap() as u64).to_be_bytes());
         let mut complete = true;
         let mut parents: Vec<_> = self.graph.walk_edges(node).collect();
         parents.sort_unstable_by_key(|parent| self.record(*parent).id());
@@ -675,7 +675,7 @@ impl<'a> Ctx<'a> {
         use std::sync::atomic::Ordering;
         let record = self.record(node);
         let (fingerprint, complete) = self.past_fingerprint(node);
-        let cap = u32::try_from(self.graph.member_cap).unwrap_or(u32::MAX);
+        let cap = u32::try_from(self.member_cap()).unwrap_or(u32::MAX);
         if matches!(record.action, Action::GovernanceCheckpoint(_))
             && record.body().scope.channel_id.is_none()
         {
@@ -1016,6 +1016,25 @@ impl<'a> Ctx<'a> {
     /// The Space's effective genesis.
     fn genesis(&self) -> Option<NodeId> {
         self.effective_of(SubjectId::Space).next()
+    }
+
+    pub(super) fn is_group(&self) -> bool {
+        self.genesis().is_some_and(|node| matches!(&self.record(node).action,
+            Action::SpaceCreated(created) if created.genesis.space_kind == hub_core::room_scoped_control::SpaceKind::GROUP))
+    }
+
+    fn member_cap(&self) -> usize {
+        self.genesis()
+            .and_then(|node| match &self.record(node).action {
+                Action::SpaceCreated(created)
+                    if created.genesis.space_kind
+                        == hub_core::room_scoped_control::SpaceKind::GROUP =>
+                {
+                    Some(hub_core::limits::MAX_GROUP_MEMBERS)
+                }
+                _ => None,
+            })
+            .unwrap_or(self.graph.member_cap)
     }
 
     /// The Space's genesis, founder and default member mask.
@@ -2485,6 +2504,21 @@ impl<'a> Ctx<'a> {
         Ok(self.standing(node)?.verdict(needed, denied))
     }
 
+    fn require_info(&self, node: NodeId, denied: ScopedRejectReason) -> Judged<GovernanceVerdict> {
+        let standing = self.standing(node)?;
+        let manage = standing.verdict(RoomPermissions::MANAGE_SPACE, denied);
+        let info = standing.verdict(RoomPermissions::EDIT_INFO, denied);
+        Ok(match (manage, info) {
+            (GovernanceVerdict::Effective, _) | (_, GovernanceVerdict::Effective) => {
+                GovernanceVerdict::Effective
+            }
+            (GovernanceVerdict::Held, _) | (_, GovernanceVerdict::Held) => GovernanceVerdict::Held,
+            (effect @ GovernanceVerdict::NoEffect(_), _)
+            | (_, effect @ GovernanceVerdict::NoEffect(_)) => effect,
+            (denied, _) => denied,
+        })
+    }
+
     /// [`Ctx::require`] for a channel record, which needs access too.
     fn require_channel(
         &self,
@@ -2628,10 +2662,79 @@ impl<'a> Ctx<'a> {
         missing.then_some(GovernanceVerdict::Held)
     }
 
+    fn group_approval_required(&self, at: NodeId) -> bool {
+        let Some(genesis) = self.genesis() else {
+            return false;
+        };
+        let Action::SpaceCreated(created) = &self.record(genesis).action else {
+            return false;
+        };
+        if created.genesis.space_kind != hub_core::room_scoped_control::SpaceKind::GROUP {
+            return false;
+        }
+        let subject =
+            SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::JoinPolicy.code());
+        let policies: Vec<_> = self
+            .effective_of(subject)
+            // Issuers do not write the policy subject. The cached causal
+            // frontier selects their past; policy clocks order its writes.
+            .filter(|node| {
+                self.graph
+                    .contains(self.graph.checkpoint_frontier(at), *node)
+            })
+            .filter_map(|node| match &self.record(node).action {
+                Action::SpaceJoinPolicySet(set) => Some((node, set.policy)),
+                _ => None,
+            })
+            .collect();
+        let latest = |nodes: Vec<(NodeId, hub_core::room_scoped_control::RoomScopedJoinPolicy)>| {
+            nodes
+                .iter()
+                .filter(|(node, _)| {
+                    !nodes
+                        .iter()
+                        .any(|(other, _)| self.dominates(*other, subject, *node))
+                })
+                .max_by_key(|(node, _)| self.conflict_key(*node))
+                .copied()
+        };
+        latest(policies).is_some_and(|(_, policy)| {
+            policy == hub_core::room_scoped_control::RoomScopedJoinPolicy::APPROVAL
+        })
+    }
+    fn require_group_approver(&self, node: NodeId, at: NodeId) -> Judged<GovernanceVerdict> {
+        if !self.group_approval_required(node) {
+            return Ok(GovernanceVerdict::Effective);
+        }
+        let standing = self.standing_at(node, at)?;
+        Ok(if standing.owner || standing.admin {
+            GovernanceVerdict::Effective
+        } else {
+            no_effect(ScopedRejectReason::GroupApprovalRequired)
+        })
+    }
+
     /// The kind's rule.
     fn rule(&self, node: NodeId) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let record = self.record(node);
+        if !matches!(record.action, Action::SpaceCreated(_)) {
+            let (genesis, _, _) = self.space()?;
+            if let Action::SpaceCreated(created) = &self.record(genesis).action {
+                if let Some(restriction) = created
+                    .genesis
+                    .group_restriction(&record.operation, &record.action)
+                {
+                    let authority =
+                        self.require(node, RoomPermissions::NONE, Reason::RolePermissionDenied)?;
+                    return Ok(if authority.is_effective() {
+                        no_effect(restriction.into())
+                    } else {
+                        authority
+                    });
+                }
+            }
+        }
         match &record.action {
             Action::SpaceCreated(_) => self.space_created(node),
             Action::ChannelCreated(_) => self.channel_created(node),
@@ -2641,16 +2744,28 @@ impl<'a> Ctx<'a> {
                     RoomPermissions::INVITE,
                     Reason::InvitePermissionDenied,
                 )?;
+                if verdict.is_effective() {
+                    let approval = self.require_group_approver(node, node)?;
+                    if !approval.is_effective() {
+                        return Ok(approval);
+                    }
+                }
                 match invite.ext.link {
                     Some(link) if verdict.is_effective() => self.link_admits(node, link),
                     _ => Ok(verdict),
                 }
             }
-            Action::JoinLinkCreated(_) => self.require(
-                node,
-                RoomPermissions::INVITE,
-                Reason::InvitePermissionDenied,
-            ),
+            Action::JoinLinkCreated(_) => {
+                let permission = self.require(
+                    node,
+                    RoomPermissions::INVITE,
+                    Reason::InvitePermissionDenied,
+                )?;
+                if !permission.is_effective() {
+                    return Ok(permission);
+                }
+                self.require_group_approver(node, node)
+            }
             Action::JoinLinkRevoked(revocation) => {
                 self.link_revoked(node, revocation.link_operation_id)
             }
@@ -2679,11 +2794,9 @@ impl<'a> Ctx<'a> {
             Action::ChannelPlacementSet(_) => {
                 self.channel_setting(node, Reason::ChannelPlacementPermissionDenied)
             }
-            Action::SpaceAvatarSet(_) => self.require(
-                node,
-                RoomPermissions::MANAGE_SPACE,
-                Reason::SpaceAvatarPermissionDenied,
-            ),
+            Action::SpaceAvatarSet(_) => {
+                self.require_info(node, Reason::SpaceAvatarPermissionDenied)
+            }
             Action::SpaceJoinPolicySet(_) => self.require(
                 node,
                 RoomPermissions::MANAGE_SPACE,
@@ -2694,11 +2807,7 @@ impl<'a> Ctx<'a> {
                 RoomPermissions::MANAGE_SPACE,
                 Reason::SpaceHistoryPolicyPermissionDenied,
             ),
-            Action::SpaceUpdated(_) => self.require(
-                node,
-                RoomPermissions::MANAGE_SPACE,
-                Reason::SpaceUpdatePermissionDenied,
-            ),
+            Action::SpaceUpdated(_) => self.require_info(node, Reason::SpaceUpdatePermissionDenied),
             Action::SpaceArchived(_) => {
                 if !self.standing(node)?.owner {
                     return Ok(self.not_owner(node, Reason::SpaceArchiveNotOwner));
@@ -2863,12 +2972,28 @@ impl<'a> Ctx<'a> {
         let Some(channel) = record.channel() else {
             return Ok(reject(ScopedRejectReason::InvalidChannelCreatedContext));
         };
+        let (genesis, _, _) = self.space()?;
+        let Action::SpaceCreated(created) = &self.record(genesis).action else {
+            return Err(unresolved());
+        };
         let earlier = self
             .subject(SubjectId::Channel(channel))
             .iter()
             .any(|other| {
-                let other = self.record(*other);
+                let other_node = *other;
+                let other = self.record(other_node);
+                let group_candidate = created.genesis.space_kind
+                    != hub_core::room_scoped_control::SpaceKind::GROUP
+                    || (created
+                        .genesis
+                        .group_restriction(&other.operation, &other.action)
+                        .is_none()
+                        && other.body().author_seq == 1
+                        && other.body().previous_operation_id.is_none()
+                        && other.body().causal_parents.is_empty()
+                        && self.verdict(other_node).is_effective());
                 other.id() < record.id()
+                    && group_candidate
                     && validate_channel_created_context(&other.operation).is_ok()
             });
         if earlier {
@@ -2916,6 +3041,10 @@ impl<'a> Ctx<'a> {
             return Ok(reject(Reason::InvalidTargetInviteContext));
         }
         self.join_standing(node, action.target_account_id, invite)?;
+        let approval = self.require_group_approver(invite, node)?;
+        if !approval.is_effective() {
+            return Ok(approval);
+        }
         if !self
             .standing_at(invite, node)?
             .holds(RoomPermissions::INVITE)
@@ -2923,7 +3052,7 @@ impl<'a> Ctx<'a> {
             return Ok(no_effect(Reason::InviteIssuerLostRight));
         }
         if let Some(members) = self.live_members_in_past(node)?
-            && members as usize >= self.graph.member_cap
+            && members as usize >= self.member_cap()
         {
             return Ok(no_effect(Reason::SpaceFull));
         }
@@ -3007,7 +3136,30 @@ impl<'a> Ctx<'a> {
     /// effect, and its author is the link's creator, as a member, or holds
     /// `invite`.
     fn link_revoked(&self, node: NodeId, link_id: RoomOperationId) -> Judged<GovernanceVerdict> {
-        let link = self.named_link(node, link_id)?;
+        let link = self.lookup(link_id).ok_or_else(|| missing(link_id))?;
+        if !matches!(self.record(link).action, Action::JoinLinkCreated(_))
+            || !self.dominates(node, SubjectId::JoinLink(link_id), link)
+        {
+            return Ok(reject(ScopedRejectReason::InvalidJoinLinkContext));
+        }
+        if *self.verdict(link)
+            != GovernanceVerdict::NoEffect(ScopedRejectReason::GroupApprovalRequired)
+        {
+            self.rests_on(link)?;
+        }
+        let group = self.genesis().is_some_and(|genesis| {
+            matches!(&self.record(genesis).action,Action::SpaceCreated(created)
+                if created.genesis.space_kind==hub_core::room_scoped_control::SpaceKind::GROUP)
+        });
+        let withdrawing_own_pending = self.record(link).author() == self.record(node).author()
+            && *self.verdict(link)
+                == GovernanceVerdict::NoEffect(ScopedRejectReason::GroupApprovalRequired);
+        if group && !withdrawing_own_pending {
+            let standing = self.standing_at(node, node)?;
+            if !standing.owner && !standing.admin {
+                return Ok(no_effect(ScopedRejectReason::InvitePermissionDenied));
+            }
+        }
         let needed = if self.record(link).author() == self.record(node).author() {
             RoomPermissions::NONE
         } else {
@@ -3084,6 +3236,15 @@ impl<'a> Ctx<'a> {
         );
         match self.verdict(invite) {
             GovernanceVerdict::Effective => {}
+            GovernanceVerdict::NoEffect(Reason::GroupApprovalRequired) if context.is_ok() => {
+                let standing = self.standing_at(node, node)?;
+                if !standing.owner
+                    && !standing.admin
+                    && self.record(node).author() != self.record(invite).author()
+                {
+                    return Ok(no_effect(Reason::InvitePermissionDenied));
+                }
+            }
             GovernanceVerdict::NoEffect(_) if context.is_ok() => {
                 return Ok(no_effect(Reason::IneffectiveReference));
             }

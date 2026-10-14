@@ -884,6 +884,44 @@ pub(super) fn current_anchor(
     })
 }
 
+/// Current durable anchor extended by this one uncommitted founding batch.
+pub(super) fn current_anchor_after(
+    store: &Store,
+    state: &GovernanceState,
+    room_id: RoomId,
+    channel_id: Option<RoomChannelId>,
+    batch: &[SignedRoomScopedOperation],
+) -> Result<RoomScopedAnchor, ScopedRoomError> {
+    let mut anchor = current_anchor(store, state, room_id, channel_id)?;
+    for (scope, part) in [
+        (Some(space_scope(room_id)), &mut anchor.space),
+        (
+            channel_id.map(|channel| channel_scope(room_id, channel)),
+            &mut anchor.channel,
+        ),
+    ] {
+        let Some(scope) = scope else {
+            continue;
+        };
+        let mut heads = part.as_slice().to_vec();
+        for operation in batch
+            .iter()
+            .filter(|operation| operation.unsigned.id_body.scope == scope)
+        {
+            let body = &operation.unsigned.id_body;
+            heads.retain(|id| {
+                Some(*id) != body.previous_operation_id
+                    && !body.causal_parents.as_slice().contains(id)
+            });
+            heads.push(operation.unsigned.operation_id);
+        }
+        heads.sort_unstable();
+        heads.dedup();
+        *part = BoundedVec::new(heads)?;
+    }
+    Ok(anchor)
+}
+
 /// `device`'s writer-lane `OPENED` of `writer`, `author`'s lane of one
 /// channel, at `step` (see [`sign_writer_control`]): the lane's first
 /// segment, under a fresh branch nonce.
@@ -981,7 +1019,7 @@ pub(super) fn author_keys_sealed_operations(
     let mut operations: Vec<SignedRoomScopedOperation> = Vec::new();
     if !opened_in_batch && !index::lane_open(store, room_id, lane)? {
         let step = next_step_after(store, writer, account_id, device, &chain)?;
-        let anchor = current_anchor(store, state, room_id, Some(channel_id))?;
+        let anchor = current_anchor_after(store, state, room_id, Some(channel_id), batch)?;
         let opened = sign_writer_opened(device, author, writer, step, anchor, now_ms)?;
         chain.push(opened.clone());
         operations.push(opened);

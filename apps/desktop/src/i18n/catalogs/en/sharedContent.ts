@@ -4,13 +4,15 @@
  * the panel sits in.
  */
 type Kind = "media" | "files" | "links";
-type Scope = "dm" | "channel";
+type Scope = "dm" | "channel" | "group";
 
 export const sharedContentMessages = {
   // Opening and closing.
   open: "Shared media, files and links",
   // Back leaves the panel for the column's own: a DM's profile, a channel's members.
   backToProfile: "Back to profile",
+  backToChat: "Back to chat",
+  titleGroup: (name: string) => `Shared in ${name}`,
   backToMembers: "Back to members",
   titleDm: (name: string) => `Shared with ${name}`,
   titleChannel: (name: string) => `Shared in #${name}`,
@@ -33,7 +35,7 @@ export const sharedContentMessages = {
   emptyTitle: (kind: Kind) =>
     kind === "media" ? "No photos or videos yet" : kind === "files" ? "No files yet" : "No links yet",
   emptyDetail: (kind: Kind, scope: Scope) => {
-    const where = scope === "dm" ? "this conversation" : "this channel";
+    const where = scope === "dm" ? "this conversation" : scope === "group" ? "this group" : "this channel";
     return kind === "media"
       ? `Photos and videos shared in ${where} appear here.`
       : kind === "files"
@@ -45,7 +47,7 @@ export const sharedContentMessages = {
   lookingOlder: "Looking through older messages…",
   moreFailed: "The next part didn't load.",
   end: (scope: Scope) =>
-    scope === "dm" ? "That's everything in this conversation." : "That's everything in this channel.",
+    scope === "dm" ? "That's everything in this conversation." : scope === "group" ? "That's everything in this group." : "That's everything in this channel.",
 
   // A row.
   showInChatFor: (name: string) => `Show ${name} in the chat`,

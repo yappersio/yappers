@@ -1,3 +1,5 @@
+import { groupDataSnapshot } from "../../features/groups/groupData";
+import { readChatPreferences } from "../../features/groups/chatPreferences";
 // New messages in Space channels (plan slice T5). Each `spaceChannel` invalidation names a channel
 // whose messages, reactions, pins or voice presence changed; the watcher reads the channel's newest
 // page, tells the new messages of other people from what it saw before (`channelMessages.ts`),
@@ -83,6 +85,8 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       facts = readFacts(spaceId, channelId);
     }
     const { space, channel } = facts;
+    const group = groupDataSnapshot().accountId === context.accountId ? groupDataSnapshot().groups.find(g => g.groupId === spaceId && g.textChannelId === channelId) : null;
+    if (group && (group.archived || group.syncing || readChatPreferences(context.accountId).muted.includes(`group:${spaceId}`))) return;
     if (channel === null || channel.channelType !== "text") return;
     if (space !== null && (!space.isMember || space.archived)) return;
 
@@ -130,8 +134,8 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     });
     context.deliver(delivery, {
       ...channelNotice(deps.environment.copy(), {
-        spaceName: space?.name ?? null,
-        channelName: channel.name,
+        spaceName: group?.name ?? space?.name ?? null,
+        channelName: group ? group.name : channel.name,
         // Without a name the device knows, the text stands alone rather than behind an id prefix.
         sender: author.kind === "id" ? null : author.name,
         text: scopedExcerpt(subject),

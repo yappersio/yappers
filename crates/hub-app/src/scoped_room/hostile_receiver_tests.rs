@@ -409,7 +409,8 @@ fn raw_sign(
 fn rename(name: &str) -> RoomScopedControlAction {
     RoomScopedControlAction::space_updated(&RoomSpaceUpdatedAction {
         version: WireVersion::new(),
-        name: RoomName::new(name.to_owned()).unwrap(),
+        name: Some(RoomName::new(name.to_owned()).unwrap()),
+        description: None,
         ext: Default::default(),
     })
     .unwrap()

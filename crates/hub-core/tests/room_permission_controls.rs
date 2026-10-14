@@ -41,8 +41,8 @@ fn permission_body_codecs_have_exact_golden_bytes() {
     );
     assert_eq!(
         RoomPermissions::ALL_ASSIGNABLE.bits(),
-        0x1ffff,
-        "the complete feature registers all three permissions together"
+        0x3ffff,
+        "the current permission registry includes EDIT_INFO"
     );
     let everyone = RoomSpaceEveryonePermissionsSetAction {
         version: WireVersion::new(),

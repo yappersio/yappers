@@ -39,7 +39,7 @@ import { installReactTimingRetention } from "./reactTimingRetention";
 function openRouteOnActivation(route: string): void {
   const unsubscribe = productRouter.subscribe((state) => {
     const accountId = readProductLocationAccount(state.location.state);
-    if (accountId === null || state.location.pathname !== productRoutePaths.home) return;
+    if (accountId === null || (state.location.pathname !== productRoutePaths.home && state.location.pathname !== "/messages/classic")) return;
     unsubscribe();
     queueMicrotask(() => {
       void productRouter.navigate(route, {

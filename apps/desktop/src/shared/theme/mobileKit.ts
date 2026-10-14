@@ -27,6 +27,7 @@ import type { SpringConfig } from "./themePack";
 export type MobileDestination = "home" | "messages" | "spaces" | "activity";
 
 export interface MobileSlotProps {
+  MobileModeToggleArt: { mode: "spaces" | "lite" };
   /** A band behind the app bar's content; drawn under its title and buttons. */
   MobileHeaderArt: { place: PlaceRef; surface: "place" | "system" };
   /** The tab bar's bed, behind its stops. `index` is the current tab (0 to `count` - 1). */

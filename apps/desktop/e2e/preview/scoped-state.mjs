@@ -62,7 +62,7 @@ function reactionRecords(reactions) {
   }));
 }
 
-function messageRecord(spaceKey, channelKey, localKey, index, entry) {
+export function messageRecord(spaceKey, channelKey, localKey, index, entry) {
   const [author, minutes, text, extra = {}] = entry;
   const label = `${spaceKey}:${channelKey}:${index}`;
   return {
@@ -103,7 +103,7 @@ function replyExcerpt(text) {
  * `"missing"` for one this device does not hold. Resolved as the backend does, from the target as
  * it is now.
  */
-function withReplies(records, entries, localKey) {
+export function withReplies(records, entries, localKey) {
   records.forEach((record, index) => {
     const wanted = entries[index][3]?.replyTo;
     if (wanted === undefined) return;

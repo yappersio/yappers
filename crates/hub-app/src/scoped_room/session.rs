@@ -920,6 +920,11 @@ fn classify_visibility(
     // peer may still open a join-link session while the Space's own policy
     // accepts requests -- see `ScopedSessionVisibility::Requester`'s own doc.
     match state.join_policy() {
+        RoomScopedJoinPolicy::INVITE_ONLY
+            if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP) =>
+        {
+            Ok(ScopedSessionVisibility::Requester)
+        }
         RoomScopedJoinPolicy::APPROVAL | RoomScopedJoinPolicy::OPEN => {
             Ok(ScopedSessionVisibility::Requester)
         }

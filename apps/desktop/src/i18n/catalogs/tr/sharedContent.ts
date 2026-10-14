@@ -5,6 +5,8 @@ export const sharedContentMessages: MessageCatalog["sharedContent"] = {
   // Opening and closing.
   open: "Paylaşılan medya, dosya ve bağlantılar",
   backToProfile: "Profile dön",
+  backToChat: "Sohbete dön",
+  titleGroup: (name: string) => `${name} grubunda paylaşılanlar`,
   backToMembers: "Üyelere dön",
   titleDm: (name: string) => `${name} ile paylaşılanlar`,
   titleChannel: (name: string) => `#${name} kanalında paylaşılanlar`,
@@ -27,7 +29,7 @@ export const sharedContentMessages: MessageCatalog["sharedContent"] = {
   emptyTitle: (kind) =>
     kind === "media" ? "Henüz fotoğraf ya da video yok" : kind === "files" ? "Henüz dosya yok" : "Henüz bağlantı yok",
   emptyDetail: (kind, scope) => {
-    const where = scope === "dm" ? "Bu sohbette" : "Bu kanalda";
+    const where = scope === "dm" ? "Bu sohbette" : scope === "group" ? "Bu grupta" : "Bu kanalda";
     return kind === "media"
       ? `${where} paylaşılan fotoğraf ve videolar burada görünür.`
       : kind === "files"
@@ -38,7 +40,7 @@ export const sharedContentMessages: MessageCatalog["sharedContent"] = {
   keepLooking: "Aramaya devam et",
   lookingOlder: "Eski mesajlara bakılıyor…",
   moreFailed: "Sonraki bölüm yüklenemedi.",
-  end: (scope) => (scope === "dm" ? "Bu sohbetteki her şey bu kadar." : "Bu kanaldaki her şey bu kadar."),
+  end: (scope) => (scope === "dm" ? "Bu sohbetteki her şey bu kadar." : scope === "group" ? "Bu gruptaki her şey bu kadar." : "Bu kanaldaki her şey bu kadar."),
 
   // A row.
   showInChatFor: (name: string) => `${name} öğesini sohbette göster`,

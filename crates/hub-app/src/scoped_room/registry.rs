@@ -473,6 +473,7 @@ struct CompleteChannelKeys {
 
 #[derive(Default)]
 pub(crate) struct ScopedRoomRuntime {
+    group_calls: super::group_calls::GroupCalls,
     session_priorities: crate::scoped_session_priorities::ScopedSessionPriorityStore,
     runtime_events: ScopedRuntimeEvents,
     cached_mirrors: Arc<super::cached_mirror_runtime::CachedMirrorBook>,
@@ -670,6 +671,10 @@ pub(crate) struct ScopedRoomRuntime {
 }
 
 impl ScopedRoomRuntime {
+    pub(super) fn group_calls(&self) -> &super::group_calls::GroupCalls {
+        &self.group_calls
+    }
+
     pub(super) fn local_member_cap(&self) -> usize {
         #[cfg(test)]
         {

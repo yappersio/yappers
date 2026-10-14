@@ -1,3 +1,5 @@
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { readChatPreferences } from "../../features/groups/chatPreferences";
 import { Navigate, createMemoryRouter, type RouteObject } from "react-router";
 
 import { DesktopShell } from "../shell/DesktopShell";
@@ -5,6 +7,7 @@ import { RouteError } from "./RouteError";
 import { productLocationState, productRoutePaths } from "./routeDescriptors";
 import {
   ActivityProductRoute,
+  GroupProductRoute,
   DevicesRoute,
   HomeProductRoute,
   MessagesProductRoute,
@@ -20,6 +23,7 @@ import {
  * failure of the shell itself replaces the whole window.
  */
 const productRoutes: RouteObject[] = [
+  { path: "messages/groups/:groupId", element: <GroupProductRoute /> },
   {
     index: true,
     element: <Navigate to={productRoutePaths.home} replace />,
@@ -100,7 +104,7 @@ export async function activateProductAccount(accountId: string): Promise<void> {
   }
   activationGeneration += 1;
   const generation = activationGeneration;
-  await productRouter.navigate(productRoutePaths.home, {
+  await productRouter.navigate(isMobileRuntime() && readChatPreferences(accountId).mode === "lite" ? "/messages/classic" : productRoutePaths.home, {
     replace: true,
     state: productLocationState(accountId),
   });

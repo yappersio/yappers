@@ -1,3 +1,4 @@
+import { useGroups } from "../features/groups/groupData";
 import { createContext, useContext } from "react";
 import type { ScopedSpaceSummary } from "../bridge/scopedSpacesBridge";
 import { AudioLines, Bluetooth, HeadphoneOff, Headphones, Mic, MicOff, Phone, PhoneOff, Volume2 } from "lucide-react";
@@ -39,15 +40,16 @@ export function MobileVoiceBar() {
 
 function SpaceVoiceBar({ accountId, voice, channel, busy }: { accountId: string; voice: ScopedVoiceState; channel: ScopedVoiceChannel; busy: boolean }) {
   const { messages } = useI18n(); const copy = useMobileVoiceCopy(); const navigate = useNavigate();
+  const group = useGroups(accountId).groups.find(g => g.groupId === channel.spaceId && g.voiceChannelId === channel.channelId);
   const entry = useScopedSpaceQuery(accountId, scopedChannelsKey(channel.spaceId));
-  const name = entry?.kind === "channels" ? entry.channels.find(row => row.channelId === channel.channelId)?.name ?? copy.voiceChannel : copy.voiceChannel;
+  const name = group?.name ?? (entry?.kind === "channels" ? entry.channels.find(row => row.channelId === channel.channelId)?.name ?? copy.voiceChannel : copy.voiceChannel);
   const audio = useMobileAudio(`${accountId}:space:${channel.spaceId}:${channel.channelId}`, voice.mediaActive);
   const muted = voice.mediaActive && audio.state?.active ? audio.state.muted : channel.muted;
   const syncing = voice.mediaActive && audio.state?.active === true && audio.state.muted !== channel.muted;
   const phase = voice.mediaError ? copy.reconnecting : voice.mediaActive ? copy.connection : copy.connecting;
   const micStatus = muted ? copy.micOff : voice.mediaActive && audio.state?.active && audio.state.captureActive ? copy.micOn : copy.micWaiting;
   return <div className="mobile-native-voice-bar" role="group" aria-label={messages.voice.kickerVoice}>
-    <button type="button" className="mobile-native-voice-bar-name" aria-label={`${copy.openCall}: ${name}`} onClick={() => void navigate(buildSpaceChannelRoute(channel.spaceId, channel.channelId), { state: productLocationState(accountId) })}>
+    <button type="button" className="mobile-native-voice-bar-name" aria-label={`${copy.openCall}: ${name}`} onClick={() => void navigate(group ? `/messages/groups/${group.groupId}` : buildSpaceChannelRoute(channel.spaceId, channel.channelId), { state: productLocationState(accountId) })}>
       <strong dir="auto">{name}</strong><small>{voice.mediaActive && !voice.mediaError ? micStatus : phase}</small>
     </button>
     <HubIconButton label={muted ? copy.unmute : messages.voice.mute} pressed={muted} icon={muted ? <MicOff /> : <Mic />} disabled={busy || syncing} onClick={() => void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "mute")} />

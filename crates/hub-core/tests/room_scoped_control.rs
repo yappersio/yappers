@@ -2782,7 +2782,8 @@ fn channel_icon_updated(icon: Option<&str>) -> RoomChannelUpdatedAction {
 fn space_updated(name: &str) -> RoomSpaceUpdatedAction {
     RoomSpaceUpdatedAction {
         version: WireVersion::new(),
-        name: RoomName::new(name.to_string()).unwrap(),
+        name: Some(RoomName::new(name.to_string()).unwrap()),
+        description: None,
         ext: Default::default(),
     }
 }
@@ -2837,8 +2838,9 @@ fn channel_and_space_settings_match_independently_assembled_bytes_at_their_exact
     renamed.push(0x00);
     let mut iconned = vec![0x01, 0x00, 0x00, 0x01, 0x01];
     iconned.extend(prefixed(b"crown"));
-    let mut space = vec![0x01];
+    let mut space = vec![0x01, 0x01];
     space.extend(prefixed(b"Hub"));
+    space.push(0x00);
     let mut pinned = vec![0x01];
     pinned.extend([0x21; 32]);
     let mut unpinned = vec![0x01];
@@ -2920,7 +2922,9 @@ fn channel_and_space_settings_match_independently_assembled_bytes_at_their_exact
         decode_canonical_body::<RoomChannelUpdatedAction>(&bytes).unwrap(),
         longest
     );
-    let longest = space_updated(&"s".repeat(ROOM_NAME_BYTES));
+    let mut longest = space_updated(&"s".repeat(ROOM_NAME_BYTES));
+    longest.description =
+        Some(hub_core::room_scoped_control::RoomDescription::new("d".repeat(1024)).unwrap());
     assert_eq!(
         encode_canonical_body(&longest).unwrap().len(),
         ROOM_SPACE_UPDATED_ACTION_BYTES

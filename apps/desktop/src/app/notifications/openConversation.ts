@@ -1,3 +1,4 @@
+import { groupDataSnapshot } from "../../features/groups/groupData";
 // The conversation the window shows right now, read from the memory router's location: a
 // notification for it is redundant while the window is focused (plan slice T5). Only a route that
 // names one counts: `/spaces/:spaceId/channels/:channelId` and `/messages/classic/:peerAccountId`.
@@ -33,6 +34,11 @@ export function openConversationOf(pathname: string): OpenConversation | null {
   if (segments[0] === MESSAGES_SEGMENT && segments.length === 3 && segments[1] === "classic") {
     const peerAccountId = decode(segments[2]);
     return peerAccountId === null ? null : { kind: "direct", peerAccountId };
+  }
+  if (segments[0] === MESSAGES_SEGMENT && segments.length === 3 && segments[1] === "groups") {
+    const id = decode(segments[2]);
+    const group = groupDataSnapshot().groups.find(g => g.groupId === id);
+    return group ? { kind: "channel", spaceId: group.groupId, channelId: group.textChannelId } : null;
   }
   return null;
 }

@@ -907,15 +907,16 @@ impl PriorityRuntime {
         }
         let input = RoomPriorityInput {
             room_id: room,
-            pending_mention: notification != NotificationPriority::Nothing
-                && signal
-                    .pending_until
-                    .is_some_and(|until| until > Instant::now())
-                && signal.pending_channel.is_none_or(|channel| {
-                    !app.scoped_room_runtime
-                        .session_priorities()
-                        .channel_muted(room, channel)
-                }),
+            pending_mention: app.scoped_room_runtime.group_calls().active(room)
+                || (notification != NotificationPriority::Nothing
+                    && signal
+                        .pending_until
+                        .is_some_and(|until| until > Instant::now())
+                    && signal.pending_channel.is_none_or(|channel| {
+                        !app.scoped_room_runtime
+                            .session_priorities()
+                            .channel_muted(room, channel)
+                    })),
             unread_mention: notification != NotificationPriority::Nothing && unread,
             mirrored: app.scoped_rooms().is_mirrored(room) || signal.mirrored,
             notification,

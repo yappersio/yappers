@@ -51,6 +51,11 @@ const CONTENT_OPERATION_DRAIN_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_CONCURRENT_ATTACHMENT_FETCHES: usize = 4;
 static NEXT_DESKTOP_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
+mod groups;
+pub use groups::{
+    CreatedGroupDto, GroupActionDto, GroupApprovalDto, GroupApprovalResultDto, GroupCallDto,
+    GroupInfoDto, GroupInvitationDto, GroupLinkCreatedDto, GroupListPageDto,
+};
 mod friendship;
 mod restore_runtime;
 #[cfg(target_os = "android")]

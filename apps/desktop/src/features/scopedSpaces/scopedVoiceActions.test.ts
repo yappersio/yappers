@@ -130,6 +130,16 @@ beforeEach(() => {
 });
 
 describe("joinScopedVoiceChannel", () => {
+  it("applies a group command's answer through the shared voice lifecycle", async () => {
+    const { store, queryStore } = stores(voiceState());
+    const joinGroup = vi.fn().mockResolvedValue(inChannel(LOUNGE_ID));
+    await joinScopedVoiceChannel(store, queryStore, SPACE_ID, LOUNGE_ID, arbiterAnswering().arbiter, joinGroup);
+    expect(joinGroup).toHaveBeenCalledOnce();
+    expect(scopedVoiceJoin).not.toHaveBeenCalled();
+    expect(store.getState().voice?.channel?.channelId).toBe(LOUNGE_ID);
+    expect(store.getState().pending).toBeNull();
+  });
+
   it("joins through the bridge, applies the answered state and refreshes the channel's participants", async () => {
     const { store, queryStore } = stores(voiceState());
     cacheParticipants(queryStore, LOUNGE_ID);

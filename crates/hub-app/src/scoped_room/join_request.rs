@@ -310,7 +310,17 @@ impl ScopedRoomUseCases {
             return Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { room_id });
         }
         self.require_member_capacity(&state)?;
+        if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP)
+            && state.join_link(link.operation_id).is_none()
+        {
+            return Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { room_id });
+        }
         let approval = match state.join_policy() {
+            RoomScopedJoinPolicy::INVITE_ONLY
+                if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP) =>
+            {
+                link.requires_approval
+            }
             RoomScopedJoinPolicy::APPROVAL => true,
             RoomScopedJoinPolicy::OPEN => {
                 link.requires_approval
@@ -455,6 +465,7 @@ impl ScopedRoomUseCases {
     ) -> Result<ScopedInviteTicket, ScopedJoinRequestError> {
         let store = self.app.store();
         let state = governance::state(&self.app, room_id)?;
+        require_invite_permission(&state, room_id, self.local_account_id()?)?;
         self.require_new_member_capacity(&state, requester_account_id)?;
         let Some(request) = store.room_scoped_join_request(room_id, requester_account_id)? else {
             return Err(ScopedJoinRequestError::RequestNotFound {
@@ -544,6 +555,15 @@ fn require_invite_permission(
     room_id: RoomId,
     account_id: AccountId,
 ) -> Result<(), ScopedJoinRequestError> {
+    if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP)
+        && state.owner_account_id() != Some(account_id)
+        && !state.is_admin(account_id)
+    {
+        return Err(ScopedJoinRequestError::InvitePermissionDenied {
+            room_id,
+            account_id,
+        });
+    }
     match state.permission_of(account_id) {
         Some(permissions) if permissions.contains(RoomPermissions::INVITE) => Ok(()),
         _ => Err(ScopedJoinRequestError::InvitePermissionDenied {

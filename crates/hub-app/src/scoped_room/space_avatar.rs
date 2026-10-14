@@ -144,7 +144,9 @@ impl ScopedRoomUseCases {
         let precheck_state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&precheck_state, room_id, account_id)?;
         match precheck_state.permission_of(account_id) {
-            Some(permissions) if permissions.contains(RoomPermissions::MANAGE_SPACE) => {}
+            Some(permissions)
+                if permissions.contains(RoomPermissions::MANAGE_SPACE)
+                    || permissions.contains(RoomPermissions::EDIT_INFO) => {}
             _ => {
                 return Err(ScopedRoomError::Rejected(
                     ScopedRejectReason::SpaceAvatarPermissionDenied,

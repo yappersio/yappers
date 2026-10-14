@@ -1,0 +1,60 @@
+import { joinGroupConversationCall } from "./groupVoice";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useNavigate } from "react-router";
+import { Phone, PhoneOff } from "lucide-react";
+import { windowAttention } from "../../app/notifications/windowAttention";
+import { createOsNotifier } from "../../app/notifications/osNotifier";
+import { createAndroidOsNotifier } from "../../mobile/androidNotifications";
+import { createDmCallRinger, incomingCallToast } from "../messages/calls/dmCallAlerts";
+import { dmCallStore } from "../messages/calls/dmCallStore";
+import { scopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
+import { soundPlayer } from "../../app/notifications/notificationSounds";
+import { notificationPreferencesStore } from "../../app/notifications/notificationPreferences";
+import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { productLocationState } from "../../app/router/routeDescriptors";
+import { declineGroupCall } from "../../bridge/groupsBridge";
+import { currentSessions } from "../../state/session/currentSession";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { useChatPreferences, setChatMode } from "./chatPreferences";
+import { useGroups, refreshGroups } from "./groupData";
+import { useGroupsCopy } from "./groupsCopy";
+
+/** The existing DM sound loop over native presence episodes, respecting the one-call arbiter. */
+export function GroupCallNotice({accountId}:{accountId:string}) {
+  const session=useSyncExternalStore(currentSessions.subscribe,currentSessions.getSnapshot);
+  const data=useGroups(accountId), copy=useGroupsCopy(), prefs=useChatPreferences(accountId), navigate=useNavigate();
+  const notices=useSyncExternalStore(notificationPreferencesStore.subscribe,()=>notificationPreferencesStore.getState().preferences);
+  const dm=useSyncExternalStore(dmCallStore.subscribe,()=>dmCallStore.getState().state.call);
+  const voice=useSyncExternalStore(scopedVoiceStore.subscribe,()=>scopedVoiceStore.getState().voice);
+  const [now,setNow]=useState(()=>Date.now()), [busy,setBusy]=useState(false), [error,setError]=useState<string|null>(null);
+  useEffect(()=>{setBusy(false);setError(null);},[session?.epoch]);
+  const ringing=data.groups.filter(g=>data.calls[g.groupId]?.ringing && (data.calls[g.groupId].ringUntilMs ?? 0)>now && !g.archived
+    && !notices.doNotDisturb && !notices.mutedSpaces.includes(g.groupId) && !prefs.muted.includes(`group:${g.groupId}`));
+  const group=!session?.current() || session.accountId!==accountId || dm || voice?.channel ? null : ringing[0] ?? null;
+  const ringer=useMemo(()=>createDmCallRinger({player:soundPlayer,preferences:()=>notificationPreferencesStore.getState().preferences,experience:()=>appliedAppearanceStore.getState().effective.experience,
+    every:(tick,ms)=>{const timer=setInterval(tick,ms);return()=>clearInterval(timer);}}),[]);
+  const notified=useRef(new Set<string>());
+  const notifier=useMemo(()=>isMobileRuntime() ? createAndroidOsNotifier() : createOsNotifier(),[]);
+  useEffect(()=>{
+    if(!group)return;const key=`${accountId}:${group.groupId}:${data.calls[group.groupId]?.ringUntilMs}`;
+    if(notified.current.has(key))return;notified.current.add(key);
+    if(notified.current.size>64)notified.current.delete(notified.current.values().next().value!);
+    if(incomingCallToast(notices,windowAttention.attended()))notifier.show({title:notices.showContent ? group.name : copy.incoming,body:copy.incoming,target:{kind:"channel",spaceId:group.groupId,channelId:group.textChannelId}});
+  },[group?.groupId,data.calls,notices,notifier,copy.incoming]);
+  useEffect(()=>{ringer.follow(group ? "incoming" : null);return()=>ringer.stop();},[ringer,group?.groupId,notices.doNotDisturb,notices.sounds,notices.volume]);
+  useEffect(()=> {
+    const deadline=group ? data.calls[group.groupId]?.ringUntilMs : null;
+    if(!deadline)return;
+    const timer=setTimeout(()=>{setNow(Date.now());refreshGroups();},Math.max(0,deadline-Date.now())+5);return()=>clearTimeout(timer);
+  },[group?.groupId,data.calls]);
+  useEffect(()=> {setNow(Date.now());},[data.calls]);
+  if(!group)return null;
+  async function act(join:boolean) {
+    if(!group || busy)return;const captured=currentSessions.getSnapshot();setBusy(true);setError(null);
+    try {if(join) {const joined=await joinGroupConversationCall(group);if(!captured?.current())return;if(!joined){setError(copy.failed);return;}if(isMobileRuntime())setChatMode(accountId,"lite");void navigate(`/messages/groups/${group.groupId}`,{state:productLocationState(accountId)});}else await declineGroupCall(group.groupId);refreshGroups();}
+    catch{if(captured?.current())setError(copy.callBusy);}finally{if(captured?.current())setBusy(false);}
+  }
+  return <aside className="group-incoming-call" role="alert" aria-label={copy.incoming}><Phone aria-hidden="true"/><div><strong dir="auto">{group.name}</strong><span>{copy.incoming}</span>{error&&<span>{error}</span>}</div>
+    <HubButton disabled={busy} icon={<PhoneOff size={16}/>} onClick={()=>void act(false)}>{copy.decline}</HubButton><HubButton variant="primary" disabled={busy} onClick={()=>void act(true)}>{copy.join}</HubButton></aside>;
+}

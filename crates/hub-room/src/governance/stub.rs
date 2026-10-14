@@ -288,6 +288,13 @@ impl GovernanceEvaluator {
     #[must_use]
     pub fn stub(&self, operation_id: RoomOperationId) -> Option<GovernanceStub> {
         let node = self.graph.get(operation_id)?;
+        if matches!(
+            self.graph.nodes[node].action,
+            hub_core::room_scoped_control::DecodedRoomScopedControlAction::SpaceJoinPolicySet(_)
+        ) && self.state().space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP)
+        {
+            return None;
+        }
         self.graph.nodes[node]
             .is_present()
             .then(|| self.graph.stub_of(node))

@@ -1112,3 +1112,616 @@ async fn a_denied_request_relayed_again_stays_denied() {
     relay(sign(base + 3_000), false);
     assert!(has_pending(&owner, room_id));
 }
+
+#[tokio::test(start_paused = true)]
+async fn group_link_invite_only_redemption_history_and_presence_priority() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("group-link-owner").await;
+    let member = TestAccount::create("group-link-member").await;
+    let group = owner
+        .app
+        .scoped_rooms()
+        .create_group(&owner.device, "Friends", base)
+        .unwrap();
+    let room = group.room_id;
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            &owner.device,
+            room,
+            group.text_channel_id,
+            "before joining",
+            base + 1,
+        )
+        .unwrap();
+    let link = owner
+        .app
+        .scoped_rooms()
+        .create_join_link(
+            &owner.device,
+            room,
+            PLAIN_LINK,
+            loopback_endpoint_hint(owner.endpoint_id()),
+            base + 2,
+        )
+        .unwrap();
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let member_runtime = spawn_runtime(&member, &network);
+    assert_eq!(
+        member_runtime
+            .redeem_join_link(link, None, None)
+            .await
+            .unwrap(),
+        ScopedJoinLinkRedemption::Joined(room)
+    );
+    wait_for(|| has_message_text(&member, room, group.text_channel_id, "before joining")).await;
+    assert!(!member.app.scoped_rooms().group_info(room).unwrap().syncing);
+    owner
+        .app
+        .scoped_rooms()
+        .join_group_call(&owner.device, room)
+        .unwrap();
+    wait_for(|| {
+        member
+            .app
+            .scoped_rooms()
+            .group_call(room)
+            .is_ok_and(|call| call.ringing)
+    })
+    .await;
+    settle().await;
+    let budget = member_runtime.session_budget_snapshot(Some(room)).await;
+    assert!(
+        budget.room_priority.unwrap().pending_mention,
+        "active group call wakes the priority room"
+    );
+    member.app.scoped_rooms().decline_group_call(room).unwrap();
+    assert!(!member.app.scoped_rooms().group_call(room).unwrap().ringing);
+    assert_eq!(
+        member
+            .app
+            .scoped_rooms()
+            .group_call(room)
+            .unwrap()
+            .participants,
+        vec![owner.account_id()]
+    );
+    owner.app.scoped_rooms().leave_voice().unwrap();
+    wait_for(|| {
+        member
+            .app
+            .scoped_rooms()
+            .group_call(room)
+            .is_ok_and(|call| call.participants.is_empty())
+    })
+    .await;
+    settle().await;
+    assert!(
+        !member_runtime
+            .session_budget_snapshot(Some(room))
+            .await
+            .room_priority
+            .unwrap()
+            .pending_mention
+    );
+    let _ = owner_runtime.shutdown().await;
+    let _ = member_runtime.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_link_from_join_history_does_not_show_old_text() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("group-link-from-owner").await;
+    let member = TestAccount::create("group-link-from-member").await;
+    let group = owner
+        .app
+        .scoped_rooms()
+        .create_group(&owner.device, "Friends", base)
+        .unwrap();
+    let room = group.room_id;
+    owner
+        .app
+        .scoped_rooms()
+        .set_history_policy(
+            &owner.device,
+            room,
+            hub_core::room_permissions::RoomHistoryEntitlement::FROM_GRANT,
+            base + 1,
+        )
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            &owner.device,
+            room,
+            group.text_channel_id,
+            "hidden old text",
+            base + 2,
+        )
+        .unwrap();
+    let link = owner
+        .app
+        .scoped_rooms()
+        .create_join_link(
+            &owner.device,
+            room,
+            PLAIN_LINK,
+            loopback_endpoint_hint(owner.endpoint_id()),
+            base + 3,
+        )
+        .unwrap();
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let member_runtime = spawn_runtime(&member, &network);
+    assert_eq!(
+        member_runtime
+            .redeem_join_link(link, None, None)
+            .await
+            .unwrap(),
+        ScopedJoinLinkRedemption::Joined(room)
+    );
+    settle().await;
+    assert!(!has_message_text(
+        &member,
+        room,
+        group.text_channel_id,
+        "hidden old text"
+    ));
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            &owner.device,
+            room,
+            group.text_channel_id,
+            "new text",
+            test_now_ms().saturating_add(1),
+        )
+        .unwrap();
+    wait_for(|| has_message_text(&member, room, group.text_channel_id, "new text")).await;
+    assert!(!has_message_text(
+        &member,
+        room,
+        group.text_channel_id,
+        "hidden old text"
+    ));
+    let search = member
+        .app
+        .scoped_rooms()
+        .search_messages(
+            &member.device,
+            room,
+            group.text_channel_id,
+            "hidden old text",
+            None,
+            10,
+        )
+        .unwrap();
+    assert!(search.results.is_empty());
+    let info = member.app.scoped_rooms().group_info(room).unwrap();
+    assert_eq!(info.unread_count, Some(1));
+    assert!(info.last_activity_ms >= base);
+    let _ = owner_runtime.shutdown().await;
+    let _ = member_runtime.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_link_approval_false_flag_still_queues_until_admin_approval() {
+    let owner = TestAccount::create("group-link-approval-owner").await;
+    let member = TestAccount::create("group-link-approval-member").await;
+    let base = test_now_ms();
+    let group = owner
+        .app
+        .scoped_rooms()
+        .create_group(&owner.device, "Friends", base)
+        .unwrap();
+    let room = group.room_id;
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(
+            &owner.device,
+            room,
+            RoomScopedJoinPolicy::APPROVAL,
+            base + 1,
+        )
+        .unwrap();
+    let link = owner
+        .app
+        .scoped_rooms()
+        .create_join_link(
+            &owner.device,
+            room,
+            PLAIN_LINK,
+            loopback_endpoint_hint(owner.endpoint_id()),
+            base + 2,
+        )
+        .unwrap();
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let member_runtime = spawn_runtime(&member, &network);
+    assert_eq!(
+        member_runtime
+            .redeem_join_link(link.clone(), None, None)
+            .await
+            .unwrap(),
+        ScopedJoinLinkRedemption::RequestPending(room)
+    );
+    assert_eq!(
+        owner
+            .app
+            .scoped_rooms()
+            .pending_join_requests(room, test_now_ms())
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        !governance::state(&owner.app, room)
+            .unwrap()
+            .is_member(member.account_id())
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .approve_join_request(&owner.device, room, member.account_id(), test_now_ms())
+        .unwrap();
+    assert_eq!(
+        member_runtime
+            .redeem_join_link(link, None, None)
+            .await
+            .unwrap(),
+        ScopedJoinLinkRedemption::Joined(room)
+    );
+    wait_for(|| {
+        member
+            .app
+            .scoped_rooms()
+            .group_info(room)
+            .is_ok_and(|group| !group.syncing)
+    })
+    .await;
+    let _ = owner_runtime.shutdown().await;
+    let _ = member_runtime.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_direct_invite_text_and_admin_approval_redeem_end_to_end() {
+    for approval in [None, Some(true), Some(false)] {
+        let owner = TestAccount::create("group-direct-owner").await;
+        let member = TestAccount::create("group-direct-member").await;
+        let target = TestAccount::create("group-direct-target").await;
+        let base = test_now_ms();
+        let group = owner
+            .app
+            .scoped_rooms()
+            .create_group(&owner.device, "Friends", base)
+            .unwrap();
+        let room = group.room_id;
+        let network = MemoryNetwork::new();
+        let owner_runtime = spawn_runtime(&owner, &network);
+        let member_runtime = spawn_runtime(&member, &network);
+        let target_runtime = spawn_runtime(&target, &network);
+        let text = |ticket, issuer: &TestAccount| {
+            crate::ScopedInviteLink::from_ticket(ScopedInviteTicket {
+                issuer_endpoint_hint: Some(loopback_endpoint_hint(issuer.endpoint_id())),
+                ..ticket
+            })
+            .unwrap()
+            .into_text()
+            .unwrap()
+        };
+        let first = owner
+            .app
+            .scoped_rooms()
+            .request_group_invite(&owner.device, room, member.account_id(), test_now_ms())
+            .unwrap();
+        let first = crate::ScopedInviteLink::parse(&text(first, &owner)).unwrap();
+        member_runtime
+            .redeem_invite(first.into_ticket())
+            .await
+            .unwrap();
+        wait_for(|| {
+            owner
+                .app
+                .scoped_rooms()
+                .group_info(room)
+                .is_ok_and(|info| info.member_count == 2)
+        })
+        .await;
+        let ticket = if let Some(enabled) = approval {
+            owner
+                .app
+                .scoped_rooms()
+                .set_join_policy(
+                    &owner.device,
+                    room,
+                    RoomScopedJoinPolicy::APPROVAL,
+                    test_now_ms(),
+                )
+                .unwrap();
+            wait_for(|| {
+                member
+                    .app
+                    .scoped_rooms()
+                    .group_info(room)
+                    .is_ok_and(|info| info.requires_approval)
+            })
+            .await;
+            let pending = member
+                .app
+                .scoped_rooms()
+                .request_group_invite(&member.device, room, target.account_id(), test_now_ms())
+                .unwrap()
+                .invite_operation
+                .unsigned
+                .operation_id;
+            wait_for(|| {
+                owner
+                    .app
+                    .scoped_rooms()
+                    .group_approval_requests(room, test_now_ms())
+                    .is_ok_and(|requests| requests.len() == 1)
+            })
+            .await;
+            if !enabled {
+                owner
+                    .app
+                    .scoped_rooms()
+                    .set_join_policy(
+                        &owner.device,
+                        room,
+                        RoomScopedJoinPolicy::INVITE_ONLY,
+                        test_now_ms(),
+                    )
+                    .unwrap();
+            }
+            owner
+                .app
+                .scoped_rooms()
+                .approve_group_invitation(&owner.device, room, pending, test_now_ms())
+                .unwrap()
+        } else {
+            owner
+                .app
+                .scoped_rooms()
+                .request_group_invite(&owner.device, room, target.account_id(), test_now_ms())
+                .unwrap()
+        };
+        let parsed = crate::ScopedInviteLink::parse(&text(ticket, &owner)).unwrap();
+        assert_eq!(parsed.room_id(), room);
+        target_runtime
+            .redeem_invite(parsed.into_ticket())
+            .await
+            .unwrap();
+        wait_for(|| {
+            target
+                .app
+                .scoped_rooms()
+                .group_info(room)
+                .is_ok_and(|info| !info.syncing && info.member_count == 3)
+        })
+        .await;
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room,
+                group.text_channel_id,
+                "redeemed direct invite",
+                test_now_ms(),
+            )
+            .unwrap();
+        wait_for(|| {
+            has_message_text(
+                &target,
+                room,
+                group.text_channel_id,
+                "redeemed direct invite",
+            )
+        })
+        .await;
+        assert!(
+            owner
+                .app
+                .scoped_rooms()
+                .group_approval_requests(room, test_now_ms())
+                .unwrap()
+                .is_empty()
+        );
+        owner_runtime.shutdown().await.unwrap();
+        member_runtime.shutdown().await.unwrap();
+        target_runtime.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_member_approved_link_redeems_with_approval_on_and_off() {
+    for enabled in [true, false] {
+        let owner = TestAccount::create("group-approved-link-owner").await;
+        let member = TestAccount::create("group-approved-link-member").await;
+        let target = TestAccount::create("group-approved-link-target").await;
+        let group = owner
+            .app
+            .scoped_rooms()
+            .create_group(&owner.device, "Friends", test_now_ms())
+            .unwrap();
+        let room = group.room_id;
+        let network = MemoryNetwork::new();
+        let owner_runtime = spawn_runtime(&owner, &network);
+        let member_runtime = spawn_runtime(&member, &network);
+        let target_runtime = spawn_runtime(&target, &network);
+        let ticket = owner
+            .app
+            .scoped_rooms()
+            .request_group_invite(&owner.device, room, member.account_id(), test_now_ms())
+            .unwrap();
+        member_runtime
+            .redeem_invite(ScopedInviteTicket {
+                issuer_endpoint_hint: Some(loopback_endpoint_hint(owner.endpoint_id())),
+                ..ticket
+            })
+            .await
+            .unwrap();
+        wait_for(|| {
+            owner
+                .app
+                .scoped_rooms()
+                .group_info(room)
+                .is_ok_and(|info| info.member_count == 2)
+        })
+        .await;
+        owner
+            .app
+            .scoped_rooms()
+            .set_join_policy(
+                &owner.device,
+                room,
+                RoomScopedJoinPolicy::APPROVAL,
+                test_now_ms(),
+            )
+            .unwrap();
+        wait_for(|| {
+            member
+                .app
+                .scoped_rooms()
+                .group_info(room)
+                .is_ok_and(|info| info.requires_approval)
+        })
+        .await;
+        let pending = member
+            .app
+            .scoped_rooms()
+            .create_join_link(
+                &member.device,
+                room,
+                PLAIN_LINK,
+                loopback_endpoint_hint(member.endpoint_id()),
+                test_now_ms(),
+            )
+            .unwrap();
+        assert!(
+            member
+                .app
+                .scoped_rooms()
+                .group_publication_pending(room, pending.link_operation_id())
+                .unwrap()
+        );
+        // A modified client can still share its pending link text: the real
+        // authenticated redemption path must refuse it, with no membership.
+        assert!(
+            target_runtime
+                .redeem_join_link(pending.clone(), None, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            !governance::state(&target.app, room)
+                .is_ok_and(|state| state.is_member(target.account_id()))
+        );
+        wait_for(|| {
+            owner
+                .app
+                .scoped_rooms()
+                .group_approval_requests(room, test_now_ms())
+                .is_ok_and(|requests| requests.len() == 1)
+        })
+        .await;
+        if !enabled {
+            owner
+                .app
+                .scoped_rooms()
+                .set_join_policy(
+                    &owner.device,
+                    room,
+                    RoomScopedJoinPolicy::INVITE_ONLY,
+                    test_now_ms(),
+                )
+                .unwrap();
+        }
+        let approved = owner
+            .app
+            .scoped_rooms()
+            .approve_group_link(
+                &owner.device,
+                room,
+                pending.link_operation_id(),
+                test_now_ms(),
+            )
+            .unwrap();
+        wait_for(|| {
+            governance::state(&member.app, room)
+                .is_ok_and(|state| state.join_link(approved).is_some())
+        })
+        .await;
+        let link = member
+            .app
+            .scoped_rooms()
+            .group_approved_link(
+                &member.device,
+                room,
+                pending.link_operation_id(),
+                approved,
+                loopback_endpoint_hint(member.endpoint_id()),
+                test_now_ms(),
+            )
+            .unwrap();
+        let outcome = target_runtime
+            .redeem_join_link(link.clone(), None, None)
+            .await
+            .unwrap();
+        if enabled {
+            assert_eq!(outcome, ScopedJoinLinkRedemption::RequestPending(room));
+            wait_for(|| {
+                owner
+                    .app
+                    .scoped_rooms()
+                    .pending_join_requests(room, test_now_ms())
+                    .is_ok_and(|requests| {
+                        requests
+                            .iter()
+                            .any(|request| request.requester_account_id == target.account_id())
+                    })
+            })
+            .await;
+            owner
+                .app
+                .scoped_rooms()
+                .approve_join_request(&owner.device, room, target.account_id(), test_now_ms())
+                .unwrap();
+            wait_for(|| {
+                governance::state(&member.app, room).is_ok_and(|state| {
+                    state
+                        .open_invites_to(target.account_id(), test_now_ms())
+                        .next()
+                        .is_some()
+                })
+            })
+            .await;
+            assert_eq!(
+                target_runtime
+                    .redeem_join_link(link, None, None)
+                    .await
+                    .unwrap(),
+                ScopedJoinLinkRedemption::Joined(room)
+            );
+        } else {
+            assert_eq!(outcome, ScopedJoinLinkRedemption::Joined(room));
+        }
+        wait_for(|| {
+            target
+                .app
+                .scoped_rooms()
+                .group_info(room)
+                .is_ok_and(|info| !info.syncing)
+        })
+        .await;
+        owner_runtime.shutdown().await.unwrap();
+        member_runtime.shutdown().await.unwrap();
+        target_runtime.shutdown().await.unwrap();
+    }
+}

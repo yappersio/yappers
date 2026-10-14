@@ -2788,6 +2788,8 @@ async fn run(
     // outbound target; a change of it takes a pass at once.
     let mut on_screen = app.scoped_room_runtime.viewing().subscribe_on_screen();
     let mut on_screen_closed = false;
+    let mut group_call_changes = app.scoped_room_runtime.group_calls().subscribe();
+    let mut group_call_changes_closed = false;
     // Accounts whose authority changed since the last pass; `None` for
     // every account, after the broadcast lagged.
     let mut changed_authorities: Option<BTreeSet<AccountId>> = Some(BTreeSet::new());
@@ -3243,6 +3245,19 @@ async fn run(
             }
             // P-PRESENCE-SCALE section 5: what is on screen changed -- each
             // Space's outbound target with it.
+            changed = group_call_changes.changed(), if !group_call_changes_closed => {
+                match changed {
+                    Ok(()) => {
+                        for room in app.scoped_room_runtime.group_calls().take_dirty() {
+                            priorities.refresh(&app, room);
+                            room_work.mark(room);
+                            let _ = app.publish_state_invalidation(local_account_id, [StateInvalidationScope::Space { room_id: room }]);
+                        }
+                        reconcile_needed = true;
+                    },
+                    Err(_) => group_call_changes_closed = true,
+                }
+            }
             changed = on_screen.changed(), if !on_screen_closed => {
                 match changed {
                     Ok(()) => reconcile_needed = true,

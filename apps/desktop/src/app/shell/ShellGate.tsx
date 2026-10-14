@@ -1,3 +1,6 @@
+import { MobileModeChoice } from "../../features/groups/MobileModeChoice";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { adoptOnboardingMode, readChatPreferences, useChatPreferences, setChatMode } from "../../features/groups/chatPreferences";
 import { RefreshCw } from "lucide-react";
 import {
   useCallback,
@@ -127,6 +130,7 @@ function ProductRouterGate({
   onJourneySettled(): void;
 }) {
   const { messages } = useI18n();
+  const chatPreferences = useChatPreferences(accountId);
   const [activeAccountId, setActiveAccountId] = useState<string | null>(null);
   const skipHandoff = shouldSkipOnboardingHandoff();
   const [handoffComplete, setHandoffComplete] = useState(
@@ -139,13 +143,14 @@ function ProductRouterGate({
   useEffect(() => {
     let current = true;
     setActiveAccountId(null);
+    if (isMobileRuntime()) { adoptOnboardingMode(accountId); if(readChatPreferences(accountId).mode===null)return; }
     void activateProductAccount(accountId).then(() => {
       if (current) setActiveAccountId(accountId);
     });
     return () => {
       current = false;
     };
-  }, [accountId]);
+  }, [accountId, chatPreferences.mode === null]);
 
   const completeHandoff = useCallback(() => {
     setHandoffComplete(true);
@@ -156,6 +161,10 @@ function ProductRouterGate({
         ?.focus({ preventScroll: true });
     }, 0);
   }, [onJourneySettled]);
+
+  if (isMobileRuntime() && chatPreferences.mode === null) {
+    return <GateFrame refreshDisabled identityRole="chat-mode"><MobileModeChoice onContinue={mode => setChatMode(accountId, mode)} /></GateFrame>;
+  }
 
   if (playHandoff && !finalizationConfirmed) {
     return (

@@ -1,3 +1,4 @@
+use hub_core::wire::Ed25519Signature;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     domains::{SignatureDomain, signature_preimage},
@@ -40,6 +41,151 @@ fn fixture() -> (DeviceKeyBundle, RoomScopedOperationUnsigned) {
         DeviceKeyBundle::generate(1, &mut FixedEntropy(5)).unwrap(),
         decode_canonical_body(&vector("unsigned")).unwrap(),
     )
+}
+
+fn group_fixture() -> (DeviceKeyBundle, RoomScopedOperationUnsigned) {
+    use hub_core::{
+        bounded::{BoundedBytes, BoundedVec},
+        room::RoomName,
+        room_operation::RoomOperationKind,
+        room_permissions::RoomPermissions,
+        room_scoped_control::*,
+        room_scoped_governance::{GovernanceHeader, GovernanceRecord},
+        wire::WireVersion,
+    };
+    let (device, mut unsigned) = fixture();
+    let body = &mut unsigned.id_body;
+    let genesis = RoomScopedGenesisIdBody {
+        version: WireVersion::new(),
+        space_kind: SpaceKind::GROUP,
+        group_channels: Some(GroupChannelSeeds {
+            text_nonce: [201; 32],
+            voice_nonce: [202; 32],
+        }),
+        creator_account_id: body.author_account_id,
+        creator_device_id: device.device_id(),
+        creator_device_generation: device.generation(),
+        nonce: [9; 32],
+    };
+    body.scope.room_id = derive_room_scoped_room_id(&genesis).unwrap();
+    body.author_device_id = device.device_id();
+    body.author_device_generation = device.generation();
+    body.author_seq = 1;
+    body.previous_operation_id = None;
+    body.causal_parents = BoundedVec::new(vec![]).unwrap();
+    body.authority.space_proof.scope = body.scope;
+    body.authority.space_proof.generation.scope_id = derive_room_scope_id(&body.scope).unwrap();
+    body.authority.channel_proof = None;
+    body.authority.authorizing_grant = RoomScopedGrantReference {
+        kind: RoomScopedGrantKind::PUBLIC_GENESIS,
+        operation_id: None,
+    };
+    body.operation_kind = RoomOperationKind::GOVERNANCE;
+    let action = RoomScopedControlAction::space_created(&RoomSpaceCreatedAction {
+        version: WireVersion::new(),
+        kind: RoomSpaceCreatedKind::GENESIS,
+        genesis,
+        name: RoomName::new("Circle".into()).unwrap(),
+        default_member_permissions: RoomPermissions::GROUP_MEMBER_DEFAULT,
+        ext: Default::default(),
+    })
+    .unwrap();
+    body.operation_body = BoundedBytes::new(
+        encode_canonical_body(&GovernanceRecord {
+            header: GovernanceHeader {
+                writes: BoundedVec::new(vec![]).unwrap(),
+                reads: BoundedVec::new(vec![]).unwrap(),
+                authority: BoundedVec::new(vec![]).unwrap(),
+            },
+            action,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    unsigned.operation_id = derive_room_scoped_operation_id(body).unwrap();
+    (device, unsigned)
+}
+
+#[test]
+fn group_genesis_signature_binds_kind_slots_and_current_domain() {
+    use hub_core::{
+        bounded::BoundedBytes, room_scoped_control::*, room_scoped_governance::GovernanceRecord,
+    };
+    let (device, unsigned) = group_fixture();
+    let signed = device.sign_room_scoped_operation(unsigned).unwrap();
+    validate_space_created_context(&signed).unwrap();
+    verify_room_scoped_operation_signature(device.signing_key().public_key(), &signed).unwrap();
+    for mutation in 0..3 {
+        let mut changed = signed.clone();
+        let mut record: GovernanceRecord =
+            decode_canonical_body(changed.unsigned.id_body.operation_body.as_slice()).unwrap();
+        let DecodedRoomScopedControlAction::SpaceCreated(mut creation) =
+            record.action.decode().unwrap()
+        else {
+            panic!("genesis")
+        };
+        match mutation {
+            0 => {
+                creation.genesis.space_kind = SpaceKind::SPACE;
+                creation.genesis.group_channels = None;
+            }
+            1 => creation.genesis.group_channels.as_mut().unwrap().text_nonce = [203; 32],
+            _ => {
+                creation
+                    .genesis
+                    .group_channels
+                    .as_mut()
+                    .unwrap()
+                    .voice_nonce = [203; 32]
+            }
+        }
+        record.action = RoomScopedControlAction::space_created(&creation).unwrap();
+        changed.unsigned.id_body.operation_body =
+            BoundedBytes::new(encode_canonical_body(&record).unwrap()).unwrap();
+        changed.unsigned.operation_id =
+            derive_room_scoped_operation_id(&changed.unsigned.id_body).unwrap();
+        assert!(
+            verify_room_scoped_operation_signature(device.signing_key().public_key(), &changed)
+                .is_err()
+        );
+        assert!(validate_space_created_context(&changed).is_err());
+    }
+    let group_vector = |name: &str| -> Vec<u8> {
+        let value = include_str!("../../../testdata/wire-v1/group-genesis-vectors.txt")
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix(name)
+                    .and_then(|tail| tail.strip_prefix('='))
+            })
+            .unwrap();
+        (0..value.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    assert_eq!(
+        encode_canonical_body(&signed.unsigned).unwrap(),
+        group_vector("unsigned")
+    );
+    assert_eq!(
+        signed.device_signature.as_bytes().as_slice(),
+        group_vector("signature")
+    );
+    assert_eq!(
+        signature_preimage(
+            SignatureDomain::RoomScopedOperation,
+            &encode_canonical_body(&signed.unsigned).unwrap()
+        )
+        .unwrap(),
+        group_vector("transcript")
+    );
+    let mut wrong_domain = signed;
+    wrong_domain.device_signature =
+        Ed25519Signature::from_bytes(group_vector("wrong_domain_signature").try_into().unwrap());
+    assert!(
+        verify_room_scoped_operation_signature(device.signing_key().public_key(), &wrong_domain)
+            .is_err()
+    );
 }
 
 #[test]

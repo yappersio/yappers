@@ -6,7 +6,7 @@ use hub_core::{
 
 #[test]
 fn permission_registry_matches_fixed_bit_and_byte_vectors() {
-    let vectors: [(RoomPermissions, u64, &[u8]); 20] = [
+    let vectors: [(RoomPermissions, u64, &[u8]); 21] = [
         (RoomPermissions::NONE, 0, &[0]),
         (RoomPermissions::VIEW_CHANNEL, 1, &[1]),
         (RoomPermissions::SEND_MESSAGE, 2, &[2]),
@@ -26,7 +26,8 @@ fn permission_registry_matches_fixed_bit_and_byte_vectors() {
         (RoomPermissions::ATTACH_FILES, 16384, &[0x80, 0x80, 1]),
         (RoomPermissions::PIN_MESSAGES, 32768, &[0x80, 0x80, 2]),
         (RoomPermissions::STREAM, 65536, &[0x80, 0x80, 4]),
-        (RoomPermissions::ALL_ASSIGNABLE, 131071, &[0xff, 0xff, 7]),
+        (RoomPermissions::EDIT_INFO, 131072, &[0x80, 0x80, 8]),
+        (RoomPermissions::ALL_ASSIGNABLE, 262143, &[0xff, 0xff, 15]),
     ];
     for (permission, bits, encoded) in vectors {
         assert_eq!(permission.bits(), bits);
@@ -49,7 +50,7 @@ fn permission_registry_matches_fixed_bit_and_byte_vectors() {
 /// such a bit grants nothing and asks for nothing.
 #[test]
 fn permission_mask_keeps_unknown_bits_which_grant_nothing() {
-    for bit in [17, 18, 40, 63] {
+    for bit in [18, 19, 40, 63] {
         for known in [0, RoomPermissions::ALL_ASSIGNABLE.bits()] {
             let bits = (1_u64 << bit) | known;
             let mask = RoomPermissions::from_bits(bits);

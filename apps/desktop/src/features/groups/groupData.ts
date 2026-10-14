@@ -1,0 +1,92 @@
+import { useEffect, useSyncExternalStore } from "react";
+import { commandErrorCode } from "../../bridge/commandErrors";
+import { listGroups, groupCall, setGroupCallAttention, invalidatesGroups, type GroupInfo, type GroupCall } from "../../bridge/groupsBridge";
+import { scopedChannelMessages } from "../../bridge/scopedMessagesBridge";
+import type { ScopedMessage } from "../../bridge/scopedMessageDto";
+import { listenForInvalidations } from "../../bridge/stateEvents";
+import { scopedSpacesDashboard, type ScopedSpaceDashboard } from "../../bridge/scopedSpacesDashboardBridge";
+import { notificationPreferencesStore } from "../../app/notifications/notificationPreferences";
+import { currentSessions } from "../../state/session/currentSession";
+import { readChatPreferences, subscribeChatPreferences } from "./chatPreferences";
+
+export interface GroupData { accountId: string | null; groups: readonly GroupInfo[]; calls: Readonly<Record<string, GroupCall>>; previews: Readonly<Record<string, ScopedMessage>>; spaces: readonly ScopedSpaceDashboard[]; spacesComplete: boolean; loading: boolean; errorCode: string | null; }
+const EMPTY: GroupData = { accountId: null, groups: [], calls: {}, previews: {}, spaces: [], spacesComplete: false, loading: true, errorCode: null };
+let value = EMPTY, generation = 0, requestRefresh: (() => void) | null = null;
+const listeners = new Set<() => void>();
+function emit(next: GroupData) { value = next; for (const listener of listeners) listener(); }
+export function groupDataSnapshot(): GroupData { return value; }
+export function subscribeGroupData(listener: () => void): () => void { listeners.add(listener); return () => listeners.delete(listener); }
+export function refreshGroups(): void { requestRefresh?.(); }
+export function useGroups(account: string): GroupData { return useSyncExternalStore(subscribeGroupData, () => value.accountId === account ? value : EMPTY, () => EMPTY); }
+
+/** One account owner, with one outstanding read and one coalesced follow-up. */
+export function useGroupsOwner(accountId: string): void {
+  useEffect(() => {
+    const mine = ++generation;
+    let live = true, running = false, again = false, stopEvents: (() => void) | null = null;
+    let attentionEpoch: number | null = null;
+    const attention = new Map<string,string>();
+    const active = () => live && generation === mine && currentSessions.getSnapshot()?.accountId === accountId;
+    emit({ ...EMPTY, accountId });
+    async function load() {
+      if (!active()) return;
+      if (running) { again = true; return; }
+      running = true;
+      try {
+        const session = currentSessions.getSnapshot();
+        if(attentionEpoch !== session?.epoch){attention.clear();attentionEpoch=session?.epoch ?? null;}
+        const [groupsResult, spacesResult] = await Promise.allSettled([listGroups(), scopedSpacesDashboard(accountId)]);
+        if (!active()) return;
+        const groups = groupsResult.status === "fulfilled" ? groupsResult.value : value.groups;
+        const previews: Record<string, ScopedMessage> = {}, calls: Record<string, GroupCall> = {};
+        const queue = [...groups];
+        const worker = async () => {
+          while (queue.length && active()) {
+            const group = queue.shift()!;
+            const prefs = notificationPreferencesStore.getState().preferences;
+            const chat = readChatPreferences(accountId);
+            // The ring renderer only sees a snapshot after device-local attention
+            // has reached the native owner; muted/DND calls keep their banner.
+            try {
+              const muted=prefs.mutedSpaces.includes(group.groupId) || chat.muted.includes(`group:${group.groupId}`);
+              const next=`${muted}:${prefs.doNotDisturb}`;
+              if(attention.get(group.groupId)!==next){await setGroupCallAttention(group.groupId,muted,prefs.doNotDisturb);if(session?.current())attention.set(group.groupId,next);}
+              if (!active()) return;
+              if (group.ongoingCall) calls[group.groupId] = await groupCall(group.groupId);
+              if (group.previewOperationId) {
+                const held = value.previews[group.groupId];
+                if (held?.createOperationId === group.previewOperationId && held.content.kind === "available") previews[group.groupId] = held;
+                else {
+                  const page = await scopedChannelMessages(group.groupId, group.textChannelId, null, 1);
+                  if (page.messages[0]?.createOperationId === group.previewOperationId) previews[group.groupId] = page.messages[0];
+                }
+              }
+            } catch { /* unavailable keys/standing remain unavailable, never fabricated */ }
+          }
+        };
+        await Promise.all([worker(), worker(), worker(), worker()]);
+        if (!active() || !session?.current()) return;
+        emit({ accountId, groups, calls, previews, spaces: spacesResult.status === "fulfilled" ? spacesResult.value : value.spaces,
+          spacesComplete: spacesResult.status === "fulfilled", loading: false,
+          errorCode: groupsResult.status === "rejected" ? commandErrorCode(groupsResult.reason) : null });
+      } finally {
+        running = false;
+        if (again && active()) { again = false; void load(); }
+      }
+    }
+    const refresh = () => { void load(); };
+    requestRefresh = refresh;
+    const prefsStop = notificationPreferencesStore.subscribe(refresh);
+    const chatStop = subscribeChatPreferences(refresh);
+    const visibility = () => { if (document.visibilityState === "visible") refresh(); };
+    window.addEventListener("focus", refresh); document.addEventListener("visibilitychange", visibility);
+    void listenForInvalidations(event => {
+      if (!active() || (event.accountId !== null && event.accountId !== accountId)) return;
+      if(event.full)attention.clear();
+      const relevant=event.scopes.filter(scope=>scope.kind!=="spacePresence" || value.groups.some(group=>group.groupId===scope.spaceId));
+      if (event.full || invalidatesGroups(relevant)) refresh();
+    }).then(stop => { if (live) stopEvents = stop; else stop(); }, () => undefined);
+    refresh();
+    return () => { live = false; stopEvents?.(); prefsStop(); chatStop(); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", visibility); if (requestRefresh === refresh) requestRefresh = null; if (generation === mine) { ++generation; emit(EMPTY); } };
+  }, [accountId]);
+}

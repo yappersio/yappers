@@ -1,3 +1,4 @@
+import { ChatList } from "../groups/ChatList";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import "../../mobile/MobileMessages.css";
@@ -94,7 +95,7 @@ export function MessagesNav({
 
   return (
     <NavSlot label={text.navLabel}>
-      {mobile ? <MobileDmList accountId={accountId} entries={entries} contacts={contacts} query={query} onQuery={setQuery} onOpen={openPerson} /> :
+      {mobile ? <ChatList accountId={accountId} contacts={contacts} /> :
       <div data-scope="messages-nav" data-part="root" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-root">
         <section
           data-scope="messages-nav"
@@ -186,7 +187,8 @@ export function MessagesNav({
         </section>
 
         {!mobile && <CanvasSection accountId={accountId} document={document} active={active} />}
-      </div>}
+      <ChatList accountId={accountId} contacts={contacts} groupsOnly />
+        </div>}
     </NavSlot>
   );
 }

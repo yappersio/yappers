@@ -1226,6 +1226,15 @@ pub struct ScopedSpaceState {
     /// with effect (ADR 0055 plan slice S41b): a plain overwrite, `None`
     /// while the genesis name stands (see [`ScopedSpaceState::name`]).
     space_name: Option<RoomName>,
+    space_description: Option<hub_core::room_scoped_control::RoomDescription>,
+    group_links: BTreeMap<
+        RoomOperationId,
+        (
+            AccountId,
+            hub_core::room_join_link::RoomJoinLinkCreatedAction,
+        ),
+    >,
+    group_link_revocations: BTreeMap<RoomOperationId, Vec<RoomOperationId>>,
     /// The first admitted `SPACE_ARCHIVED` with effect the fold applied (ADR
     /// 0055 plan slice S41b): the Space is deleted for good once one is.
     archived: Option<RoomOperationId>,
@@ -1343,6 +1352,9 @@ impl ScopedSpaceState {
             join_histories: BTreeMap::new(),
             mailbox_routes: BTreeMap::new(),
             space_name: None,
+            space_description: None,
+            group_links: BTreeMap::new(),
+            group_link_revocations: BTreeMap::new(),
             archived: None,
             pins: BTreeMap::new(),
             reactions: BTreeMap::new(),
@@ -1544,6 +1556,14 @@ impl ScopedSpaceState {
     }
 
     #[must_use]
+    pub fn space_kind(&self) -> Option<hub_core::room_scoped_control::SpaceKind> {
+        self.genesis
+            .as_ref()
+            .map(|genesis| genesis.identity.space_kind)
+    }
+    pub fn description(&self) -> Option<&str> {
+        self.space_description.as_ref().map(|text| text.as_str())
+    }
     pub fn default_member_permissions(&self) -> Option<RoomPermissions> {
         self.genesis
             .as_ref()
@@ -2160,8 +2180,8 @@ impl ScopedSpaceState {
     }
 
     /// Test-only: the revocations the fold's last enforcement pass enforced
-    /// ahead of their admission that its result does not admit with effect
-    /// -- only ever there when [`admit_enforcing`]'s passes ended without
+    /// whose enforcement differs from the records admitted with effect, in either
+    /// direction -- only ever there when [`admit_enforcing`]'s passes ended without
     /// settling (difference 3 of the `governance` module: mutual losses are
     /// ranked there, settled by passes here). The fold judged operations
     /// against them all the same.
@@ -2181,8 +2201,8 @@ impl ScopedSpaceState {
         let admitted = admitted.operations();
         self.enforced
             .operations()
-            .into_iter()
-            .filter(|operation_id| !admitted.contains(operation_id))
+            .symmetric_difference(&admitted)
+            .copied()
             .collect()
     }
 
@@ -3519,6 +3539,42 @@ fn authorize_governance(
         Ok(decoded) => decoded,
         Err(_) => return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload),
     };
+    if let Some(genesis) = &state.genesis {
+        if let Some(restriction) = genesis.identity.group_restriction(operation, &decoded) {
+            let authority = require_permission(
+                state,
+                operation,
+                RoomPermissions::NONE,
+                ScopedRejectReason::RolePermissionDenied,
+            );
+            return if authority == ScopedAuthorization::Admit {
+                ScopedAuthorization::NoEffect(restriction.into())
+            } else {
+                authority
+            };
+        }
+    }
+    if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP)
+        && group_approval_required_at(state, operation)
+        && matches!(
+            decoded,
+            DecodedRoomScopedControlAction::TargetInviteCreated(_)
+                | DecodedRoomScopedControlAction::JoinLinkCreated(_)
+        )
+    {
+        let permission = require_permission(
+            state,
+            operation,
+            RoomPermissions::INVITE,
+            ScopedRejectReason::InvitePermissionDenied,
+        );
+        if permission != ScopedAuthorization::Admit {
+            return permission;
+        }
+        if state.owned_link(operation).is_err() && !author_is_admin(state, operation) {
+            return ScopedAuthorization::NoEffect(ScopedRejectReason::GroupApprovalRequired);
+        }
+    }
     match decoded {
         DecodedRoomScopedControlAction::SpaceCreated(_) => {
             authorize_space_created(state, operation)
@@ -3686,9 +3742,62 @@ fn authorize_governance(
             RoomPermissions::MANAGE_SPACE,
             ScopedRejectReason::NewMemberWaitPermissionDenied,
         ),
-        // 6e E1: this fold, the subject model's oracle, judges no join link;
-        // it keeps a link's records without effect, as a build from before
-        // them does, and an invite through a link as a plain invite.
+        // GROUP links participate in the oracle's admission parity probes.
+        // The existing SPACE link oracle boundary stays unchanged.
+        DecodedRoomScopedControlAction::JoinLinkCreated(_)
+            if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP) =>
+        {
+            require_permission(
+                state,
+                operation,
+                RoomPermissions::INVITE,
+                ScopedRejectReason::InvitePermissionDenied,
+            )
+        }
+        DecodedRoomScopedControlAction::JoinLinkRevoked(revoke)
+            if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP) =>
+        {
+            let Some(link) = state.admitted.get(&revoke.link_operation_id) else {
+                return ScopedAuthorization::Pending {
+                    missing: vec![(operation.unsigned.id_body.scope, revoke.link_operation_id)],
+                };
+            };
+            if !matches!(
+                decode_room_scoped_control_action(link),
+                Ok(DecodedRoomScopedControlAction::JoinLinkCreated(_))
+            ) || !causal_past(state, operation).contains(&revoke.link_operation_id)
+            {
+                return ScopedAuthorization::Reject(ScopedRejectReason::InvalidJoinLinkContext);
+            }
+            if !state.is_effective(revoke.link_operation_id)
+                && state.ineffective.get(&revoke.link_operation_id)
+                    != Some(&ScopedRejectReason::GroupApprovalRequired)
+            {
+                return ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference);
+            }
+            let withdrawing_own_pending = operation.unsigned.id_body.author_account_id
+                == link.unsigned.id_body.author_account_id
+                && state.ineffective.get(&revoke.link_operation_id)
+                    == Some(&ScopedRejectReason::GroupApprovalRequired);
+            if !withdrawing_own_pending
+                && state.owned_link(operation).is_err()
+                && !author_is_admin(state, operation)
+            {
+                return ScopedAuthorization::NoEffect(ScopedRejectReason::InvitePermissionDenied);
+            }
+            require_permission(
+                state,
+                operation,
+                if operation.unsigned.id_body.author_account_id
+                    == link.unsigned.id_body.author_account_id
+                {
+                    RoomPermissions::NONE
+                } else {
+                    RoomPermissions::INVITE
+                },
+                ScopedRejectReason::InvitePermissionDenied,
+            )
+        }
         DecodedRoomScopedControlAction::JoinLinkCreated(_)
         | DecodedRoomScopedControlAction::JoinLinkRevoked(_) => {
             ScopedAuthorization::NoEffect(ScopedRejectReason::UnknownToThisBuild)
@@ -3806,19 +3915,127 @@ fn authorize_channel_created(
     )
 }
 
-/// An invite its issuer authored after a denial's cutoff took the invite
-/// permission away has no effect, and neither has a join through it (ADR
-/// 0055 owner decision 28).
+// Approval is read only in the issuance causal past; concurrent and future
+// policies cannot rewrite an invitation's admission contract.
+fn group_approval_required_at(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> bool {
+    if state.space_kind() != Some(hub_core::room_scoped_control::SpaceKind::GROUP) {
+        return false;
+    }
+    let past = causal_past(state, operation);
+    let policies: Vec<_> = state
+        .admitted
+        .iter()
+        .filter(|(id, _)| past.contains(id) && state.is_effective(**id))
+        .filter_map(
+            |(id, record)| match decode_room_scoped_control_action(record).ok()? {
+                DecodedRoomScopedControlAction::SpaceJoinPolicySet(set) => {
+                    Some((*id, record, set.policy))
+                }
+                _ => None,
+            },
+        )
+        .collect();
+    let latest = |seen_only: bool| {
+        policies
+            .iter()
+            .filter(|(id, _, _)| !seen_only || past.contains(id))
+            .filter(|(id, _, _)| {
+                !policies.iter().any(|(other, record, _)| {
+                    other != id
+                        && (!seen_only || past.contains(other))
+                        && causal_past(state, record).contains(id)
+                })
+            })
+            .max_by_key(|(id, record, _)| {
+                (
+                    if state.owned_link(record).is_ok() {
+                        2
+                    } else if author_is_admin(state, record) {
+                        1
+                    } else {
+                        0
+                    },
+                    record.unsigned.id_body.created_at_ms,
+                    *id,
+                )
+            })
+    };
+    latest(true).is_some_and(|(_, _, policy)| *policy == RoomScopedJoinPolicy::APPROVAL)
+}
+fn group_link_admits(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    link_id: RoomOperationId,
+) -> ScopedAuthorization {
+    let Some((_, link)) = state.group_links.get(&link_id) else {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference);
+    };
+    let past = causal_past(state, operation);
+    if !past.contains(&link_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidJoinLinkContext);
+    }
+    if link
+        .expires_at_ms
+        .is_some_and(|expiry| operation.unsigned.id_body.created_at_ms >= expiry)
+    {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::JoinLinkExpired);
+    }
+    if state
+        .group_link_revocations
+        .get(&link_id)
+        .is_some_and(|revokes| revokes.iter().any(|id| past.contains(id)))
+    {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::JoinLinkRevoked);
+    }
+    let uses = state
+        .admitted
+        .iter()
+        .filter(|(id, _)| past.contains(id) && state.is_effective(**id))
+        .filter(|(_, record)| {
+            matches!(decode_room_scoped_control_action(record),
+                Ok(DecodedRoomScopedControlAction::TargetInviteCreated(invite))
+                    if invite.ext.link==Some(link_id))
+        })
+        .count();
+    if link
+        .max_uses
+        .is_some_and(|limit| uses >= usize::from(limit))
+    {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::JoinLinkUsedUp);
+    }
+    if !issuer_invites_at(state, state.admitted.get(&link_id).unwrap(), operation) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::JoinLinkCreatorLostRight);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// Issuance requires INVITE and, for GROUP links, current causal link standing.
 fn authorize_target_invite_created(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    require_permission(
+    let permission = require_permission(
         state,
         operation,
         RoomPermissions::INVITE,
         ScopedRejectReason::InvitePermissionDenied,
-    )
+    );
+    if permission != ScopedAuthorization::Admit {
+        return permission;
+    }
+    if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP) {
+        if let Ok(DecodedRoomScopedControlAction::TargetInviteCreated(invite)) =
+            decode_room_scoped_control_action(operation)
+        {
+            if let Some(link) = invite.ext.link {
+                return group_link_admits(state, operation, link);
+            }
+        }
+    }
+    permission
 }
 
 fn authorize_target_invite_accepted(
@@ -3863,8 +4080,68 @@ fn authorize_target_invite_accepted(
     if let Err(verdict) = join_standing(state, operation, invitation) {
         return verdict;
     }
+    if group_approval_required_at(state, invitation) {
+        let view = RoleView::at_acceptance(state, operation);
+        let issuer = invitation.unsigned.id_body.author_account_id;
+        let place = ScopedSpacePlace::of(state, invitation);
+        let incarnation = route_incarnation(state, invitation);
+        let named = hub_core::room_scoped_governance::decode_governance_record(invitation)
+            .map(|record| record.header.authority.into_inner())
+            .unwrap_or_default();
+        // The reference oracle's empty headers infer authority from the past.
+        // Wire records additionally bind the exact appointment they name.
+        let admin = state.role_grants.iter().any(|(id, grant)| {
+            grant.role_id.is_none()
+                && grant.account_id == issuer
+                && Some(grant.membership_operation_id) == incarnation
+                && place.has_seen(&grant.place)
+                && (named.is_empty() || named.contains(id))
+                && !view.removed(grant)
+        });
+        let owner = state.owned_link(invitation).ok().is_some_and(|link| {
+            let chain = state.ownership_chain(state.known_transfers());
+            chain
+                .iter()
+                .position(|owned| owned.record == link)
+                .and_then(|index| chain.get(index + 1))
+                .is_none_or(|taker| taker.place.is_some_and(|place| !view.revoked_by(place)))
+        });
+        if !owner && !admin {
+            return ScopedAuthorization::NoEffect(ScopedRejectReason::GroupApprovalRequired);
+        }
+    }
     if !issuer_invites_at(state, invitation, operation) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::InviteIssuerLostRight);
+    }
+    if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP) {
+        let past = causal_past(state, operation);
+        let mut memberships = BTreeMap::new();
+        if let Some(genesis) = &state.genesis {
+            memberships.insert(genesis.operation_id, genesis.founder_account_id);
+        }
+        for id in &past {
+            if state.ineffective.contains_key(id) {
+                continue;
+            }
+            if let Some(record) = state.admitted.get(id) {
+                if let Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(join)) =
+                    decode_room_scoped_control_action(record)
+                {
+                    memberships.insert(*id, join.target_account_id);
+                }
+            }
+        }
+        for (id, denial) in &state.denials {
+            if past.contains(id) {
+                for incarnation in &denial.ended {
+                    memberships.remove(incarnation);
+                }
+            }
+        }
+        let live: BTreeSet<_> = memberships.values().copied().collect();
+        if live.len() >= hub_core::limits::MAX_GROUP_MEMBERS {
+            return ScopedAuthorization::NoEffect(ScopedRejectReason::SpaceFull);
+        }
     }
     ScopedAuthorization::Admit
 }
@@ -3980,7 +4257,25 @@ fn authorize_target_invite_cancelled(
         // Cancelling an invite without effect changes nothing.
         let cancels_ineffective = state.ineffective.contains_key(&action.invite_operation_id)
             && validate_target_invite_cancellation_context(invitation, operation).is_ok();
-        return if cancels_ineffective {
+        return if cancels_ineffective
+            && state.ineffective.get(&action.invite_operation_id)
+                == Some(&ScopedRejectReason::GroupApprovalRequired)
+        {
+            if state.owned_link(operation).is_err()
+                && !author_is_admin(state, operation)
+                && operation.unsigned.id_body.author_account_id
+                    != invitation.unsigned.id_body.author_account_id
+            {
+                ScopedAuthorization::NoEffect(ScopedRejectReason::InvitePermissionDenied)
+            } else {
+                require_permission(
+                    state,
+                    operation,
+                    RoomPermissions::INVITE,
+                    ScopedRejectReason::InvitePermissionDenied,
+                )
+            }
+        } else if cancels_ineffective {
             ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference)
         } else {
             ScopedAuthorization::Reject(ScopedRejectReason::InvalidTargetInviteContext)
@@ -4544,10 +4839,9 @@ fn authorize_space_avatar_set(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    require_permission(
+    require_info(
         state,
         operation,
-        RoomPermissions::MANAGE_SPACE,
         ScopedRejectReason::SpaceAvatarPermissionDenied,
     )
 }
@@ -4708,10 +5002,9 @@ fn authorize_space_updated(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    require_permission(
+    require_info(
         state,
         operation,
-        RoomPermissions::MANAGE_SPACE,
         ScopedRejectReason::SpaceUpdatePermissionDenied,
     )
 }
@@ -5003,6 +5296,26 @@ fn require_permission(
     governance_standing(state, operation).verdict(permission, denied)
 }
 
+fn require_info(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    denied: ScopedRejectReason,
+) -> ScopedAuthorization {
+    let standing = governance_standing(state, operation);
+    let manage = standing.verdict(RoomPermissions::MANAGE_SPACE, denied);
+    let info = standing.verdict(RoomPermissions::EDIT_INFO, denied);
+    match (manage, info) {
+        (ScopedAuthorization::Admit, _) | (_, ScopedAuthorization::Admit) => {
+            ScopedAuthorization::Admit
+        }
+        (pending @ ScopedAuthorization::Pending { .. }, _)
+        | (_, pending @ ScopedAuthorization::Pending { .. }) => pending,
+        (effect @ ScopedAuthorization::NoEffect(_), _)
+        | (_, effect @ ScopedAuthorization::NoEffect(_)) => effect,
+        (denied, _) => denied,
+    }
+}
+
 /// [`require_permission`] for an operation in a channel's authority scope,
 /// which also needs access to the channel at its own position (ADR 0055 plan
 /// slice S34c): the verdict of whichever requirement it fails worst (see
@@ -5238,6 +5551,7 @@ fn granted_at(
 /// as their losses' records in that channel say instead (see
 /// [`channel_standing`]).
 struct RoleView<'a> {
+    operation_id: RoomOperationId,
     state: &'a ScopedSpaceState,
     operation: &'a RoomScopedOperationIdBody,
     /// Where the operation stands when it is an acceptance judging its
@@ -5248,6 +5562,7 @@ struct RoleView<'a> {
 impl<'a> RoleView<'a> {
     fn new(state: &'a ScopedSpaceState, operation: &'a SignedRoomScopedOperation) -> Self {
         Self {
+            operation_id: operation.unsigned.operation_id,
             state,
             operation: &operation.unsigned.id_body,
             acceptance: None,
@@ -5299,7 +5614,7 @@ impl<'a> RoleView<'a> {
         let unseen: Vec<(RoomOperationId, &ScopedRoleWrite)> = role
             .writes
             .iter()
-            .filter(|(_, write)| self.revoked_by(&write.place))
+            .filter(|(id, write)| **id != self.operation_id && self.revoked_by(&write.place))
             .map(|(operation_id, write)| (*operation_id, write))
             .collect();
         frontier_mask(&unseen)
@@ -5309,9 +5624,9 @@ impl<'a> RoleView<'a> {
     /// writes it is read through (see [`RoleView::role_mask`]), united.
     fn role_mask_had(&self, role: &ScopedRoleRecord) -> RoomPermissions {
         role.writes
-            .values()
-            .filter(|write| self.revoked_by(&write.place))
-            .fold(RoomPermissions::NONE, |mask, write| {
+            .iter()
+            .filter(|(id, write)| **id != self.operation_id && self.revoked_by(&write.place))
+            .fold(RoomPermissions::NONE, |mask, (_, write)| {
                 mask.union(write.permissions)
             })
     }
@@ -8058,6 +8373,19 @@ fn apply_admitted_governance(
         return;
     };
     match decoded {
+        DecodedRoomScopedControlAction::JoinLinkCreated(link) => {
+            state
+                .group_links
+                .insert(operation_id, (body.author_account_id, link));
+        }
+        DecodedRoomScopedControlAction::JoinLinkRevoked(revoke) => {
+            state
+                .group_link_revocations
+                .entry(revoke.link_operation_id)
+                .or_default()
+                .push(operation_id);
+        }
+
         DecodedRoomScopedControlAction::SpaceCreated(action) => {
             state
                 .memberships
@@ -8066,6 +8394,7 @@ fn apply_admitted_governance(
                 .incarnations
                 .insert(operation_id, action.genesis.creator_account_id);
             state.genesis = Some(ScopedSpaceGenesis {
+                identity: action.genesis,
                 founder_account_id: action.genesis.creator_account_id,
                 name: action.name,
                 default_member_permissions: action.default_member_permissions,
@@ -8582,7 +8911,12 @@ fn apply_admitted_governance(
             }
         }
         DecodedRoomScopedControlAction::SpaceUpdated(action) => {
-            state.space_name = Some(action.name);
+            if let Some(name) = action.name {
+                state.space_name = Some(name);
+            }
+            if let Some(description) = action.description {
+                state.space_description = Some(description);
+            }
         }
         DecodedRoomScopedControlAction::SpaceArchived(_) => {
             state.archived = state.archived.or(Some(operation_id));
@@ -8620,8 +8954,6 @@ fn apply_admitted_governance(
         | DecodedRoomScopedControlAction::ContentPruned(_)
         | DecodedRoomScopedControlAction::ChannelSlowModeSet(_)
         | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
-        | DecodedRoomScopedControlAction::JoinLinkCreated(_)
-        | DecodedRoomScopedControlAction::JoinLinkRevoked(_)
         | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
         | DecodedRoomScopedControlAction::Unknown(_) => {}
     }

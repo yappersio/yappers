@@ -317,7 +317,7 @@ export function parseAudioDeviceState(value: unknown, label: string): AudioDevic
   return value;
 }
 
-function parseScopedVoiceState(value: unknown): ScopedVoiceState {
+export function parseScopedVoiceState(value: unknown): ScopedVoiceState {
   const state = record(value, "Scoped voice state");
   exactKeys(
     state,

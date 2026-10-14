@@ -1,3 +1,4 @@
+import { ModeArt } from "./ModeArt";
 import type { MobileKit } from "../../../theme/mobileKit";
 import { SKY_MOTION } from "../motionProfile";
 import { Backdrop, DockItem, HeaderArt, HomeHero, ProfileBanner, TabMarker, VoiceStage } from "./slots";
@@ -7,7 +8,7 @@ import "./mobile.css";
 /** Open Sky: place windows, paper sheets and an outdoor voice stage. */
 export const skyMobileKit: MobileKit = {
   backdrop: "stage",
-  slots: { MobileHeaderArt: HeaderArt, MobileDockItem: DockItem, MobileBackdrop: Backdrop,
+  slots: { MobileModeToggleArt: ModeArt, MobileHeaderArt: HeaderArt, MobileDockItem: DockItem, MobileBackdrop: Backdrop,
     MobileHomeHero: HomeHero, MobileTabMarker: TabMarker, MobileVoiceStage: VoiceStage,
     MobileProfileBanner: ProfileBanner },
   fonts: {

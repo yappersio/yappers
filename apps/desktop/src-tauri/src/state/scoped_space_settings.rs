@@ -148,7 +148,7 @@ pub struct ScopedHistoryPolicyResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ScopedJoinLinkResponse {
     pub(super) link_text: String,
-    link_operation_id: String,
+    pub(super) link_operation_id: String,
 }
 
 /// 6e E2 and E3: what this device asks of joins through its links now --
@@ -411,7 +411,7 @@ fn map_scoped_message_search_error(error: ScopedMessageSearchError) -> DesktopSt
 /// `PolicyDoesNotAcceptRequests`) is `Rejected`. `RequestNotFound` is
 /// `NotFound`: a caller can only ever have a `requester_account_id` to
 /// approve/deny by already having observed it in a pending-requests list.
-fn map_scoped_join_request_error(error: ScopedJoinRequestError) -> DesktopStateError {
+pub(super) fn map_scoped_join_request_error(error: ScopedJoinRequestError) -> DesktopStateError {
     use ScopedJoinRequestError as E;
     let kind = match &error {
         E::Room(inner) => scoped_room_error_kind(inner),
@@ -1226,7 +1226,7 @@ impl DesktopState {
 
     /// Resolves this device's link hints, unlocks the device and runs
     /// `build`, then encodes the link it builds with the Space's signed name.
-    async fn with_link_hints(
+    pub(super) async fn with_link_hints(
         &self,
         room_id: RoomId,
         build: impl FnOnce(

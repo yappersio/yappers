@@ -215,6 +215,7 @@ pub(super) struct VoiceParticipation {
     pub(super) device_generation: u32,
     pub(super) channel_id: RoomChannelId,
     pub(super) join_id: VoiceJoinId,
+    pub(super) started_at_ms: Option<u64>,
 }
 
 impl VoiceParticipation {
@@ -226,6 +227,7 @@ impl VoiceParticipation {
             device_generation: unsigned.device_generation,
             channel_id: unsigned.channel_id,
             join_id: unsigned.join_id,
+            started_at_ms: unsigned.ext.joined_at_ms,
         }
     }
 }
@@ -388,6 +390,9 @@ impl Effects {
                 .voice_presence()
                 .changes
                 .send_modify(|changes| *changes = changes.wrapping_add(1));
+        }
+        for room in self.changed.keys() {
+            app.scoped_room_runtime.group_calls().refresh(app, *room);
         }
         let scopes: Vec<StateInvalidationScope> = self
             .changed
@@ -1610,8 +1615,12 @@ async fn run_room(
                 return;
             };
             let presence = app.scoped_room_runtime.voice_presence();
-            presence
-                .next_due_ms(room_id)
+            let voice_due = presence.next_due_ms(room_id);
+            let ring_due = app.scoped_room_runtime.group_calls().next_due(room_id);
+            voice_due
+                .into_iter()
+                .chain(ring_due)
+                .min()
                 .zip(presence_now_ms())
                 .map(|(due_ms, now_ms)| {
                     tokio::time::Instant::now()
@@ -1636,10 +1645,12 @@ async fn run_room(
                 if may_change_standing {
                     drop_lost_standing(&app, room_id);
                 }
+                app.scoped_room_runtime.group_calls().refresh(&app, room_id);
             }
             // What the task missed may have changed anyone's standing.
             RoomStep::Admission(Err(broadcast::error::RecvError::Lagged(_))) => {
                 drop_lost_standing(&app, room_id);
+                app.scoped_room_runtime.group_calls().refresh(&app, room_id);
             }
             RoomStep::Admission(Err(broadcast::error::RecvError::Closed)) => return,
             // The book changed: the next due time is read again.
@@ -1650,6 +1661,7 @@ async fn run_room(
                         .voice_presence()
                         .tick(room_id, now_ms)
                         .apply(&app);
+                    app.scoped_room_runtime.group_calls().refresh(&app, room_id);
                 }
             }
         }

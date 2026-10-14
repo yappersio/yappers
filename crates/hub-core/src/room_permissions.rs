@@ -42,13 +42,26 @@ impl RoomPermissions {
     pub const ATTACH_FILES: Self = Self(1 << 14);
     pub const PIN_MESSAGES: Self = Self(1 << 15);
     pub const STREAM: Self = Self(1 << 16);
+    /// Rename/avatar/description only; grants no management action.
+    pub const EDIT_INFO: Self = Self(1 << 17);
+    pub const GROUP_MEMBER_BASE: Self = Self::VIEW_CHANNEL
+        .union(Self::SEND_MESSAGE)
+        .union(Self::JOIN_VOICE)
+        .union(Self::SPEAK)
+        .union(Self::ADD_REACTIONS)
+        .union(Self::ATTACH_FILES);
+    pub const GROUP_MEMBER_DEFAULT: Self = Self::GROUP_MEMBER_BASE.union(Self::INVITE);
+    pub const fn is_group_member_mask(self) -> bool {
+        self.difference(Self::INVITE.union(Self::EDIT_INFO)).bits()
+            == Self::GROUP_MEMBER_BASE.bits()
+    }
     pub const CHANNEL_OVERRIDABLE: Self = Self::ADD_REACTIONS
         .union(Self::ATTACH_FILES)
         .union(Self::PIN_MESSAGES)
         .union(Self::STREAM);
 
     /// Every permission this build knows.
-    pub const ALL_ASSIGNABLE: Self = Self(0x1ffff);
+    pub const ALL_ASSIGNABLE: Self = Self(0x3ffff);
 
     /// Any mask, unknown bits included.
     #[must_use]

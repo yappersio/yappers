@@ -76,6 +76,7 @@ export interface ScopedChannelViewProps {
   accountId: string;
   spaceId: string;
   spaceName: string;
+  composerPlaceholder?: string;
   place: PlaceRef;
   channel: ScopedChannelSummary;
   entry: ScopedQueryEntry | null;
@@ -143,6 +144,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   accountId,
   spaceId,
   spaceName,
+  composerPlaceholder,
   place,
   channel,
   entry,
@@ -455,6 +457,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
           spaceId={spaceId}
           channelId={channelId}
           channelName={channel.name}
+          placeholder={composerPlaceholder}
           readOnly={readOnly}
           canAttach={canAttachFiles}
           members={members}
