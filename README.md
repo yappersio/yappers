@@ -92,5 +92,5 @@ copies keep their names.
   Linux; macOS and Android say *coming soon*. Update `src/pages/index.html` when releases exist.
 - contact@yappers.io and security@yappers.io must be live.
 - The privacy policy describes Cloudflare as the host and the app's relays, mailbox and pkarr
-  discovery as they are in the alpha (the project's own services first, n0's public relays as a
-  fallback). Re-read it whenever that changes.
+  discovery as they are in the alpha: only the project's own server (relay1.yappers.io), with
+  users free to add their own relays and mailbox in Settings. Re-read it whenever that changes.
