@@ -9,8 +9,9 @@ messages for you while you are offline. Your friends keep reaching you whatever 
 - A VPS with Debian 12 or 13, or Ubuntu 22.04 or 24.04, on x86_64 or arm64, with a public IPv4
   address. 1 vCPU and 1 GB of RAM should serve a household or a small community; such a server
   costs a few euros a month at Hetzner, netcup and the like.
-- Disk for the mailbox: it keeps queued messages within a budget (`--mailbox-budget`, 40G at
-  most by default, less on a small disk); give it about twice that. The relay stores nothing.
+- Disk for the mailbox: it keeps queued messages within a budget (`--mailbox-budget`, by default
+  40G or a third of the free disk if that is less), and account records and recovery data within
+  a quarter of it each; give it about three times the budget. The relay stores nothing.
 - Traffic: text costs little. Calls and files between devices that can't connect directly
   pass through the relay, at up to 1 MiB/s per device.
 - Optionally a DNS name (`--domain`) with an A record (and AAAA for IPv6) pointing at the
@@ -74,7 +75,7 @@ months; without it, the relay gets and renews its certificate itself when you gi
 Run the same command again, or `sudo bash install.sh` without options: it keeps the options of
 the last run (`/etc/yappers/selfhost.conf`), installs the latest release, and restarts only what
 changed. `endpoint.key`, the stores and your edits to `/etc/yappers/hub-mailbox.toml` stay;
-`--mailbox-budget` changes only the budget in it. A mailbox release that can't open the
+`--mailbox-budget` changes only its three byte budgets. A mailbox release that can't open the
 previous store (there are no store migrations before v1) is not switched to: the mailbox keeps
 running on the old release, and the installer tells you to move `mailbox.redb` aside (keeping
 `endpoint.key` and `service.mode`) if you want the upgrade; queued messages are lost then,

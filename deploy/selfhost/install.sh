@@ -56,6 +56,9 @@ PKARR_DNS_PORT=5300
 
 # The mailbox's queue budget may not exceed this (`store_budget_bytes` in hub-mailbox).
 MAX_MAILBOX_BUDGET=$((64 * 1024 * 1024 * 1024))
+# The least the resolver and recovery budgets may be (hub-mailbox's policy.rs).
+MIN_RESOLVER_BUDGET=196608
+MIN_RECOVERY_BUDGET=200000
 DEFAULT_MAILBOX_BUDGET=$((40 * 1024 * 1024 * 1024))
 GIB=$((1024 * 1024 * 1024))
 
@@ -82,6 +85,8 @@ TLS_MODE=""
 
 ARCH=""
 WORK_DIR=""
+# The packages this run installed, for an honest word when it stops.
+INSTALLED=()
 CHANGED_UNITS=()
 
 usage() {
@@ -119,6 +124,11 @@ die() {
 
 on_error() {
     local status=$? line=$1
+    # A subshell (a command or process substitution) only hands its status on; the main shell
+    # reports what stopped it, once.
+    if [[ $BASHPID != "$$" ]]; then
+        exit "$status"
+    fi
     printf 'ERROR: install.sh stopped at line %s (exit %s). ' "$line" "$status" >&2
     printf 'Nothing was deleted; fix the cause and run it again.\n' >&2
     exit "$status"
@@ -503,11 +513,10 @@ merge_options() {
     fi
 }
 
+# Installs those of PACKAGES that are missing; prints nothing when none is.
 install_packages() {
     local package missing=()
-    local wanted=(ca-certificates curl tar iproute2 nftables bind9-dnsutils)
-    [[ $TLS_MODE == certbot ]] && wanted+=(certbot)
-    for package in "${wanted[@]}"; do
+    for package in "$@"; do
         if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null |
             grep -q 'install ok installed'; then
             missing+=("$package")
@@ -517,16 +526,19 @@ install_packages() {
     say "Installing ${missing[*]}"
     DEBIAN_FRONTEND=noninteractive apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}"
+    INSTALLED+=("${missing[@]}")
 }
 
 # The IPv4 address this server reaches the internet from, as its routing table says: no
 # packet leaves, and no outside service is asked.
 route_ipv4() {
-    ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1
+    { ip -4 route get 1.1.1.1 2>/dev/null || true; } |
+        sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1
 }
 
 local_addresses() {
-    ip -o "$1" addr show scope global 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }'
+    { ip -o "$1" addr show scope global 2>/dev/null || true; } |
+        awk '{ sub(/\/.*/, "", $4); print $4 }'
 }
 
 # Chooses the name without --domain: the public IPv4 address (--ip, else the one the routing
@@ -562,12 +574,12 @@ check_dns() {
         [[ $record =~ ^[0-9.]+$ ]] || continue
         found=1
         grep -qxF "$record" <<<"$mine4" || bad+=("$record (A)")
-    done < <(dig +short +time=5 +tries=2 A "$DOMAIN" 2>/dev/null)
+    done < <(dig +short +time=5 +tries=2 A "$DOMAIN" 2>/dev/null || true)
     while read -r record; do
         [[ $record =~ ^[0-9a-fA-F:]+$ && $record == *:* ]] || continue
         found=1
         grep -qxiF "$record" <<<"$mine6" || bad+=("$record (AAAA)")
-    done < <(dig +short +time=5 +tries=2 AAAA "$DOMAIN" 2>/dev/null)
+    done < <(dig +short +time=5 +tries=2 AAAA "$DOMAIN" 2>/dev/null || true)
     ((found)) || die "$DOMAIN has no A or AAAA record yet; point it at this server and run again"
     if ((${#bad[@]})); then
         # shellcheck disable=SC2086 # one address per word
@@ -578,45 +590,82 @@ $(printf '       %s\n' $mine4 $mine6))
     fi
 }
 
-# Prints the process names listening on PROTO (tcp or udp) PORT.
+# Prints `NAME PID` for each process listening on PROTO (tcp or udp) PORT; nothing for a free
+# port.
 port_owners() {
     local flag=-lntp
     [[ $1 == udp ]] && flag=-lnup
-    ss -H "$flag" 2>/dev/null |
+    { ss -H "$flag" 2>/dev/null || true; } |
         awk -v port=":$2" '{ if (substr($4, length($4) - length(port) + 1) == port) print $NF }' |
-        grep -o '(("[^"]*"' | tr -d '("' | sort -u
+        grep -o '"[^"]*",pid=[0-9]*' | sed 's/^"\(.*\)",pid=/\1 /' | sort -u || true
 }
 
+# The systemd unit process PID runs in, or nothing.
+process_unit() {
+    { ps -o unit= -p "$1" 2>/dev/null || true; } | tr -d ' '
+}
+
+# Refuses a port another program holds: only this installer's own units may hold them already
+# (a re-run), whatever their processes are called.
 check_ports() {
-    local spec proto port owner busy=()
+    local spec proto port owner name pid unit busy=()
     local specs=(tcp:80 tcp:443 "udp:$QUIC_PORT" "udp:$MAILBOX_PORT" tcp:9090 tcp:9464)
     [[ $WITH_PKARR == 1 ]] && specs+=("tcp:$PKARR_PORT" tcp:9117 "udp:$PKARR_DNS_PORT")
     for spec in "${specs[@]}"; do
         proto=${spec%%:*}
         port=${spec#*:}
         while read -r owner; do
-            case $owner in
-                "" | iroh-relay | hub-mailbox | iroh-dns-server) ;;
-                *) busy+=("$port/$proto ($owner)") ;;
+            [[ -n $owner ]] || continue
+            name=${owner% *}
+            pid=${owner##* }
+            unit=$(process_unit "$pid")
+            case $unit in
+                "$RELAY_UNIT" | "$MAILBOX_UNIT" | "$PKARR_UNIT") ;;
+                *) busy+=("$port/$proto: $name (pid $pid${unit:+, unit $unit})") ;;
             esac
         done < <(port_owners "$proto" "$port")
     done
-    ((${#busy[@]} == 0)) || die "these ports are taken by other programs: ${busy[*]}"
+    if ((${#busy[@]})); then
+        die "other programs hold ports Yappers needs; stop them first:
+$(printf '       %s\n' "${busy[@]}")"
+    fi
+}
+
+# Prints the mailbox's byte budgets for queue budget BUDGET, as `store resolver recovery`: the
+# resolver records and the recovery closures beside them get a quarter of it each, never below
+# hub-mailbox's minimums (MIN_RESOLVER_BUDGET_BYTES, MIN_RECOVERY_BUDGET_BYTES in policy.rs).
+mailbox_budgets() {
+    local store=$1 resolver recovery
+    resolver=$((store / 4))
+    recovery=$((store / 4))
+    ((resolver >= MIN_RESOLVER_BUDGET)) || resolver=$MIN_RESOLVER_BUDGET
+    ((recovery >= MIN_RECOVERY_BUDGET)) || recovery=$MIN_RECOVERY_BUDGET
+    printf '%s %s %s\n' "$store" "$resolver" "$recovery"
+}
+
+# The disk the mailbox wants for queue budget BUDGET: its file holds up to about twice its
+# three byte budgets together.
+mailbox_disk() {
+    local store resolver recovery
+    read -r store resolver recovery < <(mailbox_budgets "$1")
+    printf '%s\n' $((2 * (store + resolver + recovery)))
 }
 
 check_disk() {
     local available
     available=$(df -B1 --output=avail /var/lib | tail -n 1 | tr -d ' ')
     if [[ -z $MAILBOX_BUDGET ]]; then
-        # No budget chosen yet: 40G, or two fifths of the free space on a smaller disk.
-        MAILBOX_BUDGET=$((available * 2 / 5 / GIB * GIB))
+        # No budget chosen yet: 40G, or as much as a smaller disk holds with its other budgets
+        # (a third of the free space), at least 1G.
+        MAILBOX_BUDGET=$((available / 3 / GIB * GIB))
         ((MAILBOX_BUDGET > DEFAULT_MAILBOX_BUDGET)) && MAILBOX_BUDGET=$DEFAULT_MAILBOX_BUDGET
         ((MAILBOX_BUDGET >= GIB)) || MAILBOX_BUDGET=$GIB
     fi
-    if ((available < 2 * MAILBOX_BUDGET)); then
-        warn "the mailbox budget $(format_size "$MAILBOX_BUDGET") wants about twice that on disk;"
-        warn "/var/lib has $(format_size $((available / GIB * GIB))) free; lower it with"
-        warn "--mailbox-budget."
+    if ((available < $(mailbox_disk "$MAILBOX_BUDGET"))); then
+        warn "the mailbox budget $(format_size "$MAILBOX_BUDGET") wants about"
+        warn "$(format_size $(($(mailbox_disk "$MAILBOX_BUDGET") / GIB * GIB))) on disk with its"
+        warn "other budgets; /var/lib has $(format_size $((available / GIB * GIB))) free. Lower"
+        warn "it with --mailbox-budget."
     fi
 }
 
@@ -769,17 +818,33 @@ EOF
     return 0
 }
 
+# Prints the policy file SOURCE with its three byte budgets set from queue budget BUDGET.
+budget_policy() {
+    local source=$1 store resolver recovery policy key
+    read -r store resolver recovery < <(mailbox_budgets "$2")
+    policy=$(sed -e "s|^store_budget_bytes = .*|store_budget_bytes = $store|" \
+        -e "s|^resolver_budget_bytes = .*|resolver_budget_bytes = $resolver|" \
+        -e "s|^recovery_budget_bytes = .*|recovery_budget_bytes = $recovery|" "$source")
+    for key in "store_budget_bytes = $store" "resolver_budget_bytes = $resolver" \
+        "recovery_budget_bytes = $recovery"; do
+        grep -qx "$key" <<<"$policy" || return 1
+    done
+    printf '%s\n' "$policy"
+}
+
 write_mailbox() {
-    local policy budget_line command changed=0
-    budget_line="store_budget_bytes = $MAILBOX_BUDGET"
+    local policy="" command changed=0
+    # A new policy file takes the release's example with this server's budgets; an existing
+    # one keeps the operator's edits, and its budgets change only with --mailbox-budget.
     if [[ ! -f $MAILBOX_POLICY ]]; then
-        policy=$(sed "s|^store_budget_bytes = .*|$budget_line|" "$MAILBOX_POLICY_EXAMPLE")
-    else
-        # The operator's own edits stay; only the budget follows --mailbox-budget.
-        policy=$(sed "s|^store_budget_bytes = .*|$budget_line|" "$MAILBOX_POLICY")
+        policy=$(budget_policy "$MAILBOX_POLICY_EXAMPLE" "$MAILBOX_BUDGET") ||
+            die "the release's mailbox policy example lacks a budget line"
+    elif [[ -n $OPT_BUDGET ]]; then
+        policy=$(budget_policy "$MAILBOX_POLICY" "$MAILBOX_BUDGET") ||
+            die "$MAILBOX_POLICY lacks a budget line; restore it from the example"
     fi
-    grep -qx "$budget_line" <<<"$policy" || die "the mailbox policy has no store_budget_bytes line"
-    if printf '%s\n' "$policy" | write_file "$MAILBOX_POLICY" 0640 root "$MAILBOX_USER"; then
+    if [[ -n $policy ]] &&
+        printf '%s\n' "$policy" | write_file "$MAILBOX_POLICY" 0640 root "$MAILBOX_USER"; then
         changed=1
     fi
     # The release's own unit, unchanged; the drop-in below gives it this server's flags.
@@ -949,14 +1014,14 @@ obtain_certificate() {
             "$CERT_DEPLOY_HOOK"
             return 0
         fi
-        # Made for an earlier name: the new one takes its place.
-        certbot delete --non-interactive --cert-name "$CERTBOT_NAME" >/dev/null
     fi
     [[ -n $EMAIL ]] && account=(--email "$EMAIL")
     say "Getting a Let's Encrypt certificate for $DOMAIN"
     systemctl stop "$RELAY_UNIT" 2>/dev/null || true
+    # Under the same name, a certificate made for an earlier name is replaced only once the new
+    # one is issued; until then the relay keeps serving the old one.
     certbot certonly --standalone --non-interactive --agree-tos "${account[@]}" \
-        --cert-name "$CERTBOT_NAME" -d "$DOMAIN" \
+        --cert-name "$CERTBOT_NAME" -d "$DOMAIN" --renew-with-new-domains \
         --pre-hook "systemctl stop $RELAY_UNIT" \
         --post-hook "systemctl start $RELAY_UNIT" \
         --deploy-hook "$CERT_DEPLOY_HOOK" ||
@@ -1110,7 +1175,8 @@ main() {
     check_os
     merge_options
     WORK_DIR=$(mktemp -d /tmp/yappers-selfhost.XXXXXX)
-    install_packages
+    # Only what the checks need comes before the question: curl, ss and dig.
+    install_packages ca-certificates curl iproute2 bind9-dnsutils
     derive_domain
     say "Checking that $DOMAIN points at this server"
     check_dns
@@ -1131,8 +1197,15 @@ main() {
         note "TLS: certbot gets the Let's Encrypt certificate and renews it"
     fi
     note "Using Let's Encrypt means accepting its Subscriber Agreement."
-    confirm "Go ahead?" || die "nothing was changed"
+    if ! confirm "Go ahead?"; then
+        ((${#INSTALLED[@]} == 0)) || die "stopped; only ${INSTALLED[*]} were installed, for the
+       checks; nothing else was changed"
+        die "nothing was changed"
+    fi
 
+    local packages=(tar nftables)
+    [[ $TLS_MODE == certbot ]] && packages+=(certbot)
+    install_packages "${packages[@]}"
     prepare_accounts
     install_release
     save_state
