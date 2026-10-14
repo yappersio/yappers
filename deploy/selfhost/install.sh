@@ -30,6 +30,7 @@ FIREWALL_RULES="$CONF_DIR/firewall.nft"
 SERVER_LINK_FILE="$CONF_DIR/server-link.txt"
 OPT_DIR=/opt/yappers
 LIB_DIR=/usr/local/lib/yappers-selfhost
+SERVER_CLI=/usr/local/bin/yappers-server
 CERT_DEPLOY_HOOK="$LIB_DIR/cert-deploy"
 UNIT_DIR=/etc/systemd/system
 RELAY_DATA=/var/lib/yappers-relay
@@ -451,8 +452,8 @@ parse_args() {
     done
 }
 
-# Reads the options of the last run, then lets this run's options override them.
-merge_options() {
+# Reads data, never shell code. Also used by yappers-server without re-deriving the name.
+load_state() {
     local key value
     if [[ -r $STATE_FILE ]]; then
         while IFS='=' read -r key value; do
@@ -464,9 +465,15 @@ merge_options() {
                 WITH_PKARR) WITH_PKARR=$value ;;
                 MAILBOX_BUDGET) MAILBOX_BUDGET=$value ;;
                 TLS_MODE) TLS_MODE=$value ;;
+                RELEASES_REPO) RELEASES_REPO=$value ;;
             esac
         done <"$STATE_FILE"
     fi
+}
+
+# Reads the options of the last run, then lets this run's options override them.
+merge_options() {
+    load_state
     PREVIOUS_DOMAIN=$DOMAIN
     if [[ -n $OPT_DOMAIN ]]; then
         DOMAIN=${OPT_DOMAIN,,}
@@ -692,6 +699,20 @@ prepare_accounts() {
 # Downloads URL to PATH over HTTPS.
 fetch() {
     curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -o "$2" "$1"
+}
+
+# Keep a local installer for reinstall and the helpers it shares with the CLI. Download each
+# script completely and check its syntax before replacing any installed helper.
+install_cli() {
+    local name base="https://raw.githubusercontent.com/$RELEASES_REPO/main/deploy/selfhost"
+    for name in install.sh uninstall.sh yappers-server; do
+        fetch "$base/$name" "$WORK_DIR/$name" || return 1
+        bash -n "$WORK_DIR/$name" || return 1
+    done
+    for name in install.sh uninstall.sh; do
+        write_file "$LIB_DIR/$name" 0755 root root <"$WORK_DIR/$name" || true
+    done
+    write_file "$SERVER_CLI" 0755 root root <"$WORK_DIR/yappers-server" || true
 }
 
 sha256_of() {
@@ -1144,6 +1165,7 @@ EMAIL=$EMAIL
 WITH_PKARR=$WITH_PKARR
 MAILBOX_BUDGET=$MAILBOX_BUDGET
 TLS_MODE=$TLS_MODE
+RELEASES_REPO=$RELEASES_REPO
 EOF
 }
 
@@ -1164,6 +1186,7 @@ print_result() {
     printf '\n'
     note "Server link (in Yappers: Settings, Relays, Add your server):"
     printf '\n%s\n\n' "$link"
+    note "Show the link again, with a terminal QR code: sudo yappers-server link"
     note "Back up $MAILBOX_DATA/endpoint.key: it is the mailbox's identity."
 }
 
@@ -1203,11 +1226,12 @@ main() {
         die "nothing was changed"
     fi
 
-    local packages=(tar nftables)
+    local packages=(tar nftables qrencode)
     [[ $TLS_MODE == certbot ]] && packages+=(certbot)
     install_packages "${packages[@]}"
     prepare_accounts
     install_release
+    install_cli
     save_state
     write_relay
     write_mailbox

@@ -12,6 +12,7 @@ CONF_DIR=/etc/yappers
 STATE_FILE="$CONF_DIR/selfhost.conf"
 OPT_DIR=/opt/yappers
 LIB_DIR=/usr/local/lib/yappers-selfhost
+SERVER_CLI=/usr/local/bin/yappers-server
 UNIT_DIR=/etc/systemd/system
 CERTBOT_NAME=yappers-selfhost
 UNITS=(yappers-mailbox.service yappers-pkarr.service yappers-relay.service
@@ -109,6 +110,7 @@ main() {
         certbot delete --non-interactive --cert-name "$CERTBOT_NAME" >/dev/null 2>&1 || true
     fi
     rm -rf -- "${DATA_DIRS[@]}" "$CONF_DIR" "$OPT_DIR" "$LIB_DIR"
+    rm -f -- "$SERVER_CLI"
     for user in "${USERS[@]}"; do
         if id -u "$user" >/dev/null 2>&1; then
             userdel "$user" >/dev/null 2>&1 || true
