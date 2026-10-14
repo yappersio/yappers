@@ -1,3 +1,4 @@
+import { groupHandlers } from "./groups-backend.mjs";
 // The scoped preview backend: every scoped, voice, channel access, roles,
 // moderation, join and invite, categories, search, attachments, mailbox and
 // relay command the frontend's bridges call (`src/bridge/scoped*Bridge.ts`,
@@ -46,8 +47,11 @@ export function createScopedBackend(world, host) {
   const typing = typingScript(context);
   const dmCalls = dmCallBackend(context);
   const screenShare = screenShareBackend(context);
+  const spaces = spaceHandlers(context);
+  const groups = groupHandlers(context, spaces, voice.commands);
   const commands = {
-    ...spaceHandlers(context),
+    ...spaces,
+    ...groups.commands,
     ...dmCalls.commands,
     // The word filter (test round 1, T34) wraps the message commands it changes the meaning of.
     ...wordFilterHandlers(context, messageHandlers(context)),
@@ -83,6 +87,7 @@ export function createScopedBackend(world, host) {
     },
     /** From the console: `__HUB_PREVIEW__.backend.dmCall.ring("kenji")` rings this device. */
     dmCall: dmCalls.controls,
+    groups: groups.controls,
     /** From the console: `__HUB_PREVIEW__.backend.screenShare.endStream("aiko")` ends a stream. */
     screenShare: screenShare.controls,
   };
