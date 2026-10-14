@@ -43,9 +43,9 @@ fn a_hex_run_is_a_key_from_thirty_two_digits_on() {
 fn a_long_run_of_letters_and_digits_goes_whole() {
     // "x" and "Y" are not hex digits, so this is a token, not an id.
     let token = "xY3".repeat(12);
-    let text = format!("invite hubinvite1:{token} ok");
+    let text = format!("invite yapinvite1:{token} ok");
     let redacted = redact_secrets(&text);
-    assert_eq!(redacted, "invite hubinvite1:[redacted] ok");
+    assert_eq!(redacted, "invite yapinvite1:[redacted] ok");
     assert!(!redacted.contains("xY3xY3"));
     // A url-safe token with dashes and underscores is one run too.
     let url_safe = format!("t={}", "Xy9-_".repeat(8));
@@ -127,12 +127,12 @@ fn a_name_that_is_not_a_secret_and_a_path_are_left_alone() {
 #[test]
 fn a_deep_link_goes_whole_but_for_its_scheme() {
     assert_eq!(
-        redact_secrets("open iroh-hub://join?code=ABCD-EFGH&x=1 now"),
-        "open iroh-hub://[redacted] now"
+        redact_secrets("open yappers://join?code=ABCD-EFGH&x=1 now"),
+        "open yappers://[redacted] now"
     );
     assert_eq!(
-        redact_secrets("link=\"IROH-HUB://friend/abc\", next"),
-        "link=\"IROH-HUB://[redacted]\", next"
+        redact_secrets("link=\"YAPPERS://friend/abc\", next"),
+        "link=\"YAPPERS://[redacted]\", next"
     );
 }
 
@@ -146,12 +146,12 @@ fn the_user_info_of_a_url_goes() {
 
 #[test]
 fn a_link_that_was_redacted_is_left_as_it_is() {
-    unchanged("open iroh-hub://[redacted] now");
+    unchanged("open yappers://[redacted] now");
     unchanged("https://[redacted]@relay.example.org:443/path");
     // The next link in the same line is still redacted.
     assert_eq!(
-        redact_secrets("iroh-hub://[redacted] and iroh-hub://join?x=1"),
-        "iroh-hub://[redacted] and iroh-hub://[redacted]"
+        redact_secrets("yappers://[redacted] and yappers://join?x=1"),
+        "yappers://[redacted] and yappers://[redacted]"
     );
 }
 
@@ -296,7 +296,7 @@ fn text_with_other_scripts_and_emoji_comes_through_whole() {
 fn redacting_twice_changes_nothing_more() {
     let numbers: Vec<String> = (0..20).map(|n| n.to_string()).collect();
     let text = format!(
-        "password=hunter2 {} iroh-hub://join?x=1 https://u:p@h.example/x [{}] Note {WORDS}. {}",
+        "password=hunter2 {} yappers://join?x=1 https://u:p@h.example/x [{}] Note {WORDS}. {}",
         hex_key(),
         numbers.join(", "),
         "xY3".repeat(12),
@@ -311,7 +311,7 @@ fn a_secret_of_any_kind_does_not_survive() {
     let key = hex_key();
     let token = "Qz7".repeat(14);
     let text = format!(
-        "password=hunter2\nAuthorization: Bearer {token}\nseed = plum-42\nlink iroh-hub://invite/{token}\n\
+        "password=hunter2\nAuthorization: Bearer {token}\nseed = plum-42\nlink yappers://invite/{token}\n\
          relay https://deniz:s3cret@relay.example.org/\nkey {key}\nwords: {WORDS}\n"
     );
     let redacted = redact_secrets(&text);

@@ -72,7 +72,7 @@ describe("formatShortCodeInput: a code as it is typed", () => {
   });
 
   it("leaves a long invite and a permanent code exactly as pasted", () => {
-    for (const text of ["hubfriend2:Abc_def-123", "hubjoin1:xYz", "hubcode1:Abc-Def_123"]) {
+    for (const text of ["hubfriend2:Abc_def-123", "yapjoin1:xYz", "yapcode1:Abc-Def_123"]) {
       expect(formatShortCodeInput(text)).toBe(text);
     }
   });
@@ -86,7 +86,7 @@ describe("parseInviteInput: what a submitted field holds", () => {
   it("tells a code from a long invite or a permanent code", () => {
     expect(parseInviteInput(" 4xh2k 9mq7r ")).toEqual({ kind: "code", code: "4XH2K-9MQ7R" });
     expect(parseInviteInput(" hubfriend2:abc ")).toEqual({ kind: "long", text: "hubfriend2:abc" });
-    expect(parseInviteInput("hubcode1:abc")).toEqual({ kind: "long", text: "hubcode1:abc" });
+    expect(parseInviteInput("yapcode1:abc")).toEqual({ kind: "long", text: "yapcode1:abc" });
   });
 
   it("refuses code-like text of another length as malformed, and knows an empty field", () => {
@@ -184,7 +184,7 @@ describe("shortCodeCaret: the caret stays where the person edits (test round 1, 
     expect(shortCodeCaret("ABCDE-FGH", 9, "ABCDE-FGH")).toBe(9);
     expect(shortCodeCaret("ABCDE-FGH", 3, "ABCDE-FGH")).toBe(3);
     // A long invite is left as typed, and so is its caret.
-    expect(shortCodeCaret("hubinvite1:abc", 4, "hubinvite1:abc")).toBe(4);
+    expect(shortCodeCaret("yapinvite1:abc", 4, "yapinvite1:abc")).toBe(4);
   });
 
   it("follows a lowercase letter typed in the middle that the field makes uppercase", () => {

@@ -1188,7 +1188,7 @@ mod tests {
             "g4",
             "share",
             "--join-link",
-            "hubjoin1:x",
+            "yapjoin1:x",
             "--label",
             "sharer",
             "--quality",

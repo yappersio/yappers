@@ -21,7 +21,7 @@ const preview = (status: Status, details: boolean): InviteCardState => ({
     status,
     spaceId: SPACE,
     linkKind: "invite",
-    linkText: "hubinvite1:AAAA",
+    linkText: "yapinvite1:AAAA",
     hintedName: null,
     details: details
       ? {
@@ -95,7 +95,7 @@ describe("the words on a card", () => {
         status: "open",
         spaceId: SPACE,
         linkKind: "join",
-        linkText: "hubjoin1:AAAA",
+        linkText: "yapjoin1:AAAA",
         hintedName: null,
         details: {
           spaceName: "Harbour Club",
@@ -207,7 +207,7 @@ describe("the card as a group", () => {
           status: "open",
           spaceId: SPACE,
           linkKind: "invite",
-          linkText: "hubinvite1:AAAA",
+          linkText: "yapinvite1:AAAA",
           hintedName: null,
           details: {
             spaceName,

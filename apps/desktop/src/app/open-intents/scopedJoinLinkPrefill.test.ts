@@ -21,30 +21,30 @@ function navigateMock(): ReturnType<typeof useNavigate> {
 // hook is exercised through the rail/dialog it drives, not here.
 describe("ephemeral Space-join-link prefill", () => {
   it("is account-bound, memory-only, and explicitly clearable", () => {
-    setScopedJoinLinkPrefill("account-a", "hubinvite1:fixture");
-    expect(readScopedJoinLinkPrefill("account-a")).toBe("hubinvite1:fixture");
+    setScopedJoinLinkPrefill("account-a", "yapinvite1:fixture");
+    expect(readScopedJoinLinkPrefill("account-a")).toBe("yapinvite1:fixture");
     expect(readScopedJoinLinkPrefill("account-b")).toBe("");
     clearScopedJoinLinkPrefill("account-a");
     expect(readScopedJoinLinkPrefill("account-a")).toBe("");
   });
 
   it("a later set for a different account replaces the pending one rather than merging with it", () => {
-    setScopedJoinLinkPrefill("account-a", "hubinvite1:aaaa");
-    setScopedJoinLinkPrefill("account-b", "hubjoin1:bbbb");
+    setScopedJoinLinkPrefill("account-a", "yapinvite1:aaaa");
+    setScopedJoinLinkPrefill("account-b", "yapjoin1:bbbb");
     expect(readScopedJoinLinkPrefill("account-a")).toBe("");
-    expect(readScopedJoinLinkPrefill("account-b")).toBe("hubjoin1:bbbb");
+    expect(readScopedJoinLinkPrefill("account-b")).toBe("yapjoin1:bbbb");
   });
 
   it("clearing with no account id clears whatever is pending", () => {
-    setScopedJoinLinkPrefill("account-a", "hubinvite1:fixture");
+    setScopedJoinLinkPrefill("account-a", "yapinvite1:fixture");
     clearScopedJoinLinkPrefill();
     expect(readScopedJoinLinkPrefill("account-a")).toBe("");
   });
 
   it("clearing for an account that does not own the pending value leaves it untouched", () => {
-    setScopedJoinLinkPrefill("account-a", "hubinvite1:fixture");
+    setScopedJoinLinkPrefill("account-a", "yapinvite1:fixture");
     clearScopedJoinLinkPrefill("account-b");
-    expect(readScopedJoinLinkPrefill("account-a")).toBe("hubinvite1:fixture");
+    expect(readScopedJoinLinkPrefill("account-a")).toBe("yapinvite1:fixture");
   });
 });
 
@@ -55,8 +55,8 @@ describe("ephemeral Space-join-link prefill", () => {
 describe("openScopedSpaceJoin", () => {
   it("prefills the link for the account and navigates to the Spaces route", () => {
     const navigate = navigateMock();
-    openScopedSpaceJoin("account-a", "hubinvite1:fixture", navigate);
-    expect(readScopedJoinLinkPrefill("account-a")).toBe("hubinvite1:fixture");
+    openScopedSpaceJoin("account-a", "yapinvite1:fixture", navigate);
+    expect(readScopedJoinLinkPrefill("account-a")).toBe("yapinvite1:fixture");
     expect(navigate).toHaveBeenCalledWith(
       buildProductRoute({ kind: "spaces" }),
       { state: productLocationState("account-a") },
@@ -66,9 +66,9 @@ describe("openScopedSpaceJoin", () => {
 
   it("a second call for the same account replaces the pending link with the new one", () => {
     const navigate = navigateMock();
-    openScopedSpaceJoin("account-a", "hubinvite1:first", navigate);
-    openScopedSpaceJoin("account-a", "hubjoin1:second", navigate);
-    expect(readScopedJoinLinkPrefill("account-a")).toBe("hubjoin1:second");
+    openScopedSpaceJoin("account-a", "yapinvite1:first", navigate);
+    openScopedSpaceJoin("account-a", "yapjoin1:second", navigate);
+    expect(readScopedJoinLinkPrefill("account-a")).toBe("yapjoin1:second");
     expect(navigate).toHaveBeenCalledTimes(2);
   });
 });

@@ -59,7 +59,7 @@ export function useScopedJoinLinkPrefill(accountId: string): string {
 
 /**
  * The one path both the deep-link dispatcher (`OpenIntentOwners.tsx`, for
- * `iroh-hub://spaces/join?link=...`) and the DM timeline's Join card
+ * `yappers://spaces/join?link=...`) and the DM timeline's Join card
  * (`MessageTimeline.tsx`) use to open the join screen: prefill the link,
  * then navigate to Spaces. Neither caller redeems the link -- only the
  * user's own Join action inside the dialog does that.

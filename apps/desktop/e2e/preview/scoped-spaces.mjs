@@ -18,7 +18,7 @@ import {
   spaceSummary,
 } from "./scoped-state.mjs";
 
-const INVITE_LINK_PREFIX = "hubinvite1:";
+const INVITE_LINK_PREFIX = "yapinvite1:";
 /** `ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS`. */
 const INVITE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1_000;
 
@@ -33,7 +33,7 @@ export function previewInvite(context, targetAccountId) {
     cancelled: false,
   };
 }
-const JOIN_LINK_PREFIX = "hubjoin1:";
+const JOIN_LINK_PREFIX = "yapjoin1:";
 const MAX_SPACE_MEMBERS = 3_000;
 
 function refuseFullSpace(space) {

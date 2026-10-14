@@ -16,7 +16,7 @@ export const OPEN_INTENT_MAX_URL_CHARS = 4_096;
  * keeps exactly the bound it had.
  */
 export const SPACES_JOIN_OPEN_INTENT_MAX_URL_CHARS = 9_000;
-const SPACES_JOIN_URL_PREFIX = "iroh-hub://spaces/join?link=";
+const SPACES_JOIN_URL_PREFIX = "yappers://spaces/join?link=";
 
 const ACCOUNT_ID = /^[0-9a-f]{64}$/u;
 const FRIEND_INVITE = /^hubfriend2:[A-Za-z0-9_-]{1,2738}$/u;
@@ -37,9 +37,9 @@ const CONTROL = /[\u0000-\u001f\u007f]/u;
  */
 export type ScopedSpaceLinkKind = "invite" | "join";
 const SCOPED_SPACE_LINK_BODY = /^[A-Za-z0-9_-]+$/u;
-const SCOPED_INVITE_LINK_PREFIX = "hubinvite1:";
+const SCOPED_INVITE_LINK_PREFIX = "yapinvite1:";
 const SCOPED_INVITE_LINK_MAX_CHARS = 8_192;
-const SCOPED_JOIN_LINK_PREFIX = "hubjoin1:";
+const SCOPED_JOIN_LINK_PREFIX = "yapjoin1:";
 /**
  * `hub_app::scoped_join_link::SCOPED_JOIN_LINK_VISIBLE_CHARS`: a join link
  * carries its link's record id and key (6e E1), its device's direct addresses
@@ -76,14 +76,14 @@ export function parseOpenIntent(rawUrl: string): ParseOpenIntentResult {
   ) {
     return failure("url-too-long");
   }
-  if (!rawUrl.startsWith("iroh-hub://")) {
+  if (!rawUrl.startsWith("yappers://")) {
     return failure("invalid-scheme");
   }
   if (CONTROL.test(rawUrl) || hasMalformedPercent(rawUrl)) {
     return failure("invalid-encoding");
   }
 
-  const rawWithoutScheme = rawUrl.slice("iroh-hub://".length);
+  const rawWithoutScheme = rawUrl.slice("yappers://".length);
   const rawAuthority = rawWithoutScheme.split(/[/?#]/u, 1)[0]!;
   const rawPathAndQuery = rawWithoutScheme.split("#", 1)[0]!;
   const rawPath = rawPathAndQuery.split("?", 1)[0]!;

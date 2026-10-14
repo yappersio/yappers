@@ -52,7 +52,7 @@ describe("the friend code", () => {
 });
 
 describe("the permanent friend code", () => {
-  const PERMANENT = `hubcode1:${"A".repeat(69)}_`;
+  const PERMANENT = `yapcode1:${"A".repeat(69)}_`;
 
   it("reads and rotates the code as shared", async () => {
     vi.mocked(invoke).mockResolvedValue({ code: PERMANENT });
@@ -63,7 +63,7 @@ describe("the permanent friend code", () => {
   });
 
   it("rejects a short code or a cut permanent one", async () => {
-    for (const code of ["4XH2K-9MQ7R", `hubcode1:${"A".repeat(69)}`, `hubcode2:${"A".repeat(70)}`]) {
+    for (const code of ["4XH2K-9MQ7R", `yapcode1:${"A".repeat(69)}`, `yapcode2:${"A".repeat(70)}`, `hubcode1:${"A".repeat(70)}`]) {
       vi.mocked(invoke).mockResolvedValue({ code });
       await expect(permanentFriendCode()).rejects.toThrow("code is invalid");
     }

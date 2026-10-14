@@ -31,8 +31,8 @@ export function previewCode(n) {
   return text;
 }
 
-/** The preview's permanent friend codes: `hubcode1:` and 70 base64url characters. */
-const PERMANENT_CODES = [`hubcode1:${"Yp".repeat(35)}`, `hubcode1:${"Qz".repeat(35)}`];
+/** The preview's permanent friend codes: `yapcode1:` and 70 base64url characters. */
+const PERMANENT_CODES = [`yapcode1:${"Yp".repeat(35)}`, `yapcode1:${"Qz".repeat(35)}`];
 
 export function shortCodeHandlers(context) {
   const codes = [];

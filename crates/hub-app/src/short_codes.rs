@@ -10,7 +10,7 @@
 //!
 //! The ticket a long code would carry, in its binary form (the text without
 //! its prefix, base64url-decoded): a `hubfriend2:` friend invite for a
-//! personal friend code, a `hubinvite1:` invite link or a `hubjoin1:` join
+//! personal friend code, a `yapinvite1:` invite link or a `yapjoin1:` join
 //! link for a Space code. [`ShortCodes::resolve`] turns it back into that
 //! text, so the existing flows take it from there; the long forms keep
 //! working everywhere. A friend code's ticket also carries the owner's
@@ -32,7 +32,7 @@
 //!   is left, whether asked for or by the republisher; Space member cards
 //!   carry no code, and a member asks the device for the invite instead
 //!   (`crate::AccountShortCodeClient::member_friend_invite`);
-//! - the permanent friend code, `hubcode1:...`, is shared by QR, link or
+//! - the permanent friend code, `yapcode1:...`, is shared by QR, link or
 //!   copy and lives until it is rotated.
 //!
 //! Both stand for the same friend invite, which follows the account's
@@ -243,7 +243,7 @@ struct ShortCodeBook {
 pub(crate) enum FriendCodeForm {
     /// The short friend code, `XXXXX-XXXXX`.
     Short,
-    /// The permanent friend code, `hubcode1:...`.
+    /// The permanent friend code, `yapcode1:...`.
     Permanent,
 }
 
@@ -301,9 +301,9 @@ pub enum ResolvedShortCode {
         display_name: Option<String>,
         request_work_bits: u8,
     },
-    /// A Space code for an invite: the `hubinvite1:` link text.
+    /// A Space code for an invite: the `yapinvite1:` link text.
     SpaceInvite { link_text: String },
-    /// A Space code for a join link: the `hubjoin1:` link text.
+    /// A Space code for a join link: the `yapjoin1:` link text.
     SpaceJoin { link_text: String },
 }
 
@@ -738,8 +738,8 @@ impl<'app> ShortCodes<'app> {
         .then(|| name.to_owned())
     }
 
-    /// A new Space code standing for `link_text`, a `hubinvite1:` invite
-    /// link or a `hubjoin1:` join link, published and kept until
+    /// A new Space code standing for `link_text`, a `yapinvite1:` invite
+    /// link or a `yapjoin1:` join link, published and kept until
     /// `expires_at_ms`, or [`SHORT_CODE_MAX_LIFETIME_MS`] from `now_ms` if
     /// sooner. Refused [`ShortCodeUseError::TooManyCodes`] once
     /// [`MAX_SPACE_CODES`] live codes are kept.

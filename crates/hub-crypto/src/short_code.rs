@@ -2,8 +2,8 @@
 //! (plan slice FF1, ADR 0009 and ADR 0055 amendments of 2026-09-28; P-CR01,
 //! accepted 2026-10-06 with the owner's hybrid option, R-FRIEND-1).
 //!
-//! A friend ticket (`hubfriend2:`) or a Space link (`hubinvite1:`,
-//! `hubjoin1:`) runs to hundreds of characters. A code stands for one: the
+//! A friend ticket (`hubfriend2:`) or a Space link (`yapinvite1:`,
+//! `yapjoin1:`) runs to hundreds of characters. A code stands for one: the
 //! ticket is sealed under a key derived from the code and published as
 //! pkarr records under public keys that are also derived from the code
 //! (`hub_net::short_code_registry`). Anyone holding the code derives the
@@ -44,7 +44,7 @@
 //! ## The permanent code
 //!
 //! [`PermanentCode`]: the publisher's full public key and a random 16-byte
-//! code secret, with a 4-byte checksum, as `hubcode1:` and 70 base64url
+//! code secret, with a 4-byte checksum, as `yapcode1:` and 70 base64url
 //! characters. It is shared by QR, link or copy, never typed, and lives
 //! until its publisher rotates it. A resolver checks the ticket against the
 //! very key the code names.
@@ -124,7 +124,7 @@ pub const SHORT_CODE_MAX_INPUT_CHARS: usize = 32;
 /// The longest a short code may live: as long as a Space invite.
 pub const SHORT_CODE_MAX_LIFETIME_MS: u64 = 7 * DAY_MS;
 /// What a permanent code's text starts with.
-pub const PERMANENT_CODE_PREFIX: &str = "hubcode1:";
+pub const PERMANENT_CODE_PREFIX: &str = "yapcode1:";
 
 /// A code secret: drawn at random for each code (see the module doc).
 pub type ShortCodeSecret = [u8; SHORT_CODE_SECRET_BYTES];
@@ -161,9 +161,9 @@ const PERMANENT_BINARY_BYTES: usize =
 pub enum ShortTicketKind {
     /// A `hubfriend2:` friend invite's binary form.
     FriendInvite,
-    /// A `hubinvite1:` Space invite link's binary form.
+    /// A `yapinvite1:` Space invite link's binary form.
     SpaceInvite,
-    /// A `hubjoin1:` Space join link's binary form.
+    /// A `yapjoin1:` Space join link's binary form.
     SpaceJoin,
 }
 

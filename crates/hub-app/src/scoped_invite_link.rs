@@ -66,7 +66,7 @@ use crate::{
     scoped_room::{ScopedEndpointHint, ScopedInviteTicket},
 };
 
-pub const SCOPED_INVITE_LINK_PREFIX: &str = "hubinvite1:";
+pub const SCOPED_INVITE_LINK_PREFIX: &str = "yapinvite1:";
 const SCOPED_INVITE_LINK_VERSION: u8 = 3;
 const CHECKSUM_BYTES: usize = 4;
 const CHECKSUM_CONTEXT: &str = "hub.scoped-invite-link-checksum.v1";
@@ -87,7 +87,7 @@ const FIXED_BYTES: usize = 1 + RoomId::BYTE_LEN + CHECKSUM_BYTES;
 /// `TARGET_INVITE_CREATED` operation naming all 32 causal parents it may
 /// (about 1,540 bytes) come to about 5,925 bytes, or about 7,910
 /// characters: under this bound, and inside the desktop's 9,000-character
-/// `iroh-hub://spaces/join?link=` deep link. A real link -- a few
+/// `yappers://spaces/join?link=` deep link. A real link -- a few
 /// addresses, at most one relay URL, a short name, an invite naming one or
 /// two causal parents -- is closer to 1,100 characters.
 pub const SCOPED_INVITE_LINK_VISIBLE_CHARS: usize = 8 * 1_024;
@@ -612,12 +612,18 @@ mod tests {
             .into_text()
             .expect("encode text");
 
+        let old_form = encoded.replacen(SCOPED_INVITE_LINK_PREFIX, "hubinvite1:", 1);
         assert_eq!(
-            ScopedInviteLink::parse("hubinvite1:\u{015f}"),
+            ScopedInviteLink::parse(&old_form),
+            Err(ScopedInviteLinkError::InvalidPrefix)
+        );
+
+        assert_eq!(
+            ScopedInviteLink::parse("yapinvite1:\u{015f}"),
             Err(ScopedInviteLinkError::NonAscii)
         );
         assert_eq!(
-            ScopedInviteLink::parse("hubinvite2:AAAA"),
+            ScopedInviteLink::parse("yapinvite2:AAAA"),
             Err(ScopedInviteLinkError::InvalidPrefix)
         );
         assert_eq!(

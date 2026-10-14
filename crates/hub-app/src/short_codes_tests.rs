@@ -429,7 +429,7 @@ impl LocalAccount {
     }
 }
 
-/// A `hubjoin1:` link text for a Space of room id `room`.
+/// A `yapjoin1:` link text for a Space of room id `room`.
 fn join_link_text(room: u8) -> String {
     let address = IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[0x22; 32]).public())
         .with_ip_addr("192.168.1.20:4433".parse().unwrap())
@@ -1077,8 +1077,8 @@ async fn codes_fail_as_they_should() {
         "7K2P-9QXM",
         "4XH2K-9MQ7",
         "4XH2K-9MQ7U",
-        "hubjoin1:AAAA",
-        "hubcode1:AAAA",
+        "yapjoin1:AAAA",
+        "yapcode1:AAAA",
     ] {
         assert_eq!(
             codes.resolve(&registry, malformed, NOW_MS).await,
@@ -1137,7 +1137,7 @@ async fn codes_fail_as_they_should() {
     registry.set_unreachable(false);
     assert_eq!(
         codes
-            .create_space_code(&registry, "hubinvite1:AAAA", NOW_MS + DAY_MS, NOW_MS)
+            .create_space_code(&registry, "yapinvite1:AAAA", NOW_MS + DAY_MS, NOW_MS)
             .await,
         Err(ShortCodeUseError::TicketMalformed)
     );

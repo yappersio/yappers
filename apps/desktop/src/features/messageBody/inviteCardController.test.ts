@@ -8,7 +8,7 @@ import {
   type InviteAnswer,
 } from "./inviteCardController";
 
-const LINK = `hubinvite1:${"A".repeat(24)}`;
+const LINK = `yapinvite1:${"A".repeat(24)}`;
 const SPACE = "s".repeat(64);
 
 const preview = (

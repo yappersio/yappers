@@ -4,7 +4,7 @@ import type { ScopedJoinPreview } from "../../bridge/linkPreviewBridge";
 
 import { createInvitePreviewCache } from "./invitePreviewCache";
 
-const LINK = `hubinvite1:${"A".repeat(24)}`;
+const LINK = `yapinvite1:${"A".repeat(24)}`;
 
 const answer = (status: ScopedJoinPreview["status"]): ScopedJoinPreview => ({
   status,
@@ -96,11 +96,11 @@ describe("the invitation preview cache", () => {
 
   it("keeps a bounded number of links, the least recently used going first", async () => {
     const { cache, preview } = setup();
-    for (let index = 0; index < 64; index += 1) await cache.load(`hubinvite1:link${index}`);
-    await cache.load("hubinvite1:link0");
-    await cache.load("hubinvite1:extra");
-    expect(cache.peek("hubinvite1:link0")).not.toBeNull();
-    expect(cache.peek("hubinvite1:link1")).toBeNull();
+    for (let index = 0; index < 64; index += 1) await cache.load(`yapinvite1:link${index}`);
+    await cache.load("yapinvite1:link0");
+    await cache.load("yapinvite1:extra");
+    expect(cache.peek("yapinvite1:link0")).not.toBeNull();
+    expect(cache.peek("yapinvite1:link1")).toBeNull();
     expect(preview).toHaveBeenCalledTimes(65);
   });
 });

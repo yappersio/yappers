@@ -59,7 +59,7 @@ describe("the line a quote shows of the message it answers", () => {
   it("keeps an address, a mention and a Space link as they were written", () => {
     const text = "see https://example.com/a and @Mira";
     expect(quoteExcerpt(text)).toBe(text);
-    expect(quoteExcerpt("join hubinvite1:AAAA_bbbb-cccc")).toBe("join hubinvite1:AAAA_bbbb-cccc");
+    expect(quoteExcerpt("join yapinvite1:AAAA_bbbb-cccc")).toBe("join yapinvite1:AAAA_bbbb-cccc");
   });
 
   it("shows text that only looks like marks as text", () => {

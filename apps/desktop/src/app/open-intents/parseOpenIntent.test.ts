@@ -9,73 +9,82 @@ import {
 
 const accountId = "a".repeat(64);
 const friendInvite = "hubfriend2:Abc_123";
-const inviteLink = `hubinvite1:${"A".repeat(50)}`;
-const joinLink = `hubjoin1:${"B".repeat(50)}`;
+const inviteLink = `yapinvite1:${"A".repeat(50)}`;
+const joinLink = `yapjoin1:${"B".repeat(50)}`;
 // One char past `SCOPED_INVITE_LINK_MAX_CHARS` (8,192, prefix included):
 // syntactically well-formed and well under the URL's own raised cap, so
 // this exercises the link's own per-kind bound, not the URL length guard.
-const oversizedInviteLink = `hubinvite1:${"A".repeat(8_182)}`;
+const oversizedInviteLink = `yapinvite1:${"A".repeat(8_182)}`;
 // The longest join link (`SCOPED_JOIN_LINK_MAX_CHARS`, 5,941 chars, prefix
 // included -- it carries its link's key, its device's addresses and a signed
 // Space name) and one char past it.
-const longestJoinLink = `hubjoin1:${"B".repeat(5_932)}`;
-const oversizedJoinLink = `hubjoin1:${"B".repeat(5_933)}`;
+const longestJoinLink = `yapjoin1:${"B".repeat(5_932)}`;
+const oversizedJoinLink = `yapjoin1:${"B".repeat(5_933)}`;
 
 describe("validated app-open intents", () => {
+  it("refuses the old scheme and old wrapped link prefixes", () => {
+    expect(parseOpenIntent("iroh-hub://devices")).toEqual({ ok: false, error: "invalid-scheme" });
+    for (const link of [`hubjoin1:${"B".repeat(50)}`, `hubinvite1:${"A".repeat(50)}`]) {
+      expect(classifyScopedSpaceLink(link)).toBeNull();
+      expect(parseOpenIntent(`yappers://spaces/join?link=${link}`))
+        .toEqual({ ok: false, error: "invalid-query" });
+    }
+  });
+
   it("parses a join link when WebView treats the app scheme as an opaque URL", () => {
     const NativeURL = globalThis.URL;
     class OpaqueAppURL extends NativeURL {
       constructor(input: string | URL, base?: string | URL) {
         super(input, base);
-        if (String(input).startsWith("iroh-hub://")) {
+        if (String(input).startsWith("yappers://")) {
           Object.defineProperties(this, {
             hostname: { value: "" },
-            pathname: { value: String(input).slice("iroh-hub:".length).split(/[?#]/u)[0] },
+            pathname: { value: String(input).slice("yappers:".length).split(/[?#]/u)[0] },
           });
         }
       }
     }
     vi.stubGlobal("URL", OpaqueAppURL);
     try {
-      expect(parseOpenIntent(`iroh-hub://spaces/join?link=${encodeURIComponent(joinLink)}`))
+      expect(parseOpenIntent(`yappers://spaces/join?link=${encodeURIComponent(joinLink)}`))
         .toEqual({ ok: true, intent: { kind: "join-space", link: joinLink } });
-      expect(parseOpenIntent(`iroh-hub://user@spaces/join?link=${encodeURIComponent(joinLink)}`))
+      expect(parseOpenIntent(`yappers://user@spaces/join?link=${encodeURIComponent(joinLink)}`))
         .toEqual({ ok: false, error: "invalid-authority" });
     } finally { vi.unstubAllGlobals(); }
   });
 
   it.each([
     [
-      "iroh-hub://devices",
+      "yappers://devices",
       { kind: "navigate", route: { kind: "devices" } },
     ],
     [
-      "iroh-hub://activity/",
+      "yappers://activity/",
       { kind: "navigate", route: { kind: "activity" } },
     ],
     [
-      `iroh-hub://people/${accountId}`,
+      `yappers://people/${accountId}`,
       { kind: "open-person", accountId },
     ],
     [
-      `iroh-hub://messages/${accountId}`,
+      `yappers://messages/${accountId}`,
       { kind: "open-message", accountId },
     ],
     [
-      `iroh-hub://people/add?invite=${friendInvite}`,
+      `yappers://people/add?invite=${friendInvite}`,
       { kind: "add-friend", invite: friendInvite },
     ],
     [
-      `iroh-hub://spaces/join?link=${inviteLink}`,
+      `yappers://spaces/join?link=${inviteLink}`,
       { kind: "join-space", link: inviteLink },
     ],
     [
-      `iroh-hub://spaces/join?link=${joinLink}`,
+      `yappers://spaces/join?link=${joinLink}`,
       { kind: "join-space", link: joinLink },
     ],
     // The longest join link still fits the `spaces/join` deep link's cap.
     [
-      `iroh-hub://spaces/join?link=${longestJoinLink}`,
+      `yappers://spaces/join?link=${longestJoinLink}`,
       { kind: "join-space", link: longestJoinLink },
     ],
   ])("parses %s into one typed intent", (url, intent) => {
@@ -84,61 +93,61 @@ describe("validated app-open intents", () => {
 
   it.each([
     ["", "url-too-long"],
-    [`iroh-hub://devices/${"a".repeat(4_096)}`, "url-too-long"],
+    [`yappers://devices/${"a".repeat(4_096)}`, "url-too-long"],
     ["https://people/add", "invalid-scheme"],
-    ["IROH-HUB://devices", "invalid-scheme"],
-    ["iroh-hub://Devices", "invalid-authority"],
-    ["iroh-hub://user@devices", "invalid-authority"],
-    ["iroh-hub://devices:80", "invalid-authority"],
-    ["iroh-hub://devices#fragment", "invalid-authority"],
-    ["iroh-hub://people/%ZZ", "invalid-encoding"],
-    ["iroh-hub://people/%0A", "invalid-path"],
-    ["iroh-hub://people/..", "invalid-path"],
-    ["iroh-hub://people/%2e%2e", "invalid-path"],
-    [`iroh-hub://people/${accountId}/extra`, "invalid-path"],
-    [`iroh-hub://people//${accountId}`, "invalid-path"],
-    [`iroh-hub://people/${accountId}/`, "invalid-path"],
-    [`iroh-hub://people/${"A".repeat(64)}`, "invalid-id"],
-    [`iroh-hub://people/${"g".repeat(64)}`, "invalid-id"],
-    [`iroh-hub://people/${"a".repeat(63)}`, "invalid-id"],
-    [`iroh-hub://messages/${accountId}?token=secret`, "invalid-query"],
-    ["iroh-hub://devices?", "invalid-query"],
-    [`iroh-hub://devices?path=C%3A%5Cprivate`, "invalid-query"],
+    ["YAPPERS://devices", "invalid-scheme"],
+    ["yappers://Devices", "invalid-authority"],
+    ["yappers://user@devices", "invalid-authority"],
+    ["yappers://devices:80", "invalid-authority"],
+    ["yappers://devices#fragment", "invalid-authority"],
+    ["yappers://people/%ZZ", "invalid-encoding"],
+    ["yappers://people/%0A", "invalid-path"],
+    ["yappers://people/..", "invalid-path"],
+    ["yappers://people/%2e%2e", "invalid-path"],
+    [`yappers://people/${accountId}/extra`, "invalid-path"],
+    [`yappers://people//${accountId}`, "invalid-path"],
+    [`yappers://people/${accountId}/`, "invalid-path"],
+    [`yappers://people/${"A".repeat(64)}`, "invalid-id"],
+    [`yappers://people/${"g".repeat(64)}`, "invalid-id"],
+    [`yappers://people/${"a".repeat(63)}`, "invalid-id"],
+    [`yappers://messages/${accountId}?token=secret`, "invalid-query"],
+    ["yappers://devices?", "invalid-query"],
+    [`yappers://devices?path=C%3A%5Cprivate`, "invalid-query"],
     [
-      `iroh-hub://people/add?invite=${friendInvite}&invite=${friendInvite}`,
+      `yappers://people/add?invite=${friendInvite}&invite=${friendInvite}`,
       "invalid-query",
     ],
-    [`iroh-hub://people/add?unknown=${friendInvite}`, "invalid-query"],
-    ["iroh-hub://people/add?invite=hub1-secret", "invalid-query"],
-    [`iroh-hub://people/add?invite=${friendInvite}%00`, "invalid-query"],
-    [`iroh-hub://people/%2F${accountId}`, "invalid-path"],
-    [`iroh-hub://people/${accountId}%2F`, "invalid-path"],
-    [`iroh-hub://people/${accountId}%2Fextra`, "invalid-path"],
-    [`iroh-hub://messages/${accountId}%2F`, "invalid-path"],
-    ["iroh-hub://people/add%2F", "invalid-path"],
-    ["iroh-hub://canvases/canvas-a", "unsupported-destination"],
-    ["iroh-hub://spaces/space-a", "unsupported-destination"],
-    ["iroh-hub://spaces", "unsupported-destination"],
-    ["iroh-hub://spaces/", "unsupported-destination"],
-    ["iroh-hub://files/C%3A%5Csecret", "invalid-path"],
-    ["iroh-hub://unknown", "invalid-authority"],
+    [`yappers://people/add?unknown=${friendInvite}`, "invalid-query"],
+    ["yappers://people/add?invite=hub1-secret", "invalid-query"],
+    [`yappers://people/add?invite=${friendInvite}%00`, "invalid-query"],
+    [`yappers://people/%2F${accountId}`, "invalid-path"],
+    [`yappers://people/${accountId}%2F`, "invalid-path"],
+    [`yappers://people/${accountId}%2Fextra`, "invalid-path"],
+    [`yappers://messages/${accountId}%2F`, "invalid-path"],
+    ["yappers://people/add%2F", "invalid-path"],
+    ["yappers://canvases/canvas-a", "unsupported-destination"],
+    ["yappers://spaces/space-a", "unsupported-destination"],
+    ["yappers://spaces", "unsupported-destination"],
+    ["yappers://spaces/", "unsupported-destination"],
+    ["yappers://files/C%3A%5Csecret", "invalid-path"],
+    ["yappers://unknown", "invalid-authority"],
     // `spaces/join`'s `link` query value, its own length bound, its own
     // charset, and the query key it must arrive under -- every other route
     // (above) is asserted unchanged by this same table.
-    ["iroh-hub://spaces/join", "invalid-query"],
-    [`iroh-hub://spaces/join?invite=${inviteLink}`, "invalid-query"],
-    [`iroh-hub://spaces/join?link=${joinLink}&link=${joinLink}`, "invalid-query"],
-    [`iroh-hub://spaces/join?link=${inviteLink}&extra=1`, "invalid-query"],
-    [`iroh-hub://spaces/join?link=${oversizedInviteLink}`, "invalid-query"],
-    [`iroh-hub://spaces/join?link=hubinvite2:${"A".repeat(20)}`, "invalid-query"],
-    [`iroh-hub://spaces/join?link=hubinvite1:not-base64!`, "invalid-query"],
+    ["yappers://spaces/join", "invalid-query"],
+    [`yappers://spaces/join?invite=${inviteLink}`, "invalid-query"],
+    [`yappers://spaces/join?link=${joinLink}&link=${joinLink}`, "invalid-query"],
+    [`yappers://spaces/join?link=${inviteLink}&extra=1`, "invalid-query"],
+    [`yappers://spaces/join?link=${oversizedInviteLink}`, "invalid-query"],
+    [`yappers://spaces/join?link=yapinvite2:${"A".repeat(20)}`, "invalid-query"],
+    [`yappers://spaces/join?link=yapinvite1:not-base64!`, "invalid-query"],
     // "/" is in base64's standard alphabet but not base64url's -- rejected
     // the same way `assertPrefixedLinkText` (`scopedValidation.ts`) rejects
     // it for the bridge's own redeem calls.
-    [`iroh-hub://spaces/join?link=hubinvite1:AAA/BBB`, "invalid-query"],
-    [`iroh-hub://spaces/join?link=${inviteLink}%00`, "invalid-query"],
+    [`yappers://spaces/join?link=yapinvite1:AAA/BBB`, "invalid-query"],
+    [`yappers://spaces/join?link=${inviteLink}%00`, "invalid-query"],
     [
-      `iroh-hub://spaces/join?link=hubinvite1:${"A".repeat(
+      `yappers://spaces/join?link=yapinvite1:${"A".repeat(
         SPACES_JOIN_OPEN_INTENT_MAX_URL_CHARS,
       )}`,
       "url-too-long",
@@ -152,13 +161,13 @@ describe("validated app-open intents", () => {
     // `SPACES_JOIN_OPEN_INTENT_MAX_URL_CHARS` -- still rejected, because
     // only a URL starting with `spaces/join`'s own literal prefix gets the
     // wider cap.
-    const url = `iroh-hub://messages/${accountId}?token=${"a".repeat(5_000)}`;
+    const url = `yappers://messages/${accountId}?token=${"a".repeat(5_000)}`;
     expect(parseOpenIntent(url)).toEqual({ ok: false, error: "url-too-long" });
   });
 
   it("does not loosen files/audio/streams now that spaces has its own branch", () => {
     for (const host of ["files", "audio", "streams"]) {
-      expect(parseOpenIntent(`iroh-hub://${host}/plain`)).toEqual({
+      expect(parseOpenIntent(`yappers://${host}/plain`)).toEqual({
         ok: false,
         error: "unsupported-destination",
       });
@@ -167,7 +176,7 @@ describe("validated app-open intents", () => {
 
   it("never returns the raw URL or forbidden secret fields", () => {
     const parsed = parseOpenIntent(
-      `iroh-hub://people/add?invite=${friendInvite}`,
+      `yappers://people/add?invite=${friendInvite}`,
     );
     expect(parsed.ok).toBe(true);
     expect(Object.keys(parsed.ok ? parsed.intent : {})).not.toContain("url");
@@ -191,10 +200,10 @@ describe("validated app-open intents", () => {
     expect(classifyScopedSpaceLink(oversizedInviteLink)).toBeNull();
     expect(classifyScopedSpaceLink(longestJoinLink)).toBe("join");
     expect(classifyScopedSpaceLink(oversizedJoinLink)).toBeNull();
-    expect(classifyScopedSpaceLink("hubinvite2:Abc_123")).toBeNull();
-    expect(classifyScopedSpaceLink("HUBINVITE1:Abc_123")).toBeNull();
-    expect(classifyScopedSpaceLink("hubinvite1:not-base64!")).toBeNull();
-    expect(classifyScopedSpaceLink("hubinvite1:")).toBeNull();
+    expect(classifyScopedSpaceLink("yapinvite2:Abc_123")).toBeNull();
+    expect(classifyScopedSpaceLink("YAPINVITE1:Abc_123")).toBeNull();
+    expect(classifyScopedSpaceLink("yapinvite1:not-base64!")).toBeNull();
+    expect(classifyScopedSpaceLink("yapinvite1:")).toBeNull();
     expect(classifyScopedSpaceLink("")).toBeNull();
   });
 });

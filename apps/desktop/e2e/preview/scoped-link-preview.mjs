@@ -51,8 +51,8 @@ export function linkPreviewHandlers(context) {
   }
 
   function joinPreview(link) {
-    const kind = link.startsWith("hubjoin1:") || link.includes("join?link=hubjoin1") ? "join" : "invite";
-    const raw = link.startsWith("iroh-hub://") ? link.slice(link.indexOf("link=") + 5) : link;
+    const kind = link.startsWith("yapjoin1:") || link.includes("join?link=yapjoin1") ? "join" : "invite";
+    const raw = link.startsWith("yappers://") ? link.slice(link.indexOf("link=") + 5) : link;
     const spaceId = hexId(`preview:invite:${raw}`);
     const linked = { spaceId, linkKind: kind, linkText: raw };
     const marker = (name) => raw.toUpperCase().includes(name);

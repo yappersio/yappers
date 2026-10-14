@@ -83,7 +83,7 @@ describe("the join dialog's steps", () => {
   it("shows a typed code grouped, its dash included, and a long link as pasted", () => {
     expect(typed("7k2p9-").link).toBe("7K2P9-");
     expect(typed("7k2p9-q").link).toBe("7K2P9-Q");
-    expect(typed("hubjoin1:AbC-d_e").link).toBe("hubjoin1:AbC-d_e");
+    expect(typed("yapjoin1:AbC-d_e").link).toBe("yapjoin1:AbC-d_e");
   });
 
   it("clears the field's error once the text changes", () => {
@@ -166,7 +166,7 @@ describe("a pending request", () => {
   });
 
   it("redeems a long join link as pasted, every time", async () => {
-    const link = "hubjoin1:AbC-d_e";
+    const link = "yapjoin1:AbC-d_e";
     redeem.mockResolvedValue({ outcome: "requestPending", spaceId: SPACE_ID });
     const sent = waiting(typed(link));
     await attemptScopedJoin(sent, enCatalog);
@@ -217,9 +217,9 @@ describe("attemptScopedJoin", () => {
   });
 
   it("redeems the same inner link that a pasted deep link previews", async () => {
-    const link = `hubjoin1:${"A".repeat(40)}`;
+    const link = `yapjoin1:${"A".repeat(40)}`;
     redeem.mockResolvedValue({ outcome: "joined", spaceId: SPACE_ID });
-    await attemptScopedJoin(typed(`iroh-hub://spaces/join?link=${encodeURIComponent(link)}`), enCatalog);
+    await attemptScopedJoin(typed(`yappers://spaces/join?link=${encodeURIComponent(link)}`), enCatalog);
     expect(redeem).toHaveBeenCalledWith(scopedSpaceQueryStore, link, null, null);
   });
   it("asks for a code without calling anything when the field is empty", async () => {
@@ -234,8 +234,8 @@ describe("attemptScopedJoin", () => {
     redeem.mockResolvedValue({ outcome: "joined", spaceId: SPACE_ID });
     await attemptScopedJoin(typed(" 7k2p9qxmab ", "  "), enCatalog);
     expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, CODE, null, null);
-    await attemptScopedJoin(typed("hubinvite1:x", " Ada "), enCatalog);
-    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, "hubinvite1:x", "Ada", null);
+    await attemptScopedJoin(typed("yapinvite1:x", " Ada "), enCatalog);
+    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, "yapinvite1:x", "Ada", null);
   });
 
   it("puts a code's own failures in the code field while it is on screen", async () => {

@@ -51,7 +51,7 @@ const MAX_UPLOAD_MBPS: f64 = 10_000.0;
 /// The command line every swarm bot takes.
 #[derive(Debug, Args)]
 pub struct SwarmArgs {
-    /// The Space's join link (`hubjoin1:...`).
+    /// The Space's join link (`yapjoin1:...`).
     #[arg(long, conflicts_with = "code")]
     pub join_link: Option<String>,
     /// A Space code standing for the Space's join link.

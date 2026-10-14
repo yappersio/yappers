@@ -86,14 +86,14 @@ describe("setScopedJoinPolicyAction", () => {
 describe("createScopedJoinLinkAction", () => {
   it("calls the bridge with the Space id and options and returns the link text", async () => {
     vi.mocked(scopedCreateJoinLink).mockResolvedValue({
-      linkText: "hubjoin1:Abc",
+      linkText: "yapjoin1:Abc",
       linkOperationId: LINK_OPERATION_ID,
     });
 
     const result = await createScopedJoinLinkAction(SPACE_ID, LINK_OPTIONS);
 
     expect(scopedCreateJoinLink).toHaveBeenCalledWith(SPACE_ID, LINK_OPTIONS);
-    expect(result).toEqual({ ok: true, linkText: "hubjoin1:Abc" });
+    expect(result).toEqual({ ok: true, linkText: "yapjoin1:Abc" });
   });
 });
 
@@ -101,7 +101,7 @@ describe("inviteDialogJoinLinkAction", () => {
   it("shows an own dialog-shaped link with a day or more left again", async () => {
     vi.mocked(scopedJoinLinks).mockResolvedValue({ links: [DIALOG_LINK] });
     vi.mocked(scopedJoinLinkText).mockResolvedValue({
-      linkText: "hubjoin1:Old",
+      linkText: "yapjoin1:Old",
       linkOperationId: LINK_OPERATION_ID,
     });
 
@@ -109,7 +109,7 @@ describe("inviteDialogJoinLinkAction", () => {
 
     expect(scopedJoinLinkText).toHaveBeenCalledWith(SPACE_ID, LINK_OPERATION_ID);
     expect(scopedCreateJoinLink).not.toHaveBeenCalled();
-    expect(result).toEqual({ ok: true, linkText: "hubjoin1:Old" });
+    expect(result).toEqual({ ok: true, linkText: "yapjoin1:Old" });
   });
 
   it.each([
@@ -122,7 +122,7 @@ describe("inviteDialogJoinLinkAction", () => {
   ])("makes a new link instead of reusing %s one", async (_label, link) => {
     vi.mocked(scopedJoinLinks).mockResolvedValue({ links: [link] });
     vi.mocked(scopedCreateJoinLink).mockResolvedValue({
-      linkText: "hubjoin1:New",
+      linkText: "yapjoin1:New",
       linkOperationId: "d".repeat(64),
     });
 
@@ -130,7 +130,7 @@ describe("inviteDialogJoinLinkAction", () => {
 
     expect(scopedCreateJoinLink).toHaveBeenCalledWith(SPACE_ID, INVITE_DIALOG_LINK_OPTIONS);
     expect(scopedJoinLinkText).not.toHaveBeenCalled();
-    expect(result).toEqual({ ok: true, linkText: "hubjoin1:New" });
+    expect(result).toEqual({ ok: true, linkText: "yapjoin1:New" });
   });
 });
 

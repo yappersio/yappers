@@ -43,7 +43,7 @@ use zeroize::Zeroizing;
 
 use crate::{scoped_link_display_hint::ScopedLinkDisplayHint, scoped_room::ScopedEndpointHint};
 
-pub const SCOPED_JOIN_LINK_PREFIX: &str = "hubjoin1:";
+pub const SCOPED_JOIN_LINK_PREFIX: &str = "yapjoin1:";
 const SCOPED_JOIN_LINK_VERSION: u8 = 4;
 const CHECKSUM_BYTES: usize = 4;
 const CHECKSUM_CONTEXT: &str = "hub.scoped-join-link-checksum.v1";
@@ -57,7 +57,7 @@ const MAX_BINARY_BYTES: usize =
 /// The longest text [`ScopedJoinLink::into_text`] can produce: the prefix
 /// plus the base64url (no pad) expansion of an endpoint hint at every bound
 /// of its encoding and the longest display hint -- 5,941 characters, inside
-/// the desktop's 9,000-character `iroh-hub://spaces/join?link=` deep link,
+/// the desktop's 9,000-character `yappers://spaces/join?link=` deep link,
 /// and mirrored as the desktop frontend's `SCOPED_JOIN_LINK_MAX_CHARS`.
 /// `parse`'s early length guard and the `OutputTooLong` preflight share this
 /// one definition. A real link -- a few addresses, at most one relay URL, a
@@ -437,12 +437,18 @@ mod tests {
     fn parser_rejects_malformed_and_tampered_text() {
         let encoded = sample_link().into_text().expect("encode text");
 
+        let old_form = encoded.replacen(SCOPED_JOIN_LINK_PREFIX, "hubjoin1:", 1);
         assert_eq!(
-            ScopedJoinLink::parse("hubjoin1:\u{015f}"),
+            ScopedJoinLink::parse(&old_form),
+            Err(ScopedJoinLinkError::InvalidPrefix)
+        );
+
+        assert_eq!(
+            ScopedJoinLink::parse("yapjoin1:\u{015f}"),
             Err(ScopedJoinLinkError::NonAscii)
         );
         assert_eq!(
-            ScopedJoinLink::parse("hubjoin2:AAAA"),
+            ScopedJoinLink::parse("yapjoin2:AAAA"),
             Err(ScopedJoinLinkError::InvalidPrefix)
         );
         assert_eq!(
