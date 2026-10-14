@@ -926,7 +926,7 @@ async fn thirty_real_rooms_complete_bidirectional_visits_with_actual_budget_and_
     assert_eq!(snapshot.planned_persistent_rooms, 20);
     assert!(snapshot.off_screen_live <= 24);
     assert!(snapshot.observed_peak_off_screen <= 24);
-    assert_eq!(snapshot.legacy_rooms, 0);
+    assert_eq!(snapshot.uncatalogued_rooms, 0);
     assert_eq!(snapshot.catalog_pending_sessions, 0);
     assert!(snapshot.completed_visits >= 10);
     assert_eq!(snapshot.on_screen_live, 0);

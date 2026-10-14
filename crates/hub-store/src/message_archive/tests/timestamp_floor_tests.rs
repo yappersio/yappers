@@ -151,7 +151,7 @@ fn future_message_cannot_poison_local_clear_or_drop_fresh_own_sends() {
 }
 
 #[test]
-fn imported_clock_bounds_and_out_of_range_stored_floors_are_tolerated() {
+fn imported_clock_bounds_and_floors_past_a_clock_rollback_are_tolerated() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     let device = test_device(183);
@@ -170,22 +170,31 @@ fn imported_clock_bounds_and_out_of_range_stored_floors_are_tolerated() {
             .read_through_created_at_ms,
         Some(1_000 + ALLOWED_CLOCK_SKEW_MS)
     );
+    // Floors imported while this device's clock read far ahead stay past it once the
+    // clock is set back.
+    let ahead = 1_000_000_000;
+    archive
+        .apply_copied_read_at(account, peer, u64::MAX, ahead)
+        .unwrap();
+    archive
+        .apply_copied_clear_at(account, peer, u64::MAX, ahead)
+        .unwrap();
     let key = conversation_key(account, peer);
-    {
-        // Structurally valid legacy values reproduce what the old unbounded merge wrote.
-        let write = store.database().begin_write().unwrap();
-        write
-            .open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)
-            .unwrap()
-            .insert(key.as_slice(), u64::MAX)
-            .unwrap();
-        write
-            .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
-            .unwrap()
-            .insert(key.as_slice(), u64::MAX)
-            .unwrap();
-        write.commit().unwrap();
+    let read = store.database().begin_read().unwrap();
+    for table in [
+        schema::MESSAGE_ARCHIVE_READ_THROUGH_MS,
+        schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS,
+    ] {
+        assert_eq!(
+            read.open_table(table)
+                .unwrap()
+                .get(key.as_slice())
+                .unwrap()
+                .map(|value| value.value()),
+            Some(ahead + ALLOWED_CLOCK_SKEW_MS)
+        );
     }
+    drop(read);
     super::super::audit::audit(&store.database()).unwrap();
     assert_eq!(
         archive

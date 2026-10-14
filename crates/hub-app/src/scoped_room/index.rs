@@ -204,11 +204,7 @@ pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 /// profile, the content fingerprint or the content judge would make an index
 /// built under an older version read differently. A room whose meta row
 /// names any other version, or none, rebuilds before this device serves
-/// another read of it ([`ensure_index_ready`]). Version 2 (plan slice S46a)
-/// adds the `Read` need to every lane profile and the sealed-key rows.
-/// Version 3 adds `WriteAttach` and wide permission/override fingerprints.
-/// Version 4 reconciles lane anchors from current standing, repairing
-/// arrival-time anchors left behind by an older Ready index.
+/// another read of it ([`ensure_index_ready`]).
 const INDEX_VERSION: u32 = 4;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
@@ -1168,9 +1164,9 @@ fn before(key: &[u8]) -> Vec<u8> {
 /// there before this slice -- unrelated to the version, kept in the same row
 /// since both are cheap, single-row, per-room facts.
 ///
-/// A version below v3 remains stale throughout the resumable upgrade.
+/// A room at any other version stays stale throughout the resumable rebuild.
 /// Its separate IndexMeta work receipt records the exact source revision,
-/// scope, head and chain cursors; old profiles are never decoded as v3.
+/// scope, head and chain cursors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct IndexMeta {
     version: u32,
@@ -1211,13 +1207,9 @@ impl IndexMeta {
         out.finish()
     }
 
-    /// Decodes a meta row this slice wrote. A row from before this slice (a
-    /// bare `u64` fallout counter, no version at all) either fails this
-    /// exact decode outright or, unluckily, decodes into some other
-    /// `version`; either way [`read_index_meta`] and [`index_ready`] treat
-    /// anything but exactly [`INDEX_VERSION`] as "needs a rebuild", so a
-    /// misread stale row costs one needless rebuild, never a wrongly
-    /// accepted stale one.
+    /// Decodes a meta row. [`read_index_meta`] and [`index_ready`] treat a
+    /// row that does not decode, or names anything but exactly
+    /// [`INDEX_VERSION`], as "needs a rebuild".
     fn decode(bytes: &[u8]) -> Result<Self, ScopedRoomError> {
         let mut input = RowReader(bytes);
         let version = input.u32()?;
