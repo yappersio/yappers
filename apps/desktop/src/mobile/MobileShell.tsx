@@ -213,14 +213,14 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
         <div className="mobile-main" inert={drawer.side !== null || undefined}>
           <header className="mobile-header" data-search={headerSearch?.open ? "open" : "closed"}>
             <MobileThemeChrome />
-            {messagesList && !headerSearch?.open ? <HubIconButton label={messages.shell.routes.settings} icon={<HubAvatar seed={accountId} name={profile?.displayName ?? ""} size="lg" standalone={false}/>} data-mobile-action="settings" onClick={()=>go(productRoutePaths.settings)}/> : topLevel && !headerSearch?.open && headerBack === null ? <span className="mobile-header-leading-space" aria-hidden="true" /> :
+            {(messagesList||spacesList) && !headerSearch?.open ? <HubIconButton label={messages.shell.routes.settings} icon={<HubAvatar seed={accountId} name={profile?.displayName ?? ""} size="lg" standalone={false}/>} data-mobile-action="settings" onClick={()=>go(productRoutePaths.settings)}/> : topLevel && !headerSearch?.open && headerBack === null ? <span className="mobile-header-leading-space" aria-hidden="true" /> :
               <HubIconButton label={page || dmOpen || headerBack || headerSearch?.open ? copy.back : copy.menu} icon={page || dmOpen || headerBack || headerSearch?.open ? <ArrowLeft size={24} /> : <Menu size={24} />}
                 data-mobile-action={page || dmOpen || headerBack || headerSearch?.open ? "back" : "left"} onClick={headerSearch?.open ? headerSearch.close : headerBack ?? (dmOpen ? () => go(buildMessagesClassicRoute(null)) : page ? back : () => drawer.setSide("left"))} />}
-            <div className="mobile-header-title hub-scope-shell hub-part-stage-header" hidden={messagesList && !headerSearch?.open}>
+            {!(messagesList||spacesList)&&<div className="mobile-header-title hub-scope-shell hub-part-stage-header">
               <div ref={mountHost(hosts.stageHeader)} className="mobile-route-header" hidden />
               <div ref={mountHost(hosts.mobilePrimary ?? null)} className="mobile-header-primary" hidden={!primaryVisible} />
               <span className="mobile-title-fallback" hidden={primaryVisible} lang={featureTitleVisible ? featureTitle?.lang : undefined} dir="auto">{featureTitleVisible && featureTitle ? featureTitle.text : spacesList ? messages.shell.routes.spaces : settingsIndex ? messages.settings.routeTitle : homeOpen ? messages.shell.routes.home : title}</span>
-            </div>
+            </div>}
             <MobileModeToggle accountId={accountId} contacts={contacts} />
             <div ref={mountHost(hosts.mobileSearch ?? null)} className="mobile-header-search" hidden={headerSearch === null} />
             {!headerSearch?.open && (homeOpen ? <HubIconButton label={messages.shell.routes.settings} icon={<Settings size={22} />} data-mobile-action="settings" onClick={() => go(productRoutePaths.settings)} />

@@ -543,10 +543,10 @@ export function spaceHandlers(context) {
       const space = context.memberSpace(args.spaceId);
       context.requirePermission(space, "invite");
       refuseFullSpace(space);
-      if (space.joinPolicy === "invite_only") refuse("scoped_rejected");
+      if (space.joinPolicy === "invite_only" && space.productKind !== "group") refuse("scoped_rejected");
       const lifetime = args.expiresInMs ?? null;
       const uses = args.maxUses ?? null;
-      if ((lifetime !== null && lifetime < 60_000) || (uses !== null && (uses < 1 || uses > 100))) {
+      if ((lifetime !== null && lifetime < 60_000) || (uses !== null && (uses < 1 || uses > (space.productKind === "group" ? 65535 : 100)))) {
         refuse("scoped_invalid_input");
       }
       space.joinLinks ??= [];

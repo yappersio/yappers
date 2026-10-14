@@ -27,6 +27,7 @@ export function GroupCallNotice({accountId}:{accountId:string}) {
   const dm=useSyncExternalStore(dmCallStore.subscribe,()=>dmCallStore.getState().state.call);
   const voice=useSyncExternalStore(scopedVoiceStore.subscribe,()=>scopedVoiceStore.getState().voice);
   const [now,setNow]=useState(()=>Date.now()), [busy,setBusy]=useState(false), [error,setError]=useState<string|null>(null);
+  useEffect(()=>{setBusy(false);setError(null);},[session?.epoch]);
   const ringing=data.groups.filter(g=>data.calls[g.groupId]?.ringing && (data.calls[g.groupId].ringUntilMs ?? 0)>now && !g.archived
     && !notices.doNotDisturb && !notices.mutedSpaces.includes(g.groupId) && !prefs.muted.includes(`group:${g.groupId}`));
   const group=!session?.current() || session.accountId!==accountId || dm || voice?.channel ? null : ringing[0] ?? null;
@@ -35,7 +36,7 @@ export function GroupCallNotice({accountId}:{accountId:string}) {
   const notified=useRef(new Set<string>());
   const notifier=useMemo(()=>isMobileRuntime() ? createAndroidOsNotifier() : createOsNotifier(),[]);
   useEffect(()=>{
-    if(!group)return;const key=`${group.groupId}:${data.calls[group.groupId]?.ringUntilMs}`;
+    if(!group)return;const key=`${accountId}:${group.groupId}:${data.calls[group.groupId]?.ringUntilMs}`;
     if(notified.current.has(key))return;notified.current.add(key);
     if(notified.current.size>64)notified.current.delete(notified.current.values().next().value!);
     if(incomingCallToast(notices,windowAttention.attended()))notifier.show({title:notices.showContent ? group.name : copy.incoming,body:copy.incoming,target:{kind:"channel",spaceId:group.groupId,channelId:group.textChannelId}});

@@ -92,6 +92,7 @@ export function ScopedSharedContent({
   spaceId,
   channelId,
   channelName,
+  group = false,
   naming,
   signal,
   onShow,
@@ -100,6 +101,7 @@ export function ScopedSharedContent({
   spaceId: string;
   channelId: string;
   channelName: string;
+  group?: boolean;
   naming: ScopedAuthorNaming;
   /** Changes when one of the channel's newest messages shares a file or a link (`scopedSharedSignal`). */
   signal: string | null;
@@ -233,8 +235,8 @@ export function ScopedSharedContent({
       className="hub-has-scope hub-scope-shared-content hub-has-part hub-part-host"
     >
       <SharedContentPanel
-        scope="channel"
-        title={text.titleChannel(channelName)}
+        scope={group ? "group" : "channel"}
+        title={group ? text.titleGroup(channelName) : text.titleChannel(channelName)}
         content={content}
         hidden={hidden}
         onBack={onBack}

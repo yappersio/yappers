@@ -42,7 +42,7 @@ const SKELETON_ROWS = 6;
 /** The next page is asked for while the list's end is this far below the fold. */
 const LOOK_AHEAD = "0px 0px 240px 0px";
 
-export type SharedScope = "dm" | "channel";
+export type SharedScope = "dm" | "channel" | "group";
 
 export interface SharedContentPanelProps<Row extends SharedRow<unknown, unknown>> {
   scope: SharedScope;
@@ -82,7 +82,7 @@ export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
   const labels: Record<SharedContentKind, string> = { media: text.media, files: text.files, links: text.links };
   const back = (
     <HubIconButton
-      label={scope === "dm" ? text.backToProfile : text.backToMembers}
+      label={scope === "dm" ? text.backToProfile : scope === "group" ? text.backToChat : text.backToMembers}
       size="sm"
       icon={<ArrowLeft aria-hidden="true" />}
       data-shared-part="back"

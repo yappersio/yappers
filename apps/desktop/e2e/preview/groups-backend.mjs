@@ -24,7 +24,7 @@ export function groupHandlers(context, spaces, voice) {
   }
   function create(name) {
     const made = spaces.scoped_create_space({name}), group = context.space(made.spaceId); groupKeys.add(group.spaceId);
-    group.presence = null; group.createdAtMs = Date.now(); group.everyoneInvites = true; group.everyoneEdits = false;
+    group.productKind = "group"; group.presence = null; group.createdAtMs = Date.now(); group.everyoneInvites = true; group.everyoneEdits = false;
     group.defaultPermissions = ["view_channel","send_message","join_voice","speak","add_reactions","attach_files","invite"].sort();
     group.channels[0].name = "group-chat"; group.channels[1].name = "group-call"; group.revision = 1;
     return {made,group};

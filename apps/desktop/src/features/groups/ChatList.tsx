@@ -12,7 +12,7 @@ import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { useGroupSearch } from "./useGroupSearch";
 import { useChatRows } from "./useChatRows";
-import { orderedChats, chatRoute } from "./chatModel";
+import { orderedChats, chatRoute, badgeLabel } from "./chatModel";
 import { useChatPreferences, toggleChatFlag } from "./chatPreferences";
 import { useGroups } from "./groupData";
 import { useGroupsCopy } from "./groupsCopy";
@@ -32,11 +32,12 @@ export function ChatList({ accountId, contacts, groupsOnly=false }: { accountId:
   const virtual=shown.length>60;
   const list=useVirtualizer({enabled:virtual,count:shown.length,getScrollElement:()=>scroll.current,getItemKey:i=>shown[i].key,estimateSize:()=>100,overscan:6,scrollMargin:origin,initialRect:{width:360,height:640}});
   useEffect(()=>{if(!virtual || !body.current)return;const owner=root.current?.closest<HTMLElement>(".mobile-main-list,.mobile-nav-body,[data-region=nav]");if(!owner)return;scroll.current=owner;rebind(n=>n+1);const measure=()=>setOrigin(body.current!.getBoundingClientRect().top-owner.getBoundingClientRect().top+owner.scrollTop);measure();const observer=new ResizeObserver(measure);observer.observe(owner);return()=>{observer.disconnect();scroll.current=null;};},[virtual]);
-  const archivedUnread=rows.filter(r=>prefs.archived.includes(r.key)).reduce((n,r)=>n+(r.unread ?? 0),0);
+  const archivedRows=rows.filter(r=>prefs.archived.includes(r.key)&&(!groupsOnly||r.key.startsWith("group:")));
+  const archivedBadge=badgeLabel({count:archivedRows.reduce((n,r)=>n+(r.unread ?? 0),0),partial:archivedRows.some(r=>r.partial||r.unread===null)},localeTag);
   return <section ref={root} className="group-chat-list" aria-label={groupsOnly ? copy.groups : copy.chats}>
     <div className="group-list-toolbar"><strong>{archived ? copy.archived : groupsOnly ? copy.groups : copy.chats}</strong><HubMenu label={copy.newChat} trigger={{kind:"icon",icon:<Plus size={20}/>}} items={[{id:"direct",label:copy.newChat,onSelect:()=>navigate("/people",{state:productLocationState(accountId)})},{id:"group",label:copy.create,onSelect:()=>setCreate(true)}]}/></div>
     <HubSearchField label={copy.search} placeholder={copy.search} clearLabel={copy.close} value={query} onValueChange={setQuery} />
-    <HubButton icon={archived ? <ArchiveRestore size={18}/> : <Archive size={18}/>} onClick={()=>setArchived(!archived)}>{archived ? copy.back : copy.archived}{!archived && archivedUnread>0 ? ` · ${new Intl.NumberFormat(localeTag).format(archivedUnread)}` : ""}</HubButton>
+    <HubButton icon={archived ? <ArchiveRestore size={18}/> : <Archive size={18}/>} onClick={()=>setArchived(!archived)}>{archived ? copy.back : copy.archived}{!archived && archivedBadge!==null ? ` · ${archivedBadge}` : ""}</HubButton>
     {data.errorCode && <p role="alert">{copy.failed}</p>}
     {data.loading && <p aria-live="polite">{copy.syncing}</p>}
     {!data.loading && shown.length===0 && <p className="group-list-empty">{query ? copy.noMatch : groupsOnly ? copy.noGroups : copy.emptyHint}</p>}

@@ -11,7 +11,7 @@ import { NavSlot, StageHeaderSlot } from "../../app/shell/RegionSlots";
 import { MobileHeaderPrimary } from "../../mobile/MobileHeaderPrimary";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { currentSessions } from "../../state/session/currentSession";
+import { useCurrentSession } from "../../state/session/currentSession";
 import { ScopedChannelView } from "../scopedSpaces/ScopedChannelView";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "../scopedSpaces/scopedSpaceQueryStore";
 import { scopedChannelsKey, scopedMembersKey, scopedChannelMessagesKey } from "../scopedSpaces/scopedSpaceQueryRuntime";
@@ -36,7 +36,8 @@ export function GroupChatPage({accountId,contacts,localName}:{accountId:string;c
   const entry=useScopedSpaceQuery(accountId,scopedChannelMessagesKey(groupId ?? "",info?.textChannelId ?? ""));
   const [highlight,setHighlight]=useState<string|null>(null);
   const {localeTag}=useI18n();
-  const session=currentSessions.getSnapshot();
+  const session=useCurrentSession();
+  useEffect(()=>{setBusy(false);setError(null);setSheet(false);},[session?.epoch]);
   const current=()=>session?.accountId===accountId && session.current();
   useEffect(()=> {
     let live=true; setFetched(null); setFailed(false); setSheet(false); setShared(false); ++jumpGeneration.current;
@@ -46,9 +47,9 @@ export function GroupChatPage({accountId,contacts,localName}:{accountId:string;c
   },[accountId,groupId]);
   useScopedRouteQuerySync(scopedSpaceQueryStore, info && !info.syncing && !info.archived ? {kind:"channel",spaceId:info.groupId,channelId:info.textChannelId} : {kind:"none"});
   useEffect(()=> {
-    if (!info || info.syncing || info.archived) return;
+    if (!info || info.syncing || info.archived || !channels) return;
     void fetchScopedSpaceMembers(scopedSpaceQueryStore,info.groupId);
-  },[accountId,info?.groupId,info?.textChannelId,info?.syncing,info?.archived]);
+  },[accountId,info?.groupId,info?.textChannelId,info?.syncing,info?.archived,info?.revision,channels?.kind]);
   useEffect(() => {
     if (!info || info.syncing || info.archived) return;
     void scopedSetOnScreen(info.groupId, info.textChannelId).catch(() => undefined);
@@ -85,9 +86,9 @@ export function GroupChatPage({accountId,contacts,localName}:{accountId:string;c
       {!info ? <div className="group-list-empty"><p>{failed ? copy.unavailable : copy.syncing}</p><HubButton icon={<ArrowLeft size={16}/>} onClick={()=>void navigate("/messages/classic",{state:productLocationState(accountId)})}>{copy.back}</HubButton></div>
         : info.archived ? <p className="group-list-empty">{copy.deleted}</p>
         : info.syncing || !channel ? <p className="group-list-empty">{copy.syncing}</p>
-        : shared ? <ScopedSharedContent spaceId={info.groupId} channelId={info.textChannelId} channelName={info.name} naming={{localAccountId:accountId,localName,youLabel:copy.member,contacts,memberNames:new Map(members?.flatMap(m=>m.displayName ? [[m.accountId,m.displayName] as const] : []) ?? [])}}
+        : shared ? <ScopedSharedContent group spaceId={info.groupId} channelId={info.textChannelId} channelName={info.name} naming={{localAccountId:accountId,localName,youLabel:copy.member,contacts,memberNames:new Map(members?.flatMap(m=>m.displayName ? [[m.accountId,m.displayName] as const] : []) ?? [])}}
           signal={info.previewOperationId} onShow={async op=>{setShared(false);return jump(op);}} onBack={()=>setShared(false)}/>
-        : <ScopedChannelView key={`${accountId}:${info.groupId}`} accountId={accountId} spaceId={info.groupId} spaceName={info.name} place={placeOfSpace(info.groupId)}
+        : <ScopedChannelView key={`${accountId}:${info.groupId}`} accountId={accountId} spaceId={info.groupId} spaceName={info.name} composerPlaceholder={copy.messagePlaceholder} place={placeOfSpace(info.groupId)}
           channel={{...channel,name:info.name}} entry={entry} localName={localName} contacts={contacts} ownerAccountId={owner} members={members} roles={[]}
           canDeleteOthers={info.isOwner||info.isAdmin} canPin={info.isOwner||info.isAdmin} canAttachFiles={!info.updateRequired} canReact={!info.updateRequired}
           highlightId={highlight} onHighlightEnd={()=>setHighlight(null)} composerRef={composer}/>}

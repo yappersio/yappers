@@ -15,7 +15,7 @@ import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
-import { currentSessions } from "../../state/session/currentSession";
+import { useCurrentSession } from "../../state/session/currentSession";
 import { productLocationState } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useGroupsCopy } from "./groupsCopy";
@@ -35,7 +35,8 @@ export function GroupInfoSheet({accountId,info,contacts,members,localName,onClos
   const infoDirty=useRef(new Set<string>());
   const live=useRef(true), dirty=useRef(new Set<string>()), prefs=useChatPreferences(accountId);
   useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
-  const session=currentSessions.getSnapshot();
+  const session=useCurrentSession();
+  useEffect(()=>{if(!session?.current())onClose();},[session?.epoch]);
   const current=()=>live.current && session?.accountId===accountId && session.current();
   const admin=info.isOwner||info.isAdmin, mutable=!info.archived&&!info.syncing&&!info.updateRequired;
   useEffect(()=> {

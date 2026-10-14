@@ -4,7 +4,7 @@ import type { ContactSnapshot } from "../../bridge/backend";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { createGroup, inviteToGroup, listGroups, updateGroupInfo, type CreatedGroup } from "../../bridge/groupsBridge";
 import { productLocationState } from "../../app/router/routeDescriptors";
-import { currentSessions } from "../../state/session/currentSession";
+import { useCurrentSession } from "../../state/session/currentSession";
 import { HubFileTrigger } from "../../shared/ui/primitive/HubFileTrigger";
 import { PhotoCropDialog, PHOTO_ACCEPT } from "../../shared/ui/photo/PhotoCropDialog";
 import { spaceIconSpec } from "../scopedSpaces/spaceIconPhoto";
@@ -26,7 +26,8 @@ export function CreateGroupSheet({ accountId, contacts, onClose }: { accountId:s
   const [busy,setBusy]=useState(false), [error,setError]=useState<string|null>(null), [result,setResult]=useState<CreatedGroup|null>(null), [uncertain,setUncertain]=useState(false);
   const [file,setFile]=useState<File|null>(null), [avatar,setAvatar]=useState<string|null>(null);
   const live=useRef(true); useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
-  const session=currentSessions.getSnapshot();
+  const session=useCurrentSession();
+  useEffect(()=>{if(!session?.current())onClose();},[session?.epoch]);
   const current=()=>live.current && session?.accountId===accountId && session.current();
   const people=contacts.filter(c=>c.state==="accepted" && c.accountId!==accountId);
   const personName=(id:string)=>people.find(c=>c.accountId===id)?.profile?.displayName ?? copy.member;

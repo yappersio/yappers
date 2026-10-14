@@ -153,6 +153,7 @@ export interface ScopedComposerProps {
   spaceId: string;
   channelId: string;
   channelName: string;
+  placeholder?: string;
   readOnly: boolean;
   /** The reader holds `attach_files` in this channel: the attach control, paste and drop of files. */
   canAttach: boolean;
@@ -219,6 +220,7 @@ export function ScopedComposer({
   spaceId,
   channelId,
   channelName,
+  placeholder,
   readOnly,
   canAttach,
   members,
@@ -754,7 +756,7 @@ export function ScopedComposer({
         attachBusy={picking || adding}
         maxLength={SCOPED_MESSAGE_MAX_LENGTH}
         counter={{ showFrom: COUNTER_FROM }}
-        placeholder={isMobileRuntime() ? messages.messages.mobileComposerPlaceholder : text.composerPlaceholder(channelName)}
+        placeholder={placeholder ?? (isMobileRuntime() ? messages.messages.mobileComposerPlaceholder : text.composerPlaceholder(channelName))}
         label={text.composerLabel(channelName)}
         onEditLast={editing === null && selection === null ? onEditLast : undefined}
         hint={
