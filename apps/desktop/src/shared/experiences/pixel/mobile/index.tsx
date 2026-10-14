@@ -5,6 +5,10 @@ import type { MobileKit, MobileSlotProps } from "../../../theme/mobileKit";
 import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
 import { PlaceScene } from "../decor/PlaceScene";
 import { SpaceLandmark } from "../decor/SpaceSwitcher";
+import { PIXEL_MOTION } from "../motionProfile";
+import { HeaderArt, HomeHero, TabBed, VoiceStage } from "./slots";
+import { spaceSwitch } from "./spaceSwitch";
+import "./mobile.css";
 
 const GLYPHS = {
   home: "M8 2h8v2h2v2h2v2h2v12h-8v-8h-4v8H2V8h2V6h2V4h2z M6 10v6h2v-6z M16 10v6h2v-6z",
@@ -37,5 +41,16 @@ function ProfileBanner({ place }: MobileSlotProps["MobileProfileBanner"]) {
 }
 
 export const pixelMobileKit: MobileKit = {
-  slots: { MobileTabGlyph: TabGlyph, MobileDockItem: DockItem, MobileProfileBanner: ProfileBanner },
+  slots: { MobileTabGlyph: TabGlyph, MobileDockItem: DockItem, MobileProfileBanner: ProfileBanner,
+    MobileHeaderArt: HeaderArt, MobileTabBed: TabBed, MobileHomeHero: HomeHero, MobileVoiceStage: VoiceStage },
+  fonts: { "--hub-font-ui": '"Inter", system-ui, sans-serif' },
+  motion: {
+    push: [{ transform: "translate3d(24px,0,0)", opacity: 0 }, { transform: "translate3d(0,0,0)", opacity: 1 }],
+    pop: [{ transform: "translate3d(-12px,0,0)", opacity: .5 }, { transform: "translate3d(0,0,0)", opacity: 1 }],
+    tab: [{ transform: "translate3d(0,8px,0)", opacity: .5 }, { transform: "translate3d(0,0,0)", opacity: 1 }],
+    sheet: [{ transform: "translate3d(0,100%,0)" }, { transform: "translate3d(0,0,0)" }],
+    durations: { route: 200, tab: 160, sheet: 240 }, easing: "steps(4, jump-end)",
+    spring: PIXEL_MOTION.springs.standard,
+  },
+  spaceSwitch, haptics: { tab: "toggle", switch: "toggle" },
 };

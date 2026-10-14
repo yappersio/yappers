@@ -10,6 +10,7 @@
 
 mod commands;
 mod faults;
+mod moderation;
 mod spam;
 mod view;
 mod watcher;

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { commandErrorCode } from "../../bridge/backend";
 import { DM_ATTACHMENTS_TEXT_BYTES } from "../../bridge/dmAttachmentsBridge";
@@ -309,7 +310,7 @@ export function MessageComposer({
         counter={{ bytes: true }}
         attachIcon={glyphs?.attach}
         sendIcon={glyphs?.send}
-        placeholder={text.composerPlaceholder(peerName)}
+        placeholder={isMobileRuntime() ? text.mobileComposerPlaceholder : text.composerPlaceholder(peerName)}
         label={text.composerLabel(peerName)}
         inputRef={input}
         trailing={<EmojiPicker onPick={insertEmoji} />}

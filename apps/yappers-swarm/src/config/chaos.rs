@@ -65,6 +65,11 @@ pub struct ChaosWeights {
     pub space_react: f64,
     /// Only a Space owner pins.
     pub space_pin: f64,
+    /// A member of a Space with a word filter writes a probe message: clean,
+    /// or with a filtered word in a plain or evasive form
+    /// (`orch::moderation`); a moderator may approve it later, its author
+    /// edit it.
+    pub moderation: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -117,6 +122,7 @@ impl Default for ChaosWeights {
             space_delete: 3.0,
             space_react: 10.0,
             space_pin: 2.0,
+            moderation: 4.0,
         }
     }
 }

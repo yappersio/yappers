@@ -101,7 +101,7 @@ async fn the_operator_mailbox_answers_the_probe() {
         .unwrap_or_else(|_| "203.0.113.10:7843".to_owned())
         .parse()
         .unwrap();
-    let relay: RelayUrl = "https://relay.example.net/".parse().unwrap();
+    let relay: RelayUrl = "https://relay1.yappers.io/".parse().unwrap();
 
     let took = probe_mailbox(
         EndpointAddr::new(id)

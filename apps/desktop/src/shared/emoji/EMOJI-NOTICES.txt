@@ -1,10 +1,10 @@
-Hub emoji data and artwork notices
+Yappers emoji data and artwork notices
 
 Twemoji artwork is copyright Twitter and contributors, maintained by jdecked/twemoji.
 Source: https://github.com/jdecked/twemoji
 Distributed through @iconify-json/twemoji 1.2.5 under Creative Commons Attribution 4.0 International.
 License: https://creativecommons.org/licenses/by/4.0/
-Artwork drawing data is unmodified and is rendered locally at Hub glyph sizes; no CDN is contacted.
+Artwork drawing data is unmodified and is rendered locally at Yappers glyph sizes; no CDN is contacted.
 
 Emojibase 17.0.0, emojibase-data 17.0.0 and emojibase-regex 17.0.0 are distributed under the MIT License:
 MIT License

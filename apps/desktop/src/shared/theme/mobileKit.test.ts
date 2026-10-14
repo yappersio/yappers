@@ -13,7 +13,7 @@ describe("mobile kits", () => {
 
   it("refuses layout and paint properties", () => {
     expect(compositorOnly([{ left: "0px" }, { left: "10px" }])).toBe(false);
-    expect(compositorOnly([{ clipPath: "circle(0)", opacity: 0, offset: 0.4 }])).toBe(true);
+    expect(compositorOnly([{ clipPath: "circle(0)", opacity: 0, offset: 0.4 }])).toBe(false);
   });
 
   // A kit's first import transforms its look's art modules; a loaded machine needs more than 5 s.
@@ -28,7 +28,7 @@ describe("mobile kits", () => {
       }
       for (const [name, value] of Object.entries(kit.fonts ?? {})) {
         expect(name.startsWith("--"), name).toBe(true);
-        expect(value.includes('"Hub Bahnschrift"') || value.includes('"Monda"'), `${id} ${name}`).toBe(true);
+        expect(value.includes('"Hub Bahnschrift"') || value.includes('"Monda"') || value.includes('"Inter"'), `${id} ${name}`).toBe(true);
       }
       if (kit.motion?.durations !== undefined) {
         for (const duration of Object.values(kit.motion.durations)) expect(duration).toBeLessThanOrEqual(400);

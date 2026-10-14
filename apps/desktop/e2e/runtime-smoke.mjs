@@ -11,7 +11,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
 const executable =
-  process.env.HUB_DESKTOP_EXE ?? path.join(repoRoot, "target", "release", "hub-desktop.exe");
+  process.env.HUB_DESKTOP_EXE ?? path.join(repoRoot, "target", "release", "yappers.exe");
 const artifacts = path.join(repoRoot, "target", "desktop-runtime-smoke");
 const startupTimeoutMs = 30_000;
 const explicitTempRoot = process.env.HUB_RUNTIME_SMOKE_ROOT;

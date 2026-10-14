@@ -13,11 +13,11 @@ const repoRoot = path.resolve(desktopDir, "..", "..");
 const targetRoot = path.join(repoRoot, "target");
 const installer =
   process.env.HUB_DEEP_LINK_INSTALLER ??
-  path.join(targetRoot, "release", "bundle", "nsis", "Hub_0.1.0_x64-setup.exe");
+  path.join(targetRoot, "release", "bundle", "nsis", "Yappers_0.1.0_x64-setup.exe");
 const artifacts = path.join(targetRoot, "desktop-deep-links-runtime-smoke");
 const installRoot = path.join(targetRoot, "deep-links-installed");
 const installDir = path.join(installRoot, "app");
-const installedExe = path.join(installDir, "hub-desktop.exe");
+const installedExe = path.join(installDir, "yappers.exe");
 const uninstaller = path.join(installDir, "uninstall.exe");
 const startupTimeoutMs = 30_000;
 const runningPids = new Set();
@@ -352,7 +352,7 @@ async function assertNoExistingHubInstall() {
 }
 
 async function assertNoHubProcesses() {
-  assert.equal(await installedProcessCount(true), 0, "hub-desktop is already running");
+  assert.equal(await installedProcessCount(true), 0, "Yappers is already running");
 }
 
 async function waitForSingleInstalledProcess() {
@@ -372,7 +372,7 @@ async function installedProcessIds(anyPath = false) {
   const filter = anyPath
     ? ""
     : ` | Where-Object { $_.Path -eq '${escapePowerShell(installedExe)}' }`;
-  const script = `(Get-Process -Name 'hub-desktop' -ErrorAction SilentlyContinue${filter} | Select-Object -ExpandProperty Id) -join ','`;
+  const script = `(Get-Process -Name 'yappers' -ErrorAction SilentlyContinue${filter} | Select-Object -ExpandProperty Id) -join ','`;
   const result = spawnSync(
     "powershell.exe",
     ["-NoProfile", "-Command", script],

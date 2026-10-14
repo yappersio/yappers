@@ -6,6 +6,7 @@ import { definePack, type ArtKit, type PortalKit } from "../../theme/themePack";
 import { NIGHT_MOTION } from "./motionProfile";
 import { NIGHT_PALETTE } from "./palettes";
 import { PreviewArt } from "./PreviewArt";
+import { PhonePreviewArt } from "./PhonePreviewArt";
 
 async function art(): Promise<ArtKit> {
   const [{ renderPlace }, { renderThumb }, { renderAvatar }, { renderEmpty }] = await Promise.all([
@@ -37,6 +38,7 @@ export const nightPack = definePack({
   decor: () => import("./decor").then((module) => module.nightDecor),
   portals,
   previewArt: PreviewArt,
+  phonePreviewArt: PhonePreviewArt,
   mobile: () => import("./mobile").then((module) => module.nightMobileKit),
   // The mockup keeps the Space's own column (the Peers panel) beside a voice channel's stage.
   voiceContext: "space",

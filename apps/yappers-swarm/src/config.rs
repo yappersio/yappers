@@ -8,9 +8,11 @@ use serde_json::Value;
 
 pub mod chaos;
 pub mod faults;
+pub mod moderation;
 pub mod spam;
 pub use chaos::ChaosConfig;
 pub use faults::FaultsConfig;
+pub use moderation::ModerationConfig;
 pub use spam::SpamConfig;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -41,6 +43,9 @@ pub struct Config {
     /// (`config::chaos`), off unless `--chaos` or a configuration turns them
     /// on.
     pub chaos: ChaosConfig,
+    /// A Space's word filter and its review queue (`config::moderation`),
+    /// on except in `--faults`.
+    pub moderation: ModerationConfig,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -338,6 +343,7 @@ impl Default for Config {
             spam: SpamConfig::default(),
             faults: FaultsConfig::default(),
             chaos: ChaosConfig::default(),
+            moderation: ModerationConfig::default(),
         }
     }
 }
@@ -553,6 +559,9 @@ impl Config {
     pub fn faults() -> Self {
         let mut config = Self::smoke();
         config.faults.enabled = true;
+        // The fault schedule moves the main plan's actions out of its
+        // faults' way; the moderation step's are not moved, so it stays off.
+        config.moderation.enabled = false;
         config.churn.enabled = false;
         config.voice.enabled = false;
         config.activity.duration_s = 480;
@@ -580,6 +589,7 @@ impl Config {
             ..Self::default()
         };
         config.chaos.enabled = true;
+        config.moderation = ModerationConfig::chaos();
         config.friends.per_account = 4.0;
         config.friends.declines = 1;
         config.friends.late_share = 0.15;

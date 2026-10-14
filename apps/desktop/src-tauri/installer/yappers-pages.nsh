@@ -1,20 +1,25 @@
 ; Only Yappers-specific page behavior; extraction, associations and upgrades remain upstream.
+; Its text lives in the language files (English.nsh, Turkish.nsh).
+
+; This folder (src-tauri/installer). Tauri includes this file from here but its copies of the
+; language files from its output folder, so they find terms-tr.txt through this.
+!define YAPPERS_INSTALLER_DIR "${__FILEDIR__}"
 Var YappersModeCurrent
 Var YappersModeAll
 Var YappersLaunchCheckbox
 
 Function YappersModePage
   Call SkipIfPassive
-  !insertmacro MUI_HEADER_TEXT "Who is Yappers for?" "Install for yourself, or for everyone who uses this computer."
+  !insertmacro MUI_HEADER_TEXT "$(yappersModeTitle)" "$(yappersModeSubtitle)"
   nsDialogs::Create 1018
   Pop $0
-  ${NSD_CreateLabel} 0 0 100% 28u "Installing just for you does not require administrator permission."
+  ${NSD_CreateLabel} 0 0 100% 28u "$(yappersModeIntro)"
   Pop $0
-  ${NSD_CreateRadioButton} 12u 42u 95% 14u "Only for me (recommended)"
+  ${NSD_CreateRadioButton} 12u 42u 95% 14u "$(yappersModeCurrentUser)"
   Pop $YappersModeCurrent
-  ${NSD_CreateRadioButton} 12u 68u 95% 14u "For everyone who uses this computer"
+  ${NSD_CreateRadioButton} 12u 68u 95% 14u "$(yappersModeAllUsers)"
   Pop $YappersModeAll
-  ${NSD_CreateLabel} 24u 88u 90% 24u "Windows will ask for administrator permission if needed."
+  ${NSD_CreateLabel} 24u 88u 90% 24u "$(yappersModeElevation)"
   Pop $0
   ${If} $MultiUser.InstallMode == "AllUsers"
     ${NSD_Check} $YappersModeAll
@@ -32,7 +37,7 @@ Function YappersModeLeave
       ClearErrors
       ExecShell "runas" "$EXEPATH" "/AllUsers"
       ${If} ${Errors}
-        MessageBox MB_OK "Administrator permission was not granted. You can still install Yappers only for yourself."
+        MessageBox MB_OK "$(yappersModeDenied)"
         Abort
       ${EndIf}
       Quit
@@ -50,7 +55,7 @@ Function EnableYappersStartup
 FunctionEnd
 
 Function YappersFinishShow
-  ${NSD_CreateCheckbox} 120u 130u 195u 12u "Launch Yappers now"
+  ${NSD_CreateCheckbox} 120u 130u 195u 12u "$(yappersFinishLaunch)"
   Pop $YappersLaunchCheckbox
   SetCtlColors $YappersLaunchCheckbox "${MUI_TEXTCOLOR}" "${MUI_BGCOLOR}"
   ${NSD_Check} $YappersLaunchCheckbox
@@ -108,7 +113,7 @@ Function un.YappersEnsureElevation
       ClearErrors
       ExecShell "runas" "$INSTDIR\uninstall.exe" "$0 /AllUsers"
       ${If} ${Errors}
-        MessageBox MB_OK "Administrator permission is needed to uninstall an all-users installation."
+        MessageBox MB_OK "$(yappersUninstallNeedsAdmin)"
       ${EndIf}
       Quit
     ${EndIf}

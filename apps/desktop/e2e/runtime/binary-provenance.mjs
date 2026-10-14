@@ -91,7 +91,7 @@ export async function stageRuntimeBinary({
   assert.match(expectedBinarySha256, BINARY_SHA256, "staged binary SHA-256 is invalid");
   await assertRegularFile(sourceFile, "desktop executable");
   const binaryDirectory = path.join(runtimeRoot, "bin");
-  const stagedFile = path.join(binaryDirectory, "hub-desktop.exe");
+  const stagedFile = path.join(binaryDirectory, "yappers.exe");
   await mkdir(binaryDirectory, { recursive: true });
   await copyFileImpl(sourceFile, stagedFile, constants.COPYFILE_EXCL);
   await assertRegularFile(sourceFile, "desktop executable");

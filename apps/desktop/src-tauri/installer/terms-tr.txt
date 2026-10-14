@@ -1,0 +1,15 @@
+﻿Yüklemeden önce
+
+Verileriniz cihazlarınızda yaşar. Mesajlarınız ve dosyalarınız bizim sunucularımızda değil, kendi cihazlarınızda saklanır. Sunucularımız yalnızca cihazların birbirine bağlanmasına yardım eder ve çevrimdışı arkadaşlar için şifreli mesajları kısa süre tutar; bunları okuyamaz.
+
+Anahtarlar sizde. Kurtarma kelimelerinizi güvende tutun. Tüm cihazlarınızı ve kurtarma kelimelerinizi kaybederseniz biz dahil hiç kimse hesabınızı ya da mesajlarınızı geri getiremez.
+
+Silmek sizin sorumluluğunuzda. Yappers'ı kaldırıp verilerini de silmeyi seçerseniz ya da cihazı kaybederseniz yalnızca o cihazda saklanan her şey kalıcı olarak gider.
+
+Paylaştığınız şeyler saklanabilir. Mesaj gönderdiğiniz kişiler ve bir Space'in üyeleri kendi kopyalarını tutar. Bir mesajı silmek, silme onların cihazlarına ulaştığında mesajı oradan da kaldırır; ama değiştirilmiş bir uygulama kopyasını tutabilir.
+
+Düzgün olun. Yappers'ı yasa dışı içerik için ya da başkalarına zarar vermek için kullanmayın. Space moderatörleri sizi Space'lerinden çıkarabilir.
+
+Alfa yazılım. Yappers "olduğu gibi", hiçbir garanti olmadan sunulur. Kullanım riski size aittir.
+
+Devam ederek bu koşulları kabul etmiş olursunuz. Koşulların tam metni yappers.io adresinde yayımlanacak.

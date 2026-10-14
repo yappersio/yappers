@@ -76,7 +76,7 @@ const PACK_FONTS: Record<ExperienceId, readonly string[]> = {
 export const FONT_SAMPLE = "Hub \u0130\u015f\u011f";
 
 export function packFonts(id: ExperienceId): readonly string[] {
-  return PACK_FONTS[id];
+  return isMobileRuntime() ? [...PACK_FONTS[id], '400 16px "Inter"', '600 16px "Inter"'] : PACK_FONTS[id];
 }
 
 export interface PackKitsState {
