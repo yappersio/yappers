@@ -1074,14 +1074,14 @@ mod tests {
         ));
     }
     // These fixtures exercise schema validation, not peer/signature authority.
-    // The authenticated session matrix below separately covers real signed peers.
-    fn r03_seed_schema(count: usize) -> (SignedOpDocument, Vec<ChangeHash>) {
+    // The authenticated sync session tests cover real signed peers.
+    fn seed_schema(count: usize) -> (SignedOpDocument, Vec<ChangeHash>) {
         let desc = descriptor();
         let mut raw = AutoCommit::new();
         raw.set_actor(actor(3).automerge_id(&desc));
         let mut first = Vec::new();
         for index in 0..count {
-            let signed = r03_schema_operation(&desc, 3, index as u64 + 1);
+            let signed = schema_operation(&desc, 3, index as u64 + 1);
             raw.put(
                 ROOT,
                 operation_key(signed.unsigned.operation_id),
@@ -1100,7 +1100,7 @@ mod tests {
         )
     }
 
-    fn r03_schema_operation(desc: &AccountDocumentDescriptor, marker: u8, time: u64) -> SignedOp {
+    fn schema_operation(desc: &AccountDocumentDescriptor, marker: u8, time: u64) -> SignedOp {
         let mut signed = operation(desc, marker);
         signed.unsigned.id_body.account_id = desc.account_id;
         signed.unsigned.id_body.created_at_ms = time;
@@ -1108,7 +1108,7 @@ mod tests {
         signed
     }
 
-    fn r03_schema_message(doc: &mut AutoCommit, changes: Vec<automerge::Change>) -> Message {
+    fn schema_message(doc: &mut AutoCommit, changes: Vec<automerge::Change>) -> Message {
         Message {
             heads: doc.get_heads(),
             need: Vec::new(),
@@ -1123,7 +1123,7 @@ mod tests {
         }
     }
 
-    fn r03_cold_oracle(doc: &mut SignedOpDocument) {
+    fn cold_oracle(doc: &mut SignedOpDocument) {
         let actors = doc
             .document
             .get_changes_meta(&[])
@@ -1152,9 +1152,9 @@ mod tests {
     }
 
     #[test]
-    fn r03_actual_receive_delta_visits_only_new_changes_for_one_and_four_siblings() {
+    fn receive_delta_visits_only_new_changes_for_one_and_four_siblings() {
         for siblings in [1_u8, 4] {
-            let (mut receiver, _) = r03_seed_schema(1_000);
+            let (mut receiver, _) = seed_schema(1_000);
             let baseline = receiver.save().unwrap();
             for sibling in 0..siblings {
                 let mut sender = SignedOpDocument::load(
@@ -1164,8 +1164,7 @@ mod tests {
                     DocumentLimits::production(),
                 )
                 .unwrap();
-                let signed =
-                    r03_schema_operation(&descriptor(), 20 + sibling, 2_000 + sibling as u64);
+                let signed = schema_operation(&descriptor(), 20 + sibling, 2_000 + sibling as u64);
                 sender
                     .document
                     .put(
@@ -1177,7 +1176,7 @@ mod tests {
                 sender.document.commit();
                 let delta = sender.document.get_last_local_change().unwrap();
                 let delta_bytes = delta.raw_bytes().to_vec();
-                let message = r03_schema_message(&mut sender.document, vec![delta]);
+                let message = schema_message(&mut sender.document, vec![delta]);
                 let persisted = receiver.metrics().document_bytes;
                 let received = receiver
                     .receive_sync_message(&mut State::new(), message, Some(persisted), true)
@@ -1195,9 +1194,9 @@ mod tests {
                 assert_eq!(received.validation_work.decoded_changes, 1);
                 assert_eq!(received.validation_work.decoded_operations, 1);
                 assert_eq!(received.processed_changes, 1);
-                r03_cold_oracle(&mut receiver);
+                cold_oracle(&mut receiver);
             }
-            let noop = r03_schema_message(&mut receiver.document, Vec::new());
+            let noop = schema_message(&mut receiver.document, Vec::new());
             let persisted = receiver.metrics().document_bytes;
             let received = receiver
                 .receive_sync_message(&mut State::new(), noop, Some(persisted), true)
@@ -1213,12 +1212,12 @@ mod tests {
     }
 
     #[test]
-    fn r03_counter_gap_and_same_id_variants_match_independent_full_history_oracle() {
-        let (mut receiver, first_heads) = r03_seed_schema(1_000);
+    fn counter_gap_and_same_id_variants_match_independent_full_history_oracle() {
+        let (mut receiver, first_heads) = seed_schema(1_000);
         let baseline = receiver.save().unwrap();
         let mut lagged = receiver.document.fork_at(&first_heads).unwrap();
         lagged.set_actor(actor(44).automerge_id(&descriptor()));
-        let low = r03_schema_operation(&descriptor(), 44, 3_000);
+        let low = schema_operation(&descriptor(), 44, 3_000);
         lagged
             .put(
                 ROOT,
@@ -1230,7 +1229,7 @@ mod tests {
         let mut sender =
             SignedOpDocument::load(descriptor(), actor(45), &baseline, Default::default()).unwrap();
         sender.document.merge(&mut lagged).unwrap();
-        let high = r03_schema_operation(&descriptor(), 45, 3_001);
+        let high = schema_operation(&descriptor(), 45, 3_001);
         sender
             .document
             .put(
@@ -1244,12 +1243,12 @@ mod tests {
         assert_eq!(receiver.last_validation_work.decoded_changes, 2);
         assert_eq!(receiver.last_validation_work.decoded_operations, 2);
         assert_eq!(receiver.last_validation_work.full_extractions, 0);
-        r03_cold_oracle(&mut receiver);
+        cold_oracle(&mut receiver);
         let mut variant = low.clone();
         variant.device_signature = Ed25519Signature::from_bytes([99; 64]);
         receiver.append(&variant).unwrap();
         assert_eq!(receiver.last_validation_work.decoded_operations, 1);
-        r03_cold_oracle(&mut receiver);
+        cold_oracle(&mut receiver);
         assert_eq!(
             receiver
                 .extract()
@@ -1263,12 +1262,12 @@ mod tests {
     }
 
     #[test]
-    fn r03_delta_rejects_delete_overwrite_nested_and_nonbytes_without_replacing_baseline() {
+    fn delta_rejects_delete_overwrite_nested_and_nonbytes_without_replacing_baseline() {
         for mode in 0..4 {
-            let (mut receiver, _) = r03_seed_schema(32);
+            let (mut receiver, _) = seed_schema(32);
             let bytes = receiver.save().unwrap();
             let heads = receiver.heads();
-            let signed = r03_schema_operation(&descriptor(), 3, 1);
+            let signed = schema_operation(&descriptor(), 3, 1);
             let key = operation_key(signed.unsigned.operation_id);
             let mut hostile =
                 SignedOpDocument::load(descriptor(), actor(3), &bytes, Default::default()).unwrap();
@@ -1327,12 +1326,12 @@ mod tests {
     }
 
     #[test]
-    fn r03_new_dependency_validates_previously_queued_malicious_orphan() {
-        let (mut receiver, _) = r03_seed_schema(32);
+    fn new_dependency_validates_previously_queued_malicious_orphan() {
+        let (mut receiver, _) = seed_schema(32);
         let original_actors = receiver.cache_actor_metadata().unwrap();
         let mut sender = receiver.fork_document();
         sender.set_actor(actor(55).automerge_id(&descriptor()));
-        let added = r03_schema_operation(&descriptor(), 55, 4_000);
+        let added = schema_operation(&descriptor(), 55, 4_000);
         sender
             .put(
                 ROOT,
@@ -1345,17 +1344,13 @@ mod tests {
         sender
             .delete(
                 ROOT,
-                operation_key(
-                    r03_schema_operation(&descriptor(), 3, 1)
-                        .unsigned
-                        .operation_id,
-                ),
+                operation_key(schema_operation(&descriptor(), 3, 1).unsigned.operation_id),
             )
             .unwrap();
         sender.commit();
         let malicious = sender.get_last_local_change().unwrap();
         let malicious_bytes = malicious.raw_bytes().to_vec();
-        let orphan = r03_schema_message(&mut sender, vec![malicious]);
+        let orphan = schema_message(&mut sender, vec![malicious]);
         let persisted = receiver.save().unwrap();
         let queued = receiver
             .receive_sync_message(&mut State::new(), orphan, Some(persisted.len()), true)
@@ -1375,10 +1370,10 @@ mod tests {
         let mut reloaded =
             SignedOpDocument::load(descriptor(), actor(3), &stored, Default::default()).unwrap();
         assert_eq!(reloaded.heads(), receiver.heads());
-        r03_cold_oracle(&mut reloaded);
+        cold_oracle(&mut reloaded);
         assert_eq!(receiver.cache_actor_metadata().unwrap(), original_actors);
         let before_heads = receiver.heads();
-        let ancestor = r03_schema_message(&mut sender, vec![dependency]);
+        let ancestor = schema_message(&mut sender, vec![dependency]);
         let persisted = receiver.metrics().document_bytes;
         let error = receiver
             .receive_sync_message(&mut State::new(), ancestor, Some(persisted), true)
@@ -1405,8 +1400,8 @@ mod tests {
     }
 
     #[test]
-    fn r03_descriptor_change_cannot_reuse_an_old_schema_certificate() {
-        let (mut receiver, _) = r03_seed_schema(4);
+    fn descriptor_change_cannot_reuse_an_old_schema_certificate() {
+        let (mut receiver, _) = seed_schema(4);
         receiver.descriptor =
             AccountDocumentDescriptor::account_core(AccountId::from_bytes([2; 32])).unwrap();
         let candidate = receiver.fork_document();
@@ -1419,15 +1414,15 @@ mod tests {
     }
 
     #[test]
-    fn r03_heads_catalog_and_limits_drift_recheck_the_entire_candidate() {
-        let (mut receiver, _) = r03_seed_schema(32);
+    fn heads_catalog_and_limits_drift_recheck_the_entire_candidate() {
+        let (mut receiver, _) = seed_schema(32);
         receiver.origin_catalog = Some(DocumentCatalog::new(descriptor().account_id, &[]).unwrap());
         receiver
-            .append(&r03_schema_operation(&descriptor(), 61, 5_000))
+            .append(&schema_operation(&descriptor(), 61, 5_000))
             .unwrap();
         assert_eq!(receiver.last_validation_work.full_fallbacks, 1);
         assert_eq!(receiver.last_validation_work.decoded_operations, 33);
-        let direct = r03_schema_operation(&descriptor(), 62, 5_001);
+        let direct = schema_operation(&descriptor(), 62, 5_001);
         receiver
             .document
             .put(
@@ -1438,16 +1433,16 @@ mod tests {
             .unwrap();
         receiver.document.commit();
         receiver
-            .append(&r03_schema_operation(&descriptor(), 63, 5_002))
+            .append(&schema_operation(&descriptor(), 63, 5_002))
             .unwrap();
         assert_eq!(receiver.last_validation_work.full_fallbacks, 1);
         assert_eq!(receiver.last_validation_work.decoded_operations, 35);
-        r03_cold_oracle(&mut receiver);
+        cold_oracle(&mut receiver);
         receiver.limits =
             DocumentLimits::bounded(16 * 1024 * 1024, 35, 262_144, 16 * 1024 * 1024, 65_536)
                 .unwrap();
         assert!(matches!(
-            receiver.append(&r03_schema_operation(&descriptor(), 64, 5_003)),
+            receiver.append(&schema_operation(&descriptor(), 64, 5_003)),
             Err(DocumentError::ChangesLimit {
                 actual: 36,
                 limit: 35
@@ -1457,12 +1452,8 @@ mod tests {
         assert_eq!(receiver.metrics.change_count, 35);
     }
 
-    fn r03_sender_delta(
-        sender: &mut SignedOpDocument,
-        marker: u8,
-        time: u64,
-    ) -> (Message, Vec<u8>) {
-        let signed = r03_schema_operation(&descriptor(), marker, time);
+    fn sender_delta(sender: &mut SignedOpDocument, marker: u8, time: u64) -> (Message, Vec<u8>) {
+        let signed = schema_operation(&descriptor(), marker, time);
         sender
             .document
             .put(
@@ -1474,20 +1465,20 @@ mod tests {
         sender.document.commit();
         let delta = sender.document.get_last_local_change().unwrap();
         let bytes = delta.raw_bytes().to_vec();
-        (r03_schema_message(&mut sender.document, vec![delta]), bytes)
+        (schema_message(&mut sender.document, vec![delta]), bytes)
     }
 
     #[test]
-    fn r03_received_delta_persists_bytes_independent_of_history_and_reloads() {
+    fn received_delta_persists_bytes_independent_of_history_and_reloads() {
         let mut serialized = Vec::new();
         for history in [1_000, 10_000] {
-            let (mut receiver, _) = r03_seed_schema(history);
+            let (mut receiver, _) = seed_schema(history);
             let baseline = receiver.save().unwrap();
             assert_eq!(leading_document_chunk_len(&baseline), baseline.len());
             let mut sender =
                 SignedOpDocument::load(descriptor(), actor(70), &baseline, Default::default())
                     .unwrap();
-            let (message, delta) = r03_sender_delta(&mut sender, 70, 7_000);
+            let (message, delta) = sender_delta(&mut sender, 70, 7_000);
             let received = receiver
                 .receive_sync_message(&mut State::new(), message, Some(baseline.len()), true)
                 .map_err(|error| error.error)
@@ -1513,15 +1504,15 @@ mod tests {
             assert_eq!(reloaded.compact_bytes, baseline.len());
             assert_eq!(reloaded.heads(), receiver.heads());
             assert_eq!(reloaded.extract().unwrap(), receiver.extract().unwrap());
-            r03_cold_oracle(&mut reloaded);
-            r03_cold_oracle(&mut receiver);
+            cold_oracle(&mut reloaded);
+            cold_oracle(&mut receiver);
         }
         assert_eq!(serialized[0], serialized[1]);
     }
 
     #[test]
-    fn r03_appended_tail_compacts_within_its_bound() {
-        let (mut receiver, _) = r03_seed_schema(32);
+    fn appended_tail_compacts_within_its_bound() {
+        let (mut receiver, _) = seed_schema(32);
         let baseline = receiver.save().unwrap();
         let mut stored = baseline.clone();
         let mut sender =
@@ -1529,7 +1520,7 @@ mod tests {
         let mut appended = 0;
         let mut compacted = false;
         for time in 0..1_000 {
-            let (message, delta) = r03_sender_delta(&mut sender, 71, 8_000 + time);
+            let (message, delta) = sender_delta(&mut sender, 71, 8_000 + time);
             let received = receiver
                 .receive_sync_message(&mut State::new(), message, Some(stored.len()), true)
                 .map_err(|error| error.error)
@@ -1559,16 +1550,16 @@ mod tests {
         let mut reloaded =
             SignedOpDocument::load(descriptor(), actor(3), &stored, Default::default()).unwrap();
         assert_eq!(reloaded.heads(), receiver.heads());
-        r03_cold_oracle(&mut reloaded);
+        cold_oracle(&mut reloaded);
     }
 
     #[test]
-    fn r03_unknown_or_unstored_delta_saves_the_whole_document() {
-        let (mut receiver, _) = r03_seed_schema(4);
+    fn unknown_or_unstored_delta_saves_the_whole_document() {
+        let (mut receiver, _) = seed_schema(4);
         let baseline = receiver.save().unwrap();
         let mut sender =
             SignedOpDocument::load(descriptor(), actor(72), &baseline, Default::default()).unwrap();
-        let (mut message, delta) = r03_sender_delta(&mut sender, 72, 9_000);
+        let (mut message, delta) = sender_delta(&mut sender, 72, 9_000);
         // Automerge ignores an unparsable chunk, so the queue is not known.
         let mut chunks = vec![delta];
         chunks.push(vec![0xff; 8]);
@@ -1581,10 +1572,10 @@ mod tests {
             received.persist,
             Some(DocumentPersist::Replace(_))
         ));
-        r03_cold_oracle(&mut receiver);
+        cold_oracle(&mut receiver);
         // A chunk with a bad checksum parses, but Automerge never loads it, and
         // appending it would make the stored payload fail to reload.
-        let (mut message, delta) = r03_sender_delta(&mut sender, 72, 9_001);
+        let (mut message, delta) = sender_delta(&mut sender, 72, 9_001);
         let mut corrupt = delta;
         corrupt[4] ^= 0xff;
         message.changes = vec![corrupt].into();
@@ -1602,7 +1593,7 @@ mod tests {
         assert_eq!(reloaded.heads(), receiver.heads());
 
         let mut fresh = document(73);
-        let empty = r03_schema_message(&mut fresh.document, Vec::new());
+        let empty = schema_message(&mut fresh.document, Vec::new());
         let created = fresh
             .receive_sync_message(&mut State::new(), empty, None, false)
             .map_err(|error| error.error)
@@ -1612,8 +1603,8 @@ mod tests {
     }
 
     #[test]
-    fn r03_actor_stamp_tracks_new_empty_changes_and_preserves_fork_isolation() {
-        let (mut receiver, _) = r03_seed_schema(32);
+    fn actor_stamp_tracks_new_empty_changes_and_preserves_fork_isolation() {
+        let (mut receiver, _) = seed_schema(32);
         let original = receiver.schema_stamp.clone().unwrap();
         let original_metadata = original.actor_metadata();
         let added_actor = automerge::ActorId::from(vec![97; 4_096]);
@@ -1627,14 +1618,14 @@ mod tests {
         assert_eq!(original.actor_metadata(), original_metadata);
         assert_eq!(receiver.last_validation_work.decoded_changes, 1);
         assert_eq!(receiver.last_validation_work.decoded_operations, 0);
-        r03_cold_oracle(&mut receiver);
+        cold_oracle(&mut receiver);
 
         let mut same_actor = receiver.fork_document();
         same_actor.set_actor(added_actor);
         same_actor.empty_change(automerge::transaction::CommitOptions::default());
         receiver.validate_candidate(same_actor).unwrap();
         assert_eq!(receiver.cache_actor_metadata().unwrap(), grown);
-        r03_cold_oracle(&mut receiver);
+        cold_oracle(&mut receiver);
 
         let mut rejected = receiver.fork_document();
         rejected.set_actor(automerge::ActorId::from(vec![96; 4_096]));

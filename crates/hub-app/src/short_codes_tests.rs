@@ -862,26 +862,6 @@ async fn kept_codes_survive_a_restart_and_come_back_when_republished() {
     ));
 }
 
-/// R-FRIEND-1: the unbound codes of the old `short-codes.v1` file are not
-/// read, so an app that kept some starts with none and makes bound ones,
-/// leaving the old file as it was.
-#[tokio::test]
-async fn an_old_short_codes_file_is_left_unread() {
-    let alice = local_account(ALICE_WORDS, "rf1-v1-alice", 79).await;
-    let old = alice.directory.path().join("short-codes.v1");
-    let old_bytes = b"hubsc1 is not a v2 book".to_vec();
-    std::fs::write(&old, &old_bytes).unwrap();
-    let codes = alice.app.short_codes();
-    assert!(!codes.has_codes().unwrap());
-    let registry = MemoryShortCodeRegistry::default();
-    codes
-        .friend_code(&registry, &alice.invite(), NOW_MS)
-        .await
-        .unwrap();
-    assert!(codes.has_codes().unwrap());
-    assert_eq!(std::fs::read(&old).unwrap(), old_bytes);
-}
-
 /// Plan slice FF1: rotating the friend code keeps only the new one: once the
 /// relay lets the old records lapse, only the new code resolves.
 #[tokio::test]

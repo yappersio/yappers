@@ -768,7 +768,6 @@ fn invalid_authority_pages() -> FrameIoError {
 
 #[cfg(test)]
 mod authority_page_tests {
-    use std::time::Duration;
 
     use hub_core::{
         bounded::{BoundedBytes, BoundedVec},
@@ -926,16 +925,16 @@ mod authority_page_tests {
         assert_eq!(reader.session_bytes, 0);
     }
 
+    /// The protocol's connection and frame deadlines are pinned in
+    /// `resources`; the paged exchange runs under the authority hard cap.
     #[test]
-    fn paged_friend_exchange_uses_hard_cap_and_legacy_receipt_deadline() {
+    fn paged_friend_exchange_uses_the_authority_transfer_hard_cap() {
         let limits = ProtocolLimits::for_protocol(HubProtocol::FriendRequest);
 
         assert_eq!(
             friend_request_exchange_timeout(limits),
             AUTHORITY_TRANSFER_HARD_MAX
         );
-        assert_eq!(limits.connection_timeout, Duration::from_secs(125));
-        assert_eq!(limits.frame_read_timeout, Duration::from_secs(15));
     }
 }
 
