@@ -119,7 +119,7 @@ export function parseRelayStatus(value: unknown, field: string): RelayStatus {
   return { kind: status.kind, home, seq: status.seq };
 }
 
-function parseRelaySettings(value: unknown): RelaySettings {
+export function parseRelaySettings(value: unknown): RelaySettings {
   const context = "Relay settings response";
   const settings = record(value, context);
   exactKeys(settings, ["choice", "urls", "status", "applies"], context);

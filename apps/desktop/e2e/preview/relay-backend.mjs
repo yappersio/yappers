@@ -1,7 +1,9 @@
 // The relay choice (`relaySettingsBridge.ts`): the default relays or up to
 // three of the user's own, a relay test that connects in 284 ms (or not at
 // all offline), and the `relay-status-changed` event a change sends, each
-// status numbered by `seq` as the backend's publisher numbers them.
+// status numbered by `seq` as the backend's publisher numbers them. A server
+// link (`serverLinkBridge.ts`) is read with a short copy of the backend's
+// rules and applied as both custom choices, its mailbox refused offline.
 
 import { refuse } from "./scoped-context.mjs";
 
@@ -34,6 +36,43 @@ function canonicalRelayUrl(text) {
     url.href.includes("#") ||
     url.pathname !== "/";
   return schemeAllowed && !malformed ? url.href : null;
+}
+
+const SERVER_LINK_PREFIX = "yappers-server:";
+const MAX_SERVER_LINK_BYTES = 8 * 1024;
+
+/** The link `text` names, as `read_server_link` answers it; refuses as the backend would. */
+function readServerLink(text) {
+  if (typeof text !== "string") refuse("server_link_malformed");
+  if (text.length > MAX_SERVER_LINK_BYTES) refuse("server_link_too_long");
+  const trimmed = text.trim();
+  if (!trimmed.startsWith(SERVER_LINK_PREFIX)) refuse("server_link_malformed");
+  let value;
+  try {
+    const encoded = trimmed.slice(SERVER_LINK_PREFIX.length);
+    if (!/^[A-Za-z0-9_-]*$/u.test(encoded)) throw new Error("not base64url");
+    const binary = atob(encoded.replaceAll("-", "+").replaceAll("_", "/"));
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    value = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    refuse("server_link_malformed");
+  }
+  if (typeof value !== "object" || value === null) refuse("server_link_malformed");
+  if (typeof value.v !== "number") refuse("server_link_malformed");
+  if (value.v !== 1) refuse("server_link_version");
+  const relays = Array.isArray(value.relays) ? value.relays.map(canonicalRelayUrl) : [];
+  if (relays.length === 0 || relays.length > MAX_CUSTOM_RELAYS) refuse("server_link_relays");
+  if (relays.some((url) => url === null || !url.startsWith("https:"))) refuse("server_link_relays");
+  const mailbox = value.mailbox ?? {};
+  const route = {
+    endpoint_id: mailbox.endpoint_id,
+    direct_addresses: mailbox.direct_addresses ?? [],
+    relay_urls: mailbox.relay_urls ?? [],
+  };
+  if (!/^[0-9a-f]{64}$/u.test(route.endpoint_id ?? "") || route.relay_urls.length === 0) {
+    refuse("server_link_mailbox");
+  }
+  return { relays, mailbox: route, pkarr: value.pkarr ?? null };
 }
 
 /** A refusal naming the refused relay URL, as `set_relay_settings` rejects one. */
@@ -92,6 +131,30 @@ export function relayHandlers(context) {
           refuse("relay_settings_unavailable");
       }
       return structuredClone(relays);
+    },
+    read_server_link(args) {
+      return readServerLink(args.link);
+    },
+    apply_server_link(args) {
+      const link = readServerLink(args.link);
+      if (context.offline) refuse("mailbox_unreachable");
+      const mailbox = state.mailbox;
+      mailbox.choice = "custom";
+      mailbox.customRoute = structuredClone(link.mailbox);
+      mailbox.effective = "custom";
+      mailbox.effectiveEndpointId = link.mailbox.endpoint_id;
+      mailbox.fallbackReason = null;
+      const relays = state.relays;
+      relays.choice = "custom";
+      relays.urls = link.relays;
+      if (relays.applies) {
+        const [home] = link.relays;
+        publish("custom_connecting", null);
+        context.later(() => {
+          if (relays.choice === "custom" && relays.urls[0] === home) publish("custom", home);
+        }, RELAY_CONNECT_DELAY_MS);
+      }
+      return { relays: structuredClone(relays), mailbox: structuredClone(mailbox) };
     },
     test_relay(args) {
       if (canonicalRelayUrl(args.url) === null) {

@@ -1,5 +1,5 @@
 import { Check, Plus, Trash2 } from "lucide-react";
-import { useEffect, useReducer, useRef, useState, type FormEvent } from "react";
+import { useEffect, useReducer, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { commandErrorCode } from "../../bridge/backend";
 import {
@@ -40,6 +40,7 @@ import {
   type RelayStatusLine,
 } from "./relaySettingsModel";
 import { SettingsGroup, SettingsPage, SettingsResult, SettingsSaveBar } from "./SettingsPage";
+import { SettingsServerLinkGroup } from "./SettingsServerLinkGroup";
 
 /** The draft before the settings arrive; replaced by them, its field ids never reused. */
 const INITIAL_DRAFT: RelayDraft = {
@@ -53,7 +54,9 @@ const INITIAL_DRAFT: RelayDraft = {
  * or up to three of the user's own, each testable, applied on this device,
  * with what the relays do now as the `relay-status-changed` event reports
  * it. A changed choice restarts a running network, so the person is warned
- * first (test round 1, T39; see `networkRestart.ts`).
+ * first (test round 1, T39; see `networkRestart.ts`). Below it, "Add your
+ * server" takes a self-hosted server's link, its relays and mailbox at once
+ * (`SettingsServerLinkGroup.tsx`).
  */
 export function SettingsNetworkSection() {
   const [settings, setSettings] = useState<RelaySettings | null>(null);
@@ -194,6 +197,19 @@ export function SettingsNetworkSection() {
 
   return (
     <NetworkSettingsView
+      serverLink={settings === null ? null : (
+        <SettingsServerLinkGroup
+          applies={settings.applies}
+          onApplied={(relays) => {
+            // As a save's answer: newer than any read under way.
+            loadGeneration.current += 1;
+            setSettings(relays);
+            setStatus((held) => latestRelayStatus(held, relays.status));
+            dispatch({ type: "reset", settings: relays });
+            changed();
+          }}
+        />
+      )}
       settings={settings}
       status={status}
       draft={draft}
@@ -269,6 +285,7 @@ export function NetworkSettingsView({
   onApply,
   onRetry,
   onDiscard,
+  serverLink = null,
 }: {
   settings: RelaySettings | null;
   /** The newest relay status, by its `seq`, from the settings, a save's answer or the event. */
@@ -290,6 +307,8 @@ export function NetworkSettingsView({
   onRetry(): void;
   /** Returns the draft to the saved relays. */
   onDiscard(): void;
+  /** "Add your server", below the relays once they loaded. */
+  serverLink?: ReactNode;
 }) {
   const { messages } = useI18n();
   const text = messages.network;
@@ -414,6 +433,7 @@ export function NetworkSettingsView({
           />
         </form>
       )}
+      {settings !== null && serverLink}
     </SettingsPage>
   );
 }

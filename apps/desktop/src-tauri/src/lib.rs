@@ -61,6 +61,7 @@ mod scoped_word_filter_commands;
 mod screen_share_commands;
 #[cfg(target_os = "macos")]
 mod screen_share_native_commands;
+mod server_link_commands;
 mod short_code_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
@@ -539,6 +540,8 @@ pub fn run() {
             relay_commands::relay_settings,
             relay_commands::set_relay_settings,
             relay_commands::test_relay,
+            server_link_commands::read_server_link,
+            server_link_commands::apply_server_link,
             short_code_commands::current_friend_short_code,
             short_code_commands::friend_short_code,
             short_code_commands::rotate_friend_short_code,

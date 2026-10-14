@@ -9,6 +9,7 @@
     "dev:web": "vite --configLoader runner --host 127.0.0.1 --port 1420",
     "dev:preview": "vite --configLoader runner --mode preview --host 127.0.0.1",
     "build": "tauri build",
+    "build:local": "tauri build --no-sign",
     "build:web": "tsc && vite build --configLoader runner",
     "check": "tsc --noEmit",
     "preview:capture": "node e2e/preview/capture.mjs",
