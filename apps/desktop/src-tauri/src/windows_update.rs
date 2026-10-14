@@ -1,5 +1,6 @@
 //! Run the verified NSIS installer outside the app process, preserving the old install.
-//! The helper lives in app cache, so the installed executable can be replaced or restored.
+//! The helper lives in app cache beside the install backup, so the installed executable can be
+//! replaced or restored and a restore brings no helper into the install folder.
 use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
 use std::{
@@ -23,6 +24,18 @@ struct Transaction {
 }
 const SWITCH: &str = "--yappers-update-helper";
 const READY: &str = "--yappers-update-ready";
+const HELPER: &str = "yappers-update-helper.exe";
+
+/// Where the helper runs from in an update's cache `root`: beside the backup of the install, never
+/// inside it, so restoring the backup over the install folder brings no helper along.
+fn helper_path(root: &Path) -> PathBuf {
+    root.join(HELPER)
+}
+
+/// Whether `helper`, the running helper's resolved path, is the one staged in `root` (resolved).
+fn helper_staged_in(helper: &Path, root: &Path) -> bool {
+    helper == helper_path(root) && root.join("backup").is_dir()
+}
 
 fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
     fs::create_dir_all(destination)?;
@@ -85,8 +98,8 @@ pub fn stage(app: &AppHandle, bytes: &[u8], version: &str) -> Result<(), String>
         &root.join("backup"),
     )
     .map_err(|_| "update_disk")?;
-    let helper_path = root.join("backup").join("yappers-update-helper.exe");
-    fs::copy(&executable, &helper_path).map_err(|_| "update_disk")?;
+    let staged_helper = helper_path(&root);
+    fs::copy(&executable, &staged_helper).map_err(|_| "update_disk")?;
     let mut file = fs::File::create(root.join("installer.exe")).map_err(|_| "update_disk")?;
     use std::io::Write;
     file.write_all(bytes)
@@ -103,7 +116,7 @@ pub fn stage(app: &AppHandle, bytes: &[u8], version: &str) -> Result<(), String>
         serde_json::to_vec(&transaction).map_err(|_| "update_invalid")?,
     )
     .map_err(|_| "update_disk")?;
-    let mut helper = Command::new(helper_path)
+    let mut helper = Command::new(staged_helper)
         .arg(SWITCH)
         .arg(&root)
         .spawn()
@@ -138,7 +151,7 @@ fn run_helper(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     // Reject direct invocation elsewhere; the helper and transaction must share this cache directory.
     let helper = std::env::current_exe()?.canonicalize()?;
     let root = root.canonicalize()?;
-    if helper.parent() != Some(root.join("backup").as_path()) || !root.join("backup").is_dir() {
+    if !helper_staged_in(&helper, &root) {
         return Err("Invalid updater helper location".into());
     }
     let transaction: Transaction =
@@ -245,4 +258,40 @@ pub fn configuration_ready(app: &AppHandle) -> Option<String> {
         }
     }
     fs::read_to_string(cache.join("last-failure")).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The helper is staged beside the backup: restoring the backup over the install folder
+    /// brings back the installed files and nothing else.
+    #[test]
+    fn restoring_the_backup_leaves_no_helper_in_the_install() {
+        let directory = tempfile::tempdir().unwrap();
+        let install = directory.path().join("install");
+        fs::create_dir_all(install.join("resources")).unwrap();
+        fs::write(install.join("yappers.exe"), b"app").unwrap();
+        fs::write(install.join("resources").join("data.bin"), b"data").unwrap();
+        let root = directory.path().join("cache").join("1");
+        copy_tree(&install, &root.join("backup")).unwrap();
+        fs::copy(install.join("yappers.exe"), helper_path(&root)).unwrap();
+
+        let resolved = root.canonicalize().unwrap();
+        let helper = helper_path(&root).canonicalize().unwrap();
+        assert!(helper_staged_in(&helper, &resolved));
+        assert!(!helper_staged_in(
+            &resolved.join("backup").join(HELPER),
+            &resolved
+        ));
+
+        fs::remove_dir_all(&install).unwrap();
+        copy_tree(&root.join("backup"), &install).unwrap();
+        let mut restored = fs::read_dir(&install)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        restored.sort();
+        assert_eq!(restored, ["resources", "yappers.exe"]);
+    }
 }
