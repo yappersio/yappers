@@ -1,3 +1,4 @@
+use hub_core::wire::Ed25519Signature;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     domains::{SignatureDomain, signature_preimage},
