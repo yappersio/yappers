@@ -1001,7 +1001,7 @@ fn map_scoped_read_marker_error(error: ScopedReadMarkerError) -> DesktopStateErr
 /// -- the same split `scoped_space_settings.rs` gives the join link's own
 /// `OutputTooLong`. `RoomIdMismatch` is reachable both ways but only a
 /// tampered link can produce it, so it stays with the parse shapes.
-fn map_scoped_invite_link_error(error: ScopedInviteLinkError) -> DesktopStateError {
+pub(super) fn map_scoped_invite_link_error(error: ScopedInviteLinkError) -> DesktopStateError {
     use ScopedInviteLinkError as E;
     let kind = match error {
         E::NonAscii

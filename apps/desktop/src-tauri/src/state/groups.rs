@@ -1,5 +1,6 @@
 use super::scoped_spaces::{map_scoped_room_error, parse_scoped_room_id, scoped_stale_binding};
 use super::*;
+use hub_app::{ScopedEndpointHint, ScopedInviteLink, ScopedInviteTicket, ScopedLinkDisplayHint};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +22,8 @@ pub struct GroupInfoDto {
     pub is_admin: bool,
     pub can_invite: bool,
     pub can_edit_info: bool,
+    pub everyone_invites: bool,
+    pub everyone_edits: bool,
     pub requires_approval: bool,
     pub history: String,
     pub syncing: bool,
@@ -47,6 +50,12 @@ impl From<hub_app::ScopedGroupInfo> for GroupInfoDto {
             is_admin: info.is_admin,
             can_invite: info.can_invite,
             can_edit_info: info.can_edit_info,
+            everyone_invites: info
+                .member_permissions
+                .contains(hub_core::room_permissions::RoomPermissions::INVITE),
+            everyone_edits: info
+                .member_permissions
+                .contains(hub_core::room_permissions::RoomPermissions::EDIT_INFO),
             requires_approval: info.requires_approval,
             history: if info.history
                 == hub_core::room_permissions::RoomHistoryEntitlement::FROM_GRANT
@@ -68,6 +77,7 @@ pub struct GroupInvitationDto {
     pub account_id: String,
     pub operation_id: Option<String>,
     pub pending_approval: bool,
+    pub link_text: Option<String>,
     pub failed: bool,
 }
 #[derive(Serialize)]
@@ -149,34 +159,32 @@ impl DesktopState {
                 return Err(map_scoped_room_error(error));
             }
         };
+        let local = device.identity().account_id();
+        device.lock();
+        drop(_operation);
         let mut invitations = Vec::new();
         let mut unique = std::collections::BTreeSet::new();
         for target in targets {
-            if target == device.identity().account_id() || !unique.insert(target) {
+            if target == local || !unique.insert(target) {
                 continue;
             }
-            let result = self.app.scoped_rooms().request_group_invite(
-                device.signing_device(),
-                created.room_id,
-                target,
-                now.saturating_add(1),
-            );
-            invitations.push(GroupInvitationDto {
-                account_id: encode_id(target.as_bytes()),
-                operation_id: result.as_ref().ok().map(|id| encode_id(id.as_bytes())),
+            let account_id = encode_id(target.as_bytes());
+            let invite = self
+                .scoped_group_invite(encode_id(created.room_id.as_bytes()), account_id.clone())
+                .await;
+            invitations.push(invite.unwrap_or(GroupInvitationDto {
+                account_id,
+                operation_id: None,
                 pending_approval: false,
-                failed: result.is_err(),
-            });
+                link_text: None,
+                failed: true,
+            }));
         }
-        device.lock();
         Ok(CreatedGroupDto {
             genesis_operation_id: encode_id(created.genesis_operation_id.as_bytes()),
             group: self
-                .app
-                .scoped_rooms()
-                .group_info(created.room_id)
-                .map_err(map_scoped_room_error)?
-                .into(),
+                .scoped_group_info(encode_id(created.room_id.as_bytes()))
+                .await?,
             invitations,
         })
     }
@@ -321,6 +329,7 @@ impl DesktopState {
     ) -> Result<GroupInvitationDto, DesktopStateError> {
         let room = parse_scoped_room_id(&group_id)?;
         let target = parse_account_id(&account_id)?;
+        let (hint, display) = self.group_invite_hints(room).await?;
         let now = now_ms()?;
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -337,18 +346,43 @@ impl DesktopState {
             now,
         );
         device.lock();
-        let id = result.map_err(map_scoped_room_error)?;
+        let ticket = result.map_err(map_scoped_room_error)?;
+        let id = ticket.invite_operation.unsigned.operation_id;
         let pending_approval = self
             .app
             .scoped_rooms()
             .group_publication_pending(room, id)
             .map_err(map_scoped_room_error)?;
+        let link_text = (!pending_approval)
+            .then(|| group_invite_text(ticket, hint, display))
+            .transpose()?;
         Ok(GroupInvitationDto {
             account_id,
             operation_id: Some(encode_id(id.as_bytes())),
             pending_approval,
+            link_text,
             failed: false,
         })
+    }
+    async fn group_invite_hints(
+        &self,
+        room: hub_core::ids::RoomId,
+    ) -> Result<(ScopedEndpointHint, Option<ScopedLinkDisplayHint>), DesktopStateError> {
+        {
+            let _operation = self.operations.lock().await;
+            self.ready_account()?;
+            self.app
+                .scoped_rooms()
+                .group_info(room)
+                .map_err(map_scoped_room_error)?;
+        }
+        self.open_network_content().await;
+        self.network
+            .lock()
+            .await
+            .scoped_link_hints(Arc::clone(&self.app), room)
+            .await
+            .map_err(super::scoped_spaces::map_scoped_endpoint_hint_network_error)
     }
     pub async fn scoped_group_settings(
         &self,
@@ -369,10 +403,13 @@ impl DesktopState {
             return Err(scoped_stale_binding());
         }
         let rooms = self.app.scoped_rooms();
-        if let Err(error) = rooms.group_info(room) {
-            device.lock();
-            return Err(map_scoped_room_error(error));
-        }
+        let info = match rooms.group_info(room) {
+            Ok(info) => info,
+            Err(error) => {
+                device.lock();
+                return Err(map_scoped_room_error(error));
+            }
+        };
         let mut mask = hub_core::room_permissions::RoomPermissions::GROUP_MEMBER_BASE;
         if everyone_invites {
             mask = mask.union(hub_core::room_permissions::RoomPermissions::INVITE);
@@ -381,33 +418,42 @@ impl DesktopState {
             mask = mask.union(hub_core::room_permissions::RoomPermissions::EDIT_INFO);
         }
         let result = (|| {
-            rooms
-                .set_everyone_permissions(device.signing_device(), room, mask, now)
-                .map_err(map_scoped_room_error)?;
-            rooms
-                .set_join_policy(
-                    device.signing_device(),
-                    room,
-                    if approval {
-                        hub_core::room_scoped_control::RoomScopedJoinPolicy::APPROVAL
-                    } else {
-                        hub_core::room_scoped_control::RoomScopedJoinPolicy::INVITE_ONLY
-                    },
-                    now,
-                )
-                .map_err(super::scoped_space_settings::map_scoped_join_request_error)?;
-            rooms
-                .set_history_policy(
-                    device.signing_device(),
-                    room,
-                    if full_history {
-                        hub_core::room_permissions::RoomHistoryEntitlement::ALL_RETAINED
-                    } else {
-                        hub_core::room_permissions::RoomHistoryEntitlement::FROM_GRANT
-                    },
-                    now,
-                )
-                .map_err(map_scoped_room_error)?;
+            if mask != info.member_permissions {
+                rooms
+                    .set_everyone_permissions(device.signing_device(), room, mask, now)
+                    .map_err(map_scoped_room_error)?;
+            }
+            if approval != info.requires_approval {
+                rooms
+                    .set_join_policy(
+                        device.signing_device(),
+                        room,
+                        if approval {
+                            hub_core::room_scoped_control::RoomScopedJoinPolicy::APPROVAL
+                        } else {
+                            hub_core::room_scoped_control::RoomScopedJoinPolicy::INVITE_ONLY
+                        },
+                        now,
+                    )
+                    .map_err(super::scoped_space_settings::map_scoped_join_request_error)?;
+            }
+            if full_history
+                != (info.history
+                    == hub_core::room_permissions::RoomHistoryEntitlement::ALL_RETAINED)
+            {
+                rooms
+                    .set_history_policy(
+                        device.signing_device(),
+                        room,
+                        if full_history {
+                            hub_core::room_permissions::RoomHistoryEntitlement::ALL_RETAINED
+                        } else {
+                            hub_core::room_permissions::RoomHistoryEntitlement::FROM_GRANT
+                        },
+                        now,
+                    )
+                    .map_err(map_scoped_room_error)?;
+            }
             Ok::<_, DesktopStateError>(())
         })();
         device.lock();
@@ -478,9 +524,14 @@ impl DesktopState {
         group_id: String,
         operation_id: String,
         kind: String,
-    ) -> Result<super::ScopedOperationResponse, DesktopStateError> {
+    ) -> Result<GroupApprovalResultDto, DesktopStateError> {
         let room = parse_scoped_room_id(&group_id)?;
         let operation = super::scoped_spaces::parse_scoped_operation_id(&operation_id)?;
+        let hints = if kind == "invite" {
+            Some(self.group_invite_hints(room).await?)
+        } else {
+            None
+        };
         let now = now_ms()?;
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -495,22 +546,29 @@ impl DesktopState {
                 .app
                 .scoped_rooms()
                 .approve_group_invitation(device.signing_device(), room, operation, now)
-                .map(|ticket| ticket.invite_operation.unsigned.operation_id),
-            "link" => self.app.scoped_rooms().approve_group_link(
-                device.signing_device(),
-                room,
-                operation,
-                now,
-            ),
+                .map(|ticket| (ticket.invite_operation.unsigned.operation_id, Some(ticket))),
+            "link" => self
+                .app
+                .scoped_rooms()
+                .approve_group_link(device.signing_device(), room, operation, now)
+                .map(|id| (id, None)),
             _ => {
                 device.lock();
                 return Err(super::scoped_spaces::scoped_invalid_input());
             }
         };
         device.lock();
-        Ok(super::ScopedOperationResponse::new(
-            result.map_err(map_scoped_room_error)?,
-        ))
+        let (id, ticket) = result.map_err(map_scoped_room_error)?;
+        let link_text = match (ticket, hints) {
+            (Some(ticket), Some((hint, display))) => {
+                Some(group_invite_text(ticket, hint, display)?)
+            }
+            _ => None,
+        };
+        Ok(GroupApprovalResultDto {
+            operation_id: encode_id(id.as_bytes()),
+            link_text,
+        })
     }
     pub async fn scoped_create_group_link(
         &self,
@@ -619,5 +677,131 @@ impl DesktopState {
             groups: groups.into_iter().map(Into::into).collect(),
             next: next.map(|id| encode_id(id.as_bytes())),
         })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupApprovalResultDto {
+    pub operation_id: String,
+    pub link_text: Option<String>,
+}
+fn group_invite_text(
+    ticket: ScopedInviteTicket,
+    hint: ScopedEndpointHint,
+    display: Option<ScopedLinkDisplayHint>,
+) -> Result<String, DesktopStateError> {
+    ScopedInviteLink::from_ticket(ScopedInviteTicket {
+        issuer_endpoint_hint: Some(hint),
+        ..ticket
+    })
+    .and_then(|link| link.with_display_hint(display))
+    .and_then(ScopedInviteLink::into_text)
+    .map_err(super::scoped_spaces::map_scoped_invite_link_error)
+}
+
+#[cfg(test)]
+mod group_command_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn group_command_settings_only_write_changed_fields() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let created = state
+            .scoped_create_group("Friends".into(), vec![])
+            .await
+            .unwrap();
+        let group = created.group.group_id;
+        let before = state
+            .scoped_group_info(group.clone())
+            .await
+            .unwrap()
+            .revision;
+        state
+            .scoped_group_settings(group.clone(), true, false, false, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            state
+                .scoped_group_info(group.clone())
+                .await
+                .unwrap()
+                .revision,
+            before
+        );
+        state
+            .scoped_group_settings(group.clone(), true, false, true, true)
+            .await
+            .unwrap();
+        let info = state.scoped_group_info(group.clone()).await.unwrap();
+        assert!(info.requires_approval);
+        assert_eq!(info.revision, before + 1);
+        state
+            .scoped_group_settings(group.clone(), true, false, true, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            state.scoped_group_info(group).await.unwrap().revision,
+            info.revision
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn group_command_create_and_direct_invite_return_dialable_text() {
+        use crate::network::DesktopNetworkConfig;
+        use hub_mailbox::{MailboxService, MailboxServiceConfig};
+        use hub_net::EndpointMode;
+        let mailbox_dir = tempfile::tempdir().unwrap();
+        let mailbox = MailboxService::start(
+            MailboxServiceConfig::load_or_create(Some(mailbox_dir.path()), EndpointMode::LocalOnly)
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        let route =
+            hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open_with_network(
+            Some(directory.path()),
+            Some(DesktopNetworkConfig::local(route)),
+        )
+        .unwrap();
+        state.create_account().await.unwrap();
+        let created = state
+            .scoped_create_group("Friends".into(), vec!["2".repeat(64)])
+            .await
+            .unwrap();
+        let invite = &created.invitations[0];
+        assert!(!invite.failed && !invite.pending_approval);
+        let link = ScopedInviteLink::parse(invite.link_text.as_deref().unwrap()).unwrap();
+        assert_eq!(encode_id(link.room_id().as_bytes()), created.group.group_id);
+        assert_eq!(
+            encode_id(
+                link.into_ticket()
+                    .invite_operation
+                    .unsigned
+                    .operation_id
+                    .as_bytes()
+            ),
+            *invite.operation_id.as_ref().unwrap()
+        );
+        let direct = state
+            .scoped_group_invite(created.group.group_id.clone(), "3".repeat(64))
+            .await
+            .unwrap();
+        let link = ScopedInviteLink::parse(direct.link_text.as_deref().unwrap()).unwrap();
+        assert!(
+            !link
+                .issuer_endpoint_hint()
+                .direct_addresses()
+                .as_slice()
+                .is_empty()
+        );
+        assert_eq!(encode_id(link.room_id().as_bytes()), created.group.group_id);
+        let _ = state.shutdown_network().await;
+        mailbox.shutdown().await.unwrap();
     }
 }

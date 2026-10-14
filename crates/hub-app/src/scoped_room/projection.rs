@@ -1038,63 +1038,72 @@ impl ScopedRoomUseCases {
         let directory = self.space_directory().ok();
         let mut summaries = Vec::new();
         for room_id in room_ids {
-            let state = governance::state(&self.app, room_id)?;
-            let Some(name) = state.name() else {
-                continue;
-            };
-            if !state.is_member(local_account_id) {
-                continue;
-            }
-            let hidden = directory.as_deref().is_some_and(|directory| {
-                super::space_directory::space_hidden(directory, &state, local_account_id)
-            });
-            if hidden {
-                continue;
-            }
-            let owner_account_id = state.owner_account_id();
-            let archived = state.is_archived();
-            if archived && owner_account_id == Some(local_account_id) {
-                continue;
-            }
-            let mut channel_count = 0;
-            for (channel_id, _) in state.channels() {
-                if archived {
-                    break;
+            let result = (|| -> Result<Option<ScopedSpaceSummary>, ScopedProjectionError> {
+                let state = governance::state(&self.app, room_id)?;
+                let Some(name) = state.name() else {
+                    return Ok(None);
+                };
+                if !state.is_member(local_account_id) {
+                    return Ok(None);
                 }
-                let counts = !state.is_channel_archived(channel_id)
-                    && state.channel_access(local_account_id, channel_id).is_some();
-                channel_count += usize::from(counts);
+                let hidden = directory.as_deref().is_some_and(|directory| {
+                    super::space_directory::space_hidden(directory, &state, local_account_id)
+                });
+                if hidden {
+                    return Ok(None);
+                }
+                let owner_account_id = state.owner_account_id();
+                let archived = state.is_archived();
+                if archived && owner_account_id == Some(local_account_id) {
+                    return Ok(None);
+                }
+                let mut channel_count = 0;
+                for (channel_id, _) in state.channels() {
+                    if archived {
+                        break;
+                    }
+                    let counts = !state.is_channel_archived(channel_id)
+                        && state.channel_access(local_account_id, channel_id).is_some();
+                    channel_count += usize::from(counts);
+                }
+                let avatar = match state.space_avatar() {
+                    Some(current) => Some(ScopedSpaceAvatarSummary {
+                        operation_id: current.operation_id,
+                        media_type: super::space_avatar::space_avatar_media_type_string(
+                            current.avatar.image.media_type,
+                        )
+                        .to_owned(),
+                        pixel_width: current.avatar.image.pixel_width,
+                        pixel_height: current.avatar.image.pixel_height,
+                        encoded_bytes: current.avatar.image.encoded_bytes,
+                        available: self
+                            .scoped_attachment_blob_is_local(current.avatar.ciphertext_blob_hash)?,
+                    }),
+                    None => None,
+                };
+                Ok(Some(ScopedSpaceSummary {
+                    room_id,
+                    name: name.clone(),
+                    owner_account_id,
+                    is_owner: owner_account_id == Some(local_account_id),
+                    is_member: true,
+                    permissions: state
+                        .permission_of(local_account_id)
+                        .unwrap_or(RoomPermissions::NONE),
+                    is_admin: state.is_admin(local_account_id),
+                    channel_count,
+                    avatar,
+                    archived,
+                    update_required: state.update_required(),
+                }))
+            })();
+            match result {
+                Ok(Some(summary)) => summaries.push(summary),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(room = ?room_id, ?error, "skipping unreadable joined room")
+                }
             }
-            let avatar = match state.space_avatar() {
-                Some(current) => Some(ScopedSpaceAvatarSummary {
-                    operation_id: current.operation_id,
-                    media_type: super::space_avatar::space_avatar_media_type_string(
-                        current.avatar.image.media_type,
-                    )
-                    .to_owned(),
-                    pixel_width: current.avatar.image.pixel_width,
-                    pixel_height: current.avatar.image.pixel_height,
-                    encoded_bytes: current.avatar.image.encoded_bytes,
-                    available: self
-                        .scoped_attachment_blob_is_local(current.avatar.ciphertext_blob_hash)?,
-                }),
-                None => None,
-            };
-            summaries.push(ScopedSpaceSummary {
-                room_id,
-                name: name.clone(),
-                owner_account_id,
-                is_owner: owner_account_id == Some(local_account_id),
-                is_member: true,
-                permissions: state
-                    .permission_of(local_account_id)
-                    .unwrap_or(RoomPermissions::NONE),
-                is_admin: state.is_admin(local_account_id),
-                channel_count,
-                avatar,
-                archived,
-                update_required: state.update_required(),
-            });
         }
         Ok(summaries)
     }
@@ -1111,7 +1120,10 @@ impl ScopedRoomUseCases {
                         Some(Ok(summary))
                     }
                     Ok(_) => None,
-                    Err(error) => Some(Err(error.into())),
+                    Err(error) => {
+                        tracing::warn!(room = ?summary.room_id, ?error, "skipping unreadable Space");
+                        None
+                    },
                 },
             )
             .collect()
@@ -1140,7 +1152,7 @@ impl ScopedRoomUseCases {
                 continue;
             }
             let state = governance::state(&self.app, room_id)?;
-            if state.space_kind() != Some(hub_core::room_scoped_control::SpaceKind::SPACE) {
+            if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP) {
                 continue;
             }
             let shown = state.genesis_operation_id().is_some() && state.is_member(local_account_id);

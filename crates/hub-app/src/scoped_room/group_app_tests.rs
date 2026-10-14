@@ -1,4 +1,33 @@
 use super::*;
+
+#[test]
+fn group_app_ordinary_space_call_refresh_does_not_load_governance_or_wake() {
+    let owner = TestAccount::create("ordinary-space-group-call-cache");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    governance::reload(&owner.app, space.room_id);
+    let before = governance::state_builds(&owner.app);
+    assert!(
+        owner
+            .app
+            .scoped_room_runtime
+            .group_calls()
+            .refresh(&owner.app, space.room_id)
+            .is_none()
+    );
+    assert_eq!(governance::state_builds(&owner.app), before);
+    assert!(
+        owner
+            .app
+            .scoped_room_runtime
+            .group_calls()
+            .take_dirty()
+            .is_empty()
+    );
+}
 use crate::{ScopedEndpointHint, ScopedJoinLinkOptions};
 use hub_core::room_scope::RoomScopeKind;
 use hub_core::room_scoped_control::{
@@ -266,7 +295,10 @@ fn group_app_member_request_requires_admin_publication_and_has_no_membership_eff
         .app
         .scoped_rooms()
         .request_group_invite(member.device(), room, target.account_id(), 1_050)
-        .unwrap();
+        .unwrap()
+        .invite_operation
+        .unsigned
+        .operation_id;
     assert!(
         !governance::committed_state(&member.app, room)
             .unwrap()
@@ -318,6 +350,14 @@ fn group_app_member_request_requires_admin_publication_and_has_no_membership_eff
         .approve_group_invitation(owner.device(), room, pending, 1_070)
         .unwrap();
     assert_ne!(approved.invite_operation.unsigned.operation_id, pending);
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .group_approval_requests(room, 1_070 + 31 * 24 * 60 * 60 * 1_000)
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         owner
             .app
@@ -638,7 +678,10 @@ fn group_app_pending_links_keep_local_secret_and_admin_can_approve_or_deny() {
             AccountId::from_bytes([112; 32]),
             1_140,
         )
-        .unwrap();
+        .unwrap()
+        .invite_operation
+        .unsigned
+        .operation_id;
     member
         .app
         .scoped_rooms()
@@ -693,6 +736,7 @@ fn group_app_metadata_and_paged_listing_do_not_expose_spaces() {
         )
         .unwrap();
     let info = owner.app.scoped_rooms().group_info(first.room_id).unwrap();
+    assert!(!info.unread_partial);
     assert_eq!(info.name, "Renamed");
     assert_eq!(info.description.as_deref(), Some("Description"));
 }

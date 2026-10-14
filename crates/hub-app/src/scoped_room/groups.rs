@@ -3,6 +3,7 @@ use hub_core::room_scoped_control::{
     DecodedRoomScopedControlAction, GroupChannelSeeds, RoomScopedJoinPolicy, SpaceKind,
     decode_room_scoped_control_action,
 };
+use hub_room::GovernanceView;
 
 #[derive(Clone, Debug)]
 pub struct ScopedGroupCreated {
@@ -195,6 +196,7 @@ pub struct ScopedGroupInfo {
     pub is_admin: bool,
     pub can_invite: bool,
     pub can_edit_info: bool,
+    pub member_permissions: RoomPermissions,
     pub requires_approval: bool,
     pub history: RoomHistoryEntitlement,
     pub syncing: bool,
@@ -275,7 +277,10 @@ impl ScopedRoomUseCases {
             }),
             preview_operation_id: latest.map(|row| row.1),
             unread_count,
-            unread_partial: true,
+            unread_partial: syncing
+                || unread_count
+                    .is_none_or(|count| count >= projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT)
+                || derived::waits(self.app.store(), room)?,
             ongoing_call,
             revision: self.app.store().room_scoped_revision(room)?,
             room_id: room,
@@ -293,6 +298,7 @@ impl ScopedRoomUseCases {
             can_edit_info: management_ready
                 && (mask.contains(RoomPermissions::EDIT_INFO)
                     || mask.contains(RoomPermissions::MANAGE_SPACE)),
+            member_permissions: state.everyone_permissions().standing,
             requires_approval: state.join_policy() == RoomScopedJoinPolicy::APPROVAL,
             history: state.history_policy(),
             syncing,
@@ -304,9 +310,20 @@ impl ScopedRoomUseCases {
             .list_joined_rooms()
             .map_err(|_| ScopedRoomError::AccountAuthorityUnavailable)?
         {
-            let state = governance::committed_state(&self.app, summary.room_id)?;
+            let state = match governance::committed_state(&self.app, summary.room_id) {
+                Ok(state) => state,
+                Err(error) => {
+                    tracing::warn!(room = ?summary.room_id, ?error, "skipping unreadable group");
+                    continue;
+                }
+            };
             if state.space_kind() == Some(SpaceKind::GROUP) {
-                result.push(self.group_info(summary.room_id)?);
+                match self.group_info(summary.room_id) {
+                    Ok(info) => result.push(info),
+                    Err(error) => {
+                        tracing::warn!(room = ?summary.room_id, ?error, "skipping unreadable group info")
+                    }
+                }
             }
         }
         Ok(result)
@@ -328,7 +345,13 @@ impl ScopedRoomUseCases {
             .into_iter()
             .filter(|summary| after.is_none_or(|after| summary.room_id > after))
         {
-            let state = governance::committed_state(&self.app, summary.room_id)?;
+            let state = match governance::committed_state(&self.app, summary.room_id) {
+                Ok(state) => state,
+                Err(error) => {
+                    tracing::warn!(room = ?summary.room_id, ?error, "skipping unreadable group");
+                    continue;
+                }
+            };
             if state.space_kind() != Some(SpaceKind::GROUP) {
                 continue;
             }
@@ -336,7 +359,12 @@ impl ScopedRoomUseCases {
                 more = true;
                 break;
             }
-            entries.push(self.group_info(summary.room_id)?);
+            match self.group_info(summary.room_id) {
+                Ok(info) => entries.push(info),
+                Err(error) => {
+                    tracing::warn!(room = ?summary.room_id, ?error, "skipping unreadable group info")
+                }
+            }
         }
         let next = if more {
             entries.last().map(|entry| entry.room_id)
@@ -443,42 +471,82 @@ impl ScopedRoomUseCases {
         room: RoomId,
         target: AccountId,
         now_ms: u64,
-    ) -> Result<RoomOperationId, ScopedRoomError> {
+    ) -> Result<ScopedInviteTicket, ScopedRoomError> {
+        self.group_invite_with_closure(device, room, target, None, now_ms)
+    }
+    fn group_invite_with_closure(
+        &self,
+        device: &DeviceKeyBundle,
+        room: RoomId,
+        target: AccountId,
+        close: Option<RoomOperationId>,
+        now_ms: u64,
+    ) -> Result<ScopedInviteTicket, ScopedRoomError> {
         let owner = self.room_owner(room)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        let state = self.require_group(room)?;
-        self.require_new_member_capacity(&state, target)?;
-        let author = self.local_account_authority(room)?;
-        let mut nonce = [0; 32];
-        OsEntropy.fill(&mut nonce)?;
-        let action = RoomTargetInviteAction {
-            version: WireVersion::new(),
-            target_account_id: target,
-            invite_nonce: nonce,
-            expires_at_ms: hub_core::room_scoped_control::default_room_target_invite_expiry(now_ms)
+        let result = (|| {
+            let state = self.require_group(room)?;
+            self.require_new_member_capacity(&state, target)?;
+            let author = self.local_account_authority(room)?;
+            let mut nonce = [0; 32];
+            OsEntropy.fill(&mut nonce)?;
+            let action = RoomTargetInviteAction {
+                version: WireVersion::new(),
+                target_account_id: target,
+                invite_nonce: nonce,
+                expires_at_ms: hub_core::room_scoped_control::default_room_target_invite_expiry(
+                    now_ms,
+                )
                 .ok_or(ScopedRoomError::InviteExpiryOverflow)?,
-            ext: Default::default(),
-        };
-        let signed = governance::sign_group_request(
-            &self.app,
-            device,
-            authoring::space_scope(room),
-            &author,
-            &RoomScopedControlAction::target_invite_created(&action)?,
-            &[],
-            now_ms,
-        )?;
-        let id = signed.unsigned.operation_id;
-        let mut authorities = BTreeMap::new();
-        authorities.insert((room, author.account_id()), author);
-        self.commit_one(
-            room,
-            signed,
-            Vec::new(),
-            &authorities,
-            vec![StateInvalidationScope::Space { room_id: room }],
-        )?;
-        Ok(id)
+                ext: Default::default(),
+            };
+            let signed = governance::sign_group_request(
+                &self.app,
+                device,
+                authoring::space_scope(room),
+                &author,
+                &RoomScopedControlAction::target_invite_created(&action)?,
+                &[],
+                now_ms,
+            )?;
+            let mut batch = vec![signed.clone()];
+            if let Some(pending) = close {
+                let cancellation = RoomScopedControlAction::target_invite_cancelled(
+                    &hub_core::room_scoped_control::RoomTargetInviteCancellationAction {
+                        version: WireVersion::new(),
+                        invite_operation_id: pending,
+                        ext: Default::default(),
+                    },
+                )?;
+                batch.push(governance::sign(
+                    &self.app,
+                    device,
+                    authoring::space_scope(room),
+                    &author,
+                    &cancellation,
+                    &batch,
+                    now_ms,
+                )?);
+            }
+            let mut authorities = BTreeMap::new();
+            authorities.insert((room, author.account_id()), author);
+            self.commit_operations(
+                room,
+                batch,
+                Vec::new(),
+                &authorities,
+                vec![StateInvalidationScope::Space { room_id: room }],
+            )?;
+            Ok(ScopedInviteTicket {
+                room_id: room,
+                invite_operation: signed,
+                issuer_endpoint_hint: None,
+            })
+        })();
+        if result.is_err() {
+            governance::discard_authored(&self.app, room);
+        }
+        result
     }
     pub fn approve_group_invitation(
         &self,
@@ -497,7 +565,7 @@ impl ScopedRoomUseCases {
         let target = request.target.ok_or(ScopedRoomError::Rejected(
             ScopedRejectReason::InvalidPayload,
         ))?;
-        self.invite(device, room, target, now_ms)
+        self.group_invite_with_closure(device, room, target, Some(pending), now_ms)
     }
     pub fn update_group_info(
         &self,

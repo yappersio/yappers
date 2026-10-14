@@ -23,13 +23,15 @@ export interface GroupInfo {
   isAdmin: boolean;
   canInvite: boolean;
   canEditInfo: boolean;
+  everyoneInvites: boolean;
+  everyoneEdits: boolean;
   requiresApproval: boolean;
   history: "full" | "from_join";
   syncing: boolean;
   archived: boolean;
   updateRequired: boolean;
 }
-export interface GroupInvitation { accountId: string; operationId: string | null; pendingApproval: boolean; failed: boolean }
+export interface GroupInvitation { accountId: string; operationId: string | null; pendingApproval: boolean; linkText: string | null; failed: boolean }
 export interface CreatedGroup { genesisOperationId: string; group: GroupInfo; invitations: GroupInvitation[] }
 export interface GroupCall { groupId: string; voiceChannelId: string; participants: string[]; ringing: boolean; ringUntilMs: number | null; localJoined: boolean }
 export type GroupAdminAction = "leave" | "kick" | "ban" | "appoint_admin" | "remove_admin" | "transfer" | "delete";
@@ -49,7 +51,7 @@ export const setGroupCallAttention = (groupId: string, muted: boolean, dnd: bool
 
 export interface GroupApproval { operationId: string; issuer: string; target: string | null; requestedAtMs: number; kind: "invite" | "link" | "join" }
 export const groupApprovals = (groupId: string): Promise<GroupApproval[]> => invoke("scoped_group_approvals", { groupId });
-export const approveGroupRequest = (groupId: string, operationId: string, kind: Exclude<GroupApproval["kind"], "join">): Promise<{ operationId: string }> => invoke("scoped_approve_group_request", { groupId, operationId, kind });
+export const approveGroupRequest = (groupId: string, operationId: string, kind: Exclude<GroupApproval["kind"], "join">): Promise<{ operationId: string; linkText: string | null }> => invoke("scoped_approve_group_request", { groupId, operationId, kind });
 export const createGroupLink = (groupId: string, expiresInMs: number | null, maxUses: number | null, requiresApproval: boolean): Promise<{ linkOperationId: string; linkText: string | null; pendingApproval: boolean }> => invoke("scoped_create_group_link", { groupId, expiresInMs, maxUses, requiresApproval });
 
 export const denyGroupRequest = (groupId: string, operationId: string): Promise<{ operationId: string }> => invoke("scoped_deny_group_request", { groupId, operationId });

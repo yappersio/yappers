@@ -151,7 +151,7 @@ pub async fn scoped_approve_group_request(
     operation_id: String,
     kind: String,
     state: State<'_, DesktopState>,
-) -> Result<crate::state::ScopedOperationResponse, CommandError> {
+) -> Result<crate::state::GroupApprovalResultDto, CommandError> {
     state
         .scoped_approve_group_request(group_id, operation_id, kind)
         .await

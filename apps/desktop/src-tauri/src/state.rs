@@ -53,8 +53,8 @@ static NEXT_DESKTOP_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 mod groups;
 pub use groups::{
-    CreatedGroupDto, GroupActionDto, GroupApprovalDto, GroupCallDto, GroupInfoDto,
-    GroupInvitationDto, GroupLinkCreatedDto, GroupListPageDto,
+    CreatedGroupDto, GroupActionDto, GroupApprovalDto, GroupApprovalResultDto, GroupCallDto,
+    GroupInfoDto, GroupInvitationDto, GroupLinkCreatedDto, GroupListPageDto,
 };
 mod friendship;
 mod restore_runtime;
