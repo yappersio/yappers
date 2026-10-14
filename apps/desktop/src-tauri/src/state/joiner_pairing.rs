@@ -368,6 +368,10 @@ impl DesktopState {
             Err(PairingRecoveryError::AlreadyReady) => {
                 self.finish_recovery_already_ready(attempt_id).await
             }
+            Err(PairingRecoveryError::NetworkNotReady) => {
+                self.restore_after_start_failure(attempt_id).await;
+                Err(DesktopStateError::PairingNetworkNotReady)
+            }
             Err(_) => {
                 self.restore_after_start_failure(attempt_id).await;
                 Err(DesktopStateError::PairingRecovery)
