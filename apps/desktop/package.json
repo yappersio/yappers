@@ -10,6 +10,7 @@
     "dev:preview": "vite --configLoader runner --mode preview --host 127.0.0.1",
     "build": "tauri build",
     "build:local": "tauri build --no-sign",
+    "build:android-play": "node scripts/build-android-play.mjs",
     "build:macos-beta": "node -e \"process.env.APPLE_SIGNING_IDENTITY || (console.error('Set APPLE_SIGNING_IDENTITY to the Developer ID Application identity first.'), process.exit(1))\" && tauri build --config src-tauri/tauri.macos-beta.conf.json",
     "build:web": "tsc && vite build --configLoader runner",
     "check": "tsc --noEmit",
