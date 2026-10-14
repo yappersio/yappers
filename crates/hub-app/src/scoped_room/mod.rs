@@ -2984,6 +2984,21 @@ impl ScopedRoomUseCases {
     /// [`hub_crypto::channel_object::ChannelObjectCryptoError::PlaintextTooLarge`]
     /// object-ceiling check: the binding bound is now the payload's own,
     /// smaller text bound, not the object's.
+    /// The honest sender's refusals that need no writer lane -- the word filter's block and
+    /// newcomer probation -- for `text` sent at `now_ms`, so a send they refuse opens no lane
+    /// first. Authoring judges them again at the lane's time.
+    pub fn refuse_unsendable_text(
+        &self,
+        room_id: RoomId,
+        text: &str,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        let account_id = self.local_account_authority(room_id)?.account_id();
+        let state = governance::state(&self.app, room_id)?;
+        self.refuse_blocked_text(&state, text, now_ms)?;
+        self.refuse_newcomer_text(&state, account_id, text, now_ms)
+    }
+
     pub fn send_text(
         &self,
         device: &DeviceKeyBundle,
@@ -3058,6 +3073,7 @@ impl ScopedRoomUseCases {
         if let Some(receipt) = self.app.store().send_receipt(request.owner, request_id)? {
             return answered(receipt);
         }
+        self.refuse_unsendable_text(room_id, text, now_ms)?;
         self.ensure_writer_lane(device, room_id, channel_id, now_ms)?;
         let sent = match self.author_text(
             device,
@@ -3122,6 +3138,11 @@ impl ScopedRoomUseCases {
         // effect.
         let now_ms = self.lane_time(&context_state, writer, account_id, device, now_ms)?;
         self.refuse_paced_send(&context_state, channel_id, account_id, membership, now_ms)?;
+        // Test round 1, T34: an honest sender refuses what the word filter
+        // blocks, before anything is signed; 6e E3: and what newcomer
+        // probation forbids.
+        self.refuse_blocked_text(&context_state, text, now_ms)?;
+        self.refuse_newcomer_text(&context_state, account_id, text, now_ms)?;
         self.anchor_lane(
             device,
             &local_authority,
@@ -3135,11 +3156,6 @@ impl ScopedRoomUseCases {
             },
             now_ms,
         )?;
-        // Test round 1, T34: an honest sender refuses what the word filter
-        // blocks, before anything is signed; 6e E3: and what newcomer
-        // probation forbids.
-        self.refuse_blocked_text(&context_state, text, now_ms)?;
-        self.refuse_newcomer_text(&context_state, account_id, text, now_ms)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
             ScopedRoomError::NoChannelKeyEpoch {
                 room_id,
@@ -3347,6 +3363,10 @@ impl ScopedRoomUseCases {
         require_text_channel(&context_state, channel_id)?;
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
+        // Test round 1, T34: an edit is refused as a new message would be, before anything
+        // is signed.
+        self.refuse_blocked_text(&context_state, text, now_ms)?;
+        self.refuse_newcomer_text(&context_state, account_id, text, now_ms)?;
         self.anchor_lane(
             device,
             &local_authority,
@@ -3360,9 +3380,6 @@ impl ScopedRoomUseCases {
             },
             now_ms,
         )?;
-        // Test round 1, T34: an edit is refused as a new message would be.
-        self.refuse_blocked_text(&context_state, text, now_ms)?;
-        self.refuse_newcomer_text(&context_state, account_id, text, now_ms)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
             ScopedRoomError::NoChannelKeyEpoch {
                 room_id,
