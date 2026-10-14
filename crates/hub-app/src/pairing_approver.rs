@@ -6,7 +6,7 @@ use hub_core::pairing::PairingQrPayload;
 use hub_crypto::{CryptoError, OsEntropy};
 use hub_net::{
     DeviceCatalogHandler, EndpointMode, HubProtocol, HubRouter, HubRouterBuildError,
-    HubRouterBuilder, PairingClient, PairingClientError, PeerGovernanceHandler,
+    HubRouterBuilder, PairingClient, PairingClientError, PeerGovernanceHandler, RelayChoice,
 };
 
 use crate::{
@@ -29,12 +29,24 @@ impl PairingApproverServer {
         app: Arc<HubApp>,
         qr: &PairingQrPayload,
         mode: EndpointMode,
+        relays: &RelayChoice,
     ) -> Result<Self, PairingApproverError> {
         let node = app
             .unlock_local_device_platform_user()
             .await?
-            .bind(mode)
+            .bind_with_local_port(mode, relays, None)
             .await?;
+        if hub_net::wait_until_reachable(
+            node.endpoint(),
+            mode,
+            crate::pairing_joiner::pairing_relay_wait(mode),
+        )
+        .await
+        .is_err()
+        {
+            node.shutdown().await;
+            return Err(PairingApproverError::NetworkNotReady);
+        }
         let now_ms = wall_time_ms()?;
         let preparing_app = Arc::clone(&app);
         let preparing_identity = node.identity();
@@ -220,6 +232,8 @@ fn retryable_bootstrap_error(error: &PairingApprovalError) -> bool {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairingApproverError {
+    #[error("the network is not ready for pairing approval yet")]
+    NetworkNotReady,
     #[error("local account is not initialized")]
     AccountNotInitialized,
     #[error("system clock is unavailable")]

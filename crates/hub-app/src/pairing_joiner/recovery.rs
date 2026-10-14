@@ -11,7 +11,7 @@ use hub_crypto::{
 };
 use hub_net::{
     EndpointBindError, EndpointHintError, EndpointMode, IrohEndpoint, PairingRecoveryClient,
-    PairingRecoveryClientError, endpoint_addr_from_device_route,
+    PairingRecoveryClientError, RelayChoice, endpoint_addr_from_device_route,
 };
 use hub_store::{
     PairingBootstrapInstallOutcome, PairingBootstrapStage, PairingBootstrapStoreError, StoreError,
@@ -63,6 +63,7 @@ impl PendingPairingRecovery {
         app: Arc<HubApp>,
         mode: EndpointMode,
         expected_session_id: PairingSessionId,
+        relays: &RelayChoice,
     ) -> Result<Self, PairingRecoveryError> {
         let status = app
             .pairing_recovery_status()?
@@ -125,12 +126,20 @@ impl PendingPairingRecovery {
         }
         let (device, endpoint_secret) = vault.into_parts();
         let endpoint = hub_net::EndpointConfig::new(iroh_secret(&endpoint_secret), mode)
+            .relays(relays.clone())
             .bind()
             .await?;
         let endpoint_id = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
         if endpoint_id != paired.iroh_endpoint_id() {
             endpoint.close().await;
             return Err(PairingRecoveryError::IdentityMismatch);
+        }
+        if hub_net::wait_until_reachable(&endpoint, mode, super::pairing_relay_wait(mode))
+            .await
+            .is_err()
+        {
+            endpoint.close().await;
+            return Err(PairingRecoveryError::NetworkNotReady);
         }
         if let Err(error) = require_resumable_attempt(&app, session_id) {
             endpoint.close().await;
@@ -546,6 +555,8 @@ fn require_resumable_attempt(
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairingRecoveryError {
+    #[error("the network is not ready for pairing recovery yet")]
+    NetworkNotReady,
     #[error(transparent)]
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error("no quarantined paired identity is available")]

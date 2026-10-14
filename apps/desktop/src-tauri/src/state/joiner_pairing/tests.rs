@@ -15,6 +15,34 @@ use super::{DesktopState, JoinerPairingAction, JoinerPairingAttemptError, Starte
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[tokio::test]
+async fn pairing_start_reservations_capture_the_saved_custom_relays() {
+    for recovery in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let expected = if recovery {
+            Some(seed_attempt(directory.path(), 188, true, true, false).await)
+        } else {
+            None
+        };
+        let url = "https://relay.example.org/";
+        std::fs::write(
+            directory.path().join("relay-settings.json"),
+            serde_json::to_vec(&serde_json::json!({"choice": "custom", "urls": [url]})).unwrap(),
+        )
+        .unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let (attempt_id, _, relays) = match expected {
+            Some(session) => state.reserve_recovery_pairing_start(session).await.unwrap(),
+            None => state.reserve_fresh_pairing_start().await.unwrap(),
+        };
+        assert_eq!(
+            relays,
+            hub_net::RelayChoice::Custom(hub_net::CustomRelays::parse(&[url]).unwrap())
+        );
+        state.restore_after_start_failure(attempt_id).await;
+    }
+}
+
+#[tokio::test]
 #[ignore = "creates an owned encrypted fixture for the native pairing UI harness"]
 async fn write_native_orphan_fixture() {
     let directory = std::path::PathBuf::from(

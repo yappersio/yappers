@@ -95,8 +95,7 @@ impl UnlockedLocalDevice {
         Arc::new(device)
     }
 
-    /// Binds on the default relays, as every endpoint but the account
-    /// runtime's does (plan slice N1).
+    /// Binds on the default relays for callers without a saved relay choice.
     pub async fn bind(self, mode: EndpointMode) -> Result<LocalDeviceNode, LocalDeviceBindError> {
         self.bind_with_local_port(mode, &RelayChoice::Default, None)
             .await
@@ -113,7 +112,7 @@ impl UnlockedLocalDevice {
         self.bind_with_local_port(mode, relays, local_port).await
     }
 
-    async fn bind_with_local_port(
+    pub(crate) async fn bind_with_local_port(
         self,
         mode: EndpointMode,
         relays: &RelayChoice,
