@@ -1384,6 +1384,7 @@ impl Faults {
             space_msgs: Vec::new(),
             churn: Vec::new(),
             voice: Vec::new(),
+            moderation: Vec::new(),
         };
         (ledger, plan)
     }

@@ -21,9 +21,14 @@ use serde::Serialize;
 use crate::{
     config::Config,
     nonce,
-    orch::plan::{
-        self, EMOJIS, Plan, PlanChannel, PlanDm, PlanEdit, PlanPin, PlanReaction, PlanRemoval,
-        PlanRole, PlanSpace, PlanSpaceMsg, ROLE_PERMISSIONS, frac,
+    orch::{
+        moderation::plan::{
+            self as moderation, LATE_SPECS, PlanApproval, PlanProbeEdit, ProbeMaker, Spec, Timing,
+        },
+        plan::{
+            self, EMOJIS, Plan, PlanChannel, PlanDm, PlanEdit, PlanPin, PlanReaction, PlanRemoval,
+            PlanRole, PlanSpace, PlanSpaceMsg, ROLE_PERMISSIONS, frac,
+        },
     },
     prng::Rng,
 };
@@ -453,6 +458,7 @@ pub fn generate(config: &Config, plan: &mut Plan) -> ChaosPlan {
         reserved: BTreeSet::new(),
     };
     timeline.run(&chaos.episodes);
+    timeline.moderation_steps();
     let mut actions = timeline.actions;
     actions.sort_by_key(|action| action.at_ms);
     chaos.actions = actions;
@@ -485,7 +491,15 @@ impl<'a> Episodes<'a> {
             rng: Rng::stream(config.seed, "chaos-episodes"),
             episodes: Vec::new(),
             busy: BTreeMap::new(),
-            protected: BTreeMap::new(),
+            // A moderation step's Admin stays (`orch::moderation`).
+            protected: plan
+                .moderation
+                .iter()
+                .filter_map(|step| {
+                    let admin = step.admin.clone()?;
+                    Some((step.space.clone(), BTreeSet::from([admin])))
+                })
+                .collect(),
         };
         let counts = &config.chaos.episodes;
         for kind in KINDS {
@@ -1144,6 +1158,7 @@ impl Timeline<'_> {
             ("space_delete", weights.space_delete),
             ("space_react", weights.space_react),
             ("space_pin", weights.space_pin),
+            ("moderation", weights.moderation),
         ];
         let total: f64 = table.iter().map(|(_, weight)| weight.max(0.0)).sum();
         if total <= 0.0 {
@@ -1167,6 +1182,7 @@ impl Timeline<'_> {
                 "space_edit" => self.space_edit(&account, index, at, None),
                 "space_delete" => self.space_delete(&account, index, at, None),
                 "space_react" => self.space_react(&account, index, at, None),
+                "moderation" => self.moderation_random(&account, index, at),
                 _ => self.space_pin(&account, index, at, None),
             };
             if let Some(action) = done {
@@ -1864,6 +1880,319 @@ impl Timeline<'_> {
             &format!("{space_id} {key}"),
             at,
         ))
+    }
+}
+
+/// The moderation step in the chaos schedule (`orch::moderation`): its
+/// probes come from devices online at their time, as a random action family
+/// ([`Timeline::moderation_random`]) and as the catalog every run writes once
+/// ([`Timeline::moderation_steps`]); approvals from a moderator, edits from
+/// the author, each from a device online then.
+impl Timeline<'_> {
+    /// The latest a probe's approval or edit is planned.
+    fn moderation_end(&self) -> u64 {
+        frac(self.plan.activity_ms, 0.97)
+    }
+
+    /// The moderation steps whose Space `account` writes probes in at `at`:
+    /// after the rule, before the probes end, as a member that stays.
+    fn moderated_for(&self, account: &str, at: u64) -> Vec<usize> {
+        let to = frac(
+            self.plan.activity_ms,
+            self.config.moderation.probes_to_share,
+        );
+        self.plan
+            .moderation
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| at >= step.rule_at_ms + 10_000 && at <= to)
+            .filter(|(_, step)| {
+                self.plan
+                    .spaces
+                    .iter()
+                    .find(|space| space.id == step.space)
+                    .is_some_and(|space| {
+                        member_at(space, account, at)
+                            && (space.owner == account
+                                || stable_members(space).iter().any(|member| member == account))
+                    })
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// A probe of the random family from `account`'s device `index`.
+    fn moderation_random(&mut self, account: &str, index: u32, at: u64) -> Option<PlannedAction> {
+        let steps = self.moderated_for(account, at);
+        let step = *self.rng.pick(&steps)?;
+        let spec = moderation::random_spec(&mut self.rng);
+        self.moderation_probe(step, &spec, account, index, at, true)
+    }
+
+    /// Writes a probe of `spec` into step `step` with its approval (by a
+    /// moderator with a device online then) and edit (from the author's
+    /// device online then) when `spec` asks and they can be had; answers the
+    /// probe's action, the followups' go straight to the actions.
+    fn moderation_probe(
+        &mut self,
+        step: usize,
+        spec: &Spec,
+        account: &str,
+        index: u32,
+        at: u64,
+        random: bool,
+    ) -> Option<PlannedAction> {
+        let space_id = self.plan.moderation.get(step)?.space.clone();
+        let channels = self
+            .plan
+            .spaces
+            .iter()
+            .find(|space| space.id == space_id)?
+            .text_channel_count();
+        let channel = u32::try_from(self.rng.index(channels)).unwrap_or(0);
+        let existing = self
+            .plan
+            .moderation
+            .iter()
+            .map(|step| step.probes.len())
+            .sum();
+        let mut maker = ProbeMaker::new(self.config.seed, existing);
+        let mut probe = maker.make(spec, account, index, channel, at, &mut self.rng);
+        probe.random = random;
+        let target = format!("{space_id} {}", probe.key);
+        let end = self.moderation_end();
+        if spec.approve {
+            let approve_at = at + self.rng.range(20_000, 60_000);
+            let options: Vec<(String, u32)> = self.plan.moderation[step]
+                .moderators()
+                .into_iter()
+                .flat_map(|moderator| {
+                    self.world
+                        .online(&moderator, approve_at)
+                        .into_iter()
+                        .map(move |device| (moderator.clone(), device))
+                })
+                .collect();
+            if approve_at <= end
+                && let Some((by, device)) = self.rng.pick(&options).cloned()
+            {
+                self.actions.push(self.action(
+                    "moderation_approve",
+                    &by,
+                    device,
+                    &target,
+                    approve_at,
+                ));
+                probe.approve = Some(PlanApproval {
+                    by,
+                    device_pref: device,
+                    at_ms: approve_at,
+                });
+            }
+        }
+        if let Some(kind) = spec.edit {
+            let after = probe.approve.as_ref().map_or(at, |approve| approve.at_ms);
+            let edit_at = after + self.rng.range(15_000, 40_000);
+            let online = self.world.online(account, edit_at);
+            if edit_at <= end
+                && let Some(device) = self.rng.pick(&online).copied()
+            {
+                self.actions.push(self.action(
+                    "moderation_edit",
+                    account,
+                    device,
+                    &target,
+                    edit_at,
+                ));
+                probe.edit = Some(PlanProbeEdit {
+                    kind: kind.to_owned(),
+                    device_pref: device,
+                    at_ms: edit_at,
+                    segments: moderation::edit_segments(kind, &mut self.rng),
+                });
+            }
+        }
+        self.plan.moderation[step].probes.push(probe);
+        Some(self.action("moderation_probe", account, index, &target, at))
+    }
+
+    /// Every step's catalog at random times in its range, from writers
+    /// online then (a hold kind from a plain member when one is), every
+    /// third from a relay-only device and every third from a sibling device
+    /// where one is online; before that, the rule's writes, each moved to
+    /// when its writer (or the other moderator) has a device online.
+    fn moderation_steps(&mut self) {
+        let window = self.plan.activity_ms;
+        let skew = moderation::hub_skew_ms();
+        let settings = self.config.moderation.clone();
+        for step in 0..self.plan.moderation.len() {
+            self.moderation_writes(step);
+            let (rule_at, late_mask_at, late_hold_at, space_id) = {
+                let planned = &self.plan.moderation[step];
+                (
+                    planned.rule_at_ms,
+                    planned
+                        .changes
+                        .first()
+                        .map_or(window, |change| change.at_ms),
+                    planned.changes.get(1).map_or(window, |change| change.at_ms),
+                    planned.space.clone(),
+                )
+            };
+            let from = frac(window, settings.probes_from_share).max(rule_at + 10_000);
+            let to = frac(window, settings.probes_to_share);
+            let mut specs: Vec<(Spec, u64, u64)> = moderation::CATALOG
+                .iter()
+                .map(|spec| (*spec, from, to))
+                .collect();
+            for (spec, timing) in LATE_SPECS {
+                let (lo, hi) = match timing {
+                    Timing::PreRule => (rule_at * 2 / 3, rule_at * 2 / 3),
+                    Timing::BeforeLateMask => (from, late_mask_at.saturating_sub(30_000)),
+                    Timing::LateHoldEarly => (from, late_hold_at.saturating_sub(skew + 60_000)),
+                    Timing::LateHoldBefore => (
+                        late_hold_at.saturating_sub(120_000),
+                        late_hold_at.saturating_sub(20_000),
+                    ),
+                    Timing::LateHoldAfter => (late_hold_at + 20_000, late_hold_at + 120_000),
+                };
+                if hi < lo || (timing != Timing::PreRule && lo < rule_at) {
+                    continue;
+                }
+                specs.push((spec, lo, hi));
+            }
+            let Some(space) = self
+                .plan
+                .spaces
+                .iter()
+                .find(|space| space.id == space_id)
+                .cloned()
+            else {
+                continue;
+            };
+            let moderators = self.plan.moderation[step].moderators();
+            let writers: Vec<String> = std::iter::once(space.owner.clone())
+                .chain(stable_members(&space))
+                .collect();
+            for (turn, (spec, lo, hi)) in specs.into_iter().enumerate() {
+                for _ in 0..30 {
+                    let at = self.rng.range(lo, hi);
+                    let online: Vec<&String> = writers
+                        .iter()
+                        .filter(|writer| member_at(&space, writer, at))
+                        .filter(|writer| !self.world.online(writer, at).is_empty())
+                        .collect();
+                    let plain: Vec<&String> = online
+                        .iter()
+                        .copied()
+                        .filter(|writer| !moderators.contains(writer))
+                        .collect();
+                    let holds = matches!(spec.kind, "hold" | "late_hold" | "pre_rule");
+                    let pool = if holds && !plain.is_empty() {
+                        plain
+                    } else {
+                        online
+                    };
+                    let devices: Vec<(String, u32)> = pool
+                        .iter()
+                        .flat_map(|writer| {
+                            self.world
+                                .online(writer, at)
+                                .into_iter()
+                                .map(|index| ((*writer).clone(), index))
+                        })
+                        .collect();
+                    let preferred: Vec<(String, u32)> = devices
+                        .iter()
+                        .filter(|(writer, index)| match turn % 3 {
+                            0 => self.endpoint_mode(writer, *index) == Some("relay_only"),
+                            1 => *index > 0,
+                            _ => true,
+                        })
+                        .cloned()
+                        .collect();
+                    let choice = self
+                        .rng
+                        .pick(if preferred.is_empty() {
+                            &devices
+                        } else {
+                            &preferred
+                        })
+                        .cloned();
+                    let Some((writer, index)) = choice else {
+                        continue;
+                    };
+                    if let Some(action) =
+                        self.moderation_probe(step, &spec, &writer, index, at, false)
+                    {
+                        self.actions.push(action);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    /// The transport device `index` of `account` runs.
+    fn endpoint_mode(&self, account: &str, index: u32) -> Option<&str> {
+        let device = self.world.devices(account).get(index as usize)?;
+        self.plan
+            .devices
+            .iter()
+            .find(|candidate| candidate.id == *device)
+            .and_then(|candidate| candidate.endpoint_mode.as_deref())
+    }
+
+    /// The Admin's appointment, the rule and its changes as actions; a
+    /// change whose writer has no device online at its time goes to the
+    /// other moderator, else 20 s later until one has.
+    fn moderation_writes(&mut self, step: usize) {
+        let planned = self.plan.moderation[step].clone();
+        let target = planned.space.clone();
+        if let Some(admin) = &planned.admin {
+            self.actions.push(PlannedAction {
+                at_ms: planned.admin_at_ms,
+                kind: "moderation_admin".to_owned(),
+                account: planned.owner.clone(),
+                device: String::new(),
+                target: format!("{target} {admin}"),
+                episode: None,
+            });
+        }
+        self.actions.push(PlannedAction {
+            at_ms: planned.rule_at_ms,
+            kind: "moderation_rule".to_owned(),
+            account: planned.setter.clone(),
+            device: String::new(),
+            target: target.clone(),
+            episode: None,
+        });
+        let moderators = planned.moderators();
+        for (index, change) in planned.changes.iter().enumerate() {
+            let mut at = change.at_ms;
+            let mut by = change.by.clone();
+            for _ in 0..60 {
+                if let Some(online) = std::iter::once(change.by.clone())
+                    .chain(moderators.iter().cloned())
+                    .find(|moderator| !self.world.online(moderator, at).is_empty())
+                {
+                    by = online;
+                    break;
+                }
+                at += 20_000;
+            }
+            let moved = &mut self.plan.moderation[step].changes[index];
+            moved.at_ms = at;
+            moved.by.clone_from(&by);
+            self.actions.push(PlannedAction {
+                at_ms: at,
+                kind: format!("moderation_{}", change.kind),
+                account: by,
+                device: String::new(),
+                target: target.clone(),
+                episode: None,
+            });
+        }
     }
 }
 
