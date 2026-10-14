@@ -1,4 +1,5 @@
 import { safeCommandErrorCode } from "../bridge/commandErrors";
+import { contextualErrorCopy } from "./commandErrorContexts";
 import type { Locale } from "./locale";
 
 // One explicit IPC-code → EN/TR contract. Keep the rows together so a backend code cannot
@@ -160,6 +161,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["mailbox_unreachable mailbox_test_unreachable account_restore_mailbox_unavailable", "The mailbox cannot be reached. Check its address and connection, then retry.", "Posta kutusuna ulaşılamıyor. Adresini ve bağlantısını kontrol edip yeniden deneyin."],
   ["mailbox_not_a_mailbox mailbox_test_not_a_mailbox", "That server is not a usable mailbox. Choose a mailbox server.", "Bu sunucu kullanılabilir bir posta kutusu değil. Bir posta kutusu sunucusu seçin."],
   ["relay_test_unreachable", "The relay did not answer. Check its address and connection, then retry.", "Aktarıcı yanıt vermedi. Adresini ve bağlantısını kontrol edip yeniden deneyin."],
+  ["server_link_relay_unreachable", "The server relay did not answer. Check the address and connection, then try again.", "Sunucu aktarıcısı yanıt vermedi. Adresi ve bağlantıyı kontrol edip yeniden deneyin."],
   ["server_link_empty", "The server link is empty. Paste the complete link from the server owner.", "Sunucu bağlantısı boş. Sunucu sahibinden tam bağlantıyı yapıştırın."],
   ["server_link_too_long", "That server link is too long. Ask the server owner for a new link.", "Bu sunucu bağlantısı çok uzun. Sunucu sahibinden yeni bir bağlantı isteyin."],
   ["server_link_malformed", "That server link is invalid. Copy the complete link from the server owner.", "Bu sunucu bağlantısı geçersiz. Sunucu sahibinden tam bağlantıyı kopyalayın."],
@@ -297,23 +299,18 @@ export function presentCommandError(locale: Locale, rawCode: unknown): CommandEr
 }
 
 /** Catalog adapters include the selectable detail even in inline/field-only error surfaces. */
-export function commandErrorMessage(locale: Locale, code: unknown): string {
-  return errorText(locale, presentCommandError(locale, code));
+export function commandErrorMessage(locale: Locale, code: unknown, context?: string, date?: string | null): string {
+  const safeCode = safeCommandErrorCode(code);
+  const contextual = context === undefined ? null : contextualErrorCopy(locale, context, safeCode, date);
+  return contextual ?? errorText(locale, presentCommandError(locale, safeCode));
 }
 
 // These successful diagnostic responses carry low-level failure families, not a diagnosis or
-// recovery action. Their open string vocabulary includes bare words such as "connect" and
-// "store". Keep that original safe detail code; never expose it as the message or interpret it
-// as a same-named command failure. This also covers lastCatalogFailure in copied diagnostics.
+// recovery action. Diagnostics deliberately retains these raw fields (including bare words
+// such as "connect" and "store"); do not interpret them as same-named command failures.
 export const unclassifiedDiagnosticFields = [
   "get_network_diagnostic.networkFailure",
   "get_account_sync_diagnostic.report.lastPeerGovernanceFailure",
   "get_account_sync_diagnostic.report.lastDeviceSyncFailure",
   "get_account_sync_diagnostic.report.lastCatalogFailure",
 ] as const;
-
-export function diagnosticErrorMessage(locale: Locale, value: unknown): string {
-  const code = typeof value === "string" && value.length <= 128 && /^[a-z][a-z0-9_]*$/.test(value)
-    ? value : "backend_unavailable";
-  return errorText(locale, unknownError(locale, code));
-}

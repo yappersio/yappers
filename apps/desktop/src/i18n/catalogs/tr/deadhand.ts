@@ -208,5 +208,5 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
     }
   },
 
-  refusal: (code: string): string => commandErrorMessage("tr", code),
+  refusal: (code: string): string => commandErrorMessage("tr", code, "deadhand.refusal"),
 };

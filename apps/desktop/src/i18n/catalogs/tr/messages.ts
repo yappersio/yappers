@@ -210,7 +210,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   deleteCanvasFailed: (
     code: "ui_layout_write_failed" | "ui_layout_delete_unavailable",
   ) =>
-    commandErrorMessage("tr", code),
+    commandErrorMessage("tr", code, "messages.deleteCanvasFailed"),
 
   // The classic view.
   choosePerson: "Konuşacak birini seç",
@@ -231,12 +231,12 @@ export const messagesMessages: MessageCatalog["messages"] = {
   loadingOlder: "Eski mesajlar yükleniyor…",
   retryOlder: "Yeniden dene",
   olderFailed: (code: string) =>
-    commandErrorMessage("tr", code),
+    commandErrorMessage("tr", code, "messages.olderFailed"),
   historyFailedTitle: "Bu konuşma yüklenemedi",
   historyFailed: (code: string) =>
-    commandErrorMessage("tr", code),
+    commandErrorMessage("tr", code, "messages.historyFailed"),
   historyRefreshFailed: (code: string) =>
-    commandErrorMessage("tr", code),
+    commandErrorMessage("tr", code, "messages.historyRefreshFailed"),
   retryHistory: "Yeniden dene",
   historySyncing: (percent: string) => `Geçmiş diğer cihazlarından eşitleniyor… ${percent}`,
   today: "Bugün",
@@ -261,11 +261,11 @@ export const messagesMessages: MessageCatalog["messages"] = {
   deleteMessageTitle: "Bu mesaj silinsin mi?",
   deleteMessageDetail:
     "Herkesin cihazına silme ulaştıkça kaldırılır. Değiştirilmiş bir uygulama kopyasını saklayabilir.",
-  changeError: (code: string) => commandErrorMessage("tr", code),
+  changeError: (code: string) => commandErrorMessage("tr", code, "messages.changeError"),
 
   reactionFailed: "Tepki değiştirilemedi",
   reactionQueued: "Tepki sıraya alındı",
-  reactionError: (code: string) => commandErrorMessage("tr", code),
+  reactionError: (code: string) => commandErrorMessage("tr", code, "messages.reactionError"),
 
   // Composer.
   composerPlaceholder: (name: string) => `${name} kişisine mesaj`,
@@ -283,7 +283,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   sent: "Gönderildi",
   retrySend: "Tekrar gönder",
   discardMessage: "Vazgeç",
-  sendFailed: (code: string) => commandErrorMessage("tr", code),
+  sendFailed: (code: string) => commandErrorMessage("tr", code, "messages.sendFailed"),
 
   // Delivery (design-system 6.48: never "read"; DM-7: one label per real state).
   deliveryTickLabel: (
@@ -400,5 +400,5 @@ export const messagesMessages: MessageCatalog["messages"] = {
   blockDetail:
     "Artık sana mesaj gönderemez ve profil değişikliklerini göremez. Engeli daha sonra Kişiler'den kaldırabilirsin.",
   controlFailed: (code: string) =>
-    commandErrorMessage("tr", code),
+    commandErrorMessage("tr", code, "messages.controlFailed"),
 };

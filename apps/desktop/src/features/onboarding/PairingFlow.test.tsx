@@ -31,7 +31,8 @@ describe("interrupted pairing", () => {
       expect(buttons(html)).toHaveLength(1);
       expect(html).toContain('data-variant="danger"');
       expect(html).toContain(discard_started ? "Retry cleanup" : "Discard pairing");
-      expect(html).toContain("Diagnostic code: interrupted");
+      expect(html).toContain("Pairing was interrupted");
+      expect(html).not.toContain("Diagnostic code: interrupted");
       expect(html).not.toContain('data-scope="pairing-motif"');
       expect(html).not.toContain("Resume");
     });

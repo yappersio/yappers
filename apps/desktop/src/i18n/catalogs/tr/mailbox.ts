@@ -44,7 +44,7 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   test: "Dene",
   testing: "Deneniyor...",
   answered: (time: string) => `Posta kutusu ${time} ms içinde yanıt verdi.`,
-  testFailed: (error: MailboxTestError, code?: string): string => commandErrorMessage("tr", code ?? "mailbox_test_" + error),
+  testFailed: (error: MailboxTestError, code?: string): string => commandErrorMessage("tr", code ?? "mailbox_test_" + error, "mailbox.testFailed"),
   checking: "Posta kutusunun yanıt verdiği denetleniyor...",
   apply: "Uygula",
   applied: "Posta kutusu ayarları uygulandı.",
@@ -79,5 +79,5 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   graceEnds: (date: string) =>
     `Önceki posta kutun ${date} tarihine kadar denetlenmeye devam ediyor.`,
   loadError: "Posta kutusu ayarları yüklenemedi.",
-  refusal: (code: string, graceEnds: string | null): string => commandErrorMessage("tr", code),
+  refusal: (code: string, graceEnds: string | null): string => commandErrorMessage("tr", code, "mailbox.refusal", graceEnds),
 };

@@ -2,7 +2,6 @@ import { useEffect } from "react";
 
 import type { PresenceSettings } from "../../bridge/scopedPresenceBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { commandErrorMessage } from "../../i18n/commandErrors";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
@@ -26,8 +25,6 @@ export function SettingsPresenceGroup() {
   const settings = usePresenceSettings((state) => state.settings);
   const pending = usePresenceSettings((state) => state.pending);
   const saveFailure = usePresenceSettings((state) => state.saveFailure);
-  const errorCode = usePresenceSettings((state) => state.errorCode);
-  const saveErrorCode = usePresenceSettings((state) => state.saveErrorCode);
   useEffect(() => {
     void presenceSettingsStore.getState().load();
   }, []);
@@ -37,8 +34,6 @@ export function SettingsPresenceGroup() {
       settings={settings}
       pending={pending}
       saveFailure={saveFailure}
-      errorCode={errorCode}
-      saveErrorCode={saveErrorCode}
       onChange={(patch) => presenceSettingsStore.getState().update(patch)}
       onRetry={() => void presenceSettingsStore.getState().load()}
     />
@@ -56,8 +51,6 @@ export function PresenceSettingsView({
   settings,
   pending,
   saveFailure,
-  errorCode,
-  saveErrorCode,
   onChange,
   onRetry,
 }: {
@@ -65,12 +58,10 @@ export function PresenceSettingsView({
   settings: PresenceSettings | null;
   pending: PresenceSettings | null;
   saveFailure: PresenceSaveFailure | null;
-  errorCode?: string | null;
-  saveErrorCode?: string | null;
   onChange(patch: Partial<PresenceSettings>): void;
   onRetry(): void;
 }) {
-  const { messages, locale } = useI18n();
+  const { messages } = useI18n();
   const text = messages.presence.settings;
   const shown = pending ?? settings;
   const saving = (field: keyof PresenceSettings) =>
@@ -89,7 +80,7 @@ export function PresenceSettingsView({
         )}
         {shown === null && phase === "error" && (
           <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
-            <span data-selectable="">{commandErrorMessage(locale, errorCode)}</span>
+            <strong>{text.loadFailedTitle}</strong> {text.loadFailed}
             <HubButton variant="secondary" size="sm" onClick={onRetry}>
               {messages.common.retry}
             </HubButton>
@@ -119,7 +110,7 @@ export function PresenceSettingsView({
           tone={saveFailure === "applied" ? "warning" : "error"}
           icon={<AlertIcon aria-hidden="true" size={17} />}
         >
-          <span data-selectable="">{commandErrorMessage(locale, saveErrorCode)}</span>{" "}
+          <strong>{text.saveFailedTitle}</strong>{" "}
           {saveFailure === "applied"
             ? text.saveFailedApplied
             : saveFailure === "unchanged"

@@ -241,7 +241,7 @@ export const scopedSpacesMessages = {
   newMemberWaitLabel: "New member wait",
   newMemberWaitHint: "How long new members wait before posting.",
   newMemberWaitChoice: (minutes: number) => (minutes === 0 ? "Off" : `${minutes} minutes`),
-  settingSaveFailed: (reason: string) => reason,
+  settingSaveFailed: (reason: string) => reason.includes("Detail code:") || reason.includes("Ayrıntı kodu:") ? reason : `Not saved. ${reason}`,
   waitTime: (minutes: number, seconds: number) =>
     minutes > 0 ? `${minutes}m ${String(seconds).padStart(2, "0")}s` : `${seconds}s`,
   composerTooFast: (wait: string) => `You are sending messages too fast. Wait ${wait}.`,
@@ -624,7 +624,7 @@ export const scopedSpacesMessages = {
   messageSentDescription: "On this device; no device of another person holds it yet",
   messageDeliveredDescription: "Delivered to a device of another person",
   counter: (value: string, max: string) => `${value} / ${max}`,
-  sendFailed: (reason: string) => reason,
+  sendFailed: (reason: string) => reason.includes("Detail code:") || reason.includes("Ayrıntı kodu:") ? reason : `Couldn't send. ${reason}`,
   sent: "Sent",
   // A message the send queue still holds (MC3 finding F2).
   messageQueued: "Waiting to send",
@@ -668,5 +668,5 @@ export const scopedSpacesMessages = {
   composerE2eeTooltip: "Messages are end-to-end encrypted and stored on your devices first",
   composerE2eeBandDetail: "delivered peer to peer",
 
-  errorMessage: (code: string | null): string => commandErrorMessage("en", code),
+  errorMessage: (code: string | null): string => commandErrorMessage("en", code, "scopedSpaces.errorMessage"),
 } as const;

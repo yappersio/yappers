@@ -24,7 +24,7 @@ export const recoveryMessages = {
   freshStartConfirm: "Move and restart",
   freshStartWord: "start fresh",
   freshStartTypePrompt: (word: string) => `Type ${word} to continue.`,
-  freshStartFailed: (code: string): string => commandErrorMessage("en", code),
+  freshStartFailed: (code: string): string => commandErrorMessage("en", code, "recovery.freshStartFailed"),
   accountRequired: "This device needs recovery",
   accountDetail: "Yappers cannot authorize normal account actions from this device\u2019s current state.",
   normalActionsBlocked:
@@ -33,7 +33,7 @@ export const recoveryMessages = {
   refreshFailed: "The account state could not be refreshed.",
   restoreAddBackup: "Add backup file",
   restoreBackupAdded: "Backup file added. Finish the import in Settings, Privacy once the restore is done.",
-  restoreBackupFailed: (code: string) => commandErrorMessage("en", code),
+  restoreBackupFailed: (code: string) => commandErrorMessage("en", code, "recovery.restoreBackupFailed"),
   restoreBackupNewestDefault: "The newest verified backup is selected by default. An older file needs your confirmation.",
   restoreBackupNewestKept: "The newest verified backup was kept for this restore.",
   restoreBackupOlderTitle: "Use this older backup file?",
@@ -53,10 +53,10 @@ export const recoveryMessages = {
   startOverTitle: "Start the restore over?",
   startOverDetail:
     "This device forgets the recovery words you entered. Nothing changes on your account.",
-  startOverFailed: (code: string): string => commandErrorMessage("en", code),
+  startOverFailed: (code: string): string => commandErrorMessage("en", code, "recovery.startOverFailed"),
   mailboxRecoveryRetrying: "Mailbox recovery incomplete, retrying",
   mailboxRecoveryIncomplete: "Mailbox recovery incomplete",
-  restoreReason: (reason: string | null): string => commandErrorMessage("en", reason === null ? "account_restore_pending" : "account_restore_" + reason),
+  restoreReason: (reason: string | null): string => commandErrorMessage("en", reason === null ? "account_restore_pending" : "account_restore_" + reason, "recovery.restoreReason"),
   // The recovery words' Copy and Save (test round 1, J).
   wordsCopy: "Copy",
   wordsCopyLabel: "Copy the recovery words",
@@ -67,7 +67,7 @@ export const recoveryMessages = {
     "Copied. The words leave your clipboard after 60 seconds, if nothing else was copied since. A clipboard history tool may still keep a copy.",
   wordsCopyFailed: "Couldn't copy the words. Select them and copy them yourself.",
   wordsSaved: (destination: string) => `Saved to ${destination}. Keep the file offline.`,
-  wordsSaveFailed: (code: string): string => commandErrorMessage("en", code),
+  wordsSaveFailed: (code: string): string => commandErrorMessage("en", code, "recovery.wordsSaveFailed"),
   wordsFileHeader:
     "Yappers recovery words. Keep this file safe and never share it: anyone who has these words can take over your account.",
 } as const;

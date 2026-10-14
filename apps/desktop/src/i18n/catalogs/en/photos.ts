@@ -73,7 +73,7 @@ export const photosMessages = {
   profileBusy: "Your profile is being saved. Change the photo again in a moment.",
 
   // What a failed save of the profile photo says: the backend's `update_profile` codes.
-  saveError: (code: string | null): string => commandErrorMessage("en", code),
+  saveError: (code: string | null): string => commandErrorMessage("en", code, "photos.saveError"),
 
   // The Space icon editor.
   spaceHint: "Everyone in the Space sees it. Choose any picture; it is cropped square.",

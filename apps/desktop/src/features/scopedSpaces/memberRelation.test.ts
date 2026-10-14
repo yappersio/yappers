@@ -82,7 +82,7 @@ describe("blocking a Space member", () => {
     vi.mocked(blockContact).mockRejectedValue({ code: "friend_network_unavailable" });
     await expect(runBlockMember(YUKI, vi.fn(), TEXT)).resolves.toEqual({
       ok: false,
-      message: "The connection is not ready. Check your connection and try again.",
+      message: "Connection is not ready.",
     });
   });
 
@@ -90,7 +90,7 @@ describe("blocking a Space member", () => {
     vi.mocked(blockContact).mockRejectedValue({ code: "friend_decision_failed" });
     await expect(runBlockMember(YUKI, vi.fn(), TEXT)).resolves.toEqual({
       ok: false,
-      message: "Could not complete this action. Try again; if it persists, report the detail code. Detail code: friend_decision_failed",
+      message: TEXT.error("friend_decision_failed"),
     });
   });
 
@@ -114,7 +114,7 @@ describe("Add friend from the member list (plan slice FF1)", () => {
     vi.mocked(requestFriendFromSpace).mockRejectedValue({ code: "member_friend_code_unavailable" });
     const errorCode = await runMemberFriendRequest(SPACE_ID, YUKI, "Ayla", vi.fn());
     expect(errorCode).toBe("member_friend_code_unavailable");
-    expect(TEXT.error(errorCode ?? "")).toBe("They cannot receive a friend request here. Ask them to share a friend code.");
+    expect(TEXT.error(errorCode ?? "")).toBe("They can't get a friend request from here right now.");
   });
 
   it("asks for a profile first instead of sending without the reader's name", async () => {

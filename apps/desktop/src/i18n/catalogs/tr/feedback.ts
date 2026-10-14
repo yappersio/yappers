@@ -3,7 +3,7 @@ import type { MessageCatalog } from "../../types";
 
 export function platformVaultErrorMessage(code: string): string | null {
   return code === "platform_vault_unavailable" || code === "platform_vault_access_failed"
-    ? commandErrorMessage("tr", code) : null;
+    ? commandErrorMessage("tr", code, "feedback.platformVaultErrorMessage") : null;
 }
 
 export const feedbackMessages: MessageCatalog["feedback"] = {

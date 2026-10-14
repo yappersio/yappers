@@ -181,6 +181,6 @@ export const onboardingMessages = {
         return "Pairing could not be completed";
     }
   },
-  failureDetail: (reason: PairingFailure): string => commandErrorMessage("en", "pairing_" + reason),
-  error: (code: string): string => commandErrorMessage("en", code),
+  failureDetail: (reason: PairingFailure): string => commandErrorMessage("en", "pairing_" + reason, "onboarding.failureDetail"),
+  error: (code: string): string => commandErrorMessage("en", code, "onboarding.error"),
 } as const;

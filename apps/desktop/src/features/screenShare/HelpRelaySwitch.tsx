@@ -46,7 +46,7 @@ export function HelpRelaySwitchView({
         <p data-scope="help-relay" data-part="failed" role="alert"
           className="hub-has-scope hub-scope-help-relay hub-has-part hub-part-failed"
         >
-          {text.watchFailure(state.errorCode??"screen_share_settings_unavailable")}
+          {text.helpRelayFailed}
         </p>
       )}
     </div>

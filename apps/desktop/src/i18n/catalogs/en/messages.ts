@@ -190,7 +190,7 @@ export const messagesMessages = {
   deleteCanvasFailed: (
     code: "ui_layout_write_failed" | "ui_layout_delete_unavailable",
   ) =>
-    commandErrorMessage("en", code),
+    commandErrorMessage("en", code, "messages.deleteCanvasFailed"),
 
   // The classic view.
   choosePerson: "Pick someone to talk to",
@@ -212,12 +212,12 @@ export const messagesMessages = {
   loadingOlder: "Loading older messages…",
   retryOlder: "Try again",
   olderFailed: (code: string) =>
-    commandErrorMessage("en", code),
+    commandErrorMessage("en", code, "messages.olderFailed"),
   historyFailedTitle: "This conversation didn't load",
   historyFailed: (code: string) =>
-    commandErrorMessage("en", code),
+    commandErrorMessage("en", code, "messages.historyFailed"),
   historyRefreshFailed: (code: string) =>
-    commandErrorMessage("en", code),
+    commandErrorMessage("en", code, "messages.historyRefreshFailed"),
   retryHistory: "Try again",
   historySyncing: (percent: string) => `Syncing history from your other devices… ${percent}`,
   today: "Today",
@@ -247,11 +247,11 @@ export const messagesMessages = {
   deleteMessageTitle: "Delete this message?",
   deleteMessageDetail:
     "It's removed for everyone as their devices receive the deletion. A modified app could keep a copy.",
-  changeError: (code: string) => commandErrorMessage("en", code),
+  changeError: (code: string) => commandErrorMessage("en", code, "messages.changeError"),
 
   reactionFailed: "Couldn't change the reaction",
   reactionQueued: "Reaction queued",
-  reactionError: (code: string) => commandErrorMessage("en", code),
+  reactionError: (code: string) => commandErrorMessage("en", code, "messages.reactionError"),
 
   // Composer.
   composerPlaceholder: (name: string) => `Message ${name}`,
@@ -271,7 +271,7 @@ export const messagesMessages = {
   sent: "Sent",
   retrySend: "Send again",
   discardMessage: "Discard",
-  sendFailed: (code: string) => commandErrorMessage("en", code),
+  sendFailed: (code: string) => commandErrorMessage("en", code, "messages.sendFailed"),
 
   // Delivery (design-system 6.48: never "read"; DM-7: one label per real state).
   deliveryTickLabel: (
@@ -388,5 +388,5 @@ export const messagesMessages = {
   blockDetail:
     "They can no longer message you or see your profile changes. You can unblock them later in People.",
   controlFailed: (code: string) =>
-    commandErrorMessage("en", code),
+    commandErrorMessage("en", code, "messages.controlFailed"),
 } as const;

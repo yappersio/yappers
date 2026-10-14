@@ -71,7 +71,7 @@ export const photosMessages: MessageCatalog["photos"] = {
   profileBusy: "Profilin kaydediliyor. Birazdan fotoğrafı yeniden değiştir.",
 
   // What a failed save of the profile photo says: the backend's `update_profile` codes.
-  saveError: (code: string | null): string => commandErrorMessage("tr", code),
+  saveError: (code: string | null): string => commandErrorMessage("tr", code, "photos.saveError"),
 
   // The Space icon editor.
   spaceHint: "Space'teki herkes görür. İstediğin resmi seç; kare kırpılır.",

@@ -149,5 +149,5 @@ export const callsMessages: MessageCatalog["calls"] = {
   notificationTitleHidden: "Gelen arama",
   notificationBody: "Yanıtlamak veya reddetmek için Yappers'ı aç.",
 
-  errorMessage: (code: string): string => commandErrorMessage("tr", code),
+  errorMessage: (code: string): string => commandErrorMessage("tr", code, "calls.errorMessage"),
 };

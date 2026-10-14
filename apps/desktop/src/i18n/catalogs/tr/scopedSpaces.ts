@@ -220,7 +220,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   newMemberWaitLabel: "Yeni üye beklemesi",
   newMemberWaitHint: "Yeni üyelerin yazmadan önce ne kadar bekleyeceği.",
   newMemberWaitChoice: (minutes: number) => (minutes === 0 ? "Kapalı" : `${minutes} dakika`),
-  settingSaveFailed: (reason: string) => reason,
+  settingSaveFailed: (reason: string) => reason.includes("Detail code:") || reason.includes("Ayrıntı kodu:") ? reason : `Kaydedilmedi. ${reason}`,
   waitTime: (minutes: number, seconds: number) =>
     minutes > 0 ? `${minutes} dk ${seconds} sn` : `${seconds} sn`,
   composerTooFast: (wait: string) => `Çok hızlı mesaj gönderiyorsun. ${wait} bekle.`,
@@ -599,7 +599,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   messageSentDescription: "Bu cihazda; henüz başka bir kişinin cihazında yok",
   messageDeliveredDescription: "Başka bir kişinin cihazına teslim edildi",
   counter: (value: string, max: string) => `${value} / ${max}`,
-  sendFailed: (reason: string) => reason,
+  sendFailed: (reason: string) => reason.includes("Detail code:") || reason.includes("Ayrıntı kodu:") ? reason : `Gönderilemedi. ${reason}`,
   sent: "Gönderildi",
   messageQueued: "Gönderilmeyi bekliyor",
   messageSending: "Gönderiliyor",
@@ -640,5 +640,5 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   composerE2eeTooltip: "Mesajlar uçtan uca şifreli ve önce senin cihazlarında saklanır",
   composerE2eeBandDetail: "eşten eşe iletilir",
 
-  errorMessage: (code: string | null): string => commandErrorMessage("tr", code),
+  errorMessage: (code: string | null): string => commandErrorMessage("tr", code, "scopedSpaces.errorMessage"),
 };

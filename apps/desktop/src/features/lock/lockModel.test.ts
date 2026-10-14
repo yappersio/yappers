@@ -190,7 +190,8 @@ describe("what a refusal says", () => {
       expect(en.refusal(code), code).not.toBe(fallback);
       expect(tr.refusal(code), code).not.toBe(trFallback);
     }
-    expect(fallback).toBe("Yappers could not do that. Nothing was changed.");
+    expect(fallback).toContain("Detail code: something_else");
+    expect(fallback).not.toContain("Nothing was changed");
   });
 
   it("sorts the codes into what the screen does about them", () => {

@@ -37,7 +37,7 @@ export const lockMessages: MessageCatalog["lock"] = {
   unreadableTitle: "Yappers uygulama kilidini denetleyemedi",
   unreadableLead: "Denetleyene kadar hiçbir şey gösterilmez. Verilerin değişmedi.",
 
-  refusal: (code: string): string => commandErrorMessage("tr", code),
+  refusal: (code: string): string => commandErrorMessage("tr", code, "lock.refusal"),
   retryIn: (minutes: number, seconds: number) => `${wait(minutes, seconds)} sonra tekrar dene.`,
 
   lockNow: "Yappers'ı kilitle",

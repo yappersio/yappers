@@ -167,8 +167,8 @@ export const voiceMessages: MessageCatalog["voice"] = {
         return "Ses yeniden bağlanıyor…";
     }
   },
-  mediaError: (code: ScopedVoiceMediaError): string => commandErrorMessage("tr", code),
-  actionError: (code: string): string => commandErrorMessage("tr", code),
+  mediaError: (code: ScopedVoiceMediaError): string => commandErrorMessage("tr", code, "voice.mediaError"),
+  actionError: (code: string): string => commandErrorMessage("tr", code, "voice.actionError"),
 
   // Devices and push-to-talk (settings popover and settings section).
   inputDevice: "Giriş cihazı",

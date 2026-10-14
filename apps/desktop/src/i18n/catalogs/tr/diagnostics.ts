@@ -20,7 +20,7 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
     "Son günlükler, en üstte bu raporla birlikte, seçtiğin bir dosyada. Anahtarlar, belirteçler, parolalar ve bağlantılar çıkarılır; mesaj metni ve kurtarma kelimeleri hiçbir zaman günlüğe yazılmaz.",
   saveLogs: "Günlükleri kaydet",
   logsSaved: (destination: string) => `Günlükler ${destination} konumuna kaydedildi`,
-  saveLogsFailed: (code: string): string => commandErrorMessage("tr", code),
+  saveLogsFailed: (code: string): string => commandErrorMessage("tr", code, "diagnostics.saveLogsFailed"),
   unavailableLabel: "Okunamadı",
   buildTitle: "Bu derleme",
   version: "Sürüm",

@@ -22,7 +22,7 @@ export const diagnosticsMessages = {
     "The recent logs, with this report at the top, in a file you choose. Keys, tokens, passwords and links are cut out; message text and recovery words are never logged.",
   saveLogs: "Save logs",
   logsSaved: (destination: string) => `Logs saved to ${destination}`,
-  saveLogsFailed: (code: string): string => commandErrorMessage("en", code),
+  saveLogsFailed: (code: string): string => commandErrorMessage("en", code, "diagnostics.saveLogsFailed"),
   unavailableLabel: "Couldn't be read",
   buildTitle: "This build",
   version: "Version",

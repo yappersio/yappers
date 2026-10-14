@@ -160,5 +160,5 @@ export const callsMessages = {
   notificationTitleHidden: "Incoming call",
   notificationBody: "Open Yappers to answer or decline.",
 
-  errorMessage: (code: string): string => commandErrorMessage("en", code),
+  errorMessage: (code: string): string => commandErrorMessage("en", code, "calls.errorMessage"),
 } as const;

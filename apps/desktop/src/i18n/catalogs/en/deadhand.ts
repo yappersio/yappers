@@ -226,5 +226,5 @@ export const deadhandMessages = {
   },
 
   // The refusals of the deadhand commands (the app password's own are in `lock.refusal`).
-  refusal: (code: string): string => commandErrorMessage("en", code),
+  refusal: (code: string): string => commandErrorMessage("en", code, "deadhand.refusal"),
 } as const;

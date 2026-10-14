@@ -51,5 +51,5 @@ export const spaceManageMessages: MessageCatalog["spaceManage"] = {
 
   unreadInCategory: (display: string) => `Bu kategoride ${display} okunmamış`,
 
-  errorMessage: (code: string | null): string => commandErrorMessage("tr", code),
+  errorMessage: (code: string | null): string => commandErrorMessage("tr", code, "spaceManage.errorMessage"),
 };

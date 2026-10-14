@@ -60,5 +60,5 @@ export const spaceManageMessages = {
   // The unread circle of a folded category.
   unreadInCategory: (display: string) => `${display} unread in this category`,
 
-  errorMessage: (code: string | null): string => commandErrorMessage("en", code),
+  errorMessage: (code: string | null): string => commandErrorMessage("en", code, "spaceManage.errorMessage"),
 } as const;

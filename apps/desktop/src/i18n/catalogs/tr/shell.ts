@@ -86,7 +86,7 @@ export const shellMessages: MessageCatalog["shell"] = {
     removeFromGroup: "Gruptan çıkar",
     renameGroup: "Grubu yeniden adlandır",
     leaveSpace: "Space'ten ayrıl",
-    leaveFailed: (_code: string) => commandErrorMessage("tr", _code),
+    leaveFailed: (_code: string) => commandErrorMessage("tr", _code, "shell.leaveFailed"),
     layoutFailed: "Sıralama bu cihaza kaydedilemedi.",
   },
   peek: {

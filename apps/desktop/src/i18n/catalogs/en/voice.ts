@@ -193,8 +193,8 @@ export const voiceMessages = {
         return "Reconnecting audio\u2026";
     }
   },
-  mediaError: (code: ScopedVoiceMediaError): string => commandErrorMessage("en", code),
-  actionError: (code: string): string => commandErrorMessage("en", code),
+  mediaError: (code: ScopedVoiceMediaError): string => commandErrorMessage("en", code, "voice.mediaError"),
+  actionError: (code: string): string => commandErrorMessage("en", code, "voice.actionError"),
 
   // Devices and push-to-talk (settings popover and settings section).
   inputDevice: "Input device",

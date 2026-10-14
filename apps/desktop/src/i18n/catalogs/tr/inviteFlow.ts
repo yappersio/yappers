@@ -89,7 +89,7 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
     retryAll: "Başarısızları yeniden dene",
     back: "Geri",
     progress: (done: number, total: number) => `${total} kişiden ${done} tamam`,
-    failure: (code: string): string => commandErrorMessage("tr", code),
+    failure: (code: string): string => commandErrorMessage("tr", code, "inviteFlow.failure"),
   },
 
   summary: (summary: InviteSummary): string => {

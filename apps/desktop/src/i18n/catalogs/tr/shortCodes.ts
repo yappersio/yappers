@@ -7,7 +7,7 @@ import type { MessageCatalog } from "../../types";
  */
 export function shortCodeErrorMessage(code: string): string | null {
   return code.startsWith("code_") || ["own_friend_code", "space_codes_full", "member_friend_code_unavailable", "short_code_failed"].includes(code)
-    ? commandErrorMessage("tr", code) : null;
+    ? commandErrorMessage("tr", code, "shortCodes.shortCodeErrorMessage") : null;
 }
 
 export const shortCodesMessages: MessageCatalog["shortCodes"] = {

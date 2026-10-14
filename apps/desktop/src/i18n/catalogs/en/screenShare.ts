@@ -89,7 +89,7 @@ export const screenShareMessages = {
     if (reason === "capture_failed") {
       return "Your screen couldn't be captured. Check that Yappers may record your screen in your system's privacy settings.";
     }
-    return commandErrorMessage("en", code);
+    return commandErrorMessage("en", code, "screenShare.startFailure");
   },
   changeSourceFailed: "The new source couldn't be shared. Your stream goes on with the old one.",
   // macOS refused the capture (SS8).
@@ -100,7 +100,7 @@ export const screenShareMessages = {
   soundFailed: "The sound couldn't be changed. Your stream goes on as it was.",
 
   // The sharer is told why a stream stopped (a stop by the person, or leaving the call, is not news).
-  shareEnded: (reason: Exclude<ShareEndedReason, "stopped" | "call_left">): string => commandErrorMessage("en", "screen_share_ended_" + reason),
+  shareEnded: (reason: Exclude<ShareEndedReason, "stopped" | "call_left">): string => commandErrorMessage("en", "screen_share_ended_" + reason, "screenShare.shareEnded"),
   shareNotice: (notice: ShareNotice): string => {
     switch (notice) {
       case "slow_upload":
@@ -145,8 +145,8 @@ export const screenShareMessages = {
         return "Poor connection: catching up";
     }
   },
-  watchEnded: (reason: WatchEndedReason): string => commandErrorMessage("en", "screen_watch_" + reason),
-  watchFailure: (code: string): string => commandErrorMessage("en", code),
+  watchEnded: (reason: WatchEndedReason): string => commandErrorMessage("en", "screen_watch_" + reason, "screenShare.watchEnded"),
+  watchFailure: (code: string): string => commandErrorMessage("en", code, "screenShare.watchFailure"),
   streamEndedBeforeWatch: "The stream ended before you could watch",
 
   // Settings > Voice.

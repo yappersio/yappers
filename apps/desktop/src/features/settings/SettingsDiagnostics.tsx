@@ -2,7 +2,6 @@ import { Copy, RefreshCw, Save } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
-import { commandErrorMessage, diagnosticErrorMessage } from "../../i18n/commandErrors";
 import { useSingleFlight } from "../../shared/hooks/singleFlight";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton, HubIconButton, type HubButtonState } from "../../shared/ui/primitive/HubButton";
@@ -100,7 +99,7 @@ export function SettingsDiagnostics() {
 /** The value cell of a diagnostics row. */
 function Value({ children }: { children: ReactNode }) {
   return (
-    <span data-type="body" data-numeric="" data-selectable="">
+    <span data-type="body" data-numeric="">
       {children}
     </span>
   );
@@ -108,11 +107,10 @@ function Value({ children }: { children: ReactNode }) {
 
 /** A part that could not be read: its error code where its rows would be. */
 function Unreadable({ errorCode }: { errorCode: string }) {
-  const { messages, locale } = useI18n();
-  const text = messages.diagnostics;
+  const text = useI18n().messages.diagnostics;
   return (
     <SettingsRow label={text.unavailableLabel}>
-      <span data-selectable="">{commandErrorMessage(locale, errorCode)}</span>
+      <Value>{errorCode}</Value>
     </SettingsRow>
   );
 }
@@ -235,8 +233,7 @@ function BuildGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
 }
 
 function NetworkGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
-  const { messages, locale } = useI18n();
-  const text = messages.diagnostics;
+  const text = useI18n().messages.diagnostics;
   const { relay, network, paths } = snapshot;
   const facts = relay.kind === "ready" ? relayFacts(relay.value) : null;
   return (
@@ -266,7 +263,7 @@ function NetworkGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
       )}
       {network.kind === "ready" && network.value.networkFailure !== null && (
         <SettingsRow label={text.networkProblem}>
-          <Value>{diagnosticErrorMessage(locale, network.value.networkFailure)}</Value>
+          <Value>{network.value.networkFailure}</Value>
         </SettingsRow>
       )}
     </SettingsGroup>
@@ -274,8 +271,7 @@ function NetworkGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
 }
 
 function SyncGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
-  const { messages, locale } = useI18n();
-  const text = messages.diagnostics;
+  const text = useI18n().messages.diagnostics;
   const sync = snapshot.sync;
   let rows: ReactNode;
   if (sync.kind === "unavailable") {
@@ -317,12 +313,12 @@ function SyncGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
         )}
         {report.lastPeerGovernanceFailure !== null && (
           <SettingsRow label={text.syncLastGovernanceFailure}>
-            <Value>{diagnosticErrorMessage(locale, report.lastPeerGovernanceFailure)}</Value>
+            <Value>{report.lastPeerGovernanceFailure}</Value>
           </SettingsRow>
         )}
         {report.lastDeviceSyncFailure !== null && (
           <SettingsRow label={text.syncLastFailure}>
-            <Value>{diagnosticErrorMessage(locale, report.lastDeviceSyncFailure)}</Value>
+            <Value>{report.lastDeviceSyncFailure}</Value>
           </SettingsRow>
         )}
       </>

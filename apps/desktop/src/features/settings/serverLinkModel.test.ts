@@ -86,7 +86,7 @@ describe("testServerLinkText", () => {
   it("preserves future command codes in both link and connection-test failures", async () => {
     const deps = tester({ read: async () => { throw { code: "future_link_error" }; } });
     expect(await testServerLinkText("x", deps)).toMatchObject({ error: "future_link_error" });
-    expect(await serverLinkTextError("x", deps.read)).toBe("future_link_error");
+    expect(await readServerLinkText("x", deps.read)).toEqual({ ok: false, error: "future_link_error" });
     const connection = await testServerLinkText("x", tester({
       relay: async () => { throw { code: "future_relay_error" }; },
       mailbox: async () => { throw { code: "future_mailbox_error" }; },

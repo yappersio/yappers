@@ -10,6 +10,6 @@ export const profileMessages: MessageCatalog["profile"] = {
   status: "Durum",
   statusHint: "Adının yanında gösterilir; asla çevrimiçi durumu değildir.",
   saveFailed: (code: string) =>
-    commandErrorMessage("tr", code),
+    commandErrorMessage("tr", code, "profile.saveFailed"),
   invalid: "Profil bilgileri geçersiz.",
 };

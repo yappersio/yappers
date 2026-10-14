@@ -83,7 +83,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
     if (reason === "capture_failed") {
       return "Ekranın yakalanamadı. Sistemin gizlilik ayarlarında Yappers'ın ekranını kaydetmesine izin verildiğini kontrol et.";
     }
-    return commandErrorMessage("tr", code);
+    return commandErrorMessage("tr", code, "screenShare.startFailure");
   },
   changeSourceFailed: "Yeni kaynak paylaşılamadı. Yayın eski kaynakla sürüyor.",
   captureDenied: "Sistem Ayarları > Gizlilik > Ekran Kaydı'nda Yappers'a izin ver.",
@@ -96,7 +96,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   // The sharer is told why a stream stopped (a stop by the person, or leaving the call, is not news).
   shareEnded: (
     reason: "listen_standing" | "app_locked" | "source_closed" | "encoder_failed" | "capture_failed",
-  ) => commandErrorMessage("tr", "screen_share_ended_" + reason),
+  ) => commandErrorMessage("tr", "screen_share_ended_" + reason, "screenShare.shareEnded"),
   shareNotice: (notice: "slow_upload" | "relay_budget"): string => {
     switch (notice) {
       case "slow_upload":
@@ -152,8 +152,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
       | "blocked"
       | "app_locked"
       | "decode_failed",
-  ): string => commandErrorMessage("tr", "screen_watch_" + reason),
-  watchFailure: (code: string): string => commandErrorMessage("tr", code),
+  ): string => commandErrorMessage("tr", "screen_watch_" + reason, "screenShare.watchEnded"),
+  watchFailure: (code: string): string => commandErrorMessage("tr", code, "screenShare.watchFailure"),
   streamEndedBeforeWatch: "Yayın, izleyemeden sona erdi",
 
   // Settings > Voice.

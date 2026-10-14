@@ -11,7 +11,7 @@ export const settingsMessages = {
   accountBackupImportLeft: "Some records appear once your friends or devices sync.",
   accountBackupImportOlder: "This copy is older than your newest backup, so your settings were kept.",
   accountBackupImportRestart: "Restart to apply settings",
-  accountBackupImportFailed: (code: string) => commandErrorMessage("en", code),
+  accountBackupImportFailed: (code: string) => commandErrorMessage("en", code, "settings.accountBackupImportFailed"),
   accountBackupPendingImport: "A backup import is waiting to finish.",
   accountBackupFinishImport: "Finish import",
   accountBackupFriendsToggle: "Protect my trusted friends: keep and send backups",
@@ -33,7 +33,7 @@ export const settingsMessages = {
   accountBackupStopTitle: (name: string) => `Stop trusting ${name}?`,
   accountBackupStopDescription: "You stop keeping their backup, and they stop keeping yours.",
   accountBackupStopConfirm: "Stop trusting",
-  accountBackupBuddyFailed: (code: string) => commandErrorMessage("en", code),
+  accountBackupBuddyFailed: (code: string) => commandErrorMessage("en", code, "settings.accountBackupBuddyFailed"),
   accountBackupBackUpNow: "Back up to friends now",
   accountBackupBackingUp: "Backing up…",
   accountBackupLast: (when: string) => `Last backup ${when}`,
@@ -49,7 +49,7 @@ export const settingsMessages = {
   accountBackupSaving: "Exporting…",
   accountBackupSaved: (destination: string) => `Account backup saved to ${destination}`,
   accountBackupDurabilityUnconfirmed: (destination: string) => `Backup written to ${destination}; disk durability could not be confirmed.`,
-  accountBackupFailed: (code: string) => commandErrorMessage("en", code),
+  accountBackupFailed: (code: string) => commandErrorMessage("en", code, "settings.accountBackupFailed"),
 
   routeTitle: "Settings",
   mobileMediaTitle: "Media downloads",
@@ -279,5 +279,5 @@ export const settingsMessages = {
         return "Stopped: concurrent transfers are 0";
     }
   },
-  error: (code: string): string => commandErrorMessage("en", code),
+  error: (code: string): string => commandErrorMessage("en", code, "settings.error"),
 } as const;

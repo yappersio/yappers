@@ -134,7 +134,7 @@ export const activityMessages = {
         return local;
     }
   },
-  actionError: (code: string) => commandErrorMessage("en", code),
+  actionError: (code: string) => commandErrorMessage("en", code, "activity.actionError"),
   networkState: (
     state: AppSnapshot["backend"]["network"]["state"],
   ): string => {
@@ -223,5 +223,5 @@ export const activityMessages = {
         return "Invalid request";
     }
   },
-  error: (code: string): string => commandErrorMessage("en", code),
+  error: (code: string): string => commandErrorMessage("en", code, "activity.error"),
 } as const;

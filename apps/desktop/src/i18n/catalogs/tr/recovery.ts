@@ -24,7 +24,7 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   freshStartConfirm: "Taşı ve yeniden başlat",
   freshStartWord: "sıfırdan başla",
   freshStartTypePrompt: (word: string) => `Devam etmek için ${word} yaz.`,
-  freshStartFailed: (code: string): string => commandErrorMessage("tr", code),
+  freshStartFailed: (code: string): string => commandErrorMessage("tr", code, "recovery.freshStartFailed"),
   accountRequired: "Bu cihazın kurtarılması gerekiyor",
   accountDetail: "Yappers, bu cihazın geçerli durumundan normal hesap işlemlerini yetkilendiremiyor.",
   normalActionsBlocked:
@@ -33,7 +33,7 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   refreshFailed: "Hesap durumu yenilenemedi.",
   restoreAddBackup: "Yedek dosyası ekle",
   restoreBackupAdded: "Yedek dosyası eklendi. Geri yükleme bitince içe aktarımı Ayarlar, Gizlilik bölümünde tamamlayın.",
-  restoreBackupFailed: (code: string) => commandErrorMessage("tr", code),
+  restoreBackupFailed: (code: string) => commandErrorMessage("tr", code, "recovery.restoreBackupFailed"),
   restoreBackupNewestDefault: "Varsayılan olarak en yeni doğrulanmış yedek seçilir. Daha eski dosya için onayınız gerekir.",
   restoreBackupNewestKept: "Bu geri yükleme için en yeni doğrulanmış yedek korundu.",
   restoreBackupOlderTitle: "Bu eski yedek dosyası kullanılsın mı?",
@@ -52,10 +52,10 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   startOverTitle: "Geri yükleme baştan başlasın mı?",
   startOverDetail:
     "Bu cihaz girdiğin kurtarma kelimelerini unutur. Hesabında hiçbir şey değişmez.",
-  startOverFailed: (code: string): string => commandErrorMessage("tr", code),
+  startOverFailed: (code: string): string => commandErrorMessage("tr", code, "recovery.startOverFailed"),
   mailboxRecoveryRetrying: "Posta kutusu kurtarması tamamlanmadı, yeniden deneniyor",
   mailboxRecoveryIncomplete: "Posta kutusu kurtarması tamamlanmadı",
-  restoreReason: (reason: string | null): string => commandErrorMessage("tr", reason === null ? "account_restore_pending" : "account_restore_" + reason),
+  restoreReason: (reason: string | null): string => commandErrorMessage("tr", reason === null ? "account_restore_pending" : "account_restore_" + reason, "recovery.restoreReason"),
   wordsCopy: "Kopyala",
   wordsCopyLabel: "Kurtarma kelimelerini kopyala",
   wordsCopied: "Kopyalandı",
@@ -66,7 +66,7 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   wordsCopyFailed: "Kelimeler kopyalanamadı. Onları seçip kendin kopyala.",
   wordsSaved: (destination: string) =>
     `${destination} konumuna kaydedildi. Dosyayı çevrimdışı tut.`,
-  wordsSaveFailed: (code: string): string => commandErrorMessage("tr", code),
+  wordsSaveFailed: (code: string): string => commandErrorMessage("tr", code, "recovery.wordsSaveFailed"),
   wordsFileHeader:
     "Yappers kurtarma kelimeleri. Bu dosyayı güvende tut ve kimseyle paylaşma: bu kelimelere sahip olan herkes hesabını ele geçirebilir.",
 };

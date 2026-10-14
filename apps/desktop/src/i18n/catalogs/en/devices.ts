@@ -153,5 +153,5 @@ export const deviceMessages = {
         return "Inactive";
     }
   },
-  error: (code: string): string => commandErrorMessage("en", code),
+  error: (code: string): string => commandErrorMessage("en", code, "devices.error"),
 } as const;

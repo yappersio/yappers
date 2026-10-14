@@ -6,6 +6,6 @@ export const profileMessages = {
   status: "Status",
   statusHint: "Shown next to your name; never presence.",
   saveFailed: (code: string) =>
-    commandErrorMessage("en", code),
+    commandErrorMessage("en", code, "profile.saveFailed"),
   invalid: "Profile details are invalid.",
 } as const;

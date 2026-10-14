@@ -55,7 +55,7 @@ export const peopleMessages: MessageCatalog["people"] = {
   removeFriendNotFriend: "Bu kişi artık arkadaşın değil.",
   dismissOutcome: "Kapat",
   relationshipError: (code: string) =>
-    commandErrorMessage("tr", code),
+    commandErrorMessage("tr", code, "people.relationshipError"),
   emptyAcceptedTitle: "Henüz arkadaşın yok",
   emptyAcceptedDetail: "Arkadaş kodunu paylaş ya da birini koduyla ekle.",
   emptyPendingTitle: "Bekleyen istek yok",
@@ -149,5 +149,5 @@ export const peopleMessages: MessageCatalog["people"] = {
         return "Engellendi";
     }
   },
-  error: (code: string): string => commandErrorMessage("tr", code),
+  error: (code: string): string => commandErrorMessage("tr", code, "people.error"),
 };

@@ -32,7 +32,7 @@ export interface VoiceParticipantMenuInput {
 
 /** The words under the volume slider when its last change did not hold. */
 export function volumeFailureText(code: string, text: VoiceText): string {
-  return text.actionError(code);
+  return code === "scoped_storage_unavailable" ? text.volumeNotKept : text.volumeRefused;
 }
 
 export function voiceParticipantMenuEntries(input: VoiceParticipantMenuInput): HubMenuEntry[] {

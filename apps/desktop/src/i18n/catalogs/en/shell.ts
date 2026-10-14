@@ -88,7 +88,7 @@ export const shellMessages = {
     removeFromGroup: "Remove from group",
     renameGroup: "Rename group",
     leaveSpace: "Leave Space",
-    leaveFailed: (_code: string) => commandErrorMessage("en", _code),
+    leaveFailed: (_code: string) => commandErrorMessage("en", _code, "shell.leaveFailed"),
     layoutFailed: "The switcher order could not be saved on this device.",
   },
   peek: {

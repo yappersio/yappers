@@ -152,5 +152,5 @@ export const deviceMessages: MessageCatalog["devices"] = {
         return "Pasif";
     }
   },
-  error: (code: string): string => commandErrorMessage("tr", code),
+  error: (code: string): string => commandErrorMessage("tr", code, "devices.error"),
 };

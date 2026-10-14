@@ -176,6 +176,6 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
         return "Eşleştirme tamamlanamadı";
     }
   },
-  failureDetail: (reason: PairingFailure): string => commandErrorMessage("tr", "pairing_" + reason),
-  error: (code: string): string => commandErrorMessage("tr", code),
+  failureDetail: (reason: PairingFailure): string => commandErrorMessage("tr", "pairing_" + reason, "onboarding.failureDetail"),
+  error: (code: string): string => commandErrorMessage("tr", code, "onboarding.error"),
 };

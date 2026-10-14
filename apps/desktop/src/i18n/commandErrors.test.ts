@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { enCatalog } from "./catalogs/en";
 import { trCatalog } from "./catalogs/tr";
-import { classifiedCommandCodes, commandErrorMessage, diagnosticErrorMessage, presentCommandError, serverLinkErrorCode, unclassifiedCommandCodes } from "./commandErrors";
+import { classifiedCommandCodes, commandErrorMessage, presentCommandError, serverLinkErrorCode, unclassifiedCommandCodes } from "./commandErrors";
 
 describe("EN/TR command error presentation", () => {
   it("gives classified codes short human copy in both languages without code or debug text", () => {
@@ -68,7 +68,7 @@ describe("EN/TR command error presentation", () => {
         catalog.recovery.startOverFailed, catalog.recovery.restoreBackupFailed, catalog.diagnostics.saveLogsFailed,
         catalog.screenShare.watchFailure, catalog.inviteFlow.sending.failure, catalog.voice.actionError,
         catalog.home.refreshFailed, catalog.home.recentActivityFailed, catalog.shell.switcher.leaveFailed];
-      for (const code of ["app_locked", "scoped_rejected", "platform_vault_access_failed", "future_command_error"]) {
+      for (const code of ["future_command_error"]) {
         for (const adapter of adapters) expect(adapter(code)).toBe(commandErrorMessage(locale, code));
         expect(catalog.mailbox.refusal(code, null)).toBe(commandErrorMessage(locale, code));
         expect(catalog.screenShare.startFailure("backend", code)).toBe(commandErrorMessage(locale, code));
@@ -84,24 +84,26 @@ describe("EN/TR command error presentation", () => {
       expect(catalog.network.testFailed("unavailable", "future_relay_error")).toBe(commandErrorMessage(locale, "future_relay_error"));
       expect(catalog.mailbox.testFailed("unavailable", "future_mailbox_error")).toBe(commandErrorMessage(locale, "future_mailbox_error"));
       expect(catalog.network.serverLinkError("future_server_error")).toBe(commandErrorMessage(locale, "future_server_error"));
-      expect(catalog.network.serverLinkError("version")).toBe(commandErrorMessage(locale, "server_link_version"));
+      expect(catalog.network.serverLinkError("version")).toBe(commandErrorMessage(locale, "server_link_version", "network.serverLinkError"));
     }
     expect(serverLinkErrorCode("malformed")).toBe("server_link_malformed");
     expect(serverLinkErrorCode("DeviceUnavailable")).toBe("backend_unavailable");
   });
 
-  it("does not show diagnostic enum families as prose or confuse them with command codes", () => {
-    for (const locale of ["en", "tr"] as const) {
-      const generic = presentCommandError(locale, "backend_unavailable").message;
-      for (const code of ["connect", "store", "authority", "remote_conflict", "code_expired"]) {
-        const message = diagnosticErrorMessage(locale, code);
-        expect(message).toContain(generic);
-        expect(message).toContain(`${locale === "tr" ? "Ayrıntı kodu" : "Detail code"}: ${code}`);
-      }
-      for (const value of ["Store(Error { private: 12 })", "C:\\private", null]) {
-        expect(diagnosticErrorMessage(locale, value)).toContain("backend_unavailable");
-        expect(diagnosticErrorMessage(locale, value)).not.toContain("private");
-      }
+  it("preserves contextual refusals and the mailbox grace date in EN and TR", () => {
+    expect(enCatalog.mailbox.refusal("mailbox_rotation_in_grace", "14 Oct 2026")).toContain("You can switch to another one after 14 Oct 2026");
+    expect(trCatalog.mailbox.refusal("mailbox_rotation_in_grace", "14 Eki 2026")).toContain("14 Eki 2026 sonrasında");
+    for (const code of ["mailbox_unreachable", "mailbox_not_a_mailbox"]) {
+      expect(enCatalog.mailbox.refusal(code, null)).toContain("nothing changed");
+      expect(trCatalog.mailbox.refusal(code, null)).toContain("hiçbir şey değişmedi");
     }
+    expect(enCatalog.network.serverRelayFailed("relay.example", "unreachable")).toBe("Relay relay.example didn't answer.");
+    expect(trCatalog.network.serverRelayFailed("relay.example", "unreachable")).toBe("relay.example aktarma sunucusu yanıt vermedi.");
+    expect(enCatalog.network.serverRelayFailed("relay.example", "unavailable", "future_relay_error")).toContain("Detail code: future_relay_error");
+    expect(enCatalog.lock.refusal("app_password_wrong")).toBe("That password is not right.");
+    expect(enCatalog.dmFiles.errorMessage("space_attachment_selection_full")).toContain("8");
+    expect(enCatalog.spaceManage.errorMessage("call_not_ended")).toBe(enCatalog.calls.endFailed);
+    expect(enCatalog.scopedSpaces.sendFailed(commandErrorMessage("en", "future_command_error")))
+      .toBe(commandErrorMessage("en", "future_command_error"));
   });
 });

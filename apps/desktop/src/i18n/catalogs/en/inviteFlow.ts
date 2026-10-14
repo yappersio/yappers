@@ -96,7 +96,7 @@ export const inviteFlowMessages = {
     retryAll: "Retry failed",
     back: "Back",
     progress: (done: number, total: number) => `${done} of ${total} done`,
-    failure: (code: string): string => commandErrorMessage("en", code),
+    failure: (code: string): string => commandErrorMessage("en", code, "inviteFlow.failure"),
   },
 
   // What the picker says when a run ends, and the toast when it ended with the dialog closed.

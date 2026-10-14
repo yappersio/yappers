@@ -10,11 +10,11 @@ import { scopedSpacesMessages } from "./scopedSpaces";
 const cases = [
   [
     "platform_vault_unavailable",
-    "Secure storage could not be opened. Unlock your system session or key store",
+    "The operating-system key vault is unavailable.",
   ],
   [
     "platform_vault_access_failed",
-    "Secure storage could not be opened. Unlock your system session or key store",
+    "The operating-system key vault could not be accessed.",
   ],
 ] as const;
 

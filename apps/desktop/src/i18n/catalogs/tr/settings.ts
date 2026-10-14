@@ -12,7 +12,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupImportLeft: "Bazı kayıtlar arkadaşlarınız veya cihazlarınız eşitlendikçe görünür.",
   accountBackupImportOlder: "Bu kopya en yeni yedeğinizden eski; ayarlarınız korundu.",
   accountBackupImportRestart: "Ayarları uygulamak için yeniden başlat",
-  accountBackupImportFailed: (code: string) => commandErrorMessage("tr", code),
+  accountBackupImportFailed: (code: string) => commandErrorMessage("tr", code, "settings.accountBackupImportFailed"),
   accountBackupPendingImport: "Bir yedek içe aktarımının tamamlanması bekleniyor.",
   accountBackupFinishImport: "İçe aktarımı tamamla",
   accountBackupFriendsToggle: "Güvendiğim arkadaşları koru: yedekleri sakla ve gönder",
@@ -34,7 +34,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupStopTitle: (name: string) => `${name} için güven kaldırılsın mı?`,
   accountBackupStopDescription: "Onun yedeğini saklamayı bırakırsınız, o da sizinkini saklamayı bırakır.",
   accountBackupStopConfirm: "Güveni kaldır",
-  accountBackupBuddyFailed: (code: string) => commandErrorMessage("tr", code),
+  accountBackupBuddyFailed: (code: string) => commandErrorMessage("tr", code, "settings.accountBackupBuddyFailed"),
   accountBackupBackUpNow: "Şimdi arkadaşlara yedekle",
   accountBackupBackingUp: "Yedekleniyor…",
   accountBackupLast: (when: string) => `Son yedek ${when}`,
@@ -50,7 +50,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupSaving: "Dışa aktarılıyor…",
   accountBackupSaved: (destination: string) => `Hesap yedeği kaydedildi: ${destination}`,
   accountBackupDurabilityUnconfirmed: (destination: string) => `Yedek yazıldı: ${destination}; diske kalıcı yazıldığı doğrulanamadı.`,
-  accountBackupFailed: (code: string) => commandErrorMessage("tr", code),
+  accountBackupFailed: (code: string) => commandErrorMessage("tr", code, "settings.accountBackupFailed"),
 
   routeTitle: "Ayarlar",
   mobileMediaTitle: "Medya indirmeleri",
@@ -273,5 +273,5 @@ export const settingsMessages: MessageCatalog["settings"] = {
         return "Durdu: eşzamanlı aktarımlar 0";
     }
   },
-  error: (code: string): string => commandErrorMessage("tr", code),
+  error: (code: string): string => commandErrorMessage("tr", code, "settings.error"),
 };

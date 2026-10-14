@@ -132,7 +132,7 @@ export const activityMessages: MessageCatalog["activity"] = {
         return local;
     }
   },
-  actionError: (code: string) => commandErrorMessage("tr", code),
+  actionError: (code: string) => commandErrorMessage("tr", code, "activity.actionError"),
   networkState: (
     state: AppSnapshot["backend"]["network"]["state"],
   ): string => {
@@ -220,5 +220,5 @@ export const activityMessages: MessageCatalog["activity"] = {
         return "Geçersiz istek";
     }
   },
-  error: (code: string): string => commandErrorMessage("tr", code),
+  error: (code: string): string => commandErrorMessage("tr", code, "activity.error"),
 };

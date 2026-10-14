@@ -78,10 +78,10 @@ describe("what a share that ended tells", () => {
 
   it("says a Listen standing can't stream, and the window closing stops the stream", () => {
     expect(shareEndedNotice(text, "listen_standing")?.title).toBe(
-      "Your channel access does not allow sharing. Ask an admin for speaking access.",
+      "You can't stream in this channel.",
     );
-    expect(shareEndedNotice(text, "source_closed")?.title).toContain("shared window closed");
-    expect(shareEndedNotice(text, "app_locked")?.title).toContain("Yappers locked");
+    expect(shareEndedNotice(text, "source_closed")?.title).toContain("shared window was closed");
+    expect(shareEndedNotice(text, "app_locked")?.title).toContain("app lock");
   });
 });
 
@@ -107,11 +107,11 @@ describe("what a watch that ended tells", () => {
   });
 
   it("uses the words of the design for the ones it names", () => {
-    expect(watchEndedNotice(text, "stream_ended").title).toBe("The stream ended. Choose an active share to watch.");
-    expect(watchEndedNotice(text, "not_live").title).toBe("The stream ended. Choose an active share to watch.");
+    expect(watchEndedNotice(text, "stream_ended").title).toBe("The stream ended");
+    expect(watchEndedNotice(text, "not_live").title).toBe("The stream ended");
     expect(watchEndedNotice(text, "full").title).toContain("This stream is full");
     expect(watchEndedNotice(text, "unsupported_codec").title).toBe(
-      "This device cannot play the stream's video format. Use a device that supports it.",
+      "This device can't play this stream",
     );
     expect(text.viewerNotice("reconnecting")).toBe("Reconnecting to the stream\u2026");
     expect(text.viewerNotice("catching_up")).toBe("Poor connection: catching up");
@@ -142,10 +142,10 @@ describe("the lowered-quality notices and the refusals", () => {
     ).toContain("privacy settings");
     expect(
       shareFailureText(text, { reason: "backend", code: "screen_share_no_speak_standing" }),
-    ).toBe("Your channel access does not allow sharing. Ask an admin for speaking access.");
+    ).toBe("You can't stream in this channel.");
     expect(
       shareFailureText(text, { reason: "backend", code: "screen_share_not_in_call" }),
-    ).toContain("Join a call");
+    ).toContain("Join the call");
     expect(shareFailureText(text, { reason: "backend", code: "something_new" })).toContain(
       "Try again",
     );
@@ -158,7 +158,7 @@ describe("the lowered-quality notices and the refusals", () => {
     );
     expect(
       watchFailureText(text, { reason: "backend", code: "screen_share_sharer_unreachable" }),
-    ).toContain("cannot be reached");
+    ).toContain("Couldn't reach");
     expect(
       watchFailureText(text, { reason: "backend", code: "screen_share_own_stream" }),
     ).toContain("your own");

@@ -105,9 +105,9 @@ describe("saveLogsNotice", () => {
   it("tells a full disk or a locked folder to pick another place", () => {
     const write = saveLogsNotice({ kind: "failed", code: "save_file_write_failed" }, enCatalog.diagnostics);
     expect(write?.title).toBe(
-      "The file could not be written. Choose a folder you can save to.",
+      "Couldn't write the file. Pick a place you can save to, such as your Documents folder.",
     );
     const busy = saveLogsNotice({ kind: "failed", code: "save_file_busy" }, enCatalog.diagnostics);
-    expect(busy?.title).toBe("A file dialog is already open. Finish it before trying again.");
+    expect(busy?.title).toBe("A save window is already open. Finish it, then try again.");
   });
 });

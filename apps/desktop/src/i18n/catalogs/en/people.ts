@@ -55,7 +55,7 @@ export const peopleMessages = {
   removeFriendNotFriend: "This person isn't your friend anymore.",
   dismissOutcome: "Dismiss",
   relationshipError: (code: string) =>
-    commandErrorMessage("en", code),
+    commandErrorMessage("en", code, "people.relationshipError"),
   /** The collections' designed empty states (THEME2): a short title, one true line. */
   emptyAcceptedTitle: "No friends yet",
   emptyAcceptedDetail: "Share your friend code, or add someone with theirs.",
@@ -160,5 +160,5 @@ export const peopleMessages = {
         return "Blocked";
     }
   },
-  error: (code: string): string => commandErrorMessage("en", code),
+  error: (code: string): string => commandErrorMessage("en", code, "people.error"),
 } as const;

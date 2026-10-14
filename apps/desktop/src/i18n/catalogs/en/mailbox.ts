@@ -46,7 +46,7 @@ export const mailboxMessages = {
   test: "Test",
   testing: "Testing...",
   answered: (time: string) => `The mailbox answered in ${time} ms.`,
-  testFailed: (error: MailboxTestError, code?: string): string => commandErrorMessage("en", code ?? "mailbox_test_" + error),
+  testFailed: (error: MailboxTestError, code?: string): string => commandErrorMessage("en", code ?? "mailbox_test_" + error, "mailbox.testFailed"),
   checking: "Checking that the mailbox answers...",
   apply: "Apply",
   applied: "Mailbox settings applied.",
@@ -81,5 +81,5 @@ export const mailboxMessages = {
   graceEnds: (date: string) =>
     `Your previous mailbox is still checked until ${date}.`,
   loadError: "Mailbox settings couldn't be loaded.",
-  refusal: (code: string, graceEnds: string | null): string => commandErrorMessage("en", code),
+  refusal: (code: string, graceEnds: string | null): string => commandErrorMessage("en", code, "mailbox.refusal", graceEnds),
 } as const;

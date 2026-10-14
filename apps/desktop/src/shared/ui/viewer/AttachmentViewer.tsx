@@ -13,8 +13,6 @@ import { useMemo, useRef, useState, type ReactElement } from "react";
 
 import { formatBytes } from "../../../i18n/format";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { commandErrorCode } from "../../../bridge/commandErrors";
-import { commandErrorMessage } from "../../../i18n/commandErrors";
 import type { MessageCatalog } from "../../../i18n/types";
 import { detectFileKind, type FileKindInfo } from "../../files/fileKind";
 import { attachmentMetadataKey, attachmentPreviewInfo, dangerousAttachmentName, visibleAttachmentName, type AttachmentSafety, type ExpectedAttachmentMetadata } from "../../files/attachmentSafety";
@@ -284,7 +282,7 @@ export function AttachmentViewer({
       text: { ...text.safety, saveTitle: text.openSystemTitle, confirmSave: text.openSystem },
       save: async (expected) => {
         try { await onSystemOpen(expected); return { ok: true, destination: null }; }
-        catch (error) { return { ok: false, message: commandErrorMessage(locale, commandErrorCode(error)) }; }
+        catch { return { ok: false, message: text.openSystemFailed }; }
       },
     });
     if (mine !== generation.current) return;

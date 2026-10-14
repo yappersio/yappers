@@ -43,7 +43,7 @@ export const lockMessages = {
   unreadableLead: "Nothing is shown until it can. Your data is unchanged.",
 
   // What a refused entry or command says; a wrong or backed-off entry adds the wait.
-  refusal: (code: string): string => commandErrorMessage("en", code),
+  refusal: (code: string): string => commandErrorMessage("en", code, "lock.refusal"),
   retryIn: (minutes: number, seconds: number) => `Try again in ${wait(minutes, seconds)}.`,
 
   // The lock button and its key.

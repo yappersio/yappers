@@ -37,10 +37,10 @@ export const networkMessages: MessageCatalog["network"] = {
   test: "Dene",
   testing: "Deneniyor...",
   connected: (time: string) => `${time} ms içinde bağlandı`,
-  testFailed: (error: RelayTestError, code?: string): string => commandErrorMessage("tr", code ?? "relay_test_" + error),
-  urlError: (error: RelayUrlError): string => commandErrorMessage("tr", "relay_url_" + error),
-  listError: (error: RelayListError): string => commandErrorMessage("tr", "relay_urls_" + error),
-  refusal: (code: string): string => commandErrorMessage("tr", code),
+  testFailed: (error: RelayTestError, code?: string): string => commandErrorMessage("tr", code ?? "relay_test_" + error, "network.testFailed"),
+  urlError: (error: RelayUrlError): string => commandErrorMessage("tr", "relay_url_" + error, "network.urlError"),
+  listError: (error: RelayListError): string => commandErrorMessage("tr", "relay_urls_" + error, "network.listError"),
+  refusal: (code: string): string => commandErrorMessage("tr", code, "network.refusal"),
   save: "Kaydet",
   saved: "Ağ ayarları kaydedildi.",
   dropCustomTitle: "Varsayılan sunucular kullanılsın mı?",
@@ -76,6 +76,6 @@ export const networkMessages: MessageCatalog["network"] = {
     `${host} aktarma sunucusu yanıt vermedi, bu yüzden hiçbir şey değişmedi.`,
   serverRelayConnected: (host: string, time: string) =>
     `${host} aktarma sunucusu ${time} ms içinde bağlandı.`,
-  serverRelayFailed: (_host: string, error: RelayTestError, code?: string): string => commandErrorMessage("tr", code ?? "relay_test_" + error),
-  serverLinkError: (error: ServerLinkError): string => commandErrorMessage("tr", serverLinkErrorCode(error)),
+  serverRelayFailed: (host: string, error: RelayTestError, code?: string): string => commandErrorMessage("tr", code ?? "relay_test_" + error, "network.serverRelayFailed", host),
+  serverLinkError: (error: ServerLinkError): string => commandErrorMessage("tr", serverLinkErrorCode(error), "network.serverLinkError"),
 };

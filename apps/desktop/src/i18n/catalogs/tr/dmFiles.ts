@@ -23,8 +23,8 @@ export const dmFilesMessages: MessageCatalog["dmFiles"] = {
   // The pending row of a send with files.
   pendingFilesLabel: "Gönderilen dosyalar",
 
-  errorMessage: (code: string): string => commandErrorMessage("tr", code),
+  errorMessage: (code: string): string => commandErrorMessage("tr", code, "dmFiles.errorMessage"),
 
   /** Why a send with files stopped, on its pending row; other failures read as a text message's. */
-  sendFailed: (code: string): string => commandErrorMessage("tr", code),
+  sendFailed: (code: string): string => commandErrorMessage("tr", code, "dmFiles.sendFailed"),
 };
