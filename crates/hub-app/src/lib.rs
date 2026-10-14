@@ -548,22 +548,6 @@ pub use stream_runtime::{
     prepare_stream_session_resume, prepare_stream_session_start,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BackendStatus {
-    pub durable_storage: bool,
-    pub network_transport: bool,
-    pub ui_bridge: bool,
-}
-
-#[must_use]
-pub const fn backend_status() -> BackendStatus {
-    BackendStatus {
-        durable_storage: true,
-        network_transport: false,
-        ui_bridge: false,
-    }
-}
-
 pub(crate) fn canonical_governance_set_matches(
     expected: &[hub_core::governance::GovernanceEnvelope],
     actual: &[hub_core::governance::GovernanceEnvelope],

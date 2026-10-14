@@ -428,7 +428,6 @@ pub use vault::{
     remove_vault_directory,
 };
 
-pub const CRATE_ROLE: &str = "durable logs, documents, inbox, and outbox boundary";
 pub use account_restore::{
     AccountRestoreActivationWitness, AccountRestoreJournalPhase, AccountRestoreJournalReason,
     AccountRestoreJournalStatus, FinalizedAccountRestore, PendingAccountRestore,

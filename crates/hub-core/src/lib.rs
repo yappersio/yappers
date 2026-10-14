@@ -123,8 +123,6 @@ pub mod wire;
 
 pub use limits::FORMAT_LEVEL;
 
-pub const CRATE_ROLE: &str = "protocol vocabulary and domain boundaries";
-
 pub const ALPN_FRIEND_REQUEST: &[u8] = b"/hub/friend-request/1";
 pub const ALPN_FRIEND_PACKET: &[u8] = b"/hub/friend-packet/1";
 pub const ALPN_DEVICE_SYNC: &[u8] = b"/hub/device-sync/1";

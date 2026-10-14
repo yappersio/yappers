@@ -71,5 +71,3 @@ pub use scoped_writer_segment::{
     MAX_SCOPED_WRITER_SEGMENT_ACTIONS, RoomScopedWriterSegmentError,
     RoomScopedWriterSegmentSnapshot, RoomScopedWriterSegmentStagingDocument,
 };
-
-pub const CRATE_ROLE: &str = "room authority, convergent history, and durability";

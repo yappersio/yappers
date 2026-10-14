@@ -36,8 +36,7 @@ use hub_viewbase::{
 use source::{
     ManifestLookup, SourceBufferReason, SourceLimits,
     SourceReduceError as InternalSourceReduceError, SourceReduction, SourceRejectionReason,
-    enforce_input_limits_with_limits, reduce_source_generation_with_lookup,
-    reduce_source_generation_with_lookup_and_limits,
+    enforce_input_limits_with_limits, reduce_source_generation_with_lookup_and_limits,
 };
 
 #[test]
@@ -628,15 +627,8 @@ impl Fixture {
     }
 
     fn reduce(&self, operations: &[SignedOp], state: DeviceGenerationState) -> SourceReduction {
-        reduce_source_generation_with_lookup(
-            self.account_id,
-            self.device.device_id(),
-            &state,
-            operations,
-            self,
-            None,
-        )
-        .unwrap()
+        self.reduce_with_limits(operations, state, SourceLimits::PRODUCTION)
+            .unwrap()
     }
 
     fn reduce_with_limits(
