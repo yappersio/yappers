@@ -35,9 +35,11 @@ pub(super) use snapshot::{JoinerPairingSnapshot, PairingFailureSnapshot};
 /// driving that resolution is ever dropped mid-start (its owning task
 /// aborted, its command connection torn down, ...), `done` would otherwise
 /// never fire and shutdown would hang forever. A real resolution is bounded
-/// by `start()`'s own internal timeouts (`ENDPOINT_ONLINE_WAIT` is the
-/// largest, at 10s), so this is set safely above that.
-const JOINER_PAIRING_START_DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
+/// by `start()`'s own internal timeouts (its wait for a relay-only
+/// endpoint's home relay, `hub_app::PAIRING_RELAY_ONLY_WAIT`, is the
+/// largest), so this is set safely above that.
+const JOINER_PAIRING_START_DRAIN_TIMEOUT: Duration =
+    Duration::from_secs(hub_app::PAIRING_RELAY_ONLY_WAIT.as_secs() + 5);
 
 pub(crate) enum JoinerPairingAction {
     Snapshot {
@@ -315,7 +317,7 @@ impl DesktopState {
             Err(error) => {
                 tracing::warn!(?error, "device pairing: the pairing did not start");
                 self.restore_after_start_failure(attempt_id).await;
-                Err(DesktopStateError::PairingStart)
+                Err(pairing_start_error(&error))
             }
         }
     }
@@ -892,6 +894,18 @@ impl DesktopState {
             }
             Some(JoinerPairingTaskSlot::Running(_)) | None => Ok(()),
         }
+    }
+}
+
+/// What a fresh pairing start that failed in `PendingDevicePairing::start`
+/// reports: a network with no route for the code yet is its own retryable
+/// `PairingNetworkNotReady`, never the generic `PairingStart` (swarm chaos
+/// run 2026-10-14 reported a relay-only joiner's missing home relay as an
+/// invalid pairing code).
+fn pairing_start_error(error: &DevicePairingError) -> DesktopStateError {
+    match error {
+        DevicePairingError::NetworkNotReady => DesktopStateError::PairingNetworkNotReady,
+        _ => DesktopStateError::PairingStart,
     }
 }
 

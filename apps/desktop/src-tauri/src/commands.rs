@@ -80,6 +80,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PairingInProgress => "pairing_in_progress",
             DesktopStateError::PairingNotActive => "pairing_not_active",
             DesktopStateError::PairingStart => "pairing_start_failed",
+            DesktopStateError::PairingNetworkNotReady => "pairing_network_not_ready",
             DesktopStateError::PairingRecovery => "pairing_recovery_required",
             DesktopStateError::FriendInviteTooLong => "friend_invite_too_long",
             DesktopStateError::InvalidFriendInvite => "invalid_friend_invite",

@@ -400,3 +400,25 @@ fn a_device_limit_refusal_fails_with_its_own_reason() {
         serde_json::json!("device_limit")
     );
 }
+
+/// Swarm chaos run 2026-10-14: a start whose network had no route for the
+/// code yet fails with its own retryable code, which the app words as
+/// "waiting for the network", and every other start failure with the
+/// generic one -- an unreachable network is never an invalid code.
+#[test]
+fn a_start_without_a_network_route_fails_as_not_ready() {
+    let code = |error: &hub_app::DevicePairingError| {
+        let command = crate::commands::CommandError::from(super::pairing_start_error(error));
+        serde_json::to_value(command).unwrap()["code"].clone()
+    };
+    assert_eq!(
+        code(&hub_app::DevicePairingError::NetworkNotReady),
+        serde_json::json!("pairing_network_not_ready")
+    );
+    assert_eq!(
+        code(&hub_app::DevicePairingError::PairingCode(
+            hub_core::pairing_code::PairingCodeError::InvalidPayload
+        )),
+        serde_json::json!("pairing_start_failed")
+    );
+}

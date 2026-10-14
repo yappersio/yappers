@@ -38,6 +38,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["pairing_in_progress", "A device pairing is already running. Finish or cancel it first.", "Cihaz eşleme zaten sürüyor. Önce tamamlayın veya iptal edin."],
   ["pairing_not_active", "That pairing session is no longer active. Start a new one.", "Bu eşleme oturumu artık etkin değil. Yeni bir oturum başlatın."],
   ["pairing_recovery_required", "Pairing needs recovery. Resume pairing from the recovery screen.", "Eşleme kurtarma gerektiriyor. Kurtarma ekranından eşlemeyi sürdürün."],
+  ["pairing_network_not_ready", "Waiting for the network. Try again in a moment.", "Ağ bekleniyor. Birazdan tekrar dene."],
   ["device_generation_unknown device_generation_not_active", "That device is no longer available in this view. Refresh Devices before trying again.", "Bu cihaz artık bu görünümde kullanılabilir değil. Yeniden denemeden önce Cihazlar'ı yenileyin."],
   ["cannot_revoke_local_device", "You cannot revoke the device you are using. Use another admin device.", "Kullandığınız cihazın erişimini kaldıramazsınız. Başka bir yönetici cihazı kullanın."],
   ["pairing_response_target_mismatch device_admin_response_target_mismatch device_response_target_mismatch", "The result belongs to another device. Refresh Devices and try again.", "Sonuç başka bir cihaza ait. Cihazlar'ı yenileyip yeniden deneyin."],
