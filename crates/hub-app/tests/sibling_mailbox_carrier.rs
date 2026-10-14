@@ -217,6 +217,42 @@ impl Device {
             .unwrap_or(0)
     }
 
+    /// Every contact this device's account view holds, as `peer prefix:state`.
+    fn contact_states(&self) -> String {
+        let Some(checkpoint) = self
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(self.account())
+            .ok()
+            .flatten()
+        else {
+            return "unreadable".to_owned();
+        };
+        checkpoint
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .map(|contact| {
+                format!(
+                    "{:02x?}:{:?}:card={}",
+                    &contact.peer_account.as_bytes()[..2],
+                    contact.state,
+                    self.app
+                        .store()
+                        .hub_cards()
+                        .current(contact.peer_account)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     fn contact(&self, peer: AccountId) -> Option<ContactState> {
         self.app
             .store()
@@ -324,11 +360,12 @@ impl Device {
     /// The conversation with `peer` as one line, for a failure message.
     fn summary(&self, peer: AccountId) -> String {
         let mut line = format!(
-            "{} up={} devices={} intents={}",
+            "{} up={} devices={} intents={} contacts=[{}]",
             self.name,
             self.network.is_some(),
             self.active_devices(),
             self.carrier_intents(),
+            self.contact_states(),
         );
         if self.unlocked.is_none() {
             return line;

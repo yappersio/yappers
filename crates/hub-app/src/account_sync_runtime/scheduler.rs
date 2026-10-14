@@ -62,7 +62,7 @@ const FAILURE_RETRY_CAP: Duration = Duration::from_secs(300);
 const WAKE_DEBOUNCE: Duration = Duration::from_millis(250);
 /// The least time between the start of a route's failed pass and a pass a wake starts.
 const FAILED_ROUTE_WAKE_SPACING: Duration = Duration::from_secs(5);
-/// The least time between the start of a route's pass and a pass a sibling's wake starts.
+/// The least time between the starts of two passes siblings' wakes start on one route.
 const SIBLING_WAKE_SPACING: Duration = Duration::from_secs(5);
 
 static PASS_FAILURE_WARNINGS: crate::account_sync::WarnRateLimit<(
@@ -168,6 +168,8 @@ struct PendingRoutes {
     woken: BTreeMap<RouteKey, Wake>,
     /// When each route's last pass started.
     last_started: BTreeMap<RouteKey, Instant>,
+    /// When each route's last pass a sibling's wake started began.
+    last_sibling_started: BTreeMap<RouteKey, Instant>,
     activity_generations: BTreeMap<RouteKey, u64>,
 }
 
@@ -186,6 +188,7 @@ impl PendingRoutes {
         self.idle_until.remove(&key);
         self.woken.remove(&key);
         self.last_started.remove(&key);
+        self.last_sibling_started.remove(&key);
         self.activity_generations.remove(&key);
     }
 
@@ -209,22 +212,22 @@ impl PendingRoutes {
     /// Wakes `key` and queues it: its pass starts [`WAKE_DEBOUNCE`] after `not_before` (or
     /// at an earlier wake of the same burst, which starts after it too), whatever idle or
     /// failure delay it waited out; but no sooner than [`FAILED_ROUTE_WAKE_SPACING`] after the
-    /// start of its last pass when that pass failed, nor [`SIBLING_WAKE_SPACING`] after it
-    /// when a sibling woke it.
+    /// start of its last pass when that pass failed, nor, when a sibling woke it,
+    /// [`SIBLING_WAKE_SPACING`] after the start of the last pass a sibling's wake started. A
+    /// sibling that pushed what this device must pull is pulled from at once after this
+    /// device's own passes, yet cannot make it pull more often than that spacing.
     fn wake(&mut self, key: RouteKey, not_before: Instant, trigger: AccountSyncTrigger) {
         self.reset_idle(key);
         let mut at = not_before + WAKE_DEBOUNCE;
-        let spacing = if trigger == AccountSyncTrigger::SiblingAhead {
-            Some(SIBLING_WAKE_SPACING)
-        } else {
-            self.failures
-                .contains_key(&key)
-                .then_some(FAILED_ROUTE_WAKE_SPACING)
-        };
-        if let Some(spacing) = spacing
+        if self.failures.contains_key(&key)
             && let Some(started) = self.last_started.get(&key)
         {
-            at = at.max(*started + spacing);
+            at = at.max(*started + FAILED_ROUTE_WAKE_SPACING);
+        }
+        if trigger == AccountSyncTrigger::SiblingAhead
+            && let Some(started) = self.last_sibling_started.get(&key)
+        {
+            at = at.max(*started + SIBLING_WAKE_SPACING);
         }
         self.woken
             .entry(key)
@@ -331,6 +334,9 @@ impl PendingRoutes {
             if let Some(route) = routes.get(&key) {
                 let wake = self.woken.remove(&key);
                 self.last_started.insert(key, now);
+                if wake.is_some_and(|wake| wake.trigger == AccountSyncTrigger::SiblingAhead) {
+                    self.last_sibling_started.insert(key, now);
+                }
                 selected.push((route.clone(), wake.map(|wake| wake.trigger)));
             }
         }
