@@ -11,7 +11,9 @@ const WIRE_VERSION: u16 = 1;
 /// their `HUBSIB1` and `HUBSBP1` protocol discriminators; the signed exact-device channel epoch
 /// key grant of ADR 0055 plan slice S46a (writer action `KEYS_SEALED`, retired for
 /// `KEYS_SEALED_V2`); then the signature and identifier domains of the legacy room, join, session,
-/// sibling bootstrap and Space blob preflight protocols and of the content-offer provider claims.
+/// sibling bootstrap and Space blob preflight protocols and of the content-offer provider claims;
+/// then the signature, AAD and HPKE info strings of the Space attachment key grant (ADR 0045),
+/// retired for the channel object key grant.
 pub const RESERVED_DOMAINS: &[&[u8]] = &[
     b"hub.room-core.actor.v1",
     b"hub.room-core.anchor-actor.v1",
@@ -96,6 +98,9 @@ pub const RESERVED_DOMAINS: &[&[u8]] = &[
     b"hub.room-lane-map-value.v1",
     b"hub.room-genesis-map-key.v1",
     b"hub.room-genesis-map-value.v1",
+    b"hub.space-attachment-key-grant-signature.v1",
+    b"hub.space-attachment-key-grant-aad.v1",
+    b"hub.space-attachment-key-grant.v1",
 ];
 
 /// Error returned when a body cannot be represented by a Hub transcript.
@@ -155,7 +160,6 @@ pub enum SignatureDomain {
     AudioSessionProof,
     ManifestAuthorityBinding,
     CurrentCarriageProof,
-    SpaceAttachmentKeyGrant,
     VoiceState,
     VoiceLinkInitiatorProof,
     VoiceLinkResponderProof,
@@ -228,7 +232,6 @@ impl SignatureDomain {
             Self::AudioSessionProof => b"hub.live-audio-session-proof.v1",
             Self::ManifestAuthorityBinding => b"hub.manifest-authority-binding.v1",
             Self::CurrentCarriageProof => b"hub.current-carriage-proof.v1",
-            Self::SpaceAttachmentKeyGrant => b"hub.space-attachment-key-grant-signature.v1",
             Self::VoiceState => b"hub.voice-state-signature.v1",
             Self::VoiceLinkInitiatorProof => b"hub.voice-link-initiator-proof-signature.v1",
             Self::VoiceLinkResponderProof => b"hub.voice-link-responder-proof-signature.v1",
@@ -294,7 +297,6 @@ impl SignatureDomain {
             | Self::VoiceFrame => MessageType::LiveAudio,
             Self::ManifestAuthorityBinding => MessageType::ManifestAuthority,
             Self::CurrentCarriageProof => MessageType::ArtifactAuthority,
-            Self::SpaceAttachmentKeyGrant => MessageType::RoomSync,
         }
     }
 }
@@ -309,7 +311,6 @@ pub enum AadDomain {
     ContentChunk,
     ContentMetadata,
     ContentKeySlot,
-    SpaceAttachmentKeyGrant,
     MediaKeyGrant,
     MediaFrame,
     /// P-KEY-BUNDLE: a compact sealed channel key, inline or in a key bundle.
@@ -454,7 +455,6 @@ impl AadDomain {
             Self::ContentChunk => b"hub.content-chunk-aad.v1",
             Self::ContentMetadata => b"hub.content-metadata-aad.v1",
             Self::ContentKeySlot => b"hub.content-key-slot-aad.v1",
-            Self::SpaceAttachmentKeyGrant => b"hub.space-attachment-key-grant-aad.v1",
             Self::ChannelObjectKeyGrant => b"hub.channel-object-key-grant-aad.v1",
             Self::MediaKeyGrant => b"hub.media-key-grant-aad.v1",
             Self::MediaFrame => b"hub.media-frame-aad.v1",
@@ -471,9 +471,7 @@ impl AadDomain {
             | Self::ContentChunk
             | Self::ContentMetadata
             | Self::ContentKeySlot => MessageType::Content,
-            Self::SpaceAttachmentKeyGrant
-            | Self::ChannelObjectKeyGrant
-            | Self::ChannelKeyGrantV2 => MessageType::RoomSync,
+            Self::ChannelObjectKeyGrant | Self::ChannelKeyGrantV2 => MessageType::RoomSync,
             Self::MediaKeyGrant | Self::MediaFrame => MessageType::LiveAudio,
         }
     }

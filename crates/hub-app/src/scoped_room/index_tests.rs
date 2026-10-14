@@ -2711,18 +2711,8 @@ fn finish_index_upgrade(app: &Arc<HubApp>, room: RoomId) {
     panic!("bounded index upgrade did not finish");
 }
 
-/// Stamps `room`'s content index with a meta row of another version, so the
-/// next read rebuilds it ([`index::reconcile_index_upgrade_chunk`]).
-fn stamp_stale_for_upgrade(store: &hub_store::Store, room: RoomId) {
-    let mut delta = hub_store::RoomScopedIndexDelta::for_room(room);
-    let mut meta = 2_u32.to_be_bytes().to_vec();
-    meta.extend(0_u64.to_be_bytes());
-    delta.put(RoomScopedIndexTable::IndexMeta, room.as_bytes(), &meta);
-    store.commit_room_scoped_index(&delta).unwrap();
-}
-
 #[test]
-fn stale_index_upgrade_resumes_after_cold_open_and_resets_on_source_change_without_history_vector()
+fn stale_index_rebuild_resumes_after_cold_open_and_resets_on_source_change_without_history_vector()
 {
     use hub_core::{
         room_permission_controls::RoomPermissionOverrideTarget, room_permissions::RoomPermissions,
@@ -2757,7 +2747,7 @@ fn stale_index_upgrade_resumes_after_cold_open_and_resets_on_source_change_witho
         .store()
         .room_scoped_author_chain_tip(&original_chain)
         .unwrap();
-    stamp_stale_for_upgrade(owner.app.store(), room);
+    index::force_stale_for_test(owner.app.store(), room).unwrap();
     let lock = owner.app.scoped_rooms().room_owner(room).unwrap();
     for _ in 0..10 {
         let metrics = owner.app.scoped_room_runtime.index_knobs();
@@ -2875,14 +2865,14 @@ fn stale_index_upgrade_resumes_after_cold_open_and_resets_on_source_change_witho
 }
 
 #[test]
-fn stale_index_upgrade_with_original_but_missing_derived_chain_stays_pending_without_dropping_bytes()
+fn stale_index_rebuild_with_original_but_missing_derived_chain_stays_pending_without_dropping_bytes()
  {
     let owner = TestAccount::create("7f-upgrade-missing-owner");
     let member = TestAccount::create("7f-upgrade-missing-member");
     let (room, channel) = room_with_member(&owner, &member, &[]);
     send(&owner, room, channel, "signed evidence remains", 1_100);
     let originals = lane_operations_of(&owner, room, channel, owner.account_id());
-    stamp_stale_for_upgrade(owner.app.store(), room);
+    index::force_stale_for_test(owner.app.store(), room).unwrap();
     let rows = index::index_rows(owner.app.store()).unwrap();
     let chain = rows
         .keys()

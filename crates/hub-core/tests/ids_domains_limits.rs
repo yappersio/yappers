@@ -361,11 +361,6 @@ fn signature_domain_registry_is_exact() {
             MessageType::ArtifactAuthority,
         ),
         (
-            SignatureDomain::SpaceAttachmentKeyGrant,
-            b"hub.space-attachment-key-grant-signature.v1".as_slice(),
-            MessageType::RoomSync,
-        ),
-        (
             SignatureDomain::ChannelObjectKeyGrant,
             b"hub.channel-object-key-grant-signature.v1".as_slice(),
             MessageType::RoomSync,
@@ -471,10 +466,6 @@ fn aad_domains_are_closed_transcripts() {
         AadDomain::ChannelObjectKeyGrant.as_bytes(),
         b"hub.channel-object-key-grant-aad.v1"
     );
-    assert_ne!(
-        aad_transcript(AadDomain::ChannelObjectKeyGrant, b"same-body").unwrap(),
-        aad_transcript(AadDomain::SpaceAttachmentKeyGrant, b"same-body").unwrap()
-    );
     let transcript = aad_transcript(AadDomain::PacketPayload, &[]).expect("empty body fits");
 
     assert_eq!(AadDomain::PacketPayload.message_type(), MessageType::Packet);
@@ -493,10 +484,6 @@ fn aad_domains_are_closed_transcripts() {
         MessageType::Content
     );
     assert_eq!(
-        AadDomain::SpaceAttachmentKeyGrant.message_type(),
-        MessageType::RoomSync
-    );
-    assert_eq!(
         AadDomain::ContentManifest.as_bytes(),
         b"hub.content-manifest-aad.v1"
     );
@@ -511,10 +498,6 @@ fn aad_domains_are_closed_transcripts() {
     assert_eq!(
         AadDomain::ContentKeySlot.as_bytes(),
         b"hub.content-key-slot-aad.v1"
-    );
-    assert_eq!(
-        AadDomain::SpaceAttachmentKeyGrant.as_bytes(),
-        b"hub.space-attachment-key-grant-aad.v1"
     );
     assert_ne!(
         aad_transcript(AadDomain::ChannelKeyGrantV2, b"same-body").unwrap(),
@@ -837,7 +820,6 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::AudioSessionProof,
         SignatureDomain::ManifestAuthorityBinding,
         SignatureDomain::CurrentCarriageProof,
-        SignatureDomain::SpaceAttachmentKeyGrant,
         SignatureDomain::VoiceState,
         SignatureDomain::VoiceLinkInitiatorProof,
         SignatureDomain::VoiceLinkResponderProof,
@@ -858,7 +840,6 @@ fn reserved_domains_are_never_reused() {
         AadDomain::ContentChunk,
         AadDomain::ContentMetadata,
         AadDomain::ContentKeySlot,
-        AadDomain::SpaceAttachmentKeyGrant,
         AadDomain::MediaKeyGrant,
         AadDomain::MediaFrame,
         AadDomain::ChannelKeyGrantV2,
@@ -951,4 +932,11 @@ fn reserved_domains_are_never_reused() {
     assert!(RESERVED_DOMAINS.contains(&b"hub.channel-epoch-key-grant-signature.v1".as_slice()));
     assert!(RESERVED_DOMAINS.contains(&b"hub.room-operation-signature.v1".as_slice()));
     assert!(RESERVED_DOMAINS.contains(&b"hub.room-id.v1".as_slice()));
+    for retired in [
+        b"hub.space-attachment-key-grant-signature.v1".as_slice(),
+        b"hub.space-attachment-key-grant-aad.v1".as_slice(),
+        b"hub.space-attachment-key-grant.v1".as_slice(),
+    ] {
+        assert!(RESERVED_DOMAINS.contains(&retired));
+    }
 }

@@ -205,10 +205,6 @@
     min-height: 0;
   }
 
-  .hub-orbit {
-    width: min(100%, 400px);
-  }
-
   .device-ledger-list button {
     grid-template-columns: auto minmax(0, 1fr) auto auto;
   }

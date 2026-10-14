@@ -2922,18 +2922,10 @@ impl<'a> Ctx<'a> {
         {
             return Ok(no_effect(Reason::InviteIssuerLostRight));
         }
-        match self.live_members_in_past(node) {
-            Ok(Some(members)) if members as usize >= self.graph.member_cap => {
-                return Ok(no_effect(Reason::SpaceFull));
-            }
-            Ok(_) => {}
-            Err(wait) => match self.graph.stored_acceptances.get(&record.id()) {
-                // Only an already-stored acceptance may retain its standing when legacy
-                // pruning erased the count proof. A newly signed acceptance must wait.
-                Some(true) => {}
-                Some(false) => return Ok(no_effect(Reason::IneffectiveReference)),
-                None => return Err(wait),
-            },
+        if let Some(members) = self.live_members_in_past(node)?
+            && members as usize >= self.graph.member_cap
+        {
+            return Ok(no_effect(Reason::SpaceFull));
         }
         Ok(GovernanceVerdict::Effective)
     }

@@ -258,7 +258,6 @@ pub(super) struct Graph {
     pub(super) member_chains: MemberChains,
     pub(super) member_counts: Mutex<BTreeMap<RoomOperationId, MemberCountCache>>,
     pub(super) dirty_member_counts: Mutex<BTreeSet<RoomOperationId>>,
-    pub(super) stored_acceptances: BTreeMap<RoomOperationId, bool>,
     pub(super) member_count_walks: std::sync::atomic::AtomicU64,
     pub(super) member_count_cache_hits: std::sync::atomic::AtomicU64,
     pub(super) member_count_visits: std::sync::atomic::AtomicU64,
@@ -483,7 +482,6 @@ impl Graph {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&operation_id);
-        self.stored_acceptances.remove(&operation_id);
     }
 
     /// How many slots removed records hold ([`Graph::remove`]).

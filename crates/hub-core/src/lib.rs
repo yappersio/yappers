@@ -105,7 +105,6 @@ pub mod room_scoped_writer;
 pub mod room_scoped_writer_transition;
 pub mod room_target_join;
 pub mod sender_authority;
-pub mod space_attachment_grant;
 pub mod space_blob_get;
 pub mod sparse_merkle;
 pub mod stream;
@@ -122,8 +121,6 @@ pub mod voice_state;
 pub mod wire;
 
 pub use limits::FORMAT_LEVEL;
-
-pub const CRATE_ROLE: &str = "protocol vocabulary and domain boundaries";
 
 pub const ALPN_FRIEND_REQUEST: &[u8] = b"/hub/friend-request/1";
 pub const ALPN_FRIEND_PACKET: &[u8] = b"/hub/friend-packet/1";

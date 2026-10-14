@@ -479,19 +479,14 @@ impl GovernanceEvaluator {
         self
     }
 
-    /// Seeds local cache candidates and only the standings of already-stored acceptances.
-    /// Every count read still validates its cap and freshly computed causal fingerprint.
-    pub fn seed_member_counts(
-        &mut self,
-        candidates: BTreeMap<RoomOperationId, MemberCountCache>,
-        stored_acceptances: BTreeMap<RoomOperationId, bool>,
-    ) {
+    /// Seeds local cache candidates. Every count read still validates its cap and freshly
+    /// computed causal fingerprint.
+    pub fn seed_member_counts(&mut self, candidates: BTreeMap<RoomOperationId, MemberCountCache>) {
         self.graph
             .member_counts
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .extend(candidates);
-        self.graph.stored_acceptances.extend(stored_acceptances);
     }
 
     /// Count rows changed by evaluation since the previous durable writer drained them.

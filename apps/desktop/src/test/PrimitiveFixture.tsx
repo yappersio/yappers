@@ -27,12 +27,10 @@ import { HubCheckbox, HubCheckboxGroup, type HubCheckboxChecked } from "../share
 import { HubChoiceCards } from "../shared/ui/primitive/HubChoiceCards";
 import { HubCopyField } from "../shared/ui/primitive/HubCopyField";
 import { HubDisclosure } from "../shared/ui/primitive/HubDisclosure";
-import { HubDivider } from "../shared/ui/primitive/HubDivider";
 import { HubEmptyState } from "../shared/ui/primitive/HubEmptyState";
 import { HubField, HubFieldGroup } from "../shared/ui/primitive/HubField";
 import { HubFileTrigger } from "../shared/ui/primitive/HubFileTrigger";
 import { HubKbd } from "../shared/ui/primitive/HubKbd";
-import { HubLink } from "../shared/ui/primitive/HubLink";
 import { HubListRow } from "../shared/ui/primitive/HubListRow";
 import { useLiveAnnouncer } from "../shared/ui/primitive/HubLiveRegion";
 import { HubLiveRegion } from "../shared/ui/primitive/HubLiveRegion";
@@ -56,7 +54,6 @@ import { HubSwitch } from "../shared/ui/primitive/HubSwitch";
 import { HubTabs } from "../shared/ui/primitive/HubTabs";
 import { HubTextArea } from "../shared/ui/primitive/HubTextArea";
 import { HubTextField } from "../shared/ui/primitive/HubTextField";
-import { HubTimer } from "../shared/ui/primitive/HubTimer";
 import { HubToolbar } from "../shared/ui/primitive/HubToolbar";
 import "./primitiveFixture.css";
 
@@ -86,7 +83,6 @@ const COPY = {
     toggle: "Toggle me",
     iconOnly: "Inspect",
     withBadge: "Notifications",
-    internalLink: "Go to Spaces",
     fields: "Fields",
     displayName: "Display name",
     displayNameHint: "Other members see this name in every Space you join, next to your messages and in the member list.",
@@ -135,7 +131,6 @@ const COPY = {
     unread: "Unread count",
     label: "Role",
     shortcutHint: "Command palette",
-    dividerLabel: "Today",
     channelRow: "general",
     navHome: "Home",
     avatars: "Avatars",
@@ -195,7 +190,6 @@ const COPY = {
     toggle: "Bana bas",
     iconOnly: "İncele",
     withBadge: "Bildirimler",
-    internalLink: "Alanlara git",
     fields: "Alanlar",
     displayName: "Görünen ad",
     displayNameHint: "Diğer üyeler bu adı katıldığınız her Alanda, mesajlarınızın yanında ve üye listesinde görür.",
@@ -244,7 +238,6 @@ const COPY = {
     unread: "Okunmamış sayısı",
     label: "Rol",
     shortcutHint: "Komut paleti",
-    dividerLabel: "Bugün",
     channelRow: "genel",
     navHome: "Ana sayfa",
     avatars: "Avatarlar",
@@ -406,9 +399,6 @@ function ButtonsSection({ copy }: { copy: Copy }) {
           <HubIconButton label={copy.withBadge} badge={<HubBadge kind="attention" value={3} />}>
             <Mic aria-hidden="true" size={16} />
           </HubIconButton>
-          <MemoryRouter>
-            <HubLink to="/spaces">{copy.internalLink}</HubLink>
-          </MemoryRouter>
         </div>
       </Cell>
       <Cell title={copy.buttonStates} wide>
@@ -669,12 +659,10 @@ function DisplaySection({ copy }: { copy: Copy }) {
         </div>
       </Cell>
       <Cell title={copy.channelRow}>
-        <HubDivider variant="date" label={copy.dividerLabel} />
         <HubListRow label={`# ${copy.channelRow}`} meta={<HubBadge kind="count" value={5} />} selected current />
         <MemoryRouter>
           <HubNavItem to="/home" label={copy.navHome} />
         </MemoryRouter>
-        <HubDivider />
       </Cell>
       <Cell title={copy.avatars} wide>
         <div style={row}>
@@ -756,7 +744,6 @@ function FeedbackSection({ copy }: { copy: Copy }) {
       <Cell title={copy.sessionTime}>
         <div style={row}>
           <HubSpinner label={copy.loadingRegion} />
-          <HubTimer sinceMs={performance.now() - 65_000} />
         </div>
         <HubProgress value={0.42} label={copy.sessionTime} />
         <HubProgress label={copy.loadingRegion} />

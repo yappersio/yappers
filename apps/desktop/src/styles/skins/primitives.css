@@ -51,7 +51,7 @@
 /* Night Transit: the primary's glow is a static layer that fades in on
    hover; icon buttons get a hairline ring on hover; the segmented indicator
    is an underline in the line colour; the slider thumb blooms; the stepper
-   is stations on a line; dividers are the transit line. */
+   is stations on a line. */
 
 .hub-exp-night {
   .hub-scope-button.hub-part-root[data-variant="primary"]::after {
@@ -93,9 +93,6 @@
   .hub-scope-stepper.hub-part-step:not(:last-child)::after {
     content: "";
     inline-size: var(--hub-space-6);
-    border-block-start: 2px solid var(--hub-line-accent);
-  }
-  hr.hub-scope-divider.hub-part-root {
     border-block-start: 2px solid var(--hub-line-accent);
   }
 }
@@ -285,7 +282,7 @@
     );
   }
 
-  /* The stepper is segments; dividers are a dither band. */
+  /* The stepper is segments. */
   .hub-scope-stepper.hub-part-root {
     gap: var(--hub-px);
   }
@@ -297,14 +294,6 @@
   .hub-scope-stepper.hub-part-step:is([data-state="done"], [data-state="current"]) .hub-part-marker {
     background: var(--hub-accent);
   }
-  hr.hub-scope-divider.hub-part-root,
-  div.hub-scope-divider.hub-part-root::before,
-  div.hub-scope-divider.hub-part-root::after {
-    border: 0;
-    block-size: calc(var(--hub-px) * 2);
-    background: repeating-conic-gradient(var(--hub-line-strong) 0 25%, transparent 0 50%) 0 0 / calc(var(--hub-px) * 2) calc(var(--hub-px) * 2);
-  }
-
   /* The spinner rotates in eight whole steps. */
   .hub-scope-spinner.hub-part-arc {
     animation-name: hub-spin-steps;
@@ -335,8 +324,8 @@
    keep to the notch and their lines are one notched ring each, the diagonal
    included (styles/skins/relay-notch.css, THEME2); focus turns the line lime
    and draws it inside the chamfer. Tabs are numbered, badges are square
-   Fira, the stepper reads "01 // 02", dividers are "//", progress is a
-   barcode and the QR code sits in corner brackets. */
+   Fira, the stepper reads "01 // 02", progress is a barcode and the QR
+   code sits in corner brackets. */
 
 .hub-exp-relay {
   .hub-scope-button.hub-part-root,
@@ -467,14 +456,8 @@
     color: var(--hub-accent);
   }
 
-  /* Dividers are "//" rules; progress is a barcode. */
-  hr.hub-scope-divider.hub-part-root,
-  div.hub-scope-divider.hub-part-root::before,
-  div.hub-scope-divider.hub-part-root::after {
-    border: 0;
-    block-size: 6px;
-    background: repeating-linear-gradient(-60deg, var(--hub-line-default) 0 1px, transparent 1px 6px);
-  }  .hub-scope-progress.hub-part-track {
+  /* Progress is a barcode. */
+  .hub-scope-progress.hub-part-track {
     block-size: 6px;
     mask-image: repeating-linear-gradient(
       to right,
