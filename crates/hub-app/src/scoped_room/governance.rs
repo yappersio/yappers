@@ -799,7 +799,6 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
     let mut inputs = Vec::with_capacity(rows.len());
     let mut frontiers = BTreeMap::new();
     let mut scopes = BTreeSet::new();
-    let mut stored_acceptances = BTreeMap::new();
     let mut retained = BTreeSet::new();
     let mut space_checkpoints = BTreeSet::new();
     let mut checkpoint_records = BTreeSet::new();
@@ -850,21 +849,6 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
             )
         {
             space_checkpoints.insert(operation_id);
-        }
-        if matches!(
-            decode_room_scoped_control_action(&operation),
-            Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(_))
-        ) {
-            match value.get(72) {
-                Some(0) => {
-                    stored_acceptances.insert(operation_id, true);
-                }
-                Some(1) => {
-                    stored_acceptances.insert(operation_id, false);
-                }
-                // Held/unknown standings never become a grandfathered acceptance.
-                _ => {}
-            }
         }
         if derives_frontier && let Some(frontier) = stored_frontier(app, operation_id)? {
             frontiers.insert(operation_id, frontier);
@@ -938,7 +922,7 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
     counts.retain(|_, candidate| candidate.members <= member_bound);
     // Only local cache candidates seed here; the graph verifies dependency fingerprints
     // against its current causal branch before accepting a cached cardinality.
-    evaluator.seed_member_counts(counts, stored_acceptances);
+    evaluator.seed_member_counts(counts);
     evaluator.seed_stubs(stubs);
     evaluator.insert(inputs);
     let mirror_after = store.mirror_governance_stamp(room_id).ok();

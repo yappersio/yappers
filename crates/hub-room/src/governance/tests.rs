@@ -6141,8 +6141,8 @@ fn the_3001st_join_has_no_effect_at_the_real_cap() {
 mod join_link_tests;
 #[path = "member_cap_convergence_tests.rs"]
 mod member_cap_convergence_tests;
-#[path = "member_cap_uncounted_stub_tests.rs"]
-mod member_cap_uncounted_stub_tests;
+#[path = "member_cap_stub_count_tests.rs"]
+mod member_cap_stub_count_tests;
 
 #[test]
 fn no_checkpoint_member_queries_only_union_changed_account_paths() {
