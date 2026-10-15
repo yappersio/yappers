@@ -24,6 +24,7 @@ export const ALL_PERMISSIONS = [
   "attach_files",
   "ban",
   "delete_others_messages",
+  "edit_info",
   "invite",
   "join_voice",
   "kick",
