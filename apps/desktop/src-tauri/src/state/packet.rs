@@ -365,7 +365,14 @@ impl DesktopState {
             .app
             .activity()
             .recent(identity.account_id(), 50)
-            .map_err(|_| DesktopStateError::ActivityProjection)?;
+            .map_err(|error| {
+                tracing::warn!(
+                    operation = "recent_activity",
+                    cause = %error,
+                    "activity query failed"
+                );
+                DesktopStateError::ActivityProjection
+            })?;
         let provider_items = self.recent_content_provider_activity(identity.account_id())?;
         Ok(RecentActivityResponse {
             revision: self.revision.load(Ordering::Acquire),
@@ -395,7 +402,14 @@ impl DesktopState {
             .app
             .activity()
             .history_page(identity.account_id(), after, ACTIVITY_PAGE_ITEMS)
-            .map_err(|_| DesktopStateError::ActivityProjection)?;
+            .map_err(|error| {
+                tracing::warn!(
+                    operation = "activity_page",
+                    cause = %error,
+                    "activity query failed"
+                );
+                DesktopStateError::ActivityProjection
+            })?;
         Ok(ActivityPageResponse {
             revision: self.revision.load(Ordering::Acquire),
             items: page
