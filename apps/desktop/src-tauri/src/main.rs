@@ -1,6 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // Threads the app and its libraries spawn get 8 MiB of stack unless the caller chose a size
+    // (see build.rs and `install_async_runtime`).
+    if std::env::var_os("RUST_MIN_STACK").is_none() {
+        // SAFETY: the process is still single-threaded; no thread exists yet that could read
+        // the environment concurrently.
+        unsafe { std::env::set_var("RUST_MIN_STACK", "8388608") };
+    }
     #[cfg(target_os = "linux")]
     disable_nvidia_wayland_explicit_sync();
     hub_desktop_lib::run();

@@ -75,6 +75,14 @@ fn main() {
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,CoreAudio");
     }
+    // Windows gives the main thread 1 MiB of stack, where Tauri runs synchronous commands and
+    // window callbacks; starting a device pairing overflowed it (2026-10-15). 8 MiB, as the
+    // main thread has on macOS and Linux.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    }
 }
 
 fn frontend_dist_sha256(root: &Path) -> String {

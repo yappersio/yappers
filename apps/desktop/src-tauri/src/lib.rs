@@ -110,6 +110,28 @@ pub extern "C" fn hub_ios_register_native_hooks(
     let _ = IOS_NATIVE_HOOKS.set(IosNativeHooks { install, open_url });
 }
 
+/// Tauri's async runtime with 8 MiB worker stacks instead of tokio's 2 MiB: the account,
+/// pairing and Space runtimes poll deep async state, and a stack overflow ends the process
+/// without a trace (a device pairing start did on Windows, 2026-10-15).
+fn install_async_runtime() {
+    const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+    match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("yappers-runtime")
+        .thread_stack_size(WORKER_STACK_BYTES)
+        .build()
+    {
+        Ok(runtime) => {
+            tauri::async_runtime::set(runtime.handle().clone());
+            // It lives as long as the process, as Tauri's own default runtime does.
+            std::mem::forget(runtime);
+        }
+        Err(error) => {
+            tracing::warn!(%error, "async runtime with larger stacks unavailable; using Tauri's");
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
@@ -126,6 +148,7 @@ pub fn run() {
     // The log ring "Save logs" reads (test round 1, T26); with
     // `HUB_TRACE_LATENCY` set the lines also go to stderr (MC3).
     log_capture::install();
+    install_async_runtime();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let mut context = tauri::generate_context!();
     #[cfg(target_os = "android")]
