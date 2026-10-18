@@ -618,6 +618,8 @@ pub struct HubApp {
     relationship_sync_failures: account_sync::RelationshipSyncFailures,
     /// Each sibling route's last clean catalog adoption: its catalog and the local evidence
     /// revision then (code review app-sync-dm #6).
+    /// When an unverifiable mailbox copy last woke account sync (code review app-sync-dm #13).
+    unverified_copy_wake: Mutex<Option<tokio::time::Instant>>,
     catalog_adoptions: Mutex<
         BTreeMap<
             (hub_core::ids::AccountId, hub_core::ids::DeviceId, u32),
@@ -807,6 +809,7 @@ impl HubApp {
             relationship_publication_settlement: Default::default(),
             relationship_sync_failures: Default::default(),
             catalog_adoptions: Mutex::new(BTreeMap::new()),
+            unverified_copy_wake: Mutex::new(None),
             friend_resync: Default::default(),
             responder_work: Default::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
@@ -989,6 +992,27 @@ impl HubApp {
             self.account_sync_wakes
                 .send_modify(|generation| *generation = generation.wrapping_add(1));
         }
+    }
+
+    /// [`Self::wake_account_sync_from_sibling`] for a mailbox copy naming an own manifest this
+    /// device does not hold, so nothing about it is verified: at most once a minute.
+    pub(crate) fn wake_account_sync_for_unverified_copy(
+        &self,
+        claimed_account: hub_core::ids::AccountId,
+    ) {
+        const SPACING: std::time::Duration = std::time::Duration::from_secs(60);
+        let now = tokio::time::Instant::now();
+        {
+            let mut last = self
+                .unverified_copy_wake
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if last.is_some_and(|last| now.saturating_duration_since(last) < SPACING) {
+                return;
+            }
+            *last = Some(now);
+        }
+        self.wake_account_sync_from_sibling(claimed_account);
     }
 
     pub(crate) fn subscribe_account_sync_wakes(&self) -> tokio::sync::watch::Receiver<u64> {

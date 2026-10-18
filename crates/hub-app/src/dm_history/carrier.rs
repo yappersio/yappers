@@ -466,7 +466,7 @@ impl Worker {
     }
 
     /// Carries the due intents among the oldest [`ROUND_INTENTS`], oldest first, and stops at
-    /// the first failure or at the pace.
+    /// the first route failure or at the pace; a refused or expired intent is dropped.
     async fn round(&mut self) -> Round {
         let intents = match self.app.store().message_archive().carrier_intents(
             self.identity.account_id(),
@@ -521,6 +521,15 @@ impl Worker {
         now_ms: u64,
         context: &mut Option<RoundContext>,
     ) -> Carried {
+        // Code review app-sync-dm #7: an intent past a mailbox copy's own lifetime ends. Its row
+        // stays archived, and a sibling's direct history pull still brings it.
+        if now_ms.saturating_sub(intent.created_at_ms) > DEFAULT_MAILBOX_COPY_TTL_MS {
+            tracing::info!(
+                delivery = %Short(intent.delivery_id.as_bytes()),
+                "dm sibling copy: intent expired; dropped"
+            );
+            return self.settle(intent, Carried::Dropped);
+        }
         let entry = match self
             .app
             .store()
@@ -598,6 +607,15 @@ impl Worker {
             transport_ok = outcome.is_some(),
             "dm sibling copy: submitted"
         );
+        // A refusal is about this copy: drop it and go on with the next intent. A transport
+        // failure or RETRY_LATER is about the route, and backs the round off.
+        if outcome == Some(MailboxOutcome::REJECTED) {
+            tracing::warn!(
+                delivery = %Short(intent.delivery_id.as_bytes()),
+                "dm sibling copy: the mailbox refused the copy; dropped"
+            );
+            return self.settle(intent, Carried::Dropped);
+        }
         if !accepted {
             return Carried::Failed;
         }

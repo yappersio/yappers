@@ -186,6 +186,32 @@ impl DmHistoryError {
     }
 }
 
+impl DmHistoryError {
+    /// An entry the archive refuses as it stands -- a body or conversation that conflicts with
+    /// what this device holds, or that no own change could have written: it never admits on a
+    /// retry, so it is parked or settled, never retried.
+    pub(crate) const fn refuses_entry(&self) -> bool {
+        use hub_store::MessageArchiveStoreError as Archive;
+        matches!(
+            self,
+            Self::InvalidPage(_)
+                | Self::Canonical(_)
+                | Self::Shape(_)
+                | Self::Outbox(hub_store::OutboxStoreError::EnvelopeMismatch)
+                | Self::Store(
+                    Archive::DeliveryConflict
+                        | Archive::InvalidEnvelope
+                        | Archive::InvalidPlaintext
+                        | Archive::InvalidConversation
+                        | Archive::ReactionTargetUnavailable
+                        | Archive::ReactionAtCapacity
+                        | Archive::CopiedEditNeedsOriginal
+                        | Archive::ChangeRefused,
+                )
+        )
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DmHistoryError {
     #[error("DM reaction history awaits the reaction archive upgrade; cursor is unchanged")]

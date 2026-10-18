@@ -278,7 +278,15 @@ async fn replay_page(
                     _ = cancel.cancelled() => return Err(DmHistoryError::Cancelled),
                     result = tokio::time::timeout(super::DmHistorySessionConfig::production().session_timeout,
                         admission) =>
-                        result.map_err(|_| DmHistoryError::Timeout)??,
+                        result.map_err(|_| DmHistoryError::Timeout)?,
+                };
+                // An entry this build still refuses stays parked (code review app-sync-dm #3).
+                let changed = match changed {
+                    Err(error) if error.refuses_entry() => {
+                        retained_row(app, identity, device, "refused-entry")?;
+                        continue;
+                    }
+                    changed => changed?,
                 };
                 if changed {
                     app.notify_dm_history_changed(identity.account_id());
