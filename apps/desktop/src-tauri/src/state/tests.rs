@@ -2489,7 +2489,10 @@ async fn created_account_can_approve_real_local_pairing() {
         assert!(paired["addedAtMs"].as_u64().is_some());
         assert!(paired["lastActiveAtMs"].as_u64().is_some());
         for label in ["name", "platform"] {
-            assert!(paired[label].is_null() || paired[label].is_string(), "{label}");
+            assert!(
+                paired[label].is_null() || paired[label].is_string(),
+                "{label}"
+            );
         }
         let joined_view = serde_json::to_value(&joined).unwrap();
         let joined_local = joined_view["devices"]["items"]
