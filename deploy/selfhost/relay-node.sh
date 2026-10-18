@@ -83,7 +83,9 @@ Sets up or upgrades a Yappers relay node (relay, pkarr behind nginx, optional ma
   --no-mailbox           Stop running the mailbox; its data stays.
   --mailbox-budget SIZE  The mailbox queue's disk budget, such as 16G (max 64G).
   --binaries MODE        release (default): this repository's release (or --version);
-                         build:<git-ref> or build:<source.tar.gz>: build on this host.
+                         build:<git-ref> or build:<source.tar.gz>: build on this host;
+                         dir:<folder>: ready binaries (iroh-relay, iroh-dns-server,
+                         hub-mailbox, hub-mailbox.example.toml), e.g. from a node of the same OS.
   --version TAG          The release to install in release mode.
   --source-repo URL      The git repository build:<git-ref> clones.
   --yes                  Do not ask before changing anything.
@@ -125,7 +127,7 @@ source_toolchain() {
 }
 
 valid_binaries() {
-    [[ $1 == release || $1 =~ ^build:[^[:space:]]+$ ]]
+    [[ $1 == release || $1 =~ ^(build|dir):[^[:space:]]+$ ]]
 }
 
 node_relay_config() {
@@ -368,7 +370,7 @@ node_parse_args() {
             --no-mailbox) OPT_MAILBOX=0 ;;
             --mailbox-budget) OPT_BUDGET=${2:?--mailbox-budget needs a size}; shift ;;
             --mailbox-budget=*) OPT_BUDGET=${1#*=} ;;
-            --binaries) OPT_BINARIES=${2:?--binaries needs release or build:<ref>}; shift ;;
+            --binaries) OPT_BINARIES=${2:?--binaries needs release, build:<ref> or dir:<path>}; shift ;;
             --binaries=*) OPT_BINARIES=${1#*=} ;;
             --version) OPT_VERSION=${2:?--version needs a release tag}; shift ;;
             --version=*) OPT_VERSION=${1#*=} ;;
@@ -437,7 +439,8 @@ node_merge_options() {
         valid_node_name "$name" ||
             die "'$name' is no node name; project nodes are <region>-<n>.relay.yappers.io"
     done
-    valid_binaries "$BINARIES" || die "--binaries takes release, build:<git-ref> or build:<tarball>"
+    valid_binaries "$BINARIES" ||
+        die "--binaries takes release, build:<git-ref>, build:<tarball> or dir:<folder>"
     if [[ -n $OPT_BUDGET ]]; then
         MAILBOX_BUDGET=$(parse_size "$OPT_BUDGET") ||
             die "--mailbox-budget '$OPT_BUDGET' is no size such as 16G"
@@ -471,6 +474,20 @@ release_binaries() {
     fi
 }
 
+# Ready binaries from a folder, such as the ones another node of the same OS runs.
+dir_binaries() {
+    local dir=${BINARIES#dir:} name
+    for name in iroh-relay iroh-dns-server hub-mailbox; do
+        [[ $name == hub-mailbox && $WITH_MAILBOX != 1 ]] && continue
+        [[ -x $dir/$name ]] || die "$dir/$name is missing or not executable"
+        install -m 0755 "$dir/$name" "$STAGE_DIR/$name"
+    done
+    if [[ $WITH_MAILBOX == 1 ]]; then
+        POLICY_EXAMPLE=$dir/hub-mailbox.example.toml
+        [[ -r $POLICY_EXAMPLE ]] || die "$POLICY_EXAMPLE is missing"
+    fi
+}
+
 # rustup into /root/.rustup and /root/.cargo, with TOOLCHAIN.
 ensure_rust() {
     export RUSTUP_HOME=/root/.rustup CARGO_HOME=/root/.cargo PATH="/root/.cargo/bin:$PATH"
@@ -484,14 +501,19 @@ ensure_rust() {
 
 # Unpacks the tarball or checks out the git ref SPEC; prints the source root.
 fetch_source() {
-    local spec=$1 dir
+    local spec=$1 dir lock
     if [[ -f $spec ]]; then
         dir=$BUILD_ROOT/src
         mkdir -p "$dir"
         # The previous unpack goes (a copy of source, no data); target/ stays for speed.
         find "$dir" -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
-        tar -xzf "$spec" -C "$dir"
-        [[ -f $dir/Cargo.lock ]] || dir=$(dirname "$(find "$dir" -mindepth 2 -maxdepth 2 -name Cargo.lock | head -n 1)")
+        tar -xzf "$spec" -C "$dir" || die "$spec holds no Yappers source tree (not a .tar.gz)"
+        if [[ ! -f $dir/Cargo.lock ]]; then
+            # An empty result must not fall back to the current directory.
+            lock=$(find "$dir" -mindepth 2 -maxdepth 2 -name Cargo.lock | head -n 1)
+            [[ -n $lock ]] || die "$spec holds no Yappers source tree (no Cargo.lock)"
+            dir=$(dirname "$lock")
+        fi
     else
         dir=$BUILD_ROOT/repo
         [[ -d $dir/.git ]] || git clone --quiet --no-checkout "$SOURCE_REPO" "$dir"
@@ -790,7 +812,7 @@ node_main() {
     mapfile -t specs < <(node_port_specs)
     check_ports "${specs[@]}"
     [[ $WITH_MAILBOX == 1 ]] && check_disk
-    [[ $BINARIES == release ]] || build_memory_warning
+    [[ $BINARIES == build:* ]] && build_memory_warning
 
     say "About to set up the relay node $DOMAIN ($ARCH, binaries: $BINARIES):"
     note "relay (iroh-relay $IROH_SERVERS_VERSION): TCP 80, 443 and UDP $QUIC_PORT"
@@ -804,11 +826,15 @@ node_main() {
 
     packages=(tar nftables qrencode certbot openssl)
     command -v chronyc >/dev/null 2>&1 || packages+=(systemd-timesyncd)
-    [[ $BINARIES == release ]] || packages+=(build-essential pkg-config git binutils)
+    [[ $BINARIES == build:* ]] && packages+=(build-essential pkg-config git binutils)
     install_packages "${packages[@]}"
     install_nginx
     node_accounts
-    if [[ $BINARIES == release ]]; then release_binaries; else build_binaries; fi
+    case $BINARIES in
+        release) release_binaries ;;
+        dir:*) dir_binaries ;;
+        *) build_binaries ;;
+    esac
     install_binary iroh-relay "$RELAY_UNIT"
     install_binary iroh-dns-server "$PKARR_UNIT"
     [[ $WITH_MAILBOX == 1 ]] && install_binary hub-mailbox "$MAILBOX_UNIT"

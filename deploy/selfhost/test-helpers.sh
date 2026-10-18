@@ -320,7 +320,9 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
     valid_binaries release
     valid_binaries build:7e1a8ef0a
     valid_binaries build:/root/hub-src.tar.gz
+    valid_binaries dir:/root/yappers-bin
     if valid_binaries build:; then exit 1; fi
+    if valid_binaries dir:; then exit 1; fi
     if valid_binaries nightly; then exit 1; fi
 
     relay=$(node_relay_config us-1.relay.yappers.io)
