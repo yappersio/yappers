@@ -284,3 +284,59 @@ async fn the_home_relay_hint_follows_the_endpoints_relay_map() {
     first_server.shutdown().await.expect("stop the test relay");
     second_server.shutdown().await.expect("stop the test relay");
 }
+
+/// Wave R1: with every pkarr relay down, a dialer on other relays finds a
+/// listener through the DHT (a local test network), where the listener put
+/// its record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bare_id_is_found_through_the_dht_while_pkarr_is_down() {
+    let testnet = mainline::Testnet::builder(8)
+        .bind_address(Ipv4Addr::LOCALHOST)
+        .build()
+        .unwrap();
+    let node = || {
+        std::sync::Arc::new(
+            crate::dht::DhtNode::start(&crate::dht::DhtSettings {
+                bootstrap: Some(testnet.bootstrap.clone()),
+                node_cache: None,
+                bind_address: Some(Ipv4Addr::LOCALHOST),
+            })
+            .unwrap(),
+        )
+    };
+    let (_map, theirs, their_server) = run_relay_server().await.expect("start a local test relay");
+    let (_map, ours, our_server) = run_relay_server().await.expect("start a local test relay");
+    let down = closed_pkarr_relay();
+    let listener = config(EndpointMode::RelayOnly, 0x5c, &theirs, &down)
+        .dht(node())
+        .bind()
+        .await
+        .unwrap();
+    tokio::time::timeout(TEST_TIMEOUT, listener.online())
+        .await
+        .expect("the listener reaches its home relay in time");
+    // The listener's record reaches the DHT first.
+    let reader = node();
+    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
+    loop {
+        if reader.get(&listener.id()).await.ok().flatten().is_some() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the record reaches the DHT in time"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let dialer = config(EndpointMode::RelayOnly, 0x5d, &ours, &down)
+        .dht(node())
+        .bind()
+        .await
+        .unwrap();
+
+    dial_bare_id(&dialer, &listener).await;
+    dialer.close().await;
+    listener.close().await;
+    their_server.shutdown().await.expect("stop the test relay");
+    our_server.shutdown().await.expect("stop the test relay");
+}

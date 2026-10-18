@@ -146,6 +146,7 @@ fn every_published_change_takes_the_next_seq() {
         seq,
         choice: choice.clone(),
         status,
+        last_resort: false,
     };
     let none = RelayChoice::Default;
     assert_eq!(

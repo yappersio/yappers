@@ -70,6 +70,9 @@ pub struct EndpointConfig {
     bind_port: Option<NonZeroU16>,
     relays: RelayChoice,
     tls: RelayTls,
+    /// The DHT node the endpoint publishes to and resolves on, in place of
+    /// the process's installed one (`crate::dht`).
+    dht: Option<std::sync::Arc<crate::dht::DhtNode>>,
     /// The pkarr relays a test's endpoint looks addresses up on, in place
     /// of the bundled ones.
     #[cfg(test)]
@@ -99,6 +102,7 @@ impl EndpointConfig {
             bind_port: None,
             relays: RelayChoice::Default,
             tls: RelayTls::PLATFORM,
+            dht: None,
             #[cfg(test)]
             pkarr_relays: None,
         }
@@ -131,6 +135,14 @@ impl EndpointConfig {
     #[must_use]
     pub fn relays(mut self, relays: RelayChoice) -> Self {
         self.relays = relays;
+        self
+    }
+
+    /// Publishes to and resolves on `node`, in place of the process's
+    /// installed DHT node (`crate::dht::installed`).
+    #[must_use]
+    pub fn dht(mut self, node: std::sync::Arc<crate::dht::DhtNode>) -> Self {
+        self.dht = Some(node);
         self
     }
 
@@ -193,6 +205,7 @@ impl EndpointConfig {
                 Some(RelayMode::Custom(map)) => Some(map.clone()),
                 _ => None,
             },
+            dht: self.dht.clone().or_else(crate::dht::installed),
         };
         let builder = match self.mode {
             EndpointMode::Public => pin_ip_port(
@@ -266,6 +279,32 @@ pub async fn wait_until_reachable(
     }
 }
 
+/// [`wait_until_reachable`] for a short, attended endpoint (pairing,
+/// recovery), which runs no last-resort monitor (Wave R3): when no home relay
+/// connects within `relay_wait`, the `last_resort` relays join its map and it
+/// waits once more, so the code it hands out still names a relay. An empty
+/// `last_resort` waits as [`wait_until_reachable`] alone.
+pub async fn wait_until_reachable_or_last_resort(
+    endpoint: &Endpoint,
+    mode: EndpointMode,
+    relay_wait: Duration,
+    last_resort: &RelayMap,
+) -> Result<(), EndpointNotReachable> {
+    if mode == EndpointMode::LocalOnly || last_resort.is_empty() {
+        return wait_until_reachable(endpoint, mode, relay_wait).await;
+    }
+    if tokio::time::timeout(relay_wait, endpoint.online())
+        .await
+        .is_ok()
+    {
+        return Ok(());
+    }
+    for config in last_resort.relays::<Vec<_>>() {
+        endpoint.insert_relay(config.url.clone(), config).await;
+    }
+    wait_until_reachable(endpoint, mode, relay_wait).await
+}
+
 /// [`wait_until_reachable`] found no route a peer could dial the endpoint
 /// by: its home relay did not connect in time and it has no direct address
 /// to fall back on. The network may simply not be up yet; asking again
@@ -288,6 +327,10 @@ struct AddressLookupConfig {
     /// The relays the endpoint uses itself, where a peer most likely homes
     /// ([`HomeRelayHint`]).
     home_relays: Option<RelayMap>,
+    /// The process's DHT node, when the app installed one (`crate::dht`):
+    /// the same record goes there too, and lookups ask it after our pkarr
+    /// relays had their head start ([`dht_lookup`]).
+    dht: Option<std::sync::Arc<crate::dht::DhtNode>>,
 }
 
 impl AddressLookupConfig {
@@ -301,6 +344,9 @@ impl AddressLookupConfig {
         }
         if let Some(relays) = self.home_relays {
             builder = builder.address_lookup(HomeRelayHint { relays });
+        }
+        if let Some(node) = self.dht {
+            builder = builder.address_lookup(dht_lookup::DhtLookupBuilder { node });
         }
         builder
     }
@@ -487,6 +533,7 @@ fn hub_transport_config() -> QuicTransportConfig {
         .build()
 }
 
+mod dht_lookup;
 #[cfg(test)]
 mod lookup_tests;
 mod paced_pkarr;

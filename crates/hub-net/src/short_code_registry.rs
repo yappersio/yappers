@@ -39,6 +39,13 @@
 //! took it, as with the one bundled relay, it waits for the line, so a
 //! publish that succeeded always means a relay holds the record.
 //!
+//! With the process's DHT node installed (`crate::dht`, Wave R1), the DHT is
+//! one more store, last in preference: a record goes there too, in the
+//! background, so a publish never waits for it while one of our relays took
+//! the record, and a lookup asks it beside the relays, so a code still
+//! resolves while they are gone. Whoever redeems a code from another build
+//! asks the same DHT.
+//!
 //! A record is one pkarr signed packet: TXT strings under
 //! [`SHORT_CODE_RECORD_NAME`] that together carry the chunk in base64url,
 //! at most 255 characters each. A chunk of
@@ -229,6 +236,38 @@ trait PkarrRelay: fmt::Debug + Send + Sync {
     ) -> ShortCodeRegistryFuture<'a, Result<Option<SignedPacket>, ShortCodeRegistryError>>;
 }
 
+/// The Mainline DHT as a store of signed packets (see the module doc).
+#[derive(Debug)]
+struct DhtStore {
+    node: Arc<crate::dht::DhtNode>,
+}
+
+impl PkarrRelay for DhtStore {
+    fn publish<'a>(
+        &'a self,
+        packet: &'a SignedPacket,
+    ) -> ShortCodeRegistryFuture<'a, Result<(), RelayRefusal>> {
+        Box::pin(async move {
+            self.node
+                .put(packet)
+                .await
+                .map_err(|_| RelayRefusal::Failed)
+        })
+    }
+
+    fn resolve<'a>(
+        &'a self,
+        key: iroh::PublicKey,
+    ) -> ShortCodeRegistryFuture<'a, Result<Option<SignedPacket>, ShortCodeRegistryError>> {
+        Box::pin(async move {
+            self.node
+                .get(&key)
+                .await
+                .map_err(|_| ShortCodeRegistryError::Unreachable)
+        })
+    }
+}
+
 /// A pkarr relay reached over HTTP with iroh's client.
 #[derive(Debug)]
 struct HttpPkarrRelay {
@@ -341,6 +380,12 @@ struct RegistryRelay {
     url: String,
     relay: Arc<dyn PkarrRelay>,
     pacer: Arc<WritePacer>,
+    /// How long one publish or lookup there may take.
+    timeout: Duration,
+    /// A slow store (the DHT): a publish goes there in the background, as a
+    /// rate-limited record waits in a relay's line, so it delays no publish
+    /// that a relay took.
+    background: bool,
 }
 
 /// A relay's first answer to a publish.
@@ -355,7 +400,24 @@ enum FirstAnswer {
 
 impl RegistryRelay {
     fn new(url: String, relay: Arc<dyn PkarrRelay>, pacer: Arc<WritePacer>) -> Self {
-        Self { url, relay, pacer }
+        Self {
+            url,
+            relay,
+            pacer,
+            timeout: SHORT_CODE_REGISTRY_TIMEOUT,
+            background: false,
+        }
+    }
+
+    /// The process's DHT node as the registry's last store.
+    fn dht(node: Arc<crate::dht::DhtNode>) -> Self {
+        Self {
+            url: "dht".to_owned(),
+            relay: Arc::new(DhtStore { node }),
+            pacer: shared_pacer("dht"),
+            timeout: crate::dht::DHT_PUT_TIMEOUT,
+            background: true,
+        }
     }
 
     /// [`PkarrRelay::publish`] at this process's next turn to write there,
@@ -363,6 +425,15 @@ impl RegistryRelay {
     /// record joins the line until [`RATE_LIMIT_PATIENCE`] from now, and a
     /// turn that does not come by then refuses it.
     async fn publish(&self, packet: &SignedPacket) -> FirstAnswer {
+        if self.background {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            let relay = self.clone();
+            let packet = packet.clone();
+            tokio::spawn(async move {
+                let _ = sender.send(relay.try_publish(&packet).await.is_ok());
+            });
+            return FirstAnswer::Retrying(receiver);
+        }
         let deadline = Instant::now() + RATE_LIMIT_PATIENCE;
         if tokio::time::timeout_at(deadline, self.pacer.turn())
             .await
@@ -381,7 +452,7 @@ impl RegistryRelay {
     }
 
     async fn try_publish(&self, packet: &SignedPacket) -> Result<(), RelayRefusal> {
-        tokio::time::timeout(SHORT_CODE_REGISTRY_TIMEOUT, self.relay.publish(packet))
+        tokio::time::timeout(self.timeout, self.relay.publish(packet))
             .await
             .unwrap_or(Err(RelayRefusal::Failed))
     }
@@ -426,13 +497,12 @@ impl RegistryRelay {
         }
     }
 
-    /// [`PkarrRelay::resolve`], given up on after
-    /// [`SHORT_CODE_REGISTRY_TIMEOUT`].
+    /// [`PkarrRelay::resolve`], given up on after the store's timeout.
     async fn resolve(
         &self,
         key: iroh::PublicKey,
     ) -> Result<Option<SignedPacket>, ShortCodeRegistryError> {
-        tokio::time::timeout(SHORT_CODE_REGISTRY_TIMEOUT, self.relay.resolve(key))
+        tokio::time::timeout(self.timeout, self.relay.resolve(key))
             .await
             .unwrap_or(Err(ShortCodeRegistryError::Unreachable))
     }
@@ -555,7 +625,11 @@ impl PkarrShortCodeRegistry {
     /// A server link's own pkarr relay is left out on purpose: whoever
     /// redeems a code knows only the bundled relays.
     pub fn new(endpoint: &IrohEndpoint) -> Result<Self, ShortCodeRegistryError> {
-        Self::with_relays(endpoint, &bundled_pkarr_relays())
+        let mut registry = Self::with_relays(endpoint, &bundled_pkarr_relays())?;
+        if let Some(node) = crate::dht::installed() {
+            registry.relays.push(RegistryRelay::dht(node));
+        }
+        Ok(registry)
     }
 
     /// The registry on the pkarr relays at `relays`, the most preferred
@@ -1344,6 +1418,35 @@ mod tests {
         assert_eq!(
             registry.resolve(&seed(8)).await.unwrap_err(),
             ShortCodeRegistryError::Unreachable
+        );
+    }
+
+    /// The DHT as the last store: a publish that a relay took never waits
+    /// for it, and a lookup still finds a record only it holds.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_store_delays_no_publish_and_still_serves_a_lookup() {
+        let ours = FakeRelay::new(Health::Up);
+        let dht = FakeRelay::new(Health::Silent);
+        let mut registry = PkarrShortCodeRegistry::over_simulated(&[&ours]);
+        let mut slow = RegistryRelay::new(
+            "dht".to_owned(),
+            Arc::clone(&dht) as Arc<dyn PkarrRelay>,
+            Arc::new(WritePacer::new()),
+        );
+        slow.background = true;
+        registry.relays.push(slow);
+
+        let started = tokio::time::Instant::now();
+        let report = registry.publish(&seed(20), b"fast").await.unwrap();
+        assert_eq!(report, ShortCodePublishReport::default());
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        ours.set_health(Health::Down);
+        dht.set_health(Health::Up);
+        dht.store(&short_code_packet(&seed(21), b"there").unwrap());
+        assert_eq!(
+            registry.resolve(&seed(21)).await.unwrap(),
+            Some(b"there".to_vec())
         );
     }
 

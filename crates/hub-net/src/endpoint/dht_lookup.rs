@@ -1,0 +1,161 @@
+//! The endpoint's address record on the Mainline DHT (Wave R1), beside our pkarr servers
+//! (`paced_pkarr`): the same record, signed the same way, naming the home relay alone and
+//! never an IP address, in every mode.
+//!
+//! - Publishing: the latest record goes out at once when it changes and again every
+//!   [`DHT_REPUBLISH_EVERY`], within the two hours DHT nodes keep an item. A put that fails
+//!   is tried again after a minute, twice as long each time up to a quarter of an hour.
+//! - Resolving: the DHT is asked only after [`DHT_RESOLVE_DELAY`], so our pkarr servers, the
+//!   fast path, answer first; a dial that succeeds meanwhile drops the lookup before it
+//!   starts.
+
+use std::{sync::Arc, time::Duration};
+
+use iroh::{
+    Endpoint, EndpointId, SecretKey,
+    address_lookup::{
+        AddrFilter, AddressLookup, AddressLookupBuilder, AddressLookupBuilderError,
+        DEFAULT_PKARR_TTL, EndpointData, EndpointInfo, Error as AddressLookupError,
+        Item as AddressLookupItem,
+    },
+};
+use n0_future::{boxed::BoxStream, task::AbortOnDropHandle};
+use tokio::sync::watch;
+
+use crate::dht::DhtNode;
+
+/// How often an unchanged record is put on the DHT again.
+pub const DHT_REPUBLISH_EVERY: Duration = Duration::from_secs(60 * 60);
+/// How long a lookup waits before it asks the DHT.
+pub const DHT_RESOLVE_DELAY: Duration = Duration::from_secs(2);
+/// The first wait after a failed put.
+const FIRST_RETRY: Duration = Duration::from_secs(60);
+/// The longest wait after failed puts.
+const MAX_RETRY: Duration = Duration::from_secs(15 * 60);
+
+/// The provenance a DHT answer carries in iroh's path sources.
+pub const DHT_PROVENANCE: &str = "hub-dht";
+
+/// Builds a [`DhtLookup`] for the endpoint it is installed on.
+#[derive(Debug)]
+pub(super) struct DhtLookupBuilder {
+    pub(super) node: Arc<DhtNode>,
+}
+
+impl AddressLookupBuilder for DhtLookupBuilder {
+    fn into_address_lookup(
+        self,
+        endpoint: &Endpoint,
+    ) -> Result<impl AddressLookup, AddressLookupBuilderError> {
+        Ok(DhtLookup::new(endpoint.secret_key().clone(), self.node))
+    }
+}
+
+/// Publishes the endpoint's address record to the DHT and resolves peers' records there
+/// (see the module doc); its publisher stops when it is dropped.
+#[derive(Debug)]
+pub(super) struct DhtLookup {
+    secret_key_id: EndpointId,
+    node: Arc<DhtNode>,
+    latest: watch::Sender<Option<EndpointInfo>>,
+    _task: AbortOnDropHandle<()>,
+}
+
+impl DhtLookup {
+    fn new(secret_key: SecretKey, node: Arc<DhtNode>) -> Self {
+        let (latest, records) = watch::channel(None);
+        let secret_key_id = secret_key.public();
+        let task = tokio::spawn(publish_latest(secret_key, Arc::clone(&node), records));
+        Self {
+            secret_key_id,
+            node,
+            latest,
+            _task: AbortOnDropHandle::new(task),
+        }
+    }
+}
+
+impl AddressLookup for DhtLookup {
+    fn publish(&self, data: &EndpointData) {
+        // The home relay alone, never an IP address: a DHT record is world-readable under
+        // an id every friend and Space member holds.
+        let data = data.apply_filter(&AddrFilter::relay_only()).into_owned();
+        if data.relay_urls().next().is_none() {
+            return;
+        }
+        let info = EndpointInfo::from_parts(self.secret_key_id, data);
+        self.latest.send_if_modified(|latest| {
+            let changed = latest.as_ref() != Some(&info);
+            if changed {
+                *latest = Some(info);
+            }
+            changed
+        });
+    }
+
+    fn resolve(
+        &self,
+        endpoint_id: EndpointId,
+    ) -> Option<BoxStream<Result<AddressLookupItem, AddressLookupError>>> {
+        let node = Arc::clone(&self.node);
+        let lookup = async move {
+            tokio::time::sleep(DHT_RESOLVE_DELAY).await;
+            let packet = node
+                .get(&endpoint_id)
+                .await
+                .map_err(|error| AddressLookupError::from_err(DHT_PROVENANCE, error))?
+                .ok_or_else(|| {
+                    AddressLookupError::from_err(DHT_PROVENANCE, NoRecord(endpoint_id))
+                })?;
+            let info = EndpointInfo::from_pkarr_signed_packet(&packet)
+                .map_err(|error| AddressLookupError::from_err(DHT_PROVENANCE, error))?;
+            Ok(AddressLookupItem::new(info, DHT_PROVENANCE, None))
+        };
+        Some(Box::pin(n0_future::stream::once_future(lookup)))
+    }
+}
+
+/// The DHT holds no record of the endpoint.
+#[derive(Debug, thiserror::Error)]
+#[error("the DHT holds no address record of {0}")]
+struct NoRecord(EndpointId);
+
+/// Puts each latest record of `records` on the DHT until the lookup is dropped (see the
+/// module doc).
+async fn publish_latest(
+    secret_key: SecretKey,
+    node: Arc<DhtNode>,
+    mut records: watch::Receiver<Option<EndpointInfo>>,
+) {
+    if records.wait_for(Option::is_some).await.is_err() {
+        return;
+    }
+    let mut retry = FIRST_RETRY;
+    loop {
+        let Some(info) = records.borrow_and_update().clone() else {
+            return;
+        };
+        let wait = match info.to_pkarr_signed_packet(&secret_key, DEFAULT_PKARR_TTL) {
+            Ok(packet) => match node.put(&packet).await {
+                Ok(()) => {
+                    retry = FIRST_RETRY;
+                    DHT_REPUBLISH_EVERY
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "dht: the address record was not put");
+                    let wait = retry;
+                    retry = retry.saturating_mul(2).min(MAX_RETRY);
+                    wait
+                }
+            },
+            Err(error) => {
+                tracing::warn!(%error, "dht: the address record does not encode");
+                DHT_REPUBLISH_EVERY
+            }
+        };
+        tokio::select! {
+            changed = records.changed() => if changed.is_err() { return },
+            () = tokio::time::sleep(wait) => {}
+        }
+    }
+}

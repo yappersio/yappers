@@ -1,0 +1,302 @@
+//! The Mainline DHT, discovery's fallback (Wave R1, ADR to follow): address
+//! records and short codes go to our pkarr servers first and to the DHT as
+//! well, so a peer still finds them while those servers are gone.
+//!
+//! A pkarr record already is a BEP44 mutable item: its signature covers
+//! `3:seqi<timestamp>e1:v<len>:<dns packet>`, exactly BEP44's signed form
+//! (`iroh_dns::pkarr::signable`), and its DNS packet is at most 1000 bytes,
+//! BEP44's limit. So the same signed bytes go to the DHT unchanged, with no
+//! salt: key = the record's public key, `seq` = its timestamp, `v` = its DNS
+//! packet ([`to_mutable_item`], [`from_mutable_item`]).
+//!
+//! One node serves the whole process: the app installs it once
+//! ([`install`]) as its public network starts, and the address lookup and
+//! the short-code registry use it while it is installed ([`installed`]).
+//! Nothing installs it in tests, so no test reaches the real DHT; a test that
+//! wants one starts a [`mainline::Testnet`] and installs a node bootstrapped
+//! on it. The node keeps the routing table's nodes in a file and bootstraps
+//! from them next time as well, so the public bootstrap hosts are needed on
+//! a first start only. mainline speaks IPv4 only; IPv6-only networks have
+//! our pkarr servers alone.
+
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use iroh_dns::pkarr::SignedPacket;
+use mainline::{Dht, MutableItem, async_dht::AsyncDht};
+
+/// How long one put to the DHT may take: a lookup of the closest nodes, then
+/// the writes to about twenty of them.
+pub const DHT_PUT_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long one get from the DHT may take.
+pub const DHT_GET_TIMEOUT: Duration = Duration::from_secs(15);
+/// The most cached nodes kept to bootstrap from.
+const MAX_CACHED_NODES: usize = 64;
+
+/// How the process's node starts.
+#[derive(Clone, Debug, Default)]
+pub struct DhtSettings {
+    /// The nodes to bootstrap from in place of mainline's default hosts (a
+    /// test network); `None` for the default hosts and the cached nodes.
+    pub bootstrap: Option<Vec<String>>,
+    /// The file the routing table's nodes are kept in, if any.
+    pub node_cache: Option<PathBuf>,
+    /// The IPv4 address the node's socket binds to; `None` for every
+    /// interface. A test network on loopback needs loopback.
+    pub bind_address: Option<std::net::Ipv4Addr>,
+}
+
+/// Why the DHT could not do what was asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DhtError {
+    /// The node found no other node, or the call did not end in time.
+    #[error("the DHT is unreachable")]
+    Unreachable,
+    /// The item does not fit BEP44 or was not taken by any node.
+    #[error("the DHT refused the record")]
+    Refused,
+}
+
+/// The process's DHT node (see the module doc).
+#[derive(Debug)]
+pub struct DhtNode {
+    dht: AsyncDht,
+    node_cache: Option<PathBuf>,
+}
+
+static INSTALLED: Mutex<Option<Arc<DhtNode>>> = Mutex::new(None);
+
+/// Starts the process's node with `settings` unless one is installed
+/// already; the first one installed stays. Binds one UDP socket.
+pub fn install(settings: &DhtSettings) -> std::io::Result<Arc<DhtNode>> {
+    let mut installed = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(node) = installed.as_ref() {
+        return Ok(Arc::clone(node));
+    }
+    let node = Arc::new(DhtNode::start(settings)?);
+    *installed = Some(Arc::clone(&node));
+    Ok(node)
+}
+
+/// The process's node, when one is installed.
+#[must_use]
+pub fn installed() -> Option<Arc<DhtNode>> {
+    INSTALLED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+impl DhtNode {
+    /// A node of its own, not the process's: for a caller that hands it to
+    /// an endpoint itself (`EndpointConfig::dht`).
+    pub fn start(settings: &DhtSettings) -> std::io::Result<Self> {
+        let mut builder = Dht::builder();
+        match &settings.bootstrap {
+            Some(bootstrap) => {
+                builder.bootstrap(bootstrap);
+            }
+            None => {
+                let cached = settings
+                    .node_cache
+                    .as_ref()
+                    .map(read_node_cache)
+                    .unwrap_or_default();
+                if !cached.is_empty() {
+                    builder.extra_bootstrap(&cached);
+                }
+            }
+        }
+        if let Some(address) = settings.bind_address {
+            builder.bind_address(address);
+        }
+        // mainline 7 has no client-only switch: in its adaptive mode a long-running
+        // desktop that is not behind a firewall may also serve the DHT.
+        let dht = builder.build()?.as_async();
+        Ok(Self {
+            dht,
+            node_cache: settings.node_cache.clone(),
+        })
+    }
+
+    /// Puts `packet` on the DHT as its BEP44 item.
+    pub async fn put(&self, packet: &SignedPacket) -> Result<(), DhtError> {
+        let item = to_mutable_item(packet);
+        match tokio::time::timeout(DHT_PUT_TIMEOUT, self.dht.put_mutable(item, None)).await {
+            Ok(Ok(_)) => {
+                self.save_nodes().await;
+                Ok(())
+            }
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "dht: a put was refused");
+                Err(DhtError::Refused)
+            }
+            Err(_) => Err(DhtError::Unreachable),
+        }
+    }
+
+    /// The newest record the DHT holds under `key`; `None` when the nodes
+    /// asked hold none. Unreachable when the node found no other node.
+    pub async fn get(&self, key: &iroh::PublicKey) -> Result<Option<SignedPacket>, DhtError> {
+        let lookup = async {
+            if !self.dht.bootstrapped().await {
+                return Err(DhtError::Unreachable);
+            }
+            Ok(self.dht.get_mutable_most_recent(key.as_bytes(), None).await)
+        };
+        match tokio::time::timeout(DHT_GET_TIMEOUT, lookup).await {
+            Ok(Ok(Some(item))) => Ok(from_mutable_item(&item)),
+            Ok(Ok(None)) => Ok(None),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(DhtError::Unreachable),
+        }
+    }
+
+    /// Keeps the routing table's nodes for the next start; a failure is
+    /// logged and changes nothing.
+    async fn save_nodes(&self) {
+        let Some(path) = &self.node_cache else {
+            return;
+        };
+        let mut nodes = self.dht.to_bootstrap().await;
+        nodes.truncate(MAX_CACHED_NODES);
+        if nodes.is_empty() {
+            return;
+        }
+        let text = nodes.join("\n");
+        if let Err(error) = std::fs::write(path, text) {
+            tracing::debug!(%error, "dht: the node cache was not written");
+        }
+    }
+}
+
+/// The nodes kept in `path`, one `ip:port` per line; none when it does not
+/// read.
+fn read_node_cache(path: &PathBuf) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .map(|text| {
+            text.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && line.len() <= 64)
+                .take(MAX_CACHED_NODES)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `packet` as its BEP44 mutable item: the same key, signature and DNS
+/// packet, its timestamp as `seq`.
+#[must_use]
+pub fn to_mutable_item(packet: &SignedPacket) -> MutableItem {
+    let bytes = packet.as_bytes();
+    let key: [u8; 32] = bytes[..32].try_into().expect("32 bytes of key");
+    let signature: [u8; 64] = bytes[32..96].try_into().expect("64 bytes of signature");
+    let timestamp = u64::from_be_bytes(bytes[96..104].try_into().expect("8 bytes of timestamp"));
+    MutableItem::new_signed_unchecked(
+        key,
+        signature,
+        packet.encoded_packet(),
+        i64::try_from(timestamp).unwrap_or(i64::MAX),
+        None,
+    )
+}
+
+/// The pkarr record `item` carries, its signature checked again; `None` for
+/// an item that is no valid record (a salted one, a negative `seq`, a value
+/// that is no DNS packet).
+#[must_use]
+pub fn from_mutable_item(item: &MutableItem) -> Option<SignedPacket> {
+    if item.salt().is_some() {
+        return None;
+    }
+    let timestamp = u64::try_from(item.seq()).ok()?;
+    let mut bytes = Vec::with_capacity(104 + item.value().len());
+    bytes.extend_from_slice(item.key());
+    bytes.extend_from_slice(item.signature());
+    bytes.extend_from_slice(&timestamp.to_be_bytes());
+    bytes.extend_from_slice(item.value());
+    SignedPacket::from_bytes(&bytes).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use iroh::SecretKey;
+
+    use super::*;
+
+    fn record(seed: u8, text: &str) -> SignedPacket {
+        SignedPacket::from_txt_strings(&SecretKey::from_bytes(&[seed; 32]), "_hub", [text], 300)
+            .unwrap()
+    }
+
+    /// A record becomes a BEP44 item whose signature BEP44 accepts, and comes
+    /// back unchanged.
+    #[test]
+    fn a_pkarr_record_is_a_bep44_item_both_ways() {
+        let packet = record(1, "hello");
+        let item = to_mutable_item(&packet);
+        assert_eq!(item.key(), packet.public_key().as_bytes());
+        assert_eq!(item.value(), packet.encoded_packet());
+        assert!(item.salt().is_none());
+        let mut signable = format!("3:seqi{}e1:v{}:", item.seq(), item.value().len()).into_bytes();
+        signable.extend_from_slice(item.value());
+        assert!(
+            packet
+                .public_key()
+                .verify(&signable, &packet.signature())
+                .is_ok()
+        );
+        assert_eq!(from_mutable_item(&item), Some(packet));
+    }
+
+    /// An item whose signature does not cover its value is no record.
+    #[test]
+    fn a_forged_item_is_no_record() {
+        let packet = record(2, "real");
+        let other = record(2, "other");
+        let item = to_mutable_item(&packet);
+        let forged = MutableItem::new_signed_unchecked(
+            *item.key(),
+            *item.signature(),
+            other.encoded_packet(),
+            item.seq(),
+            None,
+        );
+        assert_eq!(from_mutable_item(&forged), None);
+    }
+
+    /// On a local test network: a record put by one node is read by another,
+    /// the newer of two wins, and a key nobody wrote reads as none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_record_goes_through_a_local_dht() {
+        let testnet = mainline::Testnet::builder(8)
+            .bind_address(Ipv4Addr::LOCALHOST)
+            .build()
+            .unwrap();
+        let node = |_: u8| {
+            let mut builder = Dht::builder();
+            builder
+                .bootstrap(&testnet.bootstrap)
+                .bind_address(Ipv4Addr::LOCALHOST);
+            DhtNode {
+                dht: builder.build().unwrap().as_async(),
+                node_cache: None,
+            }
+        };
+        let writer = node(0);
+        let reader = node(1);
+        let first = record(3, "first");
+        writer.put(&first).await.unwrap();
+        let second = record(3, "second");
+        writer.put(&second).await.unwrap();
+        assert_eq!(reader.get(&first.public_key()).await.unwrap(), Some(second));
+        let nobody = SecretKey::from_bytes(&[4; 32]).public();
+        assert_eq!(reader.get(&nobody).await.unwrap(), None);
+    }
+}
