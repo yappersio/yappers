@@ -114,6 +114,60 @@ impl DeviceCatalogIngress {
         })
     }
 
+    /// The request-only checks, before any per-contact work: account, endpoint, the requester's
+    /// manifest, the authority carrier and the request signature. Returns the current manifest.
+    fn authorize(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        request: &CatalogRequest,
+        manifest_authority: &ManifestAuthorityCarrier,
+        authority_pages: &[ManifestAuthorityPage],
+    ) -> Result<hub_core::account_view::AccountViewCheckpoint, DeviceCatalogError> {
+        let unsigned = &request.unsigned;
+        if unsigned.account_id != self.local_manifest.id_body.account_id
+            || unsigned.initiator_endpoint_id != peer.endpoint_id()
+        {
+            return Err(DeviceCatalogError::Unauthorized);
+        }
+        let checkpoint = current_checkpoint_or_rebuild(&self.app, unsigned.account_id)?;
+        let current_manifest = &checkpoint.snapshot.id_body.manifest;
+        if unsigned.account_id != current_manifest.id_body.account_id {
+            return Err(DeviceCatalogError::Unauthorized);
+        }
+        // A sibling one pairing or revocation ahead of this device or behind it
+        // (`wake_if_sibling_ahead`).
+        if unsigned.requester_manifest_id != current_manifest.manifest_id {
+            return Err(DeviceCatalogError::RequesterManifestNotCurrent);
+        }
+        // Pairing may activate after this ingress was constructed. Its account
+        // binding stays fixed; fresh complete governance must still authorize the
+        // exact local keys and the requester's exact active manifest.
+        require_device(current_manifest, &self.local_device)?;
+        validate_request_authority(
+            request,
+            manifest_authority,
+            authority_pages,
+            current_manifest,
+        )?;
+        let requester = active_device(
+            current_manifest,
+            unsigned.requester_device_id,
+            unsigned.requester_device_generation,
+        )?;
+        let responder = active_device(
+            current_manifest,
+            self.local_device.device_id(),
+            self.local_device.generation(),
+        )?;
+        if requester.iroh_endpoint_id != unsigned.initiator_endpoint_id
+            || responder.iroh_endpoint_id != unsigned.responder_endpoint_id
+        {
+            return Err(DeviceCatalogError::Unauthorized);
+        }
+        verify_catalog_request_signature(requester.signing_public_key, request)?;
+        Ok(checkpoint)
+    }
+
     fn pages(
         &self,
         peer: AuthenticatedTransportPeer,
@@ -127,45 +181,10 @@ impl DeviceCatalogIngress {
             .store()
             .governance()
             .persisted_frontier_token(unsigned.account_id)?;
-        let (current_manifest, summaries, accepted_contacts) =
-            current_manifest_summaries_and_contacts(&self.app, unsigned.account_id)?;
-        if unsigned.account_id != self.local_manifest.id_body.account_id
-            || unsigned.account_id != current_manifest.id_body.account_id
-            || unsigned.initiator_endpoint_id != peer.endpoint_id()
-        {
-            return Err(DeviceCatalogError::Unauthorized);
-        }
-        // A sibling one pairing or revocation ahead of this device or behind it
-        // (`wake_if_sibling_ahead`).
-        if unsigned.requester_manifest_id != current_manifest.manifest_id {
-            return Err(DeviceCatalogError::RequesterManifestNotCurrent);
-        }
-        // Pairing may activate after this ingress was constructed. Its account
-        // binding stays fixed; fresh complete governance must still authorize the
-        // exact local keys and the requester's exact active manifest.
-        require_device(&current_manifest, &self.local_device)?;
-        validate_request_authority(
-            request,
-            manifest_authority,
-            authority_pages,
-            &current_manifest,
-        )?;
-        let requester = active_device(
-            &current_manifest,
-            unsigned.requester_device_id,
-            unsigned.requester_device_generation,
-        )?;
-        let responder = active_device(
-            &current_manifest,
-            self.local_device.device_id(),
-            self.local_device.generation(),
-        )?;
-        if requester.iroh_endpoint_id != unsigned.initiator_endpoint_id
-            || responder.iroh_endpoint_id != unsigned.responder_endpoint_id
-        {
-            return Err(DeviceCatalogError::Unauthorized);
-        }
-        verify_catalog_request_signature(requester.signing_public_key, request)?;
+        let checkpoint = self.authorize(peer, request, manifest_authority, authority_pages)?;
+        let (current_manifest, summaries) =
+            manifest_and_summaries_from_checkpoint(&self.app, &checkpoint)?;
+        let accepted_contacts = accepted_contacts(&checkpoint);
         let mut entries = self
             .app
             .store()
@@ -380,17 +399,20 @@ impl DeviceCatalogService for DeviceCatalogIngress {
             .admit(crate::responder_work::ResponderProtocol::DeviceCatalog)
             .await
             .ok_or(DeviceCatalogServiceError::Rejected)?;
-        let pages = self
-            .pages(peer, &request, &manifest_authority, &authority_pages)
-            .map_err(|error| {
-                self.wake_if_sibling_ahead(&request);
-                match error {
+        // The checks and the page build read the store: off the async worker.
+        let pages = crate::run_store_work(|| {
+            self.pages(peer, &request, &manifest_authority, &authority_pages)
+                .map_err(|error| match error {
                     DeviceCatalogError::RequesterManifestNotCurrent => {
+                        self.wake_if_sibling_ahead(&request);
                         DeviceCatalogServiceError::ManifestNotCurrent
                     }
-                    _ => DeviceCatalogServiceError::Rejected,
-                }
-            })?;
+                    error => {
+                        tracing::debug!(%error, "device catalog: request refused");
+                        DeviceCatalogServiceError::Rejected
+                    }
+                })
+        })?;
         // SW-17: the requester signed with its device key: it holds its credentials.
         self.app.note_sibling_contact(
             request.unsigned.account_id,
@@ -413,20 +435,46 @@ impl DeviceCatalogIngress {
     /// it saw a device paired or revoked that this device has not -- and every push it tries
     /// is refused the same way until this device pulls; so this device pulls now
     /// (`HubApp::wake_account_sync_from_sibling`). A sibling that is behind names a manifest
-    /// this device holds, and refreshes from it on its own.
+    /// this device holds, and refreshes from it on its own. Only a request a device of the
+    /// current manifest signed wakes at once; any other (a device paired after it, or anyone
+    /// claiming the account) wakes at most once a minute.
     fn wake_if_sibling_ahead(&self, request: &CatalogRequest) {
         let unsigned = &request.unsigned;
-        if unsigned.account_id != self.local_manifest.id_body.account_id {
+        if unsigned.account_id != self.local_manifest.id_body.account_id
+            || !matches!(
+                self.app
+                    .store()
+                    .manifests()
+                    .get_trusted(unsigned.account_id, unsigned.requester_manifest_id),
+                Ok(None)
+            )
+        {
             return;
         }
-        if matches!(
-            self.app
-                .store()
-                .manifests()
-                .get_trusted(unsigned.account_id, unsigned.requester_manifest_id),
-            Ok(None)
-        ) {
+        let signed_by_sibling = self
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(unsigned.account_id)
+            .ok()
+            .flatten()
+            .is_some_and(|checkpoint| {
+                active_device(
+                    &checkpoint.snapshot.id_body.manifest,
+                    unsigned.requester_device_id,
+                    unsigned.requester_device_generation,
+                )
+                .is_ok_and(|requester| {
+                    requester.iroh_endpoint_id == unsigned.initiator_endpoint_id
+                        && verify_catalog_request_signature(requester.signing_public_key, request)
+                            .is_ok()
+                })
+            });
+        if signed_by_sibling {
             self.app.wake_account_sync_from_sibling(unsigned.account_id);
+        } else {
+            self.app
+                .wake_account_sync_for_unverified_copy(unsigned.account_id);
         }
     }
 }
@@ -1130,20 +1178,10 @@ pub(crate) fn manifest_and_summaries_from_checkpoint(
     ))
 }
 
-fn current_manifest_summaries_and_contacts(
-    app: &HubApp,
-    account_id: AccountId,
-) -> Result<
-    (
-        hub_core::manifest::DeviceManifest,
-        PeerGovernanceSummaries,
-        std::collections::BTreeSet<AccountId>,
-    ),
-    DeviceCatalogError,
-> {
-    let checkpoint = current_checkpoint_or_rebuild(app, account_id)?;
-    let (manifest, summaries) = manifest_and_summaries_from_checkpoint(app, &checkpoint)?;
-    let accepted = checkpoint
+fn accepted_contacts(
+    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+) -> BTreeSet<AccountId> {
+    checkpoint
         .snapshot
         .id_body
         .contacts
@@ -1151,8 +1189,7 @@ fn current_manifest_summaries_and_contacts(
         .iter()
         .filter(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
         .map(|contact| contact.peer_account)
-        .collect();
-    Ok((manifest, summaries, accepted))
+        .collect()
 }
 
 fn peer_governance_summary(
@@ -1856,6 +1893,133 @@ mod tests {
                 Err(DeviceCatalogError::Unauthorized)
             ));
         }
+    }
+
+    /// App-content #1/#2: a request is checked before any page work, and only a request naming
+    /// an unknown manifest wakes account sync: at once when a current device signed it, else
+    /// at most once a minute.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_wakes_at_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let password = hub_crypto::VaultPassword::new("device-catalog-wake-test");
+        let AccountInitializationOutcome::Ready(initialized) = app
+            .create_seeded_account_fixture(
+                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                InitialVaultProtector::Password(&password),
+            )
+            .unwrap()
+        else {
+            panic!("fresh store must create account");
+        };
+        let account_id = initialized.identity().account_id();
+        let device = app
+            .unlock_local_device_password(&password, 1)
+            .unwrap()
+            .into_shared_signing_device();
+        let manifest = app
+            .store()
+            .account_views()
+            .load_current_checkpoint(account_id)
+            .unwrap()
+            .unwrap()
+            .snapshot
+            .id_body
+            .manifest;
+        let endpoint = active_device(&manifest, device.device_id(), device.generation())
+            .unwrap()
+            .iroh_endpoint_id;
+        let ingress = DeviceCatalogIngress::new_with_manifest(
+            Arc::clone(&app),
+            Arc::clone(&device),
+            manifest.clone(),
+        )
+        .unwrap();
+        let stranger = DeviceKeyBundle::generate(1, &mut PatternEntropy(90)).unwrap();
+        let request = |signer: &DeviceKeyBundle, manifest_id: ManifestId, nonce: u8| {
+            let unsigned = CatalogRequestUnsigned {
+                version: WireVersion::new(),
+                account_id,
+                requester_device_id: signer.device_id(),
+                requester_device_generation: signer.generation(),
+                requester_manifest_id: manifest_id,
+                initiator_endpoint_id: endpoint,
+                responder_endpoint_id: endpoint,
+                request_nonce: CatalogRequestNonce::from_bytes([nonce; 32]),
+                peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+                limit: 1,
+            };
+            signer.sign_catalog_request(unsigned).unwrap()
+        };
+        let carrier = |request: &CatalogRequest| ManifestAuthorityCarrier {
+            version: WireVersion::new(),
+            binding: device
+                .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                    version: WireVersion::new(),
+                    subject: ManifestAuthoritySubject::Catalog(request.request_id),
+                    signer_device_id: device.device_id(),
+                    signer_device_generation: device.generation(),
+                    commitment: ManifestAuthorityCommitment {
+                        version: WireVersion::new(),
+                        account_id,
+                        target_manifest_id: manifest.manifest_id,
+                        target_manifest_generation: manifest.id_body.generation,
+                        target_governance_heads: manifest.id_body.governance_heads.clone(),
+                        evidence_set_hash: ManifestAuthorityEvidenceSetHash::from_bytes([7; 32]),
+                        operation_count: 1,
+                        aggregate_closure_byte_count: 1,
+                    },
+                })
+                .unwrap(),
+            inline_manifest_proof: None,
+        };
+        let wakes = app.subscribe_account_sync_wakes();
+        let send = |peer: IrohEndpointId, request: CatalogRequest| {
+            let carrier = carrier(&request);
+            let ingress = &ingress;
+            async move {
+                ingress
+                    .handle(
+                        AuthenticatedTransportPeer::from_endpoint_id(peer),
+                        request,
+                        carrier,
+                        Vec::new(),
+                    )
+                    .await
+            }
+        };
+        let unknown = ManifestId::from_bytes([77; 32]);
+
+        // Another endpoint than the request names: refused before anything else, no wake.
+        let refused = send(
+            IrohEndpointId::from_bytes([5; 32]),
+            request(&device, unknown, 1),
+        )
+        .await;
+        assert!(matches!(refused, Err(DeviceCatalogServiceError::Rejected)));
+        assert_eq!(*wakes.borrow(), 0);
+        assert_eq!(app.summary_targets.builds(), 0);
+
+        // Unknown manifest, signed by a device this manifest does not hold, or not signed by
+        // the device it names: one wake for both.
+        let mut forged = request(&device, unknown, 3);
+        forged.device_signature = hub_core::wire::Ed25519Signature::from_bytes([9; 64]);
+        for unverified in [request(&stranger, unknown, 2), forged] {
+            assert!(matches!(
+                send(endpoint, unverified).await,
+                Err(DeviceCatalogServiceError::ManifestNotCurrent)
+            ));
+        }
+        assert_eq!(*wakes.borrow(), 1);
+
+        // Unknown manifest signed by a current device: a sibling ahead, woken for every request.
+        for nonce in [4, 5] {
+            assert!(matches!(
+                send(endpoint, request(&device, unknown, nonce)).await,
+                Err(DeviceCatalogServiceError::ManifestNotCurrent)
+            ));
+        }
+        assert_eq!(*wakes.borrow(), 3);
     }
 
     #[test]
