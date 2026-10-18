@@ -113,9 +113,15 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
   });
   // The webview's screen capture and the frames of a stream someone else shares (T13).
   installScreenShareFakes();
+  // `?startupError=<code>`: the store did not open (a stale store's `store_schema_reset_required`,
+  // say), so the snapshot and the lock status both refuse with that code, as the desktop does.
+  const startupError = new URLSearchParams(window.location.search).get("startupError");
   const internals = window.__TAURI_INTERNALS__;
   const mockInvoke = internals.invoke;
   internals.invoke = async (command, args = {}) => {
+    if (startupError !== null && (command === "get_app_snapshot" || command === "app_password_status")) {
+      throw { code: startupError };
+    }
     if (pendingSends.handles(command)) return pendingSends.invoke(command,args);
     if (world.delayMs > 0 && !isInstant(command)) {
       await new Promise((resolve) => window.setTimeout(resolve, world.delayMs));
