@@ -43,6 +43,7 @@ use super::{
     authoring, derived, epoch_rotation, governance,
     index::{self, ContentStanding},
     projection::ScopedMessagePageRequest,
+    reaction_states,
 };
 
 const THUMBS_UP: &str = "\u{1f44d}";
@@ -527,8 +528,8 @@ fn shown_state_converges() {
     let owner_ops = lane_operations_of(&owner, room_id, channel_id, owner.account_id());
     assert_eq!(
         owner_ops.len(),
-        7,
-        "the lane's OPENED and KEYS_SEALED_V2 plus two creates, a reaction, an edit, a tombstone"
+        6,
+        "the lane's OPENED and KEYS_SEALED_V2 plus two creates, an edit, a tombstone"
     );
     import(&member, &store_b, room_id, member_ops[..2].to_vec());
     import(&owner, &store_b, room_id, owner_ops[..3].to_vec());
@@ -567,6 +568,9 @@ fn shown_state_converges() {
         authoring::channel_scope(room_id, channel_id),
     );
 
+    // #51: the reaction is a state of its own, out of the lanes.
+    move_states(&owner, &store_b, room_id, channel_id);
+    move_states(&owner, &store_a, room_id, channel_id);
     for store in [&store_a, &store_b] {
         assert_index_rebuilds(store, room_id, "a converged store");
     }
@@ -2415,11 +2419,46 @@ fn a_reply_to_the_local_account_is_one_unread_mention_found_once() {
     assert_eq!(mentions(), (1, false));
 }
 
+/// #51: hands `to` every reaction state `from` holds of `channel_id`.
+fn move_states(from: &TestAccount, to: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) {
+    let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");
+    let records = reaction_states::channel_records(from.app.store(), topic)
+        .expect("read the source's states");
+    to.app
+        .scoped_rooms()
+        .receive_reaction_states(room_id, records)
+        .expect("take the states");
+}
+
+/// The chips `holder` counts on `message`, once its decrypt worker drained.
+fn chip_counts(holder: &TestAccount, message: Message) -> Vec<(String, u32)> {
+    let rooms = holder.app.scoped_rooms();
+    while !rooms
+        .run_decrypt_chunk(holder.device(), message.room_id)
+        .expect("run a worker transaction")
+        .emptied
+    {}
+    let topic = index::channel_topic(message.room_id, message.channel_id).expect("the topic");
+    reaction_states::chips(
+        holder.app.store(),
+        topic,
+        message.create_operation_id,
+        holder.account_id(),
+        20,
+    )
+    .expect("read the chips")
+    .into_iter()
+    .map(|chip| (chip.emoji, chip.count))
+    .collect()
+}
+
 /// Actual signed authoring, imported writer lanes, persisted jobs and DTO
 /// reads. This checks the bounded lazy path rather than a helper mirror.
+/// Since #51 a reaction is judged against current governance: once
+/// `add_reactions` is revoked, the member's state stops counting, and a
+/// later one is not taken.
 #[test]
-fn permission_override_defers_index_work_blocks_stale_reads_and_keeps_reactions_below_the_signed_cutoff()
- {
+fn permission_override_defers_index_work_blocks_stale_reads_and_stops_counting_revoked_reactions() {
     use super::ScopedRoomError;
     use hub_core::{
         room_permission_controls::RoomPermissionOverrideTarget, room_permissions::RoomPermissions,
@@ -2442,8 +2481,8 @@ fn permission_override_defers_index_work_blocks_stale_reads_and_keeps_reactions_
             1_200,
         )
         .unwrap();
-    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
-    assert_eq!(standing(&owner, kept), ContentStanding::Effective);
+    move_states(&member, &owner, room_id, channel_id);
+    assert_eq!(chip_counts(&owner, first), vec![(THUMBS_UP.to_owned(), 1)]);
     let clean_channel = owner
         .app
         .scoped_rooms()
@@ -2527,13 +2566,12 @@ fn permission_override_defers_index_work_blocks_stale_reads_and_keeps_reactions_
             .unwrap()
             .is_some()
     );
-    assert_eq!(
-        standing(&owner, kept),
-        ContentStanding::Effective,
-        "signed cutoff keeps the old reaction"
+    assert!(
+        chip_counts(&owner, first).is_empty(),
+        "the revoked reaction stops counting"
     );
     // A sender that has not learned the permission change still signs a
-    // later reaction. The receiver independently refuses its effect.
+    // later state. The receiver independently refuses it.
     let late = member
         .app
         .scoped_rooms()
@@ -2547,10 +2585,20 @@ fn permission_override_defers_index_work_blocks_stale_reads_and_keeps_reactions_
             1_400,
         )
         .unwrap();
-    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    assert_ne!(late, kept);
+    move_states(&member, &owner, room_id, channel_id);
+    let topic = index::channel_topic(room_id, channel_id).expect("the topic");
     assert_eq!(
-        standing(&owner, late),
-        ContentStanding::NoEffect(ScopedRejectReason::PermissionRevoked)
+        reaction_states::stored(
+            owner.app.store(),
+            topic,
+            first.create_operation_id,
+            member.account_id()
+        )
+        .expect("read the state")
+        .map(|state| state.record.unsigned.revision),
+        Some(1),
+        "the later state is not taken"
     );
     assert_index_rebuilds(&owner, room_id, "permission queue and cutoff reconciled");
 }

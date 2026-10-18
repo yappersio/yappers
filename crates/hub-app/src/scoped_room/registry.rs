@@ -587,6 +587,8 @@ pub(crate) struct ScopedRoomRuntime {
     outgoing_join_wake: tokio::sync::Notify,
     /// Review finding 2: see [`Self::note_key_wanted`].
     keys_wanted: Mutex<BTreeSet<ChannelKeyEpochId>>,
+    /// #51: see [`Self::reaction_outbox`].
+    reaction_outbox: super::reaction_sync::ReactionOutbox,
     /// ADR 0055 plan slice S37f: see [`Self::removal_notices`].
     removal_notices: super::join::ScopedRemovalNotices,
     /// ADR 0055 plan slice S37d: per room, the operations an admission
@@ -1954,6 +1956,12 @@ impl ScopedRoomRuntime {
 
     pub(super) const fn membership_changes(&self) -> &ScopedMembershipChanges {
         &self.membership_changes
+    }
+
+    /// #51: the debounce, forward budget and wants of reaction states
+    /// (`super::reaction_sync`).
+    pub(super) fn reaction_outbox(&self) -> &super::reaction_sync::ReactionOutbox {
+        &self.reaction_outbox
     }
 
     /// Review finding 2: whether this device has not yet asked for a key of

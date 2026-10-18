@@ -1,9 +1,10 @@
-//! In-process tests for ADR 0055 plan slice S42c: reactions -- what counts,
-//! for whom, in which order, what a device cannot decrypt and what a
+//! In-process tests for ADR 0055 plan slice S42c and #51: reactions -- what
+//! counts, for whom, in which order, what a device cannot decrypt and what a
 //! deletion hides -- and pins. Accounts exchange operations with
-//! [`super::ScopedRoomUseCases::import_operations`], so every admission step
-//! is explicit; no session or runtime runs, so every test authors against
-//! small constants. `TestAccount` and the fixtures are trimmed copies of
+//! [`super::ScopedRoomUseCases::import_operations`] and reaction states with
+//! [`super::ScopedRoomUseCases::receive_reaction_states`], so every admission
+//! step is explicit; no session or runtime runs, so every test authors
+//! against small constants. `TestAccount` and the fixtures are trimmed copies of
 //! `history_tests.rs`' own, per its doc comment about copying rather than
 //! sharing helpers across sibling test modules. Since ADR 0055 plan slice
 //! S46f reactions count once this device's decrypt worker derives them
@@ -35,7 +36,7 @@ use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 use super::{
     MAX_SCOPED_PINNED_MESSAGES, ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest,
     ScopedMessageView, ScopedOutgoingAttachment, ScopedReactionSummary, ScopedRoomError, authoring,
-    derived, epoch_rotation, governance, index,
+    derived, epoch_rotation, governance, index, reaction_states,
 };
 
 const THUMBS_UP: &str = "\u{1f44d}";
@@ -173,6 +174,19 @@ fn catch_up(from: &TestAccount, to: &TestAccount, room_id: RoomId, channel_id: R
     for lane in lanes {
         import_scope(from, to, room_id, lane);
     }
+    move_states(from, to, room_id, channel_id);
+}
+
+/// #51: hands `to` every reaction state `from` holds of `channel_id`, as a
+/// session's `ReactionStates` frames would.
+fn move_states(from: &TestAccount, to: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) {
+    let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");
+    let records = reaction_states::channel_records(from.app.store(), topic)
+        .expect("read the source's states");
+    to.app
+        .scoped_rooms()
+        .receive_reaction_states(room_id, records)
+        .expect("take the states");
 }
 
 /// A Space `owner` created with `member` in it and then one open channel,
@@ -304,14 +318,8 @@ fn reactions_of_two_accounts_converge_and_a_withdrawal_stops_counting() {
         view_of(&member, message).reactions,
         vec![chip(THUMBS_UP, 1, true)]
     );
-    // The member's reaction names a message in the owner's lane, which the
-    // owner admitted in an earlier batch.
-    let member_lanes = authoring::channel_writer_scopes(&member.app, room_id, channel_id)
-        .expect("list the member's lanes");
-    for lane in member_lanes {
-        let report = import_scope(&member, &owner, room_id, lane);
-        assert!(report.pending.is_empty(), "{report:?}");
-    }
+    // The member's state names a message the owner holds; it needs no lane.
+    move_states(&member, &owner, room_id, channel_id);
     assert_eq!(
         view_of(&owner, message).reactions,
         vec![chip(THUMBS_UP, 1, false)]
@@ -478,8 +486,8 @@ fn a_deleted_message_shows_no_reactions_and_no_pin() {
     assert_eq!(
         derived::message_rows(store, topic, view.create_operation_id)
             .expect("count the message's derived rows"),
-        3,
-        "the reaction's cache row, winner and chip"
+        2,
+        "the reaction's state and chip"
     );
 
     rooms
@@ -700,10 +708,10 @@ fn a_reaction_is_refused_for_a_bad_emoji_an_unknown_message_and_a_voice_channel(
     ));
 }
 
-/// A toggle that changes nothing authors nothing: adding a reaction that
-/// already counts, or withdrawing one that already does not, returns the
-/// deciding reaction's own operation id, and withdrawing a reaction never
-/// made is refused.
+/// A toggle that changes nothing writes nothing: adding a reaction the
+/// local account's state holds, or withdrawing one it does not hold,
+/// answers the state's own id at its revision, and withdrawing on a message
+/// the account never reacted to is refused.
 #[test]
 fn a_toggle_that_changes_nothing_authors_nothing() {
     let owner = TestAccount::create("s42c-unchanged-owner");
@@ -717,7 +725,8 @@ fn a_toggle_that_changes_nothing_authors_nothing() {
         .create_channel(device, room_id, "general", 1_010)
         .expect("create channel");
     let message = send(&owner, room_id, channel_id, "toggle", 1_020);
-    let toggle = |emoji: &str, present, at_ms| {
+    let untouched = send(&owner, room_id, channel_id, "untouched", 1_030);
+    let toggle = |message: Message, emoji: &str, present, at_ms| {
         rooms.set_reaction(
             device,
             room_id,
@@ -728,42 +737,45 @@ fn a_toggle_that_changes_nothing_authors_nothing() {
             at_ms,
         )
     };
-    let written = || {
-        authoring::channel_writer_scopes(&owner.app, room_id, channel_id)
-            .expect("list the channel's lanes")
-            .into_iter()
-            .map(|lane| {
-                authoring::fetch_scope_operations(owner.app.store(), lane)
-                    .expect("read the lane")
-                    .len()
-            })
-            .sum::<usize>()
+    let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");
+    let revision = || {
+        reaction_states::stored(
+            owner.app.store(),
+            topic,
+            message.create_operation_id,
+            owner.account_id(),
+        )
+        .expect("read the state")
+        .map(|state| state.record.unsigned.revision)
     };
 
-    let added = toggle(THUMBS_UP, true, 1_100).expect("add the reaction");
-    let before = written();
-    let again = toggle(THUMBS_UP, true, 1_110).expect("add it again");
+    let added = toggle(message, THUMBS_UP, true, 1_100).expect("add the reaction");
+    assert_eq!(revision(), Some(1));
+    let again = toggle(message, THUMBS_UP, true, 1_110).expect("add it again");
     assert_eq!(again, added);
-    assert_eq!(written(), before);
+    assert_eq!(revision(), Some(1));
 
-    let withdrawn = toggle(THUMBS_UP, false, 1_120).expect("withdraw the reaction");
+    let withdrawn = toggle(message, THUMBS_UP, false, 1_120).expect("withdraw the reaction");
     assert_ne!(withdrawn, added);
-    let before = written();
+    assert_eq!(revision(), Some(2));
     assert_eq!(
-        toggle(THUMBS_UP, false, 1_130).expect("withdraw it again"),
+        toggle(message, THUMBS_UP, false, 1_130).expect("withdraw it again"),
         withdrawn
     );
+    assert_eq!(
+        toggle(message, HEART, false, 1_140).expect("withdraw one never made"),
+        withdrawn
+    );
+    assert_eq!(revision(), Some(2));
     assert!(matches!(
-        toggle(HEART, false, 1_140),
+        toggle(untouched, HEART, false, 1_150),
         Err(ScopedRoomError::ReactionNotFound { .. })
     ));
-    assert_eq!(written(), before);
     assert!(view_of(&owner, message).reactions.is_empty());
 }
 
-/// A reaction refused for its message opens no writer lane: every refusal
-/// is decided against the channel's content fold before anything is
-/// written.
+/// A reaction opens no writer lane (#51): refused or taken, it is a state
+/// outside every lane.
 #[test]
 fn a_refused_reaction_opens_no_writer_lane() {
     let owner = TestAccount::create("s42c-no-lane-owner");
@@ -813,7 +825,8 @@ fn a_refused_reaction_opens_no_writer_lane() {
     assert_eq!(member_lanes(), 0);
 
     react(&member, kept, HEART, true, 1_220);
-    assert_eq!(member_lanes(), 1);
+    assert_eq!(member_lanes(), 0);
+    assert_eq!(view_of(&member, kept).reactions, vec![chip(HEART, 1, true)]);
 }
 
 // ---------------------------------------------------------------------------
@@ -821,7 +834,8 @@ fn a_refused_reaction_opens_no_writer_lane() {
 // ---------------------------------------------------------------------------
 
 /// The state byte of each of `account`'s decrypt queue rows of `room_id`:
-/// 0 queued, 1 waiting for its key, 2 an epoch's release marker.
+/// 0 queued, 1 waiting for its key, 2 an epoch's release marker, 3 a
+/// reaction state queued.
 fn queue_states(account: &TestAccount, room_id: RoomId) -> Vec<u8> {
     derived::queue_rows(account.app.store(), room_id)
         .expect("read the decrypt queue")
@@ -860,10 +874,11 @@ fn reaction_before_a_late_join(owner: &TestAccount, late: &TestAccount) -> (Room
     (room_id, message)
 }
 
-/// Design section 3.7: a reaction whose epoch key this device cannot open
-/// waits under its epoch -- read once, never again -- until a key sealed
-/// for the epoch is stored with effect (ADR 0055 plan slice S46a); that
-/// admission releases the epoch, and the next read counts the reaction.
+/// Design section 3.7: a reaction state whose message's epoch key this
+/// device cannot open waits under the epoch with the message -- read once,
+/// never again -- until a key sealed for the epoch is stored with effect
+/// (ADR 0055 plan slice S46a); that admission releases the epoch, and the
+/// next read counts the reaction.
 #[test]
 fn a_reaction_whose_key_arrives_later_counts_once_its_grant_is_effective() {
     let owner = TestAccount::create("s46f-key-later-owner");
@@ -871,20 +886,20 @@ fn a_reaction_whose_key_arrives_later_counts_once_its_grant_is_effective() {
     let (room_id, message) = reaction_before_a_late_join(&owner, &late);
     assert_eq!(
         queue_states(&late, room_id),
-        [0, 0],
-        "the create and the reaction"
+        [0, 3],
+        "the create and the reaction state"
     );
 
     assert!(view_of(&late, message).reactions.is_empty());
     assert_eq!(
         queue_states(&late, room_id),
-        [1, 1],
-        "both wait for the key"
+        [1],
+        "both wait for the key, in the message's row"
     );
     assert!(view_of(&late, message).reactions.is_empty());
     assert_eq!(
         queue_states(&late, room_id),
-        [1, 1],
+        [1],
         "a read leaves them waiting"
     );
 
@@ -896,7 +911,7 @@ fn a_reaction_whose_key_arrives_later_counts_once_its_grant_is_effective() {
     catch_up(&owner, &late, room_id, message.channel_id);
     assert_eq!(
         queue_states(&late, room_id),
-        [1, 1, 2],
+        [1, 2],
         "the sealed key releases the epoch"
     );
     assert_eq!(
@@ -1349,10 +1364,10 @@ async fn send_attachment(
 }
 
 /// Design test 7 for the per-device views: two devices holding the same
-/// content and keys derive equal reaction caches, winners, chips and
-/// attachment references, whatever order the content arrived in -- the
-/// owner stores its messages first and the reactions after, the observer
-/// the reactions first.
+/// content, states and keys derive equal reaction states, chips and
+/// attachment references, whatever order the states arrived in -- the owner
+/// takes the member's states after its own, the observer the member's
+/// first.
 #[tokio::test]
 async fn two_stores_fed_in_different_orders_derive_equal_rows() {
     let owner = TestAccount::create("s46f-order-owner");
@@ -1383,16 +1398,7 @@ async fn two_stores_fed_in_different_orders_derive_equal_rows() {
     react(&member, with_file, THUMBS_UP, true, 1_320);
     react(&member, first, THUMBS_UP, false, 1_330);
 
-    let member_lanes = |account: &TestAccount| {
-        authoring::channel_writer_scopes(&member.app, room_id, channel_id)
-            .expect("list the member's lanes")
-            .into_iter()
-            .filter(|lane| lane.subject_account_id == Some(member.account_id()))
-            .for_each(|lane| {
-                import_scope(&member, account, room_id, lane);
-            });
-    };
-    member_lanes(&owner);
+    move_states(&member, &owner, room_id, channel_id);
     import_scope(&owner, &observer, room_id, authoring::space_scope(room_id));
     import_scope(
         &owner,
@@ -1400,7 +1406,12 @@ async fn two_stores_fed_in_different_orders_derive_equal_rows() {
         room_id,
         authoring::channel_scope(room_id, channel_id),
     );
-    member_lanes(&observer);
+    for lane in authoring::channel_writer_scopes(&owner.app, room_id, channel_id)
+        .expect("list the channel's lanes")
+    {
+        import_scope(&owner, &observer, room_id, lane);
+    }
+    move_states(&member, &observer, room_id, channel_id);
     catch_up(&owner, &observer, room_id, channel_id);
 
     assert_eq!(
@@ -1415,8 +1426,8 @@ async fn two_stores_fed_in_different_orders_derive_equal_rows() {
     assert_eq!(
         derived::message_rows(owner.app.store(), topic, with_file.create_operation_id)
             .expect("count the attachment message's rows"),
-        4,
-        "a reaction's cache row, winner and chip, and the references"
+        3,
+        "a reaction's state and chip, and the references"
     );
     assert!(queue_states(&owner, room_id).is_empty());
     assert!(queue_states(&observer, room_id).is_empty());
@@ -1439,7 +1450,10 @@ fn a_read_after_a_backlog_runs_one_chunk_and_leaves_the_rest() {
     }
     let last = last.expect("five messages");
     catch_up(&owner, &member, room_id, channel_id);
-    assert_eq!(queue_states(&member, room_id), [0; 10]);
+    assert_eq!(
+        queue_states(&member, room_id),
+        [0, 0, 0, 0, 0, 3, 3, 3, 3, 3]
+    );
 
     let knobs = member.app.scoped_room_runtime.index_knobs();
     knobs.lower_derive_chunk(3);
@@ -1493,10 +1507,9 @@ fn a_read_after_a_backlog_runs_one_chunk_and_leaves_the_rest() {
 }
 
 /// The review's M7: a publication first stored without its object -- here
-/// a message and a reaction whose lane arrives with no objects -- derives
-/// nothing; once the objects arrive, the admission storing them queues the
-/// content again and invalidates its channel, and the next read counts the
-/// reaction.
+/// a message whose lane arrives with no objects -- derives nothing; once the
+/// objects arrive, the admission storing them queues the content again and
+/// invalidates its channel, and the next read counts the reaction.
 #[test]
 fn an_objects_refill_re_derives_and_invalidates() {
     let owner = TestAccount::create("s46f-refill-owner");
@@ -1532,7 +1545,7 @@ fn an_objects_refill_re_derives_and_invalidates() {
     for lane in lanes {
         import_scope(&owner, &member, room_id, lane);
     }
-    assert_eq!(queue_states(&member, room_id).len(), 2, "queued again");
+    assert_eq!(queue_states(&member, room_id).len(), 1, "queued again");
     let mut invalidated = false;
     while let Ok(invalidation) = invalidations.try_recv() {
         invalidated |=
@@ -1545,8 +1558,197 @@ fn an_objects_refill_re_derives_and_invalidates() {
                 });
     }
     assert!(invalidated, "the channel is invalidated");
+    move_states(&owner, &member, room_id, channel_id);
     assert_eq!(
         view_of(&member, message).reactions,
         vec![chip(THUMBS_UP, 1, false)]
     );
+}
+
+// ---------------------------------------------------------------------------
+// #51: latest-state reaction records (`super::reaction_states`).
+// ---------------------------------------------------------------------------
+
+/// Every state `account` holds of `channel_id`, as records.
+fn records(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Vec<hub_core::room_scoped_reaction::RoomScopedReactionState> {
+    let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");
+    reaction_states::channel_records(account.app.store(), topic).expect("read the states")
+}
+
+/// Ten toggles leave one state per (message, reactor), and two readers fed
+/// its revisions in opposite orders hold the same latest one: the greater
+/// `(revision, device)` wins, never the clock, and an older one is not
+/// taken once a newer is held.
+#[test]
+fn toggles_keep_one_state_and_readers_converge_in_any_order() {
+    let owner = TestAccount::create("r51-converge-owner");
+    let first = TestAccount::create("r51-converge-first");
+    let second = TestAccount::create("r51-converge-second");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_each_other(&owner, &first, room_id);
+    register_each_other(&owner, &second, room_id);
+    join(&owner, &first, room_id, 1_010);
+    register_each_other(&first, &second, room_id);
+    join(&owner, &second, room_id, 1_040);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create channel");
+    let message = send(&owner, room_id, channel_id, "toggle me", 1_200);
+    catch_up(&owner, &first, room_id, channel_id);
+    catch_up(&owner, &second, room_id, channel_id);
+
+    let lane_operations = || {
+        authoring::channel_writer_scopes(&owner.app, room_id, channel_id)
+            .expect("list the lanes")
+            .into_iter()
+            .map(|lane| {
+                authoring::fetch_scope_operations(owner.app.store(), lane)
+                    .expect("read the lane")
+                    .len()
+            })
+            .sum::<usize>()
+    };
+    let before = lane_operations();
+    let mut revisions = Vec::new();
+    for toggle in 0..10_u64 {
+        // The clock runs backwards: the revision alone decides.
+        react(&owner, message, THUMBS_UP, toggle % 2 == 0, 9_000 - toggle);
+        revisions.extend(records(&owner, room_id, channel_id));
+    }
+    react(&owner, message, HEART, true, 8_000);
+    revisions.extend(records(&owner, room_id, channel_id));
+    assert_eq!(records(&owner, room_id, channel_id).len(), 1, "one state");
+    assert_eq!(
+        lane_operations(),
+        before,
+        "the toggles wrote no lane operation"
+    );
+
+    let rooms = |account: &TestAccount| account.app.scoped_rooms();
+    for record in revisions.iter().cloned() {
+        rooms(&first)
+            .receive_reaction_states(room_id, vec![record])
+            .expect("the first reader takes the states in order");
+    }
+    for record in revisions.iter().rev().cloned() {
+        let taken = rooms(&second)
+            .receive_reaction_states(room_id, vec![record])
+            .expect("the second reader takes the newest first");
+        assert!(taken.len() <= 1);
+    }
+    assert_eq!(
+        records(&first, room_id, channel_id),
+        records(&second, room_id, channel_id)
+    );
+    assert_eq!(
+        records(&first, room_id, channel_id)[0].unsigned.revision,
+        11
+    );
+    for reader in [&first, &second] {
+        assert_eq!(
+            view_of(reader, message).reactions,
+            vec![chip(HEART, 1, false)]
+        );
+    }
+    assert_eq!(
+        derived::derived_rows(first.app.store()).expect("the first reader's rows"),
+        derived::derived_rows(second.app.store()).expect("the second reader's rows")
+    );
+}
+
+/// A kicked reactor's reactions stop counting at once: the kick's loss
+/// queues a recount of that reactor's states alone, and a state it signs
+/// later is not taken.
+#[test]
+fn a_kicked_reactor_stops_counting() {
+    let owner = TestAccount::create("r51-kick-owner");
+    let member = TestAccount::create("r51-kick-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    let message = send(&owner, room_id, channel_id, "react", 1_100);
+    let other = send(&owner, room_id, channel_id, "and here", 1_110);
+    catch_up(&owner, &member, room_id, channel_id);
+    react(&member, message, THUMBS_UP, true, 1_200);
+    react(&member, other, HEART, true, 1_210);
+    react(&owner, message, THUMBS_UP, true, 1_220);
+    move_states(&member, &owner, room_id, channel_id);
+    assert_eq!(
+        view_of(&owner, message).reactions,
+        vec![chip(THUMBS_UP, 2, true)]
+    );
+    assert_eq!(
+        view_of(&owner, other).reactions,
+        vec![chip(HEART, 1, false)]
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, member.account_id(), 1_300)
+        .expect("kick the member");
+    assert_eq!(
+        view_of(&owner, message).reactions,
+        vec![chip(THUMBS_UP, 1, true)]
+    );
+    assert!(view_of(&owner, other).reactions.is_empty());
+
+    react(&member, message, HEART, true, 1_400);
+    let late = records(&member, room_id, channel_id);
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .receive_reaction_states(room_id, late)
+            .expect("offer the late states")
+            .is_empty(),
+        "a non-member's state is not taken"
+    );
+}
+
+/// A reactor holds at most twenty emoji on a message, and a message shows
+/// at most twenty chips: an emoji past the twentieth is not counted.
+#[test]
+fn twenty_emoji_per_state_and_twenty_chips_per_message() {
+    let owner = TestAccount::create("r51-cap-owner");
+    let member = TestAccount::create("r51-cap-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    let message = send(&owner, room_id, channel_id, "many", 1_100);
+    catch_up(&owner, &member, room_id, channel_id);
+    let emoji: Vec<String> = (0x1F600_u32..0x1F615)
+        .map(|point| char::from_u32(point).expect("an emoji").to_string())
+        .collect();
+    for (index, value) in emoji.iter().take(20).enumerate() {
+        react(&owner, message, value, true, 1_200 + index as u64);
+    }
+    assert!(matches!(
+        owner.app.scoped_rooms().set_reaction(
+            owner.device(),
+            room_id,
+            channel_id,
+            message.message_id,
+            &emoji[20],
+            true,
+            1_300,
+        ),
+        Err(ScopedRoomError::Reaction(
+            ChannelReactionError::TooManyEmoji
+        ))
+    ));
+    react(&member, message, &emoji[20], true, 1_310);
+    react(&member, message, &emoji[0], true, 1_320);
+    move_states(&member, &owner, room_id, channel_id);
+    let chips = view_of(&owner, message).reactions;
+    assert_eq!(chips.len(), 20);
+    assert!(chips.iter().all(|chip| chip.emoji != emoji[20]));
+    assert_eq!(chips[0], chip(&emoji[0], 2, true));
 }

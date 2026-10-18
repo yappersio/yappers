@@ -1,72 +1,48 @@
-//! Reactions (ADR 0055 plan slice S42c, owner decisions 73 to 75): reacting
-//! to a message, listing who reacted with one emoji, and the reaction chips
-//! and pinned flag every read of a message carries.
+//! Reactions (ADR 0055 plan slice S42c, owner decisions 73 to 75; #51):
+//! reacting to a message, listing who reacted with one emoji, and the
+//! reaction chips and pinned flag every read of a message carries.
 //!
 //! # Authoring
 //!
-//! [`ScopedRoomUseCases::set_reaction`] authors one `REACTION` publication
-//! in the local account's own writer lane: its target create in clear, and
-//! its emoji and present flag in a channel object encrypted under the
-//! channel's current epoch, exactly as a message's text is. Adding and
-//! withdrawing a reaction are the same publication, so a withdrawal leaks
-//! nothing a reaction did not. A read-only (announcement) reader reacts
-//! too, so the writer lane is opened first, as a moderator's delete opens
-//! its own ([`ScopedRoomUseCases::delete_message`]) -- but only once
-//! everything that would refuse the reaction has been checked against the
-//! channel's governance and the content index, and only when the toggle
-//! changes something: the account's deciding reaction already reading as
-//! asked authors nothing. A reaction is judged by its lane position like
-//! every writer-lane operation (ADR 0055 plan slice S46d), so a channel
-//! takes reactions however long its history grows.
+//! [`ScopedRoomUseCases::set_reaction`] changes the local account's one
+//! reaction state on the message (`super::reaction_states`): its whole emoji
+//! set, at most [`MAX_REACTION_STATE_EMOJI`], sealed under the message's own
+//! epoch key and signed by this device, at one revision past the greatest
+//! this device holds of it. Adding and withdrawing an emoji are the same
+//! record, so a withdrawal leaks nothing a reaction did not. A read-only
+//! (announcement) reader reacts too: a state needs no writer lane. Only a
+//! toggle that changes something is written; the record goes to the
+//! session peers after a 2 s debounce (`super::reaction_sync`).
 //!
 //! # Reading
 //!
-//! Which reactions count is decided after decryption (owner decision 74),
-//! by this device's decrypt worker (ADR 0055 plan slice S46f,
-//! `super::derived`): of every reaction the content index gives effect on a
-//! message -- so a reaction its author wrote above a denial's cutoff never
-//! counts -- each (reacting account, emoji) pair's reaction with the greatest
-//! `(created_at_ms, operation_id)` decides whether that account's reaction
-//! with that emoji counts. Only what this device decrypted counts: a
-//! reaction whose epoch key it does not hold yet counts once the key
-//! arrives, and one that does not decrypt to a reaction of its own target
-//! never does. A deleted or held-back message shows none. A message shows at
-//! most [`MAX_SCOPED_REACTION_CHIPS`] distinct emoji, in the order each was
-//! first presented among the counted reactions.
-//!
-//! Every read and toggle here runs one chunk of the worker first -- the
-//! session runtime's worker task derives the rest in the background -- then
-//! reads the winners and chips derived so far: one prefix of chips per
-//! message on a page, never the channel's lanes. A reaction not derived yet
-//! does not count; a toggle that finds its account's own reaction not
-//! derived yet authors one, as a device that had not received it would.
+//! A message shows the emoji the chips count: each state whose reactor may
+//! react in the channel, while the message shows undeleted, at most
+//! [`MAX_SCOPED_REACTION_CHIPS`] distinct emoji in the order each was first
+//! reacted with. Only what this device decrypted counts. Every read runs one
+//! chunk of the decrypt worker first, and asks its session peers for the
+//! states of the messages it shows (`super::reaction_sync::want`).
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::PoisonError,
-};
+use std::{collections::BTreeSet, sync::PoisonError};
 
 use hub_core::{
-    bounded::BoundedBytes,
-    channel_object::{ChannelObjectIdentity, ChannelObjectKind},
-    channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
-    channel_reaction::{ChannelReactionEmoji, ChannelReactionPayload, validate_reaction_emoji},
+    bounded::BoundedVec,
+    channel_reaction::{ChannelReactionEmoji, ChannelReactionError, validate_reaction_emoji},
     codec::encode_canonical_body,
     ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
-    room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
-    room_scoped_operation::{
-        RoomScopedOperationIdBody, RoomScopedOperationUnsigned, derive_room_scoped_operation_id,
+    room_scoped_reaction::{
+        MAX_REACTION_STATE_EMOJI, ReactedEmoji, ReactionSealHeader, ReactionSetPayload,
+        ReactionStateExt, RoomScopedReactionState, RoomScopedReactionStateUnsigned, seal_aad,
     },
     wire::WireVersion,
 };
-use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
+use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use hub_room::{GovernanceState, ScopedRejectReason};
-use hub_store::RoomScopedAdmissionObject;
 
 use super::{
     ScopedMessageView, ScopedProjectionError, ScopedRoomError, ScopedRoomUseCases, authoring,
-    channel_settings, derived, governance, index, require_text_channel,
+    channel_settings, governance, index, reaction_states, reaction_sync, require_text_channel,
 };
 use crate::StateInvalidationScope;
 
@@ -77,61 +53,40 @@ pub const MAX_SCOPED_MESSAGE_REACTORS: usize = 100;
 /// The most distinct emoji one message shows (ADR 0055 owner decision 74).
 pub const MAX_SCOPED_REACTION_CHIPS: usize = 20;
 
-/// What one [`ScopedRoomUseCases::set_reaction`] call asks for.
-#[derive(Clone, Copy)]
-struct ReactionToggle<'a> {
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-    message_id: RoomMessageId,
-    emoji: &'a ChannelReactionEmoji,
-    present: bool,
-}
-
-/// What a [`ReactionToggle`] changes (`ScopedRoomUseCases::reaction_change`).
-enum ReactionChange {
-    /// The local account's deciding reaction, this operation, already reads
-    /// as asked: nothing is authored.
-    Unchanged(RoomOperationId),
-    /// A reaction to `target_id` is authored, created no earlier than
-    /// `floor_ms`.
-    Author {
-        target_id: RoomOperationId,
-        floor_ms: u64,
-    },
+/// A reaction state's own id: what [`ScopedRoomUseCases::set_reaction`]
+/// answers.
+fn state_id(record: &RoomScopedReactionState) -> Result<RoomOperationId, ScopedRoomError> {
+    Ok(RoomOperationId::from_bytes(blake3::derive_key(
+        "hub.room-scoped-reaction-state-id.v1",
+        &encode_canonical_body(record)?,
+    )))
 }
 
 impl ScopedRoomUseCases {
     /// Reacts to the message `message_id` names in `channel_id` with
-    /// `emoji`, or withdraws that reaction when `present` is false (ADR 0055
-    /// owner decisions 73 and 74; see the module doc): one `REACTION`
-    /// publication in the local account's own writer lane, opened first if
-    /// it has none, after the send path's rotation hook
-    /// ([`Self::refresh_channel_epoch`]).
+    /// `emoji`, or withdraws that reaction when `present` is false (see the
+    /// module doc): one new reaction state of the local account on the
+    /// message, written here at once and sent after the debounce.
     ///
-    /// A toggle that would change nothing -- the local account's deciding
-    /// reaction with `emoji` to the message already presents it, or already
-    /// withdraws it -- authors nothing and returns that reaction's own
-    /// operation id; withdrawing a reaction the local account never made is
-    /// refused with [`ScopedRoomError::ReactionNotFound`].
+    /// A toggle that would change nothing -- the local account's state
+    /// already holds `emoji`, or holds no such emoji to withdraw -- writes
+    /// nothing and answers the state's id; a withdrawal on a message the
+    /// account holds no state of is refused with
+    /// [`ScopedRoomError::ReactionNotFound`]. A state holding
+    /// [`MAX_REACTION_STATE_EMOJI`] emoji takes no other
+    /// ([`ScopedRoomError::Reaction`]).
     ///
-    /// Its creation time is floored just past the local account's own
-    /// latest reaction with `emoji` to the message, so the newest toggle of
-    /// this account wins on every device whatever this device's clock says,
-    /// and never below the message's own.
-    ///
-    /// Refused before anything is written, the writer lane included, as a
-    /// typed [`ScopedRoomError`]: an emoji that is not one grapheme cluster
-    /// of at most 64 bytes ([`ScopedRoomError::Limit`],
-    /// [`ScopedRoomError::Reaction`]); a device whose account is no member; a
-    /// deleted channel or Space; a voice channel
-    /// ([`ScopedRoomError::Rejected`] with `VoiceChannelContent`); an account
-    /// that does not read the channel or lacks `add_reactions`
+    /// Refused before anything is written, as a typed [`ScopedRoomError`]:
+    /// an emoji that is not one grapheme cluster of at most 64 bytes
+    /// ([`ScopedRoomError::Limit`], [`ScopedRoomError::Reaction`]); a device
+    /// whose account is no member; a deleted channel or Space; a voice
+    /// channel ([`ScopedRoomError::Rejected`] with `VoiceChannelContent`);
+    /// an account that does not read the channel or lacks `add_reactions`
     /// ([`ScopedRoomError::Rejected`] with `ReactionPermissionDenied`); a
     /// message this device does not list
     /// ([`ScopedRoomError::MessageIdNotFound`]), shows as deleted
     /// ([`ScopedRoomError::MessageAlreadyDeleted`]) or holds back
-    /// ([`ScopedRoomError::MessageHeldBack`]). Returns the reaction's own
-    /// operation id.
+    /// ([`ScopedRoomError::MessageHeldBack`]). Returns the state's id.
     #[allow(clippy::too_many_arguments)]
     pub fn set_reaction(
         &self,
@@ -144,50 +99,53 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let emoji = reaction_emoji(emoji)?;
-        let toggle = ReactionToggle {
-            room_id,
-            channel_id,
-            message_id,
-            emoji: &emoji,
-            present,
-        };
-        let (target_id, floor_ms) = match self.reaction_change(device, &toggle)? {
-            ReactionChange::Unchanged(operation_id) => return Ok(operation_id),
-            ReactionChange::Author {
-                target_id,
-                floor_ms,
-            } => (target_id, floor_ms),
-        };
-        self.ensure_writer_lane(device, room_id, channel_id, now_ms)?;
+        let account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        let target_id = self.reaction_target(&state, room_id, channel_id, message_id)?;
+        self.run_decrypt_chunk(device, room_id)?;
+        let topic = index::channel_topic(room_id, channel_id)?;
 
         let owner = self.room_owner(room_id)?;
-        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        self.refresh_channel_epoch(device, room_id, channel_id, now_ms)?;
-
-        let local_authority = self.local_account_authority(room_id)?;
-        let account_id = local_authority.account_id();
-        let manifest_id = local_authority.current_manifest().manifest_id;
-        let store = self.app.store();
-
-        // The channel's governance again, now holding any rotation of its
-        // epoch; the content index judges the reaction itself.
-        let state = governance::state(&self.app, room_id)?;
-        authoring::require_space_member(&state, room_id, account_id)?;
-        require_text_channel(&state, channel_id)?;
-        let Some(membership) = state.channel_lane_basis(channel_id, account_id) else {
-            return Err(ScopedRoomError::NoChannelAccess {
-                room_id,
-                channel_id,
-                account_id,
-            });
-        };
-        let Some(epoch) = state.channel_key_epoch(channel_id) else {
-            return Err(ScopedRoomError::NoChannelKeyEpoch {
-                room_id,
-                channel_id,
-            });
-        };
-        let epoch_id = epoch.epoch_id;
+        let guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut batch = index::IndexBatch::new(&self.app, room_id);
+        let held = reaction_states::get(batch.rows(), topic, target_id, account_id)?;
+        let mut set = held
+            .as_ref()
+            .map(|held| held.set.clone())
+            .unwrap_or_default();
+        let mut before: Vec<String> = set.iter().map(|(name, _)| name.clone()).collect();
+        before.sort();
+        let has = set.iter().any(|(name, _)| name == emoji.as_str());
+        match (&held, has, present) {
+            (Some(held), true, true) | (Some(held), false, false) => {
+                return state_id(&held.record);
+            }
+            (None, _, false) => {
+                return Err(ScopedRoomError::ReactionNotFound {
+                    room_id,
+                    channel_id,
+                    message_id,
+                });
+            }
+            _ => {}
+        }
+        if present {
+            if set.len() >= MAX_REACTION_STATE_EMOJI {
+                return Err(ChannelReactionError::TooManyEmoji.into());
+            }
+            set.push((emoji.as_str().to_owned(), now_ms.max(1)));
+        } else {
+            set.retain(|(name, _)| name != emoji.as_str());
+        }
+        let found =
+            batch
+                .reaction_target(target_id)?
+                .ok_or(ScopedRoomError::MessageIdNotFound {
+                    room_id,
+                    channel_id,
+                    message_id,
+                })?;
+        let epoch_id = found.epoch;
         let epoch_key = self
             .resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
             .ok_or(ScopedRoomError::ChannelEpochKeyUnavailable {
@@ -195,119 +153,95 @@ impl ScopedRoomUseCases {
                 channel_id,
                 epoch_id,
             })?;
-        let created_at_ms = now_ms.max(floor_ms);
-
-        let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
-        let (author_seq, previous) = authoring::next_author_step(
-            store,
-            writer,
-            account_id,
-            device.device_id(),
-            device.generation(),
-        )?;
-        let causal_parents = authoring::causal_parents_excluding(store, writer, previous)?;
-
-        let mut entropy = OsEntropy;
-        let mut object_nonce = [0_u8; 32];
-        entropy.fill(&mut object_nonce)?;
-        let object_identity = ChannelObjectIdentity {
+        let revision = held
+            .as_ref()
+            .map_or(0, |held| held.record.unsigned.revision)
+            .saturating_add(1);
+        let reactions = set
+            .iter()
+            .map(|(name, at)| {
+                Ok(ReactedEmoji {
+                    emoji: ChannelReactionEmoji::new(name.clone())?,
+                    reacted_at_ms: *at,
+                })
+            })
+            .collect::<Result<Vec<_>, ScopedRoomError>>()?;
+        let payload = ReactionSetPayload {
             version: WireVersion::new(),
-            scope: writer,
-            kind: ChannelObjectKind::REACTION,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            object_nonce,
-            message: None,
+            reactions: BoundedVec::new(reactions)?,
         };
-        let payload = ChannelReactionPayload {
-            version: WireVersion::new(),
-            target_create_operation_id: target_id,
-            emoji,
-            present,
-        };
-        let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
-            &epoch_key,
-            &object_identity,
-            &encode_canonical_body(&payload)?,
-            &mut entropy,
-        )?;
-
-        let publication = ChannelObjectPublication {
-            version: WireVersion::new(),
-            kind: ChannelPublicationKind::REACTION,
-            commitment: encrypted.commitment.clone(),
-            original_create_operation_id: Some(target_id),
-            epoch_id,
-        };
-        let authority = authoring::writer_authority(room_id, channel_id, membership)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
-            scope: writer,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq,
-            previous_operation_id: previous,
-            causal_parents,
-            authority,
-            created_at_ms,
-            operation_kind: RoomOperationKind::MESSAGE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&publication)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
-        // ADR 0055 plan slice S46d: judged by its lane position in the
-        // content index, never by a fold of the channel's content.
-        index::require_content(&self.app, room_id, &signed)?;
-
-        let mut authorities = BTreeMap::new();
-        authorities.insert((room_id, account_id), local_authority);
-        let object = RoomScopedAdmissionObject {
-            commitment: encrypted.commitment.clone(),
-            ciphertext: encrypted.ciphertext.clone(),
-        };
-        // A reaction changes only the message it names.
-        self.commit_one(
+        let header = ReactionSealHeader {
             room_id,
-            signed,
-            vec![object],
-            &authorities,
-            vec![StateInvalidationScope::SpaceChannel {
+            channel_id,
+            target_create_operation_id: target_id,
+            reactor_account_id: account_id,
+        };
+        let aad = seal_aad(&header, device.device_id(), device.generation(), revision);
+        let sealed = hub_crypto::seal_reaction_set(
+            &epoch_key,
+            &header,
+            &aad,
+            &encode_canonical_body(&payload)?,
+            &mut OsEntropy,
+        )?;
+        let record = device.sign_room_scoped_reaction_state(RoomScopedReactionStateUnsigned {
+            version: WireVersion::new(),
+            room_id,
+            channel_id,
+            target_create_operation_id: target_id,
+            reactor_account_id: account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            revision,
+            sealed,
+            ext: ReactionStateExt::default(),
+        })?;
+        let old = held
+            .as_ref()
+            .map(reaction_states::StoredState::counted_entries)
+            .unwrap_or_default();
+        let counts = found.marks && reaction_states::reacts(&state, channel_id, account_id);
+        let new = if counts { set.clone() } else { Vec::new() };
+        let counted =
+            reaction_states::count(batch.rows(), topic, target_id, account_id, &old, &set, &new)?;
+        reaction_states::put(
+            batch.rows(),
+            topic,
+            &reaction_states::StoredState {
+                pending: false,
+                counted,
+                set,
+                record: record.clone(),
+            },
+        )?;
+        let delta = batch.into_delta()?;
+        self.app.store().commit_room_scoped_index(&delta)?;
+        drop(guard);
+        let _ = self.app.publish_state_invalidation(
+            account_id,
+            [StateInvalidationScope::SpaceChannel {
                 room_id,
                 channel_id,
             }],
-        )?;
-        Ok(operation_id)
+        );
+        reaction_sync::authored(&self.app, room_id, topic, target_id, before);
+        state_id(&record)
     }
 
-    /// What [`Self::set_reaction`]'s `toggle` changes, judged by the
-    /// channel's governance and the content index before anything is
-    /// written: every refusal that method's doc lists but the emoji's own,
-    /// in that order, then -- once one chunk of this device's decrypt worker
-    /// has run -- whether the local account's deciding reaction with the
-    /// emoji to the message, as derived so far, already reads as asked.
-    fn reaction_change(
+    /// The message a toggle names, judged by the channel's governance and
+    /// the content index before anything is written: every refusal
+    /// [`Self::set_reaction`]'s doc lists but the emoji's own, in that
+    /// order. Returns its create.
+    fn reaction_target(
         &self,
-        device: &DeviceKeyBundle,
-        toggle: &ReactionToggle<'_>,
-    ) -> Result<ReactionChange, ScopedRoomError> {
-        let ReactionToggle {
-            room_id,
-            channel_id,
-            message_id,
-            emoji,
-            present,
-        } = *toggle;
+        state: &GovernanceState,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
         let account_id = self.local_account_id()?;
-        let state = governance::state(&self.app, room_id)?;
-        authoring::require_space_member(&state, room_id, account_id)?;
-        require_text_channel(&state, channel_id)?;
+        authoring::require_space_member(state, room_id, account_id)?;
+        require_text_channel(state, channel_id)?;
         if state.channel_lane_basis(channel_id, account_id).is_none() {
             return Err(ScopedRoomError::NoChannelAccess {
                 room_id,
@@ -324,18 +258,17 @@ impl ScopedRoomUseCases {
             ));
         }
         let target = self
-            .visible_message(room_id, channel_id, &state, account_id, message_id)?
+            .visible_message(room_id, channel_id, state, account_id, message_id)?
             .ok_or(ScopedRoomError::MessageIdNotFound {
                 room_id,
                 channel_id,
                 message_id,
             })?;
-        let target_id = target.create_operation_id;
         if target.deleted {
             return Err(ScopedRoomError::MessageAlreadyDeleted {
                 room_id,
                 channel_id,
-                operation_id: target_id,
+                operation_id: target.create_operation_id,
             });
         }
         if !target.shown {
@@ -345,42 +278,12 @@ impl ScopedRoomUseCases {
                 message_id,
             });
         }
-
-        self.run_decrypt_chunk(device, room_id)?;
-        let topic = index::channel_topic(room_id, channel_id)?;
-        let own = derived::winner(
-            self.app.store(),
-            topic,
-            target_id,
-            account_id,
-            emoji.as_str(),
-        )?;
-        match own {
-            Some(own) if own.present == present => {
-                return Ok(ReactionChange::Unchanged(own.operation_id));
-            }
-            None if !present => {
-                return Err(ScopedRoomError::ReactionNotFound {
-                    room_id,
-                    channel_id,
-                    message_id,
-                });
-            }
-            _ => {}
-        }
-        let created_ms = target.created_at_ms;
-        let floor_ms = own.map_or(created_ms, |own| {
-            created_ms.max(own.created_at_ms.saturating_add(1))
-        });
-        Ok(ReactionChange::Author {
-            target_id,
-            floor_ms,
-        })
+        Ok(target.create_operation_id)
     }
 
-    /// Every account whose reaction with `emoji` to the message `message_id`
-    /// names in `channel_id` counts (see the module doc), in the order they
-    /// reacted, at most `limit` clamped into `1..=`
+    /// Every account whose state counts `emoji` on the message `message_id`
+    /// names in `channel_id` (see the module doc), in the order they reacted
+    /// with it, at most `limit` clamped into `1..=`
     /// [`MAX_SCOPED_MESSAGE_REACTORS`]. Empty for a deleted or held-back
     /// message. Refused like [`Self::messages`] for an account that does not
     /// read the channel, for a deleted channel or Space, and with
@@ -422,7 +325,7 @@ impl ScopedRoomUseCases {
         }
         self.run_decrypt_chunk(device, room_id)?;
         let topic = index::channel_topic(room_id, channel_id)?;
-        Ok(derived::reactors(
+        Ok(reaction_states::reactors(
             self.app.store(),
             topic,
             target.create_operation_id,
@@ -436,7 +339,8 @@ impl ScopedRoomUseCases {
     /// governance as the views were read with, once one chunk of this
     /// device's decrypt worker has run: a message that shows no content --
     /// deleted, or held back -- keeps neither. One read of the content index
-    /// and one prefix of chips per message (see the module doc). Then each
+    /// and one prefix of chips per message, and one want of the shown
+    /// messages' states (see the module doc). Then each
     /// reply's target is resolved (test round 1, T20, `super::replies`).
     pub(super) fn mark_message_views(
         &self,
@@ -457,13 +361,15 @@ impl ScopedRoomUseCases {
             .collect();
         let topic = index::channel_topic(room_id, channel_id)?;
         let store = self.app.store();
+        let mut shown = Vec::with_capacity(views.len());
         for view in views.iter_mut() {
             let target = view.create_operation_id;
             if !index::shows_marks(&self.app, room_id, channel_id, target)? {
                 continue;
             }
+            shown.push(target);
             view.pinned = pinned.contains(&target);
-            view.reactions = derived::chips(
+            view.reactions = reaction_states::chips(
                 store,
                 topic,
                 target,
@@ -471,6 +377,7 @@ impl ScopedRoomUseCases {
                 MAX_SCOPED_REACTION_CHIPS,
             )?;
         }
+        reaction_sync::want(&self.app, room_id, channel_id, &shown);
         self.mark_replies(device, room_id, channel_id, state, views)
     }
 

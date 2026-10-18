@@ -226,6 +226,8 @@ mod pull_tests;
 // ADR 0055 plan slice S42c, owner decisions 73 to 75: reacting to a message,
 // its reactors, and the reaction chips and pinned flag every message read
 // carries.
+mod reaction_states;
+mod reaction_sync;
 mod reactions;
 #[cfg(test)]
 mod reactions_tests;

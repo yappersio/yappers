@@ -543,6 +543,8 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
     let mut open = false;
     let mut objects = Vec::new();
     let mut delta = RoomScopedIndexDelta::for_room(room_id);
+    // #51: the covered messages' reaction states, and a purged member's own.
+    let mut reactions = index::IndexBatch::new(app, room_id);
     for (record, channel_id, rows) in jobs {
         let key = deletion_cursor_key(room_id, Some((record, channel_id)));
         let cursor = store.room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &key)?;
@@ -553,8 +555,17 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
             open = true;
             break;
         }
+        let topic = index::channel_topic(room_id, channel_id)?;
+        if cursor.is_none()
+            && let index::CoveredRows::Author { account_id, .. } = rows
+        {
+            super::reaction_states::forget_reactor(reactions.rows(), topic, account_id)?;
+        }
         let page =
             index::covered_objects_page(app, room_id, channel_id, rows, cursor.as_deref(), budget)?;
+        for create in &page.creates {
+            super::reaction_states::forget_target(reactions.rows(), topic, *create, true)?;
+        }
         budget = budget.saturating_sub(page.read);
         objects.extend(page.objects);
         open |= page.next.is_some();
@@ -568,6 +579,7 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
         delta.put(RoomScopedIndexTable::IndexMeta, &done_key, &fingerprint);
     }
     store.delete_room_scoped_objects(&objects)?;
+    store.commit_room_scoped_index(&reactions.into_delta()?)?;
     store.commit_room_scoped_index(&delta)?;
     Ok(())
 }

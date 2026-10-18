@@ -3,7 +3,7 @@ use super::*;
 
 impl IndexBatch<'_> {
     pub(super) fn track_own_read(&mut self, operation_id: RoomOperationId, row: &ContentRow) {
-        if matches!(row.kind, ContentKind::Create | ContentKind::Reaction)
+        if row.kind == ContentKind::Create
             && self
                 .app
                 .scoped_room_runtime
@@ -129,16 +129,6 @@ fn reconcile_own_read_through_inner(
         };
         let target = match row.kind {
             ContentKind::Create => source,
-            ContentKind::Reaction => {
-                let chain = batch.chain_state(row.chain, &state)?;
-                if chain.profile.at(row.seq).held[ContentKind::Reaction.need().index()].is_some() {
-                    continue;
-                }
-                let Some(target) = row.target else {
-                    continue;
-                };
-                target
-            }
             _ => continue,
         };
         let Some(create) = batch.content(target)? else {
@@ -151,16 +141,11 @@ fn reconcile_own_read_through_inner(
         {
             continue;
         }
-        if row.kind == ContentKind::Reaction
-            && batch.join(source, &row, target, &create)? != Join::Valid
-        {
-            continue;
-        }
         let listed = batch.listing(target, &create)?;
         if !listed.shown || listed.deleted {
             continue;
         }
-        // G9 order belongs to the create, never a reaction timestamp or arbitrary account claim.
+        // G9 order belongs to the create, never an arbitrary account claim.
         let position = (create.created_at_ms, target);
         positions
             .entry(channel)

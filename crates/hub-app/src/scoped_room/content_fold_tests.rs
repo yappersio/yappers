@@ -36,7 +36,7 @@ use crate::{
 
 use super::{
     ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
-    ScopedReactionSummary, ScopedRoomError, authoring, governance,
+    ScopedReactionSummary, ScopedRoomError, authoring, governance, index, reaction_states,
 };
 
 const THUMBS_UP: &str = "\u{1f44d}";
@@ -398,6 +398,16 @@ fn text(body: &str) -> ScopedMessageContent {
     }
 }
 
+/// #51: hands `to` every reaction state `from` holds of `channel_id`.
+fn move_states(from: &TestAccount, to: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) {
+    let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");
+    let states = reaction_states::channel_records(from.app.store(), topic).expect("the states");
+    to.app
+        .scoped_rooms()
+        .receive_reaction_states(room_id, states)
+        .expect("take the states");
+}
+
 /// Before the fix a reaction to another member's message left the reactor's
 /// lane pending on every fold but the channel's whole content, so its next
 /// message was refused as pending here and never admitted there.
@@ -414,6 +424,7 @@ fn a_member_reacts_to_the_owners_message_then_sends_and_the_owner_admits_both() 
     assert_eq!(view_of(&member, reply).content, text("and a reply"));
 
     import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    move_states(&member, &owner, room_id, channel_id);
     assert_eq!(
         view_of(&owner, message).reactions,
         vec![ScopedReactionSummary {
@@ -513,13 +524,10 @@ fn a_second_device_of_the_reactor_opens_its_lane_after_the_first_reacted() {
     import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
 }
 
-/// ADR 0055 plan slice S37d: the test above in its original order. The owner
-/// learns the member's newer manifest -- a second device paired -- before it
-/// ever sees the reaction the first device signed under the older one; the
-/// reaction is judged by the historical signer check against the member's
-/// manifest history, which its authority carries, and is admitted at once
-/// rather than left waiting for a fetch that only ever returns the newest
-/// manifest.
+/// ADR 0055 plan slice S37d and #51: the owner learns the member's newer
+/// manifest -- a second device paired -- before it ever sees the reaction
+/// state the first device signed; the state verifies against the newest
+/// manifest, in which its device stays active, and counts at once.
 #[test]
 fn a_reaction_signed_under_an_older_manifest_admits_once_the_newer_one_is_known() {
     let owner = TestAccount::create("s37d-older-manifest-owner");
@@ -547,6 +555,7 @@ fn a_reaction_signed_under_an_older_manifest_admits_once_the_newer_one_is_known(
             .expect("the member's authority"),
     );
     import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    move_states(&member, &owner, room_id, channel_id);
     assert_eq!(
         view_of(&owner, message).reactions,
         vec![ScopedReactionSummary {
