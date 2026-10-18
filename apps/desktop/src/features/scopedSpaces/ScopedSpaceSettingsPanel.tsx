@@ -1,7 +1,7 @@
 import { ArrowLeft } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { useSuspendContextColumn } from "../../app/shell/RegionSlots";
+import { useShellDrawer, useSuspendContextColumn } from "../../app/shell/RegionSlots";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import type {
   ScopedCategorySummary,
@@ -61,6 +61,14 @@ export function ScopedSpaceSettingsPanel({
 }) {
   const { messages } = useI18n();
   useSuspendContextColumn(true);
+  // A narrow window's nav drawer, where the Space menu opened this sheet, would keep the sheet inert
+  // under it: the drawer closes as the sheet opens (found in D6's 760 px pass).
+  const shellDrawer = useShellDrawer();
+  useEffect(() => {
+    if (!isMobileRuntime() && shellDrawer.open) shellDrawer.setOpen(false);
+    // Once, as the sheet opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // On a phone each section is a page pushed inside the sheet, Back left of its title (#46).
   const mobile = isMobileRuntime();
   const [page, setPage] = useState<MobileSpaceSettingsPage | null>(null);
