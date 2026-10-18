@@ -2512,1396 +2512,165 @@ impl RoomScopedFrameKind {
     }
 }
 
-// Manual tagged encoding: every variant is a uniform (tag, slot0..slot3)
-// 5-tuple so decoding never depends on Serde's own enum ordinal; unused
-// slots for a variant carry a zero-byte unit, exactly as
-// `room_scoped_support_fetch`'s request/response kinds already pad theirs.
-impl Serialize for RoomScopedFrameKind {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut tuple = serializer.serialize_tuple(5)?;
-        match self {
-            Self::Heads {
-                scope,
-                generation,
-                heads,
-                page,
-            } => {
-                tuple.serialize_element(&1_u16)?;
-                tuple.serialize_element(scope)?;
-                tuple.serialize_element(generation)?;
-                tuple.serialize_element(heads)?;
-                tuple.serialize_element(page)?;
-            }
-            Self::OpsPush { ops, objects, ext } => {
-                tuple.serialize_element(&2_u16)?;
-                tuple.serialize_element(ops)?;
-                tuple.serialize_element(objects)?;
-                tuple.serialize_element(ext)?;
-                tuple.serialize_element(&())?;
-            }
-            Self::WantOps { operation_ids } => {
-                tuple.serialize_element(&3_u16)?;
-                tuple.serialize_element(operation_ids)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::SupportFetchRequest(request) => {
-                tuple.serialize_element(&4_u16)?;
-                tuple.serialize_element(request)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::SupportFetchResponse(response) => {
-                tuple.serialize_element(&5_u16)?;
-                tuple.serialize_element(response)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::ObjectFetch { object_ids } => {
-                tuple.serialize_element(&6_u16)?;
-                tuple.serialize_element(object_ids)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::Objects { objects } => {
-                tuple.serialize_element(&7_u16)?;
-                tuple.serialize_element(objects)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::JoinRequest(request, invite_operation_id) => {
-                tuple.serialize_element(&8_u16)?;
-                tuple.serialize_element(request)?;
-                tuple.serialize_element(invite_operation_id)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::JoinAccepted(operation) => {
-                tuple.serialize_element(&9_u16)?;
-                tuple.serialize_element(operation)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::Close {
-                code,
-                retry_after_ms,
-            } => {
-                tuple.serialize_element(&10_u16)?;
-                tuple.serialize_element(code)?;
-                tuple.serialize_element(retry_after_ms)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::AuthorityPage {
-                commitment,
-                envelopes,
-                page_index,
-                last,
-            } => {
-                tuple.serialize_element(&11_u16)?;
-                tuple.serialize_element(commitment)?;
-                tuple.serialize_element(envelopes)?;
-                tuple.serialize_element(page_index)?;
-                tuple.serialize_element(last)?;
-            }
-            Self::AttachmentPermitRequest {
-                origin_operation_id,
-                nonce,
-                chunk_ranges,
-            } => {
-                tuple.serialize_element(&12_u16)?;
-                tuple.serialize_element(origin_operation_id)?;
-                tuple.serialize_element(nonce)?;
-                tuple.serialize_element(chunk_ranges)?;
-                tuple.serialize_element(&())?;
-            }
-            Self::AttachmentPermitResponse {
-                origin_operation_id,
-                nonce,
-                result,
-            } => {
-                tuple.serialize_element(&13_u16)?;
-                tuple.serialize_element(origin_operation_id)?;
-                tuple.serialize_element(nonce)?;
-                tuple.serialize_element(result)?;
-                tuple.serialize_element(&())?;
-            }
-            Self::JoinLinkRequest { display_name, ext } => {
-                tuple.serialize_element(&14_u16)?;
-                tuple.serialize_element(display_name)?;
-                tuple.serialize_element(ext)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::JoinLinkResponse { result } => {
-                tuple.serialize_element(&15_u16)?;
-                tuple.serialize_element(result)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::AuthorityRequest { account_id, nonce } => {
-                tuple.serialize_element(&16_u16)?;
-                tuple.serialize_element(account_id)?;
-                tuple.serialize_element(nonce)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::AuthorityResponsePage {
-                account_id,
-                nonce,
-                page,
-            } => {
-                tuple.serialize_element(&17_u16)?;
-                tuple.serialize_element(account_id)?;
-                tuple.serialize_element(nonce)?;
-                tuple.serialize_element(page)?;
-                tuple.serialize_element(&())?;
-            }
-            Self::AuthorityUnavailable { account_id, nonce } => {
-                tuple.serialize_element(&18_u16)?;
-                tuple.serialize_element(account_id)?;
-                tuple.serialize_element(nonce)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::GossipPush {
-                topic,
-                entries,
-                objects,
-            } => {
-                tuple.serialize_element(&19_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(entries)?;
-                tuple.serialize_element(objects)?;
-                tuple.serialize_element(&())?;
-            }
-            Self::GossipIHave {
-                topic,
-                announcements,
-            } => {
-                tuple.serialize_element(&20_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(announcements)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::GossipGraft {
-                topic,
-                operation_id,
-                round,
-            } => {
-                tuple.serialize_element(&21_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(operation_id)?;
-                tuple.serialize_element(round)?;
-                tuple.serialize_element(&())?;
-            }
-            Self::GossipPrune { topic } => {
-                tuple.serialize_element(&22_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::HeadsDigest {
-                topic,
-                digest,
-                request,
-            } => {
-                tuple.serialize_element(&23_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(digest)?;
-                tuple.serialize_element(request)?;
-                tuple.serialize_element(&())?;
-            }
-            Self::VoiceState { topic, states } => {
-                tuple.serialize_element(&24_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(states)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::VoiceStateRequest { topic } => {
-                tuple.serialize_element(&25_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::OpsAdmitted {
-                scope,
-                operation_ids,
-            } => {
-                tuple.serialize_element(&26_u16)?;
-                tuple.serialize_element(scope)?;
-                tuple.serialize_element(operation_ids)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::PresenceState { topic, states } => {
-                tuple.serialize_element(&27_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(states)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::PresenceRequest {
-                topic,
-                with_last_seen,
-                after,
-            } => {
-                tuple.serialize_element(&28_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(with_last_seen)?;
-                tuple.serialize_element(after)?;
-                tuple.serialize_element(&())?;
-            }
-            Self::Typing { topic, signal } => {
-                tuple.serialize_element(&29_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(signal)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::JoinAlreadyMember => {
-                tuple.serialize_element(&30_u16)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::MemberProfiles { topic, cards } => {
-                tuple.serialize_element(&31_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(cards)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::TopicPull(pull) => {
-                tuple.serialize_element(&33_u16)?;
-                tuple.serialize_element(pull)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::TopicPullEnd {
-                topic,
-                sent,
-                complete,
-            } => {
-                tuple.serialize_element(&34_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(sent)?;
-                tuple.serialize_element(complete)?;
-                tuple.serialize_element(&())?;
-            }
-            Self::Unsupported { kind } => {
-                tuple.serialize_element(&35_u16)?;
-                tuple.serialize_element(kind)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::PresencePush { topic, entries } => {
-                tuple.serialize_element(&36_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(entries)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::PresenceIHave {
-                topic,
-                announcements,
-            } => {
-                tuple.serialize_element(&37_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(announcements)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::PresenceGraft {
-                topic,
-                state_id,
-                round,
-            } => {
-                tuple.serialize_element(&38_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(state_id)?;
-                tuple.serialize_element(round)?;
-                tuple.serialize_element(&())?;
-            }
-            Self::PresencePrune { topic } => {
-                tuple.serialize_element(&39_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::PresenceRequestEnd { topic, next } => {
-                tuple.serialize_element(&40_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(next)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::PresenceQuery { topic, accounts } => {
-                tuple.serialize_element(&41_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(accounts)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::PresenceQueryAnswer {
-                topic,
-                online_count,
-                online,
-            } => {
-                tuple.serialize_element(&42_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(online_count)?;
-                tuple.serialize_element(online)?;
-                tuple.serialize_element(&())?;
-            }
-            Self::Viewing { topic, channel } => {
-                tuple.serialize_element(&43_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(channel)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::ViewersQuery { topic } => {
-                tuple.serialize_element(&44_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::Viewers { topic, viewers } => {
-                tuple.serialize_element(&45_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(viewers)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::MemberCardsRequest { topic, wanted } => {
-                tuple.serialize_element(&46_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(wanted)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::MentionNotice {
-                topic,
-                operation_id,
-            } => {
-                tuple.serialize_element(&47_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(operation_id)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::ObjectHave { topic, objects } => {
-                tuple.serialize_element(&48_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(objects)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::KeyBundleFetch { hash, parts } => {
-                tuple.serialize_element(&49_u16)?;
-                tuple.serialize_element(hash)?;
-                tuple.serialize_element(parts)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::KeyBundlePart { hash, index, bytes } => {
-                tuple.serialize_element(&50_u16)?;
-                tuple.serialize_element(hash)?;
-                tuple.serialize_element(index)?;
-                tuple.serialize_element(bytes)?;
-                tuple.serialize_element(&())?;
-            }
-            Self::CheckpointAttestations {
-                topic,
-                attestations,
-            } => {
-                tuple.serialize_element(&51_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(attestations)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::CheckpointPagesRequest(request) => {
-                tuple.serialize_element(&52_u16)?;
-                tuple.serialize_element(request)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::CheckpointPages(response) => {
-                tuple.serialize_element(&53_u16)?;
-                tuple.serialize_element(response)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::HistoryPull(pull) => {
-                tuple.serialize_element(&54_u16)?;
-                tuple.serialize_element(pull)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::HistoryPage(page) => {
-                tuple.serialize_element(&55_u16)?;
-                tuple.serialize_element(page)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::JoinRequestRelay {
-                topic,
-                entries,
-                ext,
-            } => {
-                tuple.serialize_element(&56_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(entries)?;
-                tuple.serialize_element(ext)?;
-                tuple.serialize_element(&())?;
-            }
-            Self::MemberInviteRequest { nonce } => {
-                tuple.serialize_element(&57_u16)?;
-                tuple.serialize_element(nonce)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::MemberInviteResponse { nonce, invite } => {
-                tuple.serialize_element(&58_u16)?;
-                tuple.serialize_element(nonce)?;
-                tuple.serialize_element(invite)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::Unknown { tag } => {
-                tuple.serialize_element(tag)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
+/// The scoped room session frame kinds by wire tag. Every kind encodes as one uniform
+/// (tag, slot0..slot3) 5-tuple so decoding never depends on Serde's own enum ordinal: the tag,
+/// the kind's fields in order, then a zero-byte unit for each unused slot. A tag this build does
+/// not know decodes as [`RoomScopedFrameKind::Unknown`] without reading past it.
+macro_rules! frame_kinds {
+    ($($tag:literal => $variant:ident $fields:tt),+ $(,)?) => {
+        impl Serialize for RoomScopedFrameKind {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let mut tuple = serializer.serialize_tuple(5)?;
+                let written = match self {
+                    $(Self::$variant $fields => {
+                        tuple.serialize_element(&($tag as u16))?;
+                        frame_fields!(@serialize tuple $fields)
+                    })+
+                    Self::Unknown { tag } => {
+                        tuple.serialize_element(tag)?;
+                        0
+                    }
+                };
+                for _ in written..4 {
+                    tuple.serialize_element(&())?;
+                }
+                tuple.end()
             }
         }
-        tuple.end()
-    }
+
+        impl<'de> Deserialize<'de> for RoomScopedFrameKind {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct KindVisitor;
+                impl<'de> Visitor<'de> for KindVisitor {
+                    type Value = RoomScopedFrameKind;
+
+                    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        formatter.write_str(FRAME_KIND_EXPECTED)
+                    }
+
+                    fn visit_seq<A: SeqAccess<'de>>(
+                        self,
+                        mut sequence: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        let tag = sequence
+                            .next_element::<u16>()?
+                            .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                        Ok(match tag {
+                            $($tag => frame_fields!(@deserialize sequence $variant $fields),)+
+                            tag => RoomScopedFrameKind::Unknown { tag },
+                        })
+                    }
+                }
+                deserializer.deserialize_tuple(5, KindVisitor)
+            }
+        }
+    };
 }
 
-impl<'de> Deserialize<'de> for RoomScopedFrameKind {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct KindVisitor;
-        impl<'de> Visitor<'de> for KindVisitor {
-            type Value = RoomScopedFrameKind;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a tagged scoped room session frame kind")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut sequence: A,
-            ) -> Result<Self::Value, A::Error> {
-                let tag = sequence
-                    .next_element::<u16>()?
-                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
-                let value = match tag {
-                    1 => {
-                        let scope = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let generation = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        let heads = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        let page = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::Heads {
-                            scope,
-                            generation,
-                            heads,
-                            page,
-                        }
-                    }
-                    2 => {
-                        let ops = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let objects = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        let ext = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::OpsPush { ops, objects, ext }
-                    }
-                    3 => {
-                        let operation_ids = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::WantOps { operation_ids }
-                    }
-                    4 => {
-                        let request = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::SupportFetchRequest(request)
-                    }
-                    5 => {
-                        let response = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::SupportFetchResponse(response)
-                    }
-                    6 => {
-                        let object_ids = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::ObjectFetch { object_ids }
-                    }
-                    7 => {
-                        let objects = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::Objects { objects }
-                    }
-                    8 => {
-                        let request = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let invite_operation_id = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::JoinRequest(request, invite_operation_id)
-                    }
-                    9 => {
-                        let operation = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::JoinAccepted(operation)
-                    }
-                    10 => {
-                        let code = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let retry_after_ms = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::Close {
-                            code,
-                            retry_after_ms,
-                        }
-                    }
-                    11 => {
-                        let commitment = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let envelopes = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        let page_index = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        let last = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::AuthorityPage {
-                            commitment,
-                            envelopes,
-                            page_index,
-                            last,
-                        }
-                    }
-                    12 => {
-                        let origin_operation_id = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let nonce = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        let chunk_ranges = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::AttachmentPermitRequest {
-                            origin_operation_id,
-                            nonce,
-                            chunk_ranges,
-                        }
-                    }
-                    13 => {
-                        let origin_operation_id = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let nonce = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        let result = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::AttachmentPermitResponse {
-                            origin_operation_id,
-                            nonce,
-                            result,
-                        }
-                    }
-                    14 => {
-                        let display_name = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let ext = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::JoinLinkRequest { display_name, ext }
-                    }
-                    15 => {
-                        let result = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::JoinLinkResponse { result }
-                    }
-                    16 => {
-                        let account_id = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let nonce = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::AuthorityRequest { account_id, nonce }
-                    }
-                    17 => {
-                        let account_id = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let nonce = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        let page = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::AuthorityResponsePage {
-                            account_id,
-                            nonce,
-                            page,
-                        }
-                    }
-                    18 => {
-                        let account_id = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let nonce = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::AuthorityUnavailable { account_id, nonce }
-                    }
-                    19 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let entries = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        let objects = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::GossipPush {
-                            topic,
-                            entries,
-                            objects,
-                        }
-                    }
-                    20 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let announcements = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::GossipIHave {
-                            topic,
-                            announcements,
-                        }
-                    }
-                    21 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let operation_id = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        let round = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::GossipGraft {
-                            topic,
-                            operation_id,
-                            round,
-                        }
-                    }
-                    22 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::GossipPrune { topic }
-                    }
-                    23 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let digest = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        let request = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::HeadsDigest {
-                            topic,
-                            digest,
-                            request,
-                        }
-                    }
-                    24 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let states = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::VoiceState { topic, states }
-                    }
-                    25 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::VoiceStateRequest { topic }
-                    }
-                    26 => {
-                        let scope = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let operation_ids = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::OpsAdmitted {
-                            scope,
-                            operation_ids,
-                        }
-                    }
-                    27 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let states = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::PresenceState { topic, states }
-                    }
-                    28 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let with_last_seen = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        let after = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::PresenceRequest {
-                            topic,
-                            with_last_seen,
-                            after,
-                        }
-                    }
-                    29 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let signal = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::Typing { topic, signal }
-                    }
-                    30 => {
-                        for index in 1..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::JoinAlreadyMember
-                    }
-                    31 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let cards = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::MemberProfiles { topic, cards }
-                    }
-                    33 => {
-                        let pull = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        for index in 2..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::TopicPull(pull)
-                    }
-                    34 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let sent = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        let complete = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::TopicPullEnd {
-                            topic,
-                            sent,
-                            complete,
-                        }
-                    }
-                    35 => {
-                        let kind = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        for index in 2..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::Unsupported { kind }
-                    }
-                    36 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let entries = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        for index in 3..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::PresencePush { topic, entries }
-                    }
-                    37 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let announcements = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        for index in 3..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::PresenceIHave {
-                            topic,
-                            announcements,
-                        }
-                    }
-                    38 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let state_id = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        let round = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::PresenceGraft {
-                            topic,
-                            state_id,
-                            round,
-                        }
-                    }
-                    39 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        for index in 2..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::PresencePrune { topic }
-                    }
-                    40 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let next = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        for index in 3..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::PresenceRequestEnd { topic, next }
-                    }
-                    41 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let accounts = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        for index in 3..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::PresenceQuery { topic, accounts }
-                    }
-                    42 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let online_count = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        let online = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::PresenceQueryAnswer {
-                            topic,
-                            online_count,
-                            online,
-                        }
-                    }
-                    43 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let channel = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        for index in 3..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::Viewing { topic, channel }
-                    }
-                    44 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        for index in 2..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::ViewersQuery { topic }
-                    }
-                    45 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let viewers = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        for index in 3..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::Viewers { topic, viewers }
-                    }
-                    46 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let wanted = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        for index in 3..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::MemberCardsRequest { topic, wanted }
-                    }
-                    47 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let operation_id = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        for index in 3..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::MentionNotice {
-                            topic,
-                            operation_id,
-                        }
-                    }
-                    48 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let objects = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        for index in 3..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::ObjectHave { topic, objects }
-                    }
-                    49 => {
-                        let hash = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let parts = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        for index in 3..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::KeyBundleFetch { hash, parts }
-                    }
-                    50 => {
-                        let hash = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let index = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        let bytes = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::KeyBundlePart { hash, index, bytes }
-                    }
-                    51 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let attestations = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        for index in 3..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::CheckpointAttestations {
-                            topic,
-                            attestations,
-                        }
-                    }
-                    52 => {
-                        let request = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        for index in 2..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::CheckpointPagesRequest(request)
-                    }
-                    53 => {
-                        let response = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        for index in 2..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::CheckpointPages(response)
-                    }
-                    54 => {
-                        let pull = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        for index in 2..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::HistoryPull(pull)
-                    }
-                    55 => {
-                        let page = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        for index in 2..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::HistoryPage(page)
-                    }
-                    56 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let entries = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        let ext = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
-                        sequence
-                            .next_element::<()>()?
-                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::JoinRequestRelay {
-                            topic,
-                            entries,
-                            ext,
-                        }
-                    }
-                    57 => {
-                        let nonce = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        for index in 2..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::MemberInviteRequest { nonce }
-                    }
-                    58 => {
-                        let nonce = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        let invite = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        for index in 3..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::MemberInviteResponse { nonce, invite }
-                    }
-                    // Not this build's to read past: the frame stops here,
-                    // and the codec reports it unknown.
-                    tag => RoomScopedFrameKind::Unknown { tag },
-                };
-                Ok(value)
-            }
+/// What [`frame_kinds!`] writes and reads for one kind's fields, braced or tuple-like.
+macro_rules! frame_fields {
+    (@serialize $tuple:ident { $($field:ident),* }) => {{
+        #[allow(unused_mut)]
+        let mut written = 0_usize;
+        $($tuple.serialize_element($field)?; written += 1;)*
+        written
+    }};
+    (@serialize $tuple:ident ( $($field:ident),* )) => {
+        frame_fields!(@serialize $tuple { $($field),* })
+    };
+    (@deserialize $sequence:ident $variant:ident { $($field:ident),* }) => {{
+        #[allow(unused_mut)]
+        let mut slot = 0_usize;
+        $(
+            slot += 1;
+            let $field = $sequence
+                .next_element()?
+                .ok_or_else(|| de::Error::invalid_length(slot, &FRAME_KIND_EXPECTED))?;
+        )*
+        frame_fields!(@pad $sequence slot);
+        RoomScopedFrameKind::$variant { $($field),* }
+    }};
+    (@deserialize $sequence:ident $variant:ident ( $($field:ident),* )) => {{
+        #[allow(unused_mut)]
+        let mut slot = 0_usize;
+        $(
+            slot += 1;
+            let $field = $sequence
+                .next_element()?
+                .ok_or_else(|| de::Error::invalid_length(slot, &FRAME_KIND_EXPECTED))?;
+        )*
+        frame_fields!(@pad $sequence slot);
+        RoomScopedFrameKind::$variant($($field),*)
+    }};
+    (@pad $sequence:ident $slot:ident) => {
+        for unused in ($slot + 1)..=4 {
+            $sequence
+                .next_element::<()>()?
+                .ok_or_else(|| de::Error::invalid_length(unused, &FRAME_KIND_EXPECTED))?;
         }
-        deserializer.deserialize_tuple(5, KindVisitor)
-    }
+    };
+}
+
+const FRAME_KIND_EXPECTED: &str = "a tagged scoped room session frame kind";
+
+frame_kinds! {
+    1 => Heads { scope, generation, heads, page },
+    2 => OpsPush { ops, objects, ext },
+    3 => WantOps { operation_ids },
+    4 => SupportFetchRequest (request),
+    5 => SupportFetchResponse (response),
+    6 => ObjectFetch { object_ids },
+    7 => Objects { objects },
+    8 => JoinRequest (request, invite_operation_id),
+    9 => JoinAccepted (operation),
+    10 => Close { code, retry_after_ms },
+    11 => AuthorityPage { commitment, envelopes, page_index, last },
+    12 => AttachmentPermitRequest { origin_operation_id, nonce, chunk_ranges },
+    13 => AttachmentPermitResponse { origin_operation_id, nonce, result },
+    14 => JoinLinkRequest { display_name, ext },
+    15 => JoinLinkResponse { result },
+    16 => AuthorityRequest { account_id, nonce },
+    17 => AuthorityResponsePage { account_id, nonce, page },
+    18 => AuthorityUnavailable { account_id, nonce },
+    19 => GossipPush { topic, entries, objects },
+    20 => GossipIHave { topic, announcements },
+    21 => GossipGraft { topic, operation_id, round },
+    22 => GossipPrune { topic },
+    23 => HeadsDigest { topic, digest, request },
+    24 => VoiceState { topic, states },
+    25 => VoiceStateRequest { topic },
+    26 => OpsAdmitted { scope, operation_ids },
+    27 => PresenceState { topic, states },
+    28 => PresenceRequest { topic, with_last_seen, after },
+    29 => Typing { topic, signal },
+    30 => JoinAlreadyMember {},
+    31 => MemberProfiles { topic, cards },
+    33 => TopicPull (pull),
+    34 => TopicPullEnd { topic, sent, complete },
+    35 => Unsupported { kind },
+    36 => PresencePush { topic, entries },
+    37 => PresenceIHave { topic, announcements },
+    38 => PresenceGraft { topic, state_id, round },
+    39 => PresencePrune { topic },
+    40 => PresenceRequestEnd { topic, next },
+    41 => PresenceQuery { topic, accounts },
+    42 => PresenceQueryAnswer { topic, online_count, online },
+    43 => Viewing { topic, channel },
+    44 => ViewersQuery { topic },
+    45 => Viewers { topic, viewers },
+    46 => MemberCardsRequest { topic, wanted },
+    47 => MentionNotice { topic, operation_id },
+    48 => ObjectHave { topic, objects },
+    49 => KeyBundleFetch { hash, parts },
+    50 => KeyBundlePart { hash, index, bytes },
+    51 => CheckpointAttestations { topic, attestations },
+    52 => CheckpointPagesRequest (request),
+    53 => CheckpointPages (response),
+    54 => HistoryPull (pull),
+    55 => HistoryPage (page),
+    56 => JoinRequestRelay { topic, entries, ext },
+    57 => MemberInviteRequest { nonce },
+    58 => MemberInviteResponse { nonce, invite },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
