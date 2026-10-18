@@ -88,6 +88,7 @@ fn restore_status_json(status: &AccountRestoreStatus, initialized: bool) -> serd
         AccountRestoreReason::InvalidHistory => "invalid_history",
         AccountRestoreReason::DiscoveryUnavailable => "discovery_unavailable",
         AccountRestoreReason::ActivationFailed => "activation_failed",
+        AccountRestoreReason::DeviceLimit => "device_limit",
     });
     serde_json::json!({
         "account_initialized":initialized,"account_ready":false,"restore_phase":phase,"restore_reason":reason,

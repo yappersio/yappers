@@ -143,8 +143,12 @@ export interface DeviceSnapshot {
   platform: string | null;
   /** When this machine saw the device join the account. */
   addedAtMs: number | null;
-  /** The last time the device was seen active: now, for this device. */
+  /** The last time the device was seen active: now, for this device; another's from its signed declarations. */
   lastActiveAtMs: number | null;
+  /** #34: another device not seen for 14 days (or since this restore), unless "I still use it". */
+  unused?: boolean;
+  /** #34: another device not seen for 30 days: this device stops dialing it until it returns. */
+  inactive?: boolean;
 }
 
 export interface AppSnapshot {
@@ -587,6 +591,76 @@ export function revokeDevice(
     deviceId,
     deviceGeneration,
   });
+}
+
+/** #34: one of the account's other devices in the restore step. */
+export interface OwnDeviceReview {
+  deviceId: string;
+  deviceGeneration: number;
+  name: string | null;
+  platform: string | null;
+  lastSeenMs: number | null;
+  /** Pre-selected for removal. */
+  unused: boolean;
+  inactive: boolean;
+}
+
+export interface DevicesRemoveResponse {
+  revision: number;
+  snapshot: AppSnapshot | null;
+  removed: number;
+  incomplete: boolean;
+}
+
+/** #32: the trusted-friend backup search after a restore from the recovery words. */
+export type RestoreBackupSearch =
+  | { kind: "none" }
+  | { kind: "searching"; untilMs: number; foreground: boolean }
+  | { kind: "found"; version: string }
+  | { kind: "needs_unlock" }
+  | {
+      kind: "confirm_install";
+      holderAccount: string;
+      holderName: string | null;
+      version: string;
+      foundAtMs: number;
+    }
+  | {
+      kind: "installed";
+      version: string;
+      contacts: number;
+      spaces: number;
+      ciphertextHash: string | null;
+      preferences: unknown;
+      settingsSkipped: string[];
+    }
+  | { kind: "ended"; installed: boolean };
+
+export function restoreDeviceReview(): Promise<OwnDeviceReview[]> {
+  return invoke<OwnDeviceReview[]>("restore_device_review");
+}
+
+export function removeDevices(
+  devices: { deviceId: string; deviceGeneration: number }[],
+): Promise<DevicesRemoveResponse> {
+  return invoke<DevicesRemoveResponse>("remove_devices", { devices });
+}
+
+export function keepUnusedDevice(deviceId: string, deviceGeneration: number): Promise<void> {
+  return invoke<void>("keep_unused_device", { deviceId, deviceGeneration });
+}
+
+export function restoreBackupSearch(): Promise<RestoreBackupSearch> {
+  return invoke<RestoreBackupSearch>("restore_backup_search");
+}
+
+/** After "continue without backup": yes installs the copy a friend offered, no ends the search. */
+export function confirmRestoreBackup(install: boolean): Promise<RestoreBackupSearch> {
+  return invoke<RestoreBackupSearch>("confirm_restore_backup", { install });
+}
+
+export function skipRestoreBackupSearch(): Promise<void> {
+  return invoke<void>("skip_restore_backup_search");
 }
 
 export function prepareFriendInvite(): Promise<AppSnapshot> {

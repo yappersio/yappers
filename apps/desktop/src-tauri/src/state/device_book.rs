@@ -48,6 +48,9 @@ struct BookedDevice {
     device_generation: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     added_at_ms: Option<u64>,
+    /// #34: until when "I still use it" silences the device's unused flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kept_until_ms: Option<u64>,
 }
 
 impl BookedDevice {
@@ -56,6 +59,7 @@ impl BookedDevice {
             device_id: device_id.to_owned(),
             device_generation,
             added_at_ms: None,
+            kept_until_ms: None,
         }
     }
 }
@@ -101,8 +105,13 @@ pub(crate) struct DeviceDetails {
     pub(crate) platform: Option<String>,
     /// When this machine saw the device join the account.
     pub(crate) added_at_ms: Option<u64>,
-    /// The last time the device was seen active: now, for this device only.
+    /// The last time the device was seen active: now for this device; another's from its
+    /// declarations its siblings share (`hub_app::own_devices`).
     pub(crate) last_active_at_ms: Option<u64>,
+    /// #34: another device not seen for 14 days (or since this restore), unless "I still use it".
+    pub(crate) unused: bool,
+    /// #34: another device not seen for 30 days: this device stops dialing it.
+    pub(crate) inactive: bool,
 }
 
 /// This machine's record of the account's devices (see the module doc), held by
@@ -152,6 +161,28 @@ impl DeviceBook {
         }
     }
 
+    /// "I still use it": the device's unused flag stays off until `until_ms`.
+    pub(crate) fn keep(&self, device_id: &str, device_generation: u32, until_ms: u64) {
+        let mut stored = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
+        stored.insert(BookedDevice::new(device_id, device_generation));
+        if let Some(booked) = stored.devices.iter_mut().find(|booked| {
+            booked.device_id == device_id && booked.device_generation == device_generation
+        }) {
+            booked.kept_until_ms = Some(until_ms);
+        }
+        save(&self.path, &stored);
+    }
+
+    /// Whether "I still use it" silences the device at `now_ms`.
+    pub(crate) fn kept(&self, device_id: &str, device_generation: u32, now_ms: u64) -> bool {
+        self.stored
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .find(device_id, device_generation)
+            .and_then(|booked| booked.kept_until_ms)
+            .is_some_and(|until| until > now_ms)
+    }
+
     /// What the snapshot shows of a device beyond its ids and status, at `now_ms`.
     pub(crate) fn details(
         &self,
@@ -178,6 +209,7 @@ impl DeviceBook {
             platform: Some(machine.platform.to_owned()),
             added_at_ms,
             last_active_at_ms: Some(now_ms),
+            ..DeviceDetails::default()
         }
     }
 }
@@ -187,6 +219,12 @@ fn save(path: &Path, stored: &StoredDeviceBook) {
     if let Err(error) = write_settings_file(path, stored) {
         eprintln!("Hub desktop device book was not saved: {error}");
     }
+}
+
+/// This machine's name and platform, for its declarations to its siblings (#34).
+pub(crate) fn local_label() -> (Option<String>, &'static str) {
+    let machine = local_machine();
+    (machine.name.clone(), machine.platform)
 }
 
 /// The machine this app runs on.
@@ -334,6 +372,7 @@ mod tests {
                 platform: None,
                 added_at_ms: Some(2_000),
                 last_active_at_ms: None,
+                ..DeviceDetails::default()
             }
         );
         assert_eq!(

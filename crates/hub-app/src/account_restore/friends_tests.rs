@@ -64,9 +64,9 @@ fn a_lookup_waits_and_backs_off_across_a_restart() {
     let directory = tempfile::tempdir().unwrap();
     let start = 1_000_000;
     let mut schedule = ProbeSchedule::load(directory.path(), start);
-    assert!(schedule.admit(peer(1), start));
+    assert!(schedule.admit(peer(1), start, ProbeCause::FailedDelivery));
     assert!(
-        !schedule.admit(peer(1), start + 1),
+        !schedule.admit(peer(1), start + 1, ProbeCause::FailedDelivery),
         "a second failed delivery does not look the friend up again"
     );
     schedule.record(peer(1), false);
@@ -74,28 +74,44 @@ fn a_lookup_waits_and_backs_off_across_a_restart() {
 
     let mut restarted = ProbeSchedule::load(directory.path(), start + 2);
     assert!(
-        !restarted.admit(peer(1), start + PROBE_BASE_COOLDOWN_MS - 1),
+        !restarted.admit(
+            peer(1),
+            start + PROBE_BASE_COOLDOWN_MS - 1,
+            ProbeCause::FailedDelivery
+        ),
         "a restart keeps the wait"
     );
-    assert!(restarted.admit(peer(2), start + 2));
+    assert!(restarted.admit(peer(2), start + 2, ProbeCause::FailedDelivery));
     let second = start + PROBE_BASE_COOLDOWN_MS;
-    assert!(restarted.admit(peer(1), second));
+    assert!(restarted.admit(peer(1), second, ProbeCause::FailedDelivery));
     restarted.record(peer(1), false);
     restarted.store(directory.path()).unwrap();
 
     let mut restarted = ProbeSchedule::load(directory.path(), second + 1);
     assert!(
-        !restarted.admit(peer(1), second + 2 * PROBE_BASE_COOLDOWN_MS - 1),
+        !restarted.admit(
+            peer(1),
+            second + 2 * PROBE_BASE_COOLDOWN_MS - 1,
+            ProbeCause::FailedDelivery
+        ),
         "an empty lookup doubled the next wait, and the restart kept it"
     );
     let third = second + 2 * PROBE_BASE_COOLDOWN_MS;
-    assert!(restarted.admit(peer(1), third));
+    assert!(restarted.admit(peer(1), third, ProbeCause::FailedDelivery));
     restarted.record(peer(1), true);
-    assert!(!restarted.admit(peer(1), third + 4 * PROBE_BASE_COOLDOWN_MS - 1));
+    assert!(!restarted.admit(
+        peer(1),
+        third + 4 * PROBE_BASE_COOLDOWN_MS - 1,
+        ProbeCause::FailedDelivery
+    ));
     let fourth = third + 4 * PROBE_BASE_COOLDOWN_MS;
-    assert!(restarted.admit(peer(1), fourth));
+    assert!(restarted.admit(peer(1), fourth, ProbeCause::FailedDelivery));
     assert!(
-        restarted.admit(peer(1), fourth + PROBE_BASE_COOLDOWN_MS),
+        restarted.admit(
+            peer(1),
+            fourth + PROBE_BASE_COOLDOWN_MS,
+            ProbeCause::FailedDelivery
+        ),
         "a live locator found resets the wait to its base"
     );
 }
@@ -109,10 +125,29 @@ fn the_wait_starts_at_six_locator_lifetimes_and_stays_capped() {
     let mut schedule = ProbeSchedule::default();
     let mut now = 0;
     for _ in 0..10 {
-        assert!(schedule.admit(peer(1), now));
+        assert!(schedule.admit(peer(1), now, ProbeCause::FailedDelivery));
         schedule.record(peer(1), false);
         now += PROBE_MAX_COOLDOWN_MS;
     }
+}
+
+#[test]
+fn a_startup_lookup_keeps_the_wait_and_a_restoring_friend_skips_it() {
+    let start = 10_000_000;
+    let mut schedule = ProbeSchedule::default();
+    assert!(schedule.admit(peer(1), start, ProbeCause::FailedDelivery));
+    schedule.record(peer(1), false);
+    let before = schedule.entries[&peer(1)];
+    assert!(schedule.admit(peer(1), start + 1, ProbeCause::Startup));
+    assert_eq!(
+        schedule.entries[&peer(1)],
+        before,
+        "a startup lookup changes no wait"
+    );
+    assert!(!schedule.admit(peer(1), start + 2, ProbeCause::FailedDelivery));
+    assert!(schedule.admit(peer(1), start + 3, ProbeCause::Restoring));
+    assert!(schedule.admit(peer(2), start + 4, ProbeCause::Startup));
+    assert!(!schedule.entries.contains_key(&peer(2)));
 }
 
 #[test]
@@ -120,10 +155,14 @@ fn lookups_stay_within_the_window_budget() {
     let start = 5_000_000;
     let mut schedule = ProbeSchedule::default();
     let admitted = (0..=u8::MAX)
-        .filter(|byte| schedule.admit(peer(*byte), start))
+        .filter(|byte| schedule.admit(peer(*byte), start, ProbeCause::FailedDelivery))
         .count();
     assert_eq!(admitted, MAX_PROBES_PER_WINDOW as usize);
-    assert!(schedule.admit(peer(200), start + PROBE_WINDOW_MS));
+    assert!(schedule.admit(
+        peer(200),
+        start + PROBE_WINDOW_MS,
+        ProbeCause::FailedDelivery
+    ));
 }
 
 #[test]
@@ -142,7 +181,7 @@ fn remembered_waits_stay_bounded() {
     }
     let mut schedule = ProbeSchedule::decode(&full, now_ms);
     assert_eq!(schedule.entries.len(), MAX_REMEMBERED_PROBES);
-    assert!(schedule.admit(peer(1), now_ms));
+    assert!(schedule.admit(peer(1), now_ms, ProbeCause::FailedDelivery));
     assert_eq!(schedule.entries.len(), MAX_REMEMBERED_PROBES);
     assert!(
         !schedule.entries.contains_key(&remembered(0)),
@@ -169,9 +208,17 @@ fn an_unreadable_torn_or_stretched_wait_file_is_tolerated() {
         ProbeSchedule::default()
     );
     let mut schedule = ProbeSchedule::decode(&stretched, now_ms);
-    assert!(!schedule.admit(peer(3), now_ms + PROBE_BASE_COOLDOWN_MS - 1));
+    assert!(!schedule.admit(
+        peer(3),
+        now_ms + PROBE_BASE_COOLDOWN_MS - 1,
+        ProbeCause::FailedDelivery
+    ));
     assert!(
-        schedule.admit(peer(3), now_ms + PROBE_BASE_COOLDOWN_MS),
+        schedule.admit(
+            peer(3),
+            now_ms + PROBE_BASE_COOLDOWN_MS,
+            ProbeCause::FailedDelivery
+        ),
         "a clock set back cannot stretch a wait"
     );
 }
@@ -286,7 +333,7 @@ fn only_a_granted_friend_takes_a_slot_and_each_friend_takes_one() {
     // The friend takes one slot, from whichever of its devices answers first.
     let admitted = handler.admit(&hint, endpoint_id(10), now).unwrap();
     assert_eq!(admitted.id.as_bytes(), endpoint_id(10).as_bytes());
-    assert_eq!(candidates.try_recv().unwrap(), admitted);
+    assert_eq!(candidates.try_recv().unwrap().0, admitted);
     let sibling = holder_hint(&friend, &restore, endpoint_id(12), routes());
     assert_eq!(
         handler.admit(&sibling, endpoint_id(12), now),
@@ -825,8 +872,16 @@ async fn lookups_reach(registry: &CountingRegistry, count: usize) {
     .expect("the lookup ran");
 }
 
-/// Nothing is looked up at startup. A failed delivery to a friend looks it up once, only with
-/// the grant it gave, and the wait that follows holds across a restart.
+/// Lookups without waits or spacing, for tests.
+const NO_PACING: LookupPacing = LookupPacing {
+    signal: (Duration::ZERO, Duration::ZERO),
+    startup: (Duration::ZERO, Duration::ZERO),
+    spacing: Duration::ZERO,
+};
+
+/// A start without a held grant looks nothing up. A failed delivery to a friend looks it up
+/// once, only with the grant it gave, and the wait that follows holds across a restart; the
+/// restart itself looks the held grant up once (#32) without lengthening that wait.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn friend_lookups_follow_failed_deliveries_only_and_their_wait_survives_a_restart() {
     let Friends { alice, bob } = friends().await;
@@ -849,7 +904,7 @@ async fn friend_lookups_follow_failed_deliveries_only_and_their_wait_survives_a_
             bob.account_id,
             Arc::clone(&bob.device),
             None,
-            (Duration::ZERO, Duration::ZERO),
+            NO_PACING,
         )
     };
     let discovery = start();
@@ -891,27 +946,36 @@ async fn friend_lookups_follow_failed_deliveries_only_and_their_wait_survives_a_
     discovery.shutdown().await;
 
     let restarted = start();
-    settle().await;
+    lookups_reach(&registry, 2).await;
     bob.app
         .signal_friend_recovery_probe(bob.account_id, alice.account_id);
     settle().await;
     assert_eq!(
         registry.lookups.load(AtomicOrdering::SeqCst),
-        1,
-        "a restart keeps the wait"
+        2,
+        "a restart looks the held grant up once and keeps the failed deliveries' wait"
     );
+    // #32: a request from a friend that is already accepted skips the wait.
+    bob.app
+        .signal_friend_recovery_probe_now(bob.account_id, alice.account_id);
+    lookups_reach(&registry, 3).await;
     restarted.shutdown().await;
     endpoint.close().await;
 }
 
-/// Finding 2: a lookup waits a random two to ten minutes after the failed delivery that
-/// prompted it.
+/// Finding 2, then #32: a lookup waits a random five to sixty seconds after the evidence that
+/// prompted it; startup lookups spread over one to five minutes, five seconds apart at least.
 #[test]
-fn a_lookup_waits_a_random_two_to_ten_minutes_first() {
+fn a_lookup_waits_a_random_five_to_sixty_seconds_first() {
     assert_eq!(
         PROBE_DELAY,
-        (Duration::from_secs(120), Duration::from_secs(600))
+        (Duration::from_secs(5), Duration::from_secs(60))
     );
+    assert_eq!(
+        STARTUP_PROBE_DELAY,
+        (Duration::from_secs(60), Duration::from_secs(300))
+    );
+    assert!(LOOKUP_SPACING >= Duration::from_secs(5));
     let mut entropy = hub_crypto::OsEntropy;
     let delays = (0..64)
         .map(|_| lookup_delay(PROBE_DELAY, &mut entropy))

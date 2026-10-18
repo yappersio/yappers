@@ -12,14 +12,19 @@
 //!   each contact was sent, so a grant goes once per friendship and again only after the contact
 //!   is forgotten and accepted anew. A grant this account holds goes once its owner is no longer
 //!   an accepted, unblocked contact ([`prune_held_grants`]).
-//! - Lookups. A friend's restore locator is looked up only on evidence -- a failed delivery to
-//!   that accepted friend -- and only with the grant that friend gave, under the key the grant
-//!   names, which no relay can link to the friend's account. Nothing is looked up at startup.
-//!   Each lookup waits a random [`PROBE_DELAY`] first and is bounded by [`PROBE_TIMEOUT`]. Each
-//!   friend's next allowed lookup and its run of empty lookups are kept on disk, so a restart
-//!   resumes the wait: [`PROBE_BASE_COOLDOWN_MS`] (six locator lifetimes) after a lookup,
-//!   doubling with each empty one up to [`PROBE_MAX_COOLDOWN_MS`], and at most
-//!   [`MAX_PROBES_PER_WINDOW`] lookups an hour across all friends.
+//! - Lookups. A friend's restore locator is looked up only with the grant that friend gave,
+//!   under the key the grant names, which no relay can link to the friend's account, and on:
+//!   a failed delivery to that accepted friend; a request from a friend that is already an
+//!   accepted contact (`HubApp::signal_friend_recovery_probe_now`, which skips the friend's
+//!   wait: it is how a restored friend shows up); and once per network start for up to
+//!   [`MAX_STARTUP_PROBES`] held grants, spread over [`STARTUP_PROBE_DELAY`] and never counted as
+//!   empty (#32). Each lookup waits a random [`PROBE_DELAY`] first, starts at least
+//!   [`LOOKUP_SPACING`] after the one before (the pkarr relays limit reads per address) and is
+//!   bounded by [`PROBE_TIMEOUT`]. Each friend's next allowed lookup and its run of empty
+//!   lookups are kept on disk, so a restart resumes the wait: [`PROBE_BASE_COOLDOWN_MS`] (six
+//!   locator lifetimes) after a lookup, doubling with each empty one up to
+//!   [`PROBE_MAX_COOLDOWN_MS`], and at most [`MAX_PROBES_PER_WINDOW`] lookups an hour across
+//!   all friends.
 //!
 //! The restoring side ([`RendezvousHandler`]) admits a hint only with its friend's holder proof,
 //! one candidate per friend account and at most [`MAX_RENDEZVOUS_HOLDERS`] of them, so no
@@ -134,8 +139,17 @@ pub(crate) fn locator_registry(
         .map(|registry| Arc::new(registry) as Arc<dyn ShortCodeRegistry>)
 }
 
+/// Why a friend's locator is looked up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProbeCause {
+    FailedDelivery,
+    /// Evidence that the friend restores: its wait is skipped.
+    Restoring,
+    Startup,
+}
+
 pub(crate) struct FriendRecoveryHints {
-    sender: broadcast::Sender<(AccountId, AccountId)>,
+    sender: broadcast::Sender<(AccountId, AccountId, ProbeCause)>,
 }
 impl Default for FriendRecoveryHints {
     fn default() -> Self {
@@ -145,7 +159,19 @@ impl Default for FriendRecoveryHints {
 }
 impl crate::HubApp {
     pub(crate) fn signal_friend_recovery_probe(&self, local: AccountId, peer: AccountId) {
-        let _ = self.friend_recovery_hints.sender.send((local, peer));
+        let _ = self
+            .friend_recovery_hints
+            .sender
+            .send((local, peer, ProbeCause::FailedDelivery));
+    }
+
+    /// `peer`, already an accepted contact of `local`, sent a friend request: it most likely
+    /// restored from its recovery words, so its locator is looked up soon, past its wait.
+    pub fn signal_friend_recovery_probe_now(&self, local: AccountId, peer: AccountId) {
+        let _ = self
+            .friend_recovery_hints
+            .sender
+            .send((local, peer, ProbeCause::Restoring));
     }
 }
 
@@ -227,7 +253,7 @@ pub(crate) struct RendezvousHandler {
     nonce: [u8; 32],
     claimant: IrohEndpointId,
     secrets: Arc<RestoreRendezvousSecrets>,
-    candidates: mpsc::Sender<IrohEndpointAddr>,
+    candidates: mpsc::Sender<(IrohEndpointAddr, AccountId)>,
     /// The friend accounts this attempt already queued a candidate of.
     holders: Arc<Mutex<BTreeSet<AccountId>>>,
 }
@@ -240,7 +266,7 @@ impl RendezvousHandler {
         nonce: [u8; 32],
         claimant: IrohEndpointId,
         secrets: Arc<RestoreRendezvousSecrets>,
-    ) -> (Self, mpsc::Receiver<IrohEndpointAddr>) {
+    ) -> (Self, mpsc::Receiver<(IrohEndpointAddr, AccountId)>) {
         let (candidates, receiver) = mpsc::channel(MAX_RENDEZVOUS_HOLDERS);
         (
             Self {
@@ -297,7 +323,7 @@ impl RendezvousHandler {
             return Err("restore hint holder limit");
         }
         self.candidates
-            .try_send(destination.clone())
+            .try_send((destination.clone(), hint.holder_account_id))
             .map_err(|_| "restore hint queue closed")?;
         holders.insert(hint.holder_account_id);
         Ok(destination)
@@ -408,11 +434,14 @@ struct ProbeSchedule {
 }
 
 impl ProbeSchedule {
-    /// Admits one lookup of `peer` at `now_ms` and starts its wait; refused while that wait or
-    /// the window's budget runs.
-    fn admit(&mut self, peer: AccountId, now_ms: u64) -> bool {
+    /// Admits one lookup of `peer` at `now_ms` for `cause` and starts its wait; refused while
+    /// the window's budget runs, or the friend's wait does unless the friend restores. A startup
+    /// lookup leaves the friend's wait as it was.
+    fn admit(&mut self, peer: AccountId, now_ms: u64, cause: ProbeCause) -> bool {
         let misses = match self.entries.get(&peer) {
-            Some(entry) if entry.until_ms > now_ms => return false,
+            Some(entry) if entry.until_ms > now_ms && cause == ProbeCause::FailedDelivery => {
+                return false;
+            }
             Some(entry) => entry.misses,
             None => 0,
         };
@@ -424,6 +453,9 @@ impl ProbeSchedule {
             return false;
         }
         self.window_probes += 1;
+        if cause == ProbeCause::Startup {
+            return true;
+        }
         if !self.entries.contains_key(&peer)
             && self.entries.len() >= MAX_REMEMBERED_PROBES
             && let Some(first) = self
@@ -600,7 +632,28 @@ const HINT_RETRY_DELAY: Duration = Duration::from_secs(3);
 /// delivery that prompted it closely enough for one operator that runs both the iroh relay and
 /// the pkarr relay to join the two by their timing.
 pub(crate) const PROBE_DELAY: (Duration, Duration) =
-    (Duration::from_secs(2 * 60), Duration::from_secs(10 * 60));
+    (Duration::from_secs(5), Duration::from_secs(60));
+/// The random wait before each startup lookup, so they spread over minutes, not a burst.
+pub(crate) const STARTUP_PROBE_DELAY: (Duration, Duration) =
+    (Duration::from_secs(60), Duration::from_secs(5 * 60));
+/// The least time between the starts of two lookups: one HTTP GET each to the pkarr relays.
+pub(crate) const LOOKUP_SPACING: Duration = Duration::from_secs(5);
+/// The most held grants a network start looks up.
+pub(crate) const MAX_STARTUP_PROBES: usize = 16;
+
+/// When lookups run: after a random wait in `signal` (or `startup`), `spacing` apart.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LookupPacing {
+    pub(crate) signal: (Duration, Duration),
+    pub(crate) startup: (Duration, Duration),
+    pub(crate) spacing: Duration,
+}
+
+pub(crate) const LOOKUP_PACING: LookupPacing = LookupPacing {
+    signal: PROBE_DELAY,
+    startup: STARTUP_PROBE_DELAY,
+    spacing: LOOKUP_SPACING,
+};
 
 /// A wait drawn uniformly from `range` (see [`PROBE_DELAY`]); its upper end without entropy.
 pub(crate) fn lookup_delay(
@@ -839,7 +892,7 @@ impl FriendRecoveryDiscovery {
         device: Arc<DeviceKeyBundle>,
         grants: Option<GrantIssuer>,
     ) -> Self {
-        Self::spawn_with_lookup_delay(app, endpoint, mode, local, device, grants, PROBE_DELAY)
+        Self::spawn_with_lookup_delay(app, endpoint, mode, local, device, grants, LOOKUP_PACING)
     }
 
     /// [`Self::spawn`] with lookups waiting a random time in `lookup_delay` first.
@@ -850,7 +903,7 @@ impl FriendRecoveryDiscovery {
         local: AccountId,
         device: Arc<DeviceKeyBundle>,
         mut grants: Option<GrantIssuer>,
-        lookup_delay_range: (Duration, Duration),
+        pacing: LookupPacing,
     ) -> Self {
         let cancel = CancellationToken::new();
         let mut receiver = app.friend_recovery_hints.sender.subscribe();
@@ -876,23 +929,47 @@ impl FriendRecoveryDiscovery {
                 pass(&app, &mut grants);
             }
             let mut schedule = ProbeSchedule::load(&data_dir, unix_now_ms_saturating());
-            let mut queued = BTreeMap::<AccountId, RestoreRendezvousGrant>::new();
+            let mut queued = BTreeMap::<AccountId, (RestoreRendezvousGrant, ProbeCause)>::new();
+            // #32: once per start, the held grants' owners, paced like every lookup.
+            if registry.is_some()
+                && let Some(app) = weak.upgrade()
+            {
+                for peer in app
+                    .store()
+                    .restore_rendezvous_grant_owners(local, MAX_STARTUP_PROBES)
+                    .unwrap_or_default()
+                {
+                    if let Some(grant) = probe_grant(&app, &device, local, peer) {
+                        queued.insert(peer, (grant, ProbeCause::Startup));
+                    }
+                }
+            }
+            let mut next_slot = tokio::time::Instant::now();
             let mut active = JoinSet::new();
             loop {
                 while active.len() < MAX_ACTIVE_PROBES {
-                    let Some((peer, grant)) = queued.pop_first() else {
+                    let Some((peer, (grant, cause))) = queued.pop_first() else {
                         break;
                     };
                     let Some(registry) = registry.as_ref() else {
                         continue;
                     };
-                    if !schedule.admit(peer, unix_now_ms_saturating()) {
+                    if !schedule.admit(peer, unix_now_ms_saturating(), cause) {
                         continue;
                     }
-                    if let Err(error) = schedule.store(&data_dir) {
+                    if cause != ProbeCause::Startup
+                        && let Err(error) = schedule.store(&data_dir)
+                    {
                         tracing::debug!(?error, "friend restore lookup waits were not saved");
                     }
-                    let delay = lookup_delay(lookup_delay_range, &mut OsEntropy);
+                    let range = if cause == ProbeCause::Startup {
+                        pacing.startup
+                    } else {
+                        pacing.signal
+                    };
+                    let at = (tokio::time::Instant::now() + lookup_delay(range, &mut OsEntropy))
+                        .max(next_slot);
+                    next_slot = at + pacing.spacing;
                     let lookup = probe_within(
                         PROBE_TIMEOUT,
                         Arc::clone(registry),
@@ -901,8 +978,8 @@ impl FriendRecoveryDiscovery {
                         grant,
                     );
                     active.spawn(async move {
-                        tokio::time::sleep(delay).await;
-                        (peer, lookup.await)
+                        tokio::time::sleep_until(at).await;
+                        (peer, cause, lookup.await)
                     });
                 }
                 tokio::select! {
@@ -922,25 +999,29 @@ impl FriendRecoveryDiscovery {
                         Err(broadcast::error::RecvError::Closed) => break,
                     },
                     event = receiver.recv() => match event {
-                        Ok((account, peer)) if account == local => {
+                        Ok((account, peer, cause)) if account == local => {
                             let Some(app) = weak.upgrade() else {
                                 break;
                             };
                             if queued.len() < MAX_QUEUED_PROBES
                                 && let Some(grant) = probe_grant(&app, &device, local, peer)
                             {
-                                queued.insert(peer, grant);
+                                queued.insert(peer, (grant, cause));
                             }
                         }
                         Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
                         Err(broadcast::error::RecvError::Closed) => break,
                     },
                     Some(result) = active.join_next(), if !active.is_empty() => {
-                        if let Ok((peer, found)) = result {
+                        if let Ok((peer, cause, found)) = result {
                             if let Err(error) = &found {
                                 tracing::debug!(?error, "friend restore locator lookup failed");
                             }
-                            schedule.record(peer, matches!(found, Ok(true)));
+                            let found = matches!(found, Ok(true));
+                            if cause == ProbeCause::Startup && !found {
+                                continue;
+                            }
+                            schedule.record(peer, found);
                             if let Err(error) = schedule.store(&data_dir) {
                                 tracing::debug!(?error, "friend restore lookup waits were not saved");
                             }

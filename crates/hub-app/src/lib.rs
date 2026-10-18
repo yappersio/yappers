@@ -68,6 +68,7 @@ mod dm_attachments;
 mod dm_call;
 mod dm_history;
 mod dm_typing;
+mod own_devices;
 pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};
 mod dm_pin_reconciliation;
 mod friend_code_resolution;
@@ -207,7 +208,7 @@ pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerEr
 pub use account_recovery::AccountRecoveryError;
 pub use account_restore::{
     AccountRestoreError, AccountRestoreLocalHandoff, AccountRestoreOutcome, AccountRestorePhase,
-    AccountRestoreReason, AccountRestoreRuntime, AccountRestoreStatus,
+    AccountRestoreReason, AccountRestoreRuntime, AccountRestoreStatus, RestoreBackupSearchStatus,
 };
 pub use account_scoped_sessions::AccountScopedSessions;
 pub use account_short_codes::{AccountShortCodeClient, AccountShortCodeError, MemberFriendInvite};
@@ -389,6 +390,7 @@ pub use message_history::{
     DirectMessageDraft, DirectMessageSharedContentPage, DirectMessageSharedEntry,
     DirectMessageSharedItem, MessageHistoryError, MessageHistoryUseCases,
 };
+pub use own_devices::{INACTIVE_AFTER_MS, OwnDeviceReview, UNUSED_AFTER_MS};
 pub use pairing_admission::{PairingApproverAdmissionError, VerifiedPairingApproverProof};
 pub use pairing_approval::{
     AuthorizedPairingDevice, PairingApprovalError, PairingApprovalUseCases, PairingBootstrapReport,
@@ -620,6 +622,8 @@ pub struct HubApp {
     action_slots: Arc<action_limits::ActionSlots>,
     account_restore: account_restore::AccountRestoreState,
     friend_recovery_hints: account_restore::friends::FriendRecoveryHints,
+    /// #34: this account's devices' declared labels and last-run times ([`own_devices`]).
+    own_devices: own_devices::OwnDevicesState,
     /// A-12: the friend packet connections every delivery attempt reuses, one
     /// per peer device while a conversation is active; the network that stops
     /// their endpoint closes them (`AccountProtocolServer::shutdown`).
@@ -797,6 +801,7 @@ impl HubApp {
             action_slots: Arc::new(action_limits::ActionSlots::default()),
             account_restore: account_restore::AccountRestoreState::default(),
             friend_recovery_hints: account_restore::friends::FriendRecoveryHints::default(),
+            own_devices: own_devices::OwnDevicesState::default(),
             friend_packet_connections: hub_net::ConnectionPool::default(),
             dm_typing: Arc::new(dm_typing::DmTypingRegistry::default()),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),

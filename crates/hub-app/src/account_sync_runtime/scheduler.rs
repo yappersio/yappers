@@ -171,18 +171,22 @@ struct PendingRoutes {
     /// When each route's last pass a sibling's wake started began.
     last_sibling_started: BTreeMap<RouteKey, Instant>,
     activity_generations: BTreeMap<RouteKey, u64>,
+    /// #34: routes to inactive siblings (`own_devices`) whose pass failed: no retries and no
+    /// wakes until the sibling is seen again or the network restarts.
+    parked: BTreeSet<RouteKey>,
 }
 
 impl PendingRoutes {
     fn queue(&mut self, keys: impl IntoIterator<Item = RouteKey>) {
         for key in keys {
-            if self.membership.insert(key) {
+            if !self.parked.contains(&key) && self.membership.insert(key) {
                 self.queue.push_back(key);
             }
         }
     }
 
     fn remove(&mut self, key: RouteKey) {
+        self.parked.remove(&key);
         self.membership.remove(&key);
         self.failures.remove(&key);
         self.idle_until.remove(&key);
@@ -217,6 +221,9 @@ impl PendingRoutes {
     /// sibling that pushed what this device must pull is pulled from at once after this
     /// device's own passes, yet cannot make it pull more often than that spacing.
     fn wake(&mut self, key: RouteKey, not_before: Instant, trigger: AccountSyncTrigger) {
+        if self.parked.contains(&key) {
+            return;
+        }
         self.reset_idle(key);
         let mut at = not_before + WAKE_DEBOUNCE;
         if self.failures.contains_key(&key)
@@ -243,6 +250,9 @@ impl PendingRoutes {
     /// An explicit request for a pass now (a route upsert), queued at once: the pass covers
     /// any wake still waiting for its debounce or spacing. A failure backoff still holds it.
     fn prompt(&mut self, key: RouteKey) {
+        if self.parked.contains(&key) {
+            return;
+        }
         self.reset_idle(key);
         if !self.failures.contains_key(&key) {
             self.woken.remove(&key);
@@ -294,6 +304,29 @@ impl PendingRoutes {
                 Instant::now() + failure_retry_delay(key, attempts),
             ),
         );
+    }
+
+    /// A failed pass to an inactive sibling: the route waits, without retries, for
+    /// [`Self::unpark`].
+    fn park(&mut self, key: RouteKey) {
+        self.membership.remove(&key);
+        self.failures.remove(&key);
+        self.idle_until.remove(&key);
+        self.woken.remove(&key);
+        self.parked.insert(key);
+    }
+
+    /// Takes back the parked routes `still_inactive` no longer holds.
+    fn unpark(&mut self, mut still_inactive: impl FnMut(RouteKey) -> bool) {
+        let returned = self
+            .parked
+            .iter()
+            .copied()
+            .filter(|key| !still_inactive(*key))
+            .collect::<Vec<_>>();
+        for key in returned {
+            self.parked.remove(&key);
+        }
     }
 
     fn retry_deadline(&self) -> Option<Instant> {
@@ -409,6 +442,7 @@ async fn run_runtime(
                     } else {
                         let changed = routes.get(&key) != Some(route.as_ref());
                         if changed {
+                            pending.parked.remove(&key);
                             pending.succeeded(key);
                         }
                         routes.insert(key, *route);
@@ -473,6 +507,7 @@ async fn run_runtime(
                     // Keep one coalesced rerun queued even when this route is currently
                     // syncing. Otherwise an account mutation that lands in-flight is lost
                     // when the active attempt completes from its older snapshot.
+                    unpark_seen(&app, &mut pending);
                     let now = Instant::now();
                     for key in routes.keys().copied() {
                         pending.wake(key, now, AccountSyncTrigger::AccountMutation);
@@ -526,6 +561,7 @@ async fn run_runtime(
                         local = %short_device(identity.device_id()),
                         "account sync: a sibling is ahead"
                     );
+                    unpark_seen(&app, &mut pending);
                     let now = Instant::now();
                     for key in routes.keys().copied() {
                         pending.wake(key, now, AccountSyncTrigger::SiblingAhead);
@@ -613,7 +649,15 @@ async fn run_runtime(
                                 );
                             }
                             if completion.report.failed != 0 {
-                                pending.failed(completion.key);
+                                if sibling_inactive(&app, completion.key) {
+                                    tracing::info!(
+                                        peer = %short_device(completion.key.1),
+                                        "account sync: an inactive sibling is not retried until it is seen"
+                                    );
+                                    pending.park(completion.key);
+                                } else {
+                                    pending.failed(completion.key);
+                                }
                             } else {
                                 pending.completed(completion.key, completion.activity_generation,
                                     completion.report.changed_routes == 0,
@@ -711,6 +755,22 @@ async fn run_runtime(
 }
 
 /// The first four bytes of a device id, for diagnostics.
+/// Whether the sibling of `key` is inactive (`own_devices`).
+fn sibling_inactive(app: &Weak<HubApp>, key: RouteKey) -> bool {
+    let Some(app) = app.upgrade() else {
+        return false;
+    };
+    hub_core::time::unix_now_ms()
+        .is_ok_and(|now| app.own_device_inactive(key.0, (key.1, key.2), now))
+}
+
+/// Takes back the parked routes whose siblings were seen again.
+fn unpark_seen(app: &Weak<HubApp>, pending: &mut PendingRoutes) {
+    if !pending.parked.is_empty() {
+        pending.unpark(|key| sibling_inactive(app, key));
+    }
+}
+
 fn short_device(device: hub_core::ids::DeviceId) -> String {
     device.as_bytes()[..4]
         .iter()

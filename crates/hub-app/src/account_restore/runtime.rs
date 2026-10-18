@@ -552,7 +552,9 @@ async fn run(
         if app.account_restore.owner.load(Ordering::Acquire) == owner {
             slot.take();
             if status.phase == Phase::Ready {
-                app.account_restore.clear_credentials();
+                // #32: the words' root stays open for the backup search's foreground window
+                // only, then goes (sooner on install, skip or lock).
+                super::backup_search::release_root_after_window(&app);
             }
         }
     }
@@ -580,29 +582,30 @@ fn history_rank(
 
 /// Publishes the restore locator of `status`'s restore at `endpoint` under `nonce`; the time
 /// its lifetime ends when a relay took it.
-async fn publish_locator(
+pub(super) async fn publish_locator(
     registry: &dyn hub_net::short_code_registry::ShortCodeRegistry,
     secrets: &hub_crypto::RestoreRendezvousSecrets,
     endpoint: &IrohEndpoint,
     mode: EndpointMode,
-    status: &hub_store::AccountRestoreJournalStatus,
+    (account_id, claimant_endpoint_id): (hub_core::ids::AccountId, IrohEndpointId),
     nonce: [u8; 32],
+    lifetime_ms: u64,
 ) -> Option<tokio::time::Instant> {
     let routes = super::friends::route_hints(endpoint, mode);
     let issued_at_ms = unix_now_ms_saturating();
     let locator = hub_core::restore_locator::RestoreLocatorBody {
         version: WireVersion::new(),
-        account_id: status.account_id,
-        claimant_endpoint_id: status.endpoint_id,
+        account_id,
+        claimant_endpoint_id,
         nonce,
         issued_at_ms,
-        expires_at_ms: issued_at_ms.saturating_add(RESTORE_LOCATOR_LIFETIME_MS),
+        expires_at_ms: issued_at_ms.saturating_add(lifetime_ms),
         direct_addresses: routes.0,
         relay_urls: routes.1,
     };
     let packet = secrets.sign_locator_packet(&locator, &mut OsEntropy).ok()?;
     registry.publish_packet(&packet).await.ok()?;
-    Some(tokio::time::Instant::now() + Duration::from_millis(RESTORE_LOCATOR_LIFETIME_MS))
+    Some(tokio::time::Instant::now() + Duration::from_millis(lifetime_ms))
 }
 
 fn with_owned<R>(
@@ -711,6 +714,25 @@ async fn attempt(
         // A known friend can answer while an unreachable hosted endpoint is
         // still dialing. Candidate processing must not wait behind that dial.
         // Both sources retain their independent proof/endpoints and bounds.
+        // #32: a restore always looks for its trusted friends' backup offers, not only once the
+        // mailbox failed: the locator goes out at once, beside the mailbox read, and the search
+        // after Ready keeps looking (`super::backup_search`).
+        let early_locator = registry.clone().map(|registry| {
+            let (secrets, endpoint, status) =
+                (Arc::clone(&secrets), endpoint.clone(), status.clone());
+            tokio::spawn(async move {
+                publish_locator(
+                    registry.as_ref(),
+                    &secrets,
+                    &endpoint,
+                    mode,
+                    (status.account_id, status.endpoint_id),
+                    nonce,
+                    RESTORE_LOCATOR_LIFETIME_MS,
+                )
+                .await
+            })
+        });
         let fetched = {
             let mailbox_client = MailboxClient::new();
             let mailbox_read =
@@ -745,8 +767,9 @@ async fn attempt(
                                     &secrets,
                                     &endpoint,
                                     mode,
-                                    status,
+                                    (status.account_id, status.endpoint_id),
                                     nonce,
+                                    RESTORE_LOCATOR_LIFETIME_MS,
                                 )
                                 .await;
                             }
@@ -761,7 +784,7 @@ async fn attempt(
                     if !candidates_closed
                         && active.len() + usize::from(mailbox_error.is_none()) < 4 =>
                     {
-                        let Some(candidate) = candidate else {
+                        let Some((candidate, _holder)) = candidate else {
                             candidates_closed = true;
                             continue;
                         };
@@ -860,6 +883,9 @@ async fn attempt(
             while active.join_next().await.is_some() {}
             result
         }; // Dropping the losing read settles its owned request lease first.
+        if let Some(early_locator) = early_locator {
+            early_locator.abort();
+        }
         let listener = router.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(listener) = listener {
             let _ = listener.shutdown().await;
@@ -902,6 +928,12 @@ async fn attempt(
             .max()
             .and_then(|height| height.checked_add(1))
             .ok_or(Reason::InvalidHistory)?;
+        // The 32-device full-roster restore is out of scope: say so instead of failing later.
+        if fetched.snapshot().manifest.id_body.active_devices.len()
+            >= hub_core::limits::ACTIVE_DEVICES
+        {
+            return Err(Reason::DeviceLimit);
+        }
         let (authorization, activation) = authorize_restored_device(
             keys,
             status.endpoint_id,
@@ -1018,6 +1050,7 @@ async fn attempt(
                     AccountRestoreReason::Unsupported => Reason::Unsupported,
                     AccountRestoreReason::DiscoveryUnavailable => Reason::DiscoveryUnavailable,
                     AccountRestoreReason::ActivationFailed => Reason::ActivationFailed,
+                    AccountRestoreReason::DeviceLimit => Reason::DeviceLimit,
                     AccountRestoreReason::MailboxUnavailable => Reason::MailboxUnavailable,
                 })?;
             }
@@ -1083,6 +1116,7 @@ async fn attempt(
             app.store()
                 .complete_account_restore(status.attempt_generation)
         })?;
+        app.open_restore_backup_search(unix_now_ms_saturating());
         Ok(())
     }
     .await;

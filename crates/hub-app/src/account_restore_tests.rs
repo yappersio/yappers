@@ -797,10 +797,19 @@ async fn send_friend_hint(
     holder: &hub_net::IrohEndpoint,
     hint: &hub_core::restore_locator::RecoveryHolderHint,
 ) -> bool {
-    use hub_net::{HubDialer, HubProtocol, ProtocolLimits, write_wire_body};
     let Some(destination) = runtime.active_endpoint_addr() else {
         return false;
     };
+    send_friend_hint_to(destination, holder, hint).await
+}
+
+#[cfg(windows)]
+async fn send_friend_hint_to(
+    destination: hub_net::IrohEndpointAddr,
+    holder: &hub_net::IrohEndpoint,
+    hint: &hub_core::restore_locator::RecoveryHolderHint,
+) -> bool {
+    use hub_net::{HubDialer, HubProtocol, ProtocolLimits, write_wire_body};
     let Ok(connection) = HubDialer::new(HubProtocol::RestoreRendezvous)
         .connect(holder, destination)
         .await
@@ -838,11 +847,11 @@ impl hub_net::HubProtocolHandler for SilentMailbox {
     }
 }
 
-/// Finding 7: no locator goes out while the mailbox may still answer: the restore publishes one
-/// only after the mailbox read failed in that attempt.
+/// #32 (was Finding 7): the restore publishes its locator at once, beside the mailbox read, so
+/// trusted friends are asked even when the mailbox answers.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn no_locator_is_published_while_the_mailbox_may_still_answer() {
+async fn the_locator_goes_out_while_the_mailbox_may_still_answer() {
     use hub_net::{
         EndpointMode, HubProtocol, HubRouterBuilder,
         short_code_registry::{MemoryShortCodeRegistry, ShortCodeRegistry},
@@ -891,10 +900,11 @@ async fn no_locator_is_published_while_the_mailbox_may_still_answer() {
         AccountRestorePhase::FetchingHistory,
         "the mailbox read is still waiting"
     );
+    // #32: a working mailbox must not keep the trusted friends from being asked.
     assert_eq!(
         registry.record_count(),
-        0,
-        "no locator before the mailbox failed"
+        1,
+        "the locator goes out beside the mailbox read"
     );
     runtime.shutdown().await.unwrap();
     mailbox_router.shutdown().await.unwrap();
@@ -1119,6 +1129,7 @@ struct JoinedFriendRestoreFixture {
     _dirs: [tempfile::TempDir; 3],
     restored: std::sync::Arc<HubApp>,
     runtime: crate::AccountRestoreRuntime,
+    holder: std::sync::Arc<HubApp>,
     holder_node: crate::local_device::LocalDeviceNode,
     holder_router: hub_net::HubRouter,
     holder_identity: hub_store::LocalIdentity,
@@ -1358,6 +1369,7 @@ async fn joined_friend_restore_fixture_with(
         _dirs: [owner_dir, holder_dir, restore_dir],
         restored,
         runtime,
+        holder,
         holder_node,
         holder_router,
         holder_identity,
@@ -1444,6 +1456,183 @@ async fn restored_device_adopts_the_lost_devices_backup_without_new_authority() 
         fixture.holder_router.shutdown().await.unwrap();
         fixture.holder_node.shutdown().await;
         fixture.runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// #32: after "continue without backup" the search keeps its locator live; a trusted friend
+/// that looks it up later (a request it sees from this account makes it look at once) is asked
+/// for the copy it holds, which waits for the person's yes and then installs.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
+    use crate::account_restore::{backup_search::PreparedRestoreBackupSearch, friends};
+    use hub_net::{
+        EndpointMode, HubProtocol, HubRouterBuilder,
+        short_code_registry::{MemoryShortCodeRegistry, ShortCodeRegistry},
+    };
+    use std::{
+        sync::Arc,
+        time::{Duration, SystemTime, UNIX_EPOCH},
+    };
+    tokio::time::timeout(Duration::from_secs(240), async {
+        let fixture = joined_friend_restore_fixture_with(None, true).await;
+        let backup = fixture.owner_backup.clone().unwrap();
+        let restored = Arc::clone(&fixture.restored);
+        let identity = restored.store().local_identity().unwrap().unwrap();
+        fixture.runtime.shutdown().await.unwrap();
+        // The router's shutdown closed the friend's endpoint: it comes back with its backup
+        // service too.
+        fixture.holder_router.shutdown().await.unwrap();
+        fixture.holder_node.shutdown().await;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let holder = Arc::clone(&fixture.holder);
+        let holder_account = fixture.holder_identity.account_id();
+        let holder_account_id = holder_account;
+        // Each side trusts the other with its backup, by its root.
+        let trust = |root: &hub_crypto::RootSigningKey, grantee| {
+            root.sign_backup_trust(hub_core::account_backup_buddy::BackupTrustUnsigned {
+                version: hub_core::wire::WireVersion::new(),
+                grantor: root.account_id(),
+                grantee,
+                sequence: 1,
+                granted: true,
+                ext: Default::default(),
+            })
+            .unwrap()
+        };
+        let owner_root = hub_crypto::AccountMnemonic::import(WORDS)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let holder_root = holder.unlock_local_root_platform_user().await.unwrap();
+        let buddies = holder.store().backup_buddies();
+        buddies
+            .record_trust(holder_account, &trust(&owner_root, holder_account))
+            .unwrap();
+        buddies
+            .record_trust(
+                holder_account,
+                &trust(holder_root.root(), identity.account_id()),
+            )
+            .unwrap();
+        holder_root.lock();
+        buddies
+            .hold(holder_account, identity.account_id(), &backup, now)
+            .unwrap();
+        let holder_node = holder
+            .unlock_local_device_windows()
+            .unwrap()
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let holder_router = HubRouterBuilder::new(holder_node.endpoint().clone())
+            .accept_handler(
+                HubProtocol::AccountBackup,
+                crate::account_backup_buddies::BackupBuddyHandler::new(
+                    Arc::clone(&holder),
+                    holder_account,
+                    fixture.holder_identity.iroh_endpoint_id(),
+                ),
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let registry = Arc::new(MemoryShortCodeRegistry::default());
+        restored
+            .short_codes()
+            .use_registry(Arc::clone(&registry) as Arc<dyn ShortCodeRegistry>);
+        restored.open_restore_backup_search(now);
+        let node = restored
+            .unlock_local_device_password(&VaultPassword::new("joined-local-handoff"), now)
+            .unwrap()
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let root = restored.unlock_local_root_platform_user().await.unwrap();
+        let secrets = Arc::new(root.restore_rendezvous().unwrap());
+        root.lock();
+        let grant = secrets.grant_for(holder_account).unwrap();
+        let prepared = PreparedRestoreBackupSearch::new(identity, Arc::clone(&secrets)).unwrap();
+        let router = HubRouterBuilder::new(node.endpoint().clone())
+            .accept_handler(HubProtocol::RestoreRendezvous, prepared.handler())
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let search = prepared.spawn(
+            &restored,
+            node.endpoint().clone(),
+            EndpointMode::LocalOnly,
+            identity,
+        );
+        restored.skip_restore_backup_search();
+        // The friend finds the locator with its grant, as its network start or a request makes
+        // it look, and answers it (dialed by the full local address: a test machine's firewall
+        // may refuse the one hinted address).
+        let locator = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Ok(Some(packet)) = registry.resolve_packet(&grant.locator_key).await {
+                    let record = hub_net::short_code_registry::restore_locator_record(
+                        &packet,
+                        &grant.locator_key,
+                    )
+                    .unwrap();
+                    break hub_crypto::open_restore_locator(&grant, &record.sealed).unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the search published its locator");
+        assert_eq!(locator.claimant_endpoint_id, identity.iroh_endpoint_id());
+        let hint = friend_hint(
+            holder_account,
+            identity.iroh_endpoint_id(),
+            locator.nonce,
+            fixture.holder_identity.iroh_endpoint_id(),
+            friends::route_hints(holder_node.endpoint(), EndpointMode::LocalOnly),
+        );
+        assert!(send_friend_hint_to(node.endpoint().addr(), holder_node.endpoint(), &hint).await);
+        tokio::time::timeout(Duration::from_secs(90), async {
+            while !matches!(
+                restored.restore_backup_search_status(),
+                Some(crate::RestoreBackupSearchStatus::ConfirmInstall { holder_account, .. })
+                    if holder_account == holder_account_id
+            ) {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .expect("the friend's copy waits for the person");
+        let root = restored.unlock_local_root_platform_user().await.unwrap();
+        assert!(restored.install_found_restore_backup(&root).unwrap());
+        root.lock();
+        assert!(matches!(
+            restored.restore_backup_search_status(),
+            Some(crate::RestoreBackupSearchStatus::Installed { .. })
+        ));
+        let view = restored
+            .current_account_view(identity.account_id())
+            .unwrap();
+        assert_eq!(
+            view.snapshot.id_body.profile.unwrap().display_name.as_str(),
+            "Restored from backup"
+        );
+        assert!(restored.take_restore_backup_preferences().is_some());
+        assert!(restored.take_restore_backup_preferences().is_none(), "once");
+        assert!(
+            !restored.restore_backup_search_open(identity),
+            "an install ends it"
+        );
+        search.shutdown().await;
+        router.shutdown().await.unwrap();
+        node.shutdown().await;
+        holder_router.shutdown().await.unwrap();
+        holder_node.shutdown().await;
     })
     .await
     .unwrap();
